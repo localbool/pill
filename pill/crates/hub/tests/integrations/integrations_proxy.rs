@@ -1850,7 +1850,7 @@ async fn only_the_owner_sets_up_an_extension_and_other_commands_pass_through() {
         }
     }
     // So are the owner's own plugins.
-    for name in ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove"] {
+    for name in ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove", "integration.plugin_update"] {
         match needs.commands.send_unrecorded(stranger.clone(), format!("p-{name}"), name.into(), json!({ "file": "/home/sam/w/pill-plugin.json", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "plugin": "com.example.w" }), Vec::new()).await {
             Some(Err(rejected)) => assert!(rejected.to_string().contains("owner"), "{name}: {rejected}"),
             other => panic!("{name}: a member who is not the owner never adds a plugin: {other:?}"),
@@ -2628,6 +2628,226 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
     assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
     assert!(!w.client.get("rows", json!({ "kind": "integration_access" })).to_string().contains(WEATHERDESK));
     assert!(refusal(w.client.cmd("integration.plugin_remove", json!({ "plugin": WEATHERDESK })).unwrap_err()).contains("no plugin"));
+}
+
+/// The owner updates an approved plugin in place from its own file, held to
+/// the hash his check answered: the check says what it changes, and the
+/// update puts it in force at once and over a restart, its profile, its
+/// access, an Allow once and its kept secret all as they were and nothing
+/// wiped on its machine. No agent has a tool for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_updates_a_plugin_in_place_and_keeps_all_it_holds() {
+    let mut w = World::open("integrations-own-plugins-updated", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let plugins = |w: &World| -> Value {
+        let mut client = w.hub.client();
+        client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone()
+    };
+    let kept = |w: &World| -> Vec<Value> {
+        let mut client = w.hub.client();
+        ["integration_profile", "integration_access", "integration_thread_grant"].iter().map(|kind| client.get("rows", json!({ "kind": kind }))).collect()
+    };
+    let hash = |manifest: &Value| pill_hub::custom_plugins::sha256_of(&manifest.to_string());
+    let own = own_plugin(WEATHERDESK);
+    let mut edited = own.clone();
+    edited["runtime"]["args"] = json!(["--no-color", "--endpoint=https://api.example.net"]);
+    edited["runtime"]["blocked_subcommands"] = json!([["update"], ["self-update"], ["listen"], ["purge"]]);
+    edited["permissions"]["network"] = json!(["api.example.com", "api.example.net"]);
+    let update = |manifest: &Value| json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(manifest) });
+
+    // Nothing of its id kept: no plugin to update, and nobody is asked.
+    assert!(refusal(w.client.cmd("integration.plugin_update", update(&edited)).unwrap_err()).contains("no plugin"));
+    let asked = cmd(&w, "integration.plugin_add", json!({ "file": PLUGIN_FILE, "node": studio }));
+    w.studio_answers(read_as(&own)).await;
+    asked.await.unwrap().unwrap();
+    // In test: approving it, or adding it anew, is the way.
+    let asked = cmd(&w, "integration.plugin_check", json!({ "file": PLUGIN_FILE, "node": studio }));
+    w.studio_answers(read_as(&edited)).await;
+    assert!(asked.await.unwrap().unwrap()["output"].get("update").is_none(), "one in test is not updated");
+    assert!(refusal(w.client.cmd("integration.plugin_update", update(&edited)).unwrap_err()).contains("in test"));
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+
+    // What it holds: a profile signed in, its secret, access to a place, and
+    // an Allow once.
+    let work = w.client.created("integration.profile_add", json!({ "integration_id": WEATHERDESK, "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin" }));
+    let asked = cmd(&w, "integration.profile_secret_set", json!({ "integration_id": WEATHERDESK, "profile_id": "work", "secrets": { "token": "ex_abcdefghijklmnopqrstuvwxyz012345" } }));
+    w.studio_answers(IntegrationResult::SecretsSaved { saved: vec!["EXAMPLE_TOKEN".into()] }).await;
+    asked.await.unwrap().unwrap();
+    w.hub.signed_in(&work);
+    let asking = w.call("integration_request_access", json!({ "integration": WEATHERDESK, "profile": "work", "tier": "read_only", "reason": "list deploys" })).await;
+    assert_eq!(w.result(&asking).await.error, None);
+    let requests = w.client.get("rows", json!({ "kind": "integration_access_request" }));
+    let request = requests.as_array().and_then(|rows| rows.first()).unwrap_or_else(|| panic!("no request: {requests}"))["row"]["id"].clone();
+    w.client.done("integration.resolve_access_request", json!({ "request": request, "decision": "allow_once" }));
+    w.grant(WEATHERDESK, "standard");
+    let connection = |w: &World| -> Value {
+        let mut client = w.hub.client();
+        let rows = client.get("rows", json!({ "kind": "integration_connection" }));
+        rows.as_array().unwrap().iter().find(|r| r["row"]["integration_id"] == WEATHERDESK).expect("connected")["row"].clone()
+    };
+    let (before, connected) = (kept(&w), connection(&w));
+    assert!(before.iter().all(|rows| rows.as_array().is_some_and(|rows| !rows.is_empty())), "{before:?}");
+
+    // Checked: what is in force, and what the new file changes of it.
+    let asked = cmd(&w, "integration.plugin_check", json!({ "file": PLUGIN_FILE, "node": studio }));
+    w.studio_answers(read_as(&edited)).await;
+    let checked = asked.await.unwrap().unwrap()["output"].clone();
+    let would = &checked["update"];
+    assert_eq!((would["installed_sha256"].as_str(), would.get("refused")), (Some(hash(&own).as_str()), None), "{checked}");
+    let changed = json!([
+        { "what": "program", "added": ["example --no-color --endpoint=https://api.example.net"], "removed": ["example --no-color"] },
+        { "what": "network", "added": ["api.example.net"] },
+        { "what": "blocked", "added": ["purge"] },
+    ]);
+    assert_eq!(would["changes"], changed);
+
+    // No agent has a tool for it, whatever it says.
+    let hidden = w.refused("integration_plugin_update", update(&edited)).await;
+    assert!(hidden.contains("integration_plugin_update"), "{hidden}");
+    assert_eq!(plugins(&w)[0]["manifest_sha256"], json!(hash(&own)));
+
+    let asked = cmd(&w, "integration.plugin_update", update(&edited));
+    let order = w.studio_answers(read_as(&edited)).await;
+    assert_eq!(order.op, IntegrationOp::PluginCheck { file: PLUGIN_FILE.into() }, "read from its own file");
+    let updated = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!(updated, json!({ "kind": "integration_plugin_updated", "id": WEATHERDESK, "state": "ok", "manifest_sha256": hash(&edited), "changes": changed }));
+
+    // In force, before a restart and after it, with all it held.
+    for restarted in [false, true] {
+        if restarted {
+            w.hub.stop();
+            w.hub.start_again();
+        }
+        let row = plugins(&w)[0].clone();
+        assert_eq!((row["state"].as_str(), row["manifest_sha256"].as_str(), row["file"].as_str()), (Some("ok"), Some(hash(&edited).as_str()), Some(PLUGIN_FILE)), "{row}");
+        assert_eq!(kept(&w), before, "restarted: {restarted}");
+        let now = connection(&w);
+        assert_eq!((&now["id"], &now["default_node_id"], &now["capability_tiers"]), (&connected["id"], &connected["default_node_id"], &connected["capability_tiers"]));
+        if restarted {
+            break;
+        }
+        let call = w.call(EXEC_TOOL, json!({ "integration": WEATHERDESK, "profile": "work", "args": ["deploys", "list", "--json"] })).await;
+        // The studio's next order is the run: nothing was wiped or cleared.
+        let order = w.studio_runs_for(&call, "[]\n").await;
+        let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!((run.profile.as_str(), &run.fixed_args), ("work", &words(&["--no-color", "--endpoint=https://api.example.net"])), "planned from the new manifest: {run:?}");
+        assert!(run.secret_envs.contains(&"EXAMPLE_TOKEN".to_owned()), "{:?}", run.secret_envs);
+        assert_eq!(run.allowed_hosts, words(&["api.example.com", "api.example.net"]));
+        assert_eq!(w.result(&call).await.error, None);
+        assert!(w.refused(EXEC_TOOL, json!({ "integration": WEATHERDESK, "profile": "work", "args": ["purge"] })).await.contains("blocked"));
+        // Its secret is still found under its name.
+        let mut client = w.hub.client();
+        let asked = tokio::task::spawn_blocking(move || client.get("read", json!({ "name": "integration.profile_secrets_status", "args": { "integration_id": WEATHERDESK, "profile_id": "work" } })));
+        w.studio_answers(IntegrationResult::SecretsStatus { present: vec!["EXAMPLE_TOKEN".into()] }).await;
+        assert_eq!(asked.await.unwrap(), json!({ "keys": { "token": true } }));
+    }
+}
+
+/// Every update that is not the plugin's own file as the owner saw it, or
+/// that would leave what it keeps wrong, is refused and changes nothing:
+/// another hash, a file changed or found elsewhere since, another plugin's,
+/// one a new plugin would be refused for, a secret or a way in moved. A
+/// level no longer offered holds what was given down, for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_that_is_not_the_one_seen_or_breaks_what_is_kept_changes_nothing() {
+    let mut w = World::open("integrations-own-plugins-update-refused", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let state = |w: &World| -> Vec<Value> {
+        let mut client = w.hub.client();
+        let mut all: Vec<Value> = ["integration_connection", "integration_profile", "integration_access"].iter().map(|kind| client.get("rows", json!({ "kind": kind }))).collect();
+        all.push(client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone());
+        all
+    };
+    let hash = |manifest: &Value| pill_hub::custom_plugins::sha256_of(&manifest.to_string());
+    let own = own_plugin(WEATHERDESK);
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut manifest = own.clone();
+        change(&mut manifest);
+        manifest
+    };
+    let asked = cmd(&w, "integration.plugin_add", json!({ "file": PLUGIN_FILE, "node": studio }));
+    w.studio_answers(read_as(&own)).await;
+    asked.await.unwrap().unwrap();
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+    w.client.created("integration.profile_add", json!({ "integration_id": WEATHERDESK, "name": "Work", "slug": "work", "capability_tier": "admin" }));
+    w.grant(WEATHERDESK, "admin");
+    let before = state(&w);
+    let edited = with(&|m| m["runtime"]["args"] = json!(["--quiet"]));
+
+    // Refused before its machine is asked: no hash, one that is none, and
+    // another file or machine than its own.
+    for (args, says) in [
+        (json!({ "plugin": WEATHERDESK }), "manifest_sha256"),
+        (json!({ "plugin": WEATHERDESK, "manifest_sha256": "abc" }), "manifest_sha256"),
+        (json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&edited), "file": "/tmp/pill-plugin.json" }), "its own file"),
+        (json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&edited), "node": w.laptop_id }), "its own file"),
+    ] {
+        let refused = refusal(w.client.cmd("integration.plugin_update", args.clone()).unwrap_err());
+        assert!(refused.contains(says), "{args}: {refused}");
+    }
+
+    let other = with(&|m| m["id"] = json!("com.example.other"));
+    let scripts = with(&|m| m["install"] = json!({ "strategy": "npm", "package_spec": "weatherdesk", "version": "1.0.0", "allow_scripts": true, "no_auto_update": true }));
+    let gh = with(&|m| m["binary_name"] = json!("gh"));
+    let secret = with(&|m| m["auth"]["secrets"][0]["env"] = json!("EXAMPLE_API_TOKEN"));
+    let flow = with(&|m| m["auth"] = json!({ "flow": "none" }));
+    let folders = with(&|m| m["profiles"]["config_dir_env"] = json!("EXAMPLE_HOME"));
+    let elsewhere = IntegrationResult::PluginChecked { manifest_json: edited.to_string(), canonical_file: "/home/sam/other/pill-plugin.json".into(), icon_svg: Some(ICON.into()) };
+    for (seen, answer, says) in [
+        // The hash of the one in force, or of what the file said as it was
+        // checked: the file says another thing now.
+        (&own, read_as(&edited), "changed since it was checked"),
+        (&edited, read_as(&with(&|m| m["runtime"]["args"] = json!(["--loud"]))), "changed since it was checked"),
+        (&edited, elsewhere, "/home/sam/other/pill-plugin.json"),
+        (&edited, IntegrationResult::Refused { reason: "No such file or directory".into() }, "No such file or directory"),
+        (&other, read_as(&other), "is the file of com.example.other now"),
+        (&scripts, read_as(&scripts), "allow_scripts"),
+        (&gh, read_as(&gh), "a name of its own"),
+        (&secret, read_as(&secret), "the secret `token`"),
+        (&flow, read_as(&flow), "how it signs in"),
+        (&folders, read_as(&folders), "kept apart"),
+    ] {
+        let asked = cmd(&w, "integration.plugin_update", json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(seen) }));
+        w.studio_answers(answer).await;
+        let refused = refusal(asked.await.unwrap().unwrap_err());
+        assert!(refused.contains(says), "{says}: {refused}");
+        assert_eq!(state(&w), before, "{says}");
+    }
+    // The owner's check says so first; a thread's says nothing of the plugin
+    // in force, which it may not be given.
+    let asked = cmd(&w, "integration.plugin_check", json!({ "file": PLUGIN_FILE, "node": studio }));
+    w.studio_answers(read_as(&secret)).await;
+    let checked = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(checked["update"]["refused"].as_str().is_some_and(|why| why.contains("the secret `token`") && why.contains("remove the plugin, then add it again")), "{checked}");
+    let call = w.call("integration_plugin_check", json!({ "file": PLUGIN_FILE, "node": studio })).await;
+    w.studio_answers(read_as(&secret)).await;
+    let said = w.result(&call).await;
+    assert!(said.error.is_none() && said.content.contains("EXAMPLE_API_TOKEN") && !["refused", "installed_sha256", "changes"].iter().any(|word| said.content.contains(word)), "{}", said.content);
+
+    // Admin offered no more: what was given is held down, and offering it
+    // again gives it back to nobody.
+    let fewer = with(&|m| m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]));
+    let given = |w: &World| {
+        let mut client = w.hub.client();
+        let one = |rows: Value| rows.as_array().unwrap().iter().find(|r| r["row"]["integration_id"] == WEATHERDESK).expect("its row")["row"].clone();
+        let connection = one(client.get("rows", json!({ "kind": "integration_connection" })))["capability_tiers"].clone();
+        let access = one(client.get("rows", json!({ "kind": "integration_access" })))["max_capability_tier"].clone();
+        (connection, one(client.get("rows", json!({ "kind": "integration_profile" })))["capability_tier"].clone(), access)
+    };
+    for (manifest, offered) in [(&fewer, json!(["read_only", "standard"])), (&own, json!(["read_only", "standard", "admin"]))] {
+        let asked = cmd(&w, "integration.plugin_update", json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(manifest) }));
+        w.studio_answers(read_as(manifest)).await;
+        asked.await.unwrap().unwrap();
+        assert_eq!(given(&w), (offered, json!("standard"), json!("standard")));
+    }
 }
 
 /// A thread's ask to add or approve a plugin says what it is and runs, as

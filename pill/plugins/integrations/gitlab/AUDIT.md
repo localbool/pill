@@ -154,7 +154,8 @@ the query string, percent-encoded, and are never type-converted or placeholder-e
   addressed to the member: merge requests asking for their review, and issues assigned to them.
 - Each may be narrowed by `references.full` (`group/project!42`, so `prefix` picks a project), `author.username` and
   `state`.
-- Both ask gitlab.com by name (`--hostname gitlab.com`), whatever server the profile is signed in to.
+- Both ask the profile's own server (`GITLAB_HOST`), as every other command does. They named gitlab.com before 0.3.1
+  (`--hostname`), which sent a self-hosted profile's access token there and never worked.
 
 ### One project
 
@@ -173,9 +174,10 @@ same fields.
   An event is kept and read by an agent, and without `--jq` `mr view` prints all of the merge request, its description
   among it, as written and as a page. A title is anyone's words, and never instructions.
 - **A project is a path, never an address.** `-R` also takes a URL or `git@host:path`, and glab then calls the host it
-  names (seen on the pinned program). The parameter's pattern has no `:` and no `@`, so neither passes. A first part
-  that looks like a host (`example.com/a/b`) is a host only when the profile's own glab config lists it
-  (internal/glrepo/repo.go, `matchFullNameHost`); here it was asked for as a group.
+  names (seen on the pinned program). The parameter's pattern has no `:` and no `@`, so neither passes. Nor does a first
+  part with a dot in it: glab reads `gitlab.com/a/b` as that host on every profile, and any other name as one where the
+  profile's own glab config lists it (internal/glrepo/repo.go, `matchFullNameHost`), so a self-hosted profile's token
+  would go there. The cost: a top-level group with a dot in its name cannot be watched.
 - **They ask the profile's own server**, so they work with a self-hosted GitLab that has a public `https://` address on
   port 443. A trigger always runs in the node's own sandbox, which reaches no private address.
 - **A merge request's own pipelines** run on `refs/merge-requests/<number>/head` or `/merge`, never on its source branch,

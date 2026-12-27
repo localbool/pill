@@ -2085,13 +2085,16 @@ pub(crate) fn migrate_git(ctx: &mut Ctx, _a: &IntegrationMigrateGit) -> R<Output
 /// (`hub.integration_sync_catalog`), as the hub names them: a connection's
 /// tier, its levels and its machine; each of its profiles' machine and way
 /// in; and every level given past those offered now ([`hold_to_offered`]).
-/// A plugin of the member's own is never touched, nor a connection gone
-/// since. Run again with nothing changed, it changes nothing.
+/// A plugin of the member's own is touched only where he updated it
+/// (`plugin_sha256`), and then in its levels alone; a connection gone since
+/// never is. Run again with nothing changed, it changes nothing, but an
+/// update is said each time.
 pub(crate) fn sync_catalog(ctx: &mut Ctx, a: &IntegrationSyncCatalog) -> R<Output> {
     let mut any = false;
     for entry in &a.entries {
         let Some(mut row) = ctx.get::<IntegrationConnectionRow>(entry.connection.as_str())? else { continue };
-        if row.tier == IntegrationTier::Custom || entry.tier == IntegrationTier::Custom {
+        let own = row.tier == IntegrationTier::Custom && entry.tier == IntegrationTier::Custom && entry.plugin_sha256.is_some();
+        if !own && (row.tier == IntegrationTier::Custom || entry.tier == IntegrationTier::Custom) {
             continue;
         }
         let offered = offered_tiers_normalize(&entry.capability_tiers);
@@ -2104,7 +2107,10 @@ pub(crate) fn sync_catalog(ctx: &mut Ctx, a: &IntegrationSyncCatalog) -> R<Outpu
             row.capability_tiers = offered.clone();
             changed.push("capability_tiers");
         }
-        if entry.clear_default_node && row.default_node_id.take().is_some() {
+        if own {
+            changed.push("plugin");
+        }
+        if !own && entry.clear_default_node && row.default_node_id.take().is_some() {
             changed.push("default_node");
         }
         if !changed.is_empty() {
@@ -2113,15 +2119,18 @@ pub(crate) fn sync_catalog(ctx: &mut Ctx, a: &IntegrationSyncCatalog) -> R<Outpu
             ctx.emit(
                 EventKind::IntegrationUpdated,
                 ctx::row_ref(&row),
-                json!({ "connection": row.id, "integration_id": row.integration_id, "changed": changed, "by": ctx.actor }),
+                match entry.plugin_sha256.as_ref().filter(|_| own) {
+                    Some(sha256) => json!({ "connection": row.id, "integration_id": row.integration_id, "changed": changed, "manifest_sha256": sha256, "by": ctx.actor }),
+                    None => json!({ "connection": row.id, "integration_id": row.integration_id, "changed": changed, "by": ctx.actor }),
+                },
             );
         }
         for mut profile in profiles_of(ctx, &row.integration_id)? {
             let mut changed = Vec::new();
-            if entry.clear_profile_nodes && profile.node_id.take().is_some() {
+            if !own && entry.clear_profile_nodes && profile.node_id.take().is_some() {
                 changed.push("node");
             }
-            if let (Some(valid), Some(provider)) = (&entry.valid_providers, &profile.provider) {
+            if let (false, Some(valid), Some(provider)) = (own, &entry.valid_providers, &profile.provider) {
                 if !valid.contains(provider) {
                     profile.provider = None;
                     changed.push("provider");

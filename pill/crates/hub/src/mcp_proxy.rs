@@ -2707,7 +2707,14 @@ impl McpHub {
     /// Every session a profile's `stdio_mcp` server holds, ended here and on
     /// its host: its secret changed, or its sign-in was let go.
     pub(crate) fn end_profile_sessions(&self, integration: &str, profile: &IntegrationProfileId) {
-        let servers = stdio_server_ids(integration, profile.as_str());
+        self.end_stdio_sessions(integration, profile.as_str());
+    }
+
+    /// [`Self::end_profile_sessions`] by the key a server's id is worked out
+    /// from: a profile's id or, for an integration with no profiles, its
+    /// connection's. Also where the plugin it runs was updated in place.
+    pub(crate) fn end_stdio_sessions(&self, integration: &str, profile_key: &str) {
+        let servers = stdio_server_ids(integration, profile_key);
         let to_host: Vec<(NodeId, HubFrame)> = {
             let mut state = self.state();
             let keys: Vec<SessionKey> = state.sessions.keys().filter(|(_, at, _)| servers.contains(at)).cloned().collect();

@@ -3,7 +3,7 @@
   "id": "dev.pill.cloudflare",
   "name": "Cloudflare",
   "aliases": ["R2", "D1", "CDN", "Zero Trust"],
-  "version": "0.4.0",
+  "version": "0.4.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -198,7 +198,7 @@
       "poll_interval_secs": 60,
       "dedupe_key": "id",
       "diff_fields": ["name", "status"],
-      "filter_fields": ["change", "changed_fields", "current.name", "current.status", "snapshot.id", "snapshot.name", "snapshot.status", "previous.status"],
+      "filter_fields": ["change", "changed_fields", "current.name", "current.status", "snapshot.id", "snapshot.name", "snapshot.status", "previous.name", "previous.status"],
       "event_schema": {
         "type": "object",
         "required": ["previous", "current", "changed_fields", "snapshot"],

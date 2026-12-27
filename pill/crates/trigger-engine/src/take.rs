@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pill_proto::integrations_exec::{
-    check_tool_params, check_trigger_params, fill_tool_args, substitute_trigger_args, tool_args_params, trigger_items_path_ok, whole_value_pattern, EscapeOptions, IntegrationRunOutput, MCP_TOOL_NAME_MOST,
+    allowed_fields, check_tool_params, check_trigger_params, field_allowed, fill_tool_args, fill_trigger_args, text_reads_cursor, tool_args_params, trigger_items_path_ok, whole_value_pattern, EscapeOptions, IntegrationRunOutput, MCP_TOOL_NAME_MOST,
 };
 use pill_proto::wire::IntegrationTriggerRun;
 use pill_proto::{dedupe_id, json_path, normalize_trigger_event, Millis, NormalizedTriggerEvent, TriggerRunKind, ROUTINE_PAYLOAD_MAX, TRIGGER_FIELDS_MAX, TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_KEY_MAX};
 use sha2::{Digest, Sha256};
 
-use crate::read::{at_items_path, poll_stdout, PollMiss};
-use crate::store::{TriggerKey, TriggerStore, TRIGGER_SNAPSHOTS_MAX};
+use crate::read::{at_items_path, keyed, poll_stdout, PollMiss};
+use crate::store::{Kept, TriggerKey, TriggerStore, TRIGGER_SNAPSHOTS_MAX};
 
 fn sha256_hex(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
@@ -75,13 +75,14 @@ pub fn check_run(run: &IntegrationTriggerRun) -> Result<(), String> {
             if call.tool_name.is_empty() || call.tool_name.len() > MCP_TOOL_NAME_MOST {
                 return Err("a tool's poll names the tool it calls".into());
             }
-            tool_args_params(&call.tool_args)?;
+            tool_args_params(&call.tool_args, run.how.cursor_start.is_some())?;
         }
         (None, TriggerRunKind::McpPoll) => return Err("a tool's poll names the tool it calls".into()),
         (Some(_), _) => return Err("only a tool's poll calls a tool".into()),
         (None, _) => {}
     }
     check_params(run)?;
+    check_how(run)?;
     if let Some(filter) = &run.match_filter {
         filter.validate()?;
     }
@@ -100,6 +101,27 @@ pub fn check_run(run: &IntegrationTriggerRun) -> Result<(), String> {
     Ok(())
 }
 
+/// How a run's answer is read and kept, held to the rules its manifest was:
+/// what it reads of an item is among the fields it may.
+fn check_how(run: &IntegrationTriggerRun) -> Result<(), String> {
+    let how = &run.how;
+    how.check()?;
+    if run.kind != TriggerRunKind::Poll && (!how.accepted_exit_codes.is_empty() || !how.empty_stdout.is_empty() || !how.json_args.is_empty()) {
+        return Err("only a poll of a program reads its exit code, its empty output or json_args".into());
+    }
+    if run.diff_fields.is_empty() && (how.items_key_field.is_some() || how.quiet_removed) {
+        return Err("items_key_field and emit_removed go with diff_fields".into());
+    }
+    if how.items_key_field.is_some() && run.items_path.is_none() {
+        return Err("items_key_field names the keys of the map at items_path".into());
+    }
+    let keys = run.dedupe_key.iter().flat_map(|key| key.split(pill_proto::TRIGGER_KEY_PARTS)).chain(run.cursor_field.as_deref());
+    match keys.chain(run.diff_fields.iter().map(String::as_str)).find(|field| !field_allowed(&how.field_allowlist, field)) {
+        Some(field) => Err(format!("`{field}` is read of each item, and field_allowlist does not name it")),
+        None => Ok(()),
+    }
+}
+
 /// A run's parameters, held to what its trigger declares: as a program's
 /// words, or as a tool's arguments.
 fn check_params(run: &IntegrationTriggerRun) -> Result<(), String> {
@@ -112,25 +134,38 @@ fn check_params(run: &IntegrationTriggerRun) -> Result<(), String> {
 pub fn tool_args_of(run: &IntegrationTriggerRun, cursor: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let call = run.mcp.as_ref().ok_or("the trigger names no tool to call")?;
     check_params(run)?;
-    fill_tool_args(&call.tool_args, cursor, &run.params, &run.param_specs)
+    fill_tool_args(&call.tool_args, cursor_or_start(run, cursor), &run.params, &run.param_specs)
 }
 
 /// The arguments of one run: the trigger's own, its parameters and where it
 /// stopped reading filled in. Checked again each time, before anything runs.
 pub fn args_of(run: &IntegrationTriggerRun, cursor: &str) -> Result<Vec<String>, String> {
     check_params(run)?;
-    substitute_trigger_args(&run.run.argv, cursor, &run.params, &run.param_specs)
+    fill_trigger_args(&run.run.argv, cursor_or_start(run, cursor), &run.params, &run.param_specs, &run.how.json_args)
+}
+
+/// Where a run reads from: where it stopped, else where its manifest says it
+/// starts (`cursor_start`).
+fn cursor_or_start<'a>(run: &'a IntegrationTriggerRun, cursor: &'a str) -> &'a str {
+    if cursor.is_empty() { run.how.cursor_start.as_deref().unwrap_or_default() } else { cursor }
 }
 
 /// The mark a trigger's state is kept under: the routine's last reset, and,
 /// where it sets parameters, watches a state, knows an event by several
-/// fields or calls a tool, what it reads. Another
+/// fields, calls a tool or reads only some fields, what it reads. Another
 /// repository's cursor, or another flight's state, is never read as this
 /// one's: the state starts afresh. One with none of them keeps the mark it always
 /// had, so nothing kept before is lost.
 pub fn state_epoch(run: &IntegrationTriggerRun) -> String {
+    let how = &run.how;
+    // What its manifest lets it read, and asks for beside its words.
+    let picks = (!how.field_allowlist.is_empty() || how.items_key_field.is_some() || !how.json_args.is_empty() || how.cursor_start.is_some()).then(|| serde_json::json!([how.field_allowlist, how.items_key_field, how.json_args, how.cursor_start]));
     if let Some(call) = &run.mcp {
-        let reads = serde_json::json!([run.cursor_epoch, run.params, run.diff_fields, run.items_path, run.dedupe_key, call.server_id, call.tool_name]);
+        let reads = serde_json::json!([run.cursor_epoch, run.params, run.diff_fields, run.items_path, run.dedupe_key, call.server_id, call.tool_name, call.tool_args, picks]);
+        return format!("{}#{}", run.cursor_epoch, sha256_hex(&reads.to_string()));
+    }
+    if let Some(picks) = picks {
+        let reads = serde_json::json!([run.cursor_epoch, run.params, run.diff_fields, run.items_path, run.dedupe_key, picks]);
         return format!("{}#{}", run.cursor_epoch, sha256_hex(&reads.to_string()));
     }
     if run.params.is_empty() && run.diff_fields.is_empty() && !run.dedupe_key.as_deref().is_some_and(pill_proto::is_composite_key) {
@@ -187,8 +222,15 @@ pub enum Taking {
 pub fn pages_by_cursor(run: &IntegrationTriggerRun) -> bool {
     match &run.mcp {
         Some(call) => call.reads_cursor(),
-        None => run.run.argv.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER)),
+        None => run.run.argv.iter().any(|arg| text_reads_cursor(arg)) || run.how.json_args.values().any(pill_proto::integrations_exec::json_reads_cursor),
     }
+}
+
+/// An item with only what its manifest lets be read of it
+/// (`field_allowlist`): taken before its id, its cursor or its state is, so
+/// nothing else of it is ever kept or passed on.
+fn readable(run: &IntegrationTriggerRun, item: serde_json::Value) -> serde_json::Value {
+    if run.how.field_allowlist.is_empty() { item } else { allowed_fields(&item, &run.how.field_allowlist) }
 }
 
 /// What one run read, kept before it is passed on: the events not seen
@@ -201,15 +243,18 @@ pub fn pages_by_cursor(run: &IntegrationTriggerRun) -> bool {
 pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, items: Vec<serde_json::Value>, taking: Taking, now: Millis) -> Result<(Vec<String>, bool), String> {
     let mut lines = Vec::new();
     let mut fresh: Vec<String> = Vec::new();
+    let mut again: Vec<String> = Vec::new();
     let mut cursor: Option<String> = None;
     let opts = cursor_options(run);
     for item in items.into_iter().take(TRIGGER_ITEMS_PER_POLL_MAX) {
+        let item = readable(run, item);
         let event = normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, run.cursor_field.as_deref(), run.dedupe_key.as_deref(), item, now);
         if let Some(at) = event.cursor.as_deref().filter(|c| cursor_ok(c, opts)) {
             cursor = Some(at.to_owned());
         }
         let known = seen_key(&event);
         if fresh.contains(&known) || store.is_seen(key, &known)? {
+            again.push(known);
             continue;
         }
         fresh.push(known);
@@ -222,6 +267,9 @@ pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
         Taking::Priming { settle } => settle || fresh.is_empty(),
     };
     store.record(key, cursor.as_deref(), &fresh, caught_up, now)?;
+    if run.how.is_bound() {
+        store.read_again(key, Kept::Seen, &again.iter().map(String::as_str).collect::<Vec<_>>(), now)?;
+    }
     Ok((if taking == Taking::Live { lines } else { Vec::new() }, caught_up))
 }
 
@@ -266,7 +314,13 @@ pub fn read_state(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Re
 pub(crate) fn state_in(printed: serde_json::Value, run: &IntegrationTriggerRun) -> Result<StateRead, PollMiss> {
     let state = match run.items_path.as_deref() {
         None => printed,
-        Some(path) => at_items_path(printed, path).map_err(PollMiss::Failed)?,
+        Some(path) => {
+            let items = at_items_path(printed, path).map_err(PollMiss::Failed)?;
+            match run.how.items_key_field.as_deref() {
+                Some(name) => keyed(items, path, name).map_err(PollMiss::Failed)?,
+                None => items,
+            }
+        }
     };
     match state {
         serde_json::Value::Object(_) | serde_json::Value::Null => Ok(StateRead::One(state)),
@@ -288,6 +342,9 @@ pub(crate) fn state_in(printed: serde_json::Value, run: &IntegrationTriggerRun) 
 /// Nothing printed says nothing of the state: no item is removed by it, and
 /// a first poll that prints nothing has taken note of nothing, so the next
 /// is still the first.
+/// Where the list holds only the newest (`emit_removed: false`), one that
+/// went off it is no event and stays known, the longest unchanged forgotten
+/// first past [`TRIGGER_SNAPSHOTS_MAX`]: back on the list, it is no new one.
 /// More changes than one poll passes on ([`TRIGGER_ITEMS_PER_POLL_MAX`])
 /// are found again by the next. A change the routine's filter does not
 /// match is kept all the same, and not passed on.
@@ -298,6 +355,11 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
     // what became of it: taking it for an empty one would say each was gone.
     if run.mcp.is_some() && run.items_path.is_none() && matches!(read, StateRead::One(serde_json::Value::Null)) && listed_before() {
         return Err("the tool answered `null` where it gave a list before: nothing is taken as gone".into());
+    }
+    // Nor is it a list with nothing in it, before the first was read: every
+    // item of that would be told as new.
+    if run.mcp.is_some() && run.items_path.is_none() && !primed && run.dedupe_key.is_some() && matches!(read, StateRead::One(serde_json::Value::Null)) {
+        return Ok(Vec::new());
     }
     // Null where a list was: a program that writes an empty one so.
     let read = match read {
@@ -310,6 +372,7 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
     match read {
         StateRead::Nothing => return Ok(Vec::new()),
         StateRead::One(state) => {
+            let state = readable(run, state);
             present.insert(ONE.to_owned());
             things.push((ONE.to_owned(), run.dedupe_key.as_deref().and_then(|path| dedupe_id(&state, path)), state));
         }
@@ -319,6 +382,7 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
             }
             let path = run.dedupe_key.as_deref().ok_or("the poll printed an array, and its trigger names no dedupe_key to tell its items apart")?;
             for (at, item) in items.into_iter().enumerate() {
+                let item = readable(run, item);
                 let id = dedupe_id(&item, path).ok_or_else(|| format!("item {at} of what the poll printed has no `{path}` to tell it apart"))?;
                 let known = id_key(&id);
                 // Listed twice: the first is it.
@@ -341,7 +405,16 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
     };
     let mut room = true;
     let mut gone = Vec::new();
-    for (known, previous) in before.iter().filter(|(known, _)| !present.contains(*known)) {
+    // Off a list of the newest alone: still known, while there is room.
+    let still_known: BTreeSet<String> = if run.how.quiet_removed && listed {
+        let mut off: Vec<String> = store.snapshots_by_age(key)?.into_iter().filter(|known| known != ONE && !present.contains(known)).collect();
+        let over = (off.len() + present.len()).saturating_sub(TRIGGER_SNAPSHOTS_MAX).min(off.len());
+        gone.extend(off.drain(..over));
+        off.into_iter().collect()
+    } else {
+        BTreeSet::new()
+    };
+    for (known, previous) in before.iter().filter(|(known, _)| !present.contains(*known) && !still_known.contains(*known) && !gone.contains(*known)).collect::<Vec<_>>() {
         // What it was before it was a list (or one thing) is no item.
         if primed && listed && known != ONE {
             if !room {
@@ -372,6 +445,9 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
     }
     if !primed || !changed.is_empty() || !gone.is_empty() {
         store.record_snapshots(key, &changed, &gone, now)?;
+    }
+    if run.how.is_bound() {
+        store.read_again(key, Kept::States, &present.iter().map(String::as_str).collect::<Vec<_>>(), now)?;
     }
     Ok(lines)
 }

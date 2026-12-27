@@ -36,12 +36,29 @@ const OFFERED: &str = "integration_subscriptions";
 fn plugins() -> &'static PathBuf {
     static PLUGINS: OnceLock<PathBuf> = OnceLock::new();
     PLUGINS.get_or_init(|| {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
         let root = std::env::temp_dir().join(format!("pill-isb-plugins-{}", std::process::id()));
-        for id in ["github", "wacli", "uber", "agent-browser", "notion", "jira"] {
+        // Each named whole, so the merge train plans this test for a change to
+        // any of them (`RUNTIME_READS`).
+        for (id, from) in [
+            ("github", concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/github/pill-plugin.json")),
+            ("wacli", concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/wacli/pill-plugin.json")),
+            ("uber", concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/uber/pill-plugin.json")),
+            ("agent-browser", concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/agent-browser/pill-plugin.json")),
+            ("notion", concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/notion/pill-plugin.json")),
+            ("jira", concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/integrations/jira/pill-plugin.json")),
+        ] {
             let to = root.join("integrations").join(id);
             std::fs::create_dir_all(&to).unwrap();
-            std::fs::copy(bundled.join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+            std::fs::copy(from, to.join("pill-plugin.json")).unwrap();
+        }
+        // As many whose words a query for GitHub matches as the whole catalog
+        // has, and none of them named by it.
+        for n in 1..=3 {
+            let mut other: Value = serde_json::from_str(&std::fs::read_to_string(root.join("integrations/jira/pill-plugin.json")).unwrap()).unwrap();
+            (other["id"], other["name"]) = (json!(format!("dev.pill.github-helper-{n}")), json!(format!("Helper {n} for GitHub")));
+            let to = root.join("integrations").join(format!("github-helper-{n}"));
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(to.join("pill-plugin.json"), other.to_string()).unwrap();
         }
         // SAFETY (edition 2021: safe): set once, before any hub of this
         // process reads its catalog.
@@ -881,6 +898,12 @@ async fn the_catalog_says_each_integrations_triggers() {
             assert!(said.get("command_args").is_none() && said.get("event_schema").is_none(), "what runs is no caller's business: {said}");
         }
     }
+    // Named whole among more than a few its words match: its own in full, as
+    // it is what was asked for.
+    let several = w.call(&thread, "integration_catalog", json!({ "query": "GitHub" })).await.unwrap();
+    assert!(several["total"].as_u64().unwrap() > 3, "{several}");
+    let triggers = read(&several, "github")["triggers"].as_array().unwrap().clone();
+    assert!(!triggers.is_empty() && triggers.iter().all(|one| one["filter_fields"].is_array() && one["params"].is_object()), "{triggers:?}");
     // A broad listing names them, and says no more of each.
     let listed = w.call(&thread, "integration_catalog", json!({})).await.unwrap();
     assert_eq!(read(&listed, "uber")["triggers"], json!([{ "id": "rides.status_changed", "name": "Ride status changed" }]));

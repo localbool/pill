@@ -907,13 +907,23 @@ struct Watchers {
     by_routine: HashMap<RoutineId, Slot>,
 }
 
+/// The node's triggers' state, and what is still to be taken over in it.
+#[derive(Default)]
+struct TriggersKept {
+    store: Option<Arc<integration_triggers::TriggerStore>>,
+    /// The triggers that go on from another's
+    /// ([`integration_triggers::adopt`]), for as long as no store opened:
+    /// taken over as it does, before anything reads it.
+    owed: Vec<(RoutineId, pill_proto::wire::IntegrationTriggerRun)>,
+}
+
 struct Inner {
     root: PathBuf,
     /// The node's data folder: where integrations and their triggers'
     /// state are kept.
     data: PathBuf,
     /// The triggers' state, opened when a trigger first runs.
-    trigger_store: Mutex<Option<Arc<integration_triggers::TriggerStore>>>,
+    trigger_store: Mutex<TriggersKept>,
     /// Where integrations' MCP servers are hosted, for triggers that call
     /// one's tool ([`RoutineSupervisor::set_mcp_host`]).
     mcp_host: OnceLock<Arc<crate::mcp_host::McpHost>>,
@@ -1040,7 +1050,7 @@ impl RoutineSupervisor {
             inner: Arc::new(Inner {
                 root,
                 data,
-                trigger_store: Mutex::new(None),
+                trigger_store: Mutex::default(),
                 mcp_host: OnceLock::new(),
                 node,
                 config,
@@ -1054,6 +1064,34 @@ impl RoutineSupervisor {
                 slots,
             }),
         }
+    }
+
+    /// Forgets, now and every hour, what triggers keep past what their
+    /// integration's retention gives it
+    /// ([`integration_triggers::TriggerStore::forget_stale`]): one whose
+    /// routine was stopped keeps nothing past it either. Ends with the node.
+    pub fn spawn_trigger_retention(&self) {
+        // Outside a runtime nothing runs, triggers neither.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let inner = Arc::downgrade(&self.inner);
+        runtime.spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(60 * 60));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let Some(inner) = inner.upgrade() else { return };
+                let done = tokio::task::spawn_blocking(move || {
+                    // Nothing was ever kept: no store is made for it.
+                    if !integration_triggers::TriggerStore::path(&inner.data).exists() {
+                        return Ok(0);
+                    }
+                    inner.trigger_store()?.forget_stale(now_ms())
+                });
+                if let Err(why) = done.await.map_err(|err| err.to_string()).and_then(|done| done) {
+                    tracing::warn!("what triggers keep past its time was not forgotten: {why}");
+                }
+            }
+        });
     }
 
     /// The host of this node's MCP servers, whose sessions triggers that call
@@ -1157,13 +1195,12 @@ impl RoutineSupervisor {
         futures::future::join_all(stopping).await;
         // What a trigger goes on from is taken over before any starts: the
         // watcher it was kept for may start again on another trigger here.
-        for (routine, spec) in wanted.iter().filter(|(routine, _)| !held.by_routine.contains_key(*routine)) {
-            if let Some(run) = spec.integration.as_ref().filter(|run| !run.adopt.is_empty())
-                && let Err(why) = self.inner.trigger_store().and_then(|store| integration_triggers::adopt(&store, routine.as_str(), run, now_ms()))
-            {
-                tracing::warn!(routine = %routine, "what a trigger kept could not be taken over; it starts afresh: {why}");
-            }
-        }
+        let adopting = wanted
+            .iter()
+            .filter(|(routine, _)| !held.by_routine.contains_key(*routine))
+            .filter_map(|(routine, spec)| spec.integration.as_ref().filter(|run| !run.adopt.is_empty()).map(|run| (routine.clone(), run.clone())))
+            .collect();
+        self.inner.take_over(adopting, |routine| held.by_routine.contains_key(routine));
         for (routine, spec) in wanted {
             if held.by_routine.contains_key(&routine) {
                 continue;
@@ -1561,16 +1598,42 @@ impl Inner {
     /// The node's triggers' state, opened once (state unused for long
     /// forgotten as it is); tried again after a failure.
     fn trigger_store(&self) -> Result<Arc<integration_triggers::TriggerStore>, String> {
-        let mut held = self.trigger_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(store) = held.as_ref() {
-            return Ok(store.clone());
+        self.trigger_store_in(&mut self.trigger_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    fn trigger_store_in(&self, held: &mut TriggersKept) -> Result<Arc<integration_triggers::TriggerStore>, String> {
+        let store = match &held.store {
+            Some(store) => store.clone(),
+            None => {
+                let store = Arc::new(integration_triggers::TriggerStore::open(&self.data)?);
+                if let Err(why) = store.prune_unused(now_ms()) {
+                    tracing::warn!("triggers' state unused for long was not forgotten: {why}");
+                }
+                held.store = Some(store.clone());
+                store
+            }
+        };
+        for (routine, run) in held.owed.drain(..) {
+            if let Err(why) = integration_triggers::adopt(&store, routine.as_str(), &run, now_ms()) {
+                tracing::warn!(routine = %routine, "what a trigger kept could not be taken over; it starts afresh: {why}");
+            }
         }
-        let store = Arc::new(integration_triggers::TriggerStore::open(&self.data)?);
-        if let Err(why) = store.prune_unused(now_ms()) {
-            tracing::warn!("triggers' state unused for long was not forgotten: {why}");
-        }
-        *held = Some(store.clone());
         Ok(store)
+    }
+
+    /// What the triggers about to start (`starting`) go on from is taken
+    /// over, now or as the store opens; one owed since before only where it
+    /// still `runs`.
+    fn take_over(&self, starting: Vec<(RoutineId, pill_proto::wire::IntegrationTriggerRun)>, runs: impl Fn(&RoutineId) -> bool) {
+        let mut held = self.trigger_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.owed.retain(|(routine, _)| runs(routine));
+        if starting.is_empty() {
+            return;
+        }
+        held.owed.extend(starting);
+        if let Err(why) = self.trigger_store_in(&mut held) {
+            tracing::warn!("what a trigger kept is taken over once its store opens: {why}");
+        }
     }
 
     fn mcp_host(&self) -> Option<Arc<crate::mcp_host::McpHost>> {

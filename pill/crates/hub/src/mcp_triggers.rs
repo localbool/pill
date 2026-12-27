@@ -11,7 +11,11 @@
 //! - **The node's own engine** (`pill_trigger_engine`): the same store of
 //!   cursors, seen items and last states (`<data>/integration_triggers.db`,
 //!   `0600`, never through a link), the same reading of an answer, the same
-//!   backing off and parking.
+//!   backing off and parking. A store that cannot be opened is tried again
+//!   for as long as its trigger runs ([`opened`]).
+//! - **One server never holds up the rest.** At most [`POLLS_AT_ONCE`] polls
+//!   are made at once, and [`POLLS_AT_ONCE_PER_SERVER`] of one server's,
+//!   whichever profile's: one that hangs keeps only its own waiting.
 //! - **Called as a thread's call is** ([`crate::mcp_proxy`]): the profile's
 //!   server and sign-in read afresh at every poll ([`McpHub::poll_plan`]),
 //!   the sign-in renewed through the same one-at-a-time lock and only ever
@@ -27,6 +31,7 @@
 //!   it before it is read, and again once read out of a text.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,7 +40,7 @@ use std::time::Duration;
 use pill_proto::integrations_exec::{check_polled_tool, McpPollRun, EXEC_OUTPUT_MOST};
 use pill_proto::wire::{IntegrationTriggerRun, RoutineWatchEventFrame, RoutineWatchSpec, RoutineWatchStateFrame};
 use pill_proto::{debounce_or_default, truncate_utf8, Millis, RoutineId, RoutineWatchReport, ROUTINE_ERROR_MAX, TRIGGER_POLL_LEAST_SECS, TRIGGER_POLL_TIMEOUT_MS};
-use pill_trigger_engine::{adopt, begin, check_run, poll_until, take_tool_result, tool_args_of, Batch, Pace, PollMiss, Poller, PollerState, TriggerKey, TriggerStore, SHARED_GATHER};
+use pill_trigger_engine::{adopt, begin, check_run, poll_until, poll_wait, take_tool_result, tool_args_of, withheld, Batch, Pace, PollMiss, Poller, PollerState, TriggerKey, TriggerStore, SHARED_GATHER};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinHandle;
@@ -52,25 +57,116 @@ use crate::routines::Msg;
 const SESSION_MOST: Duration = Duration::from_secs(10 * 60);
 /// The most polls of hosted servers made at once, over every trigger.
 const POLLS_AT_ONCE: usize = 16;
+/// The most of them made of one server at once, over every profile.
+const POLLS_AT_ONCE_PER_SERVER: usize = 4;
 
 /// What a trigger's poll is given up on for: the server asked the person.
 const ASKED_THE_PERSON: &str = "its server asked for the person's answer, and a trigger's poll has nobody to give it";
 
 /// The hub's own triggers, as they run.
 pub(crate) struct McpTriggers {
-    data: PathBuf,
-    /// Opened when a trigger first runs; tried again after a failure.
-    store: Mutex<Option<Arc<TriggerStore>>>,
+    kept: Arc<Kept>,
     mcp: Arc<McpHub>,
     clock: Arc<dyn Clock>,
     tx: mpsc::UnboundedSender<Msg>,
     running: HashMap<RoutineId, Running>,
     at_once: Arc<Semaphore>,
+    /// Each polled server's own share of them ([`server_of`]).
+    per_server: HashMap<(String, String), Arc<Semaphore>>,
     /// The last instance given out: larger each time, over restarts too.
     last_instance: u64,
     /// The least a poll waits between two ([`TRIGGER_POLL_LEAST_SECS`];
     /// shorter in tests).
     poll_least: Duration,
+}
+
+/// What the hub's triggers keep, and where.
+struct Kept {
+    data: PathBuf,
+    clock: Arc<dyn Clock>,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    /// Opened when a trigger first runs; tried again after a failure.
+    store: Option<Arc<TriggerStore>>,
+    /// The triggers that go on from another's ([`adopt`]), for as long as no
+    /// store opened: taken over as it does, before anything reads it.
+    owed: Vec<(RoutineId, IntegrationTriggerRun)>,
+}
+
+impl Kept {
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn store(&self) -> Result<Arc<TriggerStore>, String> {
+        self.store_in(&mut self.held())
+    }
+
+    fn store_in(&self, held: &mut Held) -> Result<Arc<TriggerStore>, String> {
+        let store = match &held.store {
+            Some(store) => store.clone(),
+            None => {
+                let store = Arc::new(TriggerStore::open(&self.data)?);
+                if let Err(why) = store.prune_unused(self.clock.now()) {
+                    eprintln!("pill-hub: triggers' state unused for long was not forgotten: {why}");
+                }
+                held.store = Some(store.clone());
+                store
+            }
+        };
+        for (routine, run) in held.owed.drain(..) {
+            if let Err(why) = adopt(&store, routine.as_str(), &run, self.clock.now()) {
+                eprintln!("pill-hub: what a trigger kept could not be taken over; it starts afresh: {why}");
+            }
+        }
+        Ok(store)
+    }
+
+    /// What the triggers about to start (`starting`) go on from is taken
+    /// over, now or as the store opens; one owed since before only where it
+    /// still `runs`.
+    fn take_over(&self, starting: Vec<(RoutineId, IntegrationTriggerRun)>, runs: impl Fn(&RoutineId) -> bool) {
+        let mut held = self.held();
+        held.owed.retain(|(routine, _)| runs(routine));
+        if starting.is_empty() {
+            return;
+        }
+        held.owed.extend(starting);
+        if let Err(why) = self.store_in(&mut held) {
+            eprintln!("pill-hub: what a trigger kept is taken over once its store opens: {why}");
+        }
+    }
+}
+
+/// The store, once it opens: tried again as a poll that fails is, saying so
+/// each time, but never parked. It is this machine's own (a full disk, a file
+/// held elsewhere), and nobody else is asked anything. None once `stopped`.
+async fn opened(kept: &Arc<Kept>, says: &Says, interval: Duration, backoff: &(dyn Fn(u32) -> Duration + Send + Sync), stopped: &mut (impl Future<Output = ()> + Unpin)) -> Option<Arc<TriggerStore>> {
+    let mut attempt = 0;
+    loop {
+        let opening = kept.clone();
+        let why = match tokio::task::spawn_blocking(move || opening.store()).await {
+            Ok(Ok(store)) => return Some(store),
+            Ok(Err(why)) => why,
+            Err(_) => "the trigger's state could not be opened".to_owned(),
+        };
+        attempt += 1;
+        says.state(RoutineWatchReport::Failed { node: hub_trigger_host(), error: error_text(&why), parked: false }, false);
+        tokio::select! {
+            biased;
+            () = &mut *stopped => return None,
+            () = tokio::time::sleep(poll_wait(backoff, attempt, interval, "")) => {}
+        }
+    }
+}
+
+/// The server a trigger polls: its integration and which of its servers, so
+/// that every profile of one is held to one share.
+fn server_of(run: &IntegrationTriggerRun) -> (String, String) {
+    (run.integration_id.clone(), run.mcp.as_ref().and_then(|call| call.server_id.clone()).unwrap_or_else(|| "default".to_owned()))
 }
 
 /// One trigger as it runs, or as it was refused.
@@ -118,20 +214,8 @@ fn error_text(text: &str) -> String {
 
 impl McpTriggers {
     pub(crate) fn new(data: &Path, mcp: Arc<McpHub>, clock: Arc<dyn Clock>, tx: mpsc::UnboundedSender<Msg>) -> McpTriggers {
-        McpTriggers { data: data.to_path_buf(), store: Mutex::default(), mcp, clock, tx, running: HashMap::new(), at_once: Arc::new(Semaphore::new(POLLS_AT_ONCE)), last_instance: 0, poll_least: Duration::from_secs(TRIGGER_POLL_LEAST_SECS) }
-    }
-
-    fn store(&self) -> Result<Arc<TriggerStore>, String> {
-        let mut held = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(store) = held.as_ref() {
-            return Ok(store.clone());
-        }
-        let store = Arc::new(TriggerStore::open(&self.data)?);
-        if let Err(why) = store.prune_unused(self.clock.now()) {
-            eprintln!("pill-hub: triggers' state unused for long was not forgotten: {why}");
-        }
-        *held = Some(store.clone());
-        Ok(store)
+        let kept = Arc::new(Kept { data: data.to_path_buf(), clock: clock.clone(), held: Mutex::default() });
+        McpTriggers { kept, mcp, clock, tx, running: HashMap::new(), at_once: Arc::new(Semaphore::new(POLLS_AT_ONCE)), per_server: HashMap::new(), last_instance: 0, poll_least: Duration::from_secs(TRIGGER_POLL_LEAST_SECS) }
     }
 
     /// By the machine's own clock, whatever the hub's: a line is taken once
@@ -160,11 +244,10 @@ impl McpTriggers {
         let starting: Vec<(String, RoutineWatchSpec)> = wanted.into_iter().filter(|(id, _)| !self.running.contains_key(id)).map(|(_, one)| one).collect();
         // What a trigger goes on from is taken over before any starts: the
         // one it was kept for may start again on another trigger.
-        for run in starting.iter().filter_map(|(_, spec)| spec.integration.as_ref().filter(|run| !run.adopt.is_empty()).map(|run| (&spec.routine, run))) {
-            if let Err(why) = self.store().and_then(|store| adopt(&store, run.0.as_str(), run.1, self.clock.now())) {
-                eprintln!("pill-hub: what a trigger kept could not be taken over; it starts afresh: {why}");
-            }
-        }
+        let adopting = starting.iter().filter_map(|(_, spec)| spec.integration.as_ref().filter(|run| !run.adopt.is_empty()).map(|run| (spec.routine.clone(), run.clone()))).collect();
+        self.kept.take_over(adopting, |routine| self.running.contains_key(routine));
+        // A server nobody polls now has no share to keep.
+        self.per_server.retain(|_, share| Arc::strong_count(share) > 1);
         for (key, spec) in starting {
             let says = Says { tx: self.tx.clone(), clock: self.clock.clone(), routine: spec.routine.clone(), fingerprint: spec.fingerprint.clone(), instance: self.next_instance() };
             let id = spec.routine.clone();
@@ -179,27 +262,31 @@ impl McpTriggers {
         }
     }
 
-    fn start(&self, spec: RoutineWatchSpec, says: Says) -> Result<(oneshot::Sender<()>, JoinHandle<()>), String> {
+    fn start(&mut self, spec: RoutineWatchSpec, says: Says) -> Result<(oneshot::Sender<()>, JoinHandle<()>), String> {
         let run = spec.integration.ok_or("no integration trigger to run")?;
         if run.mcp.is_none() {
             return Err("only a trigger that polls an MCP server's tool runs in the hub".into());
         }
         check_run(&run)?;
-        let store = self.store()?;
+        let kept = self.kept.clone();
+        let its_server = self.per_server.entry(server_of(&run)).or_insert_with(|| Arc::new(Semaphore::new(POLLS_AT_ONCE_PER_SERVER))).clone();
         let interval = Duration::from_secs(run.poll_interval_secs).max(self.poll_least);
         let batch = if run.shared { Batch::whole(SHARED_GATHER) } else { Batch::new(Duration::from_millis(debounce_or_default(Some(spec.debounce_ms))), spec.coalesce) };
         let key = TriggerKey::of(spec.routine.as_str(), &run);
-        let mut poller = HubPoller { mcp: self.mcp.clone(), clock: self.clock.clone(), at_once: self.at_once.clone(), store, key, run, says: says.clone(), seq: 0, session: None };
+        let (mcp, clock, at_once) = (self.mcp.clone(), self.clock.clone(), self.at_once.clone());
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             // Let go with no word, it is aborted ([`Running`]).
-            let stopped = Box::pin(async move {
+            let mut stopped = Box::pin(async move {
                 if stopped.await.is_err() {
                     std::future::pending::<()>().await;
                 }
             });
             let backoff = |attempt: u32| Duration::from_millis(u64::try_from(pill_proto::watch_backoff(attempt)).unwrap_or_default());
-            poll_until(&mut poller, Pace { interval, every: interval, backoff: &backoff }, batch, stopped).await;
+            if let Some(store) = opened(&kept, &says, interval, &backoff, &mut stopped).await {
+                let mut poller = HubPoller { mcp, clock, its_server, at_once, store, key, run, says: says.clone(), seq: 0, session: None };
+                poll_until(&mut poller, Pace { interval, every: interval, backoff: &backoff }, batch, stopped).await;
+            }
             says.state(RoutineWatchReport::Stopped { reason: None }, false);
         });
         Ok((stop, task))
@@ -207,7 +294,7 @@ impl McpTriggers {
 
     /// Forgets what was kept for a routine that is gone.
     pub(crate) fn forget(&self, routine: &RoutineId) {
-        if let Err(why) = self.store().and_then(|store| store.clear_routine(routine.as_str())) {
+        if let Err(why) = self.kept.store().and_then(|store| store.clear_routine(routine.as_str())) {
             eprintln!("pill-hub: what a removed routine's trigger kept was not forgotten: {why}");
         }
     }
@@ -225,6 +312,7 @@ fn restart_key(spec: &RoutineWatchSpec) -> String {
 struct HubPoller {
     mcp: Arc<McpHub>,
     clock: Arc<dyn Clock>,
+    its_server: Arc<Semaphore>,
     at_once: Arc<Semaphore>,
     store: Arc<TriggerStore>,
     key: TriggerKey,
@@ -239,6 +327,9 @@ impl Poller for HubPoller {
         let now: Millis = self.clock.now();
         let began = begin(&self.store, &self.key, &self.run, primed_polls, now)?;
         let args = tool_args_of(&self.run, began.cursor()).map_err(PollMiss::Failed)?;
+        // Its server's share first: one waiting on a server that hangs holds
+        // nothing another's needs.
+        let _its = self.its_server.clone().acquire_owned().await.map_err(|_| PollMiss::Failed("the hub is stopping".into()))?;
         let _one = self.at_once.clone().acquire_owned().await.map_err(|_| PollMiss::Failed("the hub is stopping".into()))?;
         let deadline = Instant::now() + Duration::from_millis(TRIGGER_POLL_TIMEOUT_MS);
         let answered = call_tool(&self.mcp, &self.run, &args, &mut self.session, deadline).await;
@@ -250,7 +341,7 @@ impl Poller for HubPoller {
                 if !matches!(miss, PollMiss::RateLimited(_)) {
                     self.session = None;
                 }
-                return Err(miss);
+                return Err(withheld(&self.run, miss));
             }
         };
         take_tool_result(&self.store, &self.key, &self.run, &began, &result, &|value| crate::remote_mcp::scrub_secrets(value, &secrets), now)
@@ -525,6 +616,8 @@ mod tests {
     use pill_proto::NormalizedTriggerEvent;
 
     const URL: &str = "https://mcp.betterstack.com";
+    /// Another hosted integration's server (Linear's).
+    const ELSEWHERE: &str = "https://mcp.linear.app/mcp";
     const TOKENS_AT: &str = "https://auth.example.com/token";
     const TOKEN: &str = "at-live-0123456789abcdef";
     const SOON: Duration = Duration::from_secs(20);
@@ -540,6 +633,8 @@ mod tests {
         seen: Mutex<Vec<HttpRequest>>,
         /// Tokens it takes; none: any.
         takes: Mutex<Option<String>>,
+        /// Never answers a call at [`URL`]; [`ELSEWHERE`] does.
+        hangs: AtomicBool,
     }
 
     fn answer(status: u16, headers: &[(&str, &str)], body: Value) -> HttpResponse {
@@ -561,7 +656,7 @@ mod tests {
     impl Server {
         fn new(tool: impl Fn(u32) -> HttpResponse + Send + Sync + 'static) -> Arc<Server> {
             let tools = json!([{ "name": "monitor", "annotations": { "readOnlyHint": true } }, { "name": "create_monitor" }]);
-            Arc::new(Server { tools: Mutex::new(tools), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default() })
+            Arc::new(Server { tools: Mutex::new(tools), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false) })
         }
 
         fn methods(&self) -> Vec<String> {
@@ -583,11 +678,14 @@ mod tests {
             if request.url == TOKENS_AT {
                 return Ok(answer(200, &[], json!({ "access_token": "at-renewed-0123456789", "token_type": "Bearer", "refresh_token": "rt-2", "expires_in": 3600 })));
             }
-            assert_eq!(request.url, URL, "only ever its own server");
+            assert!([URL, ELSEWHERE].contains(&request.url.as_str()), "only ever its own server: {}", request.url);
             if self.takes.lock().unwrap().as_ref().is_some_and(|token| request.header("authorization") != Some(format!("Bearer {token}").as_str())) {
                 return Ok(answer(401, &[], Value::Null));
             }
             let Ok(body) = serde_json::from_slice::<Value>(&request.body) else { return Ok(answer(200, &[], Value::Null)) };
+            if self.hangs.load(Ordering::SeqCst) && request.url == URL && body["method"] == "tools/call" {
+                std::future::pending::<()>().await;
+            }
             let mut response = match body["method"].as_str().unwrap_or_default() {
                 "initialize" => answer(200, &[("mcp-session-id", "s-1")], json!({ "jsonrpc": "2.0", "id": null, "result": { "protocolVersion": "2025-06-18", "capabilities": {} } })),
                 "tools/list" => ok(json!({ "tools": self.tools.lock().unwrap().clone() })),
@@ -676,6 +774,7 @@ mod tests {
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: Some(McpPollRun { tool_name: "monitor".into(), tool_args: json!({ "id": "{param:monitor}" }).as_object().unwrap().clone(), ..McpPollRun::default() }),
+            how: Default::default(),
         };
         RoutineWatchSpec { routine: routine.parse().unwrap(), script: RoutineWatchSpec::trigger_placeholder(), fingerprint: "f".into(), content_sha256: None, debounce_ms: 1_000, coalesce: true, env: BTreeMap::new(), restart_nonce: 0, integration: Some(run) }
     }
@@ -765,7 +864,7 @@ mod tests {
         b.triggers.sync(Vec::new()).await;
         b.triggers.forget(&RTN.parse().unwrap());
         let key = TriggerKey::of(RTN, spec(RTN).integration.as_ref().unwrap());
-        assert_eq!(b.triggers.store().unwrap().kept_epoch(&key).unwrap(), None);
+        assert_eq!(b.triggers.kept.store().unwrap().kept_epoch(&key).unwrap(), None);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
@@ -911,7 +1010,7 @@ mod tests {
         let events = b.events().await;
         assert!(!serde_json::to_string(&events).unwrap().contains(TOKEN), "{events:?}");
         let key = TriggerKey::of(RTN, spec(RTN).integration.as_ref().unwrap());
-        assert!(!format!("{:?}", b.triggers.store().unwrap().snapshots(&key).unwrap()).contains(TOKEN));
+        assert!(!format!("{:?}", b.triggers.kept.store().unwrap().snapshots(&key).unwrap()).contains(TOKEN));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
@@ -929,6 +1028,85 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(server.count("tools/call"), polled);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hosted server that hangs keeps its own triggers waiting, whichever
+    /// profile's they are, and nobody else's: those past its share hold none
+    /// of the hub's.
+    #[tokio::test]
+    async fn a_server_that_hangs_holds_up_no_other() {
+        let server = Server::new(|_| ok(record("up")));
+        server.hangs.store(true, Ordering::SeqCst);
+        let mut b = bench("hung", &server).await;
+        let profile = applied(&b.record, &b.owner, "profile", json!({ "integration_id": "better-stack", "name": "default", "slug": "default" })).await;
+        applied(&b.record, &b.owner, "connect", json!({ "integration_id": "linear" })).await;
+        let tokens = RemoteMcpTokenStore::new(b.keys.clone());
+        tokens.save(&token_key("better-stack", Some(&profile)), &signed_in("at-profile-0123456789"), 1).unwrap();
+        let mut its_own = signed_in("at-linear-0123456789");
+        its_own.resource = ELSEWHERE.into();
+        tokens.save(&token_key("linear", None), &its_own, 1).unwrap();
+        // More than the hub polls at once, on two profiles of it by turns.
+        let mut watches: Vec<RoutineWatchSpec> = (0..POLLS_AT_ONCE + 4)
+            .map(|n| {
+                let mut one = spec(&format!("rtn_01ARZ3NDEKTSV4RRFFQ69G5G{n:02}"));
+                one.integration.as_mut().unwrap().mcp.as_mut().unwrap().profile = (n % 2 == 1).then(|| profile.parse().unwrap());
+                one
+            })
+            .collect();
+        b.triggers.sync(watches.clone()).await;
+        eventually("its share of them hangs", || server.count("tools/call") == POLLS_AT_ONCE_PER_SERVER).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!((server.count("tools/call"), b.triggers.at_once.available_permits()), (POLLS_AT_ONCE_PER_SERVER, POLLS_AT_ONCE - POLLS_AT_ONCE_PER_SERVER), "the rest wait, holding none of the hub's");
+
+        let mut other = spec(RTN);
+        let run = other.integration.as_mut().unwrap();
+        (run.run.integration_id, run.integration_id) = ("linear".into(), "linear".into());
+        watches.push(other);
+        b.triggers.sync(watches).await;
+        b.until("the other server's runs", |msg| matches!(msg, Msg::WatchState(_, frame) if frame.routine.as_str() == RTN && running(&frame.report)).then_some(())).await;
+        // None of it polled, no share of it is kept.
+        b.triggers.sync(Vec::new()).await;
+        b.triggers.sync(Vec::new()).await;
+        assert!(b.triggers.per_server.is_empty() && b.triggers.at_once.available_permits() == POLLS_AT_ONCE);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// A store that cannot be opened is tried again though nothing about its
+    /// trigger changes, and what the trigger goes on from is taken over once
+    /// it opens. Stopped meanwhile, it says so.
+    #[tokio::test]
+    async fn a_store_that_does_not_open_is_tried_again() {
+        const WAS: &str = "rtn_01ARZ3NDEKTSV4RRFFQ69G5F02";
+        let server = Server::new(|_| ok(record("down")));
+        let mut b = bench("store", &server).await;
+        // Kept under another routine: it was up.
+        let was = spec(WAS).integration.unwrap();
+        let key = TriggerKey::of(WAS, &was);
+        let store = TriggerStore::open(&b.dir).unwrap();
+        let now = b.triggers.clock.now();
+        let began = begin(&store, &key, &was, 0, now).unwrap();
+        take_tool_result(&store, &key, &was, &began, &record("up"), &|_| {}, now).unwrap();
+        drop(store);
+        let (at, aside) = (TriggerStore::path(&b.dir), b.dir.join("aside.db"));
+        std::fs::rename(&at, &aside).unwrap();
+        std::fs::create_dir(&at).unwrap();
+
+        let mut goes_on = spec(RTN);
+        goes_on.integration.as_mut().unwrap().adopt = vec![serde_json::from_value(json!({ "routine": WAS, "profile_id": "default", "cursor_epoch": "" })).unwrap()];
+        b.triggers.sync(vec![goes_on.clone()]).await;
+        b.report("it fails", |r| matches!(r, RoutineWatchReport::Failed { parked: false, .. })).await;
+        b.triggers.sync(Vec::new()).await;
+        b.report("it stopped", |r| matches!(r, RoutineWatchReport::Stopped { .. })).await;
+        b.triggers.sync(vec![goes_on]).await;
+        b.report("it fails again", |r| matches!(r, RoutineWatchReport::Failed { parked: false, .. })).await;
+        assert_eq!(server.count("tools/call"), 0, "nothing is asked with nowhere to keep it");
+
+        std::fs::remove_dir(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        b.report("it runs, told nothing more", running).await;
+        let events = b.events().await;
+        assert_eq!(events[0].payload["previous"], json!({ "status": "up" }), "from where the other left off");
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[test]

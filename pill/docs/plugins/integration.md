@@ -2475,6 +2475,7 @@ Rules:
   value at the path must be an array of objects. If the path is missing,
   is not an array, or holds anything other than objects, the poll fails
   and its cursor does not move. Empty output counts as no events.
+  (With `diff_fields`, it may hold a map instead: `items_key_field`, below.)
 - Without `items_path`, the old rules apply exactly. Leaving both fields
   out keeps a manifest's behaviour, and its wire form, exactly as before.
 - Each poll reads at most 256 items of its page, starting from the
@@ -2535,6 +2536,86 @@ so a sign-in or network error is never read as quiet. `poll` only: a
 ```json
 "empty_exit": { "code": 1, "stderr_contains": "No result found" }
 ```
+
+### How an answer is read: exit codes, empty output
+
+A poll that ends with 0 printed its answer. Two fields cover a program that says
+so another way (`empty_exit` covers one that found nothing and ends with another
+code):
+
+| Field | Meaning |
+| --- | --- |
+| `accepted_exit_codes` | Up to 8 codes, 1 to 255, its program may end with and still have printed its answer: `bao status` ends with 2 for a sealed vault, and prints the same JSON. It counts only when what it printed is one whole JSON object or array. Anything else is still a failure. |
+| `empty_stdout` | Up to 4 texts it prints, whole, when it found nothing and ends with 0: `""` for nothing at all, else its words (`"No workflow runs found"`). Read as an empty list, so a first poll of one is a baseline and what comes next is new. Without it, blank output says nothing of a state, and words are a failure. |
+
+Both are a `poll`'s alone.
+
+### What may be kept: `field_allowlist` and `retention`
+
+An answer can hold a secret, or data its provider lets nobody keep. With
+`field_allowlist`, only the fields it names are read, and the rest goes before
+anything is kept, compared or passed on:
+
+```json
+"field_allowlist": ["id", "name", "status", "spec.name", "domains.name"]
+```
+
+- Up to 64 dotted paths. A field named is kept whole. A path goes through each
+  item of a list on its way (`domains.name` keeps each domain's name alone).
+- It names every field the trigger reads: `cursor_field`, `dedupe_key`,
+  `diff_fields`, and what `filter_fields` read of an item (`snapshot.<path>`).
+  The manifest is refused otherwise.
+- Why a poll failed then says nothing the program or server said: not its output,
+  its error output, a tool's `isError` text or its `error_field`, for any of them
+  may hold another field. It keeps the exit code, and how long it was told to
+  wait. Run the command yourself to read the rest.
+
+A trigger keeps cursors, the ids it has seen and the fields it watches, on the
+machine that runs it (a hosted server's in the hub). An integration's
+[`retention`](#retention) holds for those too. With `derived_max_days`,
+what was not read again within that many days is forgotten, whether or not the
+trigger still runs. With `purge_on_disconnect`, all of it goes when the profile
+is disconnected, removed or signed out; a machine that is away then is asked once
+it is back.
+
+### Values within a query or a JSON argument
+
+A value put into a query's text could end its string and add to the query. Write
+where it goes so that it cannot:
+
+| Placeholder | Becomes |
+| --- | --- |
+| `{quoted:<name>}` | The value as a double-quoted literal, its `"` and `\` escaped. For GraphQL, GROQ and KQL. |
+| `{sql:<name>}` | The value as a single-quoted literal. For SQL and HogQL, whose dialects escape apart: a value with a `'` or a `\` is refused. |
+| `{json:<name>}` | One of the trigger's `json_args`, filled and written as one JSON word. |
+
+```json
+"command_args": ["api", "listSiteDeploys", "--data", "{json:body}"],
+"json_args": { "body": { "site_id": "{param:site}", "per_page": 50 } }
+```
+
+```json
+"command_args": ["documents", "query", "*[_type == {quoted:type} && _updatedAt > {quoted:cursor}] | order(_updatedAt asc)"],
+"cursor_start": "1970-01-01T00:00:00Z"
+```
+
+- `cursor` names the cursor; no parameter may be called that beside these.
+- `{quoted:...}` and `{sql:...}` bring their own quotes: they stand outside every
+  string of the query, and touch no quote, letter, `@` or other placeholder. A
+  query that uses them holds no block string (`"""`) or `/*` comment, and fills
+  nothing as plain text beside them: not `{cursor}`, nor a `string` parameter as
+  `{param:<name>}`. They work in `command_args`, in `json_args` and in an `mcp_poll`'s `tool_args`.
+- A parameter within a query in `command_args` is `required`: the query would go
+  whole without it. So is `cursor_start`, what the cursor is until there is one,
+  when a query there reads `{quoted:cursor}`.
+- `json_args` hold up to 4 objects or arrays, a `poll`'s alone, filled exactly as
+  [`tool_args`](#polling-an-mcp-tool-mcp_poll) are: a value keeps its type, and
+  one whose parameter is not set is left out with its name.
+- `{json:<name>}` is a word of its own or a flag's whole value
+  (`--data={json:body}`).
+
+A machine on an older Pill is never sent a trigger that uses any of these three
+sections: the trigger waits, and says to update it.
 
 ### Parameters: `params`
 
@@ -2654,9 +2735,20 @@ passes on an event only when one of those fields changes:
   happened to each: `changed`; `added`, for one not listed before (`previous`
   is null); or `removed`, for one no longer listed (`current` and `snapshot`
   are null, `previous` is what it was). A command that lists only the newest
-  few drops old items as new ones come, and each is a `removed` event: filter
-  them out with `change` (`not_eq` `removed`), or list everything. An object is
-  always `changed`.
+  few drops old items as new ones come, and each is a `removed` event. Set
+  `"emit_removed": false` for such a list: one that goes off it is no event, and
+  stays known, so it is no `added` one if it comes back. Leave it on where
+  leaving the list means something (an open pull request that was closed), and
+  let a listener filter on `change` (`not_eq` `removed`). An object is always
+  `changed`.
+- **A `removed` event has only `previous`.** A filter on `current.<field>` or
+  `snapshot.<path>` therefore passes on additions and changes and never a
+  removal. To let a listener pick removals too, watch the field it would pick by
+  (`diff_fields`) and name `previous.<field>` in `filter_fields`.
+- **A map of items.** Where `items_path` holds an object whose values are the
+  items (`{"Peer": {"<key>": {...}}}`), `items_key_field` names the field each
+  is given its key as (`"items_key_field": "peer_key"`). An item that has a field
+  of that name already fails the poll.
 - **Choose fields that hold still.** A countdown, a position or a timestamp
   is a change at every poll.
 - **Filters** read that payload: `change`, `changed_fields` (with `contains`),
@@ -2789,9 +2881,6 @@ keeps one session of its own, which ends as soon as a thread opens one, so a
 server that allows a single session at a time stays the threads'. A
 `remote_mcp` server's runs in the hub, under the profile's own sign-in, renewed
 as a thread's is.
-
-Not with `retention`, yet: what a trigger keeps between polls is not purged by
-it, so a manifest that has both is refused.
 
 A hub offers this by the product feature `integration_mcp_triggers`, which no hub
 does yet unless told to by name (`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
@@ -3482,7 +3571,7 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   foreignObject, event handler, link (`href`), `url(` or `javascript:`. The machine
   sends its text with the manifest; the hub checks it again and keeps it
   with what it added (an icon changed later shows once the plugin is
-  removed and added again). Screens draw only its plain shapes (paths,
+  updated, or removed and added again). Screens draw only its plain shapes (paths,
   circles, rectangles, lines, polygons and groups), painted `none`,
   `currentColor` (the text's colour, so a black mark reads in Dark and
   Light alike) or the brand's own colours as hex (`#F38020`) or numeric
@@ -3551,7 +3640,49 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   (`standard` where it names none), so access can be given at once.
 - **The hub keeps what passed.** The text checked when it was added is
   what every run is planned from: an edit to the file afterwards changes
-  nothing. To use an edited file, remove the plugin and add it again.
+  nothing until the plugin is updated, or removed and added again.
+- **Updating it in place** (`integration.plugin_update`, with the
+  `plugin`'s id and the `manifest_sha256` its check answered) puts an
+  approved plugin's edited file in force and keeps its connection,
+  profiles, access, Allow once grants and secrets. The owner's alone, from
+  a paired device as an approval is; no agent has a tool for it, and
+  Settings has no button for it yet.
+  - **What was seen is what is used.** `integration.plugin_check` of an
+    approved plugin's own file answers `update` too: the hash in force
+    (`installed_sha256`), what the file changes of it (`changes`), and why
+    it would be refused, if it would (`refused`, never said to an agent).
+    The update reads the file once more, from the machine and path it was
+    added from alone, and keeps the very text it hashed: a hash that is not
+    the one given, a link that leads to another folder, or another id is
+    refused. As with an approval, the package's own scripts are pinned by
+    their folder, not by hash.
+  - **What changed**, in the check and in the update's answer, is a list of
+    `{ what, added, removed }`: `program` (with its fixed arguments),
+    `server`, `network`, `other_machines`, `helpers`, `files`, `levels`,
+    `level_commands`, `blocked` (a line removed is allowed from now on),
+    `triggers`, `install`, `variables`, `more_variables`,
+    `secret_variables`, `setup` and `sign_ins`; anything else is named by
+    its place alone, under `other` (`agent_hints.safety_notes`).
+  - **Held to a new plugin's checks**, and refused where what is kept would
+    no longer mean what it did: how it runs (`runtime.mode`); and for the
+    profiles it has, the way in each uses (its flow, OAuth client,
+    addresses and scopes), a secret's name, variable or kind, a field's
+    type, variable or the value it is left to, a hosted server's address,
+    and how profiles are kept apart (`isolation`, their folders' variables
+    and paths). The refusal names each. Remove the plugin, then add it
+    again. One in test, or that no longer passes its checks, is not
+    updated either.
+  - **Levels are never raised.** One no longer offered holds every
+    profile, access and grant above it down to the most offered below it,
+    as a built-in's new release does, and offering it again gives it back
+    to nobody.
+  - **At once, or not at all.** If the hub cannot keep it or the record
+    does not take it, the old one stays in force. Updated, its MCP
+    servers' sessions end and open again from the new manifest, and
+    routines and subscriptions on its triggers run as it says now; one
+    whose trigger is gone waits, or ends, and says why. A new pinned
+    version (`install`) is not installed by the update: run its install
+    (`integration.install`) again on its machine.
 - **Approving it.** The plugin's page has the same **Technical details**,
   read from the hub's kept copy, and so has **Approve**'s confirm, under
   what decides it in plain words: the plugin's kind, where it runs, the

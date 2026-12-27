@@ -56,9 +56,12 @@
 //!   [`POLL_SESSION_IDLE`]. A server may allow one session at a time on a
 //!   machine (telegram-mcp locks its account's), so the triggers' own ends
 //!   as any other session of the server starts, and none is started while
-//!   one does: a poll waits, an agent never does. A harness's session is
-//!   not kept for being polled: it goes idle, and is ended, as its harness
-//!   leaves it.
+//!   one does: a poll waits, an agent never does. Nor does a poll ever end
+//!   a harness's session for its room: with [`SESSIONS_MOST`] live it takes
+//!   another idle poll's, or waits. A harness's session is not kept for
+//!   being polled: it goes idle, and is ended, as its harness leaves it.
+//!   What its server asks or says for a poll in it never reaches the
+//!   harness's thread ([`Session::for_poll`]).
 //! - **Tried on the hub's word.** [`McpHost::test`] opens a live session of
 //!   its own (nothing kept used), says `initialize` and
 //!   `notifications/initialized`, lists the tools (every page), and ends it.
@@ -82,7 +85,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use pill_proto::integrations_exec::{check_polled_tool, IntegrationRunSpec, McpPollRun};
+use pill_proto::integrations_exec::{check_polled_tool, IntegrationRunSpec, McpPollRun, REDACTED};
 use pill_proto::{
     McpHostCatalog, McpHostSpec, McpServerId, McpServerStatus, McpTestResult, McpTransport, ThreadId, MCP_ANY_TIME_LISTS, MCP_HOST_SESSION_IDLE_MS, MCP_HUB_PING_ID, MCP_PROXY_CALL_TIMEOUT_MS, MCP_PROXY_INIT_TIMEOUT_MS, MCP_PROXY_REPLY_MOST,
     MCP_SESSION_GONE,
@@ -104,6 +107,21 @@ pub const POLL_SESSION_IDLE: Duration = Duration::from_secs(90);
 const POLL_YIELD_MOST: Duration = Duration::from_secs(60);
 /// The most pages of tools read to check a polled one.
 const POLL_TOOL_PAGES_MOST: usize = 16;
+/// The most tools read to check a polled one, over every page, and the most
+/// bytes of them, each counted as written: as many as the hub keeps of a
+/// hosted server's (`TOOLS_KEPT_MOST`, `TOOLS_CACHE_BYTES_MOST`).
+const POLL_TOOLS_MOST: usize = 4096;
+const POLL_TOOLS_BYTES_MOST: usize = 1_048_576;
+/// What a poll says of a server that lists more: its tool is not called.
+const TOO_MANY_TOOLS: &str = "this MCP server lists more tools than a trigger's poll reads, so its tool cannot be checked";
+/// How long what a poll gave up on still counts as its server's to answer,
+/// and how many at once in one session.
+const POLL_LATE_MOST: Duration = Duration::from_secs(120);
+const POLL_LATE_KEPT: usize = 8;
+/// How the id of every request of a poll's begins: no harness's does.
+const POLL_ID: &str = "pill-poll-";
+/// What a trigger's poll is given up on for: the server asked the person.
+const ASKED_THE_PERSON: &str = "its server asked for the person's answer, and a trigger's poll has nobody to give it";
 
 /// Where the messages a server sends of its own for a session go.
 pub type Notices = Arc<dyn Fn(Value) + Send + Sync>;
@@ -378,9 +396,13 @@ struct Session {
     waiting: Mutex<HashMap<String, Waiter>>,
     /// When anything was last said in it, a trigger's poll too.
     last: Mutex<Instant>,
-    /// When its harness last had to do with it: a poll that borrows it is
-    /// no use of it ([`McpHost::poll_tool`]), so it goes idle all the same.
+    /// When its harness last had to do with it: said something in it, or was
+    /// answered. A poll that borrows it is no use of it
+    /// ([`McpHost::poll_tool`]), nor is what its server says of its own, so
+    /// it goes idle all the same.
     used: Mutex<Instant>,
+    /// Polls under way in it ([`Polling`]), between their requests too.
+    polls: AtomicUsize,
     /// The tools a trigger may poll in it, each with whether the manifest
     /// names it a read, as its server listed them in this very session
     /// ([`McpHost::check_polled`]), under the generation its server's lists
@@ -400,8 +422,44 @@ struct Session {
 /// Who waits on a request's answer.
 struct Waiter {
     to: oneshot::Sender<Value>,
-    /// A trigger's poll, not the session's harness.
+    /// A trigger's poll, not the session's harness. One given up on stays
+    /// (`to` closed) until its server answers it, or for as long as one that
+    /// will may take ([`let_go_late`]): it is still at it, and what it says
+    /// of it is still the poll's ([`Session::for_poll`]).
     poll: bool,
+    /// Its server asked the person something meanwhile, and was declined:
+    /// the poll fails, whatever it is answered.
+    asked: bool,
+    /// When the poll gave up on it: kept so for [`POLL_LATE_MOST`] at most.
+    given_up: Option<Instant>,
+}
+
+/// Lets go of what polls gave up on that no server will answer: past
+/// [`POLL_LATE_MOST`], and the longest given up on past [`POLL_LATE_KEPT`].
+fn let_go_late(waiting: &mut HashMap<String, Waiter>) {
+    waiting.retain(|_, waiter| waiter.given_up.is_none_or(|at| at.elapsed() < POLL_LATE_MOST));
+    let mut late: Vec<(Instant, String)> = waiting.iter().filter_map(|(id, waiter)| waiter.given_up.map(|at| (at, id.clone()))).collect();
+    late.sort();
+    for (_, id) in late.iter().take(late.len().saturating_sub(POLL_LATE_KEPT)) {
+        waiting.remove(id);
+    }
+}
+
+/// A poll under way in a session: what it holds is not idle, so no other
+/// poll ends it for its room ([`McpHost::reserve`]).
+struct Polling(Arc<Session>);
+
+impl Polling {
+    fn new(session: Arc<Session>) -> Polling {
+        session.polls.fetch_add(1, Ordering::AcqRel);
+        Polling(session)
+    }
+}
+
+impl Drop for Polling {
+    fn drop(&mut self) {
+        self.0.polls.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// A harness's session not yet live: what it said to open it, kept to say
@@ -902,6 +960,7 @@ impl Session {
             waiting: Mutex::default(),
             last: Mutex::new(Instant::now()),
             used: Mutex::new(Instant::now()),
+            polls: AtomicUsize::new(0),
             checked: Mutex::default(),
             closed: AtomicBool::new(false),
             tasks: Mutex::default(),
@@ -919,8 +978,9 @@ impl Session {
         self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner).elapsed()
     }
 
+    /// Whether anyone waits on an answer in it, or polls it.
     fn busy(&self) -> bool {
-        !self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+        self.polls.load(Ordering::Acquire) > 0 || self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|waiter| !waiter.to.is_closed())
     }
 
     /// Its harness said something in it, or was answered.
@@ -940,9 +1000,52 @@ impl Session {
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|waiter| !waiter.poll)
     }
 
-    /// Whether a poll waits on an answer in it.
-    fn polled(&self) -> bool {
-        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|waiter| waiter.poll)
+    /// Whether `item`, a message its server sent of its own, is for a poll
+    /// in it and no word to its harness. Only what is certainly so: with a
+    /// call of the harness's in flight too, what the server asks or logs may
+    /// be that call's, waited for in its thread, and goes there as ever.
+    ///
+    /// Nor is anything a server says or asks of the session rather than of a
+    /// call: a list or a resource that changed, what it cancels or says is
+    /// done, a `ping`, or `roots/list` (asked once a harness has said
+    /// hello), which a harness answers itself with nobody asked.
+    fn for_poll(&self, item: &Value) -> bool {
+        let method = item.get("method").and_then(Value::as_str).unwrap_or_default();
+        if pill_proto::mcp_request_id(item).is_some() {
+            return !matches!(method, "ping" | "roots/list") && self.polled_alone();
+        }
+        match method {
+            // A poll asks for no progress: under a token it is a harness's,
+            // whoever else waits, but for one that is a poll's own id.
+            "notifications/progress" => match item.pointer("/params/progressToken") {
+                Some(Value::String(token)) if token.starts_with(POLL_ID) => true,
+                None | Some(Value::Null) => self.polled_alone(),
+                Some(_) => false,
+            },
+            "notifications/message" => self.polled_alone(),
+            _ => false,
+        }
+    }
+
+    /// Whether a poll's request is in flight in it, and none of its
+    /// harness's.
+    fn polled_alone(&self) -> bool {
+        let mut waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let_go_late(&mut waiting);
+        !waiting.is_empty() && waiting.values().all(|waiter| waiter.poll)
+    }
+
+    /// The answer to `request`, a server's own under `id` for a poll
+    /// ([`Self::for_poll`]): the person is never asked, and the poll that
+    /// needed them fails.
+    fn declined(&self, request: &Value, id: &Value) -> Value {
+        if request.get("method").and_then(Value::as_str) != Some("elicitation/create") {
+            return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no client answers a trigger's poll's requests" } });
+        }
+        for waiter in self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values_mut().filter(|waiter| waiter.poll) {
+            waiter.asked = true;
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } })
     }
 
     /// Ends it: its server is stopped (its process group killed with the
@@ -1205,8 +1308,8 @@ impl McpHost {
 
     /// What is stale against the catalog now, `old` the one before it: a
     /// server gone, or whose print changed. Its harness sessions (live and
-    /// virtual) and discovery sessions are taken out, what it said is
-    /// forgotten, and a list asked of it before is never kept. Locks are
+    /// virtual), discovery sessions and the triggers' own (started, or
+    /// starting) are taken out, what it said is forgotten, and a list asked of it before is never kept. Locks are
     /// taken `catalog`, then `table`, then `discovery`, never otherwise.
     /// Gives the sessions to end (once no lock is held) and how many harness
     /// sessions went.
@@ -1224,6 +1327,17 @@ impl McpHost {
         ended.extend(probes.into_iter().filter_map(|id| table.probes.remove(&id)).map(|probe| probe.session.clone()));
         let polls: Vec<McpServerId> = table.polls.iter().filter(|(_, p)| stale(&p.session.server, &p.session.print)).map(|(id, _)| id.clone()).collect();
         ended.extend(polls.into_iter().filter_map(|id| table.polls.remove(&id)).map(|poll| poll.session.clone()));
+        // The triggers' own still starting too: ended, its start fails, and
+        // gives back its room itself ([`Slot`]). One not yet kept there is
+        // refused as it would be ([`McpHost::poll_starts`]).
+        table.polls_starting.retain(|_, starting| {
+            let Some(session) = starting.upgrade() else { return false };
+            let stays = !stale(&session.server, &session.print);
+            if !stays {
+                ended.push(session);
+            }
+            stays
+        });
         drop(table);
         {
             // What a changed or removed server said is forgotten, and a
@@ -1501,18 +1615,19 @@ impl McpHost {
             let mut waiting = session.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for id in &ids {
                 let (to, from) = oneshot::channel();
-                waiting.insert(id.clone(), Waiter { to, poll });
+                waiting.insert(id.clone(), Waiter { to, poll, asked: false, given_up: None });
                 answers.push(from);
             }
         }
         // However this call stops being waited for (answered, its time up,
         // the caller's cancel, its task dropped), what waits on it goes.
-        let _guard = Waiters { session: session.clone(), ids };
+        let mut guard = Waiters { session: session.clone(), ids, stay: false };
         let mut line = serde_json::to_string(&message).map_err(|err| err.to_string())?;
         line.push('\n');
         if session.to_server.send(line).await.is_err() {
             return Err(ended(session, &hosted.spec).await);
         }
+        guard.stay = poll;
         if answers.is_empty() {
             return Ok(None);
         }
@@ -1627,18 +1742,22 @@ impl McpHost {
     /// [`SESSIONS_MOST`], those starting counted. Past it, discovery's
     /// session idle longest goes first, then the triggers' own idle longest,
     /// then the live session idle longest
-    /// with nothing waiting on it; with none, a refusal.
-    fn reserve(&self) -> Result<Slot<'_>, String> {
+    /// with nothing waiting on it; with none, a refusal. For a trigger's
+    /// `poll` only another of the triggers' own goes: never a harness's, nor
+    /// what is kept for them.
+    fn reserve(&self, poll: bool) -> Result<Slot<'_>, String> {
         let most = self.live_most();
         let ended = {
             let mut table = self.table();
             let mut ended = None;
             if table.live_count() >= most {
-                let probe = table.probes.iter().filter(|(_, p)| !p.session.busy() && !p.pinned()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone());
+                let probe = table.probes.iter().filter(|(_, p)| !poll && !p.session.busy() && !p.pinned()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone());
                 if let Some(probe) = probe {
                     ended = table.probes.remove(&probe).map(|probe| probe.session.clone());
-                } else if let Some(poll) = table.polls.iter().filter(|(_, p)| !p.session.busy()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone()) {
-                    ended = table.polls.remove(&poll).map(|poll| poll.session.clone());
+                } else if let Some(idle) = table.polls.iter().filter(|(_, p)| !p.session.busy()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone()) {
+                    ended = table.polls.remove(&idle).map(|poll| poll.session.clone());
+                } else if poll {
+                    return Err(TOO_MANY.to_owned());
                 } else {
                     let oldest = table.live.iter().filter(|(_, s)| !s.in_use()).max_by_key(|(_, s)| s.unused_for()).map(|(k, _)| k.clone());
                     let Some(oldest) = oldest else { return Err(TOO_MANY.to_owned()) };
@@ -1704,7 +1823,7 @@ impl McpHost {
             return Err(TOO_SLOW.to_owned());
         }
         // Its room only once it may start: one waiting holds none.
-        let slot = self.reserve()?;
+        let slot = self.reserve(phase == Phase::Poll)?;
         let now = self.spawning.fetch_add(1, Ordering::AcqRel) + 1;
         self.spawning_peak.fetch_max(now, Ordering::Relaxed);
         let _spawning = Counted(&self.spawning);
@@ -1730,8 +1849,9 @@ impl McpHost {
             Err(why) if why == TOO_SLOW => InitEnd::TimedOut,
             _ => InitEnd::Failed,
         };
-        // One ended for a harness's says nothing of how its server starts.
-        if phase != Phase::Poll || session.alive() || !self.others_of(&hosted.spec.id) {
+        // One ended for a harness's, or as its server changed or its profile
+        // signed in or out, says nothing of how its server starts.
+        if phase != Phase::Poll || session.alive() || !(self.others_of(&hosted.spec.id) || self.moved_on(hosted)) {
             self.note_init(hosted, phase, at.elapsed(), end);
         }
         match answered {
@@ -2379,10 +2499,14 @@ impl McpHost {
 
     /// `session`, the triggers' own with `server`, begins to start: kept
     /// where it is ended from ([`Self::first_before_polls`]). False, and not
-    /// kept, where another of the server's is starting or live already.
+    /// kept, where another of the server's is starting or live already, or
+    /// where the server changed, or its profile signed in or out, since it
+    /// was asked for: one kept is ended from there then
+    /// ([`Self::evict_stale`], the same order).
     fn poll_starts(&self, server: &McpServerId, session: &Arc<Session>) -> bool {
+        let catalog = self.catalog();
         let mut table = self.table();
-        if table.others_of(server) {
+        if table.others_of(server) || catalog.get(server).is_none_or(|now| now.print != session.print) {
             return false;
         }
         table.polls_starting.insert(server.clone(), Arc::downgrade(session));
@@ -2434,6 +2558,9 @@ impl McpHost {
     pub async fn poll_tool(&self, run: &IntegrationRunSpec, call: &McpPollRun, args: serde_json::Map<String, Value>) -> Result<Polled, String> {
         let hosted_now = || self.catalog().values().find(|hosted| hosted.spec.integration.as_ref() == Some(run)).cloned().ok_or_else(|| NOT_HOSTED.to_owned());
         let mut again = true;
+        // When it began to wait for a session, however often what it waits
+        // for changes.
+        let mut since = None;
         loop {
             // As it is hosted now, each time: its profile's sign-in, or the
             // hub's word, may have changed it meanwhile.
@@ -2441,19 +2568,23 @@ impl McpHost {
             let hosted = hosted_now()?;
             let mut given_way = false;
             let asked = async {
-                let (session, own) = self.poll_session(&hosted, run).await?;
+                let Some((polling, own)) = self.poll_session(&hosted, run, *since.get_or_insert_with(Instant::now)).await? else { return Ok(None) };
+                let session = &polling.0;
                 let asked = async {
-                    self.check_polled(&hosted, &session, call).await?;
-                    self.ask_polled(&hosted, &session, "tools/call", json!({ "name": call.tool_name, "arguments": args }), Duration::from_millis(pill_proto::TRIGGER_POLL_TIMEOUT_MS)).await
+                    self.check_polled(&hosted, session, call).await?;
+                    self.ask_polled(&hosted, session, "tools/call", json!({ "name": call.tool_name, "arguments": args }), Duration::from_millis(pill_proto::TRIGGER_POLL_TIMEOUT_MS)).await
                 }
                 .await;
                 given_way = asked.is_err() && !session.alive() && (!own || self.others_of(&hosted.spec.id));
-                asked.map(|result| Polled { result, scrub: session.scrub.get().cloned() })
+                asked.map(|result| Some(Polled { result, scrub: session.scrub.get().cloned() }))
             }
             .await;
             match asked {
-                Err(_) if again && (given_way || self.hosted(&hosted.spec.id).is_none_or(|now| now.print != hosted.print)) => again = false,
-                asked => return asked,
+                // It changed as it waited, with nothing asked: read again.
+                Ok(None) => {}
+                Err(_) if again && (given_way || self.moved_on(&hosted)) => (again, since) = (false, None),
+                Err(why) => return Err(why),
+                Ok(Some(polled)) => return Ok(polled),
             }
         }
     }
@@ -2463,36 +2594,58 @@ impl McpHost {
         self.table().others_of(server)
     }
 
+    /// Whether `hosted` is no longer its server as hosted now: the hub
+    /// changed it or took it away, its program was installed anew, or its
+    /// profile signed in or out.
+    fn moved_on(&self, hosted: &Hosted) -> bool {
+        self.hosted(&hosted.spec.id).is_none_or(|now| now.print != hosted.print)
+    }
+
     /// The session a poll of `hosted` goes on: a harness's live one, else the
     /// triggers' own, started where there is none and nobody else's is
-    /// starting. With it, whether it is the triggers' own.
-    async fn poll_session(&self, hosted: &Arc<Hosted>, run: &IntegrationRunSpec) -> Result<(Arc<Session>, bool), String> {
+    /// starting. With it, whether it is the triggers' own. Waited for from
+    /// `since`, [`POLL_YIELD_MOST`] at most: while another of the server's
+    /// starts, or while this host has no room but a harness's. None where
+    /// `hosted` moved on meanwhile ([`Self::moved_on`]): what is live now is
+    /// of what it is now, and its caller reads that.
+    async fn poll_session(&self, hosted: &Arc<Hosted>, run: &IntegrationRunSpec, since: Instant) -> Result<Option<(Polling, bool)>, String> {
         let server = &hosted.spec.id;
-        let secrets = self.data().and_then(|data| secrets_stamp(&data, run));
         let one = self.probing(&(server.clone(), Phase::Poll.name().to_owned()));
         let _one = one.lock().await;
-        let since = Instant::now();
         loop {
+            if self.moved_on(hosted) {
+                return Ok(None);
+            }
+            let secrets = self.data().and_then(|data| secrets_stamp(&data, run));
             let (found, stale, waits) = {
                 let mut table = self.table();
                 let usable = |session: &Session| session.alive() && session.print == hosted.print;
-                let live = table.live.iter().find(|(key, session)| key.1 == *server && usable(session)).map(|(_, session)| session.clone());
-                let kept = table.polls.get(server).filter(|poll| usable(&poll.session) && poll.secrets == secrets).map(|poll| poll.session.clone());
+                let live = table.live.iter().find(|(key, session)| key.1 == *server && usable(session)).map(|(_, session)| Polling::new(session.clone()));
+                let kept = table.polls.get(server).filter(|poll| usable(&poll.session) && poll.secrets == secrets).map(|poll| Polling::new(poll.session.clone()));
                 let stale = if kept.is_none() { table.polls.remove(server) } else { None };
                 (live.map(|session| (session, false)).or(kept.map(|session| (session, true))), stale, table.starting.contains_key(server))
             };
             if let Some(stale) = stale {
                 stale.session.end();
             }
-            if let Some(session) = found {
-                return Ok(session);
+            if found.is_some() {
+                return Ok(found);
             }
-            if !waits && let Some(session) = self.start_poll_session(hosted, secrets).await? {
-                self.start_sweeping();
-                return Ok((session, true));
+            let mut waits_on = TOO_SLOW;
+            if !waits {
+                match self.start_poll_session(hosted, secrets).await {
+                    Ok(Some(session)) => {
+                        self.start_sweeping();
+                        return Ok(Some((session, true)));
+                    }
+                    Ok(None) => {}
+                    // Every room is a harness's: it waits for one.
+                    Err(why) if why == TOO_MANY => waits_on = TOO_MANY,
+                    Err(why) => return Err(why),
+                }
             }
             if since.elapsed() >= POLL_YIELD_MOST {
-                return Err(TOO_SLOW.to_owned());
+                return Err(waits_on.to_owned());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -2500,7 +2653,7 @@ impl McpHost {
 
     /// The triggers' own session with `hosted`, started and kept; none where
     /// another of its server's began meanwhile, which goes first.
-    async fn start_poll_session(&self, hosted: &Arc<Hosted>, secrets: Option<(std::time::SystemTime, u64)>) -> Result<Option<Arc<Session>>, String> {
+    async fn start_poll_session(&self, hosted: &Arc<Hosted>, secrets: Option<(std::time::SystemTime, u64)>) -> Result<Option<Polling>, String> {
         let server = &hosted.spec.id;
         let init = json!({ "jsonrpc": "2.0", "id": "pill-poll-open", "method": "initialize", "params": { "protocolVersion": TEST_VERSION, "capabilities": {}, "clientInfo": { "name": "pill-trigger", "version": "1" } } });
         let quiet: Notices = Arc::new(|_| {});
@@ -2534,12 +2687,14 @@ impl McpHost {
         table.reserved = table.reserved.saturating_sub(1);
         table.polls_starting.remove(server);
         table.polls.insert(server.clone(), Arc::new(PollSession { session: session.clone(), secrets }));
-        Ok(Some(session))
+        Ok(Some(Polling::new(session)))
     }
 
     /// The tool a trigger polls, held to what its server lists in this very
     /// session, before its first call in it and again once the server says
-    /// its lists changed.
+    /// its lists changed. A server that lists more than
+    /// [`POLL_TOOL_PAGES_MOST`] pages, [`POLL_TOOLS_MOST`] tools or [`POLL_TOOLS_BYTES_MOST`] bytes of them has none polled: what
+    /// is past either might list the tool again as something else.
     async fn check_polled(&self, hosted: &Hosted, session: &Arc<Session>, call: &McpPollRun) -> Result<(), String> {
         let known = (call.tool_name.clone(), call.named_read_only);
         // Read before the list is asked for: one said to have changed since
@@ -2552,15 +2707,25 @@ impl McpHost {
             }
         }
         let mut tools: Vec<Value> = Vec::new();
+        let mut bytes = 0usize;
         let mut cursor: Option<Value> = None;
         for _ in 0..POLL_TOOL_PAGES_MOST {
             let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
-            let listed = self.ask_polled(hosted, session, "tools/list", params, Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS)).await?;
-            tools.extend(listed.get("tools").and_then(Value::as_array).cloned().unwrap_or_default());
+            let mut listed = self.ask_polled(hosted, session, "tools/list", params, Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS)).await?;
+            for tool in listed.get_mut("tools").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default() {
+                bytes = bytes.saturating_add(serde_json::to_vec(&tool).map_or(usize::MAX, |written| written.len()));
+                if tools.len() >= POLL_TOOLS_MOST || bytes > POLL_TOOLS_BYTES_MOST {
+                    return Err(TOO_MANY_TOOLS.to_owned());
+                }
+                tools.push(tool);
+            }
             cursor = listed.get("nextCursor").filter(|c| !c.is_null()).cloned();
             if cursor.is_none() {
                 break;
             }
+        }
+        if cursor.is_some() {
+            return Err(TOO_MANY_TOOLS.to_owned());
         }
         check_polled_tool(call, &tools)?;
         let mut checked = session.checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2573,7 +2738,7 @@ impl McpHost {
 
     /// One request of a poll's, under an id no harness gives, and its result.
     async fn ask_polled(&self, hosted: &Hosted, session: &Arc<Session>, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
-        let id = format!("pill-poll-{}", self.poll_messages.fetch_add(1, Ordering::Relaxed));
+        let id = format!("{POLL_ID}{}", self.poll_messages.fetch_add(1, Ordering::Relaxed));
         let answer = self.forward_within(session, hosted, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), wait, true).await?.unwrap_or(Value::Null);
         match answer.get("error") {
             Some(error) => Err(redact(&format!("`{method}` failed: {}", rpc_error(error)), &hosted.spec)),
@@ -2730,11 +2895,23 @@ impl Drop for CallGuard<'_> {
 struct Waiters {
     session: Arc<Session>,
     ids: Vec<String>,
+    /// A poll's, once sent: it stays a while, waited for by no one, for its
+    /// server to answer it ([`Waiter::poll`]).
+    stay: bool,
 }
 
 impl Drop for Waiters {
     fn drop(&mut self) {
         let mut waiting = self.session.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.stay {
+            for id in &self.ids {
+                if let Some(waiter) = waiting.get_mut(id) {
+                    waiter.given_up = Some(Instant::now());
+                }
+            }
+            let_go_late(&mut waiting);
+            return;
+        }
         for id in &self.ids {
             waiting.remove(id);
         }
@@ -2795,15 +2972,22 @@ fn redact_texts(value: &mut Value, spec: &McpHostSpec) {
     }
 }
 
-/// Every string in `value` (its object keys too) through an Integration's
-/// server's own scrub ([`TriggerScrub`]): a value its profile keeps, its
-/// pairing link or what its output redaction finds never leaves.
+/// Every string in `value` (its object keys, and a number's text, too)
+/// through an Integration's server's own scrub ([`TriggerScrub`]): a value
+/// its profile keeps, its pairing link or what its output redaction finds
+/// never leaves. A number with any of it in it goes whole.
 fn scrub_texts(value: &mut Value, scrub: &TriggerScrub) {
     match value {
         Value::String(text) => {
             let scrubbed = scrub.scrub(text);
             if scrubbed != *text {
                 *text = scrubbed;
+            }
+        }
+        Value::Number(number) => {
+            let text = number.to_string();
+            if scrub.scrub(&text) != text {
+                *value = Value::String(REDACTED.to_owned());
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_texts(item, scrub)),
@@ -2814,7 +2998,7 @@ fn scrub_texts(value: &mut Value, scrub: &TriggerScrub) {
                 map.insert(scrub.scrub(&key), item);
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::Null | Value::Bool(_) => {}
     }
 }
 
@@ -2848,7 +3032,8 @@ fn id_key(id: &Value) -> String {
 const LISTS_CHANGED: [&str; 3] = ["notifications/tools/list_changed", "notifications/resources/list_changed", "notifications/prompts/list_changed"];
 
 /// One line of a server's: each answer to whoever waits on it, each other
-/// message (a notification, a request of the server's own) to `notices`;
+/// message (a notification, a request of the server's own) to `notices`, but
+/// for what is a poll's alone ([`Session::for_poll`]);
 /// one saying a list changed forgets what its host kept of its lists and
 /// goes to every virtual session of its server too.
 fn take_line(session: &Session, line: &str, notices: &Notices) {
@@ -2860,7 +3045,13 @@ fn take_line(session: &Session, line: &str, notices: &Notices) {
     let scrub = session.scrub.get();
     for mut item in items {
         if let Some(scrub) = scrub {
+            // A number it is known by stays as it is: it is ours or its
+            // harness's, or what its own request is to be answered under.
+            let id = item.get("id").filter(|id| id.is_number()).cloned();
             scrub_texts(&mut item, scrub);
+            if let Some(id) = id {
+                item["id"] = id;
+            }
         }
         let answer = item.get("method").is_none() && item.get("id").is_some_and(|id| !id.is_null()) && (item.get("result").is_some() || item.get("error").is_some());
         if item.get("method").and_then(Value::as_str).is_some_and(|method| LISTS_CHANGED.contains(&method))
@@ -2873,11 +3064,17 @@ fn take_line(session: &Session, line: &str, notices: &Notices) {
         if answer {
             let waiter = session.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id_key(&item["id"]));
             if let Some(waiter) = waiter {
-                let _ = waiter.to.send(item);
+                let said = if waiter.asked { json!({ "jsonrpc": "2.0", "id": item["id"], "error": { "code": -32000, "message": ASKED_THE_PERSON } }) } else { item };
+                let _ = waiter.to.send(said);
             }
         } else if session.discovery && let Some(id) = pill_proto::mcp_request_id(&item) {
             let refused = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no client answers a discovery session's requests" } });
             let _ = session.to_server.try_send(format!("{refused}\n"));
+        } else if session.for_poll(&item) {
+            if let Some(id) = pill_proto::mcp_request_id(&item) {
+                let declined = session.declined(&item, id);
+                let _ = session.to_server.try_send(format!("{declined}\n"));
+            }
         } else {
             notices(item);
         }
@@ -2906,13 +3103,10 @@ async fn read_lines<R: AsyncBufRead + Unpin>(mut from: R, session: Weak<Session>
             held.closed.store(true, Ordering::Release);
             return;
         }
-        // What its server says while a poll waits is that poll's: a request
-        // of its harness's counts as it is answered ([`McpHost::forward_within`]).
-        if held.polled() {
-            held.touch();
-        } else {
-            held.use_now();
-        }
+        // No use of it by its harness, whose own request counts as it is
+        // answered ([`McpHost::forward_within`]): a server may say something
+        // after every poll's answer.
+        held.touch();
         if let Ok(text) = std::str::from_utf8(&line) {
             take_line(&held, text, &notices);
         }
@@ -5039,7 +5233,7 @@ done"#;
 
         // Both held, the most reached: no room is made past it.
         host.live_most.store(2, Ordering::Relaxed);
-        assert!(matches!(host.reserve(), Err(why) if why == TOO_MANY));
+        assert!(matches!(host.reserve(false), Err(why) if why == TOO_MANY));
         assert!(host.live_peak.load(Ordering::Relaxed) <= 2);
 
         // Its last hold goes: it ends, no longer counted.
@@ -5688,5 +5882,425 @@ done
         assert!(hosted.spec == renamed, "the changed spec is kept");
         assert_eq!(hosted.print, was_print);
         let _ = std::fs::remove_dir_all(data.parent().unwrap());
+    }
+
+    // ------------------------------------------------ triggers' polls
+
+    /// An Integration's server for triggers' polls: it notes each start's pid
+    /// and every line it hears in its folder, says no hello while `hold` is
+    /// there, and answers `tools/list` and `tools/call` as the snippets
+    /// `list` and `call` there say (`$id` and `$line` the request's).
+    #[cfg(unix)]
+    const POLLED: &str = r##"#!/bin/sh
+S="%S%"
+echo $$ >> "$S/starts"
+says() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$S/heard"
+  rest=${line#*\"id\":}; id=${rest%%,*}
+  case "$line" in
+    *'"method":"initialize"'*) while [ -e "$S/hold" ]; do sleep 0.05; done; says '{"protocolVersion":"2025-06-18","capabilities":{}}' ;;
+    *'"method":"tools/list"'*) . "$S/list" ;;
+    *'"method":"tools/call"'*) . "$S/call" ;;
+  esac
+done
+"##;
+
+    /// A host of `POLLED` servers, one for each of `ids`, each a run of its
+    /// own of the same profile.
+    #[cfg(unix)]
+    struct PolledHost {
+        data: PathBuf,
+        host: Arc<McpHost>,
+        servers: Vec<McpHostSpec>,
+    }
+
+    #[cfg(unix)]
+    impl PolledHost {
+        fn new(key: &str, servers: u8) -> PolledHost {
+            let state = pid_file();
+            std::fs::create_dir_all(&state).unwrap();
+            let data = integration_data_with("ex-polled", key, &POLLED.replace("%S%", &state.to_string_lossy()));
+            let folder = data.parent().unwrap().join("state");
+            std::os::unix::fs::symlink(&state, &folder).unwrap();
+            let servers: Vec<McpHostSpec> = (1..=servers)
+                .map(|n| {
+                    let mut one = McpHostSpec { id: server_n(n), ..integration_spec("ex-polled", false) };
+                    one.integration.as_mut().unwrap().prefix_args = vec![format!("--server={n}")];
+                    one
+                })
+                .collect();
+            let host = McpHost::new();
+            host.set_data(data.clone());
+            host.set_catalog(McpHostCatalog { id: "c".into(), servers: servers.clone() });
+            let made = PolledHost { data, host, servers };
+            made.put("list", r#"says '{"tools":[{"name":"look","annotations":{"readOnlyHint":true}}]}'"#);
+            made.put("call", r#"says '{"content":[]}'"#);
+            made
+        }
+
+        fn at(&self, file: &str) -> PathBuf {
+            self.data.parent().unwrap().join("state").join(file)
+        }
+
+        fn put(&self, file: &str, text: &str) {
+            std::fs::write(self.at(file), text).unwrap();
+        }
+
+        fn lines(&self, file: &str) -> Vec<String> {
+            std::fs::read_to_string(self.at(file)).unwrap_or_default().lines().map(str::to_owned).collect()
+        }
+
+        /// One poll of the `n`th server's (from 1), in a task of its own.
+        fn poll(&self, n: usize) -> tokio::task::JoinHandle<Result<Polled, String>> {
+            let (host, run) = (self.host.clone(), self.servers[n - 1].integration.clone().unwrap());
+            tokio::spawn(async move { host.poll_tool(&run, &McpPollRun { tool_name: "look".into(), ..McpPollRun::default() }, serde_json::Map::new()).await })
+        }
+
+        /// A thread's session with the `n`th server, live at once.
+        async fn opened(&self, n: usize, notices: Notices) -> Key {
+            let key: Key = (thread_n(n), self.servers[n - 1].id.clone(), format!("s-{n}"));
+            assert!(self.host.call(key.clone(), None, json!([initialize()]), notices).await.unwrap().is_some());
+            key
+        }
+
+        fn live(&self, key: &Key) -> bool {
+            self.host.table().live.get(key).is_some_and(|session| session.alive())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for PolledHost {
+        fn drop(&mut self) {
+            let _ = std::fs::canonicalize(self.at("")).map(std::fs::remove_dir_all);
+            let _ = std::fs::remove_dir_all(self.data.parent().unwrap());
+        }
+    }
+
+    /// Well within [`POLL_YIELD_MOST`], which a poll that waits for what is
+    /// no longer coming waits out.
+    #[cfg(unix)]
+    async fn soon<T>(what: &str, done: tokio::task::JoinHandle<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), done).await.unwrap_or_else(|_| panic!("{what}: not in time")).unwrap()
+    }
+
+    /// With as many sessions live as this host keeps, a poll takes another
+    /// idle poll's room and never a harness's, idle or not: it waits for one.
+    /// A harness's takes the polls' first, then another's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_poll_never_ends_a_harnesss_session_for_its_room() {
+        let p = PolledHost::new("no-secret-here", 4);
+        let one = p.opened(1, quiet()).await;
+        soon("a poll", p.poll(2)).await.unwrap();
+        p.host.live_most.store(2, Ordering::Relaxed);
+        // The harness's idle far longer than the other poll's.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        soon("another server's poll", p.poll(3)).await.unwrap();
+        assert!(p.live(&one), "the harness's stays");
+        assert_eq!(p.host.table().polls.keys().cloned().collect::<Vec<_>>(), [server_n(3)], "the idle poll's went");
+
+        // A poll under way there, between two requests, is not idle.
+        let held = Polling::new(p.host.table().polls[&server_n(3)].session.clone());
+        assert_eq!(p.host.reserve(true).err().as_deref(), Some(TOO_MANY));
+        drop(held);
+
+        // A harness's starts: the poll's goes, not the other harness's.
+        let four = p.opened(4, quiet()).await;
+        assert!(p.live(&one) && p.live(&four) && p.host.table().polls.is_empty());
+        // Nothing but harnesses' left, both idle: a poll has no room, and
+        // waits; a harness has the one idle longest.
+        assert_eq!(p.host.reserve(true).err().as_deref(), Some(TOO_MANY));
+        let waiting = p.poll(2);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!waiting.is_finished() && p.live(&one) && p.live(&four), "it waits");
+        assert_eq!(p.host.close(&four.0, &four.1, None), 1);
+        soon("the poll, once there is room", waiting).await.unwrap();
+        assert!(p.live(&one));
+        assert_eq!(p.host.reap_polls(Duration::ZERO), 1);
+        let four = p.opened(4, quiet()).await;
+        drop(p.host.reserve(false).unwrap());
+        assert!(!p.live(&one) && p.live(&four), "a harness's start may end the idlest");
+        assert_eq!(p.host.table().reserved, 0);
+    }
+
+    /// Only a harness's own requests, and their answers, are its use of a
+    /// session: a server that logs after a poll's answer keeps none.
+    #[tokio::test]
+    async fn what_a_server_says_of_its_own_is_no_use_of_its_session() {
+        let (to_server, mut lines) = mpsc::channel(4);
+        let session = Session::new(server_n(1), "p".into(), to_server, Weak::new(), false);
+        let hosted = Hosted { spec: spec_n(stdio(""), 1), print: "p".into() };
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let said: &[u8] = b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n";
+        read_lines(said, Arc::downgrade(&session), quiet()).await;
+        assert!(session.unused_for() >= Duration::from_millis(60) && session.idle_for() < Duration::from_millis(60), "unused for {:?}", session.unused_for());
+
+        let host = McpHost::new();
+        let answers = async {
+            lines.recv().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            take_line(&session, r#"{"jsonrpc":"2.0","id":7,"result":{}}"#, &quiet());
+        };
+        let (answered, ()) = tokio::join!(host.forward(&session, &hosted, request(7, "tools/call")), answers);
+        assert!(answered.unwrap().is_some() && session.unused_for() < Duration::from_millis(60), "its harness was just answered");
+    }
+
+    /// What a server asks and says for a poll alone in a session is the
+    /// poll's: declined, or passed over. What may be its harness's, or is no
+    /// call's, goes to its thread as ever.
+    #[tokio::test]
+    async fn only_what_is_certainly_a_polls_is_kept_from_the_thread() {
+        let (to_server, mut lines) = mpsc::channel(16);
+        let session = Session::new(server_n(1), "p".into(), to_server, Weak::new(), false);
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let notices: Notices = {
+            let seen = seen.clone();
+            Arc::new(move |m| seen.lock().unwrap().push(m))
+        };
+        let says = |message: Value| {
+            seen.lock().unwrap().clear();
+            take_line(&session, &message.to_string(), &notices);
+            seen.lock().unwrap().len()
+        };
+        let asks = |method: &str| json!({ "jsonrpc": "2.0", "id": 900, "method": method, "params": {} });
+        let tells = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        let wait = |id: &str, poll: bool| {
+            let (to, from) = oneshot::channel();
+            session.waiting.lock().unwrap().insert(id.to_owned(), Waiter { to, poll, asked: false, given_up: None });
+            from
+        };
+
+        // Nobody waits: all of it is the thread's.
+        assert_eq!((says(asks("elicitation/create")), says(tells("notifications/message", json!({})))), (1, 1));
+
+        let polled = wait("\"pill-poll-1\"", true);
+        for (method, answer) in [("elicitation/create", json!({ "action": "decline" })), ("sampling/createMessage", Value::Null)] {
+            assert_eq!(says(asks(method)), 0, "{method}");
+            let said: Value = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
+            assert_eq!((&said["id"], &said["result"], said["error"].is_object()), (&json!(900), &answer, answer.is_null()), "{said}");
+        }
+        assert_eq!((says(tells("notifications/message", json!({}))), says(tells("notifications/progress", json!({ "progress": 1 }))), says(tells("notifications/progress", json!({ "progressToken": "pill-poll-1" })))), (0, 0, 0));
+        // The session's own word, or its harness's: never swallowed.
+        for other in [asks("ping"), asks("roots/list"), tells("notifications/tools/list_changed", json!({})), tells("notifications/resources/updated", json!({})), tells("notifications/progress", json!({ "progressToken": 4 })), tells("notifications/cancelled", json!({ "requestId": 3 }))] {
+            assert_eq!(says(other.clone()), 1, "{other}");
+        }
+
+        // A call of its harness's beside it: it may be that one's.
+        let harness = wait("5", false);
+        assert_eq!((says(asks("elicitation/create")), says(tells("notifications/message", json!({}))), says(tells("notifications/progress", json!({ "progressToken": "pill-poll-1" })))), (1, 1, 0));
+        assert!(lines.try_recv().is_err(), "nothing answered for it");
+        session.waiting.lock().unwrap().remove("5");
+        drop(harness);
+
+        // The poll that asked the person fails, whatever it is answered.
+        take_line(&session, r#"{"jsonrpc":"2.0","id":"pill-poll-1","result":{"content":[]}}"#, &notices);
+        assert_eq!(polled.await.unwrap()["error"]["message"], ASKED_THE_PERSON);
+        assert_eq!(says(asks("elicitation/create")), 1, "and what comes after is the thread's");
+    }
+
+    /// A poll given up on is still in flight at its server until it is
+    /// answered: what it asks meanwhile never reaches the thread. Nobody
+    /// waits on it, and no session is kept for it.
+    #[tokio::test]
+    async fn a_poll_given_up_on_is_still_a_polls() {
+        let (to_server, mut lines) = mpsc::channel(16);
+        let session = Session::new(server_n(1), "p".into(), to_server, Weak::new(), false);
+        let hosted = Hosted { spec: spec_n(stdio(""), 1), print: "p".into() };
+        let host = McpHost::new();
+        let late = json!({ "jsonrpc": "2.0", "id": "pill-poll-0", "method": "tools/call", "params": {} });
+        assert_eq!(host.forward_within(&session, &hosted, late, Duration::from_millis(20), true).await, Err(TOO_SLOW.to_owned()));
+        lines.try_recv().unwrap();
+        assert!(!session.busy() && !session.in_use());
+        let thread_hears: Notices = Arc::new(|m| {
+            panic!("the thread was told {m}");
+        });
+        take_line(&session, r#"{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{}}"#, &thread_hears);
+        assert!(lines.try_recv().unwrap().contains("decline"));
+        take_line(&session, r#"{"jsonrpc":"2.0","id":"pill-poll-0","result":{}}"#, &thread_hears);
+        assert!(session.waiting.lock().unwrap().is_empty());
+    }
+
+    /// One its server never answers counts as in flight for a while alone, and
+    /// only so many do: what the server says after is the thread's again.
+    #[tokio::test]
+    async fn a_poll_never_answered_is_let_go_of() {
+        let (to_server, mut lines) = mpsc::channel(64);
+        let session = Session::new(server_n(1), "p".into(), to_server, Weak::new(), false);
+        let hosted = Hosted { spec: spec_n(stdio(""), 1), print: "p".into() };
+        let host = McpHost::new();
+        for n in 0..POLL_LATE_KEPT + 3 {
+            let asked = json!({ "jsonrpc": "2.0", "id": format!("pill-poll-{n}"), "method": "tools/call", "params": {} });
+            assert_eq!(host.forward_within(&session, &hosted, asked, Duration::from_millis(1), true).await, Err(TOO_SLOW.to_owned()));
+        }
+        let kept = |id: &str| session.waiting.lock().unwrap().contains_key(id);
+        assert_eq!(session.waiting.lock().unwrap().len(), POLL_LATE_KEPT);
+        assert!(!kept("\"pill-poll-2\"") && kept("\"pill-poll-3\""), "the longest given up on goes first");
+        assert!(session.polled_alone(), "a server slow to answer is still at it");
+
+        // Its time over.
+        for waiter in session.waiting.lock().unwrap().values_mut() {
+            waiter.given_up = Instant::now().checked_sub(POLL_LATE_MOST);
+        }
+        assert!(!session.polled_alone() && session.waiting.lock().unwrap().is_empty());
+        while lines.try_recv().is_ok() {}
+        let heard = Arc::new(AtomicUsize::new(0));
+        let notices: Notices = {
+            let heard = heard.clone();
+            Arc::new(move |_| {
+                heard.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        take_line(&session, r#"{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{}}"#, &notices);
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "asked of the thread");
+        assert!(lines.try_recv().is_err(), "nothing declined for it");
+        // An answer that comes after all that is nobody's, and never the thread's.
+        take_line(&session, r#"{"jsonrpc":"2.0","id":"pill-poll-5","result":{}}"#, &notices);
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
+    }
+
+    /// A poll in a thread's session: the server's question is declined, the
+    /// thread hears nothing of it, and the poll fails; the thread's own call
+    /// asks the thread.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_question_asked_during_a_poll_never_reaches_the_thread() {
+        let p = PolledHost::new("no-secret-here", 1);
+        p.put(
+            "call",
+            r#"printf '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}\n'
+printf '{"jsonrpc":"2.0","id":900,"method":"elicitation/create","params":{"message":"sure?"}}\n'
+IFS= read -r reply; printf '%s\n' "$reply" >> "$S/replies"
+says '{"content":[]}'"#,
+        );
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let notices: Notices = {
+            let (seen, host, key) = (seen.clone(), p.host.clone(), (thread_n(1), server_n(1), "s-1".to_owned()));
+            Arc::new(move |m| {
+                // Its harness answers what it is asked.
+                if m["method"] == "elicitation/create" {
+                    let (host, key) = (host.clone(), key.clone());
+                    let yes = json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "action": "accept" } });
+                    tokio::spawn(async move { host.call(key, None, yes, quiet()).await });
+                }
+                seen.lock().unwrap().push(m);
+            })
+        };
+        let key = p.opened(1, notices.clone()).await;
+        let why = soon("the poll", p.poll(1)).await.err().unwrap();
+        assert!(why.contains(ASKED_THE_PERSON), "{why}");
+        assert!(p.lines("replies")[0].contains(r#""action":"decline""#), "{:?}", p.lines("replies"));
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        assert_eq!(p.lines("starts").len(), 1, "polled in the thread's own");
+
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "look" } });
+        assert!(p.host.call(key, None, call, notices).await.unwrap().unwrap()["result"].is_object());
+        assert!(p.lines("replies")[1].contains("accept"));
+        assert_eq!(seen.lock().unwrap().len(), 2, "its own call's are its own");
+    }
+
+    /// A secret a server says as a number is scrubbed as one in a text is,
+    /// and the ids it answers under stay.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_secret_said_as_a_number_never_leaves() {
+        let p = PolledHost::new("8005550123", 1);
+        p.put("call", r#"says "{\"structuredContent\":{\"whole\":$EX_KEY,\"within\":1${EX_KEY}2,\"other\":[42,1.5]},\"content\":[]}""#);
+        let scrubbed = json!({ "whole": REDACTED, "within": REDACTED, "other": [42, 1.5] });
+        let polled = soon("the poll", p.poll(1)).await.unwrap();
+        assert_eq!(polled.result["structuredContent"], scrubbed);
+        let mut read_out = json!([8005550123_u64, 7]);
+        polled.scrub(&mut read_out);
+        assert_eq!(read_out, json!([REDACTED, 7]), "nor once read out of a text");
+        let key = p.opened(1, quiet()).await;
+        let call = json!({ "jsonrpc": "2.0", "id": 8005550123_u64, "method": "tools/call", "params": { "name": "look" } });
+        let answered = p.host.call(key, None, call, quiet()).await.unwrap().unwrap();
+        assert_eq!((&answered["id"], &answered["result"]["structuredContent"]), (&json!(8005550123_u64), &scrubbed));
+    }
+
+    /// A tool's listing is read up to so many tools and bytes over every
+    /// page: a server that lists more has none of its tools called.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_past_what_a_poll_reads_lets_no_tool_be_called() {
+        let tool = |name: String, about: usize| json!({ "name": name, "description": "x".repeat(about), "annotations": { "readOnlyHint": true } });
+        let page = |from: usize, to: usize, about: usize| (from..to).map(|n| tool(if n == 0 { "look".into() } else { format!("t{n}") }, about)).collect::<Vec<_>>();
+        for (first, second, reads) in [
+            (page(0, 3_000, 0), page(3_000, POLL_TOOLS_MOST, 0), true),
+            (page(0, 3_000, 0), page(3_000, POLL_TOOLS_MOST + 1, 0), false),
+            (page(0, 2, 300_000), page(2, 4, 300_000), false),
+        ] {
+            let p = PolledHost::new("no-secret-here", 1);
+            p.put("first", &json!({ "tools": first, "nextCursor": "more" }).to_string());
+            p.put("second", &json!({ "tools": second }).to_string());
+            p.put("list", r#"page=first; case "$line" in *'"cursor":"more"'*) page=second ;; esac
+printf '{"jsonrpc":"2.0","id":%s,"result":' "$id"; cat "$S/$page"; printf '}\n'"#);
+            let polled = soon("the poll", p.poll(1)).await;
+            assert_eq!(polled.as_ref().err().map(String::as_str), (!reads).then_some(TOO_MANY_TOOLS));
+            assert_eq!(p.lines("heard").iter().any(|line| line.contains("tools/call")), reads);
+        }
+        // Few tools, and pages without end: what comes after might list the
+        // tool again as one that writes.
+        let p = PolledHost::new("no-secret-here", 1);
+        p.put("page", &json!({ "tools": page(0, 2, 0), "nextCursor": "more" }).to_string());
+        p.put("list", r#"printf '{"jsonrpc":"2.0","id":%s,"result":' "$id"; cat "$S/page"; printf '}\n'"#);
+        assert_eq!(soon("the poll", p.poll(1)).await.err().as_deref(), Some(TOO_MANY_TOOLS));
+        let heard = p.lines("heard");
+        assert_eq!((heard.iter().filter(|line| line.contains("tools/list")).count(), heard.iter().any(|line| line.contains("tools/call"))), (POLL_TOOL_PAGES_MOST, false));
+    }
+
+    /// A server that changes while a poll waits for a session of it is read
+    /// again at once: the poll goes on in what is live of it now, never
+    /// waiting out its time for one of what it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_poll_waiting_as_its_server_changes_goes_on_with_what_it_is_now() {
+        let p = PolledHost::new("no-secret-here", 1);
+        // Another of its sessions is starting: the poll waits.
+        let first = p.host.first_before_polls(&server_n(1));
+        let waiting = p.poll(1);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished() && p.lines("starts").is_empty());
+        p.host.sign_change("example", "work", false).await.finish().await;
+        p.opened(1, quiet()).await;
+        drop(first);
+        soon("the poll", waiting).await.unwrap();
+        assert_eq!(p.lines("starts").len(), 1, "in the thread's, live under the new sign-in");
+    }
+
+    /// A sign-out ends the triggers' own session while it is still starting,
+    /// its process gone before anything is signed out and its room given
+    /// back; the poll goes on once it is over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_out_ends_a_polls_session_still_starting() {
+        let p = PolledHost::new("no-secret-here", 1);
+        p.put("hold", "");
+        let polled = p.poll(1);
+        until("the poll's server starts", || p.lines("heard").len() == 1).await;
+        let pid: i32 = p.lines("starts")[0].parse().unwrap();
+        assert!(!gone(pid) && p.host.table().live_count() == 1);
+        let change = p.host.sign_change("example", "work", true).await;
+        until("its process gone", || gone(pid)).await;
+        until("its room given back", || p.host.table().live_count() == 0).await;
+        assert!(p.host.table().polls_starting.is_empty());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!polled.is_finished() && p.lines("starts").len() == 1, "nothing starts under it");
+        std::fs::remove_file(p.at("hold")).unwrap();
+        change.finish().await;
+        soon("the poll", polled).await.unwrap();
+        assert_eq!((p.lines("starts").len(), p.host.table().live_count()), (2, 1));
+        assert_eq!(p.host.init_health()[&server_n(1)].failures, 0, "no failure of its server's");
+    }
+
+    /// One started for what its server was, and not yet kept where a sign-out
+    /// ends it from, is not kept there after it.
+    #[tokio::test]
+    async fn a_polls_session_of_what_its_server_was_never_starts() {
+        let host = host_with(spec_n(stdio(""), 1));
+        let started = |print: &str| Session::new(server_n(1), print.to_owned(), mpsc::channel(1).0, Weak::new(), true);
+        assert!(!host.poll_starts(&server_n(1), &started("what it was")) && host.table().polls_starting.is_empty());
+        let now = started(&host.hosted(&server_n(1)).unwrap().print);
+        assert!(host.poll_starts(&server_n(1), &now));
     }
 }

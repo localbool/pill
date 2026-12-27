@@ -3744,8 +3744,11 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let polls_tools = way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE);
     for one in &mut listed {
         let Some(entry) = one["id"].as_str().and_then(|id| known.get(id)) else { continue };
+        // The one the query names is what was asked for, however many others
+        // its words match: its triggers are said in full.
+        let in_full = narrow || query.as_deref().is_some_and(|q| is_named(one, q));
         let Some(fields) = one.as_object_mut() else { continue };
-        if let Some(triggers) = subscriptions::catalog_triggers(entry, narrow, polls_tools).filter(|_| subscribes) {
+        if let Some(triggers) = subscriptions::catalog_triggers(entry, in_full, polls_tools).filter(|_| subscribes) {
             fields.insert("triggers".into(), triggers);
         }
         if narrow {
@@ -5190,7 +5193,7 @@ pub fn catalog_drift(catalog: &Catalog, connections: &[IntegrationConnectionRow]
                 || profiles.iter().filter(|p| p.integration_id == c.integration_id).any(|p| {
                     (hosted && p.node_id.is_some()) || p.provider.as_ref().is_some_and(|way| !ways.contains(way)) || clamp_to_offered(&offered, p.capability_tier).is_some_and(|held| held != p.capability_tier)
                 });
-            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered, clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted })
+            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered, clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted, plugin_sha256: None })
         })
         .collect()
 }
@@ -6265,6 +6268,9 @@ pub const PLUGIN_ADD_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_P
 pub const PLUGIN_APPROVE_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[2];
 /// Forgets one of the owner's plugins, and its connection; its files stay.
 pub const PLUGIN_REMOVE_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[3];
+/// Puts one of the owner's approved plugins in force as its file says now,
+/// all that is kept under it left as it is.
+pub const PLUGIN_UPDATE_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[4];
 /// How long an install may take on its machine: the node's own 15 minutes
 /// (a download or a package manager), and room for the unpack or `uv tool
 /// list` after it.
@@ -6981,7 +6987,7 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
         pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_LOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_REVOKE_COMMAND => {
             return Box::pin(crate::secret_leases::command(way, actor, name, args)).await
         }
-        PLUGIN_CHECK_COMMAND | PLUGIN_ADD_COMMAND | PLUGIN_APPROVE_COMMAND | PLUGIN_REMOVE_COMMAND => plugin_command(way, actor, name, args).await,
+        PLUGIN_CHECK_COMMAND | PLUGIN_ADD_COMMAND | PLUGIN_APPROVE_COMMAND | PLUGIN_REMOVE_COMMAND | PLUGIN_UPDATE_COMMAND => plugin_command(way, actor, name, args).await,
         // A hosted MCP server's sign-in, run by the hub itself (Bridge 2).
         pill_proto::integrations_exec::REMOTE_MCP_OAUTH_START_COMMAND | pill_proto::integrations_exec::REMOTE_MCP_OAUTH_POLL_COMMAND | pill_proto::integrations_exec::REMOTE_MCP_OAUTH_FINISH_COMMAND | pill_proto::integrations_exec::REMOTE_MCP_OAUTH_CANCEL_COMMAND => {
             crate::remote_mcp_oauth::command(way, actor, name, args).await
@@ -7022,8 +7028,8 @@ fn plugin_said(args: &Value, key: &str) -> Result<Option<String>, pill_proto::Re
 }
 
 /// The `manifest_sha256` `integration.plugin_check` answered, where a screen
-/// passes it back to `integration.plugin_add`: `sha256:` and 64 hex
-/// characters (or the 64 alone).
+/// passes it back to `integration.plugin_add` or `.plugin_update`:
+/// `sha256:` and 64 hex characters (or the 64 alone).
 fn plugin_pin(args: &Value) -> Result<Option<String>, pill_proto::Rejected> {
     let Some(pinned) = opt_text(args, "manifest_sha256")? else { return Ok(None) };
     let hex = pinned.trim().to_ascii_lowercase();
@@ -7047,8 +7053,9 @@ fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
 /// Reads the plugin file a command names (`file`, on `node`) on its
 /// machine, and checks it again here in full: refused for a machine that
 /// is not paired, is away or runs a pill.dev from before plugins of one's
-/// own, and for a file that machine or the hub refuses.
-async fn plugin_read(way: &WayIn, args: &Value) -> Result<PluginRead, pill_proto::Rejected> {
+/// own, and for a file that machine or the hub refuses. `of`: the plugin it
+/// must be the file of (an update's).
+async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>) -> Result<PluginRead, pill_proto::Rejected> {
     use pill_proto::integrations_exec::plugin_path_check;
     use pill_proto::Rejected;
     let file = opt_text(args, "file")?.ok_or_else(|| Rejected::invalid("name the plugin's `file`"))?;
@@ -7078,6 +7085,9 @@ async fn plugin_read(way: &WayIn, args: &Value) -> Result<PluginRead, pill_proto
     // What the machine answered is held to the same rules again.
     plugin_path_check(&canonical_file).map_err(|_| Rejected::invalid("the machine read a file not named pill-plugin.json"))?;
     let entry = crate::custom_plugins::custom_entry(&manifest_json, catalog()).map_err(Rejected::invalid)?;
+    if let Some(id) = of.filter(|id| *id != entry.id) {
+        return Err(Rejected::invalid(format!("{canonical_file} is the file of {} now, not {id}: add it as a plugin of its own", entry.id)));
+    }
     // Nor another kept plugin's program in Pill's installs (N1): said at
     // the check already, never first when it is added (M2 #41958).
     if let Some(why) = way.custom_plugins.program_taken(&entry.manifest) {
@@ -7128,12 +7138,12 @@ async fn connection_for(way: &WayIn, integration: &str) -> Result<Option<Integra
 }
 
 /// The owner's own plugins (§5.3, §7.3): `integration.plugin_check`,
-/// `.plugin_add`, `.plugin_approve` and `.plugin_remove`, the owner's
-/// alone and never written to the record. A plugin is added in test (no
-/// agent may use it); approved, it is connected on its machine (custom
-/// tier, the levels its manifest offers) so access can be given at once;
-/// removed, its connection goes with every profile, access and grant of
-/// it, and its files stay on its machine.
+/// `.plugin_add`, `.plugin_approve`, `.plugin_update` ([`plugin_update`])
+/// and `.plugin_remove`, the owner's alone and never written to the record.
+/// A plugin is added in test (no agent may use it); approved, it is
+/// connected on its machine (custom tier, the levels its manifest offers) so
+/// access can be given at once; removed, its connection goes with every
+/// profile, access and grant of it, and its files stay on its machine.
 ///
 /// A boxed future of a named type, never an opaque one: approving and
 /// removing send `integration.connect` and `.disconnect` on the way in
@@ -7151,7 +7161,8 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
     owner_only(way, actor, name).await?;
     let output = match name {
         PLUGIN_CHECK_COMMAND => {
-            let read = plugin_read(way, args).await?;
+            let read = plugin_read(way, args, None).await?;
+            let update = update_preview(way, &read).await?.map(Box::new);
             let manifest = &read.entry.manifest;
             Output::IntegrationPluginChecked {
                 id: read.entry.id.clone(),
@@ -7165,13 +7176,14 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 manifest_sha256: sha256_of(&read.manifest_json),
                 execution: Some(Box::new(execution_of(manifest))),
                 icon_svg: read.icon_svg,
+                update,
             }
         }
         PLUGIN_ADD_COMMAND => {
             let from = plugin_said(args, "from")?.unwrap_or_else(|| "file".to_owned());
             let written_by = plugin_said(args, "written_by")?;
             let pinned = plugin_pin(args)?;
-            let read = plugin_read(way, args).await?;
+            let read = plugin_read(way, args, None).await?;
             // What was checked is what is added: a file changed on its
             // machine since `integration.plugin_check` read it is refused,
             // never added unseen.
@@ -7302,9 +7314,144 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
             way.custom_plugins.remove(&id).map_err(|error| Rejected::Failed { error })?;
             Output::IntegrationPluginRemoved { id }
         }
+        PLUGIN_UPDATE_COMMAND => plugin_update(way, args).await?,
         other => return Err(Rejected::invalid(format!("`{other}` is not a plugin command"))),
     };
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
+}
+
+/// What is kept under a plugin's id: its connection and its profiles.
+async fn kept_under(way: &WayIn, id: &str) -> Result<(Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>), pill_proto::Rejected> {
+    let key = id.to_owned();
+    way.record
+        .read(move |store| {
+            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
+            Ok((connection, store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect()))
+        })
+        .await
+        .map_err(|err| pill_proto::Rejected::Failed { error: err.to_string() })
+}
+
+/// Why `new` may not take over what is kept under `old`
+/// ([`crate::custom_plugins::update::kept_refusal`]), or no longer runs on a
+/// machine one of its profiles, or its connection, is on.
+async fn update_refusal(way: &WayIn, old: &Entry, new: &Entry, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow]) -> Result<Option<String>, pill_proto::Rejected> {
+    if let Some(why) = crate::custom_plugins::update::kept_refusal(old, new, connection, profiles) {
+        return Ok(Some(why));
+    }
+    let on: BTreeSet<&NodeId> = connection.and_then(|c| c.default_node_id.as_ref()).into_iter().chain(profiles.iter().filter_map(|p| p.node_id.as_ref())).collect();
+    for node in on {
+        if let Some(why) = node_os_refusal(way, new, node).await? {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
+/// What `integration.plugin_update` would do with a file just checked: none
+/// unless it is the very file of a plugin approved already.
+async fn update_preview(way: &WayIn, read: &PluginRead) -> Result<Option<pill_proto::PluginUpdatePreview>, pill_proto::Rejected> {
+    use crate::custom_plugins::{update::changes, CustomPluginState};
+    let Some(Ok(plugin)) = way.custom_plugins.kept_as(&read.entry.id) else { return Ok(None) };
+    if plugin.state != CustomPluginState::Ok || plugin.node != read.node || plugin.file != read.canonical_file {
+        return Ok(None);
+    }
+    let old = plugin.entry(catalog()).map_err(|error| pill_proto::Rejected::Failed { error })?;
+    let (connection, profiles) = kept_under(way, &plugin.id).await?;
+    let refused = update_refusal(way, &old, &read.entry, connection.as_ref(), &profiles).await?;
+    Ok(Some(pill_proto::PluginUpdatePreview { installed_sha256: plugin.manifest_sha256, changes: changes(&old, &read.entry), refused }))
+}
+
+/// `integration.plugin_update`: an approved plugin (`plugin`) put in force
+/// as its own file says now, held to the hash the owner saw
+/// (`manifest_sha256`, from a check). Its file is read once more where it is
+/// kept, and the bytes hashed are the bytes kept: one that changed since, or
+/// that is found in another folder now (whose scripts would run), is
+/// refused. So is one whose profiles, secrets or sign-ins would not mean
+/// what they did ([`update_refusal`]). Its connection, profiles, access and
+/// secrets stay; a level no longer offered is held down in the record, as a
+/// built-in's is ([`sync_catalog`]), never raised.
+///
+/// On any failure the old one stays in force: the record's word is last, and
+/// one it does not take puts the old one back. That word
+/// (`IntegrationUpdated`, of its connection) is also what has routines,
+/// subscriptions and Views worked out against the new manifest.
+async fn plugin_update(way: &WayIn, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use crate::custom_plugins::{pin_matches, sha256_of, update::changes, CustomPluginState, StoredCustomPlugin};
+    use pill_proto::Rejected;
+    let pinned = plugin_pin(args)?.ok_or_else(|| Rejected::invalid("name the `manifest_sha256` `integration.plugin_check` answered"))?;
+    let was = match plugin_named(way, args)? {
+        Ok(plugin) => plugin,
+        Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
+    };
+    if was.state != CustomPluginState::Ok {
+        return Err(Rejected::invalid(format!("{} is in test, not approved: approve it, or remove it and add its new file", was.id)));
+    }
+    // From the file it was added from alone: a caller names no other.
+    let node = opt_text(args, "node")?.is_none_or(|node| node == was.node.as_str());
+    let file = opt_text(args, "file")?.is_none_or(|file| file == was.file);
+    if !(node && file) {
+        return Err(Rejected::invalid(format!("{} is updated from its own file, {}: to use another, remove it, then add that one", was.id, was.file)));
+    }
+    let read = plugin_read(way, &json!({ "file": was.file, "node": was.node }), Some(&was.id)).await?;
+    if !pin_matches(&pinned, &read.manifest_json) {
+        return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then update", read.canonical_file)));
+    }
+    if read.canonical_file != was.file {
+        return Err(Rejected::conflict(format!("the plugin's file is {} now, not {}: remove it, then add it again", read.canonical_file, was.file)));
+    }
+    // One owner's step at a time, from here to the record's word; one done
+    // while the file was read is not written over.
+    let _step = way.custom_plugins.steps.lock().await;
+    if way.custom_plugins.get(&was.id).as_ref() != Some(&was) {
+        return Err(Rejected::conflict(format!("{} was changed meanwhile: check it again, then update", was.id)));
+    }
+    let old = was.entry(catalog()).map_err(|error| Rejected::Failed { error })?;
+    let (connection, profiles) = kept_under(way, &was.id).await?;
+    if let Some(why) = update_refusal(way, &old, &read.entry, connection.as_ref(), &profiles).await? {
+        return Err(Rejected::invalid(why));
+    }
+    let changed = changes(&old, &read.entry);
+    let manifest_sha256 = sha256_of(&read.manifest_json);
+    let now = StoredCustomPlugin { manifest_sha256: manifest_sha256.clone(), manifest_json: read.manifest_json, icon_svg: read.icon_svg, approved_at: Some(way.clock.now()), ..was.clone() };
+    way.custom_plugins.reload(&was, now).map_err(|why| if why.ends_with(BIN_COLLISION_FIX) { Rejected::invalid(why) } else { Rejected::Failed { error: why } })?;
+    if let Some(connection) = &connection {
+        let entry = pill_proto::IntegrationCatalogSyncEntry {
+            connection: connection.id.clone(),
+            tier: pill_proto::IntegrationTier::Custom,
+            capability_tiers: read.entry.offered_tiers(),
+            clear_default_node: false,
+            valid_providers: None,
+            clear_profile_nodes: false,
+            plugin_sha256: Some(manifest_sha256.clone()),
+        };
+        // Each its own: the record moves on with every one.
+        let id = format!("integration-plugin-update:{}:{}:{}", connection.id, way.clock.now(), way.record.revision());
+        let refused = match way.record.hub(id, Command::HubIntegrationSyncCatalog(pill_proto::IntegrationSyncCatalog { entries: vec![entry] })).await {
+            Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => Some(Rejected::conflict(format!("{}'s connection changed meanwhile: check it again, then update", was.id))),
+            Ok(_) => None,
+            Err(refused) => Some(refused),
+        };
+        if let Some(refused) = refused {
+            let id = was.id.clone();
+            // A rollback that cannot be written is said, never in place of
+            // why the update did not go through.
+            if let Err(error) = way.custom_plugins.update(&id, |kept| *kept = was) {
+                eprintln!("pill-hub: {id} was not updated and what it was could not be put back: {error}");
+            }
+            return Err(refused);
+        }
+    }
+    // No server started from the old one is called again: its sessions end
+    // here and on their hosts, each harness opening a new one on its next
+    // call. A hosted server's is planned anew with every message
+    // (`McpHub::forward_remote`).
+    if let Some(mcp) = way.mcp() {
+        for key in profiles.iter().map(|p| p.id.as_str()).chain(connection.iter().map(|c| c.id.as_str())) {
+            mcp.end_stdio_sessions(&read.entry.id, key);
+        }
+    }
+    Ok(pill_proto::Output::IntegrationPluginUpdated { id: read.entry.id, state: CustomPluginState::Ok.as_str().to_owned(), manifest_sha256, changes: changed })
 }
 
 /// Whether `pane` is one an integration's setup sends its owner to: a
@@ -8266,7 +8413,7 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
     // As the routine narrows it, its parameters filled: every check below
     // reads the words that run.
     let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
-    plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch, None)
+    plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch)
 }
 
 /// The machine a hosted (`remote_mcp`) server's triggers run at: this hub,
@@ -8355,6 +8502,7 @@ fn plan_tool_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, tr
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: Some(call),
+            how: spec.how(entry.manifest.retention.as_ref()),
         },
     ))
 }
@@ -8374,7 +8522,7 @@ fn wire_params(spec: &pill_plugin::integration::TriggerSpec) -> std::collections
 /// that machine's words.
 pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, os_of: impl FnOnce(&NodeId) -> Option<&'a str>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
     let (spec, args) = entry.manifest.plan_subscription_trigger(&trigger.trigger_id, &trigger.params, trigger.match_filter.as_ref())?;
-    let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch, Some(&entry.tier_rules()))?;
+    let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch)?;
     // A tool's arguments are no words of a program's: each parameter's value
     // was held to name no such path as it was checked.
     if run.mcp.is_some() {
@@ -8388,10 +8536,8 @@ pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::Integr
 }
 
 /// The run a trigger the manifest let through (`spec`, its words `args`)
-/// makes, held to every check a call's words are. `named`: the commands each
-/// level names, where a call of these words by who asks would be let through
-/// by them.
-fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, named: Option<&IntegrationTierRules>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+/// makes, held to every check a call's words are.
+fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
     if spec.kind == pill_plugin::integration::TriggerKind::McpPoll {
         return plan_tool_run(entry, spec, trigger, used, cursor_epoch);
     }
@@ -8406,16 +8552,19 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
     // check are): held to the levels it offers and the read-only rule, but
     // not to a level's list (`tier_subcommands`), which names what a
     // caller may run. GitLab's read-only list leaves out `api`, which its
-    // pinned read-only polls run (`#20329` Review 1 P2-1).
+    // pinned read-only polls run (`#20329` Review 1 P2-1). One such a list
+    // does name runs at that level, as a call of the same words would.
     let allows = |rules: &IntegrationTierRules| tier_allows_offered(rules, &entry.offered_tiers(), used.access.capability_tier, own_tier, &args);
-    allows(&IntegrationTierRules::default()).or_else(|why| named.map_or(Err(why), allows))?;
+    allows(&IntegrationTierRules::default()).or_else(|_| allows(&entry.tier_rules()))?;
     bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
     // One that sets a parameter goes as its manifest wrote it, for the node
     // to check and fill again; one that sets none goes with those words
-    // already left out, as a trigger always has.
+    // already left out, as a trigger always has. A value within a query or a
+    // JSON argument is always the node's to fill: the cursor put in here as
+    // its placeholder would be filled there as plain text.
     let mut param_specs = std::collections::BTreeMap::new();
-    if !trigger.params.is_empty() {
+    if !trigger.params.is_empty() || spec.fills_structured() {
         run.argv = spec.command_args.clone();
         param_specs = wire_params(spec);
     }
@@ -8453,6 +8602,7 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: None,
+            how: spec.how(entry.manifest.retention.as_ref()),
         },
     ))
 }
@@ -8991,7 +9141,15 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
         EXTENSION_PAIR_TOOL => pair_command(way, &owner, &args).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => owner_step::command_by(way, &owner, Some(thread), &name, &args).await,
-        PLUGIN_CHECK_TOOL => plugin_command(way, &owner, PLUGIN_CHECK_COMMAND, &args).await,
+        PLUGIN_CHECK_TOOL => plugin_command(way, &owner, PLUGIN_CHECK_COMMAND, &args).await.map(|mut applied| {
+            // What an update of a plugin it may not use would change, and
+            // whether profiles it may not see stand in its way, is the
+            // owner's to know: he alone may update it.
+            if let pill_proto::Output::IntegrationPluginChecked { update, .. } = &mut applied.output {
+                *update = None;
+            }
+            applied
+        }),
         OWNER_STEP_TOOL if step == "open_privacy_pane" => open_privacy_pane(way, &owner, &args).await,
         PROFILE_TEST_TOOL | OWNER_STEP_TOOL => setup_command(way, &owner, &name, &args).await,
         other => return Err(format!("`{other}` is not an integration setup tool")),
@@ -9133,7 +9291,7 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             // Read now, so the member's ask says what it runs, and pinned to
             // what was read: his yes adds that file or none
             // (`plugin_step`).
-            let read = plugin_read(way, &args).await?;
+            let read = plugin_read(way, &args, None).await?;
             if pinned.is_some_and(|pinned| !pin_matches(&pinned, &read.manifest_json)) {
                 return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
             }
@@ -11215,6 +11373,35 @@ pub(crate) mod tests {
         let run = polled(telegram, CapabilityTier::Standard);
         assert_eq!(run, plan_mcp_run(telegram, None).unwrap());
         assert!(run.proxied && run.needs_egress_cidrs_feature() && !run.allowed_cidrs.is_empty());
+    }
+
+    /// `3A-CLI-2-R1`: a command its manifest names at Read-only runs as a
+    /// trigger at a place given that, whatever the profile's own sign-in may
+    /// do; any other is refused there, and `G4`: a value within a query or a
+    /// JSON argument is left for the machine to fill.
+    #[test]
+    fn a_routines_trigger_runs_at_read_only_where_its_command_is_one_of_those() {
+        let studio: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let mut entry = bundled().get("netlify").expect("netlify").clone();
+        let poll = |args: Value| json!({ "kind": "poll", "id": "x.changed", "name": "X", "command_args": args, "poll_interval_secs": 60, "dedupe_key": "id", "diff_fields": ["state"] });
+        let watch = pill_proto::IntegrationTriggerWatch { integration_id: entry.id.clone(), profile_id: "default".into(), trigger_id: "x.changed".into(), poll_interval_secs: None, debounce_ms: None, coalesce: true, params: BTreeMap::new(), match_filter: None };
+        let mut plan = |trigger: Value, tier: CapabilityTier| {
+            entry.manifest.triggers = vec![serde_json::from_value(trigger).unwrap()];
+            let used = RoutineUse { profile: None, access: EffectiveIntegrationAccess { node_id: Some(studio.clone()), capability_tier: tier, ..access() }, owner_proxy: None };
+            plan_trigger(&entry, &watch, &used, false, "").map(|(_, run)| run)
+        };
+        let listed = poll(json!(["sites:list"]));
+        let run = plan(listed.clone(), CapabilityTier::ReadOnly).unwrap();
+        assert_eq!((run.run.argv, run.how.is_plain()), (v(&["sites:list"]), true));
+        assert!(plan(listed, CapabilityTier::Standard).is_ok());
+        assert!(plan(poll(json!(["sites:create"])), CapabilityTier::ReadOnly).unwrap_err().contains("read-only"));
+        // None of its parameters set, its words go as the manifest wrote them.
+        let mut asks = poll(json!(["api", "listSiteDeploys", "--data", "{json:body}"]));
+        asks["json_args"] = json!({ "body": { "site_id": "x", "since": "{cursor}" } });
+        asks["emit_removed"] = json!(false);
+        let run = plan(asks, CapabilityTier::ReadOnly).unwrap();
+        assert_eq!(run.run.argv, v(&["api", "listSiteDeploys", "--data", "{json:body}"]));
+        assert!(run.needs_trigger_v3_feature() && run.how.quiet_removed && run.how.json_args.contains_key("body"));
     }
 
     /// `#13499` P2-4: a run names the secrets its way in requires, so the

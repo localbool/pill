@@ -217,3 +217,26 @@ fn an_identity_center_way_out_of_shape_is_refused() {
     refused(&|m| m["auth"]["providers"][0]["aws_sso"]["registration_scopes"] = serde_json::json!(["Bad Scope"]), "registration scope");
     refused(&|m| m["auth"]["legacy_provider"] = "nope".into(), "auth.legacy_provider \"nope\" is not one of auth.providers");
 }
+
+/// `G3`: a poll mints its role's credentials as any call does, so an
+/// integration that signs in to IAM Identity Center may have one, of a command
+/// Read-only may run; a stream would outlive them.
+#[test]
+fn an_identity_center_way_takes_a_poll_of_a_read_only_command_alone() {
+    let (_, v) = load();
+    let with = |kind: &str, args: Value| {
+        let mut m = v.clone();
+        let mut trigger = serde_json::json!({ "kind": kind, "id": "alarms.state_changed", "name": "Alarm changed", "command_args": args, "items_path": "MetricAlarms", "dedupe_key": "AlarmArn", "diff_fields": ["StateValue"], "poll_interval_secs": 60 });
+        if kind == "stream" {
+            trigger = serde_json::json!({ "kind": kind, "id": "logs.tail", "name": "Log line", "command_args": args, "dedupe_key": "id" });
+        }
+        m["triggers"] = serde_json::json!([trigger]);
+        m["triggers_policy"] = "enabled".into();
+        IntegrationManifest::from_json(&m.to_string()).unwrap().check(None, true)
+    };
+    let describe = serde_json::json!(["cloudwatch", "describe-alarms", "--output", "json"]);
+    assert_eq!(with("poll", describe.clone()), Ok(()));
+    let says = |checked: Result<(), Vec<String>>, words: &str| assert!(checked.as_ref().is_err_and(|wrong| wrong.iter().any(|w| w.contains(words))), "{words}: {checked:?}");
+    says(with("poll", serde_json::json!(["cloudwatch", "delete-alarms", "--alarm-names", "x"])), "not among runtime.tier_subcommands.read_only");
+    says(with("stream", describe), "minted for one run at a time");
+}

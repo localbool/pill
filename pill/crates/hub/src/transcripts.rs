@@ -986,6 +986,25 @@ pub struct RetentionStages {
     pub documents: bool,
     #[serde(default)]
     pub sessions: bool,
+    /// What its triggers keep ([`TriggerPurge`]).
+    #[serde(default)]
+    pub triggers: bool,
+}
+
+/// What a disconnect's purge has the integration's triggers forget: here, and
+/// on the machines that ran them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerPurge {
+    /// The names a trigger may have been given the profile by; none, every
+    /// profile's.
+    #[serde(default)]
+    pub profiles: Vec<String>,
+    /// The machines that kept the integration's sign-ins as it was let go.
+    #[serde(default)]
+    pub nodes: Vec<NodeId>,
+    /// Those still to forget it: away as they were asked.
+    #[serde(default)]
+    pub owed: Vec<NodeId>,
 }
 
 /// A purge owed for an integration's retention policy, kept on disk
@@ -1039,6 +1058,10 @@ pub struct RetentionJob {
     /// fault never holds the purge (and its integration's next sweep) back.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub let_go_attempts: u32,
+    /// What its triggers keep, a disconnect's alone. None for one kept before
+    /// they were held to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers: Option<TriggerPurge>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -15949,6 +15972,7 @@ mod tests {
                     page_blobs: Vec::new(),
                     kept_files: Vec::new(),
                     let_go_attempts: 0,
+                    triggers: None,
                 };
                 store.keep_retention_job(&job).await.unwrap();
                 let mut asked = order(gws(), RetentionSpan::default());

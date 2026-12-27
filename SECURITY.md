@@ -1095,7 +1095,8 @@ these from a caller that shows the local key alone, and takes them only from a s
   waits for you or by writing one down as approved (`media_render.approve`, `media_render.upsert`), to a pull
   request, approved or merged as you (`integration.pr_action`), to a vault opened for a secret an agent asked for
   (`integration.secret_lease_unlock`), or to a plugin of your own that agents may then use
-  (`integration.plugin_approve`). So is rolling Production back (`integration.web_deploy_rollback`);
+  (`integration.plugin_approve`), or to its new file, put in force in its place
+  (`integration.plugin_update`). So is rolling Production back (`integration.web_deploy_rollback`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
   what the Vault holds:
   - keeping, replacing or deleting a secret, putting an earlier version back, and saying whose it is or who may
@@ -1181,6 +1182,11 @@ the local key can still do these, some of which reach another machine or somethi
   `pill_router.update`, `api_provider.add`, `api_provider.update`). It cannot send a key you keep there;
 - run or turn on a routine you already have, which is given the secrets you gave it (`routine.run_now`,
   `routine.turn_on`), and have a thread do work that uses the secrets that thread may already use;
+- make or change a routine set off by an integration's trigger, or whose gate makes an integration's call, though
+  the machine that keeps the profile is another than the hub's (`routine.create`, `routine.update`). A watcher, a
+  gate's or a routine's own script there is refused; these are not, for no program is the key's to name. A trigger
+  runs only the words its manifest declares, all of which only read, with parameters held to their type and pattern,
+  and a gate's call only what the manifest's blocked commands and flags and the routine's own access let run;
 - change how work is placed and checked: a project's gates (`project.set_gates`), how much agents ask first
   (`workspace.set_asks_first`), roles, compartments and reach, where threads run, and rewinding a thread
   with its files (`thread.rewind`).

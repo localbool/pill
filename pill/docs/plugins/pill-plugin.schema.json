@@ -6110,7 +6110,14 @@
           "tool_args",
           "empty_text_match",
           "error_text_match",
-          "error_field"
+          "error_field",
+          "accepted_exit_codes",
+          "empty_stdout",
+          "items_key_field",
+          "field_allowlist",
+          "emit_removed",
+          "json_args",
+          "cursor_start"
         ]
       },
       "properties": {
@@ -6138,7 +6145,7 @@
           "$ref": "#/$defs/argv",
           "type": "array",
           "minItems": 1,
-          "description": "What is run, after `runtime.command`. `{cursor}` is replaced with the last cursor kept; a cursor that starts with `-` is refused."
+          "description": "What is run, after `runtime.command`. `{cursor}` is replaced with the last cursor kept; a cursor that starts with `-` is refused. A value within a query is `{quoted:<name>}` (a double-quoted literal: GraphQL, GROQ, KQL) or `{sql:<name>}` (a single-quoted one), `cursor` naming the cursor."
         },
         "poll_interval_secs": {
           "type": "integer",
@@ -6253,6 +6260,75 @@
           "maxLength": 256,
           "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$",
           "description": "An `mcp_poll`'s: the dotted path that is in the tool's JSON only when it failed, where its server does not say `isError` (`error`)."
+        },
+        "accepted_exit_codes": {
+          "type": "array",
+          "description": "A poll's: codes other than 0 its program may end with and still have printed its answer, one whole JSON object or array (`bao status` ends with 2 for a sealed vault). Every other ending is a failure.",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          }
+        },
+        "empty_stdout": {
+          "type": "array",
+          "description": "A poll's: what its program prints, whole, when it found nothing and ends with 0: `\"\"` for nothing at all, else its words (tea's `No workflow runs found`). Read as an empty list.",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+          }
+        },
+        "items_key_field": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "With `diff_fields`: `items_path` holds an object whose values are the items, each given its key under this name (`tailscale status`'s `Peer`). Needs `items_path` and `dedupe_key`."
+        },
+        "field_allowlist": {
+          "type": "array",
+          "description": "The only fields of an item Pill reads, keeps or passes on, as dotted paths (through each item of a list on the way). The rest goes as the answer is read, before anything of it is kept. Names every field the trigger reads: `cursor_field`, `dedupe_key`, `diff_fields`, and those `filter_fields` read of an item.",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$"
+          }
+        },
+        "emit_removed": {
+          "type": "boolean",
+          "default": true,
+          "description": "With `diff_fields` and `dedupe_key`: `false` for a list that holds only the newest, where one no longer listed only made room for another. It is then no `removed` event, and stays known."
+        },
+        "json_args": {
+          "type": "object",
+          "description": "A poll's: JSON its `command_args` pass as one word, by name: `{json:<name>}`. `{cursor}` and `{param:<name>}` are filled in its text values as in `tool_args`, never put into its text.",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "type": [
+              "object",
+              "array"
+            ]
+          }
+        },
+        "cursor_start": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^-\\u0000-\\u001f\\u007f-\\u009f][^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "What `{cursor}` is until there is one: for a query that cannot be asked without it. Left out: what reads `{cursor}` is left out of a first poll."
         }
       },
       "required": [
@@ -6278,7 +6354,10 @@
             "properties": {
               "tool_name": true,
               "command_args": false,
-              "empty_exit": false
+              "empty_exit": false,
+              "accepted_exit_codes": false,
+              "empty_stdout": false,
+              "json_args": false
             },
             "required": [
               "tool_name"
@@ -6400,8 +6479,71 @@
               "diff_fields": false,
               "order": {
                 "const": "oldest_first"
-              }
+              },
+              "accepted_exit_codes": false,
+              "empty_stdout": false,
+              "json_args": false,
+              "items_key_field": false,
+              "emit_removed": false
             }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "items_key_field": true
+                },
+                "required": [
+                  "items_key_field"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "emit_removed": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "emit_removed"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "diff_fields": true,
+              "dedupe_key": true
+            },
+            "required": [
+              "diff_fields",
+              "dedupe_key"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "items_key_field": true
+            },
+            "required": [
+              "items_key_field"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "items_path": true
+            },
+            "required": [
+              "items_path"
+            ]
           }
         }
       ]

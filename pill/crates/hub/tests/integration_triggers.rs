@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::integrations_exec::{
-    IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, TriggerOrder, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE,
+    IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, TriggerOrder, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE,
     INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
 use pill_proto::wire::{
@@ -366,6 +366,85 @@ async fn a_trigger_runs_where_its_profile_is_kept_and_its_events_set_the_routine
     s.hub.settle().await;
     let row = routine(&mut s.member, &id);
     assert_eq!(row["watch"]["status"]["state"], "waiting", "the node's stop never overwrites why: {row}");
+}
+
+/// A plugin of the owner's own updated in place: a routine set off its
+/// trigger runs the new manifest's words at once, and waits, saying why,
+/// once the trigger is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_updated_plugins_trigger_runs_as_its_new_manifest_says_or_waits() {
+    const ID: &str = "com.example.weatherdesk";
+    const FILE: &str = "/home/sam/weatherdesk/pill-plugin.json";
+    let mut s = start("wavec-plugin-update").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let mut studio = host_node_saying(&s, &studio_id, &studio_key, &[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE]).await;
+    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-integration/pill-plugin.json");
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+    manifest["id"] = json!(ID);
+    let socket = s.hub.config.socket.clone();
+    let who = json!({ "kind": "member", "member": rows(&mut s.member, "member")[0]["id"], "key": s.hub.keys.local_key() });
+    // A command its machine is asked about, answered `manifest`.
+    let step = |name: &'static str, args: Value| {
+        let (socket, who) = (socket.clone(), who.clone());
+        tokio::task::spawn_blocking(move || Client::connect(&socket, who).cmd(name, args))
+    };
+    let read = |manifest: &Value| IntegrationResult::PluginChecked { manifest_json: manifest.to_string(), canonical_file: FILE.into(), icon_svg: Some("<svg viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>".into()) };
+    let asked = step("integration.plugin_add", json!({ "file": FILE, "node": studio_id }));
+    let ordered = order(&mut studio).await;
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: read(&manifest) })).await;
+    asked.await.unwrap().unwrap();
+    s.member.done("integration.plugin_approve", json!({ "plugin": ID }));
+    let work = s.member.created("integration.profile_add", json!({ "integration_id": ID, "name": "Work", "slug": "work", "capability_tier": "admin" }));
+    common::signed_in(&s.hub, &work).await;
+    s.member.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": ID, "all_profiles": true, "max_capability_tier": "standard" }));
+    let id = s.member.created(
+        "routine.create",
+        json!({
+            "scope": { "kind": "workspace" },
+            "name": "Failed deploys",
+            "when": { "kind": "integration_trigger", "integration_id": ID, "profile_id": "work", "trigger_id": "deploys.failed" },
+            "does": { "kind": "turn", "text": "Look.", "model": "test-model-x", "harness": "a-harness" },
+        }),
+    );
+    let sync = sync_where(&mut studio, "the trigger on the studio", |sync| names(sync, &id)).await;
+    let was = spec_in(&sync, &id);
+    let argv = |spec: &RoutineWatchSpec| spec.integration.as_ref().expect("an integration trigger").run.argv.clone();
+    assert!(argv(&was).contains(&"--status".to_owned()), "{:?}", argv(&was));
+
+    manifest["triggers"][0]["command_args"] = json!(["deploys", "watch", "--after={cursor}", "--json"]);
+    // The record takes nothing (the hub is being copied for a move): refused,
+    // and the one in force is the one it was.
+    let in_force = |member: &mut Client| member.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"][0].clone();
+    let before = in_force(&mut s.member);
+    s.hub.record.freeze(true).await;
+    let asked = step("integration.plugin_update", json!({ "plugin": ID, "manifest_sha256": pill_hub::custom_plugins::sha256_of(&manifest.to_string()) }));
+    let ordered = order(&mut studio).await;
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: read(&manifest) })).await;
+    let refused = asked.await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("being copied"), "{refused}");
+    s.hub.record.freeze(false).await;
+    assert_eq!(in_force(&mut s.member), before, "put back whole");
+
+    let mut gone = manifest.clone();
+    gone["triggers"] = json!([]);
+    for now in [&manifest, &gone] {
+        let asked = step("integration.plugin_update", json!({ "plugin": ID, "manifest_sha256": pill_hub::custom_plugins::sha256_of(&now.to_string()) }));
+        let ordered = order(&mut studio).await;
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: read(now) })).await;
+        let done = asked.await.unwrap().unwrap();
+        assert!(done["output"]["changes"].as_array().is_some_and(|all| all.iter().any(|one| one["what"] == "triggers")), "{done}");
+        if now == &manifest {
+            let sync = sync_where(&mut studio, "the trigger as it is now", |sync| names(sync, &id) && argv(&spec_in(sync, &id)).contains(&"watch".to_owned())).await;
+            assert_ne!(spec_in(&sync, &id).fingerprint, was.fingerprint, "started again");
+        }
+    }
+    sync_where(&mut studio, "the trigger stopped", |sync| !names(sync, &id)).await;
+    let why = eventually(&s.hub, "it waits, saying why", || {
+        let row = routine(&mut s.member, &id);
+        (row["watch"]["status"]["state"] == "waiting").then(|| row["watch"]["status"]["reason"].as_str().unwrap_or_default().to_owned())
+    })
+    .await;
+    assert!(why.contains("deploys.failed"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

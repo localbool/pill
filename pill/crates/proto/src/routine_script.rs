@@ -1312,7 +1312,7 @@ pub fn picked_fields(payload: &serde_json::Value, fields: &[String]) -> serde_js
 pub fn visible_json(json: &str) -> String {
     json.chars()
         .map(|c| match c {
-            '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => format!("\\u{:04x}", c as u32),
+            c if crate::outward::is_format(c) || matches!(c, '\u{2028}' | '\u{2029}' | '\u{2065}') => c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect(),
             c => c.to_string(),
         })
         .collect()
@@ -1377,7 +1377,7 @@ impl IntegrationTriggerWatch {
     /// (see its `Rollback:` note): run as it is, it would wake its routine
     /// for every event, which nobody approved.
     pub fn lost_scope(&self) -> Option<String> {
-        self.trigger_id.strip_suffix(NARROWED_MARK).map(|id| format!("an older version of Pill dropped the parameters and filter that narrowed its trigger `{id}`: set the routine's trigger again"))
+        self.trigger_id.strip_suffix(NARROWED_MARK).map(|id| format!("an older version of Pill dropped the parameters and filter that narrowed its trigger `{id}`: set the routine's trigger again, or write the id without `{NARROWED_MARK}`"))
     }
 
     /// Its parameters and its filter as JSON, each with what it is.
@@ -2275,7 +2275,7 @@ mod tests {
             // It wrote the row back; this hub reads what is left.
             let left: IntegrationTriggerWatch = serde_json::from_value(serde_json::to_value(&older).unwrap()).unwrap();
             assert_ne!(left.trigger_id, "prs.opened");
-            assert!(left.lost_scope().is_some_and(|why| why.contains("set the routine's trigger again")));
+            assert!(left.lost_scope().is_some_and(|why| why.contains("set the routine's trigger again, or write the id without `#narrowed`")));
             assert!(left.validate().is_err());
             assert_eq!(serde_json::from_value::<IntegrationTriggerWatch>(json(&left)).unwrap(), left, "and stays so, however often it is written");
         }

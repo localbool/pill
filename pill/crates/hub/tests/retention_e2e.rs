@@ -305,7 +305,7 @@ async fn a_purge_stopped_before_letting_go_of_its_files_lets_go_of_them_when_it_
     let catalog = pill_hub::integrations::Catalog::of([entry.clone()]);
     let scope = Scope::whole(GWS);
     let mut job = pill_hub::retention::new_job(&hub.way, &scope, &Matcher::for_scope(&entry, &scope, &catalog), RetentionSpan::default(), false);
-    job.done = pill_hub::transcripts::RetentionStages { transcripts: true, record: false, documents: true, sessions: true };
+    job.done = pill_hub::transcripts::RetentionStages { transcripts: true, record: false, documents: true, sessions: true, triggers: true };
     job.page_blobs = vec![blob.clone()];
     job.kept_files = vec![chart.id.to_string()];
     hub.transcripts.keep_retention_job(&job).await.unwrap();
@@ -319,6 +319,50 @@ async fn a_purge_stopped_before_letting_go_of_its_files_lets_go_of_them_when_it_
     let left = hub.transcripts.retention_jobs();
     let again = left.iter().find(|kept| kept.id == job.id).expect("kept for its second pass");
     assert!(again.page_blobs.is_empty() && again.kept_files.is_empty() && again.reconciled, "{again:?}");
+}
+
+/// `G9`: what the integration's triggers keep between polls goes with its
+/// disconnect too, in the hub at once, and is owed by the machine that ran
+/// them while that is away; nothing of an integration nothing bounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disconnect_forgets_what_the_integrations_triggers_keep() {
+    use pill_trigger_engine::{TriggerKey, TriggerStore};
+    let mut w = world("retention-triggers").await;
+    let studio = "nod_01JD0000000000000000000001";
+    w.member.done("node.pair", json!({ "id": studio, "name": "studio", "public_key": pill_hub::keys::digest("the-key-of-the-studio") }));
+    let hub = &w.hub;
+    let store = TriggerStore::open(&hub.config.data).unwrap();
+    let kept = |integration: &str, profile: &str| TriggerKey { routine: format!("rtn_{integration}_{profile}"), integration: integration.into(), profile: profile.into(), trigger: "files.changed".into() };
+    let bound = pill_proto::integrations_exec::TriggerHow { purge_on_disconnect: true, keep_days: Some(30), ..Default::default() };
+    for (key, how) in [(kept(GWS, "work"), &bound), (kept(GWS, "home"), &bound), (kept("github", "work"), &Default::default())] {
+        store.start(&key, "", T0).unwrap();
+        store.hold(&key, how, T0).unwrap();
+        store.record(&key, Some("c1"), &["id:1".into()], true, T0).unwrap();
+    }
+    let has = |integration: &str, profile: &str| store.is_seen(&kept(integration, profile), "id:1").unwrap();
+    let entry = workspace_entry();
+    let catalog = pill_hub::integrations::Catalog::of([entry.clone()]);
+    let work = ProfileRef { id: "ipf_01J00000000000000000000001".parse().unwrap(), slug: "work".into(), name: "Work".into() };
+    let mut scope = Scope { profile: Some(work), include_bare: false, ..Scope::whole(GWS) };
+    scope.held.nodes = vec![studio.parse().unwrap(), "nod_01JD0000000000000000000009".parse().unwrap()];
+    let why = purge(&hub.way, &scope, Matcher::for_scope(&entry, &scope, &catalog), RetentionSpan::default(), true).await.unwrap_err();
+    assert!(why.contains("1 machine(s) away"), "one no longer paired owes nothing: {why}");
+    assert!(!has(GWS, "work") && has(GWS, "home") && has("github", "work"));
+    let owed = hub.transcripts.retention_jobs().into_iter().find(|job| job.triggers.is_some()).expect("kept until that machine is back");
+    let triggers = owed.triggers.as_ref().unwrap();
+    assert_eq!((owed.done.triggers, triggers.owed.len(), &triggers.profiles[1]), (false, 1, &"work".to_owned()));
+    // The whole integration, and every profile's.
+    let whole = Scope::whole(GWS);
+    purge(&hub.way, &whole, Matcher::for_scope(&entry, &whole, &catalog), RetentionSpan::default(), true).await.unwrap();
+    assert!(!has(GWS, "home") && has("github", "work"));
+    // One never disconnected keeps nothing past its days: swept as the rest is.
+    store.start(&kept(GWS, "home"), "", T0).unwrap();
+    store.hold(&kept(GWS, "home"), &bound, T0).unwrap();
+    store.record(&kept(GWS, "home"), Some("c1"), &["id:1".into()], true, T0).unwrap();
+    assert!(has(GWS, "home"));
+    w.clock.advance(31 * 86_400_000);
+    Sweep::default().tick(&hub.way).await;
+    assert!(!has(GWS, "home") && has("github", "work"));
 }
 
 /// A secondary profile's removal, another profile kept: only what a thread

@@ -8,10 +8,11 @@
 //!   plugin is kept with the exact text that passed its checks
 //!   ([`StoredCustomPlugin::manifest_json`]) and its hash: every run is
 //!   planned from that snapshot, never from the file on the machine, so an
-//!   edit there after it was approved changes nothing until it is added
-//!   again. The text is checked again whenever it is read back or written;
-//!   one that no longer passes (or no longer reads) is left out and said,
-//!   and the hub starts all the same.
+//!   edit there after it was approved changes nothing until the owner
+//!   updates it ([`CustomPlugins::reload`]) or adds it again. The text is
+//!   checked again whenever it is read back or written; one that no longer
+//!   passes (or no longer reads) is left out and said, and the hub starts
+//!   all the same.
 //! - **In test until approved.** A plugin added is `test`: no agent may
 //!   run it, find it, ask for it or set a routine off it
 //!   ([`CustomPlugins::for_agents`] holds only `ok` ones). The owner's own
@@ -36,6 +37,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::integrations::{catalog, Catalog, Entry};
+
+pub mod update;
 
 /// The file the hub keeps them in, in its own `integrations` folder.
 pub const FILE: &str = "custom_plugins.json";
@@ -417,11 +420,11 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
 
 /// What a trigger runs, for whoever approves the plugin: its command's own
 /// words, or the tool it calls (on which of a bundle's servers) and what it
-/// passes, as JSON.
+/// passes, as JSON. JSON a command passes (`json_args`) is said where it goes.
 fn trigger_words(trigger: &pill_plugin::integration::TriggerSpec) -> Vec<String> {
     match &trigger.tool_name {
         Some(tool) => ["tools/call".to_owned()].into_iter().chain(trigger.server_id.clone()).chain([tool.clone(), serde_json::to_string(&trigger.tool_args).unwrap_or_default()]).collect(),
-        None => trigger.command_args.clone(),
+        None => trigger.command_args.iter().map(|word| trigger.json_args.iter().fold(word.clone(), |word, (name, json)| word.replace(&format!("{}{name}}}", pill_proto::integrations_exec::JSON_PLACEHOLDER_START), &json.to_string()))).collect(),
     }
 }
 
@@ -542,7 +545,7 @@ pub struct CustomPlugins {
     /// One change at a time, from reading what is kept to writing it.
     changing: std::sync::Mutex<()>,
     /// One owner's step at a time (`integration.plugin_add`, `.plugin_approve`,
-    /// `.plugin_remove`), across the record commands each sends: an approve
+    /// `.plugin_update`, `.plugin_remove`), across the record commands each sends: an approve
     /// and a remove never interleave to leave a connection behind.
     pub(crate) steps: tokio::sync::Mutex<()>,
     /// The file did not read as a whole when the hub started: it is moved
@@ -807,6 +810,34 @@ impl CustomPlugins {
             self.changed(&id);
         }
         Ok(Some((changed, said)))
+    }
+
+    /// Keeps `now` in place of `was`, the same approved plugin as it is kept,
+    /// held to every check a new one is ([`CustomPlugins::add`]); refused,
+    /// `was` still in force, where it no longer is what is kept.
+    pub fn reload(&self, was: &StoredCustomPlugin, now: StoredCustomPlugin) -> Result<(), String> {
+        let id = {
+            let _turn = self.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = now.new_entry(catalog())?;
+            if let Some(svg) = &now.icon_svg {
+                pill_proto::integrations_exec::plugin_icon_svg_check(svg).map_err(|why| format!("{}'s icon: {why}", entry.name()))?;
+            }
+            let mut kept = self.kept();
+            let id = key(&now.id);
+            if was.id != now.id || was.state != CustomPluginState::Ok || kept.stored.get(&id) != Some(was) {
+                return Err(format!("{} is no longer the plugin that was to be updated", entry.name()));
+            }
+            // Never itself ([`crate::integrations::bin_collision`]).
+            if let Some(why) = crate::integrations::bin_collision(&entry.manifest, kept.entries.values()) {
+                return Err(why);
+            }
+            kept.entries.insert(id.clone(), entry);
+            kept.stored.insert(id.clone(), now);
+            self.keep(kept)?;
+            id
+        };
+        self.changed(&id);
+        Ok(())
     }
 
     /// Forgets everything kept under `id`, passing or not: the plugin that
@@ -2142,5 +2173,41 @@ mod tests {
         assert_eq!(package_dir_of("C:\\Users\\sam\\desk\\pill-plugin.json").as_deref(), Some("C:\\Users\\sam\\desk"));
         assert_eq!(package_dir_of("/pill-plugin.json"), None);
         assert_eq!(package_dir_of("pill-plugin.json"), None);
+    }
+
+    /// An approved plugin reloaded in place: the new one in force and kept
+    /// over a restart; one in test, one changed since, one of another id and
+    /// one that does not pass a new plugin's checks each refused, the old
+    /// one still in force.
+    #[test]
+    fn a_plugin_is_reloaded_whole_or_not_at_all() {
+        const ID: &str = "com.example.weatherdesk";
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-reload-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        plugins.add(stored(ID, &manifest(ID).to_string())).unwrap();
+        let mut edited = manifest(ID);
+        edited["runtime"]["args"] = json!(["--quiet"]);
+        let edited = edited.to_string();
+        let to = |was: &StoredCustomPlugin, text: &str| StoredCustomPlugin { manifest_sha256: sha256_of(text), manifest_json: text.to_owned(), ..was.clone() };
+
+        let test = plugins.get(ID).unwrap();
+        plugins.reload(&test, to(&test, &edited)).unwrap_err();
+        let (was, ()) = plugins.update(ID, |kept| kept.state = CustomPluginState::Ok).unwrap().unwrap();
+        plugins.reload(&test, to(&was, &edited)).unwrap_err();
+        let other = manifest("com.example.other").to_string();
+        plugins.reload(&was, to(&was, &other)).unwrap_err();
+        // A new plugin's checks, not a kept one's: a safety note is one line.
+        let mut lines = manifest(ID);
+        lines["agent_hints"]["safety_notes"] = json!(["one\ntwo"]);
+        plugins.reload(&was, to(&was, &lines.to_string())).unwrap_err();
+        assert_eq!(plugins.get(ID).as_ref(), Some(&was));
+
+        let now = to(&was, &edited);
+        plugins.reload(&was, now.clone()).unwrap();
+        for plugins in [plugins, CustomPlugins::open(&dir)] {
+            assert_eq!(plugins.get(ID).as_ref(), Some(&now));
+            assert_eq!(plugins.for_agents().get(ID).unwrap().manifest.runtime.args, ["--quiet"]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

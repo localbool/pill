@@ -2100,6 +2100,12 @@ impl Runner {
                 Ok(removed) => IntegrationResult::TriggerStateCleared { removed },
                 Err(why) => refused(&why),
             },
+            // A profile let go: what its triggers keep goes, where its
+            // integration's retention says so.
+            IntegrationOp::TriggerStatePurge { integration_id, profiles } => match crate::routines::integration_triggers::TriggerStore::open(&self.data).and_then(|store| store.purge_profile(&integration_id, &profiles)) {
+                Ok(removed) => IntegrationResult::TriggerStateCleared { removed },
+                Err(why) => refused(&why),
+            },
             // One of the owner's own plugin files, read for the hub: held to
             // its name, its folder and its size; never run, never kept.
             IntegrationOp::PluginCheck { file } => match plugin_check(&file, &plugin_home()) {

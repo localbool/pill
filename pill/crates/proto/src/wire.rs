@@ -306,6 +306,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EXEC_FEATURE,
     INTEGRATION_TRIGGERS_FEATURE,
     INTEGRATION_TRIGGER_V2_FEATURE,
+    INTEGRATION_TRIGGER_V3_FEATURE,
     INTEGRATION_TRIGGER_SHARED_FEATURE,
     INTEGRATION_MCP_TRIGGERS_FEATURE,
     JOB_ENV_FEATURE,
@@ -735,6 +736,15 @@ pub const INTEGRATION_TRIGGERS_FEATURE: &str = "integration_triggers";
 /// that uses one ([`IntegrationTriggerRun::needs_trigger_v2_feature`]): the
 /// routine waits, saying to update that machine.
 pub const INTEGRATION_TRIGGER_V2_FEATURE: &str = "integration_trigger_v2";
+
+/// The feature that says a node reads a trigger's answer as its manifest says
+/// it is to be read ([`crate::integrations_exec::TriggerHow`]: the fields that
+/// may be kept, the codes and words that are no failure, how long what is kept
+/// stays) and fills a value within a query or a JSON argument
+/// ([`crate::integrations_exec::fills_structured`]). A node without it would
+/// pass each over, and keep or run what it may not, so it is never sent a
+/// trigger that uses one ([`IntegrationTriggerRun::needs_trigger_v3_feature`]).
+pub const INTEGRATION_TRIGGER_V3_FEATURE: &str = "integration_trigger_v3";
 
 /// The feature that says a node runs one trigger for several who listen to
 /// it ([`IntegrationTriggerRun::shared`]): every event goes to the hub, none
@@ -7836,6 +7846,10 @@ pub struct IntegrationTriggerRun {
     /// a trigger's in `argv`. Left out for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<crate::integrations_exec::McpPollRun>,
+    /// How its answer is read, and how long what is kept of it stays. Left
+    /// out when its manifest says nothing of it.
+    #[serde(default, skip_serializing_if = "crate::integrations_exec::TriggerHow::is_plain")]
+    pub how: crate::integrations_exec::TriggerHow,
 }
 
 /// Whose kept state a trigger goes on from ([`IntegrationTriggerRun::adopt`]):
@@ -7867,6 +7881,13 @@ impl IntegrationTriggerRun {
     /// sent it.
     pub fn needs_mcp_triggers_feature(&self) -> bool {
         self.kind == crate::routine_script::TriggerRunKind::McpPoll || self.mcp.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_TRIGGER_V3_FEATURE`] may be
+    /// sent it.
+    pub fn needs_trigger_v3_feature(&self) -> bool {
+        use crate::integrations_exec::{any_text, fills_structured};
+        !self.how.is_plain() || self.run.argv.iter().any(|word| fills_structured(word)) || self.mcp.as_ref().is_some_and(|call| call.tool_args.values().any(|value| any_text(value, &fills_structured)))
     }
 
     /// Whether only a node with [`INTEGRATION_TRIGGER_V2_FEATURE`] may be
@@ -12238,6 +12259,7 @@ mod tests {
                 keep_fields: Vec::new(),
                 adopt: Vec::new(),
                 mcp: None,
+                how: Default::default(),
             }),
         };
         let json = round_trip_hub(HubFrame::RoutineWatchSync(RoutineWatchSync { watches: vec![spec.clone()] }));
@@ -12278,6 +12300,7 @@ mod tests {
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: None,
+            how: Default::default(),
         };
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["empty_exit"], serde_json::json!({ "code": 1, "stderr_contains": "No result found" }), "{json}");
@@ -12354,6 +12377,36 @@ mod tests {
             assert!(scoped.needs_trigger_v2_feature(), "{scoped:?}");
             assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&scoped).unwrap()).unwrap(), scoped);
         }
+    }
+
+    /// How an answer is read and kept, and a value within a query, ride only
+    /// when used, and only to a node that says it knows them: an older one
+    /// would keep what it may not, or pass `{quoted:x}` on as text.
+    #[test]
+    fn how_a_triggers_answer_is_read_rides_only_when_said_and_needs_its_own_feature() {
+        use crate::integrations_exec::{IntegrationOp, McpPollRun, TriggerHow};
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_TRIGGER_V3_FEATURE));
+        let plain: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
+            "run": { "integration_id": "bao", "profile": "work", "program": "bao", "argv": ["status", "{cursor}", "{param:x}"] },
+            "integration_id": "bao", "profile_id": "work", "trigger_id": "seal.changed", "kind": "poll", "poll_interval_secs": 60
+        }))
+        .unwrap();
+        assert!(!plain.needs_trigger_v3_feature() && serde_json::to_value(&plain).unwrap().get("how").is_none());
+        let mut query = plain.clone();
+        query.run.argv.push("at > {quoted:cursor}".into());
+        let tool = |text: &str| IntegrationTriggerRun { mcp: Some(McpPollRun { tool_args: serde_json::Map::from_iter([("q".to_owned(), serde_json::json!([{ "deep": text }]))]), ..Default::default() }), ..plain.clone() };
+        for (what, run) in [
+            ("an exit code", IntegrationTriggerRun { how: TriggerHow { accepted_exit_codes: vec![2], ..Default::default() }, ..plain.clone() }),
+            ("a retention", IntegrationTriggerRun { how: TriggerHow { keep_days: Some(30), ..Default::default() }, ..plain.clone() }),
+            ("a query", query),
+            ("a tool's query", tool("x = {sql:x}")),
+        ] {
+            assert!(run.needs_trigger_v3_feature(), "{what}");
+            assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&run).unwrap()).unwrap(), run, "{what}");
+        }
+        assert!(!tool("{param:x}").needs_trigger_v3_feature());
+        assert!(IntegrationOp::TriggerStatePurge { integration_id: "gws".into(), profiles: Vec::new() }.needs_trigger_v3_feature());
+        assert!(!IntegrationOp::TriggerStateClear { routine: "rtn_a".into() }.needs_trigger_v3_feature());
     }
 
     /// A trigger that calls a tool goes only to a node that says it runs one:

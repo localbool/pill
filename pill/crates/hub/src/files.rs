@@ -360,6 +360,7 @@ pub struct Files {
     /// Whether each node purges threads' sessions for a retention policy
     /// ([`pill_proto::integrations_exec::INTEGRATION_RETENTION_PURGE_FEATURE`]).
     integration_retention_purge: Mutex<HashMap<NodeId, bool>>,
+    integration_trigger_v3: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they check a probe's JSON, point a profile's file
     /// variables, scrub an integration's own output redaction and run the
     /// owner's sign-out step
@@ -572,6 +573,7 @@ impl Files {
             integration_mcp_json_probe: Mutex::new(HashMap::new()),
             integration_custom_plugins: Mutex::new(HashMap::new()),
             integration_retention_purge: Mutex::new(HashMap::new()),
+            integration_trigger_v3: Mutex::new(HashMap::new()),
             integration_runtime_v3: Mutex::new(HashMap::new()),
             integration_owner_step_stream: Mutex::new(HashMap::new()),
             integration_owner_step_input: Mutex::new(HashMap::new()),
@@ -1060,6 +1062,8 @@ impl Files {
         self.integration_custom_plugins.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), custom_plugins);
         let retention_purge = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_RETENTION_PURGE_FEATURE);
         self.integration_retention_purge.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), retention_purge);
+        let trigger_v3 = features.iter().any(|feature| feature == pill_proto::wire::INTEGRATION_TRIGGER_V3_FEATURE);
+        self.integration_trigger_v3.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), trigger_v3);
         let runtime_v3 = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_RUNTIME_V3_FEATURE);
         self.integration_runtime_v3.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), runtime_v3);
         let owner_step_stream = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_STREAM_FEATURE);
@@ -1173,6 +1177,7 @@ impl Files {
         drop_from(&self.integration_mcp_json_probe, node);
         drop_from(&self.integration_custom_plugins, node);
         drop_from(&self.integration_retention_purge, node);
+        drop_from(&self.integration_trigger_v3, node);
         drop_from(&self.integration_runtime_v3, node);
         drop_from(&self.integration_owner_step_stream, node);
         drop_from(&self.integration_owner_step_input, node);
@@ -1260,6 +1265,7 @@ impl Files {
             || has(&self.integration_mcp_json_probe, node)
             || has(&self.integration_custom_plugins, node)
             || has(&self.integration_retention_purge, node)
+            || has(&self.integration_trigger_v3, node)
             || has(&self.integration_runtime_v3, node)
             || has(&self.integration_secret_config_file, node)
             || has(&self.integration_isolate_home, node)
@@ -4038,6 +4044,14 @@ impl Files {
         self.integration_retention_purge.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it holds what triggers
+    /// keep to their integration's retention
+    /// ([`pill_proto::wire::INTEGRATION_TRIGGER_V3_FEATURE`]); none while it is
+    /// away, for nothing it said stands then.
+    pub fn bounds_triggers(&self, node: &NodeId) -> Option<bool> {
+        self.integration_trigger_v3.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied()
+    }
+
     /// Whether `node` said, at its last welcome, that it reads its owner's
     /// own plugin files for the hub
     /// ([`pill_proto::integrations_exec::INTEGRATION_CUSTOM_PLUGINS_FEATURE`]).
@@ -4462,6 +4476,10 @@ impl Files {
         // session instead (the hub's own fallback).
         if op.needs_retention_purge_feature() && !self.purges_retention(node) {
             return Err(format!("{} runs a pill.dev from before retention purges", self.name_of(node)));
+        }
+        // One from before was never sent a trigger whose state this purges.
+        if op.needs_trigger_v3_feature() && !self.bounds_triggers(node).unwrap_or(false) {
+            return Err(format!("{} runs a pill.dev from before triggers' retention", self.name_of(node)));
         }
         if op.needs_custom_plugins_feature() && !self.reads_custom_plugins(node) {
             return Err(format!("{} runs a pill.dev from before plugins of your own: update pill.dev on that machine, then retry", self.name_of(node)));

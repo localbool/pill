@@ -1990,6 +1990,7 @@ impl Node {
     pub fn new(shared: Arc<Shared>, engine: Engine, sessions: crate::sessions::Sessions) -> Self {
         let routines = crate::routines::RoutineSupervisor::new(&shared.config.data, shared.node.clone());
         routines.set_mcp_host(shared.mcp.host.clone());
+        routines.spawn_trigger_retention();
         // Saves a node from before left are swept, and idle ones dropped from now on.
         crate::file_write::start(&shared.config.data);
         // Integration runs a crash left behind are swept, and a new

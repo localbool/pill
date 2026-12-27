@@ -1314,9 +1314,9 @@ impl Commands for MemberCommands {
     /// sign-in's `.owner_step_start`, `.owner_step_poll` and
     /// `.owner_step_cancel` (§15.3) and its `.owner_step_input`, and the
     /// owner's own plugins' `integration.plugin_check`, `.plugin_add`,
-    /// `.plugin_approve` and `.plugin_remove`, each held on the way in
-    /// ([`crate::integrations::unrecorded`]). Any other is left to
-    /// [`Self::apply`].
+    /// `.plugin_approve`, `.plugin_update` and `.plugin_remove`, each held
+    /// on the way in ([`crate::integrations::unrecorded`]). Any other is
+    /// left to [`Self::apply`].
     fn send_unrecorded(&self, member: pill_proto::MemberId, id: String, name: String, args: serde_json::Value, expect: Vec<pill_proto::Expect>) -> Fut<'_, Option<Result<Applied, Rejected>>> {
         Box::pin(async move {
             if !crate::integrations::UNRECORDED_COMMANDS.contains(&name.as_str()) {

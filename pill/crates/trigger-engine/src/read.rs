@@ -4,7 +4,7 @@
 
 use pill_proto::integrations_exec::{trigger_items_path_ok, IntegrationRunOutput, McpPollRun, TriggerOrder, EXEC_OUTPUT_MOST};
 use pill_proto::wire::IntegrationTriggerRun;
-use pill_proto::{json_path, parse_poll_items, says_rate_limited, ROUTINE_ERROR_MAX};
+use pill_proto::{json_path, parse_poll_items, retry_after_secs, says_rate_limited, ROUTINE_ERROR_MAX};
 use serde_json::Value;
 
 use crate::take::{state_in, StateRead};
@@ -15,6 +15,43 @@ pub enum PollMiss {
     /// It was told to wait: what it said, for its `Retry-After`.
     RateLimited(String),
     Failed(String),
+}
+
+/// Said in place of a program's or a server's own words where its trigger's
+/// manifest names the only fields that may be read (`field_allowlist`): any of
+/// them may hold another.
+const WITHHELD: &str = "what it said is not kept, as only some fields of what it answers may be read";
+/// How a miss heads the reason a server gave, and what it last printed.
+const ITS_REASON: &str = "` failed: ";
+const ITS_LAST_WORDS: &str = " (stderr: ";
+
+/// Whether what a run's program or server says may be said again in part.
+pub(crate) fn may_quote(run: &IntegrationTriggerRun) -> bool {
+    run.how.field_allowlist.is_empty()
+}
+
+/// Told to wait: in its own words, or (`quote` false) for how long alone.
+fn told_to_wait(said: &str, quote: bool) -> PollMiss {
+    PollMiss::RateLimited(match retry_after_secs(said) {
+        _ if quote => said.to_owned(),
+        Some(secs) => format!("Retry-After: {secs}"),
+        None => "it was told to wait".to_owned(),
+    })
+}
+
+/// A miss as its run may say it: where its manifest names the only fields
+/// that may be read, without what a server answered or printed.
+pub fn withheld(run: &IntegrationTriggerRun, miss: PollMiss) -> PollMiss {
+    match miss {
+        miss if may_quote(run) => miss,
+        PollMiss::RateLimited(said) => told_to_wait(&said, false),
+        // Cut at whichever comes first: past it, either may be its own words.
+        PollMiss::Failed(said) => PollMiss::Failed(match (said.find(ITS_REASON), said.find(ITS_LAST_WORDS)) {
+            (Some(reason), last) if last.is_none_or(|last| reason < last) => format!("{}{ITS_REASON}{WITHHELD}", &said[..reason]),
+            (_, Some(last)) => said[..last].to_owned(),
+            _ => said,
+        }),
+    }
 }
 
 /// The last `max` bytes of a text, from a character's start.
@@ -35,8 +72,11 @@ pub fn read_poll(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Res
     }
 }
 
-/// What a poll that worked printed, whole; none for the quiet ending its
-/// manifest names (`empty_exit`); or why it did not work.
+/// What a poll that worked printed, whole; none where it says it found
+/// nothing, in a way its manifest names (`empty_exit`, or `empty_stdout` of one
+/// that ended with 0); or why it did not work. One that ended with a code its
+/// manifest accepts (`accepted_exit_codes`) worked when it printed one whole
+/// JSON object or array, and nothing less.
 pub(crate) fn poll_stdout<'a>(out: &'a IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<Option<&'a str>, PollMiss> {
     if out.exit_code != Some(0) {
         // Its quiet ending, as its manifest names it: found nothing, no
@@ -45,11 +85,17 @@ pub(crate) fn poll_stdout<'a>(out: &'a IntegrationRunOutput, run: &IntegrationTr
         if run.empty_exit.as_ref().is_some_and(|quiet| quiet.matches(out.exit_code, &out.stdout, &out.stderr)) {
             return Ok(None);
         }
+        let accepted = !out.truncated && out.exit_code.is_some_and(|code| run.how.accepted_exit_codes.contains(&code));
+        if accepted && serde_json::from_str::<Value>(out.stdout.trim()).is_ok_and(|answer| answer.is_object() || answer.is_array()) {
+            return Ok(Some(&out.stdout));
+        }
         let said = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
         let said = last_bytes(said, ROUTINE_ERROR_MAX / 2).to_owned();
+        let quote = may_quote(run);
         if says_rate_limited(&said) {
-            return Err(PollMiss::RateLimited(said));
+            return Err(told_to_wait(&said, quote));
         }
+        let said = if quote { said } else { WITHHELD.to_owned() };
         let code = out.exit_code.map_or_else(|| "a signal".to_owned(), |code| format!("code {code}"));
         return Err(PollMiss::Failed(format!("the poll exited with {code}: {said}")));
     }
@@ -62,6 +108,9 @@ pub(crate) fn poll_stdout<'a>(out: &'a IntegrationRunOutput, run: &IntegrationTr
         } else {
             format!("the poll's output was truncated or incomplete (limit {EXEC_OUTPUT_MOST} bytes): its items were not read")
         }));
+    }
+    if run.how.says_empty(&out.stdout) {
+        return Ok(None);
     }
     Ok(Some(&out.stdout))
 }
@@ -108,6 +157,25 @@ fn envelope_items(stdout: &str, path: &str) -> Result<Vec<serde_json::Value>, St
     items_in(serde_json::from_str(text).map_err(|err| format!("the poll printed something that is not one JSON object: {err}"))?, path)
 }
 
+/// A map of items (`items_key_field`) as the list it stands for: each value
+/// given its key as `name`. Null is a map with nothing in it.
+pub(crate) fn keyed(items: serde_json::Value, path: &str, name: &str) -> Result<serde_json::Value, String> {
+    let map = match items {
+        serde_json::Value::Object(map) => map,
+        serde_json::Value::Null => return Ok(serde_json::Value::Array(Vec::new())),
+        _ => return Err(format!("`{path}` of what the poll printed is not a JSON object holding its items by their keys")),
+    };
+    let mut list = Vec::with_capacity(map.len());
+    for (key, mut item) in map {
+        let Some(fields) = item.as_object_mut() else { return Err(format!("an item at `{path}` of what the poll printed is not a JSON object")) };
+        if fields.insert(name.to_owned(), key.into()).is_some() {
+            return Err(format!("an item at `{path}` of what the poll printed has a `{name}` of its own, which its key is to be"));
+        }
+        list.push(item);
+    }
+    Ok(serde_json::Value::Array(list))
+}
+
 fn items_in(page: serde_json::Value, path: &str) -> Result<Vec<serde_json::Value>, String> {
     let serde_json::Value::Array(items) = at_items_path(page, path)? else {
         return Err(format!("`{path}` of what the poll printed is not a JSON array"));
@@ -128,12 +196,14 @@ pub enum ToolSaid {
     Json(Value),
 }
 
-/// A failure in a tool's own words: told to wait, where they say so.
-fn tool_failed(tool: &str, said: &str) -> PollMiss {
+/// A failure in a tool's own words, `quote`d or not: told to wait, where they
+/// say so.
+fn tool_failed(tool: &str, said: &str, quote: bool) -> PollMiss {
     let said = last_bytes(said.trim(), ROUTINE_ERROR_MAX / 2);
     if says_rate_limited(said) {
-        return PollMiss::RateLimited(said.to_owned());
+        return told_to_wait(said, quote);
     }
+    let said = if quote || said.is_empty() { said } else { WITHHELD };
     PollMiss::Failed(if said.is_empty() { format!("`{tool}` failed and did not say why") } else { format!("`{tool}` failed: {said}") })
 }
 
@@ -169,15 +239,17 @@ fn json_in(text: &str) -> Option<(&str, Value)> {
 /// message someone wrote may hold them; JSON whose `error_field` is there
 /// (and not null, false or empty); and an answer that says nothing at all.
 /// `scrub` goes over the JSON once read out of a text, where a secret
-/// written with JSON's escapes shows only then.
-pub fn read_tool_result(result: &Value, call: &McpPollRun, scrub: &dyn Fn(&mut Value)) -> Result<ToolSaid, PollMiss> {
+/// written with JSON's escapes shows only then. `quote`: whether what it says is
+/// said again in why it failed; never where its manifest names the only fields
+/// that may be read (`field_allowlist`), for any of its words may hold another.
+pub fn read_tool_result(result: &Value, call: &McpPollRun, quote: bool, scrub: &dyn Fn(&mut Value)) -> Result<ToolSaid, PollMiss> {
     let tool = &call.tool_name;
     if !result.is_object() {
         return Err(PollMiss::Failed(format!("`{tool}` gave no result")));
     }
     let content: Vec<&str> = result.get("content").and_then(Value::as_array).into_iter().flatten().filter(|item| item.get("type").and_then(Value::as_str) == Some("text")).filter_map(|item| item.get("text").and_then(Value::as_str)).collect();
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
-        return Err(tool_failed(tool, &content.join("\n")));
+        return Err(tool_failed(tool, &content.join("\n"), quote));
     }
     let structured = result.get("structuredContent").filter(|value| !value.is_null());
     let wrapped = structured.and_then(Value::as_object).filter(|map| map.len() == 1).and_then(|map| map.get("result")).and_then(Value::as_str);
@@ -189,7 +261,7 @@ pub fn read_tool_result(result: &Value, call: &McpPollRun, scrub: &dyn Fn(&mut V
     let Some((before, mut json)) = found else {
         let said = texts.join("\n");
         if holds_any(&said, &call.error_text_match) {
-            return Err(tool_failed(tool, &said));
+            return Err(tool_failed(tool, &said, quote));
         }
         if holds_any(&said, &call.empty_text_match) {
             return Ok(ToolSaid::Empty);
@@ -198,16 +270,17 @@ pub fn read_tool_result(result: &Value, call: &McpPollRun, scrub: &dyn Fn(&mut V
             return Err(PollMiss::Failed(format!("`{tool}` answered nothing")));
         }
         if says_rate_limited(&said) {
-            return Err(tool_failed(tool, &said));
+            return Err(tool_failed(tool, &said, quote));
         }
-        return Err(PollMiss::Failed(format!("`{tool}` answered something that is not JSON: {}", last_bytes(said.trim(), ROUTINE_ERROR_MAX / 2))));
+        let said = if quote { last_bytes(said.trim(), ROUTINE_ERROR_MAX / 2) } else { WITHHELD };
+        return Err(PollMiss::Failed(format!("`{tool}` answered something that is not JSON: {said}")));
     };
     scrub(&mut json);
     if holds_any(&before, &call.error_text_match) {
-        return Err(tool_failed(tool, &before));
+        return Err(tool_failed(tool, &before, quote));
     }
     if let Some(why) = call.error_field.as_deref().and_then(|field| json_path(&json, field)).filter(|why| !nothing(why)) {
-        return Err(tool_failed(tool, &why.as_str().map_or_else(|| why.to_string(), str::to_owned)));
+        return Err(tool_failed(tool, &why.as_str().map_or_else(|| why.to_string(), str::to_owned), quote));
     }
     Ok(ToolSaid::Json(json))
 }

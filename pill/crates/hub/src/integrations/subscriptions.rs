@@ -96,14 +96,36 @@ pub struct Seat {
     /// listens again, whosever id it is under.
     #[serde(default)]
     pub stopped: bool,
+    /// Each routine's reset mark as it came to listen: one reset since goes
+    /// on from nothing once that is its own to ask, never from here.
+    #[serde(default)]
+    pub marks: BTreeMap<RoutineId, String>,
 }
 
 impl Seat {
-    /// Whether one of those in `group` may go on from what it kept: always
-    /// while it runs; stopped, only one that listened to it, for anyone else
-    /// would be told what came before it asked for anything.
-    pub fn goes_on_for<'a>(&self, mut group: impl Iterator<Item = &'a RoutineId>) -> bool {
-        !self.stopped || group.any(|routine| self.routines.contains(routine))
+    /// Whether `routine`, reset last at `mark`, may go on from what this one
+    /// kept once it stopped: only one that listened to it and was not reset
+    /// since, for anyone else would be told what came before it asked for
+    /// anything.
+    pub fn goes_on_for(&self, routine: &RoutineId, mark: &str) -> bool {
+        self.routines.contains(routine) && !self.reset_since(routine, mark)
+    }
+
+    /// Whether `routine` was reset since it came to listen here. One from
+    /// before marks were kept was not, as far as is known.
+    pub fn reset_since(&self, routine: &RoutineId, mark: &str) -> bool {
+        self.marks.get(routine).is_some_and(|was| was != mark)
+    }
+
+    /// Whether what it goes on from, or is kept under, is kept under `id`.
+    pub fn needs(&self, id: &RoutineId) -> bool {
+        self.id == *id || (!self.adopted && self.adopt.iter().any(|from| from.routine == id.as_str()))
+    }
+
+    /// Whether its state is under the id of a routine that is there no more:
+    /// nothing else will have its node forget it.
+    pub fn left_behind(&self, existing: &HashSet<RoutineId>) -> bool {
+        self.own || (self.marks.contains_key(&self.id) && !existing.contains(&self.id))
     }
 
     /// As the next watcher names this one to go on from it.
@@ -481,6 +503,13 @@ impl Subscriptions {
     pub fn put_seat(&self, key: &str, seat: &Seat) -> Result<(), String> {
         let body = serde_json::to_string(seat).map_err(made)?;
         self.conn().execute("INSERT OR REPLACE INTO seats (key, body) VALUES (?1, ?2)", params![key, body]).map(|_| ()).map_err(sql)
+    }
+
+    /// Every seat, gone: as a hub starts that offers no subscriptions, each
+    /// routine's trigger runs by itself and goes on without them, so offered
+    /// again one would hand it a cursor from before.
+    pub fn drop_seats(&self) -> Result<(), String> {
+        self.conn().execute("DELETE FROM seats", []).map(|_| ()).map_err(sql)
     }
 
     pub fn drop_seat(&self, key: &str) -> Result<(), String> {
@@ -1183,7 +1212,7 @@ mod tests {
         assert!(!subs.end_unreadable(&id(2), 9).unwrap(), "once");
         assert_eq!((subs.active().unwrap().1.len(), subs.untold().unwrap()), (0, vec![id(1), id(4)]));
         // Nor does a seat that cannot be read.
-        let seat = Seat { id: "rtn_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), own: true, profile_id: "me".into(), epoch: "e".into(), adopt: Vec::new(), adopted: false, routines: Vec::new(), stopped: false };
+        let seat = Seat { id: "rtn_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), own: true, profile_id: "me".into(), epoch: "e".into(), adopt: Vec::new(), adopted: false, routines: Vec::new(), stopped: false, marks: BTreeMap::new() };
         subs.put_seat("k", &seat).unwrap();
         subs.conn().execute("INSERT INTO seats (key, body) VALUES ('bad', '{')", []).unwrap();
         assert_eq!(subs.seats().unwrap(), HashMap::from([("k".to_owned(), seat)]));
@@ -1217,7 +1246,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-isb-{}", crate::files::process_nonce()));
         std::fs::create_dir_all(&dir).unwrap();
-        let seat = Seat { id: "rtn_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), own: true, profile_id: "me".into(), epoch: "e".into(), adopt: Vec::new(), adopted: false, routines: Vec::new(), stopped: false };
+        let seat = Seat { id: "rtn_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), own: true, profile_id: "me".into(), epoch: "e".into(), adopt: Vec::new(), adopted: false, routines: Vec::new(), stopped: false, marks: BTreeMap::new() };
         {
             let subs = Subscriptions::open(&dir);
             subs.insert(&sub(1, 1, "ipr_a"), 0).unwrap();
@@ -1233,6 +1262,10 @@ mod tests {
         assert_eq!(subs.seats().unwrap().get("k"), Some(&seat));
         subs.drop_seat("k").unwrap();
         assert!(subs.seats().unwrap().is_empty());
+        subs.put_seat("k", &seat).unwrap();
+        subs.put_seat("k2", &seat).unwrap();
+        subs.drop_seats().unwrap();
+        assert!(subs.seats().unwrap().is_empty() && subs.active().unwrap().0.len() == 1, "the seats alone");
         let _ = std::fs::remove_dir_all(dir);
     }
 

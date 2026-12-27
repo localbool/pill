@@ -121,12 +121,27 @@ impl Began {
     }
 }
 
+/// Where a trigger stopped, as it starts or polls again: what it kept under
+/// this very mark ([`state_epoch`]), held to its integration's retention
+/// ([`TriggerStore::hold`]).
+pub fn resume(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, now: Millis) -> Result<TriggerState, String> {
+    let mark = state_epoch(run);
+    let state = store.start(key, &mark, now)?;
+    if store.hold(key, &run.how, now)? {
+        // All of it was past its time: it starts afresh.
+        store.start(key, &mark, now)?;
+        store.hold(key, &run.how, now)?;
+        return Ok(TriggerState::default());
+    }
+    Ok(state)
+}
+
 /// Begins a poll: a trigger not yet caught up passes nothing on; one that
 /// reads by `{cursor}` pages on until a poll finds nothing new, at most
 /// [`TRIGGER_PRIME_POLLS_MAX`] polls (`primed_polls` so far), each at its own
 /// interval.
 pub fn begin(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, primed_polls: u32, now: Millis) -> Result<Began, PollMiss> {
-    let state = store.start(key, &state_epoch(run), now).map_err(PollMiss::Failed)?;
+    let state = resume(store, key, run, now).map_err(PollMiss::Failed)?;
     let taking = if state.primed { Taking::Live } else { Taking::Priming { settle: !pages_by_cursor(run) || primed_polls + 1 >= TRIGGER_PRIME_POLLS_MAX } };
     Ok(Began { state, taking })
 }
@@ -137,7 +152,7 @@ pub fn begin(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun
 /// that is a failure keeps nothing, and moves nothing.
 pub fn take_tool_result(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, began: &Began, result: &Value, scrub: &dyn Fn(&mut Value), now: Millis) -> Result<(Vec<String>, bool), PollMiss> {
     let call = run.mcp.as_ref().ok_or_else(|| PollMiss::Failed("the trigger names no tool to call".into()))?;
-    let said = read_tool_result(result, call, scrub)?;
+    let said = read_tool_result(result, call, crate::read::may_quote(run), scrub)?;
     if !run.diff_fields.is_empty() {
         let lines = take_state(store, key, run, tool_state(said, run)?, began.state.primed, now).map_err(PollMiss::Failed)?;
         return Ok((lines, false));

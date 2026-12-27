@@ -68,7 +68,7 @@ use pill_proto::integrations_exec::{CallsHeld, IntegrationOp, IntegrationResult,
 use pill_proto::wire::{
     HubFrame, RoutineScriptCancel, RoutineScriptIntegration, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec,
     IntegrationTriggerRun, RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE,
-    INTEGRATION_MCP_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE,
+    INTEGRATION_MCP_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE, INTEGRATION_TRIGGER_V3_FEATURE,
 };
 use pill_proto::integration_subscriptions::{IntegrationSubscription, SubscriptionStatus};
 use pill_proto::{
@@ -433,6 +433,10 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
     if run.needs_exec_helpers_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' helper programs: update it");
     }
+    // It would run signed out: nothing there mints its role's credentials.
+    if run.aws_sso.is_some() && !says(pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before AWS IAM Identity Center sign-in: update it");
+    }
     if run.needs_egress_ports_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' declared network ports: update it");
     }
@@ -451,6 +455,9 @@ fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, os: &str, says: i
     }
     if run.needs_trigger_v2_feature() && !says(INTEGRATION_TRIGGER_V2_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before triggers' parameters, filters and state changes: update it".into());
+    }
+    if run.needs_trigger_v3_feature() && !says(INTEGRATION_TRIGGER_V3_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before this trigger's rules on what may be read and kept: update it".into());
     }
     trigger_update_wait(&run.run, os, says)
 }
@@ -573,6 +580,29 @@ fn host_of(key: &str) -> Option<NodeId> {
     serde_json::from_str::<Vec<serde_json::Value>>(key).ok()?.first()?.as_str()?.parse().ok()
 }
 
+/// The key a stopped seat is kept under beside the one that now runs the same
+/// trigger for someone else: the trigger's, and the id its state is under.
+fn side_key(key: &str, seat: &RoutineId) -> String {
+    let mut parts = key_parts(key);
+    parts.push(seat.as_str().into());
+    serde_json::Value::Array(parts).to_string()
+}
+
+/// The trigger's own key ([`watch_key`]) of a seat's, whether or not that is
+/// one kept beside another ([`side_key`]).
+fn trigger_key(key: &str) -> String {
+    serde_json::Value::Array(key_parts(key)).to_string()
+}
+
+fn key_parts(key: &str) -> Vec<serde_json::Value> {
+    let mut parts: Vec<serde_json::Value> = serde_json::from_str(key).unwrap_or_default();
+    parts.truncate(WATCH_KEY_PARTS);
+    parts
+}
+
+/// How many parts a [`watch_key`] has.
+const WATCH_KEY_PARTS: usize = 6;
+
 /// A trigger's `filter_fields`, as its manifest declares them.
 fn filter_fields(entry: &crate::integrations::Entry, trigger: &str) -> Vec<String> {
     entry.manifest.triggers.iter().find(|t| t.id == trigger).map(|t| t.filter_fields.clone()).unwrap_or_default()
@@ -655,7 +685,8 @@ struct Fans {
     /// ([`shared_watch_id`]).
     running: HashMap<RoutineId, Fan>,
     /// Which id each trigger last ran under, by its [`watch_key`], as the hub
-    /// keeps it.
+    /// keeps it. One its routines left, all stopped, as someone else came to
+    /// the same trigger is kept beside theirs ([`side_key`]).
     seats: HashMap<String, Seat>,
     /// An id a trigger ran under before, and the one it runs under since.
     moved: HashMap<RoutineId, RoutineId>,
@@ -705,6 +736,12 @@ impl Fans {
         self.seats.values().any(|seat| !seat.adopted && seat.id != *routine && seat.adopt.iter().any(|from| from.routine == routine.as_str()))
     }
 
+    /// Whether a trigger is to go on from what is kept under `routine`'s id,
+    /// though that one is gone or runs another.
+    fn keeps(&self, routine: &RoutineId) -> bool {
+        self.seats.values().any(|seat| seat.needs(routine))
+    }
+
     /// `id`'s node said a word of it as it runs now: it has what it goes on
     /// from. The seat to keep, when that is news.
     fn heard(&mut self, id: &RoutineId) -> Option<(String, Seat)> {
@@ -727,7 +764,8 @@ impl Fans {
     /// whose seat is kept. So is one that nobody listens to now, whosever id
     /// it is under, while a routine that listened to it is there
     /// (`existing`): once back, it goes on from the one state its node has
-    /// ([`Seat::goes_on_for`]).
+    /// ([`Seat::goes_on_for`]), by itself where another came to the same
+    /// trigger meanwhile ([`Fans::apart`]).
     fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, shares: impl Fn(&NodeId) -> bool, mut mark: impl FnMut() -> String) -> Seated {
         let mut together: BTreeMap<String, Vec<Wanted>> = BTreeMap::new();
         let mut alone: Vec<Wanted> = Vec::new();
@@ -738,9 +776,11 @@ impl Fans {
                 alone.push(one);
             }
         }
-        let was = std::mem::take(&mut self.running);
+        let mut was = std::mem::take(&mut self.running);
         let mut running: HashMap<RoutineId, Fan> = HashMap::new();
         let mut out = Seated::default();
+        self.apart(&mut together, &alone, &mut was, existing, &mut out);
+        let listened: HashSet<String> = together.keys().cloned().collect();
         for one in alone {
             let Some(spec) = one.alone else { continue };
             let fan = fan_after(was.get(&spec.routine).filter(|fan| fan.key == one.key), one.key, one.host.clone(), &spec, vec![one.listener]);
@@ -748,22 +788,30 @@ impl Fans {
             out.sent.push((one.host, spec));
         }
         for (key, group) in together {
-            // The only one there is goes as it always went.
-            let lone = group.first().filter(|_| group.len() == 1).and_then(|one| one.alone.as_ref());
-            // A View back by itself has its own id, and what is kept there:
-            // the routines it is kept for lose nothing by it.
-            let goes_on = |seat: &Seat| lone.is_some_and(|spec| spec.routine == seat.id) || seat.goes_on_for(group.iter().filter_map(|one| one.listener.routine()));
+            let goes_on = |seat: &Seat| !seat.stopped || group.iter().any(|one| one.listener.routine().is_some_and(|routine| seat.goes_on_for(routine, &one.run.cursor_epoch)));
             let (before, let_go) = match self.seats.get(&key).cloned() {
                 Some(seat) if goes_on(&seat) => (Some(seat), None),
                 seat => (None, seat),
             };
-            out.forget.extend(let_go.filter(|seat| seat.own).map(|seat| (group[0].host.clone(), seat.id)));
+            out.forget.extend(let_go.filter(|seat| seat.left_behind(existing)).map(|seat| (group[0].host.clone(), seat.id)));
+            // An id another trigger's listeners have yet to go on from (they
+            // are stopped, or their node has not said it handed it over):
+            // whose it is runs this under another till they have.
+            let reserved = |id: &RoutineId| {
+                before.as_ref().is_none_or(|seat| seat.id != *id)
+                    && self.seats.iter().any(|(other, seat)| {
+                        let waits = (seat.stopped || !listened.contains(other)) && (held.contains(&trigger_key(other)) || seat.routines.iter().any(|routine| existing.contains(routine)));
+                        *other != key && ((waits && seat.id == *id) || (!seat.adopted && seat.adopt.iter().any(|from| from.routine == id.as_str())))
+                    })
+            };
+            // The only one there is goes as it always went.
+            let lone = group.first().filter(|_| group.len() == 1).and_then(|one| one.alone.as_ref()).filter(|spec| !reserved(&spec.routine));
             let of_its_own = |id: &RoutineId| group.iter().find(|one| one.alone.as_ref().is_some_and(|spec| spec.routine == *id));
             let has = |id: &RoutineId| group.iter().any(|one| one.listener.routine() == Some(id));
             let kept = before.as_ref().map(|seat| &seat.id);
             let id = kept
                 .filter(|id| has(id))
-                .or_else(|| group.iter().filter_map(|one| one.listener.routine()).min())
+                .or_else(|| group.iter().filter_map(|one| one.listener.routine()).filter(|routine| !reserved(routine)).min())
                 .or_else(|| lone.map(|spec| &spec.routine))
                 .or_else(|| kept.filter(|id| before.as_ref().is_some_and(|seat| seat.own) || of_its_own(id).is_some()))
                 .cloned();
@@ -788,6 +836,7 @@ impl Fans {
                 None => (Vec::new(), false),
                 // Reset: it goes on from nothing.
                 Some(seat) if seat.id == id && seat.epoch != epoch => (Vec::new(), false),
+                Some(seat) if seat.id != id && lone.is_some_and(|spec| seat.reset_since(&spec.routine, &epoch)) => (Vec::new(), false),
                 Some(seat) if seat.id == id && seat.profile_id == profile_id => (seat.adopt.clone(), seat.adopted),
                 Some(seat) => (seat.handed_on(), false),
             };
@@ -797,7 +846,16 @@ impl Fans {
                     routines.push(routine.clone());
                 }
             }
-            let seat = Seat { id: id.clone(), own: lead.is_none(), profile_id, epoch, adopt, adopted, routines, stopped: false };
+            // Each as it came; one by itself, as it is.
+            let mut marks: BTreeMap<RoutineId, String> = before.as_ref().map(|seat| seat.marks.clone()).unwrap_or_default();
+            marks.retain(|routine, _| routines.contains(routine));
+            for (routine, run) in group.iter().filter_map(|one| one.listener.routine().map(|routine| (routine, &one.run))) {
+                let mark = marks.entry(routine.clone()).or_insert_with(|| run.cursor_epoch.clone());
+                if lone.is_some() {
+                    mark.clone_from(&run.cursor_epoch);
+                }
+            }
+            let seat = Seat { id: id.clone(), own: lead.is_none(), profile_id, epoch, adopt, adopted, routines, stopped: false, marks };
             if before.as_ref() != Some(&seat) {
                 out.seats.push((key.clone(), Some(seat.clone())));
                 self.seats.insert(key.clone(), seat.clone());
@@ -842,7 +900,7 @@ impl Fans {
         // routine that listened to it is there. Any other is let go, and what
         // it kept under an id of its own with it.
         let runs: HashSet<&String> = running.values().map(|fan| &fan.key).collect();
-        let over: Vec<String> = self.seats.keys().filter(|key| !runs.contains(key) && !held.contains(*key)).cloned().collect();
+        let over: Vec<String> = self.seats.keys().filter(|key| !runs.contains(key) && !held.contains(&trigger_key(key))).cloned().collect();
         for key in over {
             if let Some(seat) = self.seats.get_mut(&key).filter(|seat| seat.routines.iter().any(|routine| existing.contains(routine))) {
                 if !seat.stopped {
@@ -855,7 +913,7 @@ impl Fans {
                 continue;
             }
             let Some(seat) = self.seats.remove(&key) else { continue };
-            if let Some(host) = host_of(&key).filter(|_| seat.own) {
+            if let Some(host) = host_of(&key).filter(|_| seat.left_behind(existing)) {
                 out.forget.push((host, seat.id));
             }
             out.seats.push((key, None));
@@ -871,8 +929,88 @@ impl Fans {
         }
         self.moved.retain(|was, now| was != now && running.contains_key(now));
         self.running = running;
-        out.forget.retain(|(_, id)| !self.handed_on(id));
+        out.forget.retain(|(_, id)| !self.handed_on(id) && !self.keeps(id));
         out
+    }
+
+    /// Tells apart, of those who listen to one trigger (`together`), who goes
+    /// on from a seat that stopped and who came since. The routines that
+    /// listened to it lose nothing by whoever came while they were stopped,
+    /// and those are told nothing from before: each run by themselves, the
+    /// stopped seat kept under a key of its own ([`side_key`]), until one of
+    /// the two is over. A View, told only to list again, goes with whoever
+    /// is there.
+    fn apart(&mut self, together: &mut BTreeMap<String, Vec<Wanted>>, alone: &[Wanted], was: &mut HashMap<RoutineId, Fan>, existing: &HashSet<RoutineId>, out: &mut Seated) {
+        // The one beside takes the trigger's own place back once that is free.
+        let beside: Vec<String> = self.seats.keys().filter(|key| trigger_key(key) != **key).cloned().collect();
+        let mut beside: Vec<(bool, String)> = beside.into_iter().map(|key| (self.seats[&key].stopped, key)).collect();
+        beside.sort();
+        for (_, key) in beside {
+            let whole = trigger_key(&key);
+            if self.seats.contains_key(&whole) {
+                continue;
+            }
+            let Some(seat) = self.seats.remove(&key) else { continue };
+            was.values_mut().filter(|fan| fan.key == key).for_each(|fan| fan.key.clone_from(&whole));
+            out.seats.extend([(key, None), (whole.clone(), Some(seat.clone()))]);
+            self.seats.insert(whole, seat);
+        }
+        // A routine that runs another trigger now has left the ones it
+        // listened to.
+        let now: HashMap<RoutineId, String> = together.values().flatten().chain(alone).filter_map(|one| one.listener.routine().map(|routine| (routine.clone(), one.key.clone()))).collect();
+        // One reset since has nothing to go on from in a seat that stopped.
+        let marks: HashMap<RoutineId, String> = together.values().flatten().filter_map(|one| one.listener.routine().map(|routine| (routine.clone(), one.run.cursor_epoch.clone()))).collect();
+        for (key, seat) in &mut self.seats {
+            let whole = trigger_key(key);
+            let (stopped, held_by) = (seat.stopped, seat.routines.len());
+            let reset: Vec<RoutineId> = if stopped { seat.routines.iter().filter(|routine| marks.get(*routine).is_some_and(|mark| seat.reset_since(routine, mark))).cloned().collect() } else { Vec::new() };
+            seat.routines.retain(|routine| now.get(routine).is_none_or(|runs| *runs == whole) && !reset.contains(routine));
+            if seat.routines.len() != held_by {
+                out.seats.push((key.clone(), Some(seat.clone())));
+            }
+        }
+        let keys: Vec<String> = together.keys().cloned().collect();
+        for key in keys {
+            let Some(mut group) = together.remove(&key) else { continue };
+            // Those of a seat already beside this one.
+            let sides: Vec<String> = self.seats.keys().filter(|side| **side != key && trigger_key(side) == key).cloned().collect();
+            let mut found: Option<String> = None;
+            for side in sides {
+                let theirs = |one: &Wanted| one.listener.routine().is_some_and(|routine| self.seats[&side].routines.contains(routine));
+                let (back, rest): (Vec<Wanted>, Vec<Wanted>) = group.into_iter().partition(theirs);
+                group = rest;
+                if !back.is_empty() {
+                    found.get_or_insert_with(|| side.clone());
+                    together.insert(side, back);
+                }
+            }
+            let is_view = |one: &Wanted| matches!(one.listener, Listener::View { .. });
+            // This one stopped: who listened to it, and who came since.
+            let kept_for_others = self.seats.get(&key).filter(|seat| seat.stopped && seat.routines.iter().any(|routine| existing.contains(routine))).cloned();
+            if let Some(seat) = kept_for_others {
+                let (back, came): (Vec<Wanted>, Vec<Wanted>) = group.into_iter().partition(|one| one.listener.routine().is_some_and(|routine| seat.routines.contains(routine)));
+                if came.is_empty() || (!back.is_empty() && came.iter().all(is_view)) {
+                    group = back.into_iter().chain(came).collect();
+                } else {
+                    let side = side_key(&key, &seat.id);
+                    self.seats.remove(&key);
+                    self.seats.insert(side.clone(), seat.clone());
+                    out.seats.extend([(key.clone(), None), (side.clone(), Some(seat))]);
+                    if !back.is_empty() {
+                        found.get_or_insert_with(|| side.clone());
+                        together.insert(side, back);
+                    }
+                    group = came;
+                }
+            }
+            match found {
+                Some(side) if group.iter().all(is_view) => together.entry(side).or_default().extend(group),
+                _ if group.is_empty() => {}
+                _ => {
+                    together.insert(key, group);
+                }
+            }
+        }
     }
 }
 
@@ -1666,8 +1804,9 @@ impl Worker {
     fn forget_removed(&mut self) {
         for routine in std::mem::take(&mut self.removed) {
             if let Some(host) = self.trigger_hosts.remove(&routine) {
-                // Handed on to those who still listen: nothing to forget.
-                if !self.fans.handed_on(&routine) {
+                // Handed on to those who still listen, or kept for those who
+                // are to go on from it: nothing to forget.
+                if !self.fans.handed_on(&routine) && !self.fans.keeps(&routine) {
                     self.clear_trigger_state(host, &routine);
                 }
             }
@@ -2012,7 +2151,7 @@ impl Worker {
         // machine, provider and trigger, whatever leases read it.
         listening.extend(self.view_refresh(&rows, &connected).await);
         let existing: HashSet<RoutineId> = routines.iter().map(|routine| routine.id.clone()).collect();
-        let (sent, reports) = self.seat(listening, &held, &existing, &connected);
+        let (sent, reports, forget) = self.seat(listening, &held, &existing, &connected);
         for (node, spec) in sent {
             want.entry(node).or_default().push(spec);
         }
@@ -2038,6 +2177,11 @@ impl Worker {
                     self.synced.remove(node);
                 }
             }
+        }
+        // Only once those that kept it are told to stop: a poll that ended
+        // after would keep it again.
+        for (node, id) in forget {
+            self.clear_trigger_state(node, &id);
         }
         let online: HashSet<&NodeId> = connected.iter().map(|(id, _)| id).collect();
         self.synced.retain(|node, _| online.contains(node));
@@ -2213,8 +2357,9 @@ impl Worker {
 
     /// Works out which trigger runs under which id ([`Fans::seat`]), as the
     /// nodes stood when this began, and keeps what came of it: what goes to
-    /// each node, and what is to be said of routines whose node will not.
-    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports) {
+    /// each node, what is to be said of routines whose node will not, and
+    /// what each is to forget once it has what goes to it.
+    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports, Vec<(NodeId, RoutineId)>) {
         let offered = self.subscriptions.is_some();
         let shares = |node: &NodeId| offered && (runs_in_hub(node) || connected.iter().any(|(id, now)| id == node && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGER_SHARED_FEATURE)));
         let (boot, n) = (self.boot.clone(), &mut self.n);
@@ -2227,9 +2372,6 @@ impl Worker {
             if self.fans.running.get(&spec.routine).is_some_and(|fan| fan.listens(&spec.routine)) {
                 self.trigger_hosts.insert(spec.routine.clone(), node.clone());
             }
-        }
-        for (node, id) in seated.forget {
-            self.clear_trigger_state(node, &id);
         }
         for (id, node) in seated.gone {
             self.last_node.insert(id, node);
@@ -2248,7 +2390,7 @@ impl Worker {
         let over: HashSet<RoutineId> = self.late.iter().filter(|id| !self.fans.moved.contains_key(*id)).cloned().collect();
         self.late.retain(|id| !over.contains(id));
         self.lines.retain(|(id, _), _| !over.contains(id));
-        (seated.sent, seated.reports)
+        (seated.sent, seated.reports, seated.forget)
     }
 
     /// Has what gathered for a subscription told after `wait`; once, however
@@ -3803,6 +3945,7 @@ mod tests {
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: None,
+            how: Default::default(),
         };
         // A poll and a stream that name a host, then each that names none.
         let all = |said: &[&str]| [(Poll, true), (Stream, true), (Poll, false), (Stream, false)].map(|(kind, hosts)| trigger_not_held(&now(said), &run(kind, if hosts { &["api.example.com"] } else { &[] }, true)));
@@ -3839,6 +3982,15 @@ mod tests {
             assert!(matches!(host_state(&host, Some(&now(&windows)), "macOS 27", &homed, subscribed, true), HostState::Unable(why) if why.contains("own home folders")));
             assert_eq!(host_state(&host, Some(&now(&windows)), "Ubuntu 24.04", &homed, subscribed, true), HostState::Ready);
         }
+        // `Wave 1D`: one from before would keep what it may not, and one that
+        // signs in to nothing would ask AWS as nobody.
+        let bound = IntegrationTriggerRun { how: pill_proto::integrations_exec::TriggerHow { field_allowlist: vec!["id".into()], ..Default::default() }, ..poll.clone() };
+        assert!(unable(&windows, &bound, false).contains("what may be read and kept"));
+        let knows: Vec<&str> = windows.into_iter().chain([INTEGRATION_TRIGGER_V3_FEATURE]).collect();
+        assert_eq!(host_state(&host, Some(&now(&knows)), "Windows 11", &bound, true, true), HostState::Ready);
+        assert!(unable(&windows, &signs_in, false).contains("AWS IAM Identity Center"));
+        let mints: Vec<&str> = windows.into_iter().chain([pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE]).collect();
+        assert_eq!(host_state(&host, Some(&now(&mints)), "Windows 11", &signs_in, true, true), HostState::Ready);
         let unshared: Vec<&str> = windows.into_iter().filter(|said| *said != INTEGRATION_TRIGGER_SHARED_FEATURE).collect();
         assert_eq!(host_state(&host, Some(&now(&unshared)), "Windows 11", &poll, false, true), HostState::Ready);
         assert!(unable(&unshared, &poll, true).contains("from before live subscriptions"));
@@ -4150,14 +4302,32 @@ mod tests {
     impl Table {
         /// These listen now: the one watcher sent, and what else came of it.
         fn listen(&mut self, who: &[Who]) -> (RoutineWatchSpec, Seated) {
+            let (mut sent, out) = self.listen_apart(who.iter().map(|who| wants(*who)).collect());
+            assert_eq!(sent.len(), 1, "one watcher");
+            (sent.pop().unwrap(), out)
+        }
+
+        /// The same, whatever each listens to: every watcher sent, by its id.
+        fn listen_apart(&mut self, wanted: Vec<Wanted>) -> (Vec<RoutineWatchSpec>, Seated) {
             let n = &mut self.n;
             let mark = || {
                 *n += 1;
                 format!("shared@{n}")
             };
-            let mut out = self.fans.seat(who.iter().map(|who| wants(*who)).collect(), &HashSet::new(), &self.existing, |_| true, mark);
-            assert_eq!((out.sent.len(), self.fans.seats.len()), (1, 1), "one watcher, one seat");
-            (out.sent.pop().unwrap().1, out)
+            let mut out = self.fans.seat(wanted, &HashSet::new(), &self.existing, |_| true, mark);
+            let ids: HashSet<&RoutineId> = out.sent.iter().map(|(_, spec)| &spec.routine).collect();
+            assert_eq!(ids.len(), out.sent.len(), "no two under one id");
+            // What is kept is under one id, once.
+            let kept: Vec<&RoutineId> = self.fans.seats.values().map(|seat| &seat.id).collect();
+            assert_eq!(kept.iter().collect::<HashSet<_>>().len(), kept.len(), "{kept:?}");
+            let mut sent: Vec<RoutineWatchSpec> = std::mem::take(&mut out.sent).into_iter().map(|(_, spec)| spec).collect();
+            sent.sort_by(|a, b| a.routine.cmp(&b.routine));
+            (sent, out)
+        }
+
+        /// Who listens under `id`.
+        fn under(&self, id: &RoutineId) -> Vec<String> {
+            self.fans.running[id].listeners.iter().map(|one| one.routine().map(ToString::to_string).or(one.subscription().map(str::to_owned)).unwrap_or_else(|| "view".into())).collect()
         }
 
         fn nobody(&mut self) -> Seated {
@@ -4168,9 +4338,11 @@ mod tests {
 
         /// Its node says how the one watcher stands.
         fn says(&mut self, report: RoutineWatchReport) {
-            let at = self.fans.running.keys().next().unwrap().clone();
-            self.fans.heard(&at);
-            self.fans.running.get_mut(&at).unwrap().report = Some(report);
+            let running: Vec<RoutineId> = self.fans.running.keys().cloned().collect();
+            for at in running {
+                self.fans.heard(&at);
+                self.fans.running.get_mut(&at).unwrap().report = Some(report.clone());
+            }
         }
     }
 
@@ -4322,11 +4494,164 @@ mod tests {
             assert_eq!(out.forget.len(), usize::from(heard), "forgotten only once it is handed over");
         }
 
-        // The one that has it, by itself: as it always was, or reset meanwhile.
-        for epoch in ["", "reset@5"] {
-            let (back, _) = both_stopped().listen(&[Rtn(R2, epoch)]);
-            assert_eq!((back.routine.as_str(), of(&back).cursor_epoch.as_str(), from(&back)), (R2, epoch, Vec::new()));
+        // The one that has it, by itself: as it always was.
+        let (back, _) = both_stopped().listen(&[Rtn(R2, "")]);
+        assert_eq!((back.routine.as_str(), of(&back).cursor_epoch.as_str(), from(&back)), (R2, "", Vec::new()));
+        // Reset meanwhile, it goes on from nothing, and what its id has is
+        // the other's still.
+        let mut t = both_stopped();
+        let (reset, out) = t.listen(&[Rtn(R2, "reset@5")]);
+        assert!(reset.routine != id(R2) && from(&reset).is_empty() && out.forget.is_empty());
+        t.says(runs());
+        let (sent, out) = t.listen_apart([Rtn(R1, ""), Rtn(R2, "reset@5")].map(wants).into());
+        let back = sent.iter().find(|spec| spec.routine == id(R1)).unwrap();
+        assert_eq!((from(back), t.under(&id(R1)), out.forget.len()), (vec![R2.to_owned()], vec![R1.to_owned()], 0));
+    }
+
+    /// `R4-M1`: a reset asked for while a routine was stopped, or beside
+    /// others, is taken up as it is back by itself, whosever id has what it
+    /// had read to.
+    #[test]
+    fn a_routine_reset_while_it_was_stopped_goes_on_from_nothing() {
+        let (mut t, shared) = stopped_before(Sub("isb_1", false));
+        let (back, out) = t.listen(&[Rtn(R1, "reset@5")]);
+        assert_eq!((back.routine.as_str(), of(&back).cursor_epoch.as_str(), from(&back)), (R1, "reset@5", Vec::new()));
+        assert_eq!(out.forget, [(id(A), shared)], "nobody is left to go on from that");
+        // Reset while it listened under another's id; that one then left.
+        let mut t = Table::default();
+        t.listen(&[Rtn(R1, ""), Rtn(R2, "")]);
+        t.says(runs());
+        t.listen(&[Rtn(R1, ""), Rtn(R2, "reset@7")]);
+        t.says(runs());
+        let (left, _) = t.listen(&[Rtn(R2, "reset@7")]);
+        assert_eq!((left.routine.as_str(), of(&left).cursor_epoch.as_str(), from(&left)), (R2, "reset@7", Vec::new()));
+        // Taken up once: the next stop and start goes on.
+        t.says(runs());
+        t.nobody();
+        let (again, _) = t.listen(&[Rtn(R2, "reset@7")]);
+        assert_eq!((&again, from(&again)), (&left, Vec::new()));
+    }
+
+    /// `Gap 2`: whoever comes to a trigger while a routine that listened to it
+    /// is stopped is told nothing from before, and the routine, once back,
+    /// goes on from where it was: each by itself until one of them is over.
+    #[test]
+    fn a_routine_goes_on_from_where_it_was_though_another_came_while_it_was_stopped() {
+        for newcomer in [Sub("isb_2", false), Rtn(R3, "")] {
+            // Its own seat, one it shared, and one of the hub's own it went on in.
+            let alone = || {
+                let mut t = Table::default();
+                t.listen(&[Rtn(R1, "")]);
+                t.says(runs());
+                t.nobody();
+                (t, id(R1))
+            };
+            for (mut t, had) in [alone(), stopped_before(Sub("isb_1", false))] {
+                let (new, out) = t.listen(&[newcomer]);
+                assert!(from(&new).is_empty() && new.routine != had && out.forget.is_empty(), "nothing from before");
+                assert!(t.fans.keeps(&had) && t.fans.seats.len() == 2);
+                t.says(runs());
+                assert!(t.listen(&[newcomer]).1.seats.is_empty(), "kept once");
+                // A hub started again reads both back.
+                let seats: HashMap<String, Seat> = serde_json::from_str(&serde_json::to_string(&t.fans.seats).unwrap()).unwrap();
+                assert_eq!(seats, t.fans.seats);
+
+                let (sent, out) = t.listen_apart([newcomer, Rtn(R1, "")].map(wants).into());
+                assert_eq!(sent.len(), 2);
+                let back = sent.iter().find(|spec| spec.routine == id(R1)).unwrap();
+                let goes_on = if had == id(R1) { Vec::new() } else { vec![had.to_string()] };
+                assert_eq!((from(back), t.under(&id(R1)), of(back).shared, out.forget.len()), (goes_on, vec![R1.to_owned()], false, 0));
+                assert!(sent.contains(&new), "the one that came goes on as it was");
+                t.says(runs());
+                // The newcomer gone, the routine goes on as it is, and has the
+                // trigger's own place again: whoever comes next shares it.
+                let before = back.clone();
+                t.listen(&[Rtn(R1, "")]);
+                t.existing.remove(&id(R3));
+                assert_eq!(t.listen(&[Rtn(R1, "")]).0, before, "not started again for it");
+                assert_eq!(t.fans.seats.len(), 1);
+                let (both, _) = t.listen(&[Rtn(R1, ""), Sub("isb_3", false)]);
+                assert_eq!((both.routine.as_str(), t.under(&id(R1)).len()), (R1, 2));
+            }
         }
+        // All back at once: those who listened go on, who came since does not.
+        let (mut t, had) = stopped_before(Sub("isb_1", false));
+        let (sent, _) = t.listen_apart([Rtn(R1, ""), Sub("isb_2", false), View].map(wants).into());
+        let new = sent.iter().find(|spec| spec.routine != id(R1)).unwrap();
+        assert_eq!((sent.len(), from(new).len(), from(sent.iter().find(|spec| spec.routine == id(R1)).unwrap())), (2, 0, vec![had.to_string()]));
+        // Removed while another runs: what was kept for it alone goes too.
+        let (mut t, had) = stopped_before(Sub("isb_1", false));
+        t.listen(&[Sub("isb_2", false)]);
+        t.says(runs());
+        t.existing.remove(&id(R1));
+        assert_eq!(t.listen(&[Sub("isb_2", false)]).1.forget, [(id(A), had)]);
+        assert_eq!(t.fans.seats.len(), 1);
+    }
+
+    /// A View, told only to list again, never makes a second watcher of a
+    /// trigger a routine is back on.
+    #[test]
+    fn a_view_goes_with_the_routine_that_is_back() {
+        let mut t = both_stopped();
+        let (view, _) = t.listen(&[View]);
+        assert_eq!((&view.routine, from(&view).len()), (&view_id(), 0));
+        t.says(runs());
+        let (back, _) = t.listen(&[View, Rtn(R1, "")]);
+        assert_eq!((back.routine.as_str(), from(&back), t.under(&id(R1)).len()), (R1, vec![R2.to_owned()], 2));
+        t.says(runs());
+        assert_eq!(t.listen(&[View, Rtn(R1, "")]).0, back);
+        assert_eq!(t.fans.seats.len(), 1);
+    }
+
+    /// `Gap 1`: the routine whose id has what several had read to is removed,
+    /// or set on another trigger, while all are stopped: it stays there for
+    /// the rest until they have gone on from it.
+    #[test]
+    fn what_stopped_routines_had_read_to_outlives_the_one_it_was_kept_under() {
+        // Removed.
+        let mut t = both_stopped();
+        t.existing.remove(&id(R2));
+        assert!(t.nobody().forget.is_empty() && t.fans.keeps(&id(R2)), "its node is not told to forget it");
+        let (back, _) = t.listen(&[Rtn(R1, "")]);
+        assert_eq!((back.routine.as_str(), from(&back)), (R1, vec![R2.to_owned()]));
+        t.says(runs());
+        assert!(!t.fans.keeps(&id(R2)) && !t.fans.handed_on(&id(R2)));
+        // And the last of them too: nothing else would have it forgotten.
+        let mut t = both_stopped();
+        t.existing.remove(&id(R2));
+        t.nobody();
+        t.existing.remove(&id(R1));
+        assert_eq!(t.nobody().forget, [(id(A), id(R2))]);
+
+        // Set on another trigger: its node would let go of what an id kept for
+        // one before, so it runs that under another until the rest have it.
+        let elsewhere = |epoch: &'static str| {
+            let mut one = wants(Rtn(R2, epoch));
+            one.key = key_of(&id(A), "wacli", Some("me"), "chats.changed", &BTreeMap::new(), false);
+            one.run.trigger_id = "chats.changed".into();
+            if let Some(run) = one.alone.as_mut().and_then(|spec| spec.integration.as_mut()) {
+                run.trigger_id = "chats.changed".into();
+            }
+            one
+        };
+        let mut t = both_stopped();
+        let (sent, out) = t.listen_apart(vec![elsewhere("")]);
+        assert!(sent.len() == 1 && sent[0].routine != id(R2) && of(&sent[0]).trigger_id == "chats.changed" && out.forget.is_empty());
+        assert_eq!(t.under(&sent[0].routine), [R2]);
+        t.says(runs());
+        let (both, out) = t.listen_apart(vec![elsewhere(""), wants(Rtn(R1, ""))]);
+        assert_eq!((from(both.iter().find(|spec| spec.routine == id(R1)).unwrap()), out.forget.len()), (vec![R2.to_owned()], 0));
+        t.says(runs());
+        // Now its own again, going on from where the other was.
+        let (both, _) = t.listen_apart(vec![elsewhere(""), wants(Rtn(R1, ""))]);
+        assert_eq!(from(both.iter().find(|spec| spec.routine == id(R2)).unwrap()), [sent[0].routine.to_string()]);
+        // By itself on the trigger it left: nothing there is anyone's.
+        let mut t = Table::default();
+        t.listen(&[Rtn(R2, "")]);
+        t.says(runs());
+        t.nobody();
+        let (sent, _) = t.listen_apart(vec![elsewhere("")]);
+        assert_eq!((sent[0].routine.as_str(), t.fans.seats.len()), (R2, 1));
     }
 
     /// A routine that stopped beside `other`, which went on without it and
@@ -4363,9 +4688,6 @@ mod tests {
         t.existing.remove(&id(R1));
         assert_eq!(t.nobody().forget, [(id(A), shared)]);
         assert!(t.fans.seats.is_empty());
-        let (mut t, shared) = stopped_before(Sub("isb_1", false));
-        let (new, out) = t.listen(&[Sub("isb_2", false)]);
-        assert_eq!((from(&new), new.routine == shared, out.forget), (Vec::new(), false, vec![(id(A), shared)]));
     }
 
     /// The same beside a View, which may come and go by itself meanwhile.
@@ -4375,10 +4697,11 @@ mod tests {
             let (mut t, view) = stopped_before(View);
             assert_eq!(view, view_id());
             if again {
+                // What is kept under its id is the routine's meanwhile.
                 let (alone, out) = t.listen(&[View]);
-                assert_eq!((&alone.routine, from(&alone), out.forget.len()), (&view_id(), Vec::new(), 0));
+                assert_eq!((alone.routine == view_id(), from(&alone), out.forget.len()), (false, Vec::new(), 0));
                 t.says(runs());
-                assert!(t.nobody().forget.is_empty());
+                assert_eq!(t.nobody().forget, [(id(A), alone.routine)]);
             }
             let (back, out) = t.listen(&[Rtn(R1, "")]);
             assert_eq!((back.routine.as_str(), of(&back).shared, from(&back), out.forget.len()), (R1, false, vec![view_id().to_string()], 0));
