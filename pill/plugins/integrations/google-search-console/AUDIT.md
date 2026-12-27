@@ -64,7 +64,8 @@ Read from the source at the pinned version (`dist/tools.js`, `schemas.js`, `sear
 
 - **It only reads** (`readOnlyHint: true`), and a failure comes back `isError: true`.
 - **Not `lastDownloaded`.** It moves each time Google fetches the file, with nothing wrong, so it is not a watched field. It is in the event.
-- **Only for a site that has a sitemap.** Google's answer may leave `sitemap` out when there is none: the server guards for that elsewhere (`.data.sitemap ?? []`), and `list_sitemaps` passes the answer on without it. The poll then fails, and five failures in a row, about four hours, park the trigger: a routine's is not started again until the routine changes, and a live subscription ends. A site's first sitemap is therefore never told, nor the removal of its last. The trigger's description says so, until a manifest can say that a missing list is an empty one.
+- **A site with none.** Google's answer leaves `sitemap` out when there is none: the server guards for that elsewhere (`.data.sitemap ?? []`), and `list_sitemaps` passes the answer on as it came. `missing_items_empty` reads that as an empty list, so a site's first sitemap is told as added and the removal of its last as removed.
+- **A failure is never an empty list.** The server catches each one and answers `isError: true` with a sentence (`Access denied: ...`, `Google quota or rate limit reached: ...`; `dist/tool-errors.js`), which fails the poll before any list is looked for. Were Google's own `{"error": {...}}` ever passed on as an answer, a missing list beside an `error` fails the poll too.
 - **Counts are text** (`"0"`) in Google's client: a filter compares them so.
 - **Not search traffic.** It lags two to three days, and needs a date range that a trigger cannot move by itself.
 

@@ -312,9 +312,8 @@ fn each_tool_is_the_audited_one_and_is_held_to_reading() {
         // Browser Use annotates nothing: the manifest's own list names the tool. Google annotates each.
         assert_eq!((call.named_read_only, listed(json!({})).is_ok()), (server.is_none(), server.is_none()), "{folder} {id}");
     }
-    for folder in ["browser-use-cloud", "google-workspace"] {
-        assert_eq!(manifest(folder).triggers.len(), polled().iter().filter(|poll| poll.0 == folder).count(), "{folder}: each of its triggers is one of these");
-    }
+    // Google Workspace has more, which follow a list: `mcp_triggers_w3v3b.rs` holds those, and that there are no others.
+    assert_eq!(manifest("browser-use-cloud").triggers.len(), polled().iter().filter(|poll| poll.0 == "browser-use-cloud").count(), "each of its triggers is one of these");
 }
 
 /// What is kept of Google's data between polls goes after 30 days, and as the
@@ -584,9 +583,4 @@ fn what_is_held_says_why() {
     let list = ["monitor", "activity-log", "list"].map(String::from);
     assert!(!azure.runtime.tier_allows(pill_plugin::integration::CapabilityTier::ReadOnly, &list), "the activity log is on no Read-only list");
     assert!(audited("azure").contains("`alerts.fired`"));
-    // Google's lists: one with nothing in it has no list in it, which a poll takes for a failure.
-    for tool in ["search_threads", "search_files", "list_events", "list_tasks", "list_messages"] {
-        assert!(audited("google-workspace").contains(&format!("`{tool}`")), "{tool}");
-        assert!(manifest("google-workspace").triggers.iter().all(|t| t.tool_name.as_deref() != Some(tool)), "{tool}");
-    }
 }

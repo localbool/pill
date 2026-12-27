@@ -74,6 +74,46 @@
       "read_only_enforcement": "tool_annotations"
     }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "upload.status_changed",
+      "name": "Status of a post changed",
+      "description": "One post sent from Riverside to a social platform goes live, fails, is given another time or is canceled. Only COMPLETED says it is live. When `terminal` is true nothing more comes: turn off a routine that follows it, and check the post once after subscribing, in case it had finished already. The event has no link to the post and not the reason in words. Riverside's sign-in lasts 7 days. Once it runs out polls fail, and five in a row, about 20 minutes, can turn a routine off: it stays off until someone turns it on again, even once reconnected.",
+      "tool_name": "social_get_upload_status",
+      "tool_args": { "uploadId": "{param:upload}" },
+      "params": { "upload": { "type": "string", "description": "The post's upload id, as social_upload_create or social_list_uploads gives it", "required": true, "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*", "max_len": 128 } },
+      "poll_interval_secs": 300,
+      "diff_fields": ["status", "terminal", "scheduledAt", "reasonCode", "deleted"],
+      "field_allowlist": ["uploadId", "platform", "status", "terminal", "scheduledAt", "reasonCode", "deleted", "deletedAt"],
+      "filter_fields": ["changed_fields", "current.status", "current.terminal", "current.deleted", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "previous": { "type": ["object", "null"], "description": "The watched fields before." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The fields Pill reads of it now, and no others.",
+            "properties": {
+              "uploadId": { "type": "string" },
+              "platform": { "type": "string", "description": "Such as YOUTUBE_SHORTS." },
+              "status": { "type": "string", "description": "PENDING, SCHEDULED, COMPLETED, FAILED or UNKNOWN." },
+              "terminal": { "type": "boolean", "description": "Whether that is how it ends." },
+              "scheduledAt": { "type": ["string", "null"], "description": "When it is to go out." },
+              "reasonCode": { "type": ["string", "null"], "description": "Why it failed, as Riverside's own code." },
+              "deleted": { "type": "boolean", "description": "True for one that was canceled; left out otherwise." },
+              "deletedAt": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Riverside (hosted): search recordings by what was said, transcripts, edits and captions, studio scripts, social posts.",
     "recommend_when": "Use when the member records in Riverside: find a recording by what was said, get a download link or transcript, turn it into a captioned edit, load talking points into a studio script, or schedule a clip. Not for hosting episodes (Transistor) or local edits (FFmpeg).",

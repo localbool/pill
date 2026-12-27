@@ -163,13 +163,15 @@ fn intercoms_page_is_never_narrowed_to_one_state() {
     assert!(trigger.description.as_deref().unwrap_or_default().contains("never an instruction"));
 }
 
-/// Google leaves the list out for a site that has none, which fails the poll
-/// and, five times over, parks the trigger: whoever picks it is told first.
+/// Google leaves the list out for a site that has none: read as an empty list,
+/// so its first sitemap is told.
 #[test]
-fn a_site_with_no_sitemap_is_said_to_stop_the_trigger() {
-    let says = bundled("google-search-console").triggers[0].description.clone().unwrap();
-    assert!(says.contains("already has a sitemap") && says.contains("the trigger stops"), "{says}");
-    assert!(audited("google-search-console").contains("park the trigger"));
+fn a_site_with_no_sitemap_is_watched_too() {
+    let trigger = bundled("google-search-console").triggers[0].clone();
+    assert!(trigger.missing_items_empty && trigger.emit_removed);
+    let says = trigger.description.unwrap();
+    assert!(says.contains("A site with none is watched too") && !says.contains("stops"), "{says}");
+    assert!(audited("google-search-console").contains("`missing_items_empty`"));
 }
 
 /// `edgar_search` answers a failure as a success whose one filing is an
@@ -201,9 +203,8 @@ fn an_error_is_no_filing_and_an_application_names_no_candidate() {
 
 /// Those whose server reads through a tool that runs others: the validator
 /// refuses its name, as it must while a name is all it has to go by.
-const RUNS_OTHERS: [(&str, &str); 7] = [
+const RUNS_OTHERS: [(&str, &str); 6] = [
     ("amazon-sp", "call_read_only_tool"),
-    ("google-analytics", "run_realtime_report"),
     ("shiphero", "shiphero_query_execute"),
     ("shippo", "shippo_read_execute_tool"),
     ("zoho-books", "ZohoMCP_executeTool"),
@@ -255,5 +256,27 @@ fn a_server_with_no_trigger_yet_says_what_it_waits_for_and_guesses_nothing() {
         value["triggers_policy"] = json!("enabled");
         value["triggers"] = json!([{ "kind": "mcp_poll", "id": "items.new", "name": "X", "tool_name": tool, "poll_interval_secs": 60, "dedupe_key": "id" }]);
         assert!(checked(value).unwrap_err().contains("changes something"), "{folder}: {tool}");
+    }
+}
+
+/// A name that reads as a write is polled only where that very tool of that
+/// very built-in was audited to read.
+#[test]
+fn an_audited_tool_is_polled_for_its_own_integration_alone() {
+    let polls = |folder: &str, id: &str, tool: &str| {
+        let mut value = raw(folder);
+        value["id"] = json!(id);
+        value["triggers_policy"] = json!("enabled");
+        value["triggers"] = json!([{ "kind": "mcp_poll", "id": "items.new", "name": "X", "tool_name": tool, "poll_interval_secs": 60, "dedupe_key": "id" }]);
+        checked(value).map(|_| ())
+    };
+    for (folder, tool) in [("google-analytics", "run_realtime_report"), ("riverside", "social_get_upload_status")] {
+        assert_eq!(polls(folder, &format!("dev.pill.{folder}"), tool), Ok(()), "{folder}");
+        for id in ["dev.pill.google-analytics", "dev.pill.riverside", "dev.pill.amazon-sp", "com.example.reports"] {
+            assert_eq!(polls(folder, id, tool).is_ok(), id == format!("dev.pill.{folder}"), "{id}: {tool}");
+        }
+        for other in ["run_report", "run_funnel_report", "run_conversions_report", "social_upload_create", "social_cancel_upload"] {
+            assert!(polls(folder, &format!("dev.pill.{folder}"), other).unwrap_err().contains("changes something"), "{folder}: {other}");
+        }
     }
 }

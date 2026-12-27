@@ -166,6 +166,79 @@
     "login_args": ["store", "auth", "--scopes", "read_orders,read_products,read_customers,read_inventory"],
     "test_args": ["store", "info", "--json", "--no-input"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "orders.created",
+      "name": "New order",
+      "description": "An order is placed in the store, test orders too. The event gives its number, total and status, never who bought or what: look the order up. Each poll reads the 50 newest, so more than 50 between two polls are missed. The machine that keeps the profile needs Node.js 22.21 or later, or 24.5 or later: with an older one no poll reaches the store, and after five in a row the trigger stops.",
+      "command_args": ["store", "execute", "--json", "--no-input", "--query", "query PillOrders($n: Int!) { orders(first: $n, sortKey: CREATED_AT, reverse: true) { nodes { id name createdAt updatedAt cancelledAt test displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount currencyCode } } } } }", "--variables", "{json:variables}"],
+      "json_args": { "variables": { "n": 50 } },
+      "poll_interval_secs": 120,
+      "items_path": "data.orders.nodes",
+      "order": "newest_first",
+      "cursor_field": "createdAt",
+      "dedupe_key": "id",
+      "field_allowlist": ["id", "name", "createdAt", "updatedAt", "cancelledAt", "test", "displayFinancialStatus", "displayFulfillmentStatus", "currentTotalPriceSet"],
+      "filter_fields": ["test", "displayFinancialStatus", "displayFulfillmentStatus", "currentTotalPriceSet.shopMoney.currencyCode"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "name", "createdAt", "updatedAt"],
+        "properties": {
+          "id": { "type": "string", "description": "gid://shopify/Order/..., as an Admin API query takes it." },
+          "name": { "type": "string", "description": "The order's number as the store writes it, such as #1001." },
+          "createdAt": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "cancelledAt": { "type": ["string", "null"] },
+          "test": { "type": "boolean", "description": "Whether it is a test order." },
+          "displayFinancialStatus": { "type": ["string", "null"], "description": "Such as PENDING, PAID or REFUNDED." },
+          "displayFulfillmentStatus": { "type": "string", "description": "Such as UNFULFILLED or FULFILLED." },
+          "currentTotalPriceSet": {
+            "type": "object",
+            "description": "Its total in the store's currency, after refunds and removals.",
+            "properties": { "shopMoney": { "type": "object", "properties": { "amount": { "type": "string" }, "currencyCode": { "type": "string" } } } }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "orders.updated",
+      "name": "Order changed",
+      "description": "An order is placed, or anything of one changes: paid, fulfilled, refunded, canceled, or only a tag or a note. The event gives its number, total and status as they are now, never what changed or who bought. Changes to one order between two polls come as one. Each poll reads the 50 changed last, so more than 50 between two polls are missed. The machine that keeps the profile needs Node.js 22.21 or later, or 24.5 or later: with an older one no poll reaches the store, and after five in a row the trigger stops.",
+      "command_args": ["store", "execute", "--json", "--no-input", "--query", "query PillOrders($n: Int!) { orders(first: $n, sortKey: UPDATED_AT, reverse: true) { nodes { id name createdAt updatedAt cancelledAt test displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount currencyCode } } } } }", "--variables", "{json:variables}"],
+      "json_args": { "variables": { "n": 50 } },
+      "poll_interval_secs": 120,
+      "items_path": "data.orders.nodes",
+      "order": "newest_first",
+      "cursor_field": "updatedAt",
+      "dedupe_key": "id+updatedAt",
+      "field_allowlist": ["id", "name", "createdAt", "updatedAt", "cancelledAt", "test", "displayFinancialStatus", "displayFulfillmentStatus", "currentTotalPriceSet"],
+      "filter_fields": ["test", "displayFinancialStatus", "displayFulfillmentStatus", "currentTotalPriceSet.shopMoney.currencyCode"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "name", "createdAt", "updatedAt"],
+        "properties": {
+          "id": { "type": "string", "description": "gid://shopify/Order/..., as an Admin API query takes it." },
+          "name": { "type": "string", "description": "The order's number as the store writes it, such as #1001." },
+          "createdAt": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "cancelledAt": { "type": ["string", "null"] },
+          "test": { "type": "boolean", "description": "Whether it is a test order." },
+          "displayFinancialStatus": { "type": ["string", "null"], "description": "Such as PENDING, PAID or REFUNDED." },
+          "displayFulfillmentStatus": { "type": "string", "description": "Such as UNFULFILLED or FULFILLED." },
+          "currentTotalPriceSet": {
+            "type": "object",
+            "description": "Its total in the store's currency, after refunds and removals.",
+            "properties": { "shopMoney": { "type": "object", "properties": { "amount": { "type": "string" }, "currencyCode": { "type": "string" } } } }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Shopify: read a store's orders, products, customers and inventory through Admin GraphQL queries, as JSON.",
     "recommend_when": "Use for a Shopify store: look up orders, products, variants, customers and inventory through the Admin GraphQL API, such as sales checks or stock reports. Not for card processing (Stripe).",

@@ -68,7 +68,22 @@ Upstream's other modes start a web server (`--transport http`, `--host`, `--port
 
 ## Triggers
 
-None yet. The four tools of `1.1.1` that give traffic (`run_report`, `run_realtime_report`, `run_funnel_report`, `run_conversions_report`) all begin with `run`. Pill refuses a trigger whose tool's name says it runs or changes something (`writes_by_name`). The source marks them read-only, so `run_realtime_report` could be polled if that rule let an audited tool through. The other six give settings alone: accounts, a property, links, custom fields and annotations. Looked for on 2026-12-26.
+Read from the source of the pinned `1.1.1` (`analytics_mcp/tools/reporting/realtime.py`, `tools/utils.py`, `coordinator.py`) and run in a clean cloud sandbox on 2026-12-27: the installed server's own `tools/list`, and its own handler for `tools/call` with Google's client stood in for by made-up answers and errors. Not yet run against a live property.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `event.activity_changed` | `run_realtime_report` `{property_id, dimensions: ["eventName"], metrics: ["eventCount"], dimension_filter, limit: 1}` | 300 s | `rows`, by the event's name: whether it is there |
+| `streams.activity_changed` | `run_realtime_report` `{property_id, dimensions: ["streamId", "streamName"], metrics: ["activeUsers"], limit: 250}` | 300 s | `rows`, by the stream's id: whether it is there, and its name |
+
+- **It only reads.** `run_realtime_report` is listed `readOnlyHint: true`, `destructiveHint: false`, and makes one Data API call, `runRealtimeReport`. Its name begins with `run`, which Pill takes for a write, so it is on the short list of audited names (`AUDITED_READS`), for this integration alone. `run_report`, `run_funnel_report` and `run_conversions_report` are not on it, and are refused.
+- **What it is asked.** Its arguments reach Google as written: the filter as `string_filter { match_type: EXACT, value, case_sensitive: true }`, `property_id` as `properties/<number>`. `eventName`, `streamId`, `streamName`, `eventCount` and `activeUsers` are all in Google's realtime schema (https://developers.google.com/analytics/devguides/reporting/data/v1/realtime-api-schema, read 2026-12-27). With no `minute_ranges` it covers the last 30 minutes.
+- **An empty report has its list.** The server writes each answer with every field in it, so a report of nothing prints `"rows": []` (`proto-plus` 1.29.0). `missing_items_empty` is left off: an answer with no `rows` is no report, and fails the poll.
+- **A failure is `isError: true`** (403, 429 and a bad property were each tried), with `{"error": "..."}` as its text. A 429 makes the trigger wait.
+- **Presence, never a count.** The counts move at every poll, so they are in the event and never watched. What is told is a row that comes (`added`) or goes (`removed`).
+- **What Pill reads.** `rows` alone: the names asked for and one count. No visitor, city, device or page is asked for.
+- **Quota.** 288 small requests a day for each, from the property's Realtime quota (https://developers.google.com/analytics/devguides/reporting/data/v1/quotas).
+
+Held: `run_report`, `run_funnel_report` and `run_conversions_report` need a range of dates and lag by hours. The other six give settings alone.
 
 ## Re-audit
 

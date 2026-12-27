@@ -1152,6 +1152,15 @@ pub struct TriggerSpec {
     pub cursor_start: Option<String>,
 }
 
+/// Tools whose name [`writes_by_name`] takes for a write and that only read,
+/// each by its built-in's own id and its exact name, as that built-in's
+/// AUDIT.md read them: a noun ("upload status"), or a report that is run. One
+/// is added once its source or its documentation was read, never for its name,
+/// and to the audit script's `AUDITED_READS` too; the server's own listing is
+/// still held to it in every session
+/// ([`pill_proto::integrations_exec::check_polled_tool`]).
+const AUDITED_READS: [(&str, &str); 2] = [("dev.pill.google-analytics", "run_realtime_report"), ("dev.pill.riverside", "social_get_upload_status")];
+
 /// Whether a tool's name says it changes something, or runs what it is
 /// given: a word of it that is a write whatever it stands beside (`delete`,
 /// `send`), or, where it does not begin with a word that reads (`get`,
@@ -9349,7 +9358,7 @@ impl IntegrationManifest {
                 let lists = self.read_only_tool_lists();
                 if !lists.is_empty() && !self.names_read_only(tool) {
                     wrong.push(format!("{at}: tool_name {tool} is not among auth.remote_mcp_api_key.read_only_tools: a trigger calls only what reads"));
-                } else if lists.is_empty() && writes_by_name(tool) {
+                } else if lists.is_empty() && writes_by_name(tool) && !AUDITED_READS.contains(&(self.id.as_str(), tool)) {
                     wrong.push(format!("{at}: tool_name {tool} reads as one that changes something: a trigger calls only a tool that reads"));
                 }
             }

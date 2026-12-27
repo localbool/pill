@@ -7770,9 +7770,20 @@ fn shopify_reads_one_store_per_profile_and_never_upgrades_itself() {
         assert!(!blocked(shopify, words), "{words:?} should run");
     }
 
-    // No trigger: `store execute --json` prints one {data, extensions}
-    // envelope, not events, and a cursor would sit inside a search string.
-    assert!(shopify.triggers.is_empty());
+    // Its triggers ask one fixed query for the newest page: nothing is filled
+    // into it or its variables, so no cursor sits inside a search string, and
+    // nothing of who bought is asked for.
+    assert_eq!(shopify.triggers.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["orders.created", "orders.updated"]);
+    for trigger in &shopify.triggers {
+        let words: Vec<&str> = trigger.command_args.iter().map(String::as_str).collect();
+        let ["store", "execute", "--json", "--no-input", "--query", query, "--variables", "{json:variables}"] = words[..] else { panic!("{}: {words:?}", trigger.id) };
+        assert!(query.starts_with("query ") && !query.contains("mutation"), "{}: {query}", trigger.id);
+        for never in ["{cursor", "{param:", "{quoted:", "{sql:", "query:", "savedSearchId", "customer", "email", "phone", "ddress", "note", "lineItems"] {
+            assert!(!query.contains(never), "{}: {never} in {query}", trigger.id);
+        }
+        assert_eq!(serde_json::to_value(&trigger.json_args).unwrap(), serde_json::json!({ "variables": { "n": 50 } }), "{}", trigger.id);
+        assert!(trigger.params.is_empty() && trigger.cursor_start.is_none() && !trigger.field_allowlist.is_empty(), "{}", trigger.id);
+    }
     // Only the store's own hosts; Shopify's telemetry hosts are left out.
     assert_eq!(shopify.permissions.network, strings(&["*.myshopify.com", "accounts.shopify.com", "*.shopify.com"]));
     assert!(shopify.permissions.network.iter().all(|host| !host.contains("shopifysvc")));
