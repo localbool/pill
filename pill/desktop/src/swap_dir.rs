@@ -249,13 +249,13 @@ fn empty(old: &Path, bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fails when a folder of the app's that is there is a link: what is in it is
-/// somewhere else, and not the installer's.
-fn no_links(target: &Path, lists: &[&Shipped]) -> Result<(), String> {
+/// Fails when a folder of the app's (`folders`, by their paths in it) that is
+/// there is a link: what is in it is somewhere else, and not the installer's.
+fn no_links(target: &Path, folders: impl IntoIterator<Item = PathBuf>) -> Result<(), String> {
     if there(target) && !real_dir(target) {
         return Err(format!("{} is a link", target.display()));
     }
-    for folder in lists.iter().flat_map(|list| list.folders()) {
+    for folder in folders {
         let at = target.join(folder);
         if there(&at) && !real_dir(&at) {
             return Err(format!("{} is a link, or no folder", at.display()));
@@ -284,7 +284,7 @@ pub fn swap(target: &Path, old: &Path, version: &str, to: &str, install: impl Fn
         return Err("an earlier update has not settled".into());
     }
     let mine = shipped::read(target)?;
-    no_links(target, &[&mine])?;
+    no_links(target, mine.folders())?;
     sweep(target, old);
     // Whatever is there still would be put back as this version's.
     if there(old) {
@@ -341,7 +341,10 @@ pub fn restore(target: &Path, old: &Path) -> Result<Option<String>, String> {
     // the new one's.
     let lists: Vec<Shipped> = [shipped::read_as(target, shipped::PART), shipped::read(target), shipped::read(&kept)].into_iter().flatten().collect();
     let lists: Vec<&Shipped> = lists.iter().collect();
-    no_links(target, &lists)?;
+    // What is kept goes back by the folders it is in, whatever the lists say:
+    // there may be none left to read.
+    let (mut files, folders) = if there(&kept) { under(&kept)? } else { Default::default() };
+    no_links(target, lists.iter().flat_map(|list| list.folders()).chain(folders))?;
     if phase != Phase::Moving {
         write_journal(old, Phase::Clearing, &version, &to)?;
         // The lists last: cut short, this is taken up again by them.
@@ -356,15 +359,12 @@ pub fn restore(target: &Path, old: &Path) -> Result<Option<String>, String> {
         drop_folders(target, &lists);
         write_journal(old, Phase::Moving, &version, &to)?;
     }
-    if there(&kept) {
-        let (mut files, _) = under(&kept)?;
-        files.sort_by_key(|file| file != Path::new(MAIN_PROGRAM));
-        for file in files {
-            let (from, back) = (kept.join(&file), target.join(&file));
-            let folder = back.parent().expect("under target");
-            said(folder, std::fs::create_dir_all(folder))?;
-            said(&from, rename(&from, &back))?;
-        }
+    files.sort_by_key(|file| file != Path::new(MAIN_PROGRAM));
+    for file in files {
+        let (from, back) = (kept.join(&file), target.join(&file));
+        let folder = back.parent().expect("under target");
+        said(folder, std::fs::create_dir_all(folder))?;
+        said(&from, rename(&from, &back))?;
     }
     empty(old, &bin)?;
     Ok(Some(version))
@@ -389,13 +389,15 @@ pub enum Standing {
 
 /// Where the swap at `target` stands. What a person has installed there since
 /// is theirs to keep, whichever version it is: once all of it is in, and it is
-/// not the one the swap put there, the version kept is let go of. A new
-/// version whose helper ended just after its installer goes on probation.
+/// not the one the swap put there, the version kept is let go of. While files
+/// move the swap's installer has not run, or what it put in is gone again: the
+/// new version, whole there then, is a person's too. A new version whose
+/// helper ended just after its installer goes on probation.
 pub fn standing(target: &Path, old: &Path) -> Result<Standing, String> {
     let Some(Journal { phase, version, to }) = journal(old) else { return Ok(Standing::Settled) };
     let whole = shipped::read(target).ok().filter(|list| list.whole(target).is_ok()).map(|list| list.version);
     match whole {
-        Some(there) if there != to => {
+        Some(there) if there != to || phase == Phase::Moving => {
             keep(target, old)?;
             Ok(Standing::Settled)
         }
@@ -708,7 +710,9 @@ mod tests {
     #[test]
     fn a_version_installed_by_hand_since_is_kept() {
         for phase in [Phase::Moving, Phase::Installing, Phase::Swapped, Phase::Clearing] {
-            for (version, asked) in [("3", false), ("3", true), ("0.9", false), ("1", false)] {
+            // The version that was going in is the likeliest of all; in any other phase the swap may have put it there.
+            let to = (phase == Phase::Moving).then_some(("2", false));
+            for (version, asked) in [("3", false), ("3", true), ("0.9", false), ("1", false)].into_iter().chain(to) {
                 let s = Scratch::swapped("by-hand");
                 if asked {
                     ask_put_back(&s.old()).unwrap();
@@ -721,6 +725,28 @@ mod tests {
                 assert_eq!(s.holds(), now, "{phase:?} {version}");
                 s.nothing_left_beside();
             }
+        }
+    }
+
+    /// The same, with only some of the version before moved out: none of it goes back over the one put in by hand.
+    #[test]
+    fn the_new_version_installed_by_hand_over_half_a_move_is_never_mixed_with_the_one_before() {
+        let names: Vec<String> = named("1", "old-only.dll").into_iter().chain([shipped::LIST.to_owned()]).collect();
+        for moved in 0..=names.len() {
+            let s = Scratch::new("by-hand-half");
+            make_own_dir(&s.old()).unwrap();
+            write_journal(&s.old(), Phase::Moving, "1", "2").unwrap();
+            for file in names.iter().take(moved) {
+                let kept = s.old().join(FILES).join(file);
+                std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+                std::fs::rename(s.target().join(file), kept).unwrap();
+            }
+            lay(&s.target(), "2", "new-only.dll");
+            let now = s.holds();
+            assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Settled, "{moved} moved");
+            assert_eq!(restore(&s.target(), &s.old()).unwrap(), None);
+            assert_eq!(s.holds(), now, "{moved} moved");
+            s.nothing_left_beside();
         }
     }
 
@@ -788,6 +814,18 @@ mod tests {
             remove(&place(&s)).unwrap();
             assert!(whole(&other), "{what}: a link is removed itself");
         }
+        // Nor as the version before goes back, with no list left on either side to name its folders.
+        let s = Scratch::swapped("link-restore");
+        let other = elsewhere(&s);
+        for list in [s.target().join(shipped::LIST), s.old().join(FILES).join(shipped::LIST)] {
+            std::fs::remove_file(list).unwrap();
+        }
+        std::fs::remove_dir_all(s.target().join("app")).unwrap();
+        link_dir(&other.0, &s.target().join("app"));
+        assert!(restore(&s.target(), &s.old()).unwrap_err().contains("is a link"));
+        assert!(whole(&other) && !other.0.join("assets").exists(), "nothing is put where the link leads");
+        assert!(s.old().join(FILES).join("app/index.html").exists() && journal(&s.old()).is_some(), "and all of it is kept");
+        remove(&s.target().join("app")).unwrap();
         // One within what is let go of goes itself.
         let s = Scratch::swapped("link-within");
         let other = elsewhere(&s);

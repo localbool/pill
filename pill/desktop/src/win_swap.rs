@@ -291,10 +291,10 @@ pub fn run_helper() -> Option<i32> {
         RECOVER => true,
         _ => return None,
     };
-    let lent = lent();
     let job = std::env::current_exe().map_err(|err| err.to_string()).and_then(|exe| job_in(exe.parent().ok_or("the helper is in no folder")?));
     let Ok(job) = job else { return Some(2) };
-    Some(match job.run(recover, lent) {
+    // Only now: what is told is a handle's value, taken at its word.
+    Some(match job.run(recover, lent()) {
         Ok(()) => 0,
         Err(why) => {
             job.say(&why);
@@ -324,12 +324,23 @@ impl Job {
             move || reopen.store(true, Ordering::SeqCst)
         };
         let guard = match lent.flatten() {
-            Some(lock) => Some(single_instance::take_over(&self.data, lock, asked)),
+            Some(lock) => Ok(Some(single_instance::take_over(&self.data, lock, asked))),
             None => single_instance::take_quietly(&self.data, LOCKS_IN, asked),
         };
-        // Another Pill runs, which settles what is to be as it starts; or
-        // there is no lock to be had, and nothing says none does.
-        let Some(guard) = guard else { return Err("Pill runs, or its lock cannot be had; nothing was changed".into()) };
+        let guard = match guard {
+            Ok(Some(guard)) => guard,
+            // It settles what is to be as it starts.
+            Ok(None) => return Err("another Pill runs; nothing was changed".into()),
+            // Nothing says that none runs, so nothing is moved. Pill opens
+            // without the lock too, and may have ended for this alone.
+            Err(err) => {
+                self.failed();
+                if reopen.load(Ordering::SeqCst) {
+                    self.reopen(true);
+                }
+                return Err(format!("Pill's lock cannot be had ({err}); nothing was changed"));
+            }
+        };
         let done = match &self.install {
             Some(install) if !recover => self.put_in(install),
             _ => self.settle(),
@@ -338,12 +349,18 @@ impl Job {
         // Whatever came of it, an app is at `target`: a person who pressed
         // "Restart to update" is never left with none.
         if reopen.load(Ordering::SeqCst) {
-            let unsettled = done.is_err() && swap_dir::journal(&old_of(&self.target)).is_some();
-            if let Err(err) = open_with(&self.target, if unsettled { &[GAVE_UP] } else { &[] }) {
-                self.say(&format!("Pill did not open again: {err}"));
-            }
+            self.reopen(done.is_err());
         }
         done
+    }
+
+    /// Opens Pill again. Where this helper `gave_up` on a swap that is still
+    /// to be undone it is told so, or it would ask for that again at once.
+    fn reopen(&self, gave_up: bool) {
+        let unsettled = gave_up && swap_dir::journal(&old_of(&self.target)).is_some();
+        if let Err(err) = open_with(&self.target, if unsettled { &[GAVE_UP] } else { &[] }) {
+            self.say(&format!("Pill did not open again: {err}"));
+        }
     }
 
     /// The folder the staged build is in: this user's alone, and one of
@@ -363,7 +380,8 @@ impl Job {
     /// write to it, put another in its place or move a folder it is in: what
     /// was checked is what runs. The file itself, never a link: the hold
     /// would be on what it led to then, and it could lead elsewhere since.
-    fn hold(install: &Install) -> Result<(File, PathBuf), String> {
+    /// In `stage` still, by the path it is run by.
+    fn hold(install: &Install, stage: &Path) -> Result<(File, PathBuf), String> {
         let said = |err: std::io::Error| format!("{}: {err}", install.file.display());
         let mut options = std::fs::OpenOptions::new();
         let file = win_os::no_follow(options.read(true).share_mode(FILE_SHARE_READ)).open(&install.file).map_err(said)?;
@@ -374,6 +392,9 @@ impl Job {
             return Err(format!("{} is not the build that was checked", install.file.display()));
         }
         let at = win_os::path_of(&file).map_err(said)?;
+        if !at.parent().is_some_and(|parent| same_folder(parent, stage)) {
+            return Err(format!("{} is not in the folder it was staged in", at.display()));
+        }
         Ok((file, at))
     }
 
@@ -383,7 +404,7 @@ impl Job {
             format!("{} is not put in: {why}", install.to)
         };
         let stage = self.stage(install).map_err(refused)?;
-        let (held, file) = Job::hold(install).map_err(|why| {
+        let (held, file) = Job::hold(install, stage).map_err(|why| {
             let _ = swap_dir::remove(stage);
             refused(why)
         })?;
@@ -432,7 +453,7 @@ impl Job {
     /// Beside the staged build, for the next launch to say
     /// (`UpdaterService::take_staged`).
     fn failed(&self) {
-        if let Some(stage) = self.install.as_ref().and_then(|install| install.file.parent()).filter(|stage| stage.is_dir()) {
+        if let Some(stage) = self.install.as_ref().and_then(|install| self.stage(install).ok()) {
             let _ = keep_private(&stage.join(SWAP_FAILED), b"");
         }
     }
@@ -560,6 +581,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// With a lock that nobody holds and nobody can take, nothing is moved, and a person who asked for the update still gets
+    /// Pill back, which says that it did not go in.
+    #[test]
+    fn pill_opens_again_when_its_lock_cannot_be_had() {
+        let dir = scratch("no-lock");
+        let (data, target) = (dir.join("data"), dir.join("Pill"));
+        // No program: that it was to be opened is said, and nothing is left running.
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(MAIN_PROGRAM), b"no program").unwrap();
+        let stage = folder(&data).join("2.0.0");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("setup.exe"), b"staged").unwrap();
+        // A folder in its place can be opened by nobody as a file.
+        std::fs::create_dir_all(data.join(single_instance::LOCK_FILE)).unwrap();
+        let job = |relaunch: bool| Job { pid: 0, data: data.clone(), target: target.clone(), relaunch, install: Some(Install { from: "1.0.0".into(), to: "2.0.0".into(), file: stage.join("setup.exe"), sha256: "0".repeat(64) }) };
+        let opened = || std::fs::read_to_string(data.join("logs").join("hub.log")).unwrap_or_default().contains("Pill did not open again");
+        assert!(job(false).run(false, None).unwrap_err().contains("lock cannot be had"));
+        assert!(!opened(), "a quit is a quit");
+        assert!(job(true).run(false, None).unwrap_err().contains("lock cannot be had"));
+        assert!(opened(), "opened, were it one");
+        assert!(stage.join("setup.exe").is_file() && stage.join(SWAP_FAILED).is_file() && !old_of(&target).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Where the build is staged, a link of any kind is refused, and what it leads to never runs, though it is the build
     /// that was checked: the hold would be on that, and the link could be turned elsewhere.
     #[test]
@@ -586,7 +631,8 @@ mod tests {
         let whole = job(stage.join("setup.exe"));
         let install = whole.install.as_ref().unwrap();
         assert_eq!(whole.stage(install).unwrap(), stage);
-        let (held, at) = Job::hold(install).unwrap();
+        assert!(Job::hold(install, &other).err().unwrap().contains("not in the folder it was staged in"));
+        let (held, at) = Job::hold(install, &stage).unwrap();
         assert!(!at.to_string_lossy().starts_with(r"\\?") && same_folder(at.parent().unwrap(), &stage), "{}", at.display());
         assert!(std::fs::write(stage.join("setup.exe"), b"x").is_err() && std::fs::remove_file(stage.join("setup.exe")).is_err());
         assert!(std::fs::rename(&stage, dir.join("moved")).is_err());

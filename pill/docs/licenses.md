@@ -173,10 +173,10 @@ What ships with each release:
 
 | Where | Licences and notices |
 | --- | --- |
-| Release tarballs | `LICENSE`; `LICENSES-pill-vm-net.txt`; `lib/LICENSE-libkrun` and `lib/NOTICE-libkrun` where libkrun ships; Cua Driver's in `cua/` |
+| Release tarballs | `LICENSE`; `LICENSES-pill-vm-net.txt`; `lib/LICENSE-libkrun` and `lib/NOTICE-libkrun` where libkrun ships; Cua Driver's in `cua/`; `WRITTEN_OFFER.txt`, the offer of source for the GPL and LGPL parts, in the Windows one |
 | The macOS app (`Pill.app/Contents/Resources`) | `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-pill-vm-net.txt`, `LICENSE-libkrun`, `NOTICE-libkrun`, `LICENSE-cua-driver`, `THIRD_PARTY_NOTICES-cua-driver.md` |
 | The Linux packages (`/usr/share/doc/pill`, in the .deb, .rpm and .AppImage) | The same files as the macOS app |
-| The Windows installer (`notices\` beside `Pill.exe`; private pre-releases alone) | The same files as the macOS app |
+| The Windows installer (`notices\` beside `Pill.exe`; private pre-releases alone) | The same files as the macOS app, and `WRITTEN_OFFER.txt` |
 
 Every client (the web app, the desktop app, and the iOS and Android apps, `play` and `foss`) also
 carries `licenses/`, from `pill/client/app/public/licenses/`: `THIRD_PARTY_NOTICES.md`, `NOTICE`

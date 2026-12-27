@@ -235,19 +235,17 @@ pub fn take_over(data: &Path, lock: File, on_activate: impl Fn() + Send + Sync +
 }
 
 /// Takes the lock if no copy holds it `within` that long, asking none to show
-/// itself. None when one does, or it cannot be locked.
+/// itself. None when one does; an error when it cannot be locked at all,
+/// which is how a copy starts without it ([`Outcome::Unavailable`]).
 #[cfg(windows)]
-pub fn take_quietly(data: &Path, within: Duration, on_activate: impl Fn() + Send + Sync + 'static) -> Option<Guard> {
+pub fn take_quietly(data: &Path, within: Duration, on_activate: impl Fn() + Send + Sync + 'static) -> io::Result<Option<Guard>> {
     let until = Instant::now() + within;
     loop {
         match try_lock(&data.join(LOCK_FILE)) {
-            TryLock::Acquired(lock) => return Some(take_over(data, lock, on_activate)),
+            TryLock::Acquired(lock) => return Ok(Some(take_over(data, lock, on_activate))),
             TryLock::Held if Instant::now() < until => std::thread::sleep(BACKOFF),
-            TryLock::Held => return None,
-            TryLock::Failed(err) => {
-                crate::hub::say(data, &format!("{LOCK_FILE} cannot be locked: {err}"));
-                return None;
-            }
+            TryLock::Held => return Ok(None),
+            TryLock::Failed(err) => return Err(err),
         }
     }
 }
@@ -552,8 +550,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let held = || matches!(try_lock(&dir.join(LOCK_FILE)), TryLock::Held);
-        let guard = take_quietly(&dir, Duration::ZERO, || {}).unwrap();
-        assert!(held() && take_quietly(&dir, Duration::from_millis(60), || {}).is_none());
+        let guard = take_quietly(&dir, Duration::ZERO, || {}).unwrap().unwrap();
+        assert!(held() && take_quietly(&dir, Duration::from_millis(60), || {}).unwrap().is_none());
         let mut other = std::process::Command::new("cmd.exe").args(["/c", "ping -n 60 127.0.0.1 >nul"]).spawn().unwrap();
         assert_ne!(guard.lend(&other).unwrap(), 0);
         guard.release();
