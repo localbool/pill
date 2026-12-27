@@ -323,7 +323,10 @@ enum Undo {
 /// A folder's identity (its device and inode; on Windows its volume and file
 /// id): what an undo checks it is still the folder it made or found. With none
 /// (a drive that keeps none, or a link on the way), nothing is undone.
+#[cfg(unix)]
 type FolderId = (u64, u64);
+#[cfg(not(unix))]
+type FolderId = pill_platform::sealed_root::FileIdentity;
 
 fn folder_id(path: &Path) -> Option<FolderId> {
     #[cfg(unix)]
@@ -360,6 +363,11 @@ fn still_the_folder(dir: &Path, id: Option<FolderId>) -> bool {
 
 impl Undo {
     fn run(self) {
+        let (Undo::Emptied { dir: at, id, .. } | Undo::Folders { root: at, id, .. }) = &self;
+        if id.is_none() {
+            tracing::warn!(folder = %at.display(), "a failed fetch is not undone here: which folder this is was not to be had");
+            return;
+        }
         match self {
             Undo::Emptied { dir, id, checkout } => {
                 if !still_the_folder(&dir, id) {
@@ -394,15 +402,16 @@ impl Undo {
                 #[cfg(not(unix))]
                 {
                     // As above. `parent` holds nothing open here, so the
-                    // folder it was made in is opened now, through no link.
+                    // folder it was made in is opened now, through no link,
+                    // and all the rest is by that one's handle.
                     let _ = parent;
-                    let (Some(above), Some(name)) = (root.parent().and_then(at::open), root.file_name()) else { return };
-                    let Some(held) = id.and_then(|id| at::open_folder(&root, id)) else { return };
+                    let (Some((above, _)), Some(name), Some(id)) = (root.parent().and_then(at::open), root.file_name(), id) else { return };
+                    let Some(held) = at::open_in(&above, name, id) else { return };
                     at::empty(&held, 0);
                     // Let go of first: Windows takes no folder away that is open.
                     drop(held);
-                    if still_the_folder(&root, id) {
-                        let _ = pill_platform::sealed_root::at::remove_dir(&above.0, name);
+                    if at::open_in(&above, name, id).is_some() {
+                        let _ = pill_platform::sealed_root::at::remove_empty_in(&above, name);
                     }
                 }
             }
@@ -531,18 +540,18 @@ mod at {
 /// thread's folder may have made it.
 #[cfg(not(unix))]
 mod at {
-    use std::ffi::CStr;
+    use std::ffi::{CStr, OsStr};
     use std::path::Path;
 
-    use pill_platform::sealed_root::at::{fstat, names, open_root, remove_tree_in, stat, Dir, Kind};
+    use pill_platform::sealed_root::at::{empty_in, fstat, open_dir, open_root, remove_empty_in, Dir};
 
     use super::FolderId;
 
     /// The folder at `path`, held open, and which it is.
     pub(super) fn open(path: &Path) -> Option<(Dir, FolderId)> {
         let held = open_root(path).ok()?;
-        let [volume, file] = fstat(&held).ok()?.id;
-        Some((held, (volume, file)))
+        let id = fstat(&held).ok()?.identity;
+        Some((held, id))
     }
 
     /// `dir` opened as the folder `id` names: none when it is a link, no
@@ -551,24 +560,29 @@ mod at {
         open(dir).filter(|(_, found)| *found == id).map(|(held, _)| held)
     }
 
-    /// Removes everything in the folder `dir` holds: what will not go stays,
-    /// and the rest goes all the same. One of more names than the walker lists
-    /// ([`pill_platform::sealed_root::at::MAX_NAMES`]) is left as it is.
+    /// As [`open_folder`], of `name` in the folder held open as `above`.
+    pub(super) fn open_in(above: &Dir, name: &OsStr, id: FolderId) -> Option<Dir> {
+        open_dir(above, name).ok().filter(|held| fstat(held).is_ok_and(|now| now.identity == id))
+    }
+
+    /// Removes everything in the folder `dir` holds. Something in it that will
+    /// not go stays, with what is left of the folder it is in; what is beside
+    /// that one goes all the same.
     pub(super) fn empty(dir: &Dir, _depth: usize) {
-        for name in names(dir).unwrap_or_default() {
-            let _ = remove_tree_in(dir, &name);
-        }
+        let _ = empty_in(dir);
     }
 
     /// Removes `name` in `parent` with everything in it when it is a
     /// folder there (never a link): whether it was one.
     pub(super) fn remove_folder(parent: &Dir, name: &CStr, _depth: usize) -> bool {
-        let Ok(name) = name.to_str().map(std::ffi::OsStr::new) else { return false };
-        let is = stat(parent, name).is_ok_and(|now| now.kind == Kind::Dir);
-        if is {
-            let _ = remove_tree_in(parent, name);
-        }
-        is
+        let Ok(name) = name.to_str().map(OsStr::new) else { return false };
+        let Ok(held) = open_dir(parent, name) else { return false };
+        let _ = empty_in(&held);
+        // Let go of first; then only an empty folder is taken away, whatever
+        // was put there meanwhile.
+        drop(held);
+        let _ = remove_empty_in(parent, name);
+        true
     }
 }
 
@@ -687,13 +701,18 @@ fn make_repo(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Res
         FetchTarget::ExistingRepo(path) => Ok((path.clone(), None)),
         FetchTarget::EmptyDir(path) => {
             let folder = open(path)?;
+            let id = id_of(&folder);
             if in_repository(&looks, path)? {
                 return Err(nested(None, path));
             }
             if !folder.is_empty().map_err(|e| format!("{}: {e}", path.display()))? {
                 return Err(format!("{} is no longer empty: name it again", path.display()));
             }
-            let id = id_of(&folder);
+            // The one found empty is the one an undo would empty: where no
+            // handle holds it, another may have been put there meanwhile.
+            if id_of(&folder) != id {
+                return Err(format!("{} is not the folder it was: name it again", path.display()));
+            }
             if let Err(why) = git.init(path) {
                 // Only a `.git` was being made.
                 Undo::Emptied { dir: path.clone(), id, checkout: false }.run();
@@ -1806,6 +1825,31 @@ mod tests {
         assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "nothing staged is kept");
     }
 
+    /// A fetch that fails once its repository is made, and the bridge's
+    /// history in it, takes both out again, on every system: the folder that
+    /// was empty is empty, and none it made is left.
+    #[test]
+    fn a_fetch_that_fails_in_the_repository_it_made_leaves_nothing_of_it() {
+        let f = Fixture::new("undo-fetch");
+        for checkout in [false, true] {
+            // The bundle carries C1, not B0: known only once it is looked at in there.
+            let wrong = f.order(&f.bundle_sha256, checkout, &f.b0, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+            for asked in ["empty", "fresh/deep"] {
+                let target = within_for_fetch(&f.own, Some(asked)).unwrap();
+                let why = apply_to(&f.dir, &f.own, &target, false, &wrong).unwrap_err();
+                assert!(why.contains("carries"), "{asked}, checkout {checkout}: {why}");
+                assert_eq!(std::fs::read_dir(f.own.join("empty")).unwrap().count(), 0, "{asked}, checkout {checkout}: empty again");
+                assert!(f.own.join("fresh").symlink_metadata().is_err(), "{asked}, checkout {checkout}: no folder made is left");
+                assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "nothing staged is kept");
+            }
+        }
+        // And both are fetched into still.
+        for asked in ["empty", "fresh/deep"] {
+            let target = within_for_fetch(&f.own, Some(asked)).unwrap();
+            assert_eq!(apply_to(&f.dir, &f.own, &target, true, &f.good()).unwrap().commit, f.c1);
+        }
+    }
+
     /// M1: a fetch into a folder another fetch holds waits for it, then
     /// takes the folder as it was left: a repository that other fetch made
     /// is fetched into, and a failure then undoes nothing of it.
@@ -2055,10 +2099,10 @@ mod tests {
     fn folders_made_are_taken_out_whole() {
         let root = tmp("folders-made");
         let made = root.join("made");
-        std::fs::create_dir_all(made.join("a/b/.git/objects")).unwrap();
-        std::fs::write(made.join("a/b/file"), "x\n").unwrap();
+        std::fs::create_dir_all(made.join("a").join("b").join(".git").join("objects")).unwrap();
+        std::fs::write(made.join("a").join("b").join("file"), "x\n").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(root.join("gone"), made.join("a/dangling")).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), made.join("a").join("dangling")).unwrap();
         Undo::Folders { parent: Folder::open(&root).unwrap(), root: made.clone(), id: folder_id(&made) }.run();
         assert!(made.symlink_metadata().is_err(), "the folders made are gone");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "and nothing beside them");
@@ -2075,18 +2119,38 @@ mod tests {
         let root = tmp("undo-deep");
         let real = root.join("real");
         for checkout in [true, false] {
-            very_deep(&real.join(".git/deep"));
+            very_deep(&real.join(".git").join("deep"));
             let (dir, id) = (real.clone(), folder_id(&real));
             assert!(id.is_some(), "a folder's identity is had here");
             on_a_workers_stack(move || Undo::Emptied { dir, id, checkout }.run());
             assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "checkout {checkout}: the folder stays, emptied");
         }
         let made = root.join("made");
-        very_deep(&made.join("a/b"));
+        very_deep(&made.join("a").join("b"));
         let (parent, dir, id) = (Folder::open(&root).unwrap(), made.clone(), folder_id(&made));
         on_a_workers_stack(move || Undo::Folders { parent, root: dir, id }.run());
         assert!(made.symlink_metadata().is_err(), "the folders made are gone");
         std::fs::remove_dir(&real).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    /// Folders made go though what runs in the thread's folder made them, and
+    /// what is in them, read-only.
+    #[cfg(windows)]
+    #[test]
+    fn an_undo_takes_out_read_only_folders() {
+        let root = tmp("undo-read-only");
+        let made = root.join("made");
+        let deep = made.join("a").join(".git");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("pack"), "x").unwrap();
+        for path in [&deep.join("pack"), &deep, &made] {
+            let mut read_only = std::fs::metadata(path).unwrap().permissions();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(path, read_only).unwrap();
+        }
+        Undo::Folders { parent: Folder::open(&root).unwrap(), root: made.clone(), id: folder_id(&made) }.run();
+        assert!(made.symlink_metadata().is_err(), "the folders made are gone");
         std::fs::remove_dir(&root).unwrap();
     }
 
@@ -2107,11 +2171,11 @@ mod tests {
         let root = tmp("undo-junction");
         let elsewhere = root.join("elsewhere");
         let filled = |dir: &Path| {
-            std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
-            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::create_dir_all(dir.join(".git").join("objects")).unwrap();
+            std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
             std::fs::write(dir.join("lib.rs"), "precious\n").unwrap();
         };
-        let whole = |dir: &Path| dir.join(".git/objects").is_dir() && dir.join(".git/HEAD").is_file() && dir.join("lib.rs").is_file();
+        let whole = |dir: &Path| dir.join(".git").join("objects").is_dir() && dir.join(".git").join("HEAD").is_file() && dir.join("lib.rs").is_file();
         filled(&elsewhere);
         filled(&elsewhere.join("real"));
 
@@ -2119,7 +2183,7 @@ mod tests {
         let real = root.join("above").join("real");
         filled(&real);
         junction(&real.join("link"), &elsewhere);
-        junction(&real.join(".git/link"), &elsewhere);
+        junction(&real.join(".git").join("link"), &elsewhere);
         Undo::Emptied { dir: real.clone(), id: folder_id(&real), checkout: true }.run();
         assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "emptied, junctions and all");
         assert!(whole(&elsewhere) && whole(&elsewhere.join("real")));
@@ -2128,6 +2192,11 @@ mod tests {
         Undo::Emptied { dir: real.clone(), id: folder_id(&real), checkout: false }.run();
         assert!(real.join(".git").symlink_metadata().is_ok() && whole(&elsewhere));
         std::fs::remove_dir(real.join(".git")).unwrap();
+        // Or a file.
+        std::fs::write(real.join(".git"), "gitdir: elsewhere\n").unwrap();
+        Undo::Emptied { dir: real.clone(), id: folder_id(&real), checkout: false }.run();
+        assert!(real.join(".git").is_file());
+        std::fs::remove_file(real.join(".git")).unwrap();
 
         // In its place, or that of the folder above it.
         let id = folder_id(&real);
@@ -2140,7 +2209,7 @@ mod tests {
                 Undo::Folders { parent, root: real.clone(), id }.run();
             }
         };
-        std::fs::rename(&real, root.join("above/aside")).unwrap();
+        std::fs::rename(&real, root.join("above").join("aside")).unwrap();
         junction(&real, &elsewhere);
         assert_eq!(folder_id(&real), None, "a junction is no folder of its own");
         undo_all();
@@ -2171,7 +2240,7 @@ mod tests {
         let root = tmp("undo-by-handle");
         let (real, aside, elsewhere) = (root.join("real"), root.join("aside"), root.join("elsewhere"));
         for dir in [&real, &elsewhere] {
-            std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(dir.join(".git").join("objects")).unwrap();
             std::fs::write(dir.join("lib.rs"), "x\n").unwrap();
         }
         let held = at::open_folder(&real, folder_id(&real).unwrap()).expect("the folder itself");
@@ -2182,7 +2251,7 @@ mod tests {
         assert!(!aside.join(".git").exists() && aside.join("lib.rs").is_file());
         at::empty(&held, 0);
         assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 0);
-        assert!(elsewhere.join(".git/objects").is_dir() && elsewhere.join("lib.rs").is_file(), "nothing elsewhere is touched");
+        assert!(elsewhere.join(".git").join("objects").is_dir() && elsewhere.join("lib.rs").is_file(), "nothing elsewhere is touched");
         drop(held);
         std::fs::remove_dir(&real).unwrap();
         let _ = std::fs::remove_dir_all(root);

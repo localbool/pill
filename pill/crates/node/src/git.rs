@@ -1154,7 +1154,7 @@ fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
             return true;
         }
     }
-    if meta.file_type().is_symlink() {
+    if pill_platform::sealed_root::is_link(&meta) {
         return false;
     }
     let name = at.file_name().and_then(|name| name.to_str()).unwrap_or_default();
@@ -1886,8 +1886,15 @@ mod tests {
         junction();
         remove_worktree(&at, "pill/thr_x").await.unwrap();
         kept();
+        let common = repo.join(".git");
         junction();
-        cleanup_worktree_at(&real, &repo, &at, &repo.join(".git"), None, WORKTREE_WAIT).await.unwrap();
+        cleanup_worktree_at(&real, &repo, &at, &common, None, WORKTREE_WAIT).await.unwrap();
+        kept();
+        // Nor where git's records, looked for through it, name that one.
+        junction();
+        let recorded = registered(&common, &at).await.unwrap();
+        assert_eq!(recorded.as_ref().map(Vec::len), Some(1), "{recorded:?}");
+        cleanup_worktree_at(&real, &repo, &at, &common, recorded, WORKTREE_WAIT).await.unwrap();
         kept();
         let _ = std::fs::remove_dir_all(&root);
     }
