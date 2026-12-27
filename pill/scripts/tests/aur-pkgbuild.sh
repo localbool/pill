@@ -454,7 +454,10 @@ unloads "names that only hold one of its" ""
 rm "$kernel/profiles"
 unloads "no list of what is loaded" ""
 for n in $names; do echo "$n (enforce)"; done >"$kernel/profiles"
-rm "$kernel/.remove"; mkdir "$kernel/.remove"
+rm "$kernel/.remove"
+unloads "no .remove to tell" ""
+holds "  ... and none is made" [ ! -e "$kernel/.remove" ]
+mkdir "$kernel/.remove"
 unloads "a kernel that refuses" ""
 rm -r "$kernel"
 unloads "AppArmor is off" ""
@@ -629,6 +632,13 @@ old_kept() { [ "$(cat "$o/PKGBUILD" "$o/.SRCINFO" "$o/pill-bin.install" "$o/.git
 echo aarch64 >"$v/gh-refuses"
 exits "refused, over a package there already" 1 keep; old_kept
 rm "$v/gh-refuses"
+# All three are written beside their places when chmod fails, none yet moved.
+printf '#!/bin/sh\nls -A "%s" >"%s"\nexit 1\n' "$o" "$tmp/beside" >"$v/bin/chmod"
+chmod 755 "$v/bin/chmod"
+exits "fails with the three written, not yet in place" 1 keep
+rm "$v/bin/chmod"
+holds "  ... each was beside its place" [ "$(grep -c '^\.pill-aur\.' "$tmp/beside")" = 3 ]
+old_kept
 check "over a package there already" keep
 holds "  ... which is replaced" diff "$v/by-hand/PKGBUILD" "$o/PKGBUILD"
 holds "  ... whole" diff "$v/by-hand/.SRCINFO" "$o/.SRCINFO"

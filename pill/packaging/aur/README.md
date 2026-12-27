@@ -71,7 +71,17 @@ bash pill/scripts/tests/aur-pkgbuild.sh --arch   # in archlinux:latest: makepkg,
 The package puts the profiles of the Isolated VM's helpers in `/etc/apparmor.d/pill-vm-krun`. As the `.deb`'s
 scripts do, `pill-bin.install` loads them on an install or an upgrade, and unloads them on a removal, where
 AppArmor is on. Where it is not, or where they cannot be loaded, pacman goes on and the helpers run without
-them. If AppArmor is turned on later, they are loaded at the next start, or at once with:
+them.
+
+A loaded profile does not outlast a restart. On Arch, `apparmor.service` loads every profile in
+`/etc/apparmor.d` at each start, and only once it is enabled. If AppArmor is turned on later, with the
+`lsm=` kernel parameter, enable the service as well:
+
+```sh
+sudo systemctl enable apparmor.service
+```
+
+Where AppArmor is already on, this loads Pill's profiles at once, until the next start:
 
 ```sh
 sudo apparmor_parser -r /etc/apparmor.d/pill-vm-krun
