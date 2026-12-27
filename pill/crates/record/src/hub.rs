@@ -8842,12 +8842,6 @@ fn told_waiting(row: &Thread) -> impl Iterator<Item = &QueuedMessage> {
     row.queued.iter().filter(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub) && waits(row, m))
 }
 
-/// The told messages waiting in `row`'s queue that what is told now, on
-/// behalf of routine `mark` (or of none), may join ([`same_mark`]).
-fn told_waiting_for<'a>(row: &'a Thread, mark: Option<&'a RoutineId>) -> impl Iterator<Item = &'a QueuedMessage> {
-    told_waiting(row).filter(move |m| same_mark(m, mark))
-}
-
 /// Whether the message that what is told now joins ([`told_open_for`])
 /// already says what to do with what it tells: a check-in's or a
 /// reaction's standing line. A dispatch's says only to place ready work, so
@@ -9083,10 +9077,8 @@ pub(crate) fn queue_told_all_with_attachments(ctx: &mut Ctx, thread: &ThreadId, 
 /// ahead of what it was told of them before, an answer or that one no longer
 /// holds ([`last_told_of`]), so the thread hears what stands last. That an
 /// answer no longer holds is told by [`correct_told`] first, and here only
-/// where no answer waits. Any other archived thread is told nothing, unless
-/// what waits in its queue says that an answer to one of them no longer
-/// holds: restored, it would wait for the next answer for good, so that is
-/// told it too, as the hub's word.
+/// where none did. Any other archived thread is told nothing, but of an ask
+/// whose answer waits in its queue undone ([`tell_archived_asker`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], lines: &[&str], attachments: &[AttachmentMeta], came: &str, approving: bool) -> R<()> {
     if lines.is_empty() || ctx.actor.thread() == Some(thread) {
@@ -9095,19 +9087,23 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok(());
     };
-    if row.state != ThreadState::Archived || !row.origin.is_hidden_hub() {
+    let archived = row.state == ThreadState::Archived;
+    if archived && !row.origin.is_hidden_hub() {
+        return tell_archived_asker(ctx, &row, asks, lines, attachments);
+    }
+    if !archived {
         // The member's own approving answer (`approving`: never his No, an
         // answer taken back, withdrawn, dismissed or lapsed) carries his
         // word to the thread that asked: the turn it wakes acts on it
         // (never a contact's thread, nor one a routine opened,
         // `direct::of_message`).
-        let directed = if approving && matches!(ctx.actor, Actor::Member { .. }) && row.state != ThreadState::Archived {
+        let directed = if approving && matches!(ctx.actor, Actor::Member { .. }) {
             crate::reduce::direct::of_message(&row, &ctx.actor.clone(), ctx.local_key)
         } else {
             None
         };
         let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
-        let from = last_told_of(&row, asks).filter(|_| row.state != ThreadState::Archived || undone_waits(&row, asks));
+        let from = last_told_of(&row, asks);
         return told_carrying_marked(ctx, thread, lines, true, attachments, directed, mark, from);
     }
     let Some(scope) = worker_scope(&row) else {
@@ -9122,11 +9118,11 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
     };
     // A worker for its project's work alone ([`scope_for_project`]).
     let scope = scope_for_project(ctx, scope, &project.id)?;
+    let said: Vec<String> = lines.iter().map(|line| format!("{came} {}{line}", for_earlier(thread))).collect();
     // A project whose Hive role is gone since has no Hive to run a worker.
     if may::project_role(ctx, &project.id, ProjectRole::Hive)?.is_none() {
-        return Ok(());
+        return undo_left(ctx, &row, asks, &said, None);
     }
-    let said: Vec<String> = lines.iter().map(|line| format!("{came} for an earlier check-in ({thread}): {line}")).collect();
     let mut all: Vec<&str> = said.iter().map(String::as_str).collect();
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     // A routine's run's answer on the project's check-in or an outcome's
@@ -9151,13 +9147,82 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
                 return Ok(());
             }
             ctx.askers_told.push((thread.clone(), live.id.clone()));
-            return told_carrying_marked(ctx, &live.id, &all, false, attachments, None, mark, from);
+            told_carrying_marked(ctx, &live.id, &all, false, attachments, None, mark, from)?;
+            return undo_left(ctx, &row, asks, &said, Some(&live.id));
         }
     }
     all.push(if routine_turn { ROUTINE_REACT_LINE } else { DISPATCH_LINE });
-    let fresh = open_check_in_for_with_attachments(ctx, &project, scope, &all, attachments)?;
-    ctx.askers_told.push((thread.clone(), fresh));
+    let fresh = open_fresh_worker(ctx, &project, scope, &all, attachments, CarriedAt::First)?;
+    ctx.askers_told.push((thread.clone(), fresh.clone()));
+    // An answer it takes over from a worker whose turn failed on it, undone
+    // now, is undone where it is told, as [`correct_told`] has it: never
+    // acted on in a turn before the word that it no longer holds. Not in
+    // the last message, the opener's own, which says so already after
+    // whatever it takes over ([`CarriedAt::First`]).
+    for (title, undone) in undone_of(asks, &said) {
+        let row: Thread = ctx.need(fresh.as_str())?;
+        let own = row.queued.last().map(|m| m.id.clone());
+        correct_waiting(ctx, row, &|m| told_for(&m.text, thread) && Some(&m.id) != own.as_ref(), title, undone)?;
+    }
+    undo_left(ctx, &row, asks, &said, Some(&fresh))
+}
+
+/// The lines of `said` that say an answer to one of `asks` (their titles) no
+/// longer holds, each with that ask.
+fn undone_of<'a>(asks: &'a [&'a str], said: &'a [String]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let asks: BTreeSet<&str> = asks.iter().copied().collect();
+    asks.into_iter().flat_map(move |title| said.iter().filter(move |line| crate::reduce::ask::undoes_answer(line, title)).map(move |line| (title, line.as_str())))
+}
+
+/// Says that an answer no longer holds in every live worker that still
+/// waits with it, put back after its turn failed, of those told in the
+/// place of `asker` (archived since it asked), but the one just told so
+/// (`told`, none where no worker may run): neither joined ([`correct_waiting`]) nor taken over by it. One
+/// that keeps the answer's message for its files, say, or one of the item's
+/// or outcome's whose last turn did not fail.
+fn undo_left(ctx: &mut Ctx, asker: &Thread, asks: &[&str], said: &[String], told: Option<&ThreadId>) -> R<()> {
+    for (title, undone) in undone_of(asks, said) {
+        for worker in told_in_place_of(ctx, asker)? {
+            if Some(&worker.id) != told {
+                say_after_put_back(ctx, &worker.id, &|m| told_for(&m.text, &asker.id), title, undone)?;
+            }
+        }
+    }
     Ok(())
+}
+
+/// What an archived thread, no hidden worker, is told of its asks (`asks`,
+/// their titles): only of one whose answer no longer holds while its queue
+/// tells it that answer, or says so already. Restored, its turns would act
+/// on an answer undone (one put back after its turn failed, which nothing
+/// joins: [`correct_waiting`]), or wait for the next one for good. So it is
+/// told that, and what is answered since, after what waits there, as the
+/// hub's word; of the other asks answered with it, nothing, nor their files.
+/// It stays archived, and no turn starts for it.
+fn tell_archived_asker(ctx: &mut Ctx, row: &Thread, asks: &[&str], lines: &[&str], attachments: &[AttachmentMeta]) -> R<()> {
+    use crate::reduce::ask::{tells_answer, undoes_answer};
+    let waits = |says: fn(&str, &str) -> bool, title: &str| row.queued.iter().any(|m| told_by_hub(m) && says(&m.text, title));
+    let undone = |title: &&str| waits(undoes_answer, title) || (waits(tells_answer, title) && lines.iter().any(|line| undoes_answer(line, title)));
+    let heard: Vec<&str> = asks.iter().copied().filter(undone).collect();
+    // Told of one ask alone, every line is of it (a dismissal's note too).
+    let one = asks.iter().all(|title| Some(title) == asks.first());
+    let of_heard = |line: &&str| heard.iter().any(|title| one || tells_answer(line, title) || undoes_answer(line, title));
+    let kept: Vec<&str> = lines.iter().copied().filter(of_heard).collect();
+    let Some(from) = last_told_of(row, &heard).filter(|_| !kept.is_empty()) else {
+        return Ok(());
+    };
+    let mut files = attachments.to_vec();
+    if kept.len() < lines.len() && !files.is_empty() {
+        let mut theirs: BTreeSet<AttachmentId> = BTreeSet::new();
+        for ask in ctx.list::<Ask>("thread = ?", &[Sql::Text(row.id.to_string())])? {
+            if heard.iter().any(|title| title.trim() == ask.title.trim()) {
+                theirs.extend(handed_files(&ask));
+            }
+        }
+        files.retain(|att| theirs.contains(&att.id));
+    }
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    told_carrying_marked(ctx, &row.id, &kept, false, &files, None, mark, Some(from))
 }
 
 /// Tells the thread that asked that answers it was told no longer hold
@@ -9166,6 +9231,8 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
 /// it ever acts on an answer undone, to hear so only in a turn after.
 /// Whether any waited, and so was told; where none did, a turn took the
 /// answer already, and `line` is the caller's to tell ([`tell_ask_thread`]).
+/// So it is where the last that waits was put back after its turn failed,
+/// which nothing joins: the word has to come after that one.
 ///
 /// The one told line that joins a message of another mark ([`same_mark`]),
 /// failing closed (invariant 9): the message is a routine's run's from here
@@ -9173,12 +9240,21 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, asks: &[&str], l
 /// answer back. The word goes off a message the running turn may be taking,
 /// or one put back after its turn failed, too, though neither is ever
 /// joined; and though the thread itself undid the answer, which it is not
-/// told. A hidden worker archived since it asked was told in a live one
-/// ([`told_in_place_of`]), and is corrected there (`came`, as there).
+/// told. A hidden worker archived since it asked was told in another
+/// ([`told_in_place_of`]), and is corrected there (`came`, as there); so is
+/// what one whose turn failed had been told, carried on to the worker that
+/// took its place, though it is live itself (it held something still).
 ///
 /// An archived thread keeps its queue, and takes it up once restored: what
-/// waits there is corrected all the same. For a hidden worker that says
-/// nothing of whether a live one was told, so it never counts as told.
+/// waits there is corrected all the same, in a hidden worker's own queue and
+/// in one's that was told in its place and is archived since. That says
+/// nothing of whether a live one was told, so neither ever counts as told.
+///
+/// An answer put back after its turn failed is followed here by the word
+/// that it no longer holds, in every worker the caller does not tell. It
+/// tells the thread that asked, or, for one archived, a live one in its
+/// place: only then, and only where none was told here, are the live ones
+/// left to it ([`undo_left`]).
 ///
 /// The message is known by the words that tell the answer
 /// (`reduce::ask::tells_answer`): of two asks one thread raised under one
@@ -9187,35 +9263,86 @@ pub(crate) fn correct_told(ctx: &mut Ctx, thread: &ThreadId, title: &str, line: 
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok(false);
     };
-    let elsewhere = (row.state == ThreadState::Archived && row.origin.is_hidden_hub()).then(|| told_in_place_of(ctx, &row)).transpose()?;
-    let told_here = correct_waiting(ctx, row, &|text| crate::reduce::ask::tells_answer(text, title), line)?;
-    let Some(live) = elsewhere else {
-        return Ok(told_here);
-    };
-    let earlier = format!("for an earlier check-in ({thread}): ");
-    let line = format!("{came} {earlier}{line}");
-    let mut told = false;
-    for worker in live {
-        told |= correct_waiting(ctx, worker, &|text| text.contains(&earlier) && crate::reduce::ask::tells_answer(text, title), &line)?;
+    let hidden = row.origin.is_hidden_hub();
+    let archived = row.state == ThreadState::Archived;
+    let in_place = if hidden { told_in_place_of(ctx, &row)? } else { Vec::new() };
+    let here = correct_waiting(ctx, row, &|_| true, title, line)?;
+    if hidden && archived {
+        say_after_put_back(ctx, thread, &|_| true, title, line)?;
+    }
+    let mut told = !(hidden && archived) && here;
+    let line = format!("{came} {}{line}", for_earlier(thread));
+    let of = |message: &QueuedMessage| told_for(&message.text, thread);
+    let mut lives = Vec::new();
+    for worker in in_place {
+        let (id, live) = (worker.id.clone(), worker.state != ThreadState::Archived);
+        let there = correct_waiting(ctx, worker, &of, title, &line)?;
+        if live {
+            told |= archived && there;
+            lives.push(id);
+        } else {
+            say_after_put_back(ctx, &id, &of, title, &line)?;
+        }
+    }
+    if told || !archived {
+        for id in &lives {
+            say_after_put_back(ctx, id, &of, title, &line)?;
+        }
     }
     Ok(told)
 }
 
-/// [`correct_told`] for the messages waiting in one thread's queue that
-/// `tells` picks by their words, archived or not. Whether `line` joined any:
-/// none of an archived project's, whose threads are told nothing more, though
-/// the member's word goes off there too.
-fn correct_waiting(ctx: &mut Ctx, mut row: Thread, tells: &dyn Fn(&str) -> bool, line: &str) -> R<bool> {
+/// How a line told to another worker in the place of the hidden one that
+/// asked (`asker`), archived since, says whose it was ([`tell_ask_thread`]).
+/// So does one carried on from its own queue once its turn failed
+/// (`check_ins::message_lines`), however many workers carry it on after.
+pub(crate) fn for_earlier(asker: &ThreadId) -> String {
+    format!("{EARLIER}{asker}): ")
+}
+
+/// How [`for_earlier`] starts, ahead of the asker's id.
+pub(crate) const EARLIER: &str = "for an earlier check-in (";
+
+/// Whether `text`, told to a hidden worker, tells it something `asker` was
+/// to hear: told in its place ([`for_earlier`]), or carried on from its own
+/// queue once its turn failed (`check_ins::carried_from`).
+fn told_for(text: &str, asker: &ThreadId) -> bool {
+    text.contains(&for_earlier(asker)) || text.contains(&crate::reduce::check_ins::carried_from(asker))
+}
+
+/// Whether a message was put back after its turn failed: nothing joins it.
+fn was_put_back(message: &QueuedMessage) -> bool {
+    message.id.starts_with(crate::reduce::run::FAILED)
+}
+
+/// Where in `row`'s queue the last message waits, of those `of` picks, that
+/// tells an answer to the ask `title`, was put back after its turn failed
+/// ([`was_put_back`]), and has none after it say that the answer no longer
+/// holds.
+fn put_back_not_undone(row: &Thread, of: &dyn Fn(&QueuedMessage) -> bool, title: &str) -> Option<usize> {
+    use crate::reduce::ask::{tells_answer, undoes_answer};
+    let theirs = |m: &QueuedMessage| told_by_hub(m) && of(m);
+    let at = row.queued.iter().rposition(|m| was_put_back(m) && theirs(m) && tells_answer(&m.text, title))?;
+    (!row.queued[at + 1..].iter().any(|m| theirs(m) && undoes_answer(&m.text, title))).then_some(at)
+}
+
+/// [`correct_told`] for the messages waiting in one thread's queue that tell
+/// an answer to the ask `title`, of those `of` picks, archived or not.
+/// Whether the thread hears there that the answer no longer holds, after
+/// every message that tells it. None of an archived project's is joined,
+/// whose threads are told nothing more, though the member's word goes off
+/// there too.
+fn correct_waiting(ctx: &mut Ctx, mut row: Thread, of: &dyn Fn(&QueuedMessage) -> bool, title: &str, line: &str) -> R<bool> {
     let told_more = ctx.actor.thread() != Some(&row.id) && !project_archived(ctx, &row)?;
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     let local_key = crate::reduce::direct::by_local_key(ctx)?;
     let (mut joined, mut changed) = (false, false);
     for at in 0..row.queued.len() {
         let message = &row.queued[at];
-        if !told_by_hub(message) || !tells(&message.text) {
+        if !told_by_hub(message) || !of(message) || !crate::reduce::ask::tells_answer(&message.text, title) {
             continue;
         }
-        let joins = told_more && waits(&row, message) && !message.id.starts_with(crate::reduce::run::FAILED);
+        let joins = told_more && waits(&row, message) && !was_put_back(message);
         let message = &mut row.queued[at];
         changed |= message.directed_by.take().is_some();
         if joins {
@@ -9228,7 +9355,23 @@ fn correct_waiting(ctx: &mut Ctx, mut row: Thread, tells: &dyn Fn(&str) -> bool,
     if joined || changed {
         crate::reduce::run::put_queue_changed(ctx, &mut row)?;
     }
-    Ok(joined)
+    Ok(joined && put_back_not_undone(&row, of, title).is_none())
+}
+
+/// Tells a hidden worker `line`, that an answer to the ask `title` no longer
+/// holds, after the message put back there that tells it, where nothing
+/// after says so yet ([`put_back_not_undone`]): as the hub's word, on the
+/// mark of who undid it. Not to the thread that undid it itself.
+fn say_after_put_back(ctx: &mut Ctx, thread: &ThreadId, of: &dyn Fn(&QueuedMessage) -> bool, title: &str, line: &str) -> R<()> {
+    if ctx.actor.thread() == Some(thread) {
+        return Ok(());
+    }
+    let row: Thread = ctx.need(thread.as_str())?;
+    let Some(at) = put_back_not_undone(&row, of, title) else {
+        return Ok(());
+    };
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    told_carrying_marked(ctx, thread, &[line], false, &[], None, mark, Some(at))
 }
 
 /// Whether a queued message is the hub's own word to its thread: told, or
@@ -9246,12 +9389,6 @@ fn last_told_of(row: &Thread, asks: &[&str]) -> Option<usize> {
     use crate::reduce::ask::{tells_answer, undoes_answer};
     let tells = |m: &QueuedMessage| told_by_hub(m) && asks.iter().any(|title| tells_answer(&m.text, title) || undoes_answer(&m.text, title));
     row.queued.iter().rposition(tells)
-}
-
-/// Whether a message waits in `row`'s queue that tells it that an answer to
-/// one of `asks` (their titles) no longer holds.
-fn undone_waits(row: &Thread, asks: &[&str]) -> bool {
-    row.queued.iter().any(|m| told_by_hub(m) && asks.iter().any(|title| crate::reduce::ask::undoes_answer(&m.text, title)))
 }
 
 /// The live hidden Hive worker a message an agent writes to an archived
@@ -9343,17 +9480,19 @@ fn told_carrying(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: boo
 
 /// [`told`], as routine `mark`'s run's doing (or no routine's), whoever
 /// acts: what a worker retired or archived was told goes on as the run it
-/// was ([`open_check_in_for_with_attachments`]), never as its opener's.
+/// was ([`open_fresh_worker`]), never as its opener's.
 /// The command's `acting_for` is `mark` meanwhile, so what it emits says
 /// that run too; put back after, whatever it gives. Always queued, never
 /// steered: a steer into a running turn is marked by whoever acts
 /// (`run::steer_running`), which a `mark` of none would not hold back.
-fn told_with_mark(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], attachments: &[AttachmentMeta], directed: Option<DirectAuth>, mark: Option<RoutineId>) -> R<()> {
+/// Joined to nothing ahead of `from`, as [`told_carrying_marked`] has it.
+#[allow(clippy::too_many_arguments)]
+fn told_with_mark(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], attachments: &[AttachmentMeta], directed: Option<DirectAuth>, mark: Option<RoutineId>, from: Option<usize>) -> R<()> {
     if ctx.actor.thread() == Some(thread) {
         return Ok(());
     }
     let before = std::mem::replace(&mut ctx.acting_for, mark.clone());
-    let done = told_carrying_marked(ctx, thread, whys, false, attachments, directed, mark, None);
+    let done = told_carrying_marked(ctx, thread, whys, false, attachments, directed, mark, from);
     ctx.acting_for = before;
     done
 }
@@ -9890,17 +10029,19 @@ fn active_check_in_with(ctx: &Ctx, project: &ProjectId) -> R<Option<(&'static st
 }
 
 /// Whether a check-in not yet taken up waits with a told message of no
-/// routine's run that more may join and that says what to do with it
-/// already (a check-in's, a reaction's or a dispatch's standing line): its
-/// turn places the project's ready work. Any other leaves ready work to a
+/// routine's run that says what to do with it already (a check-in's, a
+/// reaction's or a dispatch's standing line), and is the one more is told
+/// into ([`told_open_for`], as [`fold_lines`] joins it): its turn places the
+/// project's ready work. Any other leaves ready work to a
 /// check-in of its own ([`dispatch`], [`slot_freed`]): one that waits with
 /// a routine's run's message alone acts only on what that names
 /// ([`ROUTINE_REACT_LINE`]), one with only a message rerouted to it was
 /// told nothing ([`reroute_archived_check_in`]), and one told a line with
 /// no standing line (carried from a failed worker) was not told to place
-/// any.
+/// any. Nor does an older one that says so count, once a newer waits that
+/// does not ([`last_told_of`]): the lines would wait in that one, bare.
 fn clean_instructed(check_in: &Thread) -> bool {
-    told_open_for(check_in, None).is_some() && told_waiting_for(check_in, None).any(|m| tells_line(m, instructs) || tells_line(m, is_dispatch))
+    instructed_for(check_in, None) || dispatch_told_for(check_in, None)
 }
 
 /// Whether a hidden worker at rest ended its last turn failed: what it is
@@ -9985,9 +10126,12 @@ fn settle_shown(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event: &Eve
     let mut changed = false;
     // The periodic check-in waiting to complete: done once a turn of it
     // completes; failed, the next periodic one retries it. Whether or not
-    // it is still the project's check-in.
+    // it is still the project's check-in. A turn of what it carried on from
+    // a failed one, which comes first, is not its own: the digest waits
+    // still ([`open_fresh_worker`]).
     if row.periodic_pending.as_ref().is_some_and(|pending| pending.thread == thread.id) {
-        if event.detail["how"] == "completed" {
+        let digest_waits = thread.queued.iter().any(|m| told_by_hub(m) && tells_line(m, check_in_line));
+        if event.detail["how"] == "completed" && !digest_waits {
             row.periodic_pending = None;
             changed = true;
         } else if let (true, Some(pending)) = (event.detail["how"] == "failed", row.periodic_pending.as_mut()) {
@@ -10020,13 +10164,24 @@ fn settle_shown(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event: &Eve
 /// works under, and leaves the project's check-in and its pending mark as
 /// they are: it never stands in for the project's.
 pub(crate) fn open_check_in_for(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lines: &[&str]) -> R<ThreadId> {
-    open_check_in_for_with_attachments(ctx, project, scope, lines, &[])
+    open_fresh_worker(ctx, project, scope, lines, &[], CarriedAt::AfterFirst)
+}
+
+/// Where what a fresh worker takes over from failed ones, told as its opener
+/// is, goes in the opener's own message ([`open_fresh_worker`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CarriedAt {
+    /// After why it opened, or its digest, which heads the message.
+    AfterFirst,
+    /// Ahead of all the opener says: what it is told of an ask follows what
+    /// was told of it before, so that what stands is heard last.
+    First,
 }
 
 /// [`open_check_in_for`], handing the worker files too (the uploads an
 /// answer to an archived worker's ask brought): they go with its first
-/// line.
-pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lines: &[&str], attachments: &[AttachmentMeta]) -> R<ThreadId> {
+/// line. `carried_at` says where what it takes over goes.
+fn open_fresh_worker(ctx: &mut Ctx, project: &Project, scope: ReactionScope, lines: &[&str], attachments: &[AttachmentMeta], carried_at: CarriedAt) -> R<ThreadId> {
     let (title, outcomes) = match &scope {
         ReactionScope::Project { .. } => (CHECK_IN.to_owned(), Vec::new()),
         ReactionScope::Item { item } => match ctx.get::<Item>(item.as_str())? {
@@ -10045,20 +10200,37 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
     // A worker of this scope whose last turn failed is superseded now: it
     // is retired, and what it was told goes on in this one, each line as
     // the routine's run it was (or no routine's), and as the hub's local
-    // key's where it was.
-    let mut carried: Vec<(crate::reduce::check_ins::ToldAs, String)> = Vec::new();
+    // key's where it was. In the order it was told: what is archived now
+    // first, the oldest worker's first; then what one that stays was told
+    // (it holds something still), the newest first. One that stays gave its
+    // queue to the next as that one opened, so what waits in it now was told
+    // after.
+    let (mut retired, mut stay) = (Vec::new(), Vec::new());
     for prev in scope_workers(ctx, &project.id, &scope)? {
         if failed_last(&prev) {
-            carried.extend(crate::reduce::check_ins::retire_failed(ctx, prev)?);
+            let id = prev.id.clone();
+            let told = crate::reduce::check_ins::retire_failed(ctx, prev)?;
+            let archived = ctx.need::<Thread>(id.as_str())?.state == ThreadState::Archived;
+            let into = if archived { &mut retired } else { &mut stay };
+            into.push(told);
         }
     }
-    let (same, other): (Vec<_>, Vec<_>) = carried.into_iter().partition(|(told_as, _)| *told_as == opener_told_as);
+    let mut carried: Vec<(crate::reduce::check_ins::ToldAs, String)> = retired.into_iter().rev().chain(stay).flatten().collect();
+    // Up to the last told as another than the opener, all of it waits ahead
+    // of the opener's word, in order: that an answer was taken back is never
+    // heard after the answer given since. What follows, told as the opener
+    // is, goes in the opener's own message.
+    let ahead = carried.iter().rposition(|(told_as, _)| *told_as != opener_told_as).map_or(0, |last| last + 1);
+    let same = carried.split_off(ahead);
     // What its opener told it, before anything carried from a worker it
     // supersedes: only that says what to do with what waited for it.
     let told_by_opener = !lines.is_empty();
     let mut lines: Vec<&str> = lines.to_vec();
-    // After why it opened (or its digest), before what to do with it.
-    let at = lines.len().min(1);
+    // Before what to do with it, which comes last.
+    let at = match carried_at {
+        CarriedAt::First => 0,
+        CarriedAt::AfterFirst => lines.len().min(1),
+    };
     lines.splice(at..at, same.iter().map(|(_, line)| line.as_str()));
     let lines = &lines[..];
     let thread = open_hub_thread(ctx, project, &title, CHECK_IN, Some(scope), outcomes)?;
@@ -10086,37 +10258,43 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
         }
         ctx.put(&mut row)?;
     }
-    // Queued for the worker's own turn, never steered (B67).
-    for (at, line) in lines.iter().enumerate() {
-        let attachments = if at == 0 { attachments } else { &[] };
-        told(ctx, &thread, &[line], false, attachments)?;
-    }
     // What was carried as another routine's run (or as none, under a
-    // routine's opener) is told as that run, and waits apart, for a turn of
-    // its own ([`same_mark`]): opened told what to do, that turn is told its
-    // own standing line ([`react_line`]); opened told nothing (a message
-    // rerouted to it, which is its turn), it is told none, as a carried
-    // line never is.
+    // routine's opener), and what came before it, is told as the run it
+    // was, and waits apart, for a turn of its own ([`same_mark`]): opened
+    // told what to do, that turn is told its own standing line
+    // ([`react_line`]); opened told nothing (a message rerouted to it, which
+    // is its turn), it is told none, as a carried line never is. Each run of
+    // lines told alike is one message, joined to none ahead of it.
     // Told on as the hub, and not as its opener, so each is the local key's
     // only where it was: an opener whose own turn goes back to that key
     // (`direct::by_local_key` reads the thread that acts, too) marks nothing
-    // it did not say. One that joins a message of the opener's own waits in
-    // a message that key marked, and that mark stays: never cleared by what
-    // joins it.
-    for ((mark, local_key), line) in &other {
-        let mut whys: Vec<&str> = vec![line.as_str()];
-        if told_by_opener {
-            let row: Thread = ctx.need(thread.as_str())?;
-            if !instructed_for(&row, mark.as_ref()) {
-                whys.push(react_line(&standing_scope, mark.as_ref()));
-            }
+    // it did not say.
+    let mut runs: Vec<(crate::reduce::check_ins::ToldAs, Vec<String>)> = Vec::new();
+    for (told_as, line) in carried {
+        match runs.last_mut().filter(|(last, _)| *last == told_as) {
+            Some((_, lines)) => lines.push(line),
+            None => runs.push((told_as, vec![line])),
         }
+    }
+    for ((mark, local_key), run) in &runs {
+        let mut whys: Vec<&str> = run.iter().map(String::as_str).collect();
+        if told_by_opener {
+            whys.push(react_line(&standing_scope, mark.as_ref()));
+        }
+        let after = ctx.need::<Thread>(thread.as_str())?.queued.len();
         let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
         let before = std::mem::replace(&mut ctx.local_key, *local_key);
-        let told = told_with_mark(ctx, &thread, &whys, &[], None, mark.clone());
+        let told = told_with_mark(ctx, &thread, &whys, &[], None, mark.clone(), Some(after));
         ctx.actor = by;
         ctx.local_key = before;
         told?;
+    }
+    // The opener's word, in one message after those. Queued for the worker's
+    // own turn, never steered (B67).
+    let after = ctx.need::<Thread>(thread.as_str())?.queued.len();
+    for (at, line) in lines.iter().enumerate() {
+        let attachments = if at == 0 { attachments } else { &[] };
+        told_carrying_marked(ctx, &thread, &[line], false, attachments, None, opener_mark.clone(), Some(after))?;
     }
     Ok(thread)
 }
@@ -10125,11 +10303,11 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
 /// it (an answer taken back, or a branch closed): never delivered once the
 /// answer no longer stands. A file another of its asks' answers still
 /// hands it stays. A hidden worker archived since it asked keeps what it was
-/// told before, for when it is restored; what came after went to a live
-/// worker of its scope ([`tell_ask_thread`]), the project's current check-in
-/// or the item's or outcome's live workers. So the files come out of what
-/// waits in any of them, unless an answer to another ask in the project
-/// still hands them.
+/// told before, for when it is restored; what came after went to another
+/// worker of its scope ([`tell_ask_thread`]), a check-in of the project's or
+/// one of the item's or outcome's, archived itself since or not
+/// ([`told_in_place_of`]). So the files come out of what waits in any of
+/// them, unless an answer to another ask in the project still hands them.
 pub(crate) fn drop_told_attachments(ctx: &mut Ctx, thread: &ThreadId, ids: &[AttachmentId]) -> R<()> {
     if ids.is_empty() {
         return Ok(());
@@ -10151,26 +10329,58 @@ pub(crate) fn drop_told_attachments(ctx: &mut Ctx, thread: &ThreadId, ids: &[Att
     strip_told_attachments(ctx, row, ids, &standing)
 }
 
-/// The live workers that may have been told what an archived hidden worker
-/// (`row`) was to hear of its asks ([`tell_ask_thread`]): those of its own
-/// scope, while that was still this project's work, or of this project's own
-/// scope since its item or outcome moved away ([`scope_for_project`]). Both
-/// are searched, each worker once: [`scope_workers`] reads only this
-/// project's threads either way.
+/// The other hidden workers that may still wait with what a hidden worker
+/// (`row`) was to hear of its asks: told in its place once it was archived
+/// ([`tell_ask_thread`]), or carried on from it once its turn failed. Those
+/// of its own scope, while that was still this project's work, or of this
+/// project's own scope since its item or outcome moved away
+/// ([`scope_for_project`]): both are searched, each worker once. One archived
+/// itself since keeps its queue for when it is restored, and is among them.
 fn told_in_place_of(ctx: &Ctx, row: &Thread) -> R<Vec<Thread>> {
     let (Some(scope), Some(project)) = (worker_scope(row), row.project.clone()) else {
         return Ok(Vec::new());
     };
     let mapped = scope_for_project(ctx, scope.clone(), &project)?;
-    let mut live = scope_workers(ctx, &project, &scope)?;
+    let mut found = scope_workers_waiting(ctx, &project, &scope)?;
     if mapped != scope {
-        for worker in scope_workers(ctx, &project, &mapped)? {
-            if !live.iter().any(|t| t.id == worker.id) {
-                live.push(worker);
-            }
+        found.extend(scope_workers_waiting(ctx, &project, &mapped)?);
+    }
+    let mut seen = BTreeSet::from([row.id.clone()]);
+    found.retain(|worker| seen.insert(worker.id.clone()));
+    Ok(found)
+}
+
+/// A project's hidden workers of one scope with anything in their queue,
+/// live or archived ([`scope_workers`]: the live ones, whatever waits).
+fn scope_workers_waiting(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope) -> R<Vec<Thread>> {
+    let (which, named) = match scope {
+        ReactionScope::Item { item } => (scoped_waiting(), item.to_string()),
+        ReactionScope::Outcome { outcome } => (scoped_waiting(), outcome.to_string()),
+        ReactionScope::Project { .. } => (check_ins_waiting(), "project".to_owned()),
+    };
+    let mut found = ctx.list::<Thread>(&which, &[Sql::Text(named), Sql::Text(project.to_string())])?;
+    if let (ReactionScope::Project { .. }, Some(current)) = (scope, current_check_in(ctx, project)?) {
+        // One from before scopes names none ([`worker_scope`]).
+        if !found.iter().any(|t| t.id == current.id) {
+            found.push(current);
         }
     }
-    Ok(live)
+    found.retain(|thread| worker_scope(thread).as_ref() == Some(scope));
+    Ok(found)
+}
+
+/// [`scope_workers_waiting`]'s read for an item or an outcome (its id, then
+/// the project's), through the index on the scope a worker names: never the
+/// project's other threads.
+fn scoped_waiting() -> String {
+    format!("{} = ? AND project = ? AND {} > 0", crate::schema::THREAD_SCOPE_ID, crate::schema::THREAD_QUEUED)
+}
+
+/// The same for the project's own check-ins (the scope's kind, then the
+/// project's id), through the index on a scope's kind and project: at most
+/// the archived ones kept (`check_ins::CHECK_INS_KEPT_MOST`) and those live.
+fn check_ins_waiting() -> String {
+    format!("{} = ? AND project = ? AND {} > 0", crate::schema::THREAD_SCOPE_KIND, crate::schema::THREAD_QUEUED)
 }
 
 /// The files the answers of some asks (`which`, one `?` for `key`), or the
@@ -10178,26 +10388,35 @@ fn told_in_place_of(ctx: &Ctx, row: &Thread) -> R<Vec<Thread>> {
 fn standing_files(ctx: &Ctx, which: &str, key: &str) -> R<BTreeSet<AttachmentId>> {
     let mut standing: BTreeSet<AttachmentId> = BTreeSet::new();
     for ask in ctx.list::<Ask>(which, &[Sql::Text(key.to_owned())])? {
-        for given in ask.parts.iter().filter_map(|part| part.answer.as_ref()) {
-            if let AnswerValue::Files { files, .. } = &given.value {
-                standing.extend(files.iter().cloned());
-            }
-            standing.extend(given.note_files.iter().cloned());
-        }
-        // A dismissal's note is never taken back: its files stand.
-        standing.extend(ask.withdrawn.iter().flat_map(|w| w.note_files.iter().cloned()));
+        standing.extend(handed_files(&ask));
     }
     Ok(standing)
 }
 
-/// `ids`, less the `standing` ones, taken out of the hub's told messages
-/// still waiting in a thread's queue.
+/// The files an ask's answers, or the note it was dismissed with, hand its
+/// thread.
+fn handed_files(ask: &Ask) -> Vec<AttachmentId> {
+    let mut handed = Vec::new();
+    for given in ask.parts.iter().filter_map(|part| part.answer.as_ref()) {
+        if let AnswerValue::Files { files, .. } = &given.value {
+            handed.extend(files.iter().cloned());
+        }
+        handed.extend(given.note_files.iter().cloned());
+    }
+    // A dismissal's note is never taken back: its files stand.
+    handed.extend(ask.withdrawn.iter().flat_map(|w| w.note_files.iter().cloned()));
+    handed
+}
+
+/// `ids`, less the `standing` ones, taken out of the hub's messages still
+/// waiting in a thread's queue: told, or put back there since, which keep
+/// their files ([`told_by_hub`]).
 fn strip_told_attachments(ctx: &mut Ctx, mut row: Thread, ids: &[AttachmentId], standing: &BTreeSet<AttachmentId>) -> R<()> {
     let gone: BTreeSet<&AttachmentId> = ids.iter().filter(|id| !standing.contains(*id)).collect();
     if gone.is_empty() {
         return Ok(());
     }
-    let waiting: Vec<bool> = row.queued.iter().map(|m| waits(&row, m) && m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)).collect();
+    let waiting: Vec<bool> = row.queued.iter().map(|m| waits(&row, m) && told_by_hub(m)).collect();
     let mut changed = false;
     for (message, waiting) in row.queued.iter_mut().zip(waiting) {
         if waiting {
@@ -19248,7 +19467,7 @@ mod unblock_flush_tests {
                             let owner: Thread = ctx.need(coord.as_str())?;
                             tell_owner(ctx, &owner, &item, &["Let go of, and nobody has it"]).map(|_| ())
                         };
-                        let word = |ctx: &mut Ctx, line: &str| told_with_mark(ctx, &coord, &[line], &[], directed.clone(), mark.clone());
+                        let word = |ctx: &mut Ctx, line: &str| told_with_mark(ctx, &coord, &[line], &[], directed.clone(), mark.clone(), None);
                         if owner_first {
                             owned(ctx)?;
                             word(ctx, "One word")?;
@@ -20055,6 +20274,795 @@ mod unblock_flush_tests {
             assert!(after[2].text.contains(why), "{}", after[2].text);
         }
         assert_eq!(after[2].text.matches(super::REACT_LINE).count(), 1, "{}", after[2].text);
+    }
+
+    /// The member's answer to an ask, and that it was taken back, as an
+    /// asking thread is told them.
+    fn answered(title: &str) -> String {
+        format!("The member answered your ask \u{201c}{title}\u{201d}:\n  - Go: yes")
+    }
+
+    fn taken_back(title: &str) -> String {
+        format!("The member took back an answer to your ask \u{201c}{title}\u{201d}, which is open again:")
+    }
+
+    const SHIP: &str = "Ship it?";
+    const BUS: &str = "Book the bus?";
+
+    impl Scene {
+        fn scopes(&mut self) -> [ReactionScope; 3] {
+            let item = self.ready("Print the invites");
+            [ReactionScope::Item { item }, ReactionScope::Outcome { outcome: self.outcome.clone() }, ReactionScope::Project { project: self.project.clone() }]
+        }
+
+        fn word_of_his(&self) -> DirectAuth {
+            let Actor::Member { member } = &self.member else { unreachable!() };
+            DirectAuth::of(member.clone(), &self.hive)
+        }
+    }
+
+    /// A told message as `like` is, saying `lines`, as routine `mark`'s run's.
+    fn said(ctx: &mut Ctx, like: &QueuedMessage, starts: &str, lines: &[&str], mark: Option<&RoutineId>) -> QueuedMessage {
+        let text = format!("What happened:{}", lines.iter().map(|l| format!("\n- {l}")).collect::<String>());
+        QueuedMessage { id: format!("{starts}{}", ctx.ids.ulid(ctx.now)), text, from_routine: mark.cloned(), directed_by: None, local_key: false, attachments: Vec::new(), ..like.clone() }
+    }
+
+    /// A fresh worker of `scope`, its queue `queued`: each message how its id
+    /// starts, its lines and whose run's it is. At rest, or `state`d so.
+    fn worker_told(ctx: &mut Ctx, project: &ProjectId, scope: &ReactionScope, queued: &[(&str, &[&str], Option<&RoutineId>)], state: ThreadState, failed: bool) -> crate::ctx::R<ThreadId> {
+        let row: Project = ctx.need(project.as_str())?;
+        let id = super::open_check_in_for(ctx, &row, scope.clone(), &["Opened"])?;
+        let mut row: Thread = ctx.need(id.as_str())?;
+        let like = row.queued[0].clone();
+        row.queued.clear();
+        for (starts, lines, mark) in queued {
+            let message = said(ctx, &like, starts, lines, *mark);
+            row.queued.push(message);
+        }
+        row.state = state;
+        if failed {
+            row.last_turn = Some(serde_json::from_value(json!({ "turn": "trn_01JD00000000000000000000ZZ", "how": "failed", "at": NOW })).unwrap());
+        }
+        ctx.put(&mut row)?;
+        Ok(id)
+    }
+
+    fn queue(ctx: &Ctx, thread: &ThreadId) -> crate::ctx::R<Vec<QueuedMessage>> {
+        Ok(ctx.need::<Thread>(thread.as_str())?.queued)
+    }
+
+    /// An answer put back after its turn failed (`failed-`) is never joined,
+    /// but loses the member's word as it is undone, and nothing says the
+    /// thread was told: that comes after it. Nor is it told while an answer
+    /// that was joined waits ahead of the one put back.
+    #[test]
+    fn an_answer_put_back_loses_his_word_and_never_counts_as_told_undone() {
+        use crate::reduce::run::{FAILED, FOLDED};
+        let mut s = Scene::new();
+        let thread: ThreadId = s.made(None, "thread.create", json!({ "project": s.project, "title": "Press kit" })).parse().unwrap();
+        let (scopes, his, project) = (s.scopes(), s.word_of_his(), s.project.clone());
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let answer = answered(SHIP);
+                let like = worker_told(ctx, &project, &scopes[0], &[(super::TOLD, &[&answer], None)], ThreadState::Asleep, false)?;
+                let like = queue(ctx, &like)?[0].clone();
+                let cases: [(&[&str], bool, &[usize]); 5] = [
+                    (&[FAILED], false, &[]),
+                    (&[FOLDED], true, &[0]),
+                    (&[super::TOLD], true, &[0]),
+                    (&[FAILED, super::TOLD], true, &[1]),
+                    (&[FOLDED, FAILED], false, &[0]),
+                ];
+                for archived in [false, true] {
+                    for (starts, told, joined) in cases {
+                        let case = format!("archived {archived}, {starts:?}");
+                        let mut row: Thread = ctx.need(thread.as_str())?;
+                        row.state = if archived { ThreadState::Archived } else { ThreadState::Asleep };
+                        row.queued = starts.iter().map(|starts| QueuedMessage { directed_by: Some(his.clone()), ..said(ctx, &like, starts, &[&answer], None) }).collect();
+                        let before = row.queued.clone();
+                        ctx.put(&mut row)?;
+                        assert_eq!(super::correct_told(ctx, &thread, SHIP, &taken_back(SHIP), "")?, told, "{case}");
+                        let after = queue(ctx, &thread)?;
+                        assert_eq!(after.len(), before.len(), "{case}: {after:?}");
+                        for (at, message) in after.iter().enumerate() {
+                            assert_eq!(message.directed_by, None, "{case}: {message:?}");
+                            assert_eq!(message.text != before[at].text, joined.contains(&at), "{case}: {}", message.text);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Two asks answered at once, told to an archived thread: only the one
+    /// whose answer waits there undone is heard, with the files that one
+    /// hands on and none of the other's. Undone in the same change, it hears
+    /// that and the answer which stands since, in order. Nothing undone, or
+    /// its project archived, it hears nothing.
+    #[test]
+    fn an_archived_thread_hears_only_of_the_ask_undone_in_its_queue() {
+        use crate::reduce::run::FAILED;
+        let mut s = Scene::new();
+        let thread: ThreadId = s.made(None, "thread.create", json!({ "project": s.project, "title": "Press kit" })).parse().unwrap();
+        let (scopes, project) = (s.scopes(), s.project.clone());
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let (ship, bus, back) = (answered(SHIP), answered(BUS), taken_back(SHIP));
+                let like = worker_told(ctx, &project, &scopes[0], &[(super::TOLD, &[&ship], None)], ThreadState::Asleep, false)?;
+                let like = queue(ctx, &like)?[0].clone();
+                type Waiting<'a> = &'a [(&'a str, &'a [&'a str])];
+                type Case<'a> = (Waiting<'a>, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+                let undone: Waiting = &[(FAILED, &[&ship]), (super::TOLD, &[&back])];
+                let answer_alone: Waiting = &[(FAILED, &[&ship])];
+                let cases: [Case; 7] = [
+                    (undone, &[SHIP, BUS], &[&ship, &bus], &[&ship]),
+                    (undone, &[BUS, SHIP], &[&bus, &ship], &[&ship]),
+                    (undone, &[BUS], &[&bus], &[]),
+                    (answer_alone, &[SHIP], &[&back], &[&back]),
+                    (answer_alone, &[SHIP, SHIP, BUS], &[&back, &ship, &bus], &[&back, &ship]),
+                    (answer_alone, &[SHIP, BUS], &[&ship, &bus], &[]),
+                    (&[], &[SHIP], &[&back], &[]),
+                ];
+                for (waiting, asks, lines, heard) in cases {
+                    let case = format!("{waiting:?}: {asks:?}, {lines:?}");
+                    let mut row: Thread = ctx.need(thread.as_str())?;
+                    row.state = ThreadState::Archived;
+                    row.queued = waiting.iter().map(|(starts, lines)| said(ctx, &like, starts, lines, None)).collect();
+                    let before = row.queued.clone();
+                    ctx.put(&mut row)?;
+                    super::tell_ask_thread(ctx, &thread, asks, lines, &[], "An answer came", true)?;
+                    let row: Thread = ctx.need(thread.as_str())?;
+                    assert_eq!(row.state, ThreadState::Archived, "{case}");
+                    let all = |queued: &[QueuedMessage]| queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+                    let news = all(&row.queued).strip_prefix(&all(&before)).unwrap_or_else(|| panic!("{case}: what waited comes first: {:?}", row.queued)).to_owned();
+                    let mut at = 0;
+                    for line in heard {
+                        at += news[at..].find(line).unwrap_or_else(|| panic!("{case}: {line} missing or out of order: {news}")) + line.len();
+                    }
+                    assert_eq!(news.matches("\n- ").count(), heard.len(), "{case}: and nothing else: {news}");
+                    assert!(row.queued.iter().all(|m| m.directed_by.is_none()), "{case}: {:?}", row.queued);
+                }
+                // An archived project's threads are told nothing.
+                let mut row: Project = ctx.need(project.as_str())?;
+                row.state = ProjectState::Archived;
+                ctx.put(&mut row)?;
+                let mut row: Thread = ctx.need(thread.as_str())?;
+                row.queued = vec![said(ctx, &like, FAILED, &[&ship], None)];
+                ctx.put(&mut row)?;
+                super::tell_ask_thread(ctx, &thread, &[SHIP], &[&back], &[], "", false)?;
+                assert_eq!(queue(ctx, &thread)?, row.queued, "an archived project's");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A hidden worker told an answer in an archived one's place is archived
+    /// too: the answer is undone in its queue all the same, after it where it
+    /// was put back, and never counted as told. A live one's counts.
+    #[test]
+    fn an_answer_is_undone_in_an_archived_stand_in_that_never_counts_as_told() {
+        use crate::reduce::run::{FAILED, FOLDED};
+        for at in 0..3 {
+            for starts in [super::TOLD, FOLDED, FAILED] {
+                for (first, second) in [(true, false), (true, true), (false, true)] {
+                    for by_routine in [false, true] {
+                        let mut s = Scene::new();
+                        let routine = s.routine();
+                        let (scopes, project) = (s.scopes(), s.project.clone());
+                        let scope = &scopes[at];
+                        let case = format!("{scope:?}, {starts}, archived one {first}, live one {second}, by the routine {by_routine}");
+                        s.store
+                            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                                let asker = worker_told(ctx, &project, scope, &[], ThreadState::Archived, false)?;
+                                let line = format!("An answer came for an earlier check-in ({asker}): {}", answered(SHIP));
+                                let other = format!("An answer came for an earlier check-in ({}): {}", "thr_01JD00000000000000000000ZZ", answered(SHIP));
+                                let gone = first.then(|| worker_told(ctx, &project, scope, &[(starts, &[&line], None), (super::TOLD, &[&other], Some(&routine))], ThreadState::Archived, false)).transpose()?;
+                                let live = second.then(|| worker_told(ctx, &project, scope, &[(super::TOLD, &[&line], None)], ThreadState::Asleep, false)).transpose()?;
+                                ctx.acting_for = by_routine.then(|| routine.clone());
+                                assert_eq!(super::correct_told(ctx, &asker, SHIP, &taken_back(SHIP), "An answer was taken back")?, second, "{case}: only a live one counts");
+                                ctx.acting_for = None;
+                                assert!(queue(ctx, &asker)?.is_empty(), "{case}: nothing waited in the asker itself");
+                                let undone = format!("- An answer was taken back for an earlier check-in ({asker}): {}", taken_back(SHIP));
+                                if let Some(live) = live {
+                                    let queued = queue(ctx, &live)?;
+                                    assert!(queued.len() == 1 && queued[0].text.ends_with(&undone), "{case}: {queued:?}");
+                                }
+                                if let Some(gone) = gone {
+                                    let queued = queue(ctx, &gone)?;
+                                    assert_eq!(ctx.need::<Thread>(gone.as_str())?.state, ThreadState::Archived, "{case}: archived still");
+                                    assert_eq!(queued[1].text.matches(&undone).count(), usize::from(starts == FAILED && by_routine), "{case}: {queued:?}");
+                                    if starts == FAILED {
+                                        // After it: in the routine's message that waits there, or one of its own.
+                                        assert!(queued[0].text.ends_with(&line), "{case}: never joined: {queued:?}");
+                                        assert_eq!(queued.len(), if by_routine { 2 } else { 3 }, "{case}: {queued:?}");
+                                        let last = queued.last().unwrap();
+                                        assert!(last.text.ends_with(&undone), "{case}: {queued:?}");
+                                        assert_eq!((last.from_routine.as_ref(), &last.directed_by), (by_routine.then_some(&routine), &None), "{case}: {last:?}");
+                                    } else {
+                                        assert_eq!(queued.len(), 2, "{case}: {queued:?}");
+                                        assert!(queued[0].text.ends_with(&undone), "{case}: {queued:?}");
+                                        assert_eq!(queued[0].from_routine.as_ref(), by_routine.then_some(&routine), "{case}");
+                                    }
+                                    // Said once, however often it is undone.
+                                    super::correct_told(ctx, &asker, "Another ask", &taken_back("Another ask"), "")?;
+                                    assert_eq!(queue(ctx, &gone)?, queued, "{case}: another ask's");
+                                    // (The routine's message tells another asker's
+                                    // answer to an ask named the same, so is
+                                    // taken to tell this one's.)
+                                    if starts == FAILED && !by_routine {
+                                        super::correct_told(ctx, &asker, SHIP, &taken_back(SHIP), "An answer was taken back")?;
+                                        assert_eq!(queue(ctx, &gone)?, queued, "{case}: undone already");
+                                    }
+                                }
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a hidden worker had been told goes on to the one that takes its
+    /// place once its turn failed. An answer among it is undone there, though
+    /// the worker that asked was archived (that counts as told) or lives on,
+    /// holding something still (it is told itself then).
+    #[test]
+    fn an_answer_carried_on_from_a_failed_worker_is_undone_where_it_was_carried() {
+        for at in 0..3 {
+            for holds in [false, true] {
+                let mut s = Scene::new();
+                let (scopes, project) = (s.scopes(), s.project.clone());
+                let scope = &scopes[at];
+                let case = format!("{scope:?}, holds something still: {holds}");
+                let member = s.member.clone();
+                s.store
+                    .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                        let asker = worker_told(ctx, &project, scope, &[(crate::reduce::run::FAILED, &[&answered(SHIP)], None)], ThreadState::Asleep, true)?;
+                        asked(ctx, &member, &asker, SHIP)?;
+                        if holds {
+                            let mut row: Thread = ctx.need(asker.as_str())?;
+                            row.helper_wait_indefinite = true;
+                            ctx.put(&mut row)?;
+                        }
+                        let row: Project = ctx.need(project.as_str())?;
+                        let fresh = super::open_check_in_for(ctx, &row, scope.clone(), &["Closed: Print the flyers", super::REACT_LINE])?;
+                        let before = queue(ctx, &fresh)?;
+                        assert_eq!(before.len(), 1, "{case}: the premise: {before:?}");
+                        assert!(before[0].text.contains(&format!("Told to an earlier check-in ({asker}) that stopped before it took it: for an earlier check-in ({asker}): The member answered your ask")), "{case}: the premise: {before:?}");
+                        assert_eq!(ctx.need::<Thread>(asker.as_str())?.state == ThreadState::Archived, !holds, "{case}: the premise");
+                        assert_eq!(super::correct_told(ctx, &asker, SHIP, &taken_back(SHIP), "An answer was taken back")?, !holds, "{case}");
+                        let after = queue(ctx, &fresh)?;
+                        assert_eq!(after.len(), 1, "{case}: {after:?}");
+                        assert_eq!(after[0].text, format!("{}\n- An answer was taken back for an earlier check-in ({asker}): {}", before[0].text, taken_back(SHIP)), "{case}");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    /// An answer told in an archived worker's place was put back there as its
+    /// turn failed, and is taken back: the fresh worker that hears so takes
+    /// over the answer too, and hears in the very message that tells it that
+    /// it no longer holds, whichever run each is. An answer given since is
+    /// not undone with it.
+    #[test]
+    fn a_fresh_worker_told_an_answer_is_undone_never_acts_on_the_one_it_takes_over() {
+        for at in 0..3 {
+            for (his, by_routine) in [(true, true), (true, false), (false, true), (false, false)] {
+                for anew in [false, true] {
+                    let mut s = Scene::new();
+                    let routine = s.routine();
+                    let (scopes, project) = (s.scopes(), s.project.clone());
+                    let scope = &scopes[at];
+                    let case = format!("{scope:?}, nobody's answer {his}, undone by the routine {by_routine}, anew {anew}");
+                    s.store
+                        .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                            let asker = worker_told(ctx, &project, scope, &[], ThreadState::Archived, false)?;
+                            let old = format!("An answer came for an earlier check-in ({asker}): {}", answered(SHIP));
+                            let stopped = worker_told(ctx, &project, scope, &[(crate::reduce::run::FAILED, &[&old], (!his).then_some(&routine))], ThreadState::Asleep, true)?;
+                            ctx.acting_for = by_routine.then(|| routine.clone());
+                            let (back, now) = (taken_back(SHIP), answered(SHIP).replace("Go: yes", "Go: tomorrow"));
+                            assert!(!super::correct_told(ctx, &asker, SHIP, &back, "An answer was taken back")?, "{case}");
+                            let lines: Vec<&str> = if anew { vec![&back, &now] } else { vec![&back] };
+                            super::tell_ask_thread(ctx, &asker, &[SHIP], &lines, &[], "An answer was taken back", false)?;
+                            ctx.acting_for = None;
+                            let (_, fresh) = ctx.askers_told.last().cloned().expect("a worker heard it");
+                            assert_ne!(fresh, stopped, "{case}: a fresh one");
+                            let queued = queue(ctx, &fresh)?;
+                            let carried = format!("Told to an earlier check-in ({stopped})");
+                            let first = queued.iter().position(|m| m.text.contains(&carried)).unwrap_or_else(|| panic!("{case}: {queued:?}"));
+                            assert_eq!(queued.len(), if his == by_routine { 2 } else { 1 }, "{case}: {queued:?}");
+                            assert_eq!(first, 0, "{case}: the older first: {queued:?}");
+                            // In each message once, and after the answer it undoes.
+                            for message in &queued {
+                                assert_eq!(message.text.matches(&back).count(), 1, "{case}: {}", message.text);
+                            }
+                            assert!(queued[0].text.find(&back) > queued[0].text.find(&carried), "{case}: {}", queued[0].text);
+                            if anew {
+                                let last = &queued.last().unwrap().text;
+                                assert!(last.rfind("Go: tomorrow") > last.rfind(&back), "{case}: what stands is heard last: {last}");
+                                assert_eq!(last.matches("Go: tomorrow").count(), 1, "{case}: {last}");
+                            }
+                            let last = queued.last().unwrap().text.lines().last().unwrap();
+                            assert_eq!(last, format!("- {}", if by_routine && at != 0 { super::ROUTINE_REACT_LINE } else { super::DISPATCH_LINE }), "{case}: then what to do with it");
+                            // On the run's mark if either was ([`super::correct_told`]).
+                            if queued.len() == 2 {
+                                assert!(queued[0].from_routine.as_ref() == Some(&routine), "{case}: {queued:?}");
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    /// `thread`'s last turn failed, and left it at rest; `holds`: with
+    /// something that keeps it from being archived.
+    fn fails(ctx: &mut Ctx, thread: &ThreadId, holds: bool) -> crate::ctx::R<()> {
+        let mut row: Thread = ctx.need(thread.as_str())?;
+        row.state = ThreadState::Asleep;
+        row.last_turn = Some(serde_json::from_value(json!({ "turn": "trn_01JD00000000000000000000ZZ", "how": "failed", "at": NOW })).unwrap());
+        row.helper_wait_indefinite = holds;
+        ctx.put(&mut row)
+    }
+
+    /// `thread`'s turn took the message at the head of its queue and failed
+    /// on it: it waits put back.
+    fn fails_on_its_head(ctx: &mut Ctx, thread: &ThreadId, holds: bool) -> crate::ctx::R<()> {
+        fails(ctx, thread, holds)?;
+        let mut row: Thread = ctx.need(thread.as_str())?;
+        row.queued[0].id = format!("{}{}", crate::reduce::run::FAILED, ctx.ids.ulid(ctx.now));
+        ctx.put(&mut row)
+    }
+
+    /// `thread` asked `member` `title`, answered since: the ask holds the
+    /// thread no more.
+    fn asked(ctx: &mut Ctx, member: &Actor, thread: &ThreadId, title: &str) -> crate::ctx::R<()> {
+        let Actor::Member { member } = member else { unreachable!() };
+        let args = json!({ "title": title, "to": member, "context": "The invites are ready to go out, and the thread needs a yes first.", "parts": [{ "id": "p1", "kind": "text", "question": "Ship it now?" }] });
+        let Command::AskRaise(raise) = serde_json::from_value(json!({ "name": "ask.raise", "args": args })).unwrap() else { unreachable!() };
+        let before = std::mem::replace(&mut ctx.actor, Actor::Thread { thread: thread.clone() });
+        let done = crate::reduce::ask::raise(ctx, &raise);
+        ctx.actor = before;
+        let Output::Raised { ask } = done? else { panic!("nothing asked") };
+        let mut ask: Ask = ctx.need(ask.id.as_str())?;
+        assert_eq!(ask.thread.as_ref(), Some(thread), "the premise");
+        ask.state = AskState::Answered;
+        ctx.put(&mut ask)
+    }
+
+    /// All `queued` says, in order.
+    fn heard(queued: &[QueuedMessage]) -> String {
+        queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    const YES: &str = "answered your ask \u{201c}Ship it?\u{201d}";
+    const NO_MORE: &str = "took back an answer to your ask \u{201c}Ship it?\u{201d}";
+
+    /// Two workers in a row failed on the asker's answer: the one that has it
+    /// now names the last of them alone in how it was carried, and still says
+    /// whose answer it is. Undone, that is said where the answer waits, or,
+    /// that one failed on it too, in the message the next takes it over in:
+    /// no turn acts on it before.
+    #[test]
+    fn an_answer_carried_past_two_failed_workers_is_undone_where_it_waits() {
+        for at in 0..3 {
+            for (failed_too, his, by_routine) in [(false, true, false), (false, true, true), (false, false, false), (false, false, true), (true, true, false), (true, true, true), (true, false, false), (true, false, true)] {
+                let mut s = Scene::new();
+                let routine = s.routine();
+                let (scopes, project) = (s.scopes(), s.project.clone());
+                let scope = &scopes[at];
+                let member = s.member.clone();
+                let case = format!("{scope:?}, the last failed too {failed_too}, nobody's answer {his}, undone by the routine {by_routine}");
+                s.store
+                    .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                        let asker = worker_told(ctx, &project, scope, &[(super::TOLD, &[&answered(SHIP)], (!his).then_some(&routine))], ThreadState::Asleep, false)?;
+                        asked(ctx, &member, &asker, SHIP)?;
+                        fails_on_its_head(ctx, &asker, false)?;
+                        let row: Project = ctx.need(project.as_str())?;
+                        let mut last = asker.clone();
+                        for hop in 1..=2 {
+                            let next = super::open_check_in_for(ctx, &row, scope.clone(), &["Closed: Print the flyers", super::REACT_LINE])?;
+                            assert_eq!(ctx.need::<Thread>(last.as_str())?.state, ThreadState::Archived, "{case}: the premise: taken over");
+                            let text = heard(&queue(ctx, &next)?);
+                            assert!(text.lines().all(|line| line.matches("Told to an earlier check-in (").count() <= 1), "{case}, hop {hop}: never nested: {text}");
+                            assert!(text.contains(&format!("Told to an earlier check-in ({last})")), "{case}, hop {hop}: {text}");
+                            assert_eq!(text.matches(&format!("for an earlier check-in ({asker}): The member {YES}")).count(), 1, "{case}, hop {hop}: whose it is: {text}");
+                            last = next;
+                            if hop == 1 || failed_too {
+                                fails_on_its_head(ctx, &last, false)?;
+                            }
+                        }
+
+                        ctx.acting_for = by_routine.then(|| routine.clone());
+                        let told = super::correct_told(ctx, &asker, SHIP, &taken_back(SHIP), "An answer was taken back")?;
+                        assert_eq!(told, !failed_too, "{case}");
+                        if !told {
+                            super::tell_ask_thread(ctx, &asker, &[SHIP], &[&taken_back(SHIP)], &[], "An answer was taken back", false)?;
+                            let (_, fresh) = ctx.askers_told.last().cloned().expect("a worker heard it");
+                            assert_ne!(fresh, last, "{case}: a fresh one");
+                            last = fresh;
+                        }
+                        ctx.acting_for = None;
+                        let queued = queue(ctx, &last)?;
+                        let tells: Vec<&QueuedMessage> = queued.iter().filter(|m| m.text.contains(YES)).collect();
+                        assert_eq!(tells.len(), 1, "{case}: {queued:?}");
+                        assert_eq!(tells[0].text.matches(NO_MORE).count(), 1, "{case}: {}", tells[0].text);
+                        assert!(tells[0].text.find(NO_MORE) > tells[0].text.find(YES), "{case}: {}", tells[0].text);
+                        assert_eq!(tells[0].from_routine.as_ref(), (!his || by_routine).then_some(&routine), "{case}: the run's if either was");
+                        assert!(queued.iter().all(|m| m.directed_by.is_none()), "{case}: {queued:?}");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    /// The asker lives on, holding something still, and the worker that took
+    /// its answer over failed on it too. Undone, both say so; answered anew,
+    /// the asker hears what stands. The next worker, taking over from both,
+    /// hears it all in the order it was told, though the asker is the older:
+    /// what stands last.
+    #[test]
+    fn what_an_asker_that_lives_on_was_told_follows_what_was_taken_over_from_it() {
+        for at in 0..2 {
+            for by_routine in [false, true] {
+                for anew in [false, true] {
+                    let mut s = Scene::new();
+                    let routine = s.routine();
+                    let (scopes, project) = (s.scopes(), s.project.clone());
+                    let scope = &scopes[at];
+                    let member = s.member.clone();
+                    let case = format!("{scope:?}, undone by the routine {by_routine}, anew {anew}");
+                    s.store
+                        .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                            let asker = worker_told(ctx, &project, scope, &[(super::TOLD, &[&answered(SHIP)], None)], ThreadState::Asleep, false)?;
+                            asked(ctx, &member, &asker, SHIP)?;
+                            fails_on_its_head(ctx, &asker, true)?;
+                            let row: Project = ctx.need(project.as_str())?;
+                            let second = super::open_check_in_for(ctx, &row, scope.clone(), &["Closed: Print the flyers", super::REACT_LINE])?;
+                            assert!(queue(ctx, &asker)?.is_empty(), "{case}: the premise: taken over");
+                            fails_on_its_head(ctx, &second, false)?;
+
+                            ctx.acting_for = by_routine.then(|| routine.clone());
+                            assert!(!super::correct_told(ctx, &asker, SHIP, &taken_back(SHIP), "An answer was taken back")?, "{case}: the asker is told itself");
+                            super::tell_ask_thread(ctx, &asker, &[SHIP], &[&taken_back(SHIP)], &[], "An answer was taken back", false)?;
+                            ctx.acting_for = None;
+                            if anew {
+                                super::tell_ask_thread(ctx, &asker, &[SHIP], &[&answered(SHIP)], &[], "An answer came", false)?;
+                            }
+                            assert!(!heard(&queue(ctx, &asker)?).contains("for an earlier"), "{case}: its own");
+                            let there = queue(ctx, &second)?;
+                            assert_eq!(there.len(), 2, "{case}: the one put back is followed by the word it was undone: {there:?}");
+                            assert!(!there[0].text.contains(NO_MORE), "{case}: never joined: {there:?}");
+                            assert_eq!(there[1].text.matches(NO_MORE).count(), 1, "{case}: {there:?}");
+                            assert_eq!((there[1].from_routine.as_ref(), &there[1].directed_by), (by_routine.then_some(&routine), &None), "{case}");
+
+                            let third = super::open_check_in_for(ctx, &row, scope.clone(), &["Closed: Book the venue", super::REACT_LINE])?;
+                            assert_eq!(ctx.need::<Thread>(second.as_str())?.state, ThreadState::Archived, "{case}: the premise");
+                            assert_ne!(ctx.need::<Thread>(asker.as_str())?.state, ThreadState::Archived, "{case}: the premise");
+                            let all = heard(&queue(ctx, &third)?);
+                            assert_eq!(all.matches(YES).count(), if anew { 2 } else { 1 }, "{case}: {all}");
+                            assert!(all.find(NO_MORE) > all.find(YES), "{case}: {all}");
+                            assert_eq!(all.rfind(YES) > all.rfind(NO_MORE), anew, "{case}: what stands is heard last: {all}");
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    /// Every worker that waits with an answer put back hears that it was
+    /// undone, once and after it, whether the asker lives on or was archived,
+    /// that worker's last turn failed or not, and another live one was told
+    /// already or not.
+    #[test]
+    fn no_worker_keeps_an_answer_put_back_that_was_undone() {
+        for at in 0..3 {
+            for archived in [false, true] {
+                for failed in [false, true] {
+                    for files in [false, true] {
+                        for another in [false, true] {
+                            // The project has one check-in at a time.
+                            if at == 2 && another {
+                                continue;
+                            }
+                            let mut s = Scene::new();
+                            let (scopes, project) = (s.scopes(), s.project.clone());
+                            let scope = &scopes[at];
+                            let case = format!("{scope:?}, the asker archived {archived}, the worker failed {failed}, holding a file {files}, another told {another}");
+                            s.store
+                                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                                    let asker = worker_told(ctx, &project, scope, &[], if archived { ThreadState::Archived } else { ThreadState::Asleep }, false)?;
+                                    let line = format!("An answer came for an earlier check-in ({asker}): {}", answered(SHIP));
+                                    let stands_in = worker_told(ctx, &project, scope, &[(crate::reduce::run::FAILED, &[&line], None)], ThreadState::Asleep, false)?;
+                                    if files {
+                                        let mut row: Thread = ctx.need(stands_in.as_str())?;
+                                        row.queued[0].attachments = vec![serde_json::from_value(json!({ "id": "att_01JD00000000000000000000ZZ", "sha256": "00", "size": 1, "mime": "image/png", "name": "plan.png", "class": "image", "path": "uploads/plan.png" })).unwrap()];
+                                        ctx.put(&mut row)?;
+                                    }
+                                    let other = another.then(|| worker_told(ctx, &project, scope, &[(super::TOLD, &[&line], None)], ThreadState::Asleep, false)).transpose()?;
+                                    if failed {
+                                        fails(ctx, &stands_in, false)?;
+                                    }
+                                    let told = super::correct_told(ctx, &asker, SHIP, &taken_back(SHIP), "An answer was taken back")?;
+                                    assert_eq!(told, archived && another, "{case}");
+                                    if !told {
+                                        super::tell_ask_thread(ctx, &asker, &[SHIP], &[&taken_back(SHIP)], &[], "An answer was taken back", false)?;
+                                    }
+                                    let mut threads = vec![asker.clone(), stands_in.clone()];
+                                    threads.extend(other);
+                                    threads.extend(ctx.askers_told.iter().map(|(_, told)| told.clone()));
+                                    threads.sort();
+                                    threads.dedup();
+                                    let mut waits = 0;
+                                    for thread in &threads {
+                                        let all = heard(&queue(ctx, thread)?);
+                                        if all.contains(YES) {
+                                            waits += 1;
+                                            assert_eq!(all.matches(NO_MORE).count(), 1, "{case}: {thread}, once: {all}");
+                                            assert!(all.find(NO_MORE) > all.find(YES), "{case}: {thread}, after it: {all}");
+                                        }
+                                    }
+                                    assert!(waits > 0, "{case}: the premise: the answer waits somewhere");
+                                    Ok(())
+                                })
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Answered, taken back and answered again, all told as one run's: the
+    /// two answers read alike in a carried line, and the one that stands is
+    /// still heard last, from one message or three.
+    #[test]
+    fn an_answer_that_stands_is_carried_on_after_the_one_undone() {
+        for at in 0..3 {
+            for marked in [false, true] {
+                for apart in [false, true] {
+                    let mut s = Scene::new();
+                    let routine = s.routine();
+                    let (scopes, project) = (s.scopes(), s.project.clone());
+                    let scope = &scopes[at];
+                    let case = format!("{scope:?}, the routine's {marked}, in three messages {apart}");
+                    s.store
+                        .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                            let mark = marked.then_some(&routine);
+                            let (yes, back) = (answered(SHIP), taken_back(SHIP));
+                            let now = yes.replace("Go: yes", "Go: tomorrow");
+                            let (one, two, three, all) = ([yes.as_str()], [back.as_str()], [now.as_str()], [yes.as_str(), &back, &now]);
+                            let queued: &[(&str, &[&str], Option<&RoutineId>)] = if apart { &[(super::TOLD, &one, mark), (super::TOLD, &two, mark), (super::TOLD, &three, mark)] } else { &[(super::TOLD, &all, mark)] };
+                            let asker = worker_told(ctx, &project, scope, queued, ThreadState::Asleep, false)?;
+                            fails(ctx, &asker, false)?;
+                            let row: Project = ctx.need(project.as_str())?;
+                            let fresh = super::open_check_in_for(ctx, &row, scope.clone(), &["Closed: Print the flyers", super::REACT_LINE])?;
+                            let all = heard(&queue(ctx, &fresh)?);
+                            assert!(all.contains(NO_MORE) && all.rfind(YES) > all.rfind(NO_MORE), "{case}: {all}");
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    /// The files of an answer undone come out of every message of the hub's
+    /// that still waits with them, one put back or folded back too, in the
+    /// archived worker that asked and in those told in its place, archived
+    /// or not.
+    #[test]
+    fn files_of_an_answer_undone_come_out_of_messages_put_back_and_archived_stand_ins() {
+        use crate::reduce::run::{FAILED, FOLDED};
+        for at in 0..3 {
+            let mut s = Scene::new();
+            let (scopes, project) = (s.scopes(), s.project.clone());
+            let scope = &scopes[at];
+            s.store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let file: AttachmentMeta = serde_json::from_value(json!({ "id": "att_01JD00000000000000000000ZZ", "sha256": "00", "size": 1, "mime": "image/png", "name": "plan.png", "class": "image", "path": "uploads/plan.png" })).unwrap();
+                    let kept = AttachmentMeta { id: "att_01JD00000000000000000000ZY".parse().unwrap(), ..file.clone() };
+                    let mut workers = Vec::new();
+                    for state in [ThreadState::Archived, ThreadState::Archived, ThreadState::Asleep] {
+                        let id = worker_told(ctx, &project, scope, &[(super::TOLD, &["One"], None), (FOLDED, &["Two"], None), (FAILED, &["Three"], None)], state, false)?;
+                        let mut row: Thread = ctx.need(id.as_str())?;
+                        for message in &mut row.queued {
+                            message.attachments = vec![file.clone(), kept.clone()];
+                        }
+                        ctx.put(&mut row)?;
+                        workers.push(id);
+                    }
+                    super::drop_told_attachments(ctx, &workers[0], std::slice::from_ref(&file.id))?;
+                    for (n, worker) in workers.iter().enumerate() {
+                        for message in queue(ctx, worker)? {
+                            assert_eq!(message.attachments, std::slice::from_ref(&kept), "{scope:?}, worker {n}: {}", message.id);
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// The workers told in another's place are found through the indexes on
+    /// the scope they name and its kind, never by reading every thread.
+    #[test]
+    fn workers_told_in_anothers_place_are_found_through_their_indexes() {
+        let mut s = Scene::new();
+        s.store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                for (which, index) in [(super::scoped_waiting(), "r_thread_j0"), (super::check_ins_waiting(), "r_thread_j1")] {
+                    // The same text `ctx::list` makes of it.
+                    let sql = format!("EXPLAIN QUERY PLAN SELECT body FROM r_thread WHERE gone = 0 AND ({which})");
+                    let plan: Vec<String> = ctx.conn.prepare(&sql)?.query_map(["a", "b"], |row| row.get(3))?.collect::<Result<_, _>>()?;
+                    assert!(plan.len() == 1 && plan[0].contains(&format!("USING INDEX {index}")), "{which}: {plan:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A check-in counts as told to place ready work only where the message
+    /// more is told into says so. An older one that does, left behind by an
+    /// answer that had to wait after the word it was undone, is not joined:
+    /// ready work told now would wait with no standing line, so the project
+    /// is marked instead.
+    #[test]
+    fn ready_work_never_joins_a_message_that_says_nothing_of_it() {
+        for (bare_after, by_dispatch) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("a bare one after {bare_after}, by a dispatch {by_dispatch}");
+            let mut s = Scene::new();
+            let routine = s.routine();
+            let (scopes, project) = (s.scopes(), s.project.clone());
+            s.store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let standing = if by_dispatch { super::DISPATCH_LINE } else { super::REACT_LINE };
+                    let (back, answer) = (taken_back(SHIP), answered(SHIP));
+                    let (first, second, third) = (["Earlier word", standing], [back.as_str()], [answer.as_str()]);
+                    let waits: [(&str, &[&str], Option<&RoutineId>); 3] = [(super::TOLD, &first, None), (super::TOLD, &second, Some(&routine)), (super::TOLD, &third, None)];
+                    let check_in = worker_told(ctx, &project, &scopes[2], &waits[..if bare_after { 3 } else { 2 }], ThreadState::Asleep, false)?;
+                    let mut row: Project = ctx.need(project.as_str())?;
+                    row.dispatch_pending = false;
+                    ctx.put(&mut row)?;
+                    let before: Thread = ctx.need(check_in.as_str())?;
+                    assert_eq!(super::clean_instructed(&before), !bare_after, "{case}");
+
+                    let done = super::dispatch(ctx, &row, &scopes[2], &["Ready now: Print the invites"], false)?;
+                    let after = queue(ctx, &check_in)?;
+                    let pending = ctx.need::<Project>(project.as_str())?.dispatch_pending;
+                    if bare_after {
+                        assert!(matches!(done, super::Dispatched::Coalesced(_, None)), "{case}");
+                        assert_eq!((after, pending), (before.queued, true), "{case}: left as it was, and marked");
+                    } else {
+                        assert!(matches!(done, super::Dispatched::Coalesced(_, Some(ref to)) if *to == check_in), "{case}");
+                        assert!(after[0].text.contains("Ready now: Print the invites") && !pending, "{case}: {after:?}");
+                        assert_eq!(after[1..], before.queued[1..], "{case}");
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// What failed workers had been told goes on in the order they were told
+    /// it, the oldest worker's first: all of it up to the last told as
+    /// another run than the opener waits ahead of the opener's word, each run
+    /// of lines alike in a message of its own that says what to do with
+    /// itself; the rest goes in the opener's message. Told all alike, it is
+    /// one message.
+    #[test]
+    fn what_failed_workers_were_told_goes_on_in_the_order_they_were_told_it() {
+        const OPENER: &str = "Opener's word";
+        // Each failed worker's messages, by whose they are (`r`: the
+        // routine's run's; `c`: nobody's), whose the opener is, and what
+        // waits then: whose, and which words, in order.
+        type Told<'a> = (&'a [&'a str], char, &'a [(char, &'a [&'a str])]);
+        let cases: [Told; 9] = [
+            (&["crc"], 'c', &[('c', &["0.0"]), ('r', &["0.1"]), ('c', &[OPENER, "0.2"])]),
+            (&["crc"], 'r', &[('c', &["0.0"]), ('r', &["0.1"]), ('c', &["0.2"]), ('r', &[OPENER])]),
+            (&["r"], 'c', &[('r', &["0.0"]), ('c', &[OPENER])]),
+            (&["c"], 'r', &[('c', &["0.0"]), ('r', &[OPENER])]),
+            (&["cc"], 'c', &[('c', &[OPENER, "0.0", "0.1"])]),
+            (&["rr"], 'r', &[('r', &[OPENER, "0.0", "0.1"])]),
+            (&["cr", "rc"], 'c', &[('c', &["0.0"]), ('r', &["0.1", "1.0"]), ('c', &[OPENER, "1.1"])]),
+            (&["c", "c"], 'c', &[('c', &[OPENER, "0.0", "1.0"])]),
+            (&["r", "c", "r"], 'c', &[('r', &["0.0"]), ('c', &["1.0"]), ('r', &["2.0"]), ('c', &[OPENER])]),
+        ];
+        for (workers, opener, want) in cases {
+            for at in 0..3 {
+                // The project has one check-in at a time.
+                if at == 2 && workers.len() > 1 {
+                    continue;
+                }
+                for silent in [false, true] {
+                    let mut s = Scene::new();
+                    let routine = s.routine();
+                    let (scopes, project) = (s.scopes(), s.project.clone());
+                    let scope = &scopes[at];
+                    let case = format!("{workers:?} by {opener}, {scope:?}, opened told nothing: {silent}");
+                    let of = |mark: char| (mark == 'r').then_some(&routine);
+                    let queued = s
+                        .store
+                        .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                            let mut failed = Vec::new();
+                            for (n, marks) in workers.iter().enumerate() {
+                                let words: Vec<String> = (0..marks.len()).map(|m| format!("word {n}.{m}")).collect();
+                                let lines: Vec<[&str; 1]> = words.iter().map(|w| [w.as_str()]).collect();
+                                let told: Vec<(&str, &[&str], Option<&RoutineId>)> = marks.chars().zip(&lines).map(|(mark, line)| (super::TOLD, &line[..], of(mark))).collect();
+                                failed.push(worker_told(ctx, &project, scope, &told, ThreadState::Asleep, false)?);
+                            }
+                            for id in failed {
+                                let mut row: Thread = ctx.need(id.as_str())?;
+                                row.last_turn = Some(serde_json::from_value(json!({ "turn": "trn_01JD00000000000000000000ZZ", "how": "failed", "at": NOW })).unwrap());
+                                ctx.put(&mut row)?;
+                            }
+                            ctx.acting_for = of(opener).cloned();
+                            let row: Project = ctx.need(project.as_str())?;
+                            let lines: &[&str] = if silent { &[] } else { &[OPENER, super::REACT_LINE] };
+                            let fresh = super::open_check_in_for(ctx, &row, scope.clone(), lines)?;
+                            ctx.acting_for = None;
+                            queue(ctx, &fresh)
+                        })
+                        .unwrap();
+                    let want: Vec<(char, Vec<&str>)> = want.iter().map(|(mark, words)| (*mark, words.iter().copied().filter(|w| !silent || *w != OPENER).collect::<Vec<_>>())).filter(|(_, words)| !words.is_empty()).collect();
+                    assert_eq!(queued.len(), want.len(), "{case}: {queued:?}");
+                    for (message, (mark, words)) in queued.iter().zip(&want) {
+                        assert_eq!((message.from_routine.as_ref(), &message.directed_by), (of(*mark), &None), "{case}: {message:?}");
+                        let mut from = 0;
+                        for word in words {
+                            from += message.text[from..].find(word).unwrap_or_else(|| panic!("{case}: {word} missing or out of order: {}", message.text));
+                        }
+                        let told = message.text.matches("word ").count() + message.text.matches(OPENER).count();
+                        assert_eq!(told, words.len(), "{case}: nothing else: {}", message.text);
+                        let standing = message.text.lines().filter_map(|l| l.strip_prefix("- ")).filter(|l| super::instructs(l)).count();
+                        assert_eq!(standing, usize::from(!silent), "{case}: says once what to do with itself, or is told nothing of it: {}", message.text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The periodic check-in is done once a turn takes its digest, never by
+    /// one of what it carried on from a failed check-in, which comes first:
+    /// that one done, and the digest's own turn failed, the next retries it.
+    #[test]
+    fn a_digest_waits_for_its_own_turn_behind_what_was_carried_on() {
+        for how in ["completed", "failed"] {
+            let mut s = Scene::new();
+            let routine = s.routine();
+            let (scopes, project) = (s.scopes(), s.project.clone());
+            s.store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    worker_told(ctx, &project, &scopes[2], &[(super::TOLD, &["The sweep's word"], Some(&routine))], ThreadState::Asleep, true)?;
+                    let row: Project = ctx.need(project.as_str())?;
+                    let super::Dispatched::Opened(check_in) = super::dispatch(ctx, &row, &scopes[2], &[super::CHECK_IN_LINE], true)? else { panic!("it opens") };
+                    let waiting = queue(ctx, &check_in)?;
+                    assert_eq!(waiting.iter().map(|m| m.from_routine.as_ref()).collect::<Vec<_>>(), [Some(&routine), None], "the premise: {waiting:?}");
+                    let pending = |ctx: &Ctx| ctx.need::<Project>(project.as_str()).map(|p| p.periodic_pending.map(|p| p.failed));
+                    assert_eq!(pending(ctx)?, Some(false), "the premise");
+                    let ends = |ctx: &mut Ctx, how: &str| {
+                        let mut row: Thread = ctx.need(check_in.as_str())?;
+                        row.queued.remove(0);
+                        ctx.put(&mut row)?;
+                        ctx.emit(EventKind::TurnEnded, crate::ctx::row_ref(&row), json!({ "how": how }));
+                        let event = ctx.events.last().unwrap().clone();
+                        super::settle_shown(ctx, &project, &row, &event)
+                    };
+                    ends(ctx, "completed")?;
+                    assert_eq!(pending(ctx)?, Some(false), "the digest waits still");
+                    ends(ctx, how)?;
+                    assert_eq!(pending(ctx)?, (how == "failed").then_some(true), "{how}");
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     /// What [`Scene::flush_into_worker`] brought.

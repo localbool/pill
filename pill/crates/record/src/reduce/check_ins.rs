@@ -218,22 +218,49 @@ fn unwrapped(mut line: &str) -> &str {
 /// peer's question or answer), or a message with files (an ask answered
 /// with files): only its words would be told on, so it is kept, files and
 /// all, rather than archived without them. Grouped by what each message was
-/// told as ([`ToldAs`]), in the order first met, so each goes on as it was:
+/// told as ([`ToldAs`]), a fresh group each time that changes, so they stay
+/// in the order they were told and each goes on as it was:
 /// never a routine's line in a turn of no routine's, nor the project's
 /// unrelated work in a routine's; and one that goes back to the hub's local
 /// key still does, and marks no other.
 /// A group with no line left is left out.
-fn hubs_lines(row: &Thread) -> Option<Vec<Marked>> {
-    let scope = hub::worker_scope(row);
+fn hubs_lines(ctx: &Ctx, row: &Thread) -> R<Option<Vec<Marked>>> {
+    if !row.queued.iter().all(hubs_own) {
+        return Ok(None);
+    }
+    let of = Teller::read(ctx, row)?;
     let mut groups: Vec<Marked> = Vec::new();
     for message in &row.queued {
-        if !hubs_own(message) {
-            return None;
-        }
-        message_lines(scope.as_ref(), message, group_of(&mut groups, message));
+        message_lines(&of, message, group_of(&mut groups, message));
     }
     groups.retain(|(_, lines)| !lines.is_empty());
-    Some(groups)
+    Ok(Some(groups))
+}
+
+/// The worker whose lines are told on: its id, its scope, and the titles of
+/// the asks it raised itself.
+struct Teller {
+    id: ThreadId,
+    scope: Option<ReactionScope>,
+    asks: Vec<String>,
+}
+
+impl Teller {
+    /// The asks through the index on their thread, only where anything waits
+    /// to be told on.
+    fn read(ctx: &Ctx, row: &Thread) -> R<Teller> {
+        let asks = if row.queued.is_empty() { Vec::new() } else { ctx.list::<Ask>("thread = ?", &[Sql::Text(row.id.to_string())])? };
+        Ok(Teller { id: row.id.clone(), scope: hub::worker_scope(row), asks: asks.into_iter().map(|ask| ask.title).collect() })
+    }
+
+    /// Whether `line` tells the worker an answer to an ask of its own, or
+    /// that one no longer holds: not one told in another's place, which says
+    /// whose it was ahead of the ask's title.
+    fn of_its_ask(&self, line: &str) -> bool {
+        use super::ask::{tells_answer, undoes_answer};
+        let elsewhere = line.split('\u{201c}').next().is_some_and(|ahead| ahead.contains(hub::EARLIER));
+        !elsewhere && self.asks.iter().any(|title| tells_answer(line, title) || undoes_answer(line, title))
+    }
 }
 
 /// What a line was told as: the routine's run it was (or none), and whether
@@ -243,17 +270,16 @@ pub(crate) type ToldAs = (Option<RoutineId>, bool);
 /// Lines, as what they were told as.
 type Marked = (ToldAs, Vec<String>);
 
-/// The lines of `groups` told as `message` was, a fresh group at the end if
-/// none is.
+/// The lines of the last of `groups` when it was told as `message` was, else
+/// those of a fresh one at the end: never an earlier group's, which would
+/// put a line ahead of what was told between.
 fn group_of<'a>(groups: &'a mut Vec<Marked>, message: &QueuedMessage) -> &'a mut Vec<String> {
-    let at = match groups.iter().position(|((routine, local_key), _)| *routine == message.from_routine && *local_key == message.local_key) {
-        Some(at) => at,
-        None => {
-            groups.push(((message.from_routine.clone(), message.local_key), Vec::new()));
-            groups.len() - 1
-        }
-    };
-    &mut groups[at].1
+    let told_as = (message.from_routine.clone(), message.local_key);
+    if groups.last().is_none_or(|(last, _)| *last != told_as) {
+        groups.push((told_as, Vec::new()));
+    }
+    let last = groups.len() - 1;
+    &mut groups[last].1
 }
 
 /// Whether a queued message is the hub's alone: written by it, with no files.
@@ -261,19 +287,27 @@ fn hubs_own(message: &QueuedMessage) -> bool {
     matches!(message.by, Actor::Hub) && message.attachments.is_empty()
 }
 
-/// The lines a message the hub wrote says, each once, added to `lines`:
-/// never a standing line or summary a fresh worker of `scope` is told
-/// again anyway, and a line told on before unwrapped to what was told.
-fn message_lines(scope: Option<&ReactionScope>, message: &QueuedMessage, lines: &mut Vec<String>) {
+/// The lines a message the hub wrote to the worker `of` says, each once,
+/// added to `lines`: never a standing line or summary a fresh worker of its
+/// scope is told again anyway, and a line told on before unwrapped to what
+/// was told. One said again counts where it was said last: answered, taken
+/// back and answered again, what stands is still heard last. One of an ask
+/// of the worker's own says whose it was (`hub::for_earlier`), which stays
+/// however often it is told on, so the answer is found once undone.
+fn message_lines(of: &Teller, message: &QueuedMessage, lines: &mut Vec<String>) {
     let told: Vec<&str> = message.text.lines().filter_map(|l| l.strip_prefix("- ")).collect();
     let said: Vec<&str> = if told.is_empty() { vec![message.text.trim()] } else { told };
     for line in said {
         // One line each, however the hub wrote it.
         let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        let line = unwrapped(&line);
-        if !line.is_empty() && !hub::standing_line(scope, line) && !lines.iter().any(|had| had == line) {
-            lines.push(line.to_owned());
+        let told = unwrapped(&line);
+        if told.is_empty() || hub::standing_line(of.scope.as_ref(), told) {
+            continue;
         }
+        // One unwrapped was told to an earlier worker, of its own asks.
+        let told = if told.len() == line.len() && of.of_its_ask(told) { format!("{}{told}", hub::for_earlier(&of.id)) } else { told.to_owned() };
+        lines.retain(|had| *had != told);
+        lines.push(told);
     }
 }
 
@@ -298,20 +332,20 @@ pub(crate) fn retire_failed(ctx: &mut Ctx, mut row: Thread) -> R<Vec<(ToldAs, St
         && !row.helper_wait_indefinite
         && !queued(ctx, &row.id)?;
     if at_rest && !super::run::check_in_holds(ctx, &row)? && !helper_live(ctx, &row.id)? {
-        if let Some(groups) = hubs_lines(&row) {
+        if let Some(groups) = hubs_lines(ctx, &row)? {
             let id = row.id.clone();
             super::run::archive_idle_check_in(ctx, row, SUPERSEDED)?;
             return Ok(carried_each(&id, groups));
         }
     }
-    let scope = hub::worker_scope(&row);
+    let of = Teller::read(ctx, &row)?;
     let mut groups: Vec<Marked> = Vec::new();
     let mut taken = Vec::new();
     row.queued.retain(|message| {
         if !hubs_own(message) {
             return true;
         }
-        message_lines(scope.as_ref(), message, group_of(&mut groups, message));
+        message_lines(&of, message, group_of(&mut groups, message));
         taken.push(message.id.clone());
         false
     });
@@ -347,10 +381,16 @@ pub(crate) fn helper_live(ctx: &Ctx, parent: &ThreadId) -> R<bool> {
 pub(crate) const HELPER_LIVE: &str =
     "json_extract(body, '$.parent.thread') = ? AND json_extract(body, '$.parent.as') = 'helper' AND state != 'archived'";
 
+/// How a line told on from the worker `from` starts ([`carried`]), and so how
+/// one is known since (`hub::correct_told`).
+pub(crate) fn carried_from(from: &ThreadId) -> String {
+    format!("{CARRIED_FROM}{from}{CARRIED_SAID}")
+}
+
 /// The one line `lines` are told on in, from the worker `from`: at most
 /// [`CARRIED_MOST`] characters, marked where it was cut.
 fn carried(from: &ThreadId, lines: &[String]) -> String {
-    let said = format!("{CARRIED_FROM}{from}{CARRIED_SAID}{}", lines.join("; "));
+    let said = format!("{}{}", carried_from(from), lines.join("; "));
     if said.chars().count() <= CARRIED_MOST {
         return said;
     }
@@ -425,7 +465,7 @@ fn archive_idle(ctx: &mut Ctx, holds: &Holds, grace: Millis, carry_for: Millis, 
         if !idle(ctx, &row, grace)? || queued(ctx, &row.id)? {
             continue;
         }
-        let Some(groups) = hubs_lines(&row) else { continue };
+        let Some(groups) = hubs_lines(ctx, &row)? else { continue };
         let count: usize = groups.iter().map(|(_, lines)| lines.len()).sum();
         if holds.keep(ctx, &row)? {
             continue;
@@ -575,6 +615,32 @@ mod tests {
         assert_eq!(unwrapped("Stuck: the photos"), "Stuck: the photos");
         // Only a whole prefix is taken off.
         assert_eq!(unwrapped("Told to an earlier check-in (x"), "Told to an earlier check-in (x");
+    }
+
+    /// Lines told again count where they were told last, and one of the
+    /// worker's own ask says whose it is, once, however often it is told on.
+    #[test]
+    fn a_line_said_again_is_told_on_where_it_was_said_last() {
+        let of = |id: &str, asks: &[&str]| Teller { id: ThreadId::parse(id).unwrap(), scope: None, asks: asks.iter().map(|&a| a.to_owned()).collect() };
+        let message = |lines: &[&str]| -> QueuedMessage {
+            let text = format!("What happened:{}", lines.iter().map(|l| format!("\n- {l}")).collect::<String>());
+            serde_json::from_value(json!({ "id": "told:1", "text": text, "by": { "kind": "hub" }, "at": 0 })).unwrap()
+        };
+        let a = of("thr_01M9AY0THZ1VVE8GSQJFM0RH71", &["Ship it?"]);
+        let (yes, back) = ("The member answered your ask \u{201c}Ship it?\u{201d}:", "The member took back an answer to your ask \u{201c}Ship it?\u{201d}, which is open again:");
+        let bus = "The member answered your ask \u{201c}Book the bus?\u{201d}:";
+        let own = |line: &str| format!("{}{line}", hub::for_earlier(&a.id));
+        let mut lines = Vec::new();
+        message_lines(&a, &message(&["Closed: the flyers", yes, back, bus]), &mut lines);
+        message_lines(&a, &message(&["Closed: the flyers", yes]), &mut lines);
+        assert_eq!(lines, [own(back), bus.to_owned(), "Closed: the flyers".to_owned(), own(yes)], "of another's ask, it says nothing of whose");
+
+        // Told on by one that asked the same, it stays the first one's.
+        let b = of("thr_01M9FXH4PFWE2K5RFJWBD7XA8K", &["Ship it?"]);
+        let in_place = format!("An answer came {}", own(yes));
+        let mut again = Vec::new();
+        message_lines(&b, &message(&[&carried(&a.id, &lines), &in_place, yes]), &mut again);
+        assert_eq!(again, [lines.join("; "), in_place, format!("{}{yes}", hub::for_earlier(&b.id))]);
     }
 
     #[test]
