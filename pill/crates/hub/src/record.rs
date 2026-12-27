@@ -2646,7 +2646,7 @@ mod tests {
         wanted.back(&slow);
         wanted.ask(slow.clone());
         wanted.ask(other);
-        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [slow.clone()], "asked for again once it is back, the other still out");
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&slow), "asked for again once it is back, the other still out");
         // Nobody prepares any more: nothing is kept as on its way.
         wanted.back(&slow);
         drop(asked);
