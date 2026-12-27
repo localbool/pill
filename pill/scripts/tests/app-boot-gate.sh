@@ -16,7 +16,9 @@
 # only a worker imports, never), one whose such chunk is missing (its 404,
 # though the boot never asks for it), one whose such chunk never finishes
 # importing (the chunk it was on, and the errors before it, said), one that
-# reloads itself, and one stuck in a loop (its bounded reads, and the watchdog
+# reloads itself, one that assigns a name Object.prototype holds on a plain
+# object as it boots or in a chunk only an import() reaches (the gate freezes
+# the prototype, as the desktop app's web view does), and one stuck in a loop (its bounded reads, and the watchdog
 # killing Chrome's process group, its pid said); no dist, no index.html, no
 # Chrome, a bad flag: exit 2; run through a symlink it still checks. With
 # APP_BOOT_GATE_DIST=<a built client/app/dist>, the real app is gated too, and
@@ -135,6 +137,12 @@ printf '%s\n' 'const go = () => Aa(); go(); const Aa = () => 1; export { Aa };' 
 printf '%s\n' 'await new Promise(() => {}); export {};' >"$tmp/ondemandhang/assets/Zz-Abc123.js"
 mkdist "$tmp/reload" "$BOOT
 if (!sessionStorage.getItem(\"again\")) { sessionStorage.setItem(\"again\", \"1\"); location.reload(); }"
+# A name Object.prototype holds, assigned on a plain object: it throws only where the prototype is frozen.
+mkdist "$tmp/frozen" "const syntax = {}; syntax[\"constructor\"] = 1;
+$BOOT"
+mkdist "$tmp/frozenlazy" "$BOOT
+window.__held = () => import(\"./Held-Abc123.js\");"
+printf '%s\n' 'const names = {}; names.toString = () => "x"; export { names };' >"$tmp/frozenlazy/assets/Held-Abc123.js"
 mkdist "$tmp/hang" 'for (;;) {}'
 ln -s "$gate" "$tmp/gate-link.mjs"
 
@@ -244,6 +252,11 @@ says_not "  ... the page still answering" "$tmp/out" "the page stopped answering
 if jq -e '.ok == false and all(.results[]; (.chunkErrors | length) == 2 and (.unresponsive | not))' "$tmp/ondemandhang.json" >/dev/null 2>&1; then ok "  ... its JSON says so"; else bad "  ... its JSON says so: $(jq -c '[.results[] | {chunkErrors, unresponsive}]' "$tmp/ondemandhang.json" 2>/dev/null)"; fi
 exits "a page that reloads itself, with no error at all, fails (1)" 1 node "$gate" --dist "$tmp/reload" "${fast[@]}"
 says "  ... said" "$tmp/out" "the page loaded 1 more time(s) (a reload)"
+exits "a plain assignment to a name Object.prototype holds, as the app boots, fails (1)" 1 node "$gate" --dist "$tmp/frozen" "${fast[@]}"
+says "  ... said" "$tmp/out" "pageerror: TypeError: Cannot assign to read only property 'constructor'"
+exits "one in a chunk only an import() reaches fails (1)" 1 node "$gate" --dist "$tmp/frozenlazy" "${fast[@]}"
+says "  ... said" "$tmp/out" "chunk: /assets/Held-Abc123.js: TypeError: Cannot assign to read only property 'toString'"
+says_not "  ... though the app drew" "$tmp/out" "no window.__pill"
 SECONDS=0
 exits "a page stuck in a loop fails (1), its reads bounded" 1 node "$gate" --dist "$tmp/hang" --timeout-ms 5000 --settle-ms 500
 t=$SECONDS

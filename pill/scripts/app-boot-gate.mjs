@@ -21,14 +21,20 @@
 // and, through the page's network going quiet (`networkidle`, bounded) and a further --settle-ms after that, the page
 // had no uncaught error (`pageerror`), no `console.error`, no request of its own that failed or answered 400 or more,
 // no `vite:preloadError` (a lazy chunk that would not load or threw as it evaluated: under the tests App.tsx loads
-// every screen's chunk as it starts and swallows a failure, and main.tsx reloads the page once for it, silently; the
-// gate logs each as a console.error), and was never loaded a second time (a reload, main.tsx's or any other). Then
-// every chunk the page's own module graph reaches only through a dynamic `import()` (a screen, a viewer, a language:
-// the ones a person opens on demand, which the boot itself never evaluates; never a worker's script, nor a chunk only
-// a worker imports, which run in a worker and never in the page) is imported in the page, and none may throw as it
-// evaluates (a TDZ in an import cycle) or fail to load. A sweep that does not finish names the chunk it was on. A page
-// that stops answering (a renderer stuck in a loop) fails too: every read of it is bounded, and a watchdog
-// (--watchdog-ms, by default the sum of every bound) kills Chrome and fails the run whatever is still waiting.
+// every screen's chunk as it starts and swallows a failure; main.tsx reloads the page once, silently, for one that did
+// not load, and leaves one that threw, saying it in the console; the gate logs each as a console.error), and was never
+// loaded a second time (a reload, main.tsx's or any other). Then every chunk the page's own module graph reaches only
+// through a dynamic `import()` (a screen, a viewer, a language: the ones a person opens on demand, which the boot itself
+// never evaluates; never a worker's script, nor a chunk only a worker imports, which run in a worker and never in the
+// page) is imported in the page, and none may throw as it evaluates (a TDZ in an import cycle) or fail to load. A sweep
+// that does not finish names the chunk it was on. A page that stops answering (a renderer stuck in a loop) fails too:
+// every read of it is bounded, and a watchdog (--watchdog-ms, by default the sum of every bound) kills Chrome and fails
+// the run whatever is still waiting.
+//
+// All of it runs with `Object.prototype` frozen in every document before its first script, as the desktop app's web view
+// has it (`"freezePrototype": true` in pill/desktop/tauri.conf.json). A plain assignment to a name it holds
+// (`o.constructor = …`) throws there, so a build that makes one as it loads fails.
+//
 // Prints one line per viewport and a verdict; --json writes the same as JSON. Exit 0: booted; 1: did not boot (or
 // the watchdog fired); 2: could not check (usage, no dist, no Chrome).
 
@@ -300,10 +306,12 @@ export async function bootOnce(browser, origin, vp, { timeoutMs, settleMs, lazy 
   const requested = new Set();
   const context = await browser.newContext({ viewport: vp.viewport, deviceScaleFactor: vp.deviceScaleFactor, isMobile: vp.isMobile, hasTouch: vp.hasTouch });
   try {
-    // Before any of the page's own scripts, in every document it loads: the tests' hooks, and a lazy chunk that would
-    // not load or threw as it evaluated (Vite's `__vitePreload` says so as `vite:preloadError`, which main.tsx meets
-    // with a silent reload and App.tsx's screen preloading swallows) said as a console.error, so it fails the gate.
+    // Before any of the page's own scripts, in every document it loads: the prototype frozen as the desktop app's web
+    // view freezes it, the tests' hooks, and a lazy chunk that would not load or threw as it evaluated (Vite's
+    // `__vitePreload` says so as `vite:preloadError`; main.tsx meets the first with a silent reload and only says the
+    // second in the console, and App.tsx's screen preloading swallows both) said as a console.error, so it fails the gate.
     await context.addInitScript(() => {
+      Object.freeze(Object.prototype);
       globalThis.__PILL_TEST__ = true;
       addEventListener("vite:preloadError", (e) => {
         const p = e.payload;

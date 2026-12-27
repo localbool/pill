@@ -397,9 +397,10 @@ license and copyright notice are retained at
 The pill.dev web client (`pill/client/app`) bundles [Mermaid](https://github.com/mermaid-js/mermaid)
 12.3.0 (MIT) and its dependencies, pinned in `pill/client/app/package-lock.json`,
 to draw ```` ```mermaid ```` diagrams on wiki pages. Mermaid's own standalone
-bundle (`mermaid/dist/mermaid.min.js`, unmodified) is carried as text in one
-chunk of its own, loaded from the app's own files only when a page has a
-diagram, and run only inside a hidden sandboxed frame: a `srcdoc` page with
+bundle (`mermaid/dist/mermaid.min.js`), changed by the app's build as said
+below, is carried as text in one chunk of its own, loaded from the app's own
+files only when a page has a diagram, and run only inside a hidden sandboxed
+frame: a `srcdoc` page with
 `sandbox="allow-scripts"` and no same-origin, so it has an opaque origin and no
 reach into the app, and with a Content-Security-Policy of its own that allows
 nothing but its own two inline scripts (by a nonce of each frame's own), inline
@@ -411,6 +412,15 @@ elsewhere is not drawn (its source is shown), the settings a diagram could
 change for itself are locked, and the SVG the frame sends back is cleaned and
 shown as an `<img>` from a `data:` address
 (`pill/client/app/src/wiki/diagram.ts`, `pill/client/app/src/wiki/Mermaid.tsx`).
+
+The app's build changes that bundle so that it runs where `Object.prototype` is
+frozen, as the desktop app has it: an assignment to a name `Object.prototype`
+holds (`toString`, `valueOf`, `constructor` and the like) first gives the object
+a property of its own, and `Object.assign` is replaced by a function that does
+the same. Both go through small helper functions put at the start of the
+bundle; nothing else in it is changed. The changes and the helpers are made by
+`ownTargets` in `pill/client/app/vite.config.ts`, in
+[pill-tech/pill](https://github.com/pill-tech/pill).
 
 That bundle holds Mermaid's dependencies built in (among them DOMPurify, the
 ELK layout engine, khroma and KaTeX). Each keeps its own license; most are MIT,
@@ -424,21 +434,29 @@ In particular:
   ([fabiospampinato/khroma](https://github.com/fabiospampinato/khroma)); its
   npm package declares no `license` field, but its repository's license is MIT.
 - elkjs, the graph layout engine built into Mermaid's standalone bundle, is
-  used unmodified under the Eclipse Public License 2.0 (it is dual-licensed
-  EPL-2.0 / GPL-3.0-or-later). The bundle names no ELK version of its own:
-  Mermaid 12.3.0 asks for `elkjs ^0.12.0`, and its own release lockfile
+  used under the Eclipse Public License 2.0 (it is dual-licensed
+  EPL-2.0 / GPL-3.0-or-later). The build's changes above touch it in two places,
+  given here as in its published package: the assignment to `_.toString` at
+  `lib/elk-worker.js` line 161, and `Object.assign({}, options)` at `lib/main.js`
+  line 35. The source of those changes is `ownTargets` and the helpers beside it
+  in `pill/client/app/vite.config.ts`, in
+  [pill-tech/pill](https://github.com/pill-tech/pill), which are available under
+  the Eclipse Public License 2.0 as well as that repository's own license. The
+  bundle names no ELK version of its own: Mermaid 12.3.0 asks for
+  `elkjs ^0.12.0`, and its own release lockfile
   (`pnpm-lock.yaml` at the tag `mermaid@12.3.0` of
   [mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)) pins elkjs
   0.12.0, the version its bundle was built from. (The app's own lockfile
   resolves elkjs 0.12.2 for Mermaid's module build, which the app does not
-  ship.) Its source code is available at
+  ship.) The source code of elkjs as its authors publish it is available at
   [kieler/elkjs](https://github.com/kieler/elkjs) (tag `0.12.0`) and in the
   published package `https://registry.npmjs.org/elkjs/-/elkjs-0.12.0.tgz`; the
   license text ships with the app as `licenses/EPL-2.0.txt`, and is at
-  <https://www.eclipse.org/legal/epl-2.0/> and in that package's `LICENSE.md`. The Mermaid chunk carries Mermaid's bundle as
-  published, with the license comments that bundle keeps; this notice, Mermaid's
-  release lockfile and the app's pinned lockfile say where each dependency's
-  source and license are.
+  <https://www.eclipse.org/legal/epl-2.0/> and in that package's `LICENSE.md`.
+
+The Mermaid chunk keeps the license comments Mermaid's bundle has; this
+notice, Mermaid's release lockfile and the app's pinned lockfile say where each
+dependency's source and license are.
 
 ## libheif in the pill.dev web client
 

@@ -186,11 +186,15 @@ watchResume();
  * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop. Only
  * when a reload loses nothing and lands somewhere: words typed and not kept, a hold (`unsaved.ts`), commands not yet
  * answered, or no network, and the import fails as it is and "Update ready" offers the reload instead. A chunk that came
- * and threw as it was evaluated is not this: a reload would bring the same one, so its error is left to whoever asked.
+ * and threw as it was evaluated is not this: a reload would bring the same one, so its error is left to whoever asked,
+ * and said in the console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
  */
 const RELOADED = "pill.chunk-reload";
 window.addEventListener("vite:preloadError", (e) => {
-  if (!isChunkLoadError(e.payload)) return;
+  if (!isChunkLoadError(e.payload)) {
+    console.error(e.payload);
+    return;
+  }
   const last = Number(sessionStorage.getItem(RELOADED) ?? 0);
   if (Date.now() - last < 60_000) return;
   if (unsaved() || (status()?.waiting ?? 0) > 0 || !navigator.onLine) {

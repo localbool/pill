@@ -77,6 +77,16 @@ test("THIRD_PARTY_NOTICES.md has the NOTICE of every Apache-2.0 package shipped,
   for (const name of ["@pierre/highlights", "@pierre/theme", "@pierre/trees", "@pierre/words"]) assert.ok(seen.includes(name), `${name} has its NOTICE`);
 });
 
+test("THIRD_PARTY_NOTICES.md says the build changes Mermaid's bundle, elkjs in it too, and where those changes are", () => {
+  const section = /\n## Mermaid in the pill\.dev web client\n([^]*?)\n## /.exec(text("THIRD_PARTY_NOTICES.md"))?.[1].replace(/\s+/g, " ") ?? "";
+  assert.doesNotMatch(section, /unmodified|as published/i);
+  assert.match(section, /`ownTargets` in `pill\/client\/app\/vite\.config\.ts`/);
+  assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /export function ownTargets\(/, "the function it names");
+  // EPL-2.0 section 3.1(a): the source of elkjs as shipped, its changes with it.
+  const elk = /- elkjs, [^]*/.exec(section)?.[0] ?? "";
+  for (const said of ["`lib/elk-worker.js` line 161", "`lib/main.js` line 35", "available under the Eclipse Public License 2.0"]) assert.ok(elk.includes(said), said);
+});
+
 test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives it", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
   const given = readFileSync(join(APP, "node_modules/@ironcalc/wasm-xlsx/THIRD-PARTY-NOTICES.md"), "utf8");
   const notice = /### Unicode CLDR locale data\n[^]*?```text\n([^]*?)\n```/.exec(given)?.[1];
