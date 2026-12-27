@@ -98,6 +98,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use pill_proto::ThreadId;
+use pill_proto::tool_run::reads_from_folder;
 use pill_proto::board::{CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::wire::{CancelToolCall, NodeFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec};
 use serde_json::{Value, json};
@@ -181,7 +182,7 @@ const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(360);
 const UPLOAD_MANY_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// The tools waited for [`UPLOAD_MANY_FROM_FOLDER_WAIT`] when they name a
 /// file to be read.
-const UPLOADS_MANY: &[&str] = &["thread_send_attached", "ask_raise"];
+const UPLOADS_MANY: &[&str] = &["thread_send_attached", "ask_raise", "ask_update"];
 /// The git tools the hub long-polls (its `long_poll`): each may run git for
 /// up to [`GIT_HANDOFF_WAIT`] in the hub. `git_remote_refs` has a wait of
 /// its own ([`GIT_REMOTE_REFS_WAIT`]); `branch_list`, a read of the hub's
@@ -1874,78 +1875,6 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
     }
 }
 
-/// Whether the hub reads (or writes) a file where the thread runs for a call
-/// of `tool` with `arguments`, a piece at a time. The
-/// hub judges which calls to let in as long alike (its
-/// `tools::reads_from_folder`, said again here as the node does not depend on
-/// the hub: change both).
-/// Content given inline, or a file the hub keeps already, is no such call.
-///
-/// What the arguments cannot tell is taken as one: a `deliverable_commit`
-/// onto a `deliverable` there already, inline too, may read and write back
-/// that machine's file; `deliverable_commit_revision`, and a
-/// `deliverable_register` of a `deliverable`, read a machine's file again to
-/// keep what it holds (the hub's `deliverables::warm_node_snapshot`); and a
-/// `thread_send_attached` file with a `node` may be on the thread's own
-/// sandbox.
-fn reads_from_folder(tool: &str, arguments: &Value) -> bool {
-    let named = |field: &str| arguments.get(field).is_some_and(is_named);
-    // `field` of the object at `within`.
-    let named_in = |within: &str, field: &str| arguments.get(within).is_some_and(|value| as_read(value).get(field).is_some_and(is_named));
-    match tool {
-        "wiki_asset_upload" => named("path"),
-        "media_render_update" => named("output_file_path"),
-        "sidebar_page_upsert" => named("path") || named_in("custom_icon", "path"),
-        "deliverable_commit" => named("file_path") || named("deliverable"),
-        "deliverable_register" => named("deliverable") || named_in("source", "path"),
-        "deliverable_commit_revision" => true,
-        "thread_send_attached" => {
-            let file = |file: &Value| as_read(file).get("path").is_some_and(is_named);
-            let listed = arguments.get("files").is_some_and(|files| as_read(files).as_array().is_some_and(|files| files.iter().any(file)));
-            let inline = |text: &str| pill_proto::attach::inline_chips(text).iter().any(|inline| matches!(inline.chip, pill_proto::attach::Chip::File { .. }));
-            listed || arguments.get("text").and_then(Value::as_str).is_some_and(inline)
-        }
-        "ask_raise" => ["blocks", "parts", "attachments"].iter().any(|field| arguments.get(field).is_some_and(shows_a_file)),
-        _ => false,
-    }
-}
-
-/// Whether a field names something: absent, `null` or blank is none.
-fn is_named(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| !text.trim().is_empty())
-}
-
-/// An object or a list, read from its JSON text where a harness sent it so
-/// (as the hub's `tool_args::coerced` reads it).
-fn as_read(value: &Value) -> std::borrow::Cow<'_, Value> {
-    use std::borrow::Cow;
-    match value {
-        Value::String(text) if text.trim_start().starts_with(['{', '[']) => serde_json::from_str(text).map_or(Cow::Borrowed(value), Cow::Owned),
-        _ => Cow::Borrowed(value),
-    }
-}
-
-/// Whether an ask's `blocks`, `parts` or `attachments` name a file where its
-/// thread runs, in each place `pill_proto::command::AskFilesMut` finds one:
-/// a picture's `src`, a small page's `path` (with no `html`), the `at` of a
-/// picture or a file it brings (a bare `att_…` is one the hub keeps).
-fn shows_a_file(value: &Value) -> bool {
-    use pill_proto::command::names_thread_file;
-    match as_read(value).as_ref() {
-        Value::Array(items) => items.iter().any(shows_a_file),
-        Value::Object(fields) => {
-            let file = |field: &str| fields.get(field).and_then(Value::as_str).filter(|at| names_thread_file(at));
-            let shown = match fields.get("kind").and_then(Value::as_str) {
-                Some("html_view") => file("path").is_some() && !fields.get("html").is_some_and(is_named),
-                Some("picture" | "file") => file("at").is_some_and(|at| pill_proto::AttachmentId::parse(at.trim()).is_err()),
-                _ => file("src").is_some(),
-            };
-            shown || ["blocks", "spec", "options", "items", "block"].iter().any(|within| fields.get(*within).is_some_and(shows_a_file))
-        }
-        _ => false,
-    }
-}
-
 /// How long the hub may take over an `integration_exec`: its `timeout_s`
 /// (120 s when not said), held to 1 s to 600 s as the hub holds it, and
 /// the hub's own wait for the machine that runs it past that. Its output
@@ -3221,55 +3150,27 @@ mod tests {
         }
     }
 
-    /// Calls whose file the hub reads where the thread runs, and calls of
-    /// the same tools that name none: the same table in the hub's tests
-    /// (`tools::folder_reads`), so the two judge alike.
+    /// A few calls whose file the hub reads where the thread runs, and calls
+    /// of the same tools that name none: the whole table is beside
+    /// `pill_proto::tool_run::reads_from_folder`, which judges them.
     fn folder_reads() -> Vec<(&'static str, Value, bool)> {
-        let file = "/w/shots/a.png";
-        let kept = "att_01JD0000000000000000000001";
-        let del = "del_01JD0000000000000000000001";
-        let node = "nod_01JD0000000000000000000001";
         let media = |src: &str| json!({ "kind": "media", "src": src });
         vec![
             ("wiki_asset_upload", json!({ "path": "shots/a.png" }), true),
-            ("wiki_asset_upload", json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png" }), false),
             ("wiki_asset_upload", json!({ "data_base64": "iVBORw0KGgo=", "filename": "a.png", "path": null }), false),
-            ("wiki_asset_upload", json!({ "attachment": kept, "path": " " }), false),
-            ("wiki_asset_upload", json!({}), false),
-            ("media_render_update", json!({ "render": "rnd_1", "state": "succeeded", "output_file_path": file }), true),
-            ("media_render_update", json!({ "render": "rnd_1", "state": "succeeded", "output_bytes_base64": "AAAA", "output_file_path": "" }), false),
-            ("media_render_update", json!({ "render": "rnd_1", "state": "running", "output_file_path": null }), false),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "path": "view/index.html" }), true),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "html": "<p>1</p>", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "html": "<p>1</p>", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
-            ("sidebar_page_upsert", json!({ "title": "Prices", "html": "<p>1</p>", "path": "", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
-            ("deliverable_commit", json!({ "name": "a", "media_type": "image/png", "summary": "s", "file_path": file }), true),
-            ("deliverable_commit", json!({ "deliverable": del, "summary": "s", "text": "a" }), true),
-            ("deliverable_commit", json!({ "name": "a", "media_type": "text/plain", "summary": "s", "text": "a", "file_path": null }), false),
-            ("deliverable_commit", json!({ "name": "a", "media_type": "image/png", "summary": "s", "bytes_base64": "AAAA", "deliverable": null }), false),
-            ("deliverable_register", json!({ "name": "a", "source": { "kind": "node", "node": node, "path": file } }), true),
-            ("deliverable_register", json!({ "name": "a", "source": json!({ "kind": "node", "node": node, "path": file }).to_string() }), true),
-            ("deliverable_register", json!({ "deliverable": del, "outcome": "out_1" }), true),
-            ("deliverable_register", json!({ "name": "a", "source": { "kind": "artifact", "attachment": kept } }), false),
-            ("deliverable_register", json!({ "name": "a", "source": null, "deliverable": "" }), false),
-            ("deliverable_commit_revision", json!({ "deliverable": del, "content_ref": { "kind": "attachment", "attachment": kept } }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "files": [{ "path": file }] }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "files": json!([{ "path": file }]).to_string() }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") }), true),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": format!("See [[pill:att:{kept}:a.png]]"), "files": [], "attachments": [kept] }), false),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": null }), false),
-            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [{ "path": "" }] }), false),
-            ("ask_raise", json!({ "title": "t", "blocks": [media(file)] }), true),
-            ("ask_raise", json!({ "title": "t", "blocks": json!([media(file)]).to_string() }), true),
-            ("ask_raise", json!({ "title": "t", "blocks": [{ "kind": "gallery", "items": [media("https://pill.dev/a.png"), media(file)] }] }), true),
-            ("ask_raise", json!({ "title": "t", "blocks": [{ "kind": "compare", "items": [{ "label": "a", "block": media(file) }] }] }), true),
-            ("ask_raise", json!({ "title": "t", "parts": [{ "kind": "choice", "options": [{ "id": "a", "blocks": [{ "kind": "html_view", "path": "a.html" }] }] }] }), true),
-            ("ask_raise", json!({ "title": "t", "parts": [{ "spec": { "kind": "choice", "options": [{ "id": "a", "blocks": [media(file)] }] } }] }), true),
-            ("ask_raise", json!({ "title": "t", "attachments": [{ "kind": "file", "at": "report.pdf" }] }), true),
-            ("ask_raise", json!({ "title": "t", "attachments": [{ "kind": "picture", "at": kept }, { "kind": "file", "at": format!("pill-att://{kept}") }, { "kind": "link", "at": file }] }), false),
-            ("ask_raise", json!({ "title": "t", "blocks": [media("sha256:00"), { "kind": "html_view", "html": "<p>1</p>" }, { "kind": "diff", "path": "src/a.rs", "patch": "x" }] }), false),
-            ("ask_raise", json!({ "title": "t", "parts": [{ "kind": "approve" }], "blocks": [], "attachments": null }), false),
-            ("deliverable_pin", json!({ "path": file }), false),
+            ("thread_send_attached", json!({ "thread": "thr_1", "files": [{ "path": "/w/a.png" }] }), true),
+            ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [] }), false),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("/w/a.png")] }), true),
+            ("ask_raise", json!({ "title": "t", "blocks": [media("sha256:00")] }), false),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("/w/a.png")] }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "add_parts": json!([{ "kind": "choice", "options": [{ "id": "a", "blocks": [media("/w/a.png")] }] }]).to_string() }), true),
+            ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("sha256:00")], "replace_parts": [] }), false),
+            ("deliverable_commit_revision", json!({}), true),
+            ("deliverable_patch", json!({ "deliverable": "del_1" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
+            ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
         ]
     }
 
@@ -3291,7 +3192,7 @@ mod tests {
         assert!(UPLOAD_FROM_FOLDER_WAIT > secs(20 * pieces(16 << 20)), "past the hub's reads of the largest file");
         assert!(UPLOAD_MANY_FROM_FOLDER_WAIT > secs(20 * (pieces(pill_proto::attach::UPLOAD_MOST) + 1)), "past the hub's reads of the largest file");
         for (tool, args, reads) in folder_reads() {
-            let floor = if ["thread_send_attached", "ask_raise"].contains(&tool) { many } else { one };
+            let floor = if ["thread_send_attached", "ask_raise", "ask_update"].contains(&tool) { many } else { one };
             let held = if reads { floor } else { settings };
             assert_eq!(wait_for(tool, &args, settings), held, "{tool} {args}");
             assert_eq!(wait_for(tool, &args, secs(900)), secs(900), "{tool} {args}: a longer setting still wins");
