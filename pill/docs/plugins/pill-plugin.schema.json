@@ -6157,6 +6157,7 @@
           "accepted_exit_codes",
           "empty_stdout",
           "items_key_field",
+          "missing_items_empty",
           "field_allowlist",
           "emit_removed",
           "json_args",
@@ -6333,6 +6334,11 @@
           "maxLength": 256,
           "pattern": "^[A-Za-z0-9_-]+$",
           "description": "With `diff_fields`: `items_path` holds an object whose values are the items, each given its key under this name (`tailscale status`'s `Peer`). Needs `items_path` and `dedupe_key`."
+        },
+        "missing_items_empty": {
+          "type": "boolean",
+          "default": false,
+          "description": "With `items_path`: `true` where an answer with nothing to list leaves the last part of that path out (Search Console's `rows`). It is then read as an empty list. Left out, a missing path fails the poll, which is how one written wrong is found. With `diff_fields` it needs `dedupe_key`."
         },
         "field_allowlist": {
           "type": "array",
@@ -6527,6 +6533,7 @@
               "empty_stdout": false,
               "json_args": false,
               "items_key_field": false,
+              "missing_items_empty": false,
               "emit_removed": false
             }
           }
@@ -6587,6 +6594,46 @@
             "required": [
               "items_path"
             ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "missing_items_empty": {
+                "const": true
+              }
+            },
+            "required": [
+              "missing_items_empty"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "items_path": true
+            },
+            "required": [
+              "items_path"
+            ],
+            "if": {
+              "type": "object",
+              "properties": {
+                "diff_fields": true
+              },
+              "required": [
+                "diff_fields"
+              ]
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "dedupe_key": true
+              },
+              "required": [
+                "dedupe_key"
+              ]
+            }
           }
         }
       ]

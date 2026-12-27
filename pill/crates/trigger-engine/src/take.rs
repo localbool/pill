@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pill_proto::integrations_exec::{
-    allowed_fields, check_tool_params, check_trigger_params, field_allowed, fill_tool_args, fill_trigger_args, text_reads_cursor, tool_args_params, trigger_items_path_ok, whole_value_pattern, EscapeOptions, IntegrationRunOutput, MCP_TOOL_NAME_MOST,
+    allowed_fields, check_tool_params, check_trigger_params, field_allowed, fill_tool_args, fill_trigger_args, text_reads_cursor, tool_args_params, trigger_items_path_ok, whole_value_pattern, EscapeOptions, IntegrationRunOutput, TriggerOrder, MCP_TOOL_NAME_MOST,
 };
 use pill_proto::wire::IntegrationTriggerRun;
-use pill_proto::{dedupe_id, json_path, normalize_trigger_event, Millis, NormalizedTriggerEvent, TriggerRunKind, ROUTINE_PAYLOAD_MAX, TRIGGER_FIELDS_MAX, TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_KEY_MAX};
+use pill_proto::{dedupe_id, is_composite_key, json_path, normalize_trigger_event, Millis, NormalizedTriggerEvent, TriggerRunKind, ROUTINE_PAYLOAD_MAX, TRIGGER_FIELDS_MAX, TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_KEY_MAX};
 use sha2::{Digest, Sha256};
 
 use crate::read::{at_items_path, keyed, poll_stdout, PollMiss};
@@ -114,6 +114,9 @@ fn check_how(run: &IntegrationTriggerRun) -> Result<(), String> {
     }
     if how.items_key_field.is_some() && run.items_path.is_none() {
         return Err("items_key_field names the keys of the map at items_path".into());
+    }
+    if how.missing_items_empty && (!run.kind.polls() || run.items_path.is_none() || (!run.diff_fields.is_empty() && run.dedupe_key.is_none())) {
+        return Err("missing_items_empty goes with a poll's list at items_path, told apart by dedupe_key where its state is watched".into());
     }
     let keys = run.dedupe_key.iter().flat_map(|key| key.split(pill_proto::TRIGGER_KEY_PARTS)).chain(run.cursor_field.as_deref());
     match keys.chain(run.diff_fields.iter().map(String::as_str)).find(|field| !field_allowed(&how.field_allowlist, field)) {
@@ -226,6 +229,12 @@ pub fn pages_by_cursor(run: &IntegrationTriggerRun) -> bool {
     }
 }
 
+/// Whether a trigger reads the same newest page each time. One item gone from
+/// it, another slides onto its end that was there all along.
+fn page_slides(run: &IntegrationTriggerRun) -> bool {
+    run.order == TriggerOrder::NewestFirst && !pages_by_cursor(run)
+}
+
 /// An item with only what its manifest lets be read of it
 /// (`field_allowlist`): taken before its id, its cursor or its state is, so
 /// nothing else of it is ever kept or passed on.
@@ -237,40 +246,84 @@ fn readable(run: &IntegrationTriggerRun, item: serde_json::Value) -> serde_json:
 /// before (each one JSON line, [`NormalizedTriggerEvent::line`]), with the
 /// cursor moved to the last that says one. While it catches up
 /// ([`Taking::Priming`]) nothing is passed on, and it is caught up once a
-/// run finds nothing it had not seen (or `settle`). An event the routine's
+/// run finds nothing it had not seen (or `settle`), or read a page listed
+/// newest first whole: past its newest there is no more to catch up on, and
+/// what comes meanwhile would be taken for the past. An event the routine's
 /// filter does not match is noted as seen all the same, and not passed on.
 /// Whether it is caught up now comes back with the lines.
+///
+/// Of the newest page read whole each time (`newest_first` and no `{cursor}`),
+/// what is older than everything on it seen before, just as it is now, slid on
+/// as another item left: noted, and not passed on. Not where the page lists
+/// more than it did, for then nothing had to leave; nor one known by its id,
+/// which is passed on for what changed of it. That one says nothing of those
+/// below it: on a list by last update it jumped over what is new. With nothing
+/// on the page as it was there is no telling, and all of it is passed on: an
+/// old item told once too often is noise, and a new one never told is lost.
 pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, items: Vec<serde_json::Value>, taking: Taking, now: Millis) -> Result<(Vec<String>, bool), String> {
-    let mut lines = Vec::new();
+    // Each with whether its item was known by its id already.
+    let mut lines: Vec<(bool, String)> = Vec::new();
     let mut fresh: Vec<String> = Vec::new();
     let mut again: Vec<String> = Vec::new();
     let mut cursor: Option<String> = None;
     let opts = cursor_options(run);
-    for item in items.into_iter().take(TRIGGER_ITEMS_PER_POLL_MAX) {
-        let item = readable(run, item);
-        let event = normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, run.cursor_field.as_deref(), run.dedupe_key.as_deref(), item, now);
+    let listed = items.len();
+    let slides = page_slides(run);
+    let guarded = slides && taking == Taking::Live && store.page_was(key)?.is_none_or(|was| listed <= was);
+    let composite = run.dedupe_key.as_deref().is_some_and(is_composite_key);
+    // Whether anything seen before is on the page so far, from its oldest.
+    let mut met_seen = false;
+    let event_of = |item: serde_json::Value| normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, run.cursor_field.as_deref(), run.dedupe_key.as_deref(), readable(run, item), now);
+    let mut items = items.into_iter();
+    for item in items.by_ref().take(TRIGGER_ITEMS_PER_POLL_MAX) {
+        let event = event_of(item);
         if let Some(at) = event.cursor.as_deref().filter(|c| cursor_ok(c, opts)) {
             cursor = Some(at.to_owned());
         }
         let known = seen_key(&event);
-        if fresh.contains(&known) || store.is_seen(key, &known)? {
+        let seen = store.is_seen(key, &known)?;
+        if guarded && !met_seen && seen {
+            met_seen = true;
+            lines.retain(|(by_id, _)| *by_id);
+        }
+        if seen || fresh.contains(&known) {
             again.push(known);
             continue;
         }
         fresh.push(known);
         if wanted(run, &event) {
-            lines.push(event.line_keeping(&run.keep_fields));
+            let by_id = guarded && !met_seen && composite && knows_its_id(store, key, &event)?;
+            lines.push((by_id, event.line_keeping(&run.keep_fields)));
+        }
+    }
+    // Past what one poll reads, only whether anything seen is there is asked.
+    while guarded && !met_seen && lines.iter().any(|(by_id, _)| !by_id) {
+        let Some(event) = items.next().map(event_of) else { break };
+        if store.is_seen(key, &seen_key(&event))? {
+            met_seen = true;
+            lines.retain(|(by_id, _)| *by_id);
         }
     }
     let caught_up = match taking {
         Taking::Live => true,
-        Taking::Priming { settle } => settle || fresh.is_empty(),
+        Taking::Priming { settle } => settle || fresh.is_empty() || (run.order == TriggerOrder::NewestFirst && cursor.is_some() && listed <= TRIGGER_ITEMS_PER_POLL_MAX),
     };
     store.record(key, cursor.as_deref(), &fresh, caught_up, now)?;
+    if slides {
+        store.note_page(key, listed)?;
+    }
     if run.how.is_bound() {
         store.read_again(key, Kept::Seen, &again.iter().map(String::as_str).collect::<Vec<_>>(), now)?;
     }
-    Ok((if taking == Taking::Live { lines } else { Vec::new() }, caught_up))
+    Ok((if taking == Taking::Live { lines.into_iter().map(|(_, line)| line).collect() } else { Vec::new() }, caught_up))
+}
+
+/// Whether an event known by several fields is of an item noted before, under
+/// others of them (`id+status`: the same run, once it ended). Its id is the
+/// first of them.
+fn knows_its_id(store: &TriggerStore, key: &TriggerKey, event: &NormalizedTriggerEvent) -> Result<bool, String> {
+    let Some((id, _)) = event.item_id.as_deref().and_then(|id| id.split_once('\u{1f}')) else { return Ok(false) };
+    store.knows_id(key, id)
 }
 
 // -------------------------------------------------------- a change of state
@@ -315,7 +368,12 @@ pub(crate) fn state_in(printed: serde_json::Value, run: &IntegrationTriggerRun) 
     let state = match run.items_path.as_deref() {
         None => printed,
         Some(path) => {
-            let items = at_items_path(printed, path).map_err(PollMiss::Failed)?;
+            // An empty list, or a map with nothing in it.
+            let left_out = run.how.missing_items_empty && run.how.items_key_field.is_some();
+            let items = match at_items_path(printed, path, run.how.missing_items_empty).map_err(PollMiss::Failed)? {
+                serde_json::Value::Array(items) if left_out && items.is_empty() => serde_json::Value::Null,
+                items => items,
+            };
             match run.how.items_key_field.as_deref() {
                 Some(name) => keyed(items, path, name).map_err(PollMiss::Failed)?,
                 None => items,
@@ -345,6 +403,12 @@ pub(crate) fn state_in(printed: serde_json::Value, run: &IntegrationTriggerRun) 
 /// Where the list holds only the newest (`emit_removed: false`), one that
 /// went off it is no event and stays known, the longest unchanged forgotten
 /// first past [`TRIGGER_SNAPSHOTS_MAX`]: back on the list, it is no new one.
+/// One thing must have one of the watched fields: with none of them, its
+/// program or server answers in another shape, and it would be taken for
+/// unchanged from then on. The poll fails, and changes nothing. So does a
+/// list's where one of its items had such a field when it was last read, and
+/// nothing on the list has any now; one that never had them still tells what
+/// is added and removed.
 /// More changes than one poll passes on ([`TRIGGER_ITEMS_PER_POLL_MAX`])
 /// are found again by the next. A change the routine's filter does not
 /// match is kept all the same, and not passed on.
@@ -369,6 +433,8 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
     let mut things: Vec<(String, Option<String>, serde_json::Value)> = Vec::new();
     let mut present = BTreeSet::new();
     let listed = matches!(read, StateRead::Many(_));
+    // One thing with nothing in it is nothing now, as null is.
+    let nothing_now = matches!(&read, StateRead::One(state) if state.is_null() || state.as_object().is_some_and(serde_json::Map::is_empty));
     match read {
         StateRead::Nothing => return Ok(Vec::new()),
         StateRead::One(state) => {
@@ -391,6 +457,13 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
                 }
             }
         }
+    }
+    // Asked of a list only of what is still on it: an item that had one and is
+    // gone says nothing of the rest.
+    let had_one = |known: &String| before.get(known).is_some_and(|fields| fields.values().any(|value| !value.is_null()));
+    let watchable = if listed { things.iter().any(|(known, _, _)| had_one(known)) } else { !nothing_now };
+    if watchable && !things.iter().any(|(_, _, state)| run.diff_fields.iter().any(|field| is_there(state, field))) {
+        return Err(format!("nothing the poll printed has any of the fields it watches ({}): it may answer in another shape now, and no change would be seen", run.diff_fields.join(", ")));
     }
     let watched: Vec<WatchedFields> = things.iter().map(|(_, _, state)| run.diff_fields.iter().map(|field| (field.clone(), json_path(state, field).cloned().unwrap_or_default())).collect()).collect();
     let mut lines = Vec::new();
@@ -450,6 +523,13 @@ pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
         store.read_again(key, Kept::States, &present.iter().map(String::as_str).collect::<Vec<_>>(), now)?;
     }
     Ok(lines)
+}
+
+/// Whether a thing says anything at `path`: a value, or null there or on the
+/// way (`{"ride": null}` says there is no `ride.status`).
+fn is_there(state: &serde_json::Value, path: &str) -> bool {
+    let mut above = path.match_indices('.').map(|(at, _)| &path[..at]);
+    json_path(state, path).is_some() || above.any(|above| json_path(state, above).is_some_and(serde_json::Value::is_null))
 }
 
 /// Watched fields as they read back once kept: written as JSON and read

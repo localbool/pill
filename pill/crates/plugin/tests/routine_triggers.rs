@@ -691,6 +691,34 @@ fn how_a_triggers_answer_is_read_is_the_manifests_to_say_and_only_where_it_means
     assert!(tool.contains("is a poll trigger's alone"), "{tool}");
 }
 
+/// A list an answer leaves out when it is empty (Wave 1D-B): said only of a
+/// poll's list, and never unless the manifest does.
+#[test]
+fn a_list_left_out_when_it_is_empty_is_the_manifests_to_say() {
+    let state = |over: Value| {
+        narrowed(|t| {
+            *t = json!({ "kind": "poll", "id": "x.changed", "name": "X", "command_args": ["run", "list"], "poll_interval_secs": 60, "dedupe_key": "id", "diff_fields": ["status"] });
+            for (key, value) in over.as_object().unwrap() {
+                if value.is_null() { t.as_object_mut().unwrap().remove(key); } else { t[key.as_str()] = value.clone(); }
+            }
+        })
+    };
+    let plain = state(json!({ "items_path": "rows" })).unwrap();
+    assert!(!plain.triggers[0].how(None).missing_items_empty && serde_json::to_value(&plain.triggers[0]).unwrap().get("missing_items_empty").is_none());
+    let left_out = state(json!({ "items_path": "rows", "missing_items_empty": true })).unwrap();
+    assert!(left_out.triggers[0].how(None).missing_items_empty && serde_json::to_value(&left_out.triggers[0]).unwrap()["missing_items_empty"] == true);
+    let tool = asked("notion", |t, _| (t["items_path"], t["missing_items_empty"]) = (json!("items"), json!(true))).unwrap();
+    assert!(tool.triggers[0].how(None).missing_items_empty);
+    for (over, words) in [
+        (json!({ "missing_items_empty": true }), "goes with a poll's items_path"),
+        (json!({ "missing_items_empty": true, "items_path": "rows", "dedupe_key": null }), "told apart by dedupe_key"),
+        (json!({ "kind": "stream", "poll_interval_secs": null, "diff_fields": null, "items_path": "rows", "missing_items_empty": true }), "goes with a poll's items_path"),
+    ] {
+        let refused = state(over.clone()).expect_err(words);
+        assert!(refused.contains(words), "{over}: {refused}");
+    }
+}
+
 /// `G4`: a value within a query, or in JSON a program takes as one word.
 #[test]
 fn a_query_and_a_json_argument_are_filled_only_where_no_value_can_add_to_them() {

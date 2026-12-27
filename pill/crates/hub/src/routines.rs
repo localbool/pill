@@ -83,7 +83,7 @@ use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::connections::{self, Serving};
-use crate::files::IntegrationCallError;
+use crate::files::{IntegrationCallError, ProfileOnNode};
 use crate::integrations::runs_in_hub;
 use crate::integrations::subscriptions::{self, HostState, Seat, Standing, Subscriptions, Taken, Told};
 use crate::keys::Keys;
@@ -95,6 +95,11 @@ use crate::record::Record;
 pub const DISPATCH_WAIT_MS: Millis = 30_000;
 /// How long what a subscription's thread could not be told now waits.
 const TELL_AGAIN_MS: Millis = 5_000;
+/// How long is waited before a machine that could not wipe a removed profile's
+/// sign-in is asked again, for a trigger that waits for it.
+const WIPE_AGAIN: Duration = Duration::from_secs(30);
+/// Said of a trigger that waits for that.
+const NOT_WIPED: &str = "a removed profile's sign-in is still on its machine, under this profile's name: it starts once that is cleared";
 /// How long past its own timeout a node may take to answer a gate or a
 /// script before its run fails.
 pub const ANSWER_GRACE_MS: Millis = 30_000;
@@ -122,6 +127,9 @@ pub(crate) enum Msg {
     WatchEvent(NodeId, RoutineWatchEventFrame),
     WatchState(NodeId, RoutineWatchStateFrame),
     ScriptResult(NodeId, RoutineScriptResultFrame),
+    /// What a removed profile left on a machine under a slug triggers wait to
+    /// run as was wiped, or could not be just now.
+    ProfileWiped(ProfileOnNode),
     /// Time to look at what waits on time: runs with nowhere to go, runs
     /// past their deadline, runs whose node went away.
     Tick,
@@ -1483,6 +1491,9 @@ struct Worker {
     /// When each subscription with a [`Msg::SubscriptionDue`] on its way is
     /// told.
     due_soon: HashMap<String, tokio::time::Instant>,
+    /// Profiles a removed one's sign-in is being wiped from under now, for the
+    /// triggers that wait for it ([`Worker::waits_for_wipe`]).
+    wiping: HashSet<ProfileOnNode>,
     /// Routines removed, whose kept state is forgotten once who goes on from
     /// it is worked out.
     removed: Vec<RoutineId>,
@@ -1590,6 +1601,7 @@ impl Worker {
             subscribed: HashSet::new(),
             next_look: None,
             due_soon: HashMap::new(),
+            wiping: HashSet::new(),
             removed: Vec::new(),
             late: HashSet::new(),
             unsettled: false,
@@ -1626,6 +1638,10 @@ impl Worker {
                 }
                 Msg::PollDone(run, end) => self.poll_done(run, end).await,
                 Msg::ViewWatchesChanged | Msg::SubscriptionsChanged => self.reconcile().await,
+                Msg::ProfileWiped(key) => {
+                    self.wiping.remove(&key);
+                    self.reconcile().await;
+                }
                 // One put off or brought forward since is told then.
                 Msg::SubscriptionDue(id, at) => {
                     if self.due_soon.get(&id) == Some(&at) {
@@ -2310,7 +2326,11 @@ impl Worker {
                         Ok((host, run)) => {
                             let key = watch_key(&host, &run, used.profile.as_ref());
                             let os = rows.nodes.iter().find(|n| n.id == host).map_or("", |n| n.os.as_str());
-                            match host_state(&host, connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), os, &run, true, self.tools.is_some()) {
+                            let mut stands = host_state(&host, connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), os, &run, true, self.tools.is_some());
+                            if matches!(stands, HostState::Ready) && self.waits_for_wipe(&host, &run) {
+                                stands = HostState::Unable(NOT_WIPED.into());
+                            }
+                            match stands {
                                 HostState::Ready => {
                                     // It runs from here: what it waited for is over.
                                     let listens = self.fans.running.values().any(|fan| fan.listeners.iter().any(|l| l.subscription() == Some(&sub.id)));
@@ -2380,8 +2400,10 @@ impl Worker {
             self.last_node.remove(id);
         }
         if let Some(subs) = &self.subscriptions {
-            for (key, seat) in &seated.seats {
-                or_said(seat.as_ref().map_or_else(|| subs.drop_seat(key), |seat| subs.put_seat(key, seat)));
+            // Together: a hub stopped in between would lose the place of a
+            // routine whose seat moved.
+            if !seated.seats.is_empty() {
+                or_said(subs.keep_seats(&seated.seats));
             }
             for (id, node, why) in &seated.waits {
                 or_said(subs.stands(id, node, Some(why)));
@@ -2438,7 +2460,7 @@ impl Worker {
     /// passed), its `stream` where it has one and it runs, else its `poll`.
     /// One per machine, provider and trigger however many leases read it;
     /// none once the last lease reading it lets go.
-    async fn view_refresh(&self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Vec<Wanted> {
+    async fn view_refresh(&mut self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Vec<Wanted> {
         let Some(contracts) = self.view_contracts.clone() else { return Vec::new() };
         // No lease reads an integration: no adapter is looked at, nor the
         // catalog they are in.
@@ -2518,7 +2540,7 @@ impl Worker {
                     }
                 }
                 let os = machine.map_or("", |(hosting, _)| hosting.os.as_str());
-                if !matches!(host_state(&host, machine.map(|(_, node_now)| node_now), os, &run, false, self.tools.is_some()), HostState::Ready) {
+                if !matches!(host_state(&host, machine.map(|(_, node_now)| node_now), os, &run, false, self.tools.is_some()), HostState::Ready) || self.waits_for_wipe(&host, &run) {
                     continue;
                 }
                 let spec = RoutineWatchSpec {
@@ -3154,7 +3176,7 @@ impl Worker {
     /// that keeps its profile, as the catalog's manifest and its place's
     /// access plan it, while that node is here and runs triggers held in
     /// its own sandbox.
-    fn place_trigger(&self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
+    fn place_trigger(&mut self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
         let Some(used) = used else { return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()) };
         // The built-ins and the owner's approved plugins: a routine is never
         // set off one in test.
@@ -3177,6 +3199,9 @@ impl Worker {
             HostState::Ready => {}
             HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), key),
         }
+        if self.waits_for_wipe(&host, &run) {
+            return TriggerPlaced::Wait(NOT_WIPED.into(), Some(host), key);
+        }
         let fingerprint = trigger_fingerprint(trigger, &run);
         let spec = RoutineWatchSpec {
             routine: routine.id.clone(),
@@ -3198,6 +3223,34 @@ impl Worker {
             tier: used.access.capability_tier,
             filter_fields: filter_fields(entry, &trigger.trigger_id),
         }))
+    }
+
+    /// Whether a trigger is to wait, its machine here and able to run it, for
+    /// what a removed profile left there under its profile's slug: a poll of
+    /// the new one's would go under the old one's sign-in (its own files, or
+    /// credentials minted from them). As an agent's call does
+    /// ([`crate::files::Files::ensure_profile_clean`]), it has that wiped
+    /// first, now where it was not yet; then triggers are worked out again.
+    fn waits_for_wipe(&mut self, host: &NodeId, run: &IntegrationTriggerRun) -> bool {
+        // A hosted server's sign-in is this hub's own.
+        if runs_in_hub(host) {
+            return false;
+        }
+        let key: ProfileOnNode = (host.clone(), run.run.integration_id.clone(), run.run.profile.clone());
+        let files = self.nodes.files();
+        if !files.wipe_pending(&key) {
+            return false;
+        }
+        if let Some(tx) = self.tx.clone().filter(|_| self.wiping.insert(key.clone())) {
+            tokio::spawn(async move {
+                if let Err(why) = files.ensure_profile_clean(&key).await {
+                    eprintln!("pill-hub: routines: {}'s triggers on profile {} wait: {}", key.1, key.2, why.into_message());
+                    tokio::time::sleep(WIPE_AGAIN).await;
+                }
+                let _ = tx.send(Msg::ProfileWiped(key));
+            });
+        }
+        true
     }
 
     // ------------------------------------------- a gate's integration call

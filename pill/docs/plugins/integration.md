@@ -2494,7 +2494,8 @@ listener:
 `dedupe_key` names the field that identifies an event, so one already seen
 is never passed on twice. Join 2 to 4 with `+` to know an event by all of them
 together: with `id+updated_at` an issue is an event again each time it is
-updated. (Its `item_id` is then the values joined with U+001F.) An event missing
+updated. Put the id that never changes first: a `newest_first` page tells an
+item that changed from an older one by that first field alone. (The event's `item_id` is then the values joined with U+001F.) An event missing
 one of them is known by its whole payload instead. `event_schema` describes an event's payload. pill
 wraps each event as `{integration_id, profile_id, event_type, item_id,
 cursor, timestamp, payload}` and hands it to routines. Routines bring
@@ -2538,12 +2539,31 @@ Rules:
   value at the path must be an array of objects. If the path is missing,
   is not an array, or holds anything other than objects, the poll fails
   and its cursor does not move. Empty output counts as no events.
+  Some APIs leave the list out when it is empty: Search Console's answer has
+  no `rows`. Say so with `"missing_items_empty": true`, and a missing last part
+  of the path is an empty list. A missing parent (`data` in `data.rows`) still
+  fails. So does an answer that reads as an error, itself or any object on the
+  way to the path: a field named `error...` or `fault`, a `message`, a status or
+  code of 400 or more, a `status` of `error` or `failed`, or `success` or `ok`
+  that is false. Leave it out otherwise: a missing path is how one written wrong
+  is found.
   (With `diff_fields`, it may hold a map instead: `items_key_field`, below.)
 - Without `items_path`, the old rules apply exactly. Leaving both fields
   out keeps a manifest's behaviour, and its wire form, exactly as before.
 - Each poll reads at most 256 items of its page, starting from the
   oldest (counting items already seen). If a page has more, the cursor
   stops on the 256th item read, and the next poll continues from there.
+- **The same newest page each time** (`newest_first` and no `{cursor}`). When an
+  item is deleted, an older one slides onto the end of the page. It is noted and
+  not passed on: it stands below something seen before, unchanged, on a page
+  that lists no more than it did. An item whose id is known already is passed on
+  wherever it is listed, when another field of its `dedupe_key` changed, and says
+  nothing of those below it. If nothing on the page is as it was, all of it is
+  passed on.
+- **Catching up.** A first poll that reads by `{cursor}` passes nothing on until
+  one finds nothing new, for at most 50 polls. A `newest_first` page is caught
+  up as soon as it is read, if it holds at most 256 items, so a busy mailbox is
+  heard from its second poll.
 
 How priming works with a newest-first API that pages by `--ending-before
 {cursor}` (Stripe's `events list`):
@@ -2551,10 +2571,10 @@ How priming works with a newest-first API that pages by `--ending-before
 1. The first poll has no cursor, so the flag holding `{cursor}` is dropped
    and the API returns its newest page (`evt_100`, ..., `evt_1`). The node
    reverses it, notes every event as seen, passes nothing on, and sets the
-   cursor to `evt_100`.
-2. The next poll (`--ending-before evt_100`) returns `"data": []`. Nothing
-   is unseen, so the trigger counts as caught up, with no past events
-   passed on.
+   cursor to `evt_100`. The page was read from its newest, so the trigger is
+   caught up.
+2. The next poll (`--ending-before evt_100`) returns `"data": []`: no past
+   events are passed on.
 3. Later, `[evt_103, evt_102, evt_101]` arrives. It is reversed and all
    three go out oldest first in one poll, and the cursor moves to
    `evt_103`.
@@ -2665,7 +2685,9 @@ where it goes so that it cannot:
 - `cursor` names the cursor; no parameter may be called that beside these.
 - `{quoted:...}` and `{sql:...}` bring their own quotes: they stand outside every
   string of the query, and touch no quote, letter, `@` or other placeholder. A
-  query that uses them holds no block string (`"""`) or `/*` comment, and fills
+  query that uses them holds no block string (`"""`), `$$` string or `/*`
+  comment, no backslash before a quote in a string, and no quote or value in a
+  line comment (`#`, `//`, `--`): query languages read each of these apart. It fills
   nothing as plain text beside them: not `{cursor}`, nor a `string` parameter as
   `{param:<name>}`. They work in `command_args`, in `json_args` and in an `mcp_poll`'s `tool_args`.
 - A parameter within a query in `command_args` is `required`: the query would go
@@ -2776,7 +2798,13 @@ passes on an event only when one of those fields changes:
   `null`, for nothing now (every watched field is then null, or the list is
   empty); or an array of at most 1,000 objects, told apart by `dedupe_key`,
   which an array must have. Anything else, a missing `items_path` included,
-  fails the poll and changes nothing. `empty_exit` says it found nothing, as
+  fails the poll and changes nothing (`missing_items_empty` works here too, for
+  a list). So does one object with none of the `diff_fields`, and an array where
+  an item had one at the last poll and nothing has any now: its shape changed,
+  and no change would be seen. An array whose items never had one still tells
+  what is added and removed. Name at least one field that is always there;
+  `null`, there or on the way to it, counts, and one object that is `{}` is
+  nothing now. `empty_exit` says it found nothing, as
   `null` does. Blank output says nothing about the state: it changes nothing,
   and does not count as the first poll.
 - **The first poll takes note** and passes nothing on.
@@ -2883,7 +2911,7 @@ An MCP server's trigger calls one of its tools every `poll_interval_secs`:
 | `tool_args` | `{}` | The tool's arguments: at most 4 KiB, nested at most 8 deep. |
 | `empty_text_match` | | Up to 8 texts (128 bytes each). An answer that is no JSON and holds one means nothing was found. |
 | `error_text_match` | | Up to 8 texts. An answer that is no JSON and holds one means the tool failed. Looked for first. |
-| `error_field` | | A dotted path in the tool's JSON that is there only when it failed. |
+| `error_field` | | A dotted path in the tool's JSON that is there only when it failed. A flag works too (`truncated`): `true` is a failure, said by the field's name. |
 
 It takes no `command_args` or `empty_exit`, and none of these fields is taken
 by the other kinds. `items_path`, `order`, `cursor_field`, `dedupe_key`,

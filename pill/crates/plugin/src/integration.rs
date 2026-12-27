@@ -1125,6 +1125,12 @@ pub struct TriggerSpec {
     /// of whose values is an item, given its key under this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items_key_field: Option<String>,
+    /// A poll's, with `items_path`: true where an answer with nothing to list
+    /// leaves the last part of that path out (Search Console's `rows`), so it
+    /// is read as an empty list. Left out, a path that is not there is a
+    /// failure, which is how one written wrong is found.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub missing_items_empty: bool,
     /// The only fields of an item Pill reads, keeps or passes on, as dotted
     /// paths (through each item of a list on the way): the rest go as the
     /// answer is read, before anything of it is kept. For an answer that can
@@ -1200,6 +1206,7 @@ impl TriggerSpec {
             accepted_exit_codes: self.accepted_exit_codes.clone(),
             empty_stdout: self.empty_stdout.clone(),
             items_key_field: self.items_key_field.clone(),
+            missing_items_empty: self.missing_items_empty,
             field_allowlist: self.field_allowlist.clone(),
             quiet_removed: !self.emit_removed,
             json_args: self.json_args.clone(),
@@ -9368,7 +9375,8 @@ fn check_json_params(at: &str, what: &str, names: &[(String, bool)], trigger: &T
 }
 
 /// How a trigger's answer is read and kept (`accepted_exit_codes`,
-/// `empty_stdout`, `items_key_field`, `field_allowlist`, `emit_removed`), and
+/// `empty_stdout`, `items_key_field`, `missing_items_empty`,
+/// `field_allowlist`, `emit_removed`), and
 /// what fills a query or a JSON argument (`json_args`, `cursor_start`): as
 /// [`pill_proto::integrations_exec::TriggerHow::check`] holds it, and only on
 /// a trigger it says something of.
@@ -9398,6 +9406,12 @@ fn check_trigger_how(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
     }
     if !trigger.emit_removed && trigger.dedupe_key.is_none() {
         wrong.push(format!("{at}: emit_removed goes with a list, told apart by dedupe_key"));
+    }
+    if trigger.missing_items_empty && (trigger.kind == TriggerKind::Stream || trigger.items_path.is_none()) {
+        wrong.push(format!("{at}: missing_items_empty goes with a poll's items_path, which an empty answer leaves out"));
+    }
+    if trigger.missing_items_empty && trigger.is_diff() && trigger.dedupe_key.is_none() {
+        wrong.push(format!("{at}: missing_items_empty goes with a list, told apart by dedupe_key"));
     }
     // What is read of an item is read once only its allowed fields are left.
     let keys = trigger.dedupe_key.iter().flat_map(|key| key.split(pill_proto::TRIGGER_KEY_PARTS)).chain(trigger.cursor_field.as_deref()).chain(trigger.diff_fields.iter().map(String::as_str));
@@ -9442,39 +9456,55 @@ fn json_texts(value: &Value) -> Vec<String> {
 /// `strings`: the parameters that are text of any kind.
 ///
 /// Each brings its own quotes, so it stands where the query is in no string
-/// and touches nothing that would make another of it: read both ways a
-/// backslash in a string may be (an escape, or itself as in a KQL `@"..."`),
-/// and refused where the two could part (a block string, a comment). The
-/// audit script's `queryProblem` reads the same.
+/// and touches nothing that would make another of it. Which text is a string
+/// is read the one way every query language reads it, and what they read apart
+/// is refused wherever in the query it is: a backslash before the quote a
+/// string is in (an escape, or itself as in a KQL `@"..."`), a quote in a line
+/// comment (one, or text, by whether `#`, `//` or `--` starts one there), a
+/// block string, a dollar-quoted one and a `/*` comment. The audit script's
+/// `queryProblem` reads the same.
 fn query_problem(text: &str, strings: &BTreeSet<&str>) -> Option<&'static str> {
     use pill_proto::integrations_exec::{fill_pieces, FillAs, FillPiece};
     const QUOTED: &str = "puts quotes around {quoted:...} or {sql:...}, which bring their own";
+    const COMMENTED: &str = "has a quote or a value in a line comment (#, // or --), which not every query language reads as one: write it without";
     let pieces = fill_pieces(text).ok()?;
     let literal = |piece: &FillPiece<'_>| matches!(piece, FillPiece::Cursor(how) | FillPiece::Param(_, how) if *how != FillAs::Text);
     if !pieces.iter().any(literal) {
         return None;
     }
     let written: String = pieces.iter().filter_map(|piece| if let FillPiece::Text(text) = piece { Some(*text) } else { None }).collect::<Vec<_>>().join(" ");
-    if ["\"\"\"", "'''", "```", "/*"].iter().any(|mark| written.contains(mark)) {
-        return Some("fills a value in a query that holds a block string or a /* comment: write it without");
+    if ["\"\"\"", "'''", "```", "/*"].iter().any(|mark| written.contains(mark)) || dollar_quoted(&written) {
+        return Some("fills a value in a query that holds a block string, a $$ string or a /* comment: write it without");
     }
-    // The quote each reading is within, and whether a backslash came last.
-    let mut open: [Option<char>; 2] = [None, None];
+    // The quote it is within, and whether a line comment began and its line
+    // has not ended.
+    let (mut open, mut comment): (Option<char>, bool) = (None, false);
     for (n, piece) in pieces.iter().enumerate() {
         match piece {
             FillPiece::Text(text) => {
-                for (escapes, within) in [true, false].into_iter().zip(&mut open) {
-                    let mut escaped = false;
-                    for c in text.chars() {
-                        match *within {
-                            Some(_) if escaped => escaped = false,
-                            Some(_) if escapes && c == '\\' => escaped = true,
-                            Some(quote) if c == quote => *within = None,
-                            Some(_) => {}
-                            None if matches!(c, '"' | '\'' | '`') => *within = Some(c),
-                            None => {}
+                // An odd backslash came last; and what came before it at all.
+                let (mut escaped, mut last) = (false, ' ');
+                for c in text.chars() {
+                    let quote = matches!(c, '"' | '\'' | '`');
+                    if comment {
+                        if quote {
+                            return Some(COMMENTED);
                         }
+                        comment = c != '\n';
+                    } else if let Some(within) = open {
+                        if c == within {
+                            if escaped {
+                                return Some("has a backslash before a quote in a string, which query languages read apart: write it another way");
+                            }
+                            open = None;
+                        }
+                        escaped = c == '\\' && !escaped;
+                    } else if quote {
+                        (open, escaped) = (Some(c), false);
+                    } else {
+                        comment = c == '#' || (matches!(c, '/' | '-') && last == c);
                     }
+                    last = c;
                 }
             }
             piece if literal(piece) => {
@@ -9482,7 +9512,10 @@ fn query_problem(text: &str, strings: &BTreeSet<&str>) -> Option<&'static str> {
                 let starts = |text: &str| text.starts_with(['"', '\'', '`', '\\']);
                 let before = n.checked_sub(1).and_then(|n| pieces.get(n)).is_some_and(|piece| !matches!(piece, FillPiece::Text(text) if !ends(text)));
                 let after = pieces.get(n + 1).is_some_and(|piece| !matches!(piece, FillPiece::Text(text) if !starts(text)));
-                if open.iter().any(Option::is_some) || before || after {
+                if comment {
+                    return Some(COMMENTED);
+                }
+                if open.is_some() || before || after {
                     return Some(QUOTED);
                 }
             }
@@ -9492,6 +9525,20 @@ fn query_problem(text: &str, strings: &BTreeSet<&str>) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Whether a query holds what may start or end a dollar-quoted string: `$$`,
+/// or `$tag$`.
+fn dollar_quoted(text: &str) -> bool {
+    // Only letters, digits and `_` came since a `$`.
+    let mut tag = false;
+    for c in text.chars() {
+        if c == '$' && tag {
+            return true;
+        }
+        tag = c == '$' || (tag && (c.is_alphanumeric() || c == '_'));
+    }
+    false
 }
 
 /// A trigger's `params`: each well formed, each used, and each only ever

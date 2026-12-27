@@ -202,6 +202,11 @@ impl RawManifest {
         RawManifest(text.into())
     }
 
+    /// Its text, exactly.
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+
     /// All of it; `null` where it does not read.
     pub fn read(&self) -> Value {
         serde_json::from_str(&self.0).unwrap_or(Value::Null)
@@ -5184,22 +5189,31 @@ fn record_tier(entry: &Entry) -> pill_proto::IntegrationTier {
 /// manifest.
 pub const SYNC_CATALOG_ID: &str = "integration-sync-catalog-v1";
 
-/// The connected built-ins whose rows no longer say what their manifests
-/// do: a connection's tier or levels, its or a profile's machine for a
-/// hosted server (which runs on none), a way in no longer named, or a
-/// profile above every offered level at or below its own. Never one of the
-/// owner's plugins, by the row's word or the catalog's, nor one the catalog
-/// does not hold.
+/// The connected integrations whose rows no longer say what their manifests
+/// do. A built-in's: a connection's tier or levels, its or a profile's machine
+/// for a hosted server (which runs on none), a way in no longer named, or a
+/// profile above every offered level at or below its own. One of the owner's
+/// plugins': its levels alone, which its update left behind where the hub
+/// stopped between keeping its new file and telling the record
+/// (`integration.plugin_update`), brought to it as that would have
+/// (`plugin_sha256`). Never one a built-in by the row's word and the owner's
+/// by the catalog's, or the other way, nor one the catalog does not hold.
 pub fn catalog_drift(catalog: &Catalog, connections: &[IntegrationConnectionRow], profiles: &[IntegrationProfileRow]) -> Vec<pill_proto::IntegrationCatalogSyncEntry> {
     let custom = pill_proto::IntegrationTier::Custom;
     connections
         .iter()
-        .filter(|c| c.tier != custom)
         .filter_map(|c| {
             let entry = catalog.get(&c.integration_id.to_lowercase())?;
             let (tier, offered) = (record_tier(entry), entry.offered_tiers());
-            if tier == custom {
-                return None;
+            let above = |p: &IntegrationProfileRow| clamp_to_offered(&offered, p.capability_tier).is_some_and(|held| held != p.capability_tier);
+            match (c.tier == custom, tier == custom) {
+                (false, false) => {}
+                (true, true) => {
+                    let drifted = c.capability_tiers != offered || profiles.iter().any(|p| p.integration_id == c.integration_id && above(p));
+                    let plugin_sha256 = Some(crate::custom_plugins::sha256_of(entry.raw.text()));
+                    return drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered.clone(), clear_default_node: false, valid_providers: None, clear_profile_nodes: false, plugin_sha256 });
+                }
+                _ => return None,
             }
             let hosted = entry.manifest.runtime.mode == RuntimeMode::RemoteMcp;
             let ways: Vec<String> = entry.manifest.auth.providers.iter().map(|way| way.id.clone()).collect();
@@ -5207,9 +5221,9 @@ pub fn catalog_drift(catalog: &Catalog, connections: &[IntegrationConnectionRow]
                 || c.capability_tiers != offered
                 || (hosted && c.default_node_id.is_some())
                 || profiles.iter().filter(|p| p.integration_id == c.integration_id).any(|p| {
-                    (hosted && p.node_id.is_some()) || p.provider.as_ref().is_some_and(|way| !ways.contains(way)) || clamp_to_offered(&offered, p.capability_tier).is_some_and(|held| held != p.capability_tier)
+                    (hosted && p.node_id.is_some()) || p.provider.as_ref().is_some_and(|way| !ways.contains(way)) || above(p)
                 });
-            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered, clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted, plugin_sha256: None })
+            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered.clone(), clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted, plugin_sha256: None })
         })
         .collect()
 }
@@ -5239,8 +5253,9 @@ pub struct CatalogSync {
 /// reaches, as signed out: at once, so the owner is told on the health
 /// loop's first pass, not once its next check is due. So is a profile run on
 /// a machine whose way in its manifest dropped, which no check may be able
-/// to plan any more. The owner's own plugins are left to those checks. Run
-/// at every start; with nothing changed it sends nothing.
+/// to plan any more. The owner's own plugins are left to those checks, but
+/// for their levels, where a stop cut an update of one short. Run at every
+/// start; with nothing changed it sends nothing.
 pub async fn sync_catalog(record: &crate::record::Record, catalog: &Catalog, keys: &std::sync::Arc<crate::keys::Keys>) -> CatalogSync {
     sync_catalog_lazy(record, || catalog, keys).await
 }
@@ -5281,9 +5296,9 @@ pub async fn sync_catalog_lazy<C: std::ops::Deref<Target = Catalog>>(record: &cr
             Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
             Ok(_) => {
                 did.synced = true;
-                eprintln!("pill-hub: connected integrations were brought to the manifests this hub ships");
+                eprintln!("pill-hub: connected integrations were brought to their manifests as they are now");
             }
-            Err(err) => eprintln!("pill-hub: connected integrations were not brought to the manifests this hub ships: {err}"),
+            Err(err) => eprintln!("pill-hub: connected integrations were not brought to their manifests as they are now: {err}"),
         }
     }
     // Neither is so where the sync did not go through.
@@ -7414,7 +7429,9 @@ async fn update_preview(way: &WayIn, read: &PluginRead) -> Result<Option<pill_pr
 /// built-in's is ([`sync_catalog`]), never raised.
 ///
 /// On any failure the old one stays in force: the record's word is last, and
-/// one it does not take puts the old one back. That word
+/// one it does not take puts the old one back. A hub stopped before that word
+/// says it as it starts again ([`catalog_drift`]), for the new one is in
+/// force. That word
 /// (`IntegrationUpdated`, of its connection) is also what has routines,
 /// subscriptions and Views worked out against the new manifest.
 async fn plugin_update(way: &WayIn, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
@@ -13877,9 +13894,69 @@ pub(crate) mod tests {
         assert!(!super::starts_unchecked(catalog(), "no-such-integration", None), "one the catalog does not know starts as the record says");
     }
 
-    /// One of the owner's own plugins is never held to the catalog, whether
-    /// its row or its manifest says so; a way in a manifest still names is
-    /// no drift, and one it dropped is.
+    /// `78640` M8: a hub stopped between keeping an updated plugin's new file and
+    /// telling the record starts with levels its new manifest no longer
+    /// offers. They are held to it then, never raised, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_update_cut_short_has_its_levels_held_down_at_the_next_start() {
+        use pill_proto::{IntegrationTier, Output};
+        const ID: &str = "com.example.weatherdesk";
+        let dir = crate::nodes::door_tests::scratch("update-cut-short");
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let actor = Actor::Member { member };
+        let template = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-integration/pill-plugin.json")).unwrap();
+        let mut manifest: Value = serde_json::from_str(&template).unwrap();
+        manifest["id"] = json!(ID);
+        let offering = |levels: Value| {
+            let mut manifest = manifest.clone();
+            manifest["runtime"]["capability_tiers"] = levels;
+            let text = manifest.to_string();
+            let entry = crate::custom_plugins::custom_entry(&text, catalog()).unwrap();
+            assert_eq!(entry.raw.text(), text);
+            (Catalog::of([entry]), crate::custom_plugins::sha256_of(&text))
+        };
+        send_wiped(&hub, &actor, "connect", json!({ "name": "integration.connect", "args": { "integration_id": ID, "tier": "custom", "capability_tiers": ["read_only", "standard", "admin"] } })).await;
+        for (slug, tier) in [("work", "admin"), ("home", "read_only")] {
+            assert!(matches!(send_wiped(&hub, &actor, slug, json!({ "name": "integration.profile_add", "args": { "integration_id": ID, "name": slug, "slug": slug, "capability_tier": tier } })).await, Output::Created { .. }));
+        }
+        send_wiped(&hub, &actor, "access", json!({ "name": "integration.set_access", "args": { "place": { "kind": "home" }, "integration_id": ID, "all_profiles": true, "max_capability_tier": "admin" } })).await;
+        let levels = || async {
+            hub.record
+                .read(|store| {
+                    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == ID).unwrap();
+                    let mut profiles: Vec<(String, CapabilityTier)> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == ID).map(|p| (p.slug, p.capability_tier)).collect();
+                    profiles.sort();
+                    let access = store.all::<pill_proto::IntegrationAccessPolicy>()?.into_iter().find(|a| a.integration_id == ID).map(|a| a.max_capability_tier);
+                    Ok((connection.tier, connection.capability_tiers, profiles, access))
+                })
+                .await
+                .unwrap()
+        };
+        use CapabilityTier::{Admin, ReadOnly, Standard};
+        let (as_it_was, _) = offering(json!(["read_only", "standard", "admin"]));
+        assert_eq!(super::sync_catalog(&hub.record, &as_it_was, &hub.keys).await, super::CatalogSync::default(), "one never cut short is left alone");
+        let (fewer, sha256) = offering(json!(["read_only", "standard"]));
+        let (connections, profiles) = hub.record.read(|store| Ok((store.all::<IntegrationConnectionRow>()?, store.all::<IntegrationProfileRow>()?))).await.unwrap();
+        let drift = catalog_drift(&fewer, &connections, &profiles);
+        assert_eq!((drift.len(), &drift[0].plugin_sha256, &drift[0].valid_providers, drift[0].clear_default_node), (1, &Some(sha256), &None, false));
+        assert!(super::sync_catalog(&hub.record, &fewer, &hub.keys).await.synced);
+        let held = (IntegrationTier::Custom, vec![ReadOnly, Standard], vec![("home".to_owned(), ReadOnly), ("work".to_owned(), Standard)], Some(Standard));
+        assert_eq!(levels().await, held);
+        assert_eq!(super::sync_catalog(&hub.record, &fewer, &hub.keys).await, super::CatalogSync::default(), "once");
+        // One that offers more, at a later start, raises nobody.
+        clock.advance(1);
+        assert!(super::sync_catalog(&hub.record, &as_it_was, &hub.keys).await.synced);
+        assert_eq!(levels().await, (held.0, vec![ReadOnly, Standard, Admin], held.2, held.3));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One of the owner's own plugins is never held to the catalog but by
+    /// both its row's word and its manifest's; a way in a manifest still names
+    /// is no drift, and one it dropped is.
     #[test]
     fn only_a_built_ins_rows_drift_from_the_catalog() {
         let mut catalog = bundled();

@@ -350,7 +350,7 @@ async fn a_disconnect_forgets_what_the_integrations_triggers_keep() {
     assert!(!has(GWS, "work") && has(GWS, "home") && has("github", "work"));
     let owed = hub.transcripts.retention_jobs().into_iter().find(|job| job.triggers.is_some()).expect("kept until that machine is back");
     let triggers = owed.triggers.as_ref().unwrap();
-    assert_eq!((owed.done.triggers, triggers.owed.len(), &triggers.profiles[1]), (false, 1, &"work".to_owned()));
+    assert_eq!((owed.done.triggers, triggers.nodes.len(), &triggers.profiles[1]), (false, 1, &"work".to_owned()), "not reached yet");
     // The whole integration, and every profile's.
     let whole = Scope::whole(GWS);
     purge(&hub.way, &whole, Matcher::for_scope(&entry, &whole, &catalog), RetentionSpan::default(), true).await.unwrap();
@@ -363,6 +363,153 @@ async fn a_disconnect_forgets_what_the_integrations_triggers_keep() {
     w.clock.advance(31 * 86_400_000);
     Sweep::default().tick(&hub.way).await;
     assert!(!has(GWS, "home") && has("github", "work"));
+}
+
+/// `78640` M3 and M5: a machine away holds back only what it is itself to
+/// forget. The second pass over all the rest runs in its time; and connected
+/// again before that machine is back, the old sign-in's state goes there as it
+/// comes, while the new one's in the hub stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_away_forgets_its_triggers_as_it_is_back_and_holds_up_nothing_else() {
+    use common::{Greeted, StandIn};
+    use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationResult, INTEGRATION_EXEC_FEATURE};
+    use pill_proto::wire::{HubFrame, NodeFrame, INTEGRATION_TRIGGER_V3_FEATURE};
+    use pill_trigger_engine::{TriggerKey, TriggerStore};
+    let mut w = world("retention-triggers-away").await;
+    let (studio, studio_key) = ("nod_01JD0000000000000000000001", "the-key-of-the-studio");
+    w.member.done("node.pair", json!({ "id": studio, "name": "studio", "public_key": pill_hub::keys::digest(studio_key) }));
+    let entry = workspace_entry();
+    let catalog = pill_hub::integrations::Catalog::of([entry.clone()]);
+    let mut scope = Scope::whole(GWS);
+    scope.held.nodes = vec![studio.parse().unwrap()];
+    let why = purge(&w.hub.way, &scope, Matcher::for_scope(&entry, &scope, &catalog), RetentionSpan::default(), true).await.unwrap_err();
+    assert!(why.contains("1 machine(s) away"), "{why}");
+    let job = |hub: &pill_hub::Hub| hub.transcripts.retention_jobs().into_iter().find(|job| job.triggers.is_some());
+    let first = job(&w.hub).expect("kept");
+    assert!(first.reconciled && !first.done.transcripts && first.due_at == T0 + RECONCILE_AFTER_MS, "its second pass is on its way: {first:?}");
+
+    // Connected again, with a trigger of the new sign-in's in the hub.
+    w.clock.advance(RECONCILE_AFTER_MS);
+    w.member.done("integration.connect", json!({ "integration_id": GWS }));
+    let store = TriggerStore::open(&w.hub.config.data).unwrap();
+    let key = TriggerKey { routine: "rtn_new".into(), integration: GWS.into(), profile: "work".into(), trigger: "files.changed".into() };
+    store.start(&key, "", T0).unwrap();
+    store.record(&key, Some("c1"), &["id:1".into()], true, T0).unwrap();
+    replay(&w.hub.way).await;
+    let second = job(&w.hub).expect("still owed by the studio");
+    let done = &second.done;
+    assert!(done.transcripts && done.record && done.documents && done.sessions && !done.triggers, "{second:?}");
+    assert_eq!(second.triggers.as_ref().unwrap().owed.len(), 1);
+
+    let address = format!("ws://{}", w.hub.node_address());
+    let features = ["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_TRIGGER_V3_FEATURE];
+    let mut node = match StandIn::hello_full(&address, studio, studio_key, None, false, &features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let asked = node
+        .until("its triggers' purge", |frame| match frame {
+            HubFrame::Integration(order) if matches!(order.op, IntegrationOp::TriggerStatePurge { .. }) => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(asked.op, IntegrationOp::TriggerStatePurge { integration_id: GWS.into(), profiles: Vec::new() });
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: asked.id, result: IntegrationResult::TriggerStateCleared { removed: 1 } })).await;
+    let started = std::time::Instant::now();
+    while job(&w.hub).is_some_and(|job| !job.triggers.unwrap().owed.is_empty()) {
+        assert!(started.elapsed() < PATIENCE, "{:?}", job(&w.hub));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // A run that read the job before that machine answered goes by it as it is
+    // kept now: nothing more is asked of the studio, where the new sign-in's
+    // triggers may have begun, and the job is over. Twice: over, it is no more.
+    for _ in 0..2 {
+        while let Err(why) = pill_hub::retention::run_job(&w.hub.way, second.clone()).await {
+            // The run that asked the studio has yet to let go of it.
+            assert!(why.contains("running already") && started.elapsed() < PATIENCE, "{why}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(job(&w.hub).is_none(), "all of it done: {:?}", job(&w.hub));
+    }
+    while let Ok(frame) = node.next(std::time::Duration::from_millis(300)).await {
+        assert!(!matches!(&frame, HubFrame::Integration(order) if matches!(order.op, IntegrationOp::TriggerStatePurge { .. })), "asked again: {frame:?}");
+    }
+    assert!(store.is_seen(&key, "id:1").unwrap(), "the new sign-in's own was never touched");
+}
+
+/// `79365` P2: connected again before the purge's first pass came to its
+/// triggers, the new sign-in's may have begun on any machine. That pass then
+/// asks none to forget them, as it leaves the hub's own be; nor is one asked as
+/// it is back meanwhile. Only one an earlier try found away is asked, by the
+/// second pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_pass_after_a_reconnect_makes_no_trigger_start_afresh() {
+    use common::{Greeted, StandIn};
+    use pill_hub::retention::{new_job, run_job};
+    use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE};
+    use pill_proto::wire::{HubFrame, NodeFrame, INTEGRATION_TRIGGER_V3_FEATURE};
+    use pill_trigger_engine::{TriggerKey, TriggerStore};
+    fn purges(frame: &HubFrame) -> Option<IntegrationOrder> {
+        match frame {
+            HubFrame::Integration(order) if matches!(order.op, IntegrationOp::TriggerStatePurge { .. }) => Some(order.clone()),
+            _ => None,
+        }
+    }
+    async fn asked_nothing(node: &mut StandIn, when: &str) {
+        while let Ok(frame) = node.next(std::time::Duration::from_millis(300)).await {
+            assert!(purges(&frame).is_none(), "{when}: {frame:?}");
+        }
+    }
+    let (studio, studio_key) = ("nod_01JD0000000000000000000001", "the-key-of-the-studio");
+    for found_away in [false, true] {
+        let mut w = world(&format!("retention-triggers-first-{found_away}")).await;
+        w.member.done("node.pair", json!({ "id": studio, "name": "studio", "public_key": pill_hub::keys::digest(studio_key) }));
+        let entry = workspace_entry();
+        let catalog = pill_hub::integrations::Catalog::of([entry.clone()]);
+        let mut scope = Scope::whole(GWS);
+        scope.held.nodes = vec![studio.parse().unwrap()];
+        let mut first = new_job(&w.hub.way, &scope, &Matcher::for_scope(&entry, &scope, &catalog), RetentionSpan::default(), true);
+        // Tried before, another of its stages not done: what is still owed was away.
+        first.attempts = u32::from(found_away);
+        w.hub.transcripts.keep_retention_job(&first).await.unwrap();
+        let job = |hub: &pill_hub::Hub| hub.transcripts.retention_jobs().into_iter().find(|job| job.id == first.id);
+
+        w.clock.advance(1_000);
+        w.member.done("integration.connect", json!({ "integration_id": GWS }));
+        let store = TriggerStore::open(&w.hub.config.data).unwrap();
+        let key = TriggerKey { routine: "rtn_new".into(), integration: GWS.into(), profile: "work".into(), trigger: "files.changed".into() };
+        store.start(&key, "", T0).unwrap();
+        store.record(&key, Some("c1"), &["id:1".into()], true, T0).unwrap();
+        let address = format!("ws://{}", w.hub.node_address());
+        let features = ["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_TRIGGER_V3_FEATURE];
+        let mut node = match StandIn::hello_full(&address, studio, studio_key, None, false, &features).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        asked_nothing(&mut node, "as it is back").await;
+
+        let started = std::time::Instant::now();
+        while let Err(why) = run_job(&w.hub.way, first.clone()).await {
+            assert!(why.contains("running already") && started.elapsed() < PATIENCE, "{why}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        asked_nothing(&mut node, "by the first pass").await;
+        let second = job(&w.hub).expect("kept for its second pass");
+        assert!(second.reconciled && second.triggers.as_ref().unwrap().nodes.len() == usize::from(found_away), "{second:?}");
+
+        w.clock.advance(RECONCILE_AFTER_MS);
+        if found_away {
+            let (_, ()) = tokio::join!(replay(&w.hub.way), async {
+                let asked = node.until("the purge it was away for", purges).await;
+                node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: asked.id, result: IntegrationResult::TriggerStateCleared { removed: 1 } })).await;
+            });
+        } else {
+            replay(&w.hub.way).await;
+        }
+        asked_nothing(&mut node, "after").await;
+        assert!(job(&w.hub).is_none(), "all of it done: {:?}", job(&w.hub));
+        assert!(store.is_seen(&key, "id:1").unwrap(), "the hub's own of the new sign-in stays");
+    }
 }
 
 /// A secondary profile's removal, another profile kept: only what a thread

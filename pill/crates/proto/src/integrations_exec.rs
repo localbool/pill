@@ -9256,6 +9256,12 @@ pub struct TriggerHow {
     /// item, given its key under this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items_key_field: Option<String>,
+    /// An answer that leaves the last part of `items_path` out has nothing to
+    /// list, where its program or server writes no empty list. A machine that
+    /// knows the feature and not this field fails the poll, as without it: it
+    /// never takes one for the other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing_items_empty: bool,
     /// The only fields of an item that are read, kept or passed on
     /// ([`allowed_fields`]): taken before anything else is. Empty: all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -11638,7 +11644,7 @@ mod tests {
         let how = |over: serde_json::Value| serde_json::from_value::<TriggerHow>(over).unwrap();
         assert!(how(serde_json::json!({})).is_plain() && serde_json::to_value(TriggerHow::default()).unwrap() == serde_json::json!({}));
         for good in [
-            serde_json::json!({ "accepted_exit_codes": [2, 255], "empty_stdout": ["", "No runs"], "items_key_field": "key", "field_allowlist": ["a.b"], "quiet_removed": true }),
+            serde_json::json!({ "accepted_exit_codes": [2, 255], "empty_stdout": ["", "No runs"], "items_key_field": "key", "missing_items_empty": true, "field_allowlist": ["a.b"], "quiet_removed": true }),
             serde_json::json!({ "json_args": { "body": { "a": "{param:x}" } }, "cursor_start": "1970-01-01T00:00:00Z", "keep_days": 30, "purge_on_disconnect": true }),
         ] {
             assert_eq!(how(good.clone()).check(), Ok(()), "{good}");

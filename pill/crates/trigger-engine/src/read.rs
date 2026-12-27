@@ -21,9 +21,6 @@ pub enum PollMiss {
 /// manifest names the only fields that may be read (`field_allowlist`): any of
 /// them may hold another.
 const WITHHELD: &str = "what it said is not kept, as only some fields of what it answers may be read";
-/// How a miss heads the reason a server gave, and what it last printed.
-const ITS_REASON: &str = "` failed: ";
-const ITS_LAST_WORDS: &str = " (stderr: ";
 
 /// Whether what a run's program or server says may be said again in part.
 pub(crate) fn may_quote(run: &IntegrationTriggerRun) -> bool {
@@ -39,18 +36,55 @@ fn told_to_wait(said: &str, quote: bool) -> PollMiss {
     })
 }
 
-/// A miss as its run may say it: where its manifest names the only fields
-/// that may be read, without what a server answered or printed.
-pub fn withheld(run: &IntegrationTriggerRun, miss: PollMiss) -> PollMiss {
-    match miss {
-        miss if may_quote(run) => miss,
-        PollMiss::RateLimited(said) => told_to_wait(&said, false),
-        // Cut at whichever comes first: past it, either may be its own words.
-        PollMiss::Failed(said) => PollMiss::Failed(match (said.find(ITS_REASON), said.find(ITS_LAST_WORDS)) {
-            (Some(reason), last) if last.is_none_or(|last| reason < last) => format!("{}{ITS_REASON}{WITHHELD}", &said[..reason]),
-            (_, Some(last)) => said[..last].to_owned(),
-            _ => said,
-        }),
+/// Why a poll was not answered, as whoever asked for it says it: what Pill
+/// says of it, told apart from words that may be its program's or server's
+/// by who made it, never by how it reads. Words from anywhere else are
+/// [`PollRefusal::theirs`], so what nobody told apart is withheld, not said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollRefusal {
+    /// All of it, as it is said where nothing is held back.
+    whole: String,
+    /// What is said in its place where only some fields may be read; none
+    /// where all of it is Pill's own.
+    instead: Option<String>,
+    told_to_wait: bool,
+}
+
+impl PollRefusal {
+    /// Pill's own words, every one of them.
+    pub fn ours(why: impl Into<String>) -> PollRefusal {
+        let whole = why.into();
+        PollRefusal { told_to_wait: says_rate_limited(&whole), whole, instead: None }
+    }
+
+    /// Words that may be its program's or server's own (`whole`), and what
+    /// Pill alone says of the same (`ours`).
+    pub fn theirs(whole: impl Into<String>, ours: &str) -> PollRefusal {
+        let whole = whole.into();
+        PollRefusal { told_to_wait: says_rate_limited(&whole), whole, instead: Some(format!("{ours}: {WITHHELD}")) }
+    }
+
+    /// Told to wait, whatever its words say of it.
+    pub fn waits(self) -> PollRefusal {
+        PollRefusal { told_to_wait: true, ..self }
+    }
+
+    /// All of it, for whoever may read what a server says.
+    pub fn whole(&self) -> &str {
+        &self.whole
+    }
+
+    /// The miss it is to `run`: where its manifest names the only fields that
+    /// may be read, without a word that may be its program's or server's.
+    pub fn miss(self, run: &IntegrationTriggerRun) -> PollMiss {
+        let quote = may_quote(run) || self.instead.is_none();
+        if self.told_to_wait {
+            return told_to_wait(&self.whole, quote);
+        }
+        PollMiss::Failed(match self.instead {
+            Some(instead) if !quote => instead,
+            _ => self.whole,
+        })
     }
 }
 
@@ -67,7 +101,7 @@ fn last_bytes(text: &str, max: usize) -> &str {
 /// ([`poll_items`]): its events oldest first, or why not.
 pub fn read_poll(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<Vec<serde_json::Value>, PollMiss> {
     match poll_stdout(out, run)? {
-        Some(stdout) => poll_items(stdout, run.items_path.as_deref(), run.order).map_err(PollMiss::Failed),
+        Some(stdout) => poll_items(stdout, run.items_path.as_deref(), run.order, run.how.missing_items_empty).map_err(PollMiss::Failed),
         None => Ok(Vec::new()),
     }
 }
@@ -121,12 +155,13 @@ pub(crate) fn poll_stdout<'a>(out: &'a IntegrationRunOutput, run: &IntegrationTr
 /// (`data` in `{"object": "list", "data": [...]}`). A page listed newest
 /// first (`order: newest_first`) is turned around, so its events are
 /// passed on oldest first and the cursor ends on the newest. Nothing
-/// printed is no item; a path not there, or not an array of objects, is an
+/// printed is no item; a path not there (but for one its manifest says an empty
+/// answer leaves out: `missing_empty`), or not an array of objects, is an
 /// error: the poll failed, and its cursor does not move.
-pub fn poll_items(stdout: &str, items_path: Option<&str>, order: TriggerOrder) -> Result<Vec<serde_json::Value>, String> {
+pub fn poll_items(stdout: &str, items_path: Option<&str>, order: TriggerOrder, missing_empty: bool) -> Result<Vec<serde_json::Value>, String> {
     let mut items = match items_path {
         None => parse_poll_items(stdout)?,
-        Some(path) => envelope_items(stdout, path)?,
+        Some(path) => envelope_items(stdout, path, missing_empty)?,
     };
     if order == TriggerOrder::NewestFirst {
         items.reverse();
@@ -135,8 +170,12 @@ pub fn poll_items(stdout: &str, items_path: Option<&str>, order: TriggerOrder) -
 }
 
 /// What is at `path` (a trigger's `items_path`) of the JSON object a poll
-/// printed.
-pub(crate) fn at_items_path(mut page: serde_json::Value, path: &str) -> Result<serde_json::Value, String> {
+/// printed. Where its manifest says an answer with nothing to list leaves it
+/// out (`missing_empty`), an empty list for one that does: its last part alone,
+/// for a parent that is not there is a path written wrong, and never in an
+/// answer that reads as an error ([`reads_as_error`]), itself or anything on
+/// the way to the path.
+pub(crate) fn at_items_path(mut page: serde_json::Value, path: &str, missing_empty: bool) -> Result<serde_json::Value, String> {
     // The hub held the manifest to it; the node holds it again.
     if !trigger_items_path_ok(path) {
         return Err("the trigger's items_path is not a dotted path of letters, digits, `_` and `-`".into());
@@ -145,16 +184,48 @@ pub(crate) fn at_items_path(mut page: serde_json::Value, path: &str) -> Result<s
         return Err(format!("the poll printed something other than a JSON object holding its items at `{path}`"));
     }
     let pointer: String = path.split('.').map(|part| format!("/{part}")).collect();
-    page.pointer_mut(&pointer).map(serde_json::Value::take).ok_or_else(|| format!("what the poll printed has no `{path}`"))
+    if let Some(found) = page.pointer_mut(&pointer) {
+        return Ok(found.take());
+    }
+    if missing_empty {
+        // The answer, and each object on the way to where the list would be.
+        let mut above = pointer.match_indices('/').map(|(at, _)| page.pointer(&pointer[..at]));
+        if above.clone().flatten().any(reads_as_error) {
+            return Err(format!("what the poll printed has no `{path}`, and reads as an error"));
+        }
+        if above.all(|object| object.is_some_and(Value::is_object)) {
+            return Ok(Value::Array(Vec::new()));
+        }
+    }
+    Err(format!("what the poll printed has no `{path}`"))
+}
+
+/// Whether an answer with no list in it reads as an error rather than as one
+/// with nothing to list: a field named for one (`error`, `errorCode`, `fault`),
+/// a `message`, a status of 400 or more, a `status` that is a word for failing,
+/// or a `success` or `ok` that is false; whatever the case of its names.
+/// Rather a poll that fails and says so than every item told as gone.
+fn reads_as_error(answer: &Value) -> bool {
+    let Some(fields) = answer.as_object() else { return false };
+    let number = |value: &Value| value.as_i64().or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
+    fields.iter().any(|(name, value)| match name.to_ascii_lowercase().as_str() {
+        "message" | "fault" => !nothing(value),
+        "success" | "ok" => *value == Value::Bool(false),
+        name @ ("status" | "statuscode" | "status_code" | "code") => {
+            number(value).is_some_and(|code| code >= 400) || (name == "status" && value.as_str().is_some_and(|word| ["error", "fail", "failed", "failure"].contains(&word.trim().to_ascii_lowercase().as_str())))
+        }
+        // A count of none is none.
+        name => name.starts_with("error") && !nothing(value) && number(value) != Some(0),
+    })
 }
 
 /// The items at `path` of the one JSON object a poll printed.
-fn envelope_items(stdout: &str, path: &str) -> Result<Vec<serde_json::Value>, String> {
+fn envelope_items(stdout: &str, path: &str, missing_empty: bool) -> Result<Vec<serde_json::Value>, String> {
     let text = stdout.trim();
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    items_in(serde_json::from_str(text).map_err(|err| format!("the poll printed something that is not one JSON object: {err}"))?, path)
+    items_in(serde_json::from_str(text).map_err(|err| format!("the poll printed something that is not one JSON object: {err}"))?, path, missing_empty)
 }
 
 /// A map of items (`items_key_field`) as the list it stands for: each value
@@ -176,8 +247,8 @@ pub(crate) fn keyed(items: serde_json::Value, path: &str, name: &str) -> Result<
     Ok(serde_json::Value::Array(list))
 }
 
-fn items_in(page: serde_json::Value, path: &str) -> Result<Vec<serde_json::Value>, String> {
-    let serde_json::Value::Array(items) = at_items_path(page, path)? else {
+fn items_in(page: serde_json::Value, path: &str, missing_empty: bool) -> Result<Vec<serde_json::Value>, String> {
+    let serde_json::Value::Array(items) = at_items_path(page, path, missing_empty)? else {
         return Err(format!("`{path}` of what the poll printed is not a JSON array"));
     };
     if let Some(at) = items.iter().position(|item| !item.is_object()) {
@@ -279,8 +350,14 @@ pub fn read_tool_result(result: &Value, call: &McpPollRun, quote: bool, scrub: &
     if holds_any(&before, &call.error_text_match) {
         return Err(tool_failed(tool, &before, quote));
     }
-    if let Some(why) = call.error_field.as_deref().and_then(|field| json_path(&json, field)).filter(|why| !nothing(why)) {
-        return Err(tool_failed(tool, &why.as_str().map_or_else(|| why.to_string(), str::to_owned), quote));
+    if let Some((field, why)) = call.error_field.as_deref().and_then(|field| Some((field, json_path(&json, field)?))).filter(|(_, why)| !nothing(why)) {
+        return Err(match why {
+            // A flag says nothing but that it is set: said by its name, which
+            // is the manifest's own word, whatever may be quoted.
+            Value::Bool(_) => PollMiss::Failed(format!("`{tool}` failed: its answer says `{field}` is true")),
+            Value::Number(code) => tool_failed(tool, &format!("its answer says `{field}` is {code}"), quote),
+            why => tool_failed(tool, &why.as_str().map_or_else(|| why.to_string(), str::to_owned), quote),
+        });
     }
     Ok(ToolSaid::Json(json))
 }
@@ -302,7 +379,7 @@ fn nothing(value: &Value) -> bool {
 pub fn tool_items(said: ToolSaid, run: &IntegrationTriggerRun) -> Result<Vec<Value>, PollMiss> {
     let mut items = match (said, run.items_path.as_deref()) {
         (ToolSaid::Empty, _) => Vec::new(),
-        (ToolSaid::Json(page), Some(path)) => items_in(page, path).map_err(PollMiss::Failed)?,
+        (ToolSaid::Json(page), Some(path)) => items_in(page, path, run.how.missing_items_empty).map_err(PollMiss::Failed)?,
         (ToolSaid::Json(Value::Array(items)), None) => match items.iter().position(|item| !item.is_object()) {
             Some(at) => return Err(PollMiss::Failed(format!("item {at} of what the tool answered is not a JSON object"))),
             None => items,

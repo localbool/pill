@@ -447,6 +447,51 @@ async fn an_updated_plugins_trigger_runs_as_its_new_manifest_says_or_waits() {
     assert!(why.contains("deploys.failed"), "{why}");
 }
 
+/// `78981`: a profile removed while its machine was away, and one of the same
+/// name added: that machine is sent no trigger of it until it says the removed
+/// one's sign-in is wiped, or the first poll would go under that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trigger_waits_for_the_wipe_of_the_profile_that_had_its_name() {
+    let mut s = start("wavec-wipe").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    let old = github_on(&mut s, &studio_id).await;
+    let id = s.member.created(
+        "routine.create",
+        json!({ "scope": { "kind": "workspace" }, "name": "New PRs", "when": trigger("prs.opened"), "does": { "kind": "turn", "text": "Review them.", "model": "test-model-x", "harness": "a-harness" } }),
+    );
+    sync_where(&mut studio, "the trigger on the studio", |sync| names(sync, &id)).await;
+    drop(studio);
+    let waits = |member: &mut Client, words: &str| {
+        let row = routine(member, &id);
+        (row["watch"]["status"]["state"] == "waiting" && row["watch"]["status"]["reason"].as_str().is_some_and(|why| why.contains(words))).then_some(())
+    };
+    eventually(&s.hub, "the studio away", || waits(&mut s.member, "is away")).await;
+    s.member.done("integration.profile_remove", json!({ "profile": old }));
+    let new = s.member.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "hex", "capability_tier": "admin" }));
+    common::signed_in(&s.hub, &new).await;
+    assert_ne!(old, new);
+
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    let wipe = IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() };
+    // Whatever it is told to run meanwhile, that trigger is not among it.
+    let ordered = studio
+        .until("the wipe", |frame| match frame {
+            HubFrame::RoutineWatchSync(sync) => {
+                assert!(!names(sync, &id), "sent before the wipe");
+                None
+            }
+            HubFrame::Integration(order) if order.op == wipe => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+    eventually(&s.hub, "it says what it waits for", || waits(&mut s.member, "a removed profile's sign-in is still on its machine")).await;
+    nothing_like(&mut studio, "sent before the machine answered", Duration::from_millis(500), |frame| matches!(frame, HubFrame::RoutineWatchSync(sync) if names(sync, &id))).await;
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true } })).await;
+    let sync = sync_where(&mut studio, "the trigger, once it is wiped", |sync| names(sync, &id)).await;
+    assert_eq!(spec_in(&sync, &id).integration.unwrap().run.profile, "work");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_trigger_routines_node_forgets_its_state() {
     let mut s = start("wavec-removed").await;

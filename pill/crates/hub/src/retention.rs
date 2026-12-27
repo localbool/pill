@@ -888,16 +888,19 @@ pub fn new_job(way: &WayIn, scope: &Scope, matcher: &Matcher, span: RetentionSpa
 /// The triggers' stage: what `purge` names is forgotten in the hub's own store
 /// and on each machine still owed it. One no longer paired, or from before
 /// triggers were held to a retention (never sent one that is), owes nothing;
-/// one away is asked when the job runs again.
-async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPurge) -> Result<(), String> {
-    let (data, integration, profiles) = (way.data.clone(), integration_id.to_owned(), purge.profiles.clone());
-    let here = tokio::task::spawn_blocking(move || {
-        if !pill_trigger_engine::TriggerStore::path(&data).exists() {
-            return Ok(0);
-        }
-        pill_trigger_engine::TriggerStore::open(&data)?.purge_profile(&integration, &profiles)
-    });
-    here.await.map_err(|err| err.to_string())??;
+/// one away is asked as it is back ([`on_node_welcomed`]), or when the job runs
+/// again. `here`: in the hub's own store too.
+async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPurge, here: bool) -> Result<(), String> {
+    if here {
+        let (data, integration, profiles) = (way.data.clone(), integration_id.to_owned(), purge.profiles.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            if !pill_trigger_engine::TriggerStore::path(&data).exists() {
+                return Ok(0);
+            }
+            pill_trigger_engine::TriggerStore::open(&data)?.purge_profile(&integration, &profiles)
+        });
+        done.await.map_err(|err| err.to_string())??;
+    }
     if purge.owed.is_empty() {
         return Ok(());
     }
@@ -977,12 +980,20 @@ pub async fn purge(way: &WayIn, scope: &Scope, matcher: Matcher, span: Retention
 /// record, synced documents, the threads' sessions), so one that fails
 /// never keeps another from running. Kept after each; let go once all
 /// ran (a disconnect's after its second pass), a sweep's cut-off kept then.
-pub async fn run_job(way: &WayIn, mut job: RetentionJob) -> Result<Purged, String> {
+///
+/// Run as it is kept once its turn is had, never as `job` was read before:
+/// another run may have moved it on since, or done all of it, and a machine
+/// asked again to forget its triggers would forget a new sign-in's.
+pub async fn run_job(way: &WayIn, job: RetentionJob) -> Result<Purged, String> {
     if !RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job.id.clone()) {
         return Err("it is running already".into());
     }
-    let id = job.id.clone();
-    let result = Box::pin(run_stages(way, &mut job)).await;
+    let id = job.id;
+    let kept = way.transcripts.retention_jobs().into_iter().find(|job| job.id == id);
+    let result = match kept {
+        Some(mut job) => Box::pin(run_stages(way, &mut job)).await,
+        None => Ok(Purged::default()),
+    };
     RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
     result
 }
@@ -1054,28 +1065,54 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
         done.sessions_owed = owed;
         job.done.sessions = found;
     }
-    // 5. What its triggers keep: never once connected again since, which
-    // would have the new sign-in's triggers start afresh.
+    // 5. What its triggers keep. Once connected again since, the new sign-in's
+    // triggers may have begun anywhere, and would be made to start afresh: the
+    // first pass then asks nobody, here or on a machine. The second asks the
+    // machines alone that were found away since it was let go, and not
+    // reached: what they keep is the old sign-in's still.
     if !job.done.triggers {
         let again = reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await;
-        match job.triggers.as_mut().filter(|_| !again) {
+        match job.triggers.as_mut() {
             None => job.done.triggers = true,
-            Some(purge) => match purge_triggers(way, &job.scope.integration_id, purge).await {
-                Ok(()) => job.done.triggers = true,
-                Err(err) => failed.push(format!("triggers: {err}")),
-            },
+            Some(purge) if again && !job.reconciled => {
+                // Never tried before, none is known to have been away.
+                if job.attempts == 0 {
+                    purge.owed.clear();
+                }
+                job.done.triggers = true;
+            }
+            Some(purge) => {
+                if again {
+                    let TriggerPurge { nodes, owed, .. } = purge;
+                    owed.retain(|node| nodes.contains(node));
+                }
+                match purge_triggers(way, &job.scope.integration_id, purge, !again).await {
+                    Ok(()) => job.done.triggers = true,
+                    Err(err) => failed.push(format!("triggers: {err}")),
+                }
+                if job.reconciled {
+                    let TriggerPurge { nodes, owed, .. } = purge;
+                    nodes.retain(|node| owed.contains(node));
+                }
+            }
         }
     }
-    let all = job.done.transcripts && job.done.record && job.done.documents && job.done.sessions && job.done.triggers;
-    if all && !job.reconciled {
+    let rest = job.done.transcripts && job.done.record && job.done.documents && job.done.sessions;
+    let all = rest && job.done.triggers;
+    // A machine away holds back only what it is itself still to forget, never
+    // the second pass over all the rest.
+    if rest && !job.reconciled {
         // Once more in a while: a call in flight as it ran, a write a node
         // deferred. Synced documents were let go of already: never again,
         // over a sign-in made since.
         job.reconciled = true;
         job.done = crate::transcripts::RetentionStages { documents: true, ..Default::default() };
         if let Some(purge) = &mut job.triggers {
-            purge.owed.clone_from(&purge.nodes);
+            // Each once more, and known which were never reached.
+            let away = std::mem::take(&mut purge.owed);
+            purge.owed = std::mem::replace(&mut purge.nodes, away);
         }
+        job.attempts = 0;
         job.due_at = now + RECONCILE_AFTER_MS;
         way.transcripts.keep_retention_job(job).await?;
     } else if all {
@@ -1346,14 +1383,64 @@ pub async fn purge_sessions(way: &WayIn, threads: &[ThreadId]) -> (usize, usize)
     (purged, way.transcripts.session_purges_owed().iter().filter(|owed| threads.contains(owed)).count())
 }
 
+/// Whether `job` still has `node` forget what its triggers keep, not reached
+/// since the integration was let go. In its first pass, only while it was not
+/// connected again since ([`purge_triggers_on`]).
+fn owes_triggers(job: &RetentionJob, node: &NodeId) -> bool {
+    !job.done.triggers && job.triggers.as_ref().is_some_and(|purge| purge.owed.contains(node) && (!job.reconciled || purge.nodes.contains(node)))
+}
+
+/// Has a machine that is back forget what it still keeps of the triggers of
+/// what was let go while it was away: at once, before the job is next due,
+/// for a trigger of the same name signed in since would go on from it there.
+async fn purge_triggers_on(way: &WayIn, node: &NodeId) {
+    let owing: Vec<String> = way.transcripts.retention_jobs().into_iter().filter(|job| owes_triggers(job, node)).map(|job| job.id).collect();
+    for id in owing {
+        // A pass under way may have found it away: after that one.
+        let mut mine = false;
+        for _ in 0..PURGE_WAIT.as_secs() {
+            mine = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone());
+            if mine {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        if !mine {
+            continue;
+        }
+        if let Some(mut job) = way.transcripts.retention_jobs().into_iter().find(|job| job.id == id).filter(|job| owes_triggers(job, node)) {
+            // As the first pass itself does ([`run_stages`]).
+            let left = !job.reconciled && reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await;
+            if let Some(purge) = job.triggers.as_mut().filter(|_| !left) {
+                let mut its = TriggerPurge { owed: vec![node.clone()], ..purge.clone() };
+                if purge_triggers(way, &job.scope.integration_id, &mut its, false).await.is_ok() {
+                    purge.owed.retain(|owed| owed != node);
+                    if job.reconciled {
+                        purge.nodes.retain(|away| away != node);
+                    }
+                    if let Err(err) = way.transcripts.keep_retention_job(&job).await {
+                        eprintln!("pill-hub: a returning machine's trigger purge was not noted, and is asked of it again: {err}");
+                    }
+                }
+            }
+        }
+        RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+    }
+}
+
 /// The purges still owed a node that came back: asked of it again.
 pub fn on_node_welcomed(way: &WayIn, node: &NodeId) {
     let owed: Vec<ThreadId> = way.transcripts.session_purges_owed().into_iter().filter(|thread| way.transcripts.view(thread).and_then(|view| view.node).as_ref() == Some(node)).collect();
-    if owed.is_empty() {
+    let triggers = way.transcripts.retention_jobs().iter().any(|job| owes_triggers(job, node));
+    if owed.is_empty() && !triggers {
         return;
     }
     let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade) else { return };
+    let node = node.clone();
     tokio::spawn(async move {
+        if triggers {
+            purge_triggers_on(&way, &node).await;
+        }
         let (purged, owed) = purge_sessions(&way, &owed).await;
         if purged > 0 || owed > 0 {
             eprintln!("pill-hub: owed retention purges on a returning machine: {purged} purged, {owed} still owed");

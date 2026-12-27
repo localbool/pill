@@ -54,9 +54,10 @@ CREATE TABLE IF NOT EXISTS state_snapshots (
 /// Columns a store from before is given as it is opened, each with what a
 /// row there already has in it. `read_at`: when what it keeps was last read
 /// again; `keep_days`, `purge`: how long that stays, as its integration's
-/// retention says ([`TriggerHow`]); `at`: when a thing was last read.
-const ADDED: [(&str, &str, &str); 5] =
-    [("triggers", "read_at", "INTEGER"), ("triggers", "keep_days", "INTEGER"), ("triggers", "purge", "INTEGER NOT NULL DEFAULT 0"), ("seen", "at", "INTEGER NOT NULL DEFAULT 0"), ("state_snapshots", "at", "INTEGER NOT NULL DEFAULT 0")];
+/// retention says ([`TriggerHow`]); `page`: how many items its page last
+/// listed ([`TriggerStore::page_was`]); `at`: when a thing was last read.
+const ADDED: [(&str, &str, &str); 6] =
+    [("triggers", "page", "INTEGER"), ("triggers", "read_at", "INTEGER"), ("triggers", "keep_days", "INTEGER"), ("triggers", "purge", "INTEGER NOT NULL DEFAULT 0"), ("seen", "at", "INTEGER NOT NULL DEFAULT 0"), ("state_snapshots", "at", "INTEGER NOT NULL DEFAULT 0")];
 const DAY_MS: Millis = 24 * 60 * 60 * 1_000;
 /// Said by a poll that ends once what its trigger kept was forgotten: nothing
 /// of it is kept again.
@@ -310,6 +311,48 @@ impl TriggerStore {
             .map_err(sql)
     }
 
+    /// Whether an item with this id was passed on (or noted) already, under
+    /// any of the other fields its `dedupe_key` joins to it.
+    pub(crate) fn knows_id(&self, key: &TriggerKey, id: &str) -> Result<bool, String> {
+        // The fields are joined with U+001F: every key of the id's is past
+        // it, and before U+0020.
+        let (from, to) = (format!("id:{id}\u{1f}"), format!("id:{id}\u{20}"));
+        self.conn()
+            .query_row(
+                "SELECT 1 FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4 AND item >= ?5 AND item < ?6 LIMIT 1",
+                params![key.routine, key.integration, key.profile, key.trigger, from, to],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|found| found.is_some())
+            .map_err(sql)
+    }
+
+    /// How many items its page listed as it was last read, where that is kept
+    /// ([`TriggerStore::note_page`]).
+    pub(crate) fn page_was(&self, key: &TriggerKey) -> Result<Option<usize>, String> {
+        self.conn()
+            .query_row(
+                "SELECT page FROM triggers WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
+                params![key.routine, key.integration, key.profile, key.trigger],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .map(|page| page.flatten().and_then(|items| usize::try_from(items).ok()))
+            .map_err(sql)
+    }
+
+    /// How many items its page lists now, once what it read is kept.
+    pub(crate) fn note_page(&self, key: &TriggerKey, items: usize) -> Result<(), String> {
+        self.conn()
+            .execute(
+                "UPDATE triggers SET page = ?5 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
+                params![key.routine, key.integration, key.profile, key.trigger, i64::try_from(items).unwrap_or(i64::MAX)],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
+
     /// What a run read, kept in one transaction before any of it is passed
     /// on: the cursor it moved to (none: where it was), the items it saw
     /// (each at most [`TRIGGER_KEY_MAX`] bytes), and whether it has caught
@@ -490,16 +533,18 @@ impl TriggerStore {
 
     /// What an integration's triggers keep on a profile (by any of the names
     /// in `profiles`; none, every profile) that was let go, whosever they
-    /// are, where its retention says it goes then: how many there were.
+    /// are: how many there were. Asked only for an integration whose retention
+    /// says it goes then, so one kept from before a trigger was held to that
+    /// ([`TriggerStore::hold`]), and stopped since, goes too.
     pub fn purge_profile(&self, integration: &str, profiles: &[String]) -> Result<u32, String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(sql)?;
         let mut removed = 0;
         if profiles.is_empty() {
-            removed += tx.execute("DELETE FROM triggers WHERE purge = 1 AND integration = ?1 COLLATE NOCASE", params![integration]).map_err(sql)?;
+            removed += tx.execute("DELETE FROM triggers WHERE integration = ?1 COLLATE NOCASE", params![integration]).map_err(sql)?;
         }
         for profile in profiles {
-            removed += tx.execute("DELETE FROM triggers WHERE purge = 1 AND integration = ?1 COLLATE NOCASE AND profile = ?2 COLLATE NOCASE", params![integration, profile]).map_err(sql)?;
+            removed += tx.execute("DELETE FROM triggers WHERE integration = ?1 COLLATE NOCASE AND profile = ?2 COLLATE NOCASE", params![integration, profile]).map_err(sql)?;
         }
         drop_orphans(&tx)?;
         tx.commit().map_err(sql)?;
