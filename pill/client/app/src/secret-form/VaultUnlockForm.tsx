@@ -9,6 +9,7 @@ import { KIND_NAMES, kindOf } from "@pill/sync/vault";
 import { SecretIntakeError } from "@pill/sync/secretIntake";
 import type { VaultUnlockWith } from "@pill/sync/secretIntake";
 import type { SecretIntakeKept, SecretIntakeSpec } from "@pill/sync/frames";
+import { assistantNameOf } from "./assistant";
 import { Ic } from "./bits";
 import { ProofField } from "./VaultPassword";
 import type { ProofHandle } from "./VaultPassword";
@@ -18,14 +19,15 @@ import { actionWords, itemTitle, moneyWords, triesWords, vaultRefusal } from "./
 /** Whether an unlock is of a purchase: it has an amount, and its yes approves it. */
 export const isSpendUnlock = (spec: Pick<SecretIntakeSpec, "action" | "amount">): boolean => spec.action === "card_fill" && typeof spec.amount === "number";
 
-/** What an unlock is of, as rows: only what the hub said. */
+/** What an unlock is of, as rows: only what the hub said. Who asks may be a thread's title, which its agent words: one line
+ *  of what is seen, as on a card's share (`CardApproveForm.tsx`), and no row where nothing of it is. */
 export function unlockFacts(spec: SecretIntakeSpec): Array<[string, string]> {
   const spend = isSpendUnlock(spec);
   return (
     [
       [spend ? "Merchant" : "Used on", spec.target ?? ""],
       [spend ? "For" : "Reason", spec.what],
-      ["Asked by", spec.requester],
+      ["Asked by", assistantNameOf(spec.requester) ?? ""],
     ] as Array<[string, string]>
   ).filter(([, v]) => !!v.trim());
 }

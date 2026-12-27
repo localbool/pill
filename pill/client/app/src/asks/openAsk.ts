@@ -10,6 +10,7 @@ import { go, goBack, place, previousPlace, hashOf, type GoOpts, type Place } fro
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, type InboxScopeId } from "./inboxScope";
 import { inboxBeside } from "../shell/inboxSplit";
 import { markOpened } from "./focusQueue";
+import { expandAsk } from "./askExpand";
 
 /** What runs as an ask opens from the list (never a sibling stepped to in place): the Quick review's resume. */
 const fromListHooks = new Set<(id: string) => void>();
@@ -53,6 +54,11 @@ export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boole
   const how: GoOpts | undefined = replace ? { replace: true } : fromList ? undefined : { via: "jump" };
   const more: GoOpts = { ...(opts?.taken ? { taken: opts.taken } : {}), ...(opts?.under !== undefined ? { under: opts.under } : {}) };
   go(inboxPlace(scope, { ask: id }), Object.keys(more).length ? { ...how, ...more } : how);
+}
+
+/** Opens an ask expanded, from its card in a thread: marked as the move is made, so a leave guard's no marks nothing. */
+export function openAskExpanded(id: string): void {
+  openAsk(id, { taken: () => expandAsk(id, { fromSplit: false }) });
 }
 
 /**

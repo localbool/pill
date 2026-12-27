@@ -9,7 +9,7 @@ import type { createMenuController } from "@ui-sdk/solid/menu";
 import { Ic, now } from "../ui";
 import { presets, snoozeSaid, wakeLabel } from "../shell/settle";
 import "./review-queue.css";
-import { rqEnterHint, rqMatters } from "./reviewQueue";
+import { rqEnterHint, rqMatters, rqOptionInputs } from "./reviewQueue";
 import { AllClear } from "./AllClear";
 import { plays } from "../kit/pieces";
 
@@ -19,8 +19,11 @@ export { RQ_KEYS_IGNORED, rqMatters } from "./reviewQueue";
 /** The Snooze menu's controller (`createMenuController`): the view opens it by S, with the focus on its first preset. */
 export type SnoozeMenuController = ReturnType<typeof createMenuController<string>>;
 
-/** Snooze's presets on the bar, open by its button or by S (`menu`), as the thread header's Snooze says them. */
-function QueueSnooze(props: { thread: string; name: string; menu: SnoozeMenuController; onOpen: (open: boolean) => void; onSnoozed: () => void; phone: boolean }): JSX.Element {
+/**
+ * Snooze's presets, open by its button or by S (`menu`), as the thread header's Snooze says them: on the queue's bar, and
+ * in the title's row of one ask expanded (`class`, that row's own).
+ */
+export function QueueSnooze(props: { thread: string; name: string; menu: SnoozeMenuController; onOpen: (open: boolean) => void; onSnoozed: () => void; phone: boolean; class?: string }): JSX.Element {
   const choices = createMemo(() => presets(now()));
   // Gone while open (its thread gone from the ask, the bar left): closed, and the view never kept thinking it open.
   onCleanup(() => {
@@ -41,7 +44,7 @@ function QueueSnooze(props: { thread: string; name: string; menu: SnoozeMenuCont
       }}
       presentation={props.phone ? "sheet" : "popover"}
     >
-      <MenuTrigger class="ib rq-snz" aria-label="Snooze" title="Snooze (S)">
+      <MenuTrigger class={props.class ?? "ib rq-snz"} aria-label="Snooze" title="Snooze (S)">
         <Ic i="i-clock" class="ic s" />
       </MenuTrigger>
       <MenuContent class={props.phone ? "u-menu u-menu-sheet u-on-float rq-snz-m" : "pop upop snz rq-snz-m"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
@@ -121,15 +124,42 @@ export function ReviewQueueBar(props: {
   );
 }
 
-type Seen = { options: boolean; enter: "Answer" | "Compare" | null; note: boolean };
+/**
+ * The way out of one ask expanded (`askExpand.ts`), in the same place: back beside the Inbox's list where it came from
+ * there and there is room for both (`beside`), else Exit. What is done with the ask stays in its title's row. Nothing of
+ * a queue: no name, no counter, no steps, no hairline.
+ */
+export function SingleAskFocusBar(props: { beside: boolean; onBeside: () => void; onExit: () => void }): JSX.Element {
+  return (
+    <span class="rq-bar akv-one">
+      <Show
+        when={props.beside}
+        fallback={
+          <button type="button" class="btn rq-exit" title="Exit (Esc)" onClick={() => props.onExit()}>
+            Exit
+          </button>
+        }
+      >
+        <button type="button" class="btn akv-col" aria-label="Show beside Inbox" title="Show beside Inbox (Esc)" onClick={() => props.onBeside()}>
+          <Ic i="i-beside" class="ic s" />
+          <span class="akv-col-w">Show beside Inbox</span>
+        </button>
+      </Show>
+    </span>
+  );
+}
+
+/** `options`: how many 1 to 9 pick from, 9 at most. */
+type Seen = { options: number; enter: "Answer" | "Compare" | null; note: boolean };
 
 /**
  * The keys the queue takes, on a desktop's wide pane only (`review-queue.css`): each said only where it does something
  * on this ask (1 to 9 with options to pick, Enter with a filled button and What changes? closed (`rqEnterHint`), reading
  * Compare while a pinned file has changed, S with a thread, N with a comment field), read from the ask as drawn.
+ * `single`: one ask expanded, with nothing to move to; `beside`: Escape puts it back beside the Inbox's list.
  */
-export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean }): JSX.Element {
-  const [seen, setSeen] = createSignal<Seen>({ options: false, enter: null, note: false }, { ownedWrite: true, equals: (a, b) => a.options === b.options && a.enter === b.enter && a.note === b.note });
+export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean; single?: boolean; beside?: boolean }): JSX.Element {
+  const [seen, setSeen] = createSignal<Seen>({ options: 0, enter: null, note: false }, { ownedWrite: true, equals: (a, b) => a.options === b.options && a.enter === b.enter && a.note === b.note });
   onSettled(() => {
     const root = props.root();
     if (!root) return;
@@ -137,7 +167,7 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
     const read = () => {
       frame = 0;
       setSeen({
-        options: !!root.querySelector("[data-rq-opt-target] fieldset.aop"),
+        options: Math.min(9, rqOptionInputs(root.querySelector("[data-rq-opt-target] fieldset.aop")).length),
         // What Enter does now, as the view's Enter decides it: nothing with What changes? open (the caret goes there) or
         // a held button (a file still going up).
         enter: rqEnterHint(root),
@@ -160,9 +190,13 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
   });
   return (
     <p class="kh q rq-kh">
-      <Show when={props.answerable && seen().options}>
+      <Show when={props.answerable && seen().options > 0}>
         <span>
-          <kbd>1</kbd>–<kbd>9</kbd> Pick
+          <kbd>1</kbd>
+          <Show when={seen().options > 1}>
+            –<kbd>{seen().options}</kbd>
+          </Show>{" "}
+          Pick
         </span>
       </Show>
       <Show when={props.answerable ? seen().enter : null}>
@@ -182,11 +216,13 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
           <kbd>N</kbd> Comment
         </span>
       </Show>
+      <Show when={!props.single}>
+        <span>
+          <kbd>←</kbd> <kbd>→</kbd> Move
+        </span>
+      </Show>
       <span>
-        <kbd>←</kbd> <kbd>→</kbd> Move
-      </span>
-      <span>
-        <kbd>Esc</kbd> Exit
+        <kbd>Esc</kbd> {props.beside ? "Beside Inbox" : "Exit"}
       </span>
     </p>
   );

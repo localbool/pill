@@ -7,12 +7,15 @@
 
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import postcss from "postcss";
 import { load, loadMany } from "./ts.mjs";
 
 const J = JSON.stringify;
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 const solid = await import(SOLID);
-const [{ useVirtual, BETWEEN }, { setMetrics, metricsDrawn }, { DEVICE_DEFAULTS }] = await loadMany(["thread/virtual", "appearance/metrics", "appearance/device"], {
+const [{ useVirtual, BETWEEN, FIXED_LEADS }, { setMetrics, metricsDrawn }, { DEVICE_DEFAULTS }] = await loadMany(["thread/virtual", "appearance/metrics", "appearance/device"], {
   "solid-js": `import { createEffect, createMemo, createSignal, flush, onCleanup } from ${J(SOLID)};`,
 });
 globalThis.CSS ??= { escape: (s) => s };
@@ -3827,6 +3830,106 @@ test("held at the end of a new thread as its reply grows, the member's message a
   l.dispose();
 });
 
+/** A selector's compounds, left to right, and what joins each to the next (" ", ">", "+", "~"). */
+function compoundsOf(selector) {
+  const compounds = [];
+  const joins = [];
+  let depth = 0;
+  let join = null;
+  for (const c of selector.trim()) {
+    if (depth === 0 && /[\s>+~]/.test(c)) {
+      join = /\s/.test(c) ? (join ?? " ") : c;
+      continue;
+    }
+    if (compounds.length === 0) compounds.push("");
+    else if (join !== null) {
+      joins.push(join);
+      compounds.push("");
+    }
+    join = null;
+    if (c === "(" || c === "[") depth++;
+    if (c === ")" || c === "]") depth--;
+    compounds[compounds.length - 1] += c;
+  }
+  return { compounds, joins };
+}
+
+/**
+ * Whether `el` (a div, or its `tag`: its `classes`, the attributes it may have, its `parent`, the element before it, `prev`) may be what
+ * a selector picks. What is not said of it (its state, what is around the thread) is taken to be as the selector asks, so
+ * a rule for one density, one screen or one pane counts too; but one that names nothing of the thread by class (`div`,
+ * `.other div`) is another screen's, or a reset any rule here outranks.
+ */
+function mayPick(selector, el) {
+  const known = new Set([el, el.parent, el.parent?.parent].flatMap((e) => e?.classes ?? []));
+  return [...selector.matchAll(/\.([\w-]+)/g)].some(([, c]) => known.has(c)) && fits(selector, el);
+}
+function fits(selector, el) {
+  const { compounds, joins } = compoundsOf(selector);
+  const from = (i, at) => {
+    if (!mayBe(compounds[i], at)) return false;
+    if (i === 0 || joins[i - 1] === " ") return true;
+    const next = joins[i - 1] === ">" ? at.parent : at.prev;
+    return next === undefined || (next !== null && from(i - 1, next));
+  };
+  return from(compounds.length - 1, el);
+}
+function mayBe(compound, el) {
+  for (const [simple] of compound.matchAll(/::?[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[^\]]*\]|[.#]?[\w-]+|[*&]/g)) {
+    const [, name, args] = /^:([\w-]+)\((.*)\)$/s.exec(simple) ?? [];
+    if (simple.startsWith("::") || simple.startsWith("#") || simple === ":root" || simple === ":first-child") return false;
+    if (simple.startsWith(".") && !el.classes.includes(simple.slice(1))) return false;
+    if (simple.startsWith("[") && el.attrs && !el.attrs.includes(/^\[\s*([\w-]+)/.exec(simple)[1])) return false;
+    if (/^[\w-]/.test(simple) && simple !== (el.tag ?? "div")) return false;
+    if ((name === "is" || name === "where") && !postcss.list.comma(args).some((s) => fits(s, el))) return false;
+    // Only what is certain of it (its classes) rules it out.
+    if (name === "not" && postcss.list.comma(args).some((s) => /^[\w.-]+$/.test(s) && mayBe(s, el))) return false;
+  }
+  return true;
+}
+
+test("what a turn that is no message or reply is taken to have before it (`FIXED_LEADS`) is what the app's stylesheets set", () => {
+  const SRC = fileURLToPath(new URL("../src/", import.meta.url));
+  const rules = [];
+  for (const f of readdirSync(SRC, { recursive: true }).filter((f) => f.endsWith(".css")))
+    postcss.parse(readFileSync(SRC + f, "utf8"), { from: SRC + f }).walkRules((r) => void rules.push(r));
+  /** Every value the sheets may give `el` for one of `props`, by where each is said. */
+  const said = (el, props) =>
+    rules
+      .filter((r) => r.nodes.some((d) => props.test(d.prop)) && r.selectors.some((s) => mayPick(s, el)))
+      .flatMap((r) => r.nodes.filter((d) => props.test(d.prop)).map((d) => ({ prop: d.prop, value: d.value, at: `${r.source.input.from.slice(SRC.length)}:${d.source.start.line}` })));
+  const px = (v) => (v === "0" ? 0 : /^-?[\d.]+px$/.test(v) ? parseFloat(v) : NaN);
+  /** A margin's top and bottom, those it says. */
+  const ends = ({ prop, value }) => {
+    const vs = postcss.list.space(value).map(px);
+    if (prop === "margin") return [vs[0], vs[2] ?? vs[0]];
+    if (prop === "margin-block") return [vs[0], vs[1] ?? vs[0]];
+    return /top|start/.test(prop) ? [vs[0]] : [undefined, vs[0]];
+  };
+
+  // Where Thread.tsx draws them: in the pane (`.th`), the thread's scroller.
+  const msgs = { classes: ["msgs"], attrs: ["class"], parent: { tag: "section", classes: ["pane", "th"] } };
+  const gaps = said(msgs, /^(grid-)?(row-)?gap$/);
+  assert.ok(gaps.length > 0, "the thread's grid sets a gap");
+  assert.deepEqual(gaps.filter((g) => px(postcss.list.space(g.value)[0]) !== GAP), [], `the grid's gap is ${GAP}, wherever it is said`);
+
+  // Each as Thread.tsx and HandoffSeam.tsx draw it, right after the spacer (`.vsp`).
+  const DRAWN = { act: ["sys act", "sys sys-ag act"], "me-nil": ["me-nil"], hseam: ["hseam"], fsh: ["fsh num"], tdiv: ["tdiv"] };
+  const attrs = ["class", "data-k", "data-open", "data-state", "role", "aria-hidden", "aria-label"];
+  assert.deepEqual(Object.keys(DRAWN).sort(), Object.keys(FIXED_LEADS).sort(), "every kind is held to the sheets");
+  for (const [kind, drawn] of Object.entries(DRAWN))
+    for (const cls of drawn) {
+      const margins = said({ classes: cls.split(" "), attrs, parent: msgs, prev: { classes: ["vsp"], attrs: ["class", "style", "aria-hidden"], parent: msgs, prev: null } }, /^margin(-top|-bottom|-block(-start|-end)?)?$/);
+      const tops = new Set(margins.map((m) => ends(m)[0]).filter((v) => v !== undefined));
+      const bottoms = new Set(margins.map((m) => ends(m)[1]).filter((v) => v !== undefined));
+      // One value alone, whatever the screen or the density: a second one means a fixed lead is no longer right for it.
+      const where = `.${cls.replaceAll(" ", ".")}: ${J(margins)}`;
+      assert.deepEqual([...(tops.size ? tops : [0])].map((m) => GAP + m), [FIXED_LEADS[kind]], `the gap and the margin above ${where}`);
+      // And this file's own pane sets it so.
+      assert.deepEqual([[...(tops.size ? tops : [0])], [...(bottoms.size ? bottoms : [0])]], [[EDGE[kind] ?? 0], [EDGE[kind] ?? 0]], `the margins either side of ${where}`);
+    }
+});
+
 // What the page sets closer to the turn before it than to the spacer, or further from it, by thread-unified.css,
 // board9a.css, discussions.css and message-actions.css, at each density (`apart`, between two turns there). The heights are
 // as `mixed`'s: the 20 between two turns counted in.
@@ -3836,7 +3939,10 @@ const DIVIDER = { sys: true, cls: "tdiv", h: 40 };
 const FRESH = { sys: true, cls: "fsh num", h: 40 };
 const NIL = { sys: true, cls: "me-nil", h: 20 };
 const ME = { me: true, cls: "me", h: 84 };
-const AG = { cls: "ag", h: 320 };
+// Tall enough that the turns above it are let go of as soon as it grows, `GROWS` a look: less than any of them comes to
+// (a message with nothing to draw, 14 at Compact), so each is in turn the first one drawn.
+const AG = { cls: "ag", h: 2800 };
+const GROWS = 10;
 const DENSITIES = [
   ["the default density", undefined, DEVICE_DEFAULTS, false],
   ["Compact", 14, { ...DEVICE_DEFAULTS, density: "compact" }, false],
@@ -3884,7 +3990,7 @@ for (const [density, apart, device, coarse] of DENSITIES)
       const was = at();
       const tops = new Set();
       for (let i = 0; i < 80; i++) {
-        el.turns.at(-1).h += 50;
+        el.turns.at(-1).h += GROWS;
         el.scrollTop = el.scrollHeight;
         l.v.scrolled();
         await settle(1);
@@ -3893,7 +3999,7 @@ for (const [density, apart, device, coarse] of DENSITIES)
         tops.add(at());
       }
       watching();
-      assert.equal(l.v.span().start, above.length, `all above the reply let go of: ${J(l.v.span())}`);
+      assert.deepEqual([...drawn.keys()], Array.from({ length: above.length + 1 }, (_, i) => i), `each turn the first one drawn, in order, up to the reply: ${J(l.v.span())}`);
       assert.deepEqual([...drawn].filter(([, hs]) => hs.length > 1), [], `drawn again to put it right, by first turn: ${J([...drawn])}`);
       assert.deepEqual([...tops], [was], "the reply stands where it stood");
       l.dispose();

@@ -154,8 +154,13 @@ pub fn git(dir: &Path, args: &[&str]) -> Output {
     command.arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().unwrap()
 }
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+/// [`git`] that must end well, with no upkeep after it: what it said.
 pub fn good(dir: &Path, args: &[&str]) -> String {
-    let out = git(dir, args);
+    let out = git(dir, &[&NO_UPKEEP[..], args].concat());
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }

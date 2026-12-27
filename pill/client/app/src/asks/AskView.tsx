@@ -6,7 +6,7 @@
 // one page (`Questions.tsx`) with the answer bar docked at its foot. Answered from the list's order, the next ask opens
 // by itself; after the last, the list. Answered or withdrawn, it is read here as it ended.
 
-import { inboxBeside } from "../shell/inboxSplit";
+import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
@@ -66,7 +66,7 @@ import { askNotesFor, clearAskNotes } from "./askNotes";
 import { openNotesOf, revalidatePages } from "./pageCache";
 import { askPageIds, firstOpenPart, reviewNotes } from "./askReviewNotes";
 import { notesGoing, notesLanded } from "./pageNotes";
-import { optionLabel, stagedValue } from "./rowAnswer";
+import { WORDS, optionLabel, stagedValue } from "./rowAnswer";
 import { dictatingIn } from "../dictation/voiceHost";
 import { cardKind } from "./proposalFacts";
 import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount, stateOf } from "./Questions";
@@ -89,13 +89,15 @@ import { inboxPlace, inboxScopeOf, matchesInboxScope } from "./inboxScope";
 import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pressTime, queueIds, rememberQueue, showToast, toastText } from "./focusQueue";
 import { aboutAsk } from "./askToast";
 import { createMenuController } from "@ui-sdk/solid/menu";
-import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, unrecordQueueAction } from "./reviewQueue";
+import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, rqOptionInputs, unrecordQueueAction } from "./reviewQueue";
 import { titleOf } from "./askTitle";
 import type { QueueAction } from "./reviewQueue";
-import { ReviewQueueBar, ReviewQueueKeys } from "./ReviewQueueBar";
+import { QueueSnooze, ReviewQueueBar, ReviewQueueKeys, SingleAskFocusBar } from "./ReviewQueueBar";
+import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "./askExpand";
 import type { About } from "./askToast";
 import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/AccessRequestCard";
 import "./ask-view.css";
+import "./ask-expand.css";
 import "../design/asks-focus.css";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { lessMotion } from "../appearance/motion";
@@ -425,6 +427,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const queued = () => openedFromList() === props.id;
   /** Opened in a Review queue session (`reviewQueue.ts`): its bar, its keys and its moving on. Otherwise nothing changes. */
   const rqOn = () => isReviewQueueActive() && queued();
+  /** Expanded on its own (`askExpand.ts`): a Quick review's keys over this ask alone, with no queue to move on in. */
+  const singleExpanded = () => isAskExpanded(props.id) && !rqOn() && !isPopoutWindow();
+  /** Expanded, it goes back beside the Inbox's list: it came from there, and the window still has room for both. */
+  const besideAgain = () => singleExpanded() && expandedFromSplit() && inboxWide();
+  /** The thread Snooze puts to sleep from the expanded ask, none while an answer settles: its button, S and the hint read this one. */
+  const snoozeThread = () => (open() && !got.settling() ? threadId() : null);
   /** The Review queue's Snooze, open (by its button, or S), and the menu itself, which S opens with the focus in it. */
   const [rqSnooze, setRqSnooze] = createSignal(false, { ownedWrite: true });
   /** In a Quick review, the question the focus is in (its heading too): its options take 1 to 9 and show the keycaps. */
@@ -479,6 +487,36 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return s.kind === "needs" && s.ask === props.id;
   };
   const back = () => (queued() ? backToList() : goBack(needs()));
+  /** After Expand or its way back took the button pressed with it: the focus on `sel`, else the title, never lost. */
+  // The last press has it: one still waiting for its frame is dropped, and so is the title's own wait as the ask opened.
+  let focusFrame = 0;
+  let titleWaits = true;
+  const keepFocus = (sel?: string) => {
+    titleWaits = false;
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (gone || (at && at !== document.body)) return;
+      ((sel ? rootEl?.querySelector<HTMLElement>(sel) : null) ?? document.getElementById(hid))?.focus({ preventScroll: true });
+    });
+  };
+  const expand = () => {
+    expandAsk(props.id, { fromSplit: true });
+    keepFocus();
+  };
+  const showBeside = () => {
+    collapseExpandedAsk();
+    keepFocus(".akv-exp");
+  };
+  /**
+   * Out of the expanded ask: beside the list again, else where it was opened from. Left, it stays expanded until the
+   * screen has changed (`App.tsx` ends it then), so its row never drops while the next screen is on its way; a second
+   * press meanwhile goes no further back.
+   */
+  const leaveExpanded = () => {
+    if (besideAgain()) return showBeside();
+    if (onThisAsk()) back();
+  };
   /** Where Back lands: the list for an ask opened from it, else the screen it was opened from, else its Inbox. */
   const backTo = () => (queued() ? needs() : (previousPlace() ?? needs()));
   /** The words beside Back on a desktop: the place it lands, as the sidebar names it ("Inbox", a thread's title). */
@@ -508,8 +546,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (!set || set.disabled) return false;
       e.preventDefault();
       // Its rows wherever Options lays them out (a column of their own, `.aop-list`, inside the fieldset).
-      const rows = [...set.querySelectorAll<HTMLInputElement>("label.aop-o > input")].filter((i) => !i.disabled && (i.closest("label")?.getClientRects().length ?? 0) > 0);
-      const input = rows[n - 1];
+      const input = rqOptionInputs(set)[n - 1];
       // A radio already picked stays picked; a checkbox turns over.
       if (input && !(input.type === "radio" && input.checked)) input.click();
       return true;
@@ -577,9 +614,15 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         arrows: pressedIn(e, RQ_ARROWS),
         rtl: getComputedStyle(root).direction === "rtl",
         answerable: answerable(),
-        snoozable: open() && !!threadId(),
+        snoozable: singleExpanded() ? !!snoozeThread() : open() && !!threadId(),
+        single: singleExpanded(),
       });
       if (!act) return false;
+      if (act.do === "exit" && singleExpanded()) {
+        e.preventDefault();
+        leaveExpanded();
+        return true;
+      }
       switch (act.do) {
         case "exit":
           e.preventDefault();
@@ -620,20 +663,29 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       const t = (e.composedPath?.()[0] ?? e.target) as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      // A field has its keys. An option clicked keeps the focus on its radio or checkbox, which is no field: but for Answer
+      // in words, after which what is typed is meant for the answer, never a key of the ask's.
+      if (t && (t.isContentEditable || t.matches?.("textarea, select, input:not(.aop-o > input)") || (t instanceof HTMLInputElement && t.value === WORDS))) return;
       // A menu, a dialog, a listbox or a combobox has its keys, anywhere on the key's way, through any shadow root.
       if (inPath(e, RQ_POPUPS)) return;
       // What a selection offers stands outside this view: A or Enter on its Attach is never this ask's answer.
       if (inPath(e, ".slm")) return;
       // A toast or the announcer has its own Escape (as PinFrame and full screen leave it), whatever is under it.
       if (inPath(e, KEEP_LIVE)) return;
-      if (!queued()) return;
+      // Expanded, an ask opened from its thread has the keys too.
+      const single = singleExpanded();
+      if (!queued() && !single) return;
       if (modalOver()) return;
       // A pinned file in the column has its own keys (a sheet's grid, a document's text): in a Quick review none of the
       // queue's, J, K or A is taken from it, and nothing is prevented. An Escape it left alone (nothing open in it to
       // close) leaves the session, as the bar's Esc says.
       if (rqOn() && e.key !== "Escape" && pressedIn(e, RQ_OWN_KEYS)) return;
       if (rqOn() && queueKey(e, t)) return;
+      if (single) {
+        if (e.key !== "Escape" && pressedIn(e, RQ_OWN_KEYS)) return;
+        // J and K step nowhere: the ask stands alone.
+        if (queueKey(e, t) || /^[jk]$/i.test(e.key)) return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         backToList();
@@ -675,7 +727,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   // goes from under a recording. The cite box's mic too, drawn outside this view: the answer would step on to the next
   // ask, and the comment being spoken go with this one.
   const dictating = () => dictatingIn(rootEl) || dictatingIn(document.querySelector(".slm"));
-  // The question the focus moves into (a heading focused by the Ledger's jump, an option, its comment), in a Quick review:
+  // The question the focus moves into (a heading focused by the Ledger's jump, an option, its comment), in a Quick review
+  // or on an ask expanded:
   // the keycaps and 1 to 9 follow it. Focus gone from the view's questions: back to the first.
   onSettled(() => {
     const root = rootEl;
@@ -685,10 +738,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       return sec && root.contains(sec) ? (sec.dataset.part ?? "") : "";
     };
     const into = (e: FocusEvent) => {
-      if (untrack(rqOn)) setRqFocusPart(partOf(e.target));
+      if (untrack(rqOn) || untrack(singleExpanded)) setRqFocusPart(partOf(e.target));
     };
     const out = (e: FocusEvent) => {
-      if (untrack(rqOn) && !(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) setRqFocusPart("");
+      if ((untrack(rqOn) || untrack(singleExpanded)) && !(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) setRqFocusPart("");
     };
     root.addEventListener("focusin", into);
     root.addEventListener("focusout", out);
@@ -738,7 +791,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       let until = start + 1500;
       let first = true;
       const place = () => {
-        if (gone) return;
+        if (gone || !titleWaits) return;
         const at = document.activeElement;
         const h = document.getElementById(hid);
         if (first) {
@@ -904,6 +957,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     }
     // In a Review queue: counted, then the next that waits (one stepped past too), or Queue cleared.
     if (isReviewQueueActive()) return { ...said, went: rqMoveOn("answered") };
+    // Expanded on its own: back to the list, never on into another ask.
+    if (singleExpanded()) {
+      leaveLast("answered");
+      return { ...said, went: null };
+    }
     const next = nextAfter(lastOrder, props.id, new Set(order()));
     if (next) {
       // The ask that opens by itself waits before a press counts: it came under the pointer, not by the member's hand.
@@ -988,6 +1046,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     rqMoveOn("snoozed", new Set(th ? m.asks().filter((a) => str(a.thread) === th).map((a) => str(a.id)) : []));
   };
 
+  /** Snoozed from the expanded ask's title row: back to the list it was opened from, else to where it was opened. */
+  const singleSnoozed = () => {
+    if (!onThisAsk()) return;
+    const th = threadId();
+    if (!queued()) return void goBack(needs());
+    leaveLast("snoozed", new Set(m.asks().filter((a) => str(a.thread) === th).map((a) => str(a.id))));
+  };
+
   /**
    * Snoozed from its own button beside the Inbox's list: every ask of its thread leaves the list with it, so the next one
    * after them opens, or the list alone after the last, as after an answer. One not opened from the list (by its address)
@@ -1030,6 +1096,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const dismissed = () => {
     if (!queued()) return void goBack(needs());
     if (isReviewQueueActive()) return void rqMoveOn("dismissed");
+    if (singleExpanded()) return void leaveLast("dismissed");
     const next = nextAfter(lastOrder, props.id, new Set(order()));
     if (next) {
       moved([`ask:${next}`]);
@@ -1476,6 +1543,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       />
     </Show>
   );
+  /** Expanded on its own: the way out, in the same place. */
+  const singleBar = () => (
+    <Show when={singleExpanded()}>
+      <SingleAskFocusBar beside={besideAgain()} onBeside={showBeside} onExit={leaveExpanded} />
+    </Show>
+  );
   /**
    * The question the queue's 1 to 9 pick on: the one focused (its heading, or anything in it) when it offers options to
    * choose from, else the first that does. A choice or a pick, or a yes or no among several questions (drawn as options
@@ -1522,10 +1595,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   /**
    * What is done with the ask besides answering it, in its title's row at every width: Open thread (else its task,
-   * else its routine; Back returns here), Snooze beside the Inbox's list, Copy ID (open or closed: named in a message, it
-   * becomes a chip), then More (Dismiss ask, on any open ask, never while an answer settles) or, once it is closed, its
-   * own window. Their words show where the row has the room
-   * (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
+   * else its routine; Back returns here), Snooze beside the Inbox's list or expanded, Copy ID (open or closed: named in a
+   * message, it becomes a chip), then More (Dismiss ask, on any open ask, never while an answer settles) or, once it is
+   * closed, its own window. Their words show where the row has the room (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
    */
   const actions = () => (
     <span class="akv-acts" role="group" aria-label="This ask">
@@ -1533,6 +1605,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
       <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
         {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label="Snooze" name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
+      </Show>
+      {/* Expanded, in the same place: its menu is the one S opens. */}
+      <Show when={singleExpanded() && snoozeThread()}>
+        {(id) => <QueueSnooze class="btn akv-sz" thread={id()} name={str(src.thread()?.title)} menu={snoozeMenu} onOpen={(o) => setRqSnooze(o)} onSnoozed={singleSnoozed} phone={phone()} />}
       </Show>
       <CopyIdButton id={props.id} kind="ask" class="ib" />
       <Show when={open() && !got.settling()}>
@@ -1866,7 +1942,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 ensureActive={(value) => ensureActive(str(p().id), value)}
                 disabled={busy()}
                 notes={notesFor(p())}
-                rqOptTarget={rqOn() && optTarget() === str(p().id)}
+                rqOptTarget={(rqOn() || singleExpanded()) && optTarget() === str(p().id)}
               />
             </Show>
             </Show>
@@ -1909,7 +1985,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
 
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
       {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue, and no
           Back but to the screen it was opened from there (its thread's window, Read it all). Its sync's words stay;
           narrow, its title stays too. */}
@@ -1944,11 +2020,18 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           <nav class="akv-nav" aria-label="Back">
             {/* Beside the Inbox's list there is nothing to go back to: it closes. */}
             <Show
-              when={!inboxBeside()}
+              when={!inboxBeside() && !besideAgain()}
               fallback={
-                <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={backToList}>
-                  <Ic i="i-x" />
-                </button>
+                <>
+                  <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={() => backToList()}>
+                    <Ic i="i-x" />
+                  </button>
+                  <Show when={!singleExpanded()}>
+                    <button type="button" class="ib akv-exp" aria-label="Expand" title="Expand" onClick={expand}>
+                      <Ic i="i-full" class="ic s" />
+                    </button>
+                  </Show>
+                </>
               }
             >
               {/* Beside the sidebar's own Back (`.sh-back`) a second one is the same button twice: drawn only with the
@@ -1957,11 +2040,19 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 {backWords()}
               </Show>
             </Show>
-            {/* Beside Back, never at the row's end: a toast stands top right over that end for as long as answers come. */}
-            {stepper()}
+            {/* Beside Back, never at the row's end: a toast stands top right over that end for as long as answers come.
+                Expanded with a Back drawn, that is the way out: never Exit beside it. */}
+            <Show when={!singleExpanded()} fallback={<Show when={besideAgain() || !wideDetailBack()}>{singleBar()}</Show>}>
+              {stepper()}
+            </Show>
             {queueBar()}
             <SyncChromeStatus />
-            <span class="akv-end">{keys()}</span>
+            <span class="akv-end">
+              {/* Expanded, its keys stand where J, K and A do beside the list: the title never moves. */}
+              <Show when={!singleExpanded()} fallback={<ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={!!snoozeThread()} single beside={besideAgain()} />}>
+                {keys()}
+              </Show>
+            </span>
           </nav>
         }
       >
@@ -1971,7 +2062,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             <bdi>{headed()}</bdi>
           </h1>
           <SyncChromeStatus />
-          {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under it. */}
+          {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under
+              it. Expanded, the row is as ever: Back is the way out. */}
           <Show when={rqOn()} fallback={<Show when={ask()}>{actions()}</Show>}>
             {queueBar()}
           </Show>
@@ -2001,9 +2093,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
                     <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} class="q akv-from" tag={<ProjectTag project={project()} />} />
-                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs). */}
+                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs).
+                        Expanded, neither. */}
                     <Show when={phone()}>
-                      <Show when={rqOn()} fallback={stepper()}>
+                      <Show when={rqOn()} fallback={<Show when={!singleExpanded()}>{stepper()}</Show>}>
                         {actions()}
                       </Show>
                     </Show>

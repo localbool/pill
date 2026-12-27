@@ -15,7 +15,7 @@
 // in a sandbox, for an integration whose owner turned "Other machines and sandboxes" off, the facts say so ("Other
 // machines: Off, Mac Studio only"), and the switch beside them turns it on with the grant, in one write (`enable_proxy`).
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Btn, Toggle, toast } from "../../kit";
@@ -28,6 +28,9 @@ import { useRow } from "../../sync";
 import { useModel } from "../../model";
 import { ProjectTag } from "../../asks/Provenance";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
+import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
+import { escapeTaken } from "../../asks/PinFrame";
+import { inboxBeside, inboxWide } from "../../shell/inboxSplit";
 import { matchesInboxScope } from "../../asks/inboxScope";
 import type { InboxScopeId } from "../../asks/inboxScope";
 import { sweepableTick } from "../../asks/inboxSweep";
@@ -735,6 +738,47 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     backToList();
   };
   const backName = () => backLabelFor(backTo(), liveNames);
+  // ---- Beside the Inbox's list, or expanded from there to the full column (`askExpand.ts`), as an ask is ----
+  let rootEl: HTMLDivElement | undefined;
+  const expanded = () => isAskExpanded(props.id);
+  const besideAgain = () => expanded() && expandedFromSplit() && inboxWide();
+  /** After a press took its own button away: the focus on `sel`, never lost. */
+  let focusFrame = 0;
+  const keepFocus = (sel: string) => {
+    // The last press has it: one still waiting for its frame is dropped.
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body) rootEl?.querySelector<HTMLElement>(sel)?.focus({ preventScroll: true });
+    });
+  };
+  const expand = () => {
+    expandAsk(props.id, { fromSplit: true });
+    keepFocus(".akv-t");
+  };
+  const showBeside = () => {
+    collapseExpandedAsk();
+    keepFocus(".akv-exp");
+  };
+  const close = () => {
+    collapseExpandedAsk();
+    backToList();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || !expanded()) return;
+    const t = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
+    // A field's Escape is its own (a picked answer is no field); so is a menu's, a toast's, or that of a dialog over the page.
+    if (t && (t.isContentEditable || t.matches?.('textarea, select, input:not([type="radio"], [type="checkbox"])'))) return;
+    if (escapeTaken(e, rootEl)) return;
+    e.preventDefault();
+    if (besideAgain()) return showBeside();
+    collapseExpandedAsk();
+    back();
+  };
+  onSettled(() => {
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   // Not found only once the row has had time to come: never said while it is on its way.
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   const timer = setTimeout(() => setLate(true), 1500);
@@ -753,17 +797,41 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     </Show>
   );
   return (
-    <div class="main nar akv um-int-rqp" data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv um-int-rqp" data-single-expand={expanded() ? "" : undefined} data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
       <Show
         when={phone()}
         fallback={
           // Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479).
-          <Show when={wideDetailBack()}>
+          <Show
+            when={inboxBeside() || besideAgain()}
+            fallback={
+              <Show when={wideDetailBack()}>
+                <nav class="akv-nav" aria-label="Back">
+                  <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
+                    <Ic i="i-back" class="ic s" />
+                    <span class="akv-bkw">{placeLabel(backTo(), liveNames)}</span>
+                  </button>
+                </nav>
+              </Show>
+            }
+          >
             <nav class="akv-nav" aria-label="Back">
-              <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-                <Ic i="i-back" class="ic s" />
-                <span class="akv-bkw">{placeLabel(backTo(), liveNames)}</span>
+              <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={close}>
+                <Ic i="i-x" />
               </button>
+              <Show
+                when={expanded()}
+                fallback={
+                  <button type="button" class="ib akv-exp" aria-label="Expand" title="Expand" onClick={expand}>
+                    <Ic i="i-full" class="ic s" />
+                  </button>
+                }
+              >
+                <button type="button" class="btn akv-col" aria-label="Show beside Inbox" title="Show beside Inbox (Esc)" onClick={showBeside}>
+                  <Ic i="i-beside" class="ic s" />
+                  <span class="akv-col-w">Show beside Inbox</span>
+                </button>
+              </Show>
             </nav>
           </Show>
         }

@@ -6,10 +6,12 @@
 // finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `narrow` (360x740, finger) when asked for. Each
 // frame is measured: no sideways scroll, no control under 44px on a finger, nothing said by the page, whom it goes to the
 // largest words on it (the assistant its hub names, with its picture where it has one and no mark where it has none; the
-// hub, where it names none), the hub's id always shown; the findings go to `audit.json`, any is a failure (exit 1).
+// hub, where it names none), the hub's id always shown, no corner open under its band, the Vault's forms where the page
+// connected and their fields as tall as their answers, no focus ring and a tone on each button the keyboard reaches; the findings go to `audit.json`, any is a failure (exit 1).
 //
 //   npx vite build -c vite.secrets.config.ts && CHROME=/path/to/chrome node test/secret-form-shots.mjs --out /tmp/shots
 //     [--frames desk,tablet,phone,narrow] [--modes ink,paper] [--only card,card-filled,card-done]
+//     [--each-focus]: every control drawn with the keyboard on it, not the primary alone
 
 import { spawn } from "node:child_process";
 import { webcrypto as crypto } from "node:crypto";
@@ -78,11 +80,20 @@ const ATLAS = { assistant_name: "Atlas", assistant_picture: PICTURE };
 const CARD = { spec: { ...ATLAS, title: "Add a card", what: "The card for the Lisbon offsite bookings", requester: "Your assistant", name: "TRAVEL_CARD", secret_kind: "card", label: "Travel card", fields: [], scope: "workspace" }, kept: { name: "TRAVEL_CARD", kind: "card", label: "Travel card", meta: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2028, cardholder: "Alex Member" } } };
 // The networks' published test number, put together here.
 const FILL = { cardholder: "Alex Member", number: ["4242", "4242", "4242", "4242"].join(""), expiry: "1228", cvv: "123" };
+// The page's other three forms, and what is done in them: typed in a field, pressed, waited for.
+const UNLOCK = { ...ATLAS, mode: "vault_unlock", action: "login_fill", title: "", what: "Check in for the Lisbon flight", requester: "Trip \u202eplanner\u200b\n", name: "AIRLINE_LOGIN", label: "Airline", secret_kind: "password", target: "airline.example.com", attempts_remaining: 3, fields: [] };
+const SETUP = { ...ATLAS, mode: "vault_password_setup", title: "", what: "", requester: "Your assistant", name: "VAULT_PASSWORD", secret_kind: "generic", fields: [] };
+const SHARE = { ...ATLAS, mode: "card_approve", title: "", what: "", requester: "Trip planner", name: "CARD_SHARE", secret_kind: "generic", fields: [], card: { title: "Lisbon offsite costs", kind: "stat", expires_in_days: 7, expires_label: "In 7 days", password: null, replaces_yours: false, preview_hidden: false, already_public: false, options: [{ id: "allow_once", label: "Allow once" }, { id: "in_app_only", label: "Keep in-app" }, { id: "decline", label: "Decline" }] } };
+const TYPED = { type: "not a real one", in: "#vf-proof" };
+const SENT = { press: ".vf-send .pri" };
+const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
+// A key's shape alone: `PRK1` and thirteen groups of four.
+const KEY = { name: "VAULT_PASSWORD", kind: "generic", recovery_key: ["PRK1", ...Array.from({ length: 13 }, (_, i) => `${"ABCDEFGHJKMNP"[i]}${i % 10}X${(i * 7) % 10}`)].join("-") };
 const SHOTS = [
   { name: "card", ...CARD },
   { name: "card-filled", ...CARD, fill: FILL },
   { name: "card-done", ...CARD, fill: FILL, send: true },
-  { name: "password", spec: { ...CARD.spec, title: "Add a password", what: "", name: "GITHUB_LOGIN", secret_kind: "password", label: "GitHub" } },
+  { name: "password", rows: { "Requested by": "Trip plannerHub" }, spec: { ...CARD.spec, requester: "Trip \u202eplanner\u200b\n", title: "Add a password", what: "", name: "GITHUB_LOGIN", secret_kind: "password", label: "GitHub" } },
   { name: "api-key", spec: { ...CARD.spec, title: "Add an API key", what: "", name: "STRIPE_SECRET_KEY", secret_kind: "api_key", label: "" } },
   { name: "password-done", spec: { ...CARD.spec, title: "Add a password", what: "", name: "GITHUB_LOGIN", secret_kind: "password", label: "GitHub" }, kept: { name: "GITHUB_LOGIN", kind: "password", label: "GitHub" }, fill: { username: "alex", password: "not a real one" }, send: true },
   // No picture set: no mark at all. An older hub names no assistant: the form names the hub.
@@ -98,6 +109,24 @@ const SHOTS = [
   { name: "largest-picture", spec: { ...CARD.spec, assistant_picture: dataUrl("image/png", Buffer.concat([AVATAR, Buffer.alloc(512 * 1024 - AVATAR.length)])) } },
   { name: "not-a-picture", bad: true, spec: { ...CARD.spec, assistant_picture: dataUrl("image/svg+xml", Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>")) } },
   { name: "broken-picture", bad: true, spec: { ...CARD.spec, assistant_picture: dataUrl("image/png", AVATAR.subarray(0, 24)) } },
+  // Asked for the Vault password: who asks is a thread's title, which its agent words, so nothing unseen in it is drawn.
+  { name: "unlock", rows: { "Asked by": "Trip planner" }, spec: UNLOCK },
+  { name: "unlock-typed", spec: UNLOCK, steps: [TYPED] },
+  { name: "unlock-wrong", spec: UNLOCK, steps: [TYPED, SENT, { see: ".vpf-why:not([hidden])" }], replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2 } }] },
+  { name: "unlock-recovery", spec: UNLOCK, steps: [{ press: ".vpf-alt" }, { type: "PRK1-0000", in: "#vf-proof" }, { press: ".vpf-eye" }] },
+  { name: "unlock-purchase", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR" } },
+  { name: "unlock-long", spec: { ...UNLOCK, what: "Check in for the Lisbon flight, choose two seats together near the front, and save both boarding passes to the offsite's folder", label: "Airline member account for the whole of the Lisbon offsite", target: "https://members.airline.example.com/account/sign-in/two-step/confirm-your-details", requester: "Travel and expenses planner for the whole of the Lisbon offsite in the spring" } },
+  { name: "unlock-done", spec: UNLOCK, steps: [TYPED, SENT, { state: "done" }], kept: { name: "AIRLINE_LOGIN", kind: "password" } },
+  { name: "unlock-denied", spec: UNLOCK, steps: [{ press: ".vf-send .quiet" }, { state: "done" }], kept: { name: "AIRLINE_LOGIN", kind: "password", denied: true } },
+  { name: "unlock-changed", spec: UNLOCK, steps: [TYPED, SENT, { state: "fault" }], replies: [{ ok: false, error: "the ask changed since" }] },
+  { name: "setup", spec: SETUP },
+  { name: "setup-mismatch", spec: SETUP, steps: [{ type: "a long one", in: "#vf-np-new" }, { type: "another one", in: "#vf-np-again" }, SENT, { see: ".vpf-why:not([hidden])" }] },
+  { name: "setup-key", spec: SETUP, steps: NEW, kept: KEY },
+  { name: "setup-done", spec: SETUP, steps: [...NEW, { press: ".vpf-ck" }, { see: ".vf-send .pri:not([aria-disabled])" }, SENT, { state: "done" }], kept: KEY },
+  { name: "share", spec: SHARE },
+  { name: "share-short", spec: SHARE, steps: [{ type: "abc", in: "#cs-password" }, SENT, { see: ".vpf-why:not([hidden])" }] },
+  { name: "share-done", spec: SHARE, steps: [SENT, { state: "done" }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", meta: { choice: "allow_once", password_set: false } } },
+  { name: "share-declined", spec: SHARE, steps: [{ press: '[data-choice="decline"]' }, { state: "done" }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", denied: true, meta: { choice: "decline", password_set: false } } },
   { name: "expired", refuse: "the link expired" },
   { name: "confirm-relay", relay: "https://relay.example.org" },
 ].filter((s) => !flag("only", "") || list("only", "").includes(s.name));
@@ -184,7 +213,8 @@ function hubInPage({ jwk, pub, shot }) {
       if (plain[0] !== 0) return;
       const ask = JSON.parse(new TextDecoder().decode(new Uint8Array(this.#in.splice(0)).subarray(2)));
       said.ops.push(ask.op);
-      const reply = shot.refuse ? { ok: false, error: shot.refuse } : ask.op === "submit" ? { ok: true, kept: shot.kept } : { ok: true, spec: { ...shot.spec, expires_at: Date.now() + 14.5 * 60_000 } };
+      const told = ask.op === "submit" ? shot.replies?.[said.ops.filter((o) => o === "submit").length - 1] : null;
+      const reply = shot.refuse ? { ok: false, error: shot.refuse } : told ? { ...told, ...(told.spec ? { spec: { ...shot.spec, ...told.spec, expires_at: Date.now() + 14.5 * 60_000 } } : {}) } : ask.op === "submit" ? { ok: true, kept: shot.kept } : { ok: true, spec: { ...shot.spec, expires_at: Date.now() + 14.5 * 60_000 } };
       // In pieces of the size agreed, each marked 1 while more follow, as the hub sends a long reply.
       const body = cat([1, 0], enc.encode(JSON.stringify({ t: "secret_intake_reply", ...reply })));
       for (let from = 0; from < body.length; from += l.size) {
@@ -199,7 +229,7 @@ const MEASURE = `(() => {
   const out = [];
   if (document.documentElement.scrollWidth > innerWidth + 1) out.push("sideways scroll");
   const shown = (el) => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
-  if (matchMedia("(pointer: coarse)").matches) for (const c of document.querySelectorAll("button, input, textarea")) if (shown(c) && c.getBoundingClientRect().height < 43.5) out.push("target under 44px: " + (c.id || c.textContent));
+  if (matchMedia("(pointer: coarse)").matches) for (const c of document.querySelectorAll("button, input, textarea")) if (shown(c) && (c.closest(".vpf-ck") ?? c).getBoundingClientRect().height < 43.5) out.push("target under 44px: " + (c.id || c.textContent));
   for (const el of document.querySelectorAll(".vf-page *")) if (shown(el) && !el.closest("svg, input") && el.scrollWidth > el.clientWidth + 1 && el.clientWidth && getComputedStyle(el).overflowX !== "visible") out.push("cut: " + el.className);
   for (const b of document.querySelectorAll(".u-btn, .u-chip, .vf-hub")) if (shown(b) && [...b.children].some((c) => !c.closest("svg") && c.getBoundingClientRect().height > 2 * parseFloat(getComputedStyle(c).fontSize))) out.push("wrapped: " + b.textContent);
   // The hub's band stands off the card under it and the page behind it, in Dark and in Light.
@@ -209,10 +239,20 @@ const MEASURE = `(() => {
   const band = document.querySelector(".vf-band");
   if (band) for (const by of [".vf-card", ".vf-page"]) { const x = step(band, document.querySelector(by)); if (x < 1.12) out.push("the hub's band is lost on " + by + ": " + x.toFixed(2)); }
   if (!band) out.push("no hub at the card's head");
-  // Whom it goes to is the page's largest: never under the title the hub wrote for itself.
+  // The band and the card under it are one shape: no corner opens between them.
+  const under = document.querySelector(".vf-band + .vf-card");
+  if (under && ["borderTopLeftRadius", "borderTopRightRadius"].some((c) => parseFloat(getComputedStyle(under)[c]))) out.push("a corner opens under the band");
+  // Asked for the Vault password, or whether a card may go out: the card stands where it stood as the page connected, and
+  // what is typed in and what is pressed under it are of one height.
+  const page = document.querySelector(".vf-page[data-vault]");
+  if (page && !page.matches(".phn")) { const at = band.getBoundingClientRect().top + page.scrollTop - 24 - Math.max(0, (innerHeight - 872) / 2); if (Math.abs(at) > 1) out.push("the card moved as its form came: " + Math.round(at)); }
+  const tall = new Set([...document.querySelectorAll(".vf-page[data-vault] :is(.vpf-box, .vpf-ck, .vf-send > .u-btn.wide)")].filter(shown).map((el) => Math.round(el.getBoundingClientRect().height)));
+  if (tall.size > 1) out.push("a field and its answers of two heights: " + [...tall]);
+  // Whom it goes to is the page's largest: never under the title the hub wrote for itself. (A purchase's amount is a number
+  // the page draws, and what its yes is to.)
   const size = (el) => parseFloat(getComputedStyle(el).fontSize);
   const name = band?.querySelector(".vf-band-t");
-  if (name) for (const t of document.querySelectorAll(".vf-card *")) if (shown(t) && size(t) >= size(name)) { out.push("larger than whom it goes to: " + t.className); break; }
+  if (name) for (const t of document.querySelectorAll(".vf-card *")) if (shown(t) && !t.matches(".vf-amount") && size(t) >= size(name)) { out.push("larger than whom it goes to: " + t.className); break; }
   // Its two chips on one line; every row's words on its label's baseline; the brand's chip seen on its field.
   const chips = [...document.querySelectorAll(".vf-band-c > .u-chip")].map((c) => c.getBoundingClientRect().top);
   if (new Set(chips).size > 1) out.push("the band's chips wrap");
@@ -223,9 +263,14 @@ const MEASURE = `(() => {
   for (const c of document.querySelectorAll(".vf-r > dd > .u-chip")) { const r = c.closest(".vf-r"); if (r.getBoundingClientRect().height < 48 && Math.abs(mid(c) - mid(r.querySelector("dt"))) > 1) out.push("a chip off its row's line: " + r.textContent); }
   const brand = document.querySelector(".vf-brand");
   if (brand && step(brand, brand.closest(".vf-box").querySelector(".vf-in")) < 1.1) out.push("the brand's chip is lost on its field");
-  if (/saved|hub vault|claims/i.test(document.body.innerText)) out.push("says saved");
+  // The page never says it saved; its reader says so of the recovery key.
+  if (/saved|hub vault|claims/i.test(document.body.innerText.replace("I saved this recovery key", ""))) out.push("says saved");
   return out;
 })()`;
+
+/** Each control's looks, by its place among them; and which has the focus, with the ring the browser would draw round it. */
+const LOOKS = `[...document.querySelectorAll(".vf-page :is(button, input, textarea)")].map((c) => { const s = getComputedStyle(c); return s.backgroundColor + " " + s.color; })`;
+const FOCUSED = `(() => { const c = document.activeElement, s = getComputedStyle(c); const at = [...document.querySelectorAll(".vf-page :is(button, input, textarea)")].indexOf(c); return { at, button: c.matches("button"), pri: c.matches(".u-btn.pri"), name: c.getAttribute("aria-label") || c.textContent.trim() || c.id, ring: s.outlineStyle === "none" || !parseFloat(s.outlineWidth) ? "" : s.outline, seen: c.matches(":focus-visible") }; })()`;
 
 const audit = [];
 for (const finger of [false, true]) {
@@ -293,6 +338,21 @@ for (const finger of [false, true]) {
       const after = await stands();
       if (J(before) !== J(after)) moved = `the band moved as it was sent: ${before} to ${after}`;
     }
+    for (const s of shot.steps ?? []) {
+      if (s.state) await until(s.state);
+      else if (s.see) {
+        const t0 = Date.now();
+        while (!(await run(`!!document.querySelector(${J(s.see)})`))) {
+          if (Date.now() - t0 > 10_000) throw new Error(`${shot.name}: never ${s.see}`);
+          await sleep(50);
+        }
+      } else if (s.press) await run(`document.querySelector(${J(s.press)}).click()`);
+      else {
+        await run(`document.querySelector(${J(s.in)}).focus()`);
+        await send("Input.insertText", { text: s.type });
+      }
+      await sleep(80);
+    }
     await run("document.fonts.ready.then(() => true)");
     await sleep(400);
     const findings = [...(moved ? [moved] : []), ...((await run(MEASURE)) ?? ["not measured"]), ...said.map((s) => `page error: ${s.slice(0, 300)}`)];
@@ -311,19 +371,39 @@ for (const finger of [false, true]) {
     if (!band.beside || !band.edge) findings.push(`its mark or chips are off their line: ${J(band)}`);
     if (shot.name === "long" && band.send !== "Send card") findings.push(`its button: ${band.send}`);
     if (shot.name === "card" && band.send !== "Send card to Atlas") findings.push(`its button: ${band.send}`);
+    for (const [k, v] of Object.entries(shot.rows ?? {})) {
+      const drawn = await run(`[...document.querySelectorAll(".vf-r")].find((r) => r.querySelector("dt").textContent === ${J(k)})?.querySelector("dd").textContent`);
+      if (drawn !== v) findings.push(`${k}: ${J(drawn)}`);
+    }
     // Every id the page names is the link's hub; the address holds no key and no token.
     const seen = await run(`({ hubs: [...document.querySelectorAll(".vf-hub")].map((e) => [e.textContent, e.title]), href: location.href, dialled: window.__hub.dialled, ops: window.__hub.ops })`);
     if (!seen.hubs.length || seen.hubs.some(([t, id]) => t !== `Hub ${hubId.slice(0, 8)}` || id !== hubId)) findings.push(`hub named: ${J(seen.hubs)}`);
     if (seen.href.includes("#")) findings.push("the link is still in the address");
     // A relay other than pill.link: nothing is dialled, and nothing asked, before it is confirmed.
     if (shot.relay ? seen.dialled.length : !seen.dialled.length || seen.dialled.some((u) => !u.startsWith("wss://pill.link/"))) findings.push(`dialled: ${seen.dialled}`);
-    if (J(seen.ops) !== J(shot.relay ? [] : shot.send ? ["get_spec", "submit"] : ["get_spec"])) findings.push(`asked: ${seen.ops}`);
+    if (J(seen.ops) !== J(shot.relay ? [] : shot.send || shot.replies || shot.steps?.some((s) => s.state) ? ["get_spec", "submit"] : ["get_spec"])) findings.push(`asked: ${seen.ops}`);
     // The page scrolls inside itself (`.vf-page`): drawn at its whole height, so nothing under the fold is left out.
     const fold = await run(`document.querySelector(".vf-page").scrollHeight`);
     if (fold > f.height) await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: fold, deviceScaleFactor: 2, mobile: f.finger });
     if (await run(`(() => { const p = document.querySelector(".vf-page"); return p.scrollHeight > p.clientHeight + 1; })()`)) findings.push("cut at its foot, at its whole height");
     const file = join(OUT, `${f.name}-${mode === "ink" ? "dark" : "light"}-${shot.name}.png`);
     writeFileSync(file, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    // The keyboard's place, last, as it moves what is drawn: Tab through every control. No ring anywhere, a tone on each
+    // button; the primary is drawn with it (`-focus`).
+    const rest = await run(LOOKS);
+    const reached = new Set();
+    for (let i = 0; i < rest.length + 2 && reached.size < rest.length; i++) {
+      for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await sleep(200);
+      const on = await run(FOCUSED);
+      if (on.at < 0) continue;
+      reached.add(on.at);
+      if (!on.seen) findings.push(`the keyboard is not told on: ${on.name}`);
+      if (on.ring) findings.push(`a focus ring on ${on.name}: ${on.ring}`);
+      if (on.button && (await run(LOOKS))[on.at] === rest[on.at]) findings.push(`no tone where the keyboard is: ${on.name}`);
+      if (on.pri || argv.includes("--each-focus")) writeFileSync(file.replace(/\.png$/, on.pri ? "-focus.png" : `-focus-${on.at}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    }
+    if (reached.size < rest.length) findings.push(`the keyboard reaches ${reached.size} of ${rest.length} controls`);
     audit.push({ file, frame: f.name, mode, shot: shot.name, height: fold, band, findings });
     console.log(`shot: ${file} (${fold}px)${findings.length ? `  FINDINGS: ${findings.join("; ")}` : ""}`);
     await raw("Target.closeTarget", { targetId });

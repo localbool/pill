@@ -1,0 +1,54 @@
+/* One ask expanded (waves/active #75715; askExpand.ts): the ask alone in the full column, `data-single-expand` on its
+   view. Its bar is a Quick review's (`.rq-bar`, review-queue.css) with nothing of a queue in it, only the way out; the
+   keys it takes, at that row's end, and the 1 to 9 on its options show by a Quick review's measure. Then the buttons that
+   open and close it: Expand beside the reading pane's Close (`.akv-exp`; its place there: design/inbox-split.css) and in
+   a card's head (`.ask-exp`), and Show beside Inbox (`.akv-col`). Flat, the app's tokens alone. */
+
+/* ---- The row's end with no keys drawn in it: gone, so what stands last (the sync's words, the sessions' pill) keeps the
+   column's end, as with an empty one (ask-view.css) ---- */
+.bd .main.akv[data-single-expand]>.akv-nav>.akv-end{display:none}
+.bd .main.akv[data-single-expand]>.akv-nav>.sy-st,.bd .main.akv[data-single-expand]>.akv-nav>.scp-at>.scp{margin-inline-end:0}
+
+/* ---- The keys and the keycaps: a mouse that hovers and a column over 560px (a 592px pane), never a finger or a phone ---- */
+@media (hover:hover) and (pointer:fine){
+  @container akv-pane (min-width:593px){
+    /* In the row's end, where J, K and A stand beside the list, so the title keeps its place. One line: with no room (the
+       sync's words, the sessions' pill) a hint wraps out of sight whole, never cut. They alone give way: what stands
+       before them shrinks only once they are gone. */
+    .bd .main.akv[data-single-expand]>.akv-nav>.akv-end{display:flex;flex-shrink:99999}
+    .bd .main.akv[data-single-expand]>.akv-nav>.sy-st,.bd .main.akv[data-single-expand]>.akv-nav>.scp-at>.scp{margin-inline-end:8px}
+    .bd .main.akv[data-single-expand]>.akv-nav>.akv-end>.rq-kh{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px 16px;height:20px;margin:0;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
+    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
+    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9){padding-inline-end:44px}
+    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9)::after{
+      content:counter(rq-opt);position:absolute;inset-inline-end:12px;top:50%;display:grid;place-items:center;box-sizing:border-box;min-width:18px;height:18px;padding:0 4px;
+      border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
+    }
+    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:var(--u-surf)}
+  }
+}
+
+/* ---- The row over it: Close has its mark on the column's edge, as beside the list ---- */
+.bd .main.akv[data-single-expand]>.akv-nav>.akv-x{margin-inline-start:-8px}
+.bd .akv-nav .akv-col{display:inline-flex;align-items:center;gap:6px;border-radius:var(--u-r-pill);white-space:nowrap}
+@container akv-pane (max-width:592px){.bd .akv-nav .akv-col>.akv-col-w{display:none}}
+
+/* ---- Expand: beside Close, and in a card's head before Copy ID, its box taking no height of the title's line ---- */
+.bd :is(.akv-exp,.ask-exp){border-radius:var(--u-r-pill);color:var(--u-text-2)}
+.bd :is(.akv-exp,.ask-exp):is(:hover,:focus-visible){color:var(--u-text)}
+.bd article.ask.ask .ask-exp{flex:none;width:28px;height:28px;min-width:0;min-height:0;margin-block:-4px}
+
+/* A finger: 44px square at least. */
+@media (pointer:coarse),(any-hover:none){
+  .bd .akv-nav :is(.akv-exp,.akv-col){min-width:44px;min-height:44px}
+  .bd .main.akv[data-single-expand]>.akv-nav>.akv-x{margin-inline-start:-14px}
+  .bd article.ask.ask .ask-exp{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-12px}
+}
+.bd .phn article.ask.ask .ask-exp{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-12px}
+
+/* ---- It comes in gently, never from nothing: beside the list it was on screen already (never the picture of one leaving,
+   which has no `data-ask`: kit/handoff.ts) ---- */
+.bd .main.akv[data-ask][data-single-expand]>.akv-a{animation:akv-one-in 140ms ease-out both}
+@keyframes akv-one-in{from{opacity:.6}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.bd .main.akv[data-ask][data-single-expand]>.akv-a{animation:none}}

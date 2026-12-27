@@ -2830,11 +2830,6 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const me = () => str(status()?.member) || null;
   const marksIn = useHubMarks();
   const [seam, setSeam] = createSignal<Seam | null>(null, { ownedWrite: true });
-  const [seamMet, setSeamMet] = createSignal(false, { ownedWrite: true });
-  const takeSeam = (next: Seam | null) => {
-    setSeamMet(false);
-    setSeam(next);
-  };
   let seamTaken: string | null = null;
   /** The thread has older pieces than the window holds. */
   const hasOlder = () => (window() as Window | undefined)?.more === true;
@@ -2845,7 +2840,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   let owed: { thread: string; at: number; until: number; dropped: boolean } | null = null;
   const takeReturned = (was: { thread: string; at: number }, ts: readonly Turn[]): boolean => {
     const next = seamOf(ts, Math.max(was.at, readElsewhere(was.thread)), untrack(me), untrack(hasOlder));
-    if (next) takeSeam(next);
+    if (next) setSeam(next);
     return !!next;
   };
   createEffect(
@@ -2859,7 +2854,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         // (Find), which holds other turns than the ones it was taken over.
         else if (s?.cut !== undefined && !jumped && ts.length > 0) {
           const next = retakeSeam(ts, s, untrack(me), older);
-          if (next !== s) takeSeam(next);
+          if (next !== s) setSeam(next);
         }
         if (!owed) return;
         if (owed.thread !== id) owed = null;
@@ -2873,7 +2868,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       setSeam(null);
       if (!known || !live || ts.length === 0 || (of && of !== id)) return;
       seamTaken = id;
-      takeSeam(seamOf(ts, readBefore(id), untrack(me), older));
+      setSeam(seamOf(ts, readBefore(id), untrack(me), older));
     },
   );
   const onSight = () => {
@@ -5205,24 +5200,22 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const top = id === null ? undefined : r.tops.get(id);
     return at(id, top !== undefined && top >= r.land - 24);
   };
-  // The question being answered, once its own bubble has gone above the top, and the new replies above (ReadingDock.tsx).
-  const [docked, setDocked] = createSignal<{ question: string | null; fresh: number; least: boolean; gutter: number }>({ question: null, fresh: 0, least: false, gutter: 0 }, { ownedWrite: true, equals: (a, b) => a.question === b.question && a.fresh === b.fresh && a.least === b.least && a.gutter === b.gutter });
+  // The question being answered, once its own bubble has gone above the top (ReadingDock.tsx).
+  const [docked, setDocked] = createSignal<{ question: string | null; gutter: number }>({ question: null, gutter: 0 }, { ownedWrite: true, equals: (a, b) => a.question === b.question && a.gutter === b.gutter });
   /** How far under the pane's top the dock reaches: a turn is read from there down. */
   const DOCK = 48;
   const readDock = () => {
     // The room the pane keeps for its scroll bar: the dock ends where the bubbles do, short of it.
     const gutter = scroller ? scroller.offsetWidth - scroller.clientWidth : 0;
-    const none = { question: null, fresh: 0, least: false, gutter };
+    const none = { question: null, gutter };
     if (!scroller || untrack(covered)) return void setDocked(none);
     const box = scroller.getBoundingClientRect();
     const all = untrack(turns);
     let at = -1;
     let asksNext = false;
-    let seamTop = -1;
     for (const el of scroller.querySelectorAll<HTMLElement>(":scope > [data-k]")) {
       const r = el.getBoundingClientRect();
       if (at >= 0 && el.matches("article.me") && r.top < box.bottom) asksNext = true;
-      if (el.dataset.k === "fresh" && r.bottom <= box.bottom) seamTop = r.top - box.top;
       // A question still in sight is its own: the dock never lies over the bubble it stands for (a short first message
       // at the thread's top ends about where the dock does).
       if (at < 0 && r.bottom > box.top + (el.matches("article.me") ? 24 : DOCK)) at = all.findIndex((t) => t.key === el.dataset.k);
@@ -5233,14 +5226,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // Held at the end with a later question on screen: that one is what is being answered, never the one above it.
     const mark = q >= 0 && q < at && !(follow.stuck && asksNext) ? `p:${all[q]!.key}` : null;
     const question = mark && untrack(landmarks).some((l) => l.id === mark) ? mark : null;
-    // Met only where it can be read: under the docked question it is not.
-    if (seamTop >= (question ? DOCK : 0) && !untrack(seamMet)) setSeamMet(true);
-    const s = untrack(seam);
-    const seamAt = s ? all.findIndex((t) => t.kind === "fresh") : -1;
-    // Cut by the window, it is above everything held, and its count the least there is.
-    const least = s?.cut !== undefined;
-    const above = least ? !untrack(detached) : seamAt >= 0 && seamAt < at && !untrack(seamMet);
-    setDocked({ question, fresh: s && above ? s.count : 0, least, gutter });
+    setDocked({ question, gutter });
   };
   const dockedQuestion = createMemo(() => landmarks().find((l) => l.id === docked().question) ?? null);
   let dockFrame = 0;
@@ -5263,7 +5249,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     };
   });
   createEffect(
-    () => [turns(), landmarks(), seam(), seamMet(), answersOnly(), !!covered()] as const,
+    () => [turns(), landmarks(), answersOnly(), !!covered()] as const,
     () => scheduleDock(),
   );
   // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn; flung, a few times a second (every
@@ -5450,45 +5436,6 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (!inner) return turn;
     return (turn ?? scroller).querySelector<HTMLElement>(inner) ?? turn;
   };
-  /** How many pages of older pieces one press reads in looking for where the new replies start. */
-  const SEAM_PAGES = 25;
-  const jumpToSeam = async () => {
-    // More is new than the window holds: older pieces are read in until the first of it is, the end let go of meanwhile.
-    if (untrack(seam)?.cut !== undefined) {
-      const gen = ++jumpGen;
-      const id = props.id;
-      const pressed = performance.now();
-      follow.stuck = false;
-      follow.upAt = pressed;
-      if (!away()) setAway(true);
-      follow.watchEnd();
-      // Pages take as long as the hub does: the end held again meanwhile (Jump to latest, a Send), or the reader's own
-      // input on the messages since the press, is where they are now, and nothing takes them away from it.
-      const wanted = () => gen === jumpGen && props.id === id && !follow.stuck && follow.intent <= pressed;
-      const live = () => wanted() && !!scroller?.isConnected && untrack(seam)?.cut !== undefined;
-      for (let page = 0; page < SEAM_PAGES && live(); page++) {
-        const w = untrack(window) as Window | undefined;
-        if (!w?.more || w.failed) break;
-        const { after } = w;
-        if (!w.loading) more();
-        const came = await until(() => ((untrack(window) as Window | undefined)?.after ?? after) < after || !!(untrack(window) as Window | undefined)?.failed, live);
-        if (!came) break;
-        // The effect that takes the seam again runs after the window is read.
-        await frame();
-      }
-      if (!wanted()) return;
-      const found = untrack(seam);
-      if (!found && hasOlder()) return;
-      // Not reached (that many pages, no line), or new from its very start: as far up as is held.
-      if (!found || found.cut !== undefined) {
-        landUnder = 0;
-        return void goTo(null, "top", () => scroller?.querySelector<HTMLElement>(":scope > [data-k]") ?? null, "New replies", null);
-      }
-    }
-    // Clear of the docked question and of the fade under it (`.rdk-in::before`, 72px): a hairline has no height to spare.
-    landUnder = DOCK + 8;
-    void goTo("fresh", "turn", () => scroller?.querySelector<HTMLElement>('[data-k="fresh"]') ?? null, "New replies", null);
-  };
   const jumpToLandmark = (l: Landmark) => {
     landUnder = l.kind === "prompt" ? 0 : DOCK - 8;
     void goTo(l.turnKey, l.place, markFind(l), `${KIND_WORD[l.kind]}, ${l.label}`, l.id);
@@ -5653,15 +5600,6 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               <ExecWhere thread={row()} project={m.projects().find((p) => p.id === row()?.project)}>
                 {(badge) => <span class="exw">{badge}</span>}
               </ExecWhere>
-              {/* What came while they were away, above where the thread opened: a fact of the thread, and the way to it. */}
-              <Show when={docked().fresh}>
-                {(n) => (
-                  <button type="button" class="th-new num" aria-label={`${docked().least ? `At least ${n()}` : n()} new ${n() === 1 ? "reply" : "replies"} above. Go to the first`} onClick={() => void jumpToSeam()}>
-                    <Ic i="i-up" class="ic s" />
-                    {docked().least ? `${n()}+` : n()} new
-                  </button>
-                )}
-              </Show>
             </p>
           </Show>
         </div>

@@ -53,9 +53,9 @@ const between = (): number => metrics().gap;
  * What a turn that is no message or reply has before it after the spacer, by its class: the grid's 12 gap and its own
  * margin, the same at every density. A quiet row and a message with nothing to draw (neither has a margin), a handoff
  * line (2, design/thread-unified.css), where the member had read to (4, thread/discussions.css) and a session's
- * divider (8, design/board9a.css).
+ * divider (8, design/board9a.css). virtual.test.mjs holds each to those sheets.
  */
-const FIXED_LEADS = { act: 12, "me-nil": 12, hseam: 14, fsh: 16, tdiv: 20 };
+export const FIXED_LEADS = { act: 12, "me-nil": 12, hseam: 14, fsh: 16, tdiv: 20 };
 const fixedLead = (n: HTMLElement): number | undefined => {
   for (const [c, px] of Object.entries(FIXED_LEADS)) if (n.classList?.contains(c)) return px;
   return undefined;

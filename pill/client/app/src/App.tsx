@@ -23,6 +23,8 @@ import { Dock, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
 import { inboxWide, setInboxBeside } from "./shell/inboxSplit";
 import { isReviewQueueActive } from "./asks/reviewQueue";
+import { collapseExpandedAsk, expandedAskId, isAskExpanded } from "./asks/askExpand";
+import { openedFromList } from "./asks/focusQueue";
 import { frameStill } from "./kit/motion";
 import { playPhoneTransition } from "./shell/spatialTransition";
 import { startPressTint } from "./shell/pressTint";
@@ -81,14 +83,16 @@ import { nameDir } from "./hive/provenance";
 import { host, later, nothing } from "./kit/later";
 import { ahead, wakeOn } from "./shell/ahead";
 import type { Part } from "./shell/ahead";
+import { composerSyncFirst } from "./composerSyncLater";
 // The mark of a running thread (`.mk`) is drawn by the making screens' sheet too: with the first list that shows one.
 import "./design/making.css";
 
 // Screens off the first screen's path, each fetched after it: the boot parses and runs only what it draws. Two waves,
-// one part after another, once the launch is over (`shell/ahead.ts`). `SOON`: the thread pane, what any screen may open
-// over itself (Search, the menus, a review, a file), then the screens a press on the sidebar opens. `LATER`: the rest.
-// One needed sooner is asked for by what opens it (`wakeOn`, and `wanted` in the app below). A page opened at one of
-// the first wave's addresses waits for it before anything is drawn (`firstScreen`), as when it came with the app.
+// one part after another, once the launch is over (`shell/ahead.ts`). `SOON`: the composer's sync, ahead of every screen
+// (`composerSyncLater.ts` says why), the thread pane, what any screen may open over itself (Search, the menus, a review, a
+// file), then the screens a press on the sidebar opens. `LATER`: the rest. One needed sooner is asked for by what opens it
+// (`wakeOn`, and `wanted` in the app below). A page opened at one of the first wave's addresses waits for it before
+// anything is drawn (`firstScreen`), as when it came with the app.
 const ThreadPane = later(() => import("./shell/SplitWorkspace"), "PrimaryThreadPane");
 const AskCard = later(() => import("./asks/AskCard"), "AskCard", nothing);
 const NoticeView = later(() => import("./asks/NoticeView"), "NoticeView");
@@ -121,7 +125,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -530,11 +534,24 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // pane that moves (a swipe back or a push, `shell/swipePeek.ts`), told as they are, so their scroll is put back first.
   const sideShown = () => !pop && (!phone() || side() || peeking());
   // The Inbox's list and what is open from it, side by side: never a pop-out, one opened from
-  // elsewhere (its Back leads there), Inbox History (a page of its own), nor a Quick review, which is one ask at a time
-  // by design.
-  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive()));
+  // elsewhere (its Back leads there), Inbox History (a page of its own), a Quick review, which is one ask at a time by
+  // design, nor an ask expanded (`askExpand.ts`), which has the column until it is put back.
+  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask)));
   const inboxOpen = () => (shown() as { ask?: string; notice?: string }).ask || (shown() as { notice?: string }).notice;
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
+  // An ask is expanded only while it is the one shown: another ask, any other screen, or a Quick review taking it ends
+  // that. Read as the screen moves, never as an ask is expanded: that is said a moment before its screen is put up.
+  createEffect(
+    () => {
+      const s = shown();
+      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? null) : null;
+      return ask && isReviewQueueActive() && openedFromList() === ask ? null : ask;
+    },
+    (ask) => {
+      const was = untrack(expandedAskId);
+      if (was && was !== ask) collapseExpandedAsk();
+    },
+  );
   // A window made narrower while something is open beside the list: the open one has the page, and the list it stood
   // beside is kept, out of sight, until that one is closed. Wider again, or closed, the list is as it was left (where it
   // was scrolled, its cursor). One opened in a narrow window takes the list's place, as ever: nothing is kept for it. Kept

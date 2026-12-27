@@ -1105,7 +1105,7 @@ describe("the wiring, read from its source", () => {
   test("the mark is cut at the rows' own list, inside the box that scrolls, and never glides across a change of filter", () => {
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
     const src = code(scrub);
-    assert.match(src, /<div class="te-ol-list" ref=\{\(el: HTMLDivElement\) => \(listEl = el\)\} onScroll=\{edges\}>\s*<ol class="te-list" aria-label="Landmarks"/);
+    assert.match(src, /<div class="te-ol-list" tabindex="-1" ref=\{\(el: HTMLDivElement\) => \(listEl = el\)\} onScroll=\{edges\}>\s*<ol class="te-list" aria-label="Landmarks"/);
     const list = src.slice(src.indexOf('<ol class="te-list"'), src.indexOf("</ol>"));
     for (const held of ['class="te-earlier"', 'class="te-here"', "<For each={shown()}"]) assert.ok(list.includes(held), held);
     // Positioned and cut there; the box itself neither, nor with a room of its own that `offsetTop` would miss.
@@ -1114,7 +1114,57 @@ describe("the wiring, read from its source", () => {
     assert.match(box, /overflow-y:auto/);
     assert.doesNotMatch(box, /position:|(?:^|;)padding/);
     const keep = src.slice(src.indexOf("const keepFirst = "), src.indexOf("const reveal = "));
-    assert.match(keep, /if \(by \|\| \(first && first\.filter !== filter\)\) \{\s*box\.dataset\.still = "";/);
+    assert.match(keep, /const turned = !!first && first\.filter !== filter;/);
+    // Held still before anything is moved; then, on a change of filter, the reader's row brought in as on opening.
+    assert.match(keep, /if \(by \|\| turned\) \{\s*holdStill\(box\);\s*if \(by\) box\.scrollTop \+= by;\s*if \(turned\) reveal\(hereRow\(\), true\);\s*\}/);
+    assert.match(src, /if \(fresh\) reveal\(hereRow\(\), true\);/);
+    // Closed (no rows), it is let go of at once.
+    assert.match(keep, /if \(!box \|\| !drawn\?\.\[0\]\) \{\s*endStill\(box\);\s*return void \(first = null\);/);
+  });
+
+  // itm_01MATJXN: two calls within two frames each had a pair of their own, and the first's took the second's hold away.
+  test("the mark is held still for two frames from the last call, one pair of frames at a time", () => {
+    const src = code(scrub);
+    const from = src.indexOf("let stillFrame = 0;"), to = src.indexOf("const keepFirst = ");
+    assert.ok(from > 0 && to > from);
+    const js = src.slice(from, to).replace(/\(box: HTMLElement(?: \| undefined)?\)/g, "(box)");
+    let next = 0, frames = new Map();
+    const cleanups = [];
+    const env = {
+      requestAnimationFrame: (f) => (frames.set(++next, f), next),
+      cancelAnimationFrame: (id) => void frames.delete(id),
+      onCleanup: (f) => cleanups.push(f),
+    };
+    const box = { dataset: {} };
+    const { holdStill, endStill } = new Function(...Object.keys(env), "listEl", `${js}; return { holdStill, endStill };`)(...Object.values(env), box);
+    const frame = () => { const due = [...frames]; for (const [id, f] of due) if (frames.delete(id)) f(); };
+    const held = () => "still" in box.dataset;
+    holdStill(box);
+    assert.ok(held());
+    frame();
+    assert.ok(held(), "one frame on");
+    frame();
+    assert.ok(!held() && frames.size === 0, "two frames on, and nothing left to come");
+    // Again at any point of the first: two whole frames from then.
+    for (const before of [0, 1]) {
+      holdStill(box);
+      for (let i = 0; i < before; i++) frame();
+      holdStill(box);
+      assert.equal(frames.size, 1, "one pair alone");
+      frame();
+      assert.ok(held(), `the first, ${before} frames in, never ends the second`);
+      frame();
+      assert.ok(!held() && frames.size === 0);
+    }
+    // Closed, or the scrubber gone, in the middle of either frame.
+    for (const end of [() => endStill(box), () => cleanups.forEach((f) => f())]) for (const before of [0, 1]) {
+      holdStill(box);
+      for (let i = 0; i < before; i++) frame();
+      end();
+      assert.ok(!held() && frames.size === 0);
+    }
+    endStill(undefined);
+    assert.doesNotMatch(src.slice(0, from) + src.slice(to), /requestAnimationFrame|dataset\.still/, "nowhere else");
   });
 
   test("round 2: one grid, three sizes, two inks; the mark alone in the capsule, no word stood on end", () => {

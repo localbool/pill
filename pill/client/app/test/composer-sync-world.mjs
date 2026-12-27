@@ -225,8 +225,9 @@ export function world({ start = 1_800_000_000_000 } = {}) {
   const browser = ({ skew = 0, journal = true } = {}) => ({ local: new Store(), idb: journal ? new Idb() : undefined, skew });
   const DRAFTS = ["synced_drafts"];
 
-  /** Opens the app in `b`. `features`: what the hub says it offers; `online`: whether its line opens at once. */
-  async function open(b, { features = [...DRAFTS, "synced_snippets"], online = true, writer = true, hubKey = "hpk_one", name = `page${++made}` } = {}) {
+  /** Opens the app in `b`. `features`: what the hub says it offers; `online`: whether its line opens at once; `late`: the
+   *  composer's sync is not here yet, as in a page just launched (`composerSyncLater.ts`), until `page.startSync()`. */
+  async function open(b, { features = [...DRAFTS, "synced_snippets"], online = true, late = false, writer = true, hubKey = "hpk_one", name = `page${++made}` } = {}) {
     const id = `w${++worlds}`;
     const win = new EventTarget();
     const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
@@ -422,8 +423,8 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       D.keepDraft(key, "");
       return answer;
     };
-    C.startComposerSync(engine);
-    await pass(1);
+    page.startSync = () => (C.startComposerSync(engine), pass(1));
+    if (!late) await page.startSync();
     if (online) await page.online();
     return page;
   }

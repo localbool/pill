@@ -2156,9 +2156,14 @@ mod tests {
         }
     }
 
+    /// No upkeep left running behind a command: it would pack a repository's
+    /// loose objects and remove their folders while a test reads them.
+    const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
     fn git_in(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=Someone", "-c", "user.email=someone@forge.invalid", "-c", "commit.gpgsign=false"])
+            .args(NO_UPKEEP)
             .args(args)
             .current_dir(dir)
             .output()
