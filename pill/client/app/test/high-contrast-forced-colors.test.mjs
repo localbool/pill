@@ -1000,6 +1000,18 @@ async function pressed(app, sel, finger) {
   await wait(120);
 }
 
+/** The Assistant's Back on a phone's root, against the window's edge: a pop-out's alone, come to it from another screen. */
+const ROOT_BACK = ".asx.aphn:not(.adet) .amh>.ib:first-child";
+/** The Assistant's tabs in a pop-out as narrow as a phone (`rootBack`, shell/wideBack.ts): opened on Home, then gone on to them. */
+const poppedOut = (tabs) => ({ ...tabs, name: "assistant-popout", hash: "&popout=1", opened: `${tabs.opened} && !!document.querySelector(${J(ROOT_BACK)})?.getClientRects().length` });
+/**
+ * A fault the walk knows of, in a pop-out under a finger: Open in main's ring is cut by the window's top
+ * (itm_01MAVQSN17XPPM84S260BFRKM1). Held to be there still, so its fix takes this out.
+ */
+const KNOWN_CUT = "header.pob>button.btn.pob-main";
+/** Pre-approve where the Assistant shows one thing at a time: its plus alone, at the bar's end. */
+const PLUS = ".asx.astk .amh>button.ib.apreb";
+
 for (const v of VIEWS)
   test(`in the app, ${v.view}: High Contrast shows where the keyboard is, at every stop, and nowhere a mouse or a finger pressed; without it nothing does`, { skip: !live && "CHROME is not set" }, async (t) => {
     const phone = v.view === "phone";
@@ -1008,6 +1020,7 @@ for (const v of VIEWS)
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const ids = seedScenes(app);
       const all = Object.fromEntries(Object.entries({ ...scenes(ids), ...places(ids) }).map(([k, f]) => [k, f(phone, v.finger)]));
+      const popped = phone ? poppedOut(all.tabs) : null;
       for (const mode of MODES) {
         const o = { ...v, mode, forced: true };
         const tag = `${v.view} ${mode}`;
@@ -1032,6 +1045,8 @@ for (const v of VIEWS)
           : [[".rail > button:not([aria-current])", "CanvasText", -2], [".rail > button[aria-current]", "HighlightText", -4], ['.col .row.vw-row[aria-current="page"]', "HighlightText", -4], [".col .row:not([aria-current])", "CanvasText", -2]]);
         await rings(all.access, [['.asx .aacs > [aria-checked="true"]', "HighlightText", -4], ['.asx .aacs > [aria-checked="false"]', "CanvasText", -2]]);
         await rings(all.tabs, [['.atabs [data-slot=tabs-tab][aria-selected="false"]', "CanvasText", -2]]);
+        // Against the window's edge, each its own way: a ring outside either's box would be cut there.
+        if (popped) await rings(popped, [[ROOT_BACK, "CanvasText", -2], [PLUS, "CanvasText", -2]]);
         if (all.wiki) await rings(all.wiki, [[".wk .wk-row[aria-current=page], .wk-row[aria-current=page]", "HighlightText", -4], [".wk-row:not([aria-current])", "CanvasText", -2]]);
         if (phone) {
           // New's ring goes round the circle it paints, not the tab.
@@ -1179,7 +1194,8 @@ for (const v of VIEWS)
 
         // A real walk: every stop has its mark, whole (no list or strip cuts it), in an ink told from what it is on.
         const bad = [], met = {};
-        for (const scene of [HARNESS, all.nav, all.project, all.assistant, all.tabs, all.access, all.preapprove, all.search, all.provider, all.role, all.roles, all.machine, all.wiki, all.dockMore, all.filters].concat(all.chat, { ...COMPOSER, act: compose }).filter(Boolean)) {
+        let atBack = null, known = 0;
+        for (const scene of [HARNESS, all.nav, all.project, all.assistant, all.tabs, all.access, all.preapprove, all.search, all.provider, all.role, all.roles, all.machine, all.wiki, all.dockMore, all.filters, popped].concat(all.chat, { ...COMPOSER, act: compose }).filter(Boolean)) {
           await to(scene);
           for (let i = 0; i < 45; i++) {
             await key(app, "Tab");
@@ -1189,14 +1205,18 @@ for (const v of VIEWS)
             if (s?.fault) (await wait(400), (s = await app.run(STOP)));
             if (!s) continue;
             met[s.by] = (met[s.by] ?? 0) + 1;
-            if (s.fault) bad.push(`${scene.name}: ${J(s)}`);
+            if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_BACK)})`))) atBack ??= s;
+            if (scene === popped && s.what === KNOWN_CUT && s.fault === "cut" && s.cut.every((c) => /^t\d/.test(c))) known++;
+            else if (s.fault) bad.push(`${scene.name}: ${J(s)}`);
           }
         }
+        if (popped) assert.deepEqual([atBack?.by, atBack?.ring, atBack?.fault], ["ring", { w: 2, off: -2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's Back: ${J(atBack)}`);
+        if (popped) assert.ok(known > 0, `${tag}: Open in main's ring is whole now: take KNOWN_CUT out`);
         assert.ok(met.ring >= 100 && met.line >= 5, `${tag}: the walk's stops: ${J(met)}`);
         assert.deepEqual([...new Set(bad)].slice(0, 20), [], `${tag}: a stop with no mark, a cut one or one that cannot be told`);
       }
       // Without High Contrast the same walk meets no ring, no thicker line and no system colour.
-      for (const scene of [HARNESS, all.nav, all.tabs, all.search, all.roles]) {
+      for (const scene of [HARNESS, all.nav, all.tabs, all.search, all.roles, popped].filter(Boolean)) {
         await atScene(app, { ...v, mode: "ink", forced: false }, scene);
         await app.run(PROBE);
         for (let i = 0; i < 25; i++) {
@@ -1204,11 +1224,44 @@ for (const v of VIEWS)
           const s = await app.run(STOP);
           assert.ok(!s || !["ring", "line", "fill"].includes(s.by), `${v.view}: ${scene.name}, normal: ${J(s)}`);
         }
+        if (scene !== popped) continue;
+        await keyTo(app, ROOT_BACK);
+        const r = await ring(app, ROOT_BACK);
+        assert.deepEqual([r.on, r.width], [true, 0], `${v.view}: ${scene.name}, normal: Back`);
       }
     } finally {
       await app.close();
     }
   });
+
+// Between a tablet and a desktop's full width, under a mouse: the sidebar leaves the Assistant room for one thing at a time.
+test("in the app, a narrow desktop: High Contrast shows the keyboard on the Assistant's Pre-approve, whole, and not after a mouse's press; without it nothing does", { skip: !live && "CHROME is not set" }, async (t) => {
+  const v = { width: 1000, height: 900, finger: false };
+  const app = await openApp({ width: v.width, height: v.height, plugins: true, hover: true, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const tabs = places(seedScenes(app)).tabs();
+    for (const mode of MODES)
+      for (const forced of [true, false]) {
+        const tag = `narrow desktop ${mode}${forced ? "" : ", normal"}`;
+        await atScene(app, { ...v, mode, forced }, { ...tabs, opened: `${tabs.opened} && !!document.querySelector(${J(PLUS)})?.getClientRects().length` });
+        const sys = await app.run(PROBE);
+        await keyTo(app, PLUS);
+        const r = await ring(app, PLUS), s = await app.run(STOP);
+        assert.equal(r.on, true, `${tag}: it has the keyboard's focus`);
+        if (forced) {
+          assert.deepEqual([r.style, r.width, r.colour, r.off], ["solid", 2, sys.CanvasText, -2], tag);
+          assert.deepEqual([s?.by, s?.fault], ["ring", null], `${tag}: whole: ${J(s)}`);
+        } else assert.equal(r.width, 0, tag);
+        // Let go first: a press on what has the keyboard's focus already moves none, and the browser keeps its mark.
+        await app.run(`(document.activeElement.blur(), true)`);
+        await pressed(app, PLUS, false);
+        assert.equal((await ring(app, PLUS)).width, 0, `${tag}: pressed by a mouse`);
+      }
+  } finally {
+    await app.close();
+  }
+});
 
 for (const v of VIEWS)
   test(`in the app, ${v.view}: High Contrast draws the wordmark for the system's palette, whatever Pill's mode; without it, for Pill's`, { skip: !live && "CHROME is not set" }, async (t) => {
