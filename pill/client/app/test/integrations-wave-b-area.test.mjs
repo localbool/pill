@@ -735,27 +735,27 @@ test("a connection made before its built-in was held back is listed Unlisted, by
   const conns = [
     { id: "k1", integration_id: "github", default_node_id: "nod_a" },
     { id: "k2", integration_id: "quickbooks", default_node_id: "nod_a" },
-    { id: "k3", integration_id: "dev.pill.vdirsyncer" },
+    { id: "k3", integration_id: "dev.pill.microsoft-sentinel" },
     // Retired, a plugin's, and a custom one that only shares a held-back id.
     { id: "k4", integration_id: "docusign" },
     { id: "k5", integration_id: "com.example.weather", tier: "custom" },
     { id: "k6", integration_id: "microsoft-sentinel", tier: "custom" },
   ];
   assert.deepEqual(C.unlistedOf([]), [], "nothing connected, nothing listed");
-  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "quickbooks"], ["k3", "vdirsyncer"]]);
+  assert.deepEqual(C.unlistedOf(conns).map(({ k, e }) => [k.id, e.id]), [["k2", "quickbooks"], ["k3", "microsoft-sentinel"]]);
   // Never two rows for one connection: not a built-in's, and not a retired one's.
   assert.deepEqual(AREA.builtInStates(CAT, conns, [], studio, 0).map((x) => x.k.id), ["k1"]);
   assert.deepEqual(C.removedOf(conns, C.shippedIds(BUNDLED_MANIFESTS)).map((k) => k.id), ["k4"]);
 
   const profiles = [{ id: "p1", integration_id: "quickbooks", name: "Work", slug: "work", auth_state: "expired" }, { id: "p2", integration_id: "github", name: "Home", slug: "home", auth_state: "ok" }];
   const routine = (id, trigger_id, state = "on") => ({ id, name: id, state, when: { kind: "integration_trigger", integration_id: "quickbooks", profile_id: "work", trigger_id }, scope: { kind: "workspace" } });
-  const [bare, vdirsyncer] = C.unlistedOf(conns);
+  const [bare, sentinel] = C.unlistedOf(conns);
   // None held back has a trigger today, so this one is lent one: its row says what a routine uses, as any other's does.
   const quickbooks = { ...bare, e: { ...bare.e, triggers: [{ id: "deploys.failed", name: "Deploy failed" }] } };
   const state = { word: "Unlisted", fault: false, why: "", notYet: true };
   // It still runs, so where it does is said; no page, whatever its sign-in's state no fault.
   assert.deepEqual(AREA.unlistedRow(quickbooks, profiles, studio, [routine("r1", "deploys.failed"), routine("r2", "deploys.failed")], LIVE_IN), { key: "gone:k2", name: "QuickBooks", icon: { id: "quickbooks" }, profiles: "Work", on: "Mac Studio", triggers: "Deploy failed", state, path: [], removed: conns[1] });
-  assert.deepEqual([C.settingsPathOf(quickbooks.e), AREA.unlistedRow(vdirsyncer, profiles, studio, [], LIVE_IN).name], [[], "Calendar & Contacts"]);
+  assert.deepEqual([C.settingsPathOf(quickbooks.e), AREA.unlistedRow(sentinel, profiles, studio, [], LIVE_IN).name], [[], "Microsoft Sentinel"]);
   // Listed, never counted as connected, and nothing that waits.
   assert.deepEqual(IR.integrationsWaiting([], [], [...builtIns(true).filter(C.readyHealth), state]), { waits: 0, says: "1 of 2 connected" });
   assert.match(area, /\.\.\.unlistedOf\(r\.connections\(\), saidBy\(catalog\)\)\.map\(\(\) => UNLISTED\)/);
@@ -764,7 +764,7 @@ test("a connection made before its built-in was held back is listed Unlisted, by
   // Its icon is drawn from its id wherever its row is: the table, a search's result, the phone.
   assert.equal((area.match(/<IntegrationIcon id=\{(?:r\(\)|props\.row)\.icon\.id\}/g) ?? []).length, 4);
   // Its confirm asks by the same name, and says neither that it is retired nor that it left the catalog.
-  assert.deepEqual(["quickbooks", "dev.pill.vdirsyncer", "docusign", "papis"].map(C.pagelessName), ["QuickBooks", "Calendar & Contacts", "Docusign", "papis"]);
+  assert.deepEqual(["quickbooks", "dev.pill.microsoft-sentinel", "docusign", "papis"].map(C.pagelessName), ["QuickBooks", "Microsoft Sentinel", "Docusign", "papis"]);
   assert.match(area, /name: pagelessName\(k\.integration_id\), lead: leavingLead\(k, ps, machines\(\)\)/);
   assert.equal(AREA.unlistedRow(quickbooks, profiles, studio, [routine("r1", "deploys.failed", "off")], LIVE_IN).triggers, "", "an Off routine uses no trigger");
 });

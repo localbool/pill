@@ -271,7 +271,7 @@ impl CallsHeld {
 /// are too: each waits on the forge in a task of its own, and none is kept
 /// for a replay (a merge asked again is asked of the forge again, which
 /// says it is merged).
-pub const UNRECORDED_SETUP_COMMANDS: [&str; 27] = [
+pub const UNRECORDED_SETUP_COMMANDS: [&str; 28] = [
     "integration.install",
     "integration.profile_secret_set",
     "integration.profile_secret_clear",
@@ -299,6 +299,7 @@ pub const UNRECORDED_SETUP_COMMANDS: [&str; 27] = [
     PR_ACTION_COMMAND,
     WEB_DEPLOY_PROMOTE_ASK_COMMAND,
     WEB_DEPLOY_ROLLBACK_COMMAND,
+    PROFILE_IMPORT_COMMAND,
 ];
 
 /// A pull request's snapshot fetched from its forge again and committed as
@@ -850,6 +851,19 @@ pub enum LocalPermissionPane {
     #[serde(other)]
     Unknown,
 }
+/// The node copies kept secrets from one of its profiles to another by
+/// itself ([`IntegrationOp::ProfileSecretCopy`]): the values never cross the
+/// wire. A node without it is never sent one
+/// ([`IntegrationOp::needs_profile_secret_copy_feature`]).
+pub const INTEGRATION_PROFILE_SECRET_COPY_FEATURE: &str = "integration_profile_secret_copy";
+
+/// The owner's one click that sets a profile's secrets up from another
+/// built-in's connected profile (a manifest's
+/// `auth.providers[].import_from`): copied on the machine that keeps both
+/// ([`IntegrationOp::ProfileSecretCopy`]), or handed to it by the hub, which
+/// keeps an OAuth client's. Never a secret's value in it or its answer;
+/// answered once and never kept for a replay.
+pub const PROFILE_IMPORT_COMMAND: &str = "integration.profile_import";
 
 /// Where a node reads a built-in way's secret from: a closed list of
 /// importers the node carries in its own code, never a path or a query.
@@ -2913,6 +2927,19 @@ pub enum IntegrationOp {
     /// answered [`IntegrationResult::PrivacyPaneOpened`]. The owner's alone,
     /// only to a node with [`INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE`].
     OpenPrivacyPane { pane: LocalPermissionPane },
+    /// Copy kept secrets from one profile of this machine to another, each
+    /// variable of `map` (the target's) from the one it names (the
+    /// source's), all of them or none: answered
+    /// [`IntegrationResult::SecretsSaved`]. The values never leave this
+    /// machine: not in the answer, an error or a log. The owner's alone,
+    /// only to a node with [`INTEGRATION_PROFILE_SECRET_COPY_FEATURE`].
+    ProfileSecretCopy {
+        from_integration: String,
+        from_profile: String,
+        to_integration: String,
+        to_profile: String,
+        map: BTreeMap<String, String>,
+    },
     /// Threads that called a retention-bound integration whose data must
     /// go (its disconnect, or `derived_max_days`): each idle one's harness
     /// sessions and run journal are deleted at once and its next run starts
@@ -3132,6 +3159,12 @@ impl IntegrationOp {
         matches!(self, IntegrationOp::LocalPermissionAsk { .. } | IntegrationOp::OpenPrivacyPane { .. })
     }
 
+    /// Whether only a node with [`INTEGRATION_PROFILE_SECRET_COPY_FEATURE`]
+    /// may be sent it: secrets copied between two of its profiles.
+    pub fn needs_profile_secret_copy_feature(&self) -> bool {
+        matches!(self, IntegrationOp::ProfileSecretCopy { .. })
+    }
+
     /// Whether only a node with [`INTEGRATION_MCP_PROBE_FEATURE`] may be
     /// sent it: a probe that checks a stdio MCP server.
     pub fn needs_mcp_probe_feature(&self) -> bool {
@@ -3252,7 +3285,8 @@ impl IntegrationOp {
     /// The integration and the profile whose folder, secrets or sign-in it
     /// reads or writes on its machine, if any: what waits there for a removed
     /// profile of the same name to be gone. Not the removal itself, nor what
-    /// only stops a press or a session already under way.
+    /// only stops a press or a session already under way. A copy's is the one
+    /// it writes; the one it reads is [`IntegrationOp::copies_from`].
     pub fn profile_scope(&self) -> Option<(&str, &str)> {
         match self {
             IntegrationOp::ProfileSecretsStatus { integration_id, profile }
@@ -3260,7 +3294,17 @@ impl IntegrationOp {
             | IntegrationOp::ProfileSecretClear { integration_id, profile, .. }
             | IntegrationOp::ProfileSecretImport { integration_id, profile, .. }
             | IntegrationOp::ProfileGitToken { integration_id, profile, .. } => Some((integration_id, profile)),
+            IntegrationOp::ProfileSecretCopy { to_integration, to_profile, .. } => Some((to_integration, to_profile)),
             _ => self.run().map(|run| (run.integration_id.as_str(), run.profile.as_str())),
+        }
+    }
+
+    /// The integration and the profile it copies secrets from on its machine,
+    /// if any: beside [`IntegrationOp::profile_scope`], and waited for alike.
+    pub fn copies_from(&self) -> Option<(&str, &str)> {
+        match self {
+            IntegrationOp::ProfileSecretCopy { from_integration, from_profile, .. } => Some((from_integration, from_profile)),
+            _ => None,
         }
     }
 
@@ -3339,7 +3383,7 @@ impl IntegrationOp {
     pub fn needs_profiles_v2_feature(&self) -> bool {
         match self {
             IntegrationOp::Probe { run, cleanup_args, http, .. } => run.needs_profiles_v2_feature() || !cleanup_args.is_empty() || http.is_some(),
-            IntegrationOp::Install { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ProfileSecretSet { .. } | IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretImport { .. } | IntegrationOp::ProfileLocalSigninAdopt { .. } | IntegrationOp::ProfileWipe { .. } => true,
+            IntegrationOp::Install { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ProfileSecretSet { .. } | IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretImport { .. } | IntegrationOp::ProfileLocalSigninAdopt { .. } | IntegrationOp::ProfileSecretCopy { .. } | IntegrationOp::ProfileWipe { .. } => true,
             other => other.run().is_some_and(IntegrationRunSpec::needs_profiles_v2_feature),
         }
     }
@@ -5522,6 +5566,7 @@ pub fn http_probe_said(probe: &HttpProbe, status: u16, body: &str) -> Result<(),
     let key = probe.header.is_some();
     match status {
         300..=399 => Err("the site answered with a redirect, which is never followed: give its own https address".into()),
+        // The sheet reads the status in these words (`refusedSignIn`).
         401 | 403 if key => Err(format!("the site refused the key: not signed in (HTTP {status})")),
         401 | 403 => Err(format!("the site refused the user name or password: not signed in (HTTP {status})")),
         404 if probe.method == HttpProbeMethod::Propfind => Err("the site has no CalDAV/CardDAV endpoint at that address (HTTP 404)".into()),
@@ -16621,5 +16666,47 @@ mod tests {
         }
         assert_eq!(OPEN_PRIVACY_PANE_COMMAND, "integration.open_privacy_pane");
         assert!(UNRECORDED_SETUP_COMMANDS.contains(&OPEN_PRIVACY_PANE_COMMAND) && UNRECORDED_INTEGRATION_COMMANDS.contains(&OPEN_PRIVACY_PANE_COMMAND));
+    }
+
+    /// A profile's secrets copied on one machine: the order names variables,
+    /// never a value, and only a node that says it is sent one; the owner's
+    /// command is the hub's own, never kept for a replay.
+    #[test]
+    fn a_profile_secret_copy_names_variables_never_a_value() {
+        let op = IntegrationOp::ProfileSecretCopy {
+            from_integration: "emails".into(),
+            from_profile: "work".into(),
+            to_integration: "vdirsyncer".into(),
+            to_profile: "icloud".into(),
+            map: [("VDIRSYNCER_PASSWORD".to_owned(), "HIMALAYA_PASSWORD".to_owned())].into(),
+        };
+        let said = serde_json::to_value(&op).unwrap();
+        assert_eq!(said, json!({ "op": "profile_secret_copy", "from_integration": "emails", "from_profile": "work", "to_integration": "vdirsyncer", "to_profile": "icloud", "map": { "VDIRSYNCER_PASSWORD": "HIMALAYA_PASSWORD" } }));
+        assert_eq!(serde_json::from_value::<IntegrationOp>(said).unwrap(), op);
+        assert!(op.needs_profile_secret_copy_feature() && op.needs_profiles_v2_feature() && !op.needs_sandbox_feature() && !op.needs_local_secret_import_feature());
+        for other in [IntegrationOp::ProfileSecretSet { integration_id: "x".into(), profile: "y".into(), secrets: SecretMap::default() }, IntegrationOp::PluginCheck { file: "/x".into() }] {
+            assert!(!other.needs_profile_secret_copy_feature(), "{other:?}");
+        }
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_PROFILE_SECRET_COPY_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_PROFILE_SECRET_COPY_FEATURE));
+        assert_eq!(INTEGRATION_PROFILE_SECRET_COPY_FEATURE, "integration_profile_secret_copy");
+        assert_eq!(PROFILE_IMPORT_COMMAND, "integration.profile_import");
+        assert!(UNRECORDED_SETUP_COMMANDS.contains(&PROFILE_IMPORT_COMMAND) && UNRECORDED_INTEGRATION_COMMANDS.contains(&PROFILE_IMPORT_COMMAND));
+    }
+
+    /// A copy says both of its profiles, so it waits for a wipe of either: the
+    /// one it writes as any order says its own, and the one it reads, which no
+    /// other order has. A wipe says neither, or it would wait for itself.
+    #[test]
+    fn a_copy_names_the_profile_it_reads_beside_the_one_it_writes() {
+        let copy = IntegrationOp::ProfileSecretCopy { from_integration: "emails".into(), from_profile: "a".into(), to_integration: "vdirsyncer".into(), to_profile: "b".into(), map: BTreeMap::new() };
+        assert_eq!((copy.copies_from(), copy.profile_scope()), (Some(("emails", "a")), Some(("vdirsyncer", "b"))));
+        let run = IntegrationRunSpec { integration_id: "emails".into(), profile: "work".into(), ..IntegrationRunSpec::default() };
+        for (op, own) in [
+            (IntegrationOp::ProfileSecretSet { integration_id: "emails".into(), profile: "work".into(), secrets: SecretMap::default() }, Some(("emails", "work"))),
+            (IntegrationOp::OwnerStep { run, step: OwnerStep::Login, timeout_ms: 1, code: None }, Some(("emails", "work"))),
+            (IntegrationOp::ProfileWipe { integration_id: "emails".into(), profile: "work".into() }, None),
+        ] {
+            assert_eq!((op.copies_from(), op.profile_scope()), (None, own), "{op:?}");
+        }
     }
 }

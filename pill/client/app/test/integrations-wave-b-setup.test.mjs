@@ -230,7 +230,7 @@ const PERMISSION = await load("kit/permission");
 let phoneNow = false;
 const KR = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "../../kit": { phone: () => phoneNow }, "../../kit/permission": PERMISSION, "../../features": { hasFeature: (id) => id === "macos_native_permissions" && nativeNow }, "./api": { ownerStep: (a) => ownerStepNow(a), openPrivacyPane: (i, n, p) => openPaneNow(i, n, p) } });
 /** The kinds with the fields' own `openOut`, so what a press opens is read from the window. */
-const KO = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F }, { tail: "export { OauthKind };" });
+const KO = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F, "./remoteWords": await load(`${DIR}/remoteWords`) }, { tail: "export { OauthKind };" });
 const NOT_THERE = { ok: false, reason: "pill-dia-mcp is not installed on this machine" };
 const ALLOWED = { ok: true, output: { ok: true, stdout: '{"permissions":{"automation":true}}' } };
 
@@ -1114,6 +1114,7 @@ test("the frame's parts, title and words", () => {
   assert.equal(S.titleOf({ name: "GitHub", kind: "device_code", more: false }), "Connect GitHub");
   assert.equal(S.titleOf({ name: "GitHub", kind: "device_code", more: true }), "New GitHub profile");
   assert.equal(S.titleOf({ name: "Web Browser", kind: "none", more: false }), "Add Web Browser");
+  assert.equal(S.titleOf({ name: "Calendar & Contacts", kind: "none", more: false, picking: true }), "Connect Calendar & Contacts", "the list of ways is named as the sheet each opens");
   assert.equal(S.titleOf({ name: "Uber", kind: "browser_session", again: { name: "Personal" }, more: true }), "Sign in to Uber again");
   assert.equal(S.titleOf({ name: "Bitwarden", kind: "session_vault", again: { name: "Personal" }, more: true }), "Sign in to Bitwarden again", "never Unlock: Pill cannot unlock a vault from here yet (N4)");
   assert.equal(S.titleOf({ name: "iMessage", kind: "local_permission", again: { name: "Mac mini" }, more: true }), "Allow iMessage again");
@@ -1626,7 +1627,7 @@ test("#24889 N2: the companion the gone copy names is Detail's own (signsInWith 
 test("#31489: a tool's install and check failures say the tool's own reason (toolFailureWords), the hub's stay plainWords", async () => {
   const { toolFailureWords } = await load("shell/refusals");
   // Wave 2C: each goes through `failureCopy`, whose one line is `toolFailureWords`' (a tool's) or `plainWords`' (the hub's).
-  assert.match(SHEET, /import \{ copyAs, failureCopy \} from "\.\/failureCopy";/);
+  assert.match(SHEET, /import \{ cleanDetails, copyAs, failureCopy \} from "\.\/failureCopy";/);
   assert.match(SHEET, /const toolWords = \(reason: string, fallback: string\) => keepRaw\(failureCopy\(reason, fallback, "tool"\)\);/);
   assert.match(SHEET, /const words = \(reason: string, fallback: string\) => keepRaw\(failureCopy\(reason, fallback, "hub"\)\);/);
   assert.match(SHEET, /return a\.ok \? "" : toolWords\(a\.reason, `\$\{e\.name\} could not be added to \$\{hostName\(\)\}\.`\);/, "the install says npm's reason");
@@ -1764,7 +1765,7 @@ test("a page that ends on its own machine is opened again only there; one approv
       let run;
       let stage = "idle";
       SOLID.createRoot((dispose) => {
-        KO.OauthKind({ x: { entry: shipped("vdirsyncer"), way: { flow: "oauth_pkce", login_args: ["login"] }, who: "Google", stage: () => stage, here: () => here, use: (p) => (parts = p), run: async (a) => void (run = a), Can: () => null } });
+        KO.OauthKind({ x: { entry: shipped("vdirsyncer"), way: { flow: "oauth_pkce", login_args: ["login"] }, who: "Google", stage: () => stage, imports: () => [], hostName: () => "studio", here: () => here, use: (p) => (parts = p), run: async (a) => void (run = a), Can: () => null } });
         parts.act().on();
         assert.deepEqual([run.step, run.stream], ["login", true]);
         stage = "working";
@@ -1853,7 +1854,7 @@ test("a browser window's sign-in that did not finish says so, never that the mem
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -1863,6 +1864,16 @@ let hubNow = {};
 const did = { calls: [], at: "", connect: null, hub: undefined, request: null };
 const note = (name, out) => (...a) => (did.calls.push([name, ...a]), out);
 const hubCall = (name) => async (...args) => (did.calls.push([name, ...args]), (did.hub ?? hubNow)[name](...args));
+// The app's own reading of a hub's catalog (api.ts), its line to the hub stood in for.
+const [HUB] = await loadMany([`${DIR}/api`], {
+  "../../sync": `const hasFeature = () => true; const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = async () => ({});
+const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
+  "./sync": "const status = () => null;",
+  "../shared": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
+  "@pill/sync": "const keptOffDevice = () => true;",
+});
+/** Whether that hub sets a profile up from another integration's (`feat:integration_profile_import`). */
+let hubOffers = true;
 /** The sheet's look for a sign-in already on the machine: none, but where a test gives it the real one. */
 let adoptWith = NO_ADOPT.useLocalAdopt;
 const FR = await loadTsx(
@@ -1882,10 +1893,12 @@ const FR = await loadTsx(
     "./localImport": await load(`${DIR}/localImport`),
     "./localAdopt": await load(`${DIR}/localAdopt`),
     "./LocalAdoptPanel": { useLocalAdopt: (o) => adoptWith(o) },
+    "./profileImport": await load(`${DIR}/profileImport`),
     "./stripeLink": await load(`${DIR}/stripeLink`),
     "./api": {
-      ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
+      ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "profileImport", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
       runOwnerStepStream: (...args) => hubNow.runOwnerStepStream(...args),
+      offersProfileImport: () => hubOffers,
       bareExit: BARE_EXIT_OF,
       killed: KILLED_OF,
       // api.ts's own, as written there.
@@ -2284,14 +2297,6 @@ test("the same values and a new token: the hub skips the values, and the token i
 
 // ------------------------------------------------------------------ a first sign-in tried again: the account put right
 
-// The app's own reading of a hub's catalog (api.ts), its line to the hub stood in for.
-const [HUB] = await loadMany([`${DIR}/api`], {
-  "../../sync": `const hasFeature = () => true; const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = async () => ({});
-const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
-  "./sync": "const status = () => null;",
-  "../shared": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
-  "@pill/sync": "const keptOffDevice = () => true;",
-});
 /** What a hub's catalog says of a shipped integration (`catalog_entry`, hub/src/integrations.rs): its manifest's own `profiles` among it, with nothing the roster works out. */
 function hubSays(id) {
   const m = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
@@ -2436,15 +2441,23 @@ test("a lowered level the hub refuses ends the try there, and the next one sends
 test("another provider chosen after a failed first sign-in is a new profile too", async () => {
   const W = await load(`${DIR}/profileWrites`);
   const of = (id) => shipped(id).raw.profiles.account_fields;
+  const NONE = new Set();
+  const urls = (id, way) => W.addressesOf(shipped(id).setup.providers.find((w) => w.id === way));
   const icloud = { way: "icloud", fields: { email: "jane@icloud.com" } };
-  for (const id of ["emails", "vdirsyncer"]) assert.equal(W.swapsAccount(of(id), icloud, { way: "fastmail", fields: { email: "jane@icloud.com" } }), true, id);
+  for (const id of ["emails", "vdirsyncer"]) assert.equal(W.swapsAccount(of(id), icloud, { way: "fastmail", fields: { email: "jane@icloud.com" } }, NONE), true, id);
   // No other account: a slash at an address's end, a value there was none of. Another one is, and so is one taken out.
   const own = { way: "custom", fields: { caldav_url: "https://dav.example.com/c/", username: "jane" } };
-  const now = (fields) => W.swapsAccount(of("vdirsyncer"), own, { way: "custom", fields: { ...own.fields, ...fields } });
+  const now = (fields) => W.swapsAccount(of("vdirsyncer"), own, { way: "custom", fields: { ...own.fields, ...fields } }, urls("vdirsyncer", "custom"));
   assert.deepEqual([now({}), now({ caldav_url: "https://dav.example.com/c" }), now({ carddav_url: "https://dav.example.com/a/" })], [false, false, false]);
   assert.deepEqual([now({ caldav_url: "https://dav.example.net/c/" }), now({ username: "sam" }), now({ username: "" })], [true, true, true]);
+  // A slash at the end of anything but an address is part of it, as the hub reads it (`seeded_profile_update_ok`): a
+  // Nextcloud user name, never its server.
+  assert.deepEqual([...urls("vdirsyncer", "nextcloud")], ["server"]);
+  const cloud = { way: "nextcloud", fields: { server: "https://cloud.example.com/", username: "jane/" } };
+  const cloudNow = (fields) => W.swapsAccount(of("vdirsyncer"), cloud, { way: "nextcloud", fields: { ...cloud.fields, ...fields } }, urls("vdirsyncer", "nextcloud"));
+  assert.deepEqual([cloudNow({ server: "https://cloud.example.com" }), cloudNow({ username: "jane" })], [false, true]);
   // An integration that writes no file for a profile (Telegram, GitLab) is brought to it in place, as before.
-  for (const id of ["telegram", "gitlab"]) assert.equal(W.swapsAccount(of(id), { way: "a", fields: { x: "1" } }, { way: "b", fields: { x: "2" } }), false, id);
+  for (const id of ["telegram", "gitlab"]) assert.equal(W.swapsAccount(of(id), { way: "a", fields: { x: "1" } }, { way: "b", fields: { x: "2" } }, NONE), false, id);
 });
 
 test("a first sign-in tried again for the same account keeps the profile it made: only the password is handed over again", async () => {
@@ -2470,13 +2483,19 @@ test("the profile first made could not be removed: the refusal is said, and noth
 test("a hub's own answer keeps the values that name an account, so a connected app makes a new profile too (Review #59177)", () => {
   for (const id of ["emails", "vdirsyncer"]) {
     const said = hubSays(id);
-    assert.ok(said.profiles && !("account_fields" in said.profiles), `${id}: the hub sends its manifest's profiles, without the roster's list`);
+    assert.ok(said.profiles && !("account_fields" in said.profiles), `${id}: a hub from before sends its manifest's profiles, without the list`);
     const { account_fields, ...rest } = connected(id).raw.profiles;
     assert.deepEqual(account_fields, shipped(id).raw.profiles.account_fields, id);
     assert.deepEqual(rest, said.profiles, `${id}: the rest is the hub's word`);
   }
+  // A hub that says the list itself is taken at its word: it refuses by that very one.
+  const told = { ...hubSays("emails"), profiles: { ...hubSays("emails").profiles, account_fields: { icloud: ["email", "imap_host"] } } };
+  assert.deepEqual(HUB.mergeManifests(BUNDLED_MANIFESTS, [told])[0].profiles.account_fields, { icloud: ["email", "imap_host"] });
+  // A plugin of the member's own, which no roster knows, keeps the hub's.
+  const own = { ...told, id: "com.example.mail", folder: undefined };
+  assert.deepEqual(HUB.mergeManifests(BUNDLED_MANIFESTS, [own])[0].profiles.account_fields, { icloud: ["email", "imap_host"] });
   // As the app reads it, whole: the catalog its screens are drawn from.
-  const W_ = HUB.catalogOf(BUNDLED_MANIFESTS, hubManifests("emails"), true, true, true).find((e) => e.id === "emails");
+  const W_ = HUB.catalogOf(BUNDLED_MANIFESTS, hubManifests("emails"), true, true, () => true).find((e) => e.id === "emails");
   assert.deepEqual(W_.raw.profiles.account_fields.icloud, ["email"]);
   // A hub that says nothing of profiles leaves the roster's; one with no list of its own gains none.
   const { profiles: _, ...silent } = hubManifests("emails")[0];
@@ -2613,6 +2632,7 @@ const SW = await loadTsx(
       connectionOf: (rows, integration) => rows.find((c) => c.integration_id === integration),
       profilesOf: (rows, integration) => rows.filter((p) => p.integration_id === integration),
       hereMachine: () => "",
+      offersProfileImport: () => false,
       telegramLack: () => "",
       readStepOutput: () => ({}),
       ...Object.fromEntries(["install", "connect", "disconnect", "profileAdd", "profileUpdate", "removeProfile", "profileSecretClear", "profileSecretSet", "profileTest", "ownerStep"].map((n) => [n, viaHub(n)])),
@@ -3662,7 +3682,7 @@ function sheetOf(entry, way, { stage = "idle", again } = {}) {
     stage: () => stage, why: () => "", to: () => {}, level: () => C.defaultLevel(entry), gen: () => 0, live: () => true,
     host: () => "m", hostName: () => "Mac Studio", machine: () => MAC, here: () => true,
     values: () => values, setValue: (k, v) => void (values[k] = v),
-    now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, goTo: () => {},
+    now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, goTo: () => {}, imports: () => [],
     words: (r, f) => r || f, toolWords: (r, f) => r || f, detailsOf: () => "", run: async () => {}, install: async () => "",
     installing: () => false, settingUp: () => {}, installSlow: () => false, whileInstalling: async (_n, work) => work(),
     // As the sheet's own `Can` has it: nothing where no level is offered, nor on a second sign-in but in a key's own step.
@@ -3896,4 +3916,234 @@ test("a plugin of the member's own: permissions by level are asked once in every
   // A code that ran out takes the inputs away: the sheet's own "Can do" stands alone.
   const code = ownPlugin({ flow: "device_code" });
   assert.deepEqual(cansOf(sheetOf(code, code.setup, { stage: "expired" })).map((c) => c.can), ["Can do"]);
+});
+
+// ------------------------------------------------------------------ set up in one press from another integration's profile
+
+const IMPORT = await load(`${DIR}/profileImport`);
+const STUDIO = { ...MAC, id: "s", name: "studio" };
+const CLIENT = "1234567890-abc123.apps.googleusercontent.com";
+const conn = (integration, node) => ({ id: `icn_${integration}`, integration_id: integration, default_node_id: node });
+const from = (integration, id, provider, fields, o = {}) => ({ id, integration_id: integration, name: "Home", slug: id, auth_state: "ok", ...(provider ? { provider } : {}), fields, ...o });
+const MAIL = from("emails", "ipf_mail", "icloud", { email: "jane@icloud.com" });
+const sources = (way, o = {}) =>
+  IMPORT.importSources({ way: shipped("vdirsyncer").setup.providers.find((w) => w.id === way), catalog: CAT, profiles: [MAIL], connections: [conn("emails", MAC.id), conn("google-workspace", MAC.id)], machines: [MAC, STUDIO], fixed: "", can: () => true, ...o });
+
+test("a way is set up from the connected profiles its manifest names, where the machine that keeps one can keep both", () => {
+  const [mail, ...none] = sources("icloud");
+  assert.deepEqual(none, []);
+  assert.deepEqual([mail.profile.id, mail.from.id, mail.fields, mail.node, mail.account, mail.machine], ["ipf_mail", "emails", { email: "jane@icloud.com" }, MAC.id, "jane@icloud.com", MAC.name]);
+  assert.match(mail.hint, /the email you sign in to your Apple Account with/, "it may not be the iCloud Mail address");
+  assert.equal(sources("icloud", { machines: [MAC] })[0].machine, "", "one machine: nothing to tell apart");
+  // Its own machine first, then its connection's.
+  assert.equal(sources("icloud", { profiles: [{ ...MAIL, node_id: STUDIO.id }] })[0].node, STUDIO.id);
+  for (const [what, o] of [
+    ["the machine this is on already keeps no such sign-in", { fixed: STUDIO.id }],
+    ["that machine is away", { can: (n) => n !== MAC.id }],
+    ["no machine keeps it", { connections: [] }],
+    ["signed out", { profiles: [{ ...MAIL, auth_state: "expired" }] }],
+    ["no address", { profiles: [{ ...MAIL, fields: {} }] }],
+    ["another way in", { profiles: [{ ...MAIL, provider: "gmail" }] }],
+    ["no way in", { profiles: [{ ...MAIL, provider: undefined }] }],
+  ])
+    assert.deepEqual(sources("icloud", o), [], what);
+  assert.equal(sources("icloud", { fixed: MAC.id }).length, 1);
+  assert.equal(sources("icloud", { profiles: [{ ...MAIL, auth_state: "unchecked" }] }).length, 1, "never checked says nothing against it");
+  assert.deepEqual(sources("nextcloud"), [], "a way that names none");
+  const fast = sources("fastmail", { profiles: [from("emails", "ipf_fast", "fastmail", { email: "jane@fastmail.com" })] });
+  assert.match(fast[0].hint, /Calendars and Contacts/);
+});
+
+test("a Google client the hub keeps comes from Google Workspace or Email, whichever machine this is on", () => {
+  const profiles = [from("emails", "ipf_gmail", "google_oauth", { email: "jane@gmail.com", client_id: CLIENT }), from("google-workspace", "ipf_ws", "", { client_id: CLIENT }, { account_label: "jane@example.com" })];
+  const found = sources("google", { profiles, fixed: STUDIO.id, can: () => false });
+  assert.deepEqual(found.map((s) => [s.from.id, s.account, s.node, s.machine, s.fields]), [["google-workspace", "jane@example.com", "", "", { client_id: CLIENT }], ["emails", "jane@gmail.com", "", "", { client_id: CLIENT }]]);
+  // Google's personal client takes no other account and says so on its own page alone: said while that page waits.
+  for (const s of found) assert.match(s.hint, /^Approve Calendar, then Contacts, with the Google account that made this client\.$/, s.from.id);
+  const body = KINDS.slice(KINDS.indexOf("function OauthKind("), KINDS.indexOf("function PasteKind("));
+  assert.match(body, /<Wait>\{`Waiting for you to approve at [^`]*`\}<\/Wait>[\s\S]{0,300}<Show when=\{copied\(\)\?\.hint\}>\{\(hint\) => <Note>\{hint\(\)\}<\/Note>\}<\/Show>/);
+  // Not signed in, the hub has no secret to give.
+  assert.deepEqual(sources("google", { profiles: profiles.map((p) => ({ ...p, auth_state: "unchecked" })) }), []);
+});
+
+test("what the sheet reads names each secret and never the variable it is kept in, as the roster or a hub says it", () => {
+  for (const w of BUNDLED_MANIFESTS.find((m) => m.folder === "vdirsyncer").auth.providers) for (const r of w.import_from ?? []) assert.ok(Array.isArray(r.secrets) && r.secrets.every((s) => /^[a-z_]+$/.test(s)), w.id);
+  const rule = { integration_id: "dev.pill.emails", provider_id: "icloud", fields: { email: "email" }, secrets: { password: "password" } };
+  assert.deepEqual(IMPORT.importRules({ import_from: [rule] }), [rule]);
+  for (const none of [undefined, {}, { import_from: null }, { import_from: [{}] }]) assert.deepEqual(IMPORT.importRules(none), []);
+});
+
+test("the same sources read again are no change, so a row is never drawn anew under a press", () => {
+  assert.ok(IMPORT.sameSources(sources("icloud"), sources("icloud", { machines: [{ ...MAC }, { ...STUDIO }] })));
+  assert.ok(!IMPORT.sameSources(sources("icloud"), []));
+  assert.ok(!IMPORT.sameSources(sources("icloud"), sources("icloud", { machines: [{ ...MAC, name: "Mac mini" }, STUDIO] })));
+  assert.match(KINDS, /const list = createMemo\(\(\) => p\.x\.imports\(\), \{ equals: sameSources \}\);/);
+});
+
+test("a refusal of the password is told from a server that is away", () => {
+  for (const no of ["the site refused the user name or password: not signed in (HTTP 401)", "the site refused the user name or password: not signed in (HTTP 403)"]) assert.equal(IMPORT.refusedSignIn(no), true, no);
+  for (const other of ["the site answered 503", "the site has no CalDAV/CardDAV endpoint at that address (HTTP 404)", "could not reach caldav.fastmail.com", ""]) assert.equal(IMPORT.refusedSignIn(other), false, other);
+  // The words are Rust's (`http_probe_said`): reworded there, a copied password's hint would never be said.
+  const rust = readFileSync(resolve(SRC, "../../../crates/proto/src/integrations_exec.rs"), "utf8");
+  const said = [...rust.matchAll(/401 \| 403(?: if key)? => Err\(format!\("([^"]+)"\)\)/g)].map(([, words]) => words);
+  assert.equal(said.length, 2, "both of the machine's refusals are found");
+  for (const words of said) for (const status of ["401", "403"]) assert.equal(IMPORT.refusedSignIn(words.replace("{status}", status)), true, words);
+});
+
+/** One press on a source, through the sheet's own Frame: what it asked the hub, and where it stood after. */
+async function pressImport({ way, profiles, step, copy = { ok: true, output: { ok: true } }, tested = { ok: true, output: {} }, stream, request = {} }) {
+  const calls = [];
+  const ok = { ok: true, output: {} };
+  const says = (name, answer) => async (...args) => (calls.push([name, ...args]), answer);
+  hubNow = {
+    install: says("install", ok),
+    connect: says("connect", { ok: true, output: { id: "icn_1" } }),
+    updateConnection: says("updateConnection", ok),
+    profileAdd: says("profileAdd", { ok: true, output: { id: "ipf_new" } }),
+    profileUpdate: says("profileUpdate", ok),
+    profileSecretSet: says("profileSecretSet", ok),
+    profileSecretClear: says("profileSecretClear", ok),
+    profileImport: says("profileImport", copy),
+    removeProfile: says("removeProfile", { ok: true, left: false, away: false }),
+    disconnect: says("disconnect", ok),
+    profileTest: says("profileTest", tested),
+    runOwnerStepStream: (...args) => (calls.push(["login", ...args]), { done: Promise.resolve({ state: "done", found: {}, reason: "", ...stream }), cancel: () => {}, answer: () => ok, input: () => ok }),
+  };
+  let out;
+  try {
+    await onFrame(
+      async (r) => {
+        await r.settle();
+        const [s] = r.sheet.imports(way);
+        assert.deepEqual(calls, [], "nothing before the press");
+        if (!s) return void (out = { none: true });
+        r.sheet.take(s);
+        await r.sheet.run({ copies: s, fields: () => s.fields, ...(step ? { step, stream: true } : {}), fail: () => "It did not sign in." });
+        await new Promise((done) => setTimeout(done, 40));
+        await r.settle();
+        out = { names: calls.map((c) => c[0]), calls, stage: r.sheet.stage(), why: r.sheet.why(), details: r.sheet.faultDetails(), values: r.sheet.values(), host: r.sheet.host(), left: r.sheet.imports(way).map((x) => x.profile.id) };
+      },
+      { entry: "vdirsyncer", machines: [STUDIO, MAC], connections: [conn("emails", MAC.id), conn("google-workspace", MAC.id)], profiles, request: { remote: false, provider: way, ...request } },
+    );
+  } finally {
+    hubNow = {};
+  }
+  return out;
+}
+
+test("one press: the profile is made on the machine that keeps the password, the password copied there, and it is tested", async () => {
+  const at = await pressImport({ way: "icloud", profiles: [MAIL] });
+  assert.deepEqual(at.names, ["install", "connect", "profileAdd", "profileImport", "profileTest"]);
+  const of = (name) => at.calls.find((c) => c[0] === name).slice(1);
+  assert.deepEqual(of("install"), ["vdirsyncer", MAC.id], "not the machine it would have started on");
+  assert.equal(of("connect")[0].default_node, MAC.id);
+  assert.deepEqual([of("profileAdd")[0].provider, of("profileAdd")[0].fields], ["icloud", { email: "jane@icloud.com" }]);
+  assert.deepEqual(of("profileImport"), [{ integration: "vdirsyncer", profile: "ipf_new", source: "ipf_mail", provider: "icloud" }]);
+  assert.equal(at.stage, "done", at.why);
+});
+
+test("Fastmail refusing Email's password: the profile goes, why is said, and the form is left with the address in it", async () => {
+  const profiles = [from("emails", "ipf_fast", "fastmail", { email: "jane@fastmail.com" })];
+  const at = await pressImport({ way: "fastmail", profiles, tested: { ok: false, reason: "the site refused the user name or password: not signed in (HTTP 401)" } });
+  assert.deepEqual([at.stage, at.names.slice(-2)], ["failed", ["removeProfile", "disconnect"]]);
+  assert.match(at.why, /^Fastmail refused Email's app password here/);
+  assert.match(at.details, /HTTP 401/);
+  assert.deepEqual([at.values.email, at.left], ["jane@fastmail.com", []], "not offered again");
+  // A server that is away says nothing of the password: it is offered again.
+  const away = await pressImport({ way: "fastmail", profiles, tested: { ok: false, reason: "the site answered 503" } });
+  assert.deepEqual([away.stage, away.left], ["failed", ["ipf_fast"]]);
+  assert.doesNotMatch(away.why, /app password/);
+  assert.ok(away.names.includes("removeProfile"));
+});
+
+test("a copy that is refused is said, tested by nothing, and leaves no profile", async () => {
+  const at = await pressImport({ way: "icloud", profiles: [MAIL], copy: { ok: false, reason: "that profile's sign-in is not kept on this machine: sign in to it again, or type it here" } });
+  assert.deepEqual([at.stage, at.names.includes("profileTest"), at.names.includes("removeProfile")], ["failed", false, true]);
+  assert.match(at.why, /not kept on this machine/i);
+});
+
+test("a Google client copied goes straight on to Google's page; one that fails says what to check, its exit code under Details", async () => {
+  const profiles = [from("google-workspace", "ipf_ws", "", { client_id: CLIENT })];
+  const at = await pressImport({ way: "google", profiles, step: "login" });
+  assert.deepEqual(at.names, ["install", "connect", "profileAdd", "profileImport", "login", "profileTest"]);
+  assert.equal(at.stage, "done", at.why);
+  const no = await pressImport({ way: "google", profiles, step: "login", stream: { state: "failed", exitCode: 1, reason: "vdirsyncer ended with exit code 1", output: "error: 403, message='Forbidden'" } });
+  assert.deepEqual([no.stage, no.why, no.names.includes("removeProfile")], ["failed", "It did not sign in.", true]);
+  assert.match(no.details, /exit code 1[\s\S]*403/);
+  // A reason that says more is said as it is.
+  const lost = await pressImport({ way: "google", profiles, step: "login", stream: { state: "failed", reason: "The network connection was lost while signing in" } });
+  assert.match(lost.why, /network connection was lost/);
+});
+
+test("while a copied sign-in runs the form is out of sight, never showing its secret as missing; a typed one's stays", () => {
+  for (const [kind, end] of [["function OauthKind(", "function PasteKind("], ["function KeyKind(", "function ApiKeyKind("]]) {
+    const body = KINDS.slice(KINDS.indexOf(kind), KINDS.indexOf(end));
+    assert.match(body, /<div hidden=\{working\(x\) && (?:!!)?copied\(\)\}>\{f\.el\(\)\}<\/div>/, kind);
+    assert.match(body, /setCopying\(s\);\n\s*setCopied\((?:true|s)\);/, kind);
+    assert.match(body, /setCopying\(null\);\n\s*setCopied\((?:false|null)\);/, kind);
+  }
+});
+
+test("nothing is offered on a hub that does not say it, nor to a profile signed in again", async () => {
+  hubOffers = false;
+  try {
+    assert.deepEqual(await pressImport({ way: "icloud", profiles: [MAIL] }), { none: true });
+  } finally {
+    hubOffers = true;
+  }
+  const again = from("vdirsyncer", "ipf_dav", "icloud", { email: "jane@icloud.com" });
+  assert.deepEqual(await pressImport({ way: "icloud", profiles: [MAIL, again], request: { again: "ipf_dav" } }), { none: true });
+});
+
+test("a Google sign-in whose program was killed names Google, never the integration nor a step to check, and keeps what it said under Details", async () => {
+  const google = shipped("vdirsyncer").setup.providers.find((w) => w.id === "google");
+  /** What the kind itself hands the sheet as its button is pressed. */
+  const flowOf = (again) => {
+    let parts;
+    let flow;
+    SOLID.createRoot((dispose) => {
+      KO.OauthKind({ x: { entry: shipped("vdirsyncer"), way: google, again, who: "Google", stage: () => "idle", imports: () => [], host: () => MAC.id, hostName: () => "studio", here: () => true, values: () => ({}), use: (p) => (parts = p), run: async (a) => void (flow = a), Can: () => null } });
+      parts.act().on();
+      dispose();
+    });
+    return flow;
+  };
+  const steps = "Google did not finish the sign-in. Check each step below, then try again.";
+  const unfinished = "Google's sign-in could not finish. Try again.";
+  for (const [again, failed] of [[undefined, steps], [{ health_last_ok_at: 1 }, unfinished]]) {
+    const flow = flowOf(again);
+    assert.deepEqual([flow.step, flow.stream], ["login", true]);
+    for (const [reason, says] of [["vdirsyncer was ended by a signal", unfinished], ["vdirsyncer ended with exit code 1", failed]])
+      await browserSignIn({ entry: "vdirsyncer", provider: "google" }, async (s, r) => {
+        const run = r.sheet.run({ step: flow.step, stream: true, found: () => {}, fail: flow.fail, killed: flow.killed });
+        await s.until(() => s.end);
+        s.end("failed", { reason, output: "Opening the browser" });
+        await run;
+        assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", says], reason);
+        assert.ok(r.sheet.faultDetails().includes(reason) && r.sheet.faultDetails().includes("Opening the browser"), r.sheet.faultDetails());
+      });
+  }
+  // Pressed or copied from another profile, the kind hands the same.
+  const kind = KINDS.slice(KINDS.indexOf("function OauthKind("), KINDS.indexOf("function PasteKind("));
+  assert.equal((kind.match(/fail: failSays, killed \}/g) ?? []).length, 2);
+});
+
+test("Google's sheet: the machine is named where its page comes back to it, and the failure points at the steps", () => {
+  const google = shipped("vdirsyncer").setup.providers.find((w) => w.id === "google");
+  const page = `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent("http://127.0.0.1:43817")}`;
+  const says = (again) => {
+    let parts;
+    SOLID.createRoot((dispose) => {
+      KO.OauthKind({ x: { entry: shipped("vdirsyncer"), way: google, again, who: "Google", stage: () => "idle", imports: () => [], hostName: () => "studio", here: () => false, use: (p) => (parts = p), run: async () => {}, Can: () => null } });
+      dispose();
+    });
+    return parts.fail();
+  };
+  assert.equal(says(), "Google did not finish the sign-in. Check each step below, then try again.");
+  // Signed in before, its sheet draws no steps to check.
+  assert.equal(says({ health_last_ok_at: 1 }), "Google's sign-in could not finish. Try again.");
+  assert.equal(K.endsOnItsMachine(page), true);
+  const kind = KINDS.slice(KINDS.indexOf("function OauthKind("), KINDS.indexOf("function PasteKind("));
+  assert.match(kind, /const where = \(\) => \(!x\.here\(\) && endsOnItsMachine\(found\(\)\.url\) \? ` on \$\{x\.hostName\(\)\}` : ""\);/);
+  assert.match(kind, /`Waiting for you to approve at \$\{at\(\)\}\$\{where\(\)\}\.`/);
 });

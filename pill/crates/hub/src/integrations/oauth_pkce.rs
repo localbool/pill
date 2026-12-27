@@ -1491,6 +1491,12 @@ enum Gave {
 
 /// Takes what was handed over back from the machine (a sign-in let go), all
 /// of `envs` in one order.
+///
+/// It names no profile, unlike [`deliver`]: a removed one's is still owed
+/// where its wipe did not reach the machine, and refused by its id it never
+/// would be paid. A sign-in handed over since under the same slug is not taken
+/// with it: only what the list says is owed is asked for, under the spot's own
+/// lock ([`pay_back`]).
 async fn take_back(way: &WayIn, spot: &Spot, envs: &[String]) -> Gave {
     let Some(files) = way.files() else { return Gave::Away };
     let op = IntegrationOp::ProfileSecretClear { integration_id: spot.integration.clone(), profile: spot.slug.clone(), keys: envs.to_vec() };
@@ -3083,5 +3089,85 @@ mod tests {
             let noted: Vec<(bool, bool)> = way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap().iter().map(|kept| (kept.owed, kept.current)).collect();
             assert_eq!(noted, [(!next, next)], "its machine, away, owes the one before alone: {next}");
         }
+    }
+
+    /// A profile removed, and another made under its slug: the removed one's
+    /// sign-in is never kept for the new one, and what it left is taken back
+    /// once its wipe is over, whether or not that reached the machine, never
+    /// with what the new one was handed since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_profiles_sign_in_never_reaches_the_one_made_again() {
+        use pill_proto::integrations_exec::{IntegrationAnswer, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+        use pill_proto::wire::{HubFrame, NodeFrame};
+        const ENV: &str = "ZOHO_CLIQ_ACCESS_TOKEN";
+        let keeping = Keeping::new("made-again", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, node) = (keeping.hub.way.clone(), keeping.flow.node.clone());
+        let files = keeping.hub.nodes.files();
+        let (line, mut sent) = keeping.hub.nodes.outbox().line();
+        keeping.hub.nodes.outbox().put(&node, 1, line);
+        files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_PROFILES_V2_FEATURE.to_owned()], false);
+        // The machine's next order within `ms`, if any.
+        let mut order = async |ms: u64| {
+            let until = tokio::time::Instant::now() + Duration::from_millis(ms);
+            while let Ok(Some(out)) = tokio::time::timeout_at(until, sent.recv()).await {
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                if let Ok(HubFrame::Integration(order)) = serde_json::from_str::<HubFrame>(&text) {
+                    return Some(order);
+                }
+            }
+            None
+        };
+        let key = (node.clone(), "zoho-cliq".to_owned(), "work".to_owned());
+        let handing = |profile: &str| Handing { spot: Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: node.clone() }, envs: v(&[ENV]), profile: profile.to_owned(), provider: None };
+        let payload = |token: &str| BTreeMap::from([(ENV.to_owned(), token.to_owned())]);
+
+        // Removed as its wipe has its turn, and another added under its slug;
+        // a renewal of the removed one comes late.
+        let turn = files.wipe_turn(&key).await;
+        let added = json!({ "name": "integration.profile_add", "args": { "integration_id": "zoho-cliq", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "region": "eu", "client_id": "c" } } });
+        for (id, command) in [("remove", json!({ "name": "integration.profile_remove", "args": { "profile": keeping.flow.profile_id } })), ("add-again", added)] {
+            let member = Actor::Member { member: keeping.flow.member.clone() };
+            keeping.hub.record.apply(pill_proto::Envelope::new(id, member, serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let again = keeping.hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "zoho-cliq").unwrap();
+        assert!(again.id.as_str() != keeping.flow.profile_id && again.slug == "work");
+        let (old, new) = (handing(&keeping.flow.profile_id), handing(again.id.as_str()));
+        let late = {
+            let (way, key, to, payload) = (way.clone(), keeping.key.clone(), old.clone(), payload("at-old"));
+            tokio::spawn(async move { hand_over(&way, &key, &to, &payload).await })
+        };
+        assert!(order(200).await.is_none() && !late.is_finished(), "never ahead of the wipe");
+        drop(turn);
+        let refused = late.await.unwrap().unwrap_err();
+        assert!(refused.contains("was removed"), "{refused}");
+        assert!(order(200).await.is_none(), "never handed over");
+
+        // What it left is asked for after a wipe, and is not refused.
+        let turn = files.wipe_turn(&key).await;
+        let owed = owe(&way, "zoho-cliq", &old.profile, &old.places());
+        let paying = {
+            let way = way.clone();
+            tokio::spawn(async move { pay_owed(&way, &owed).await })
+        };
+        assert!(order(300).await.is_none(), "never ahead of the wipe");
+        drop(turn);
+        let back = order(10_000).await.expect("taken back once the wipe is over");
+        assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[ENV]) });
+        files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: back.id, result: IntegrationResult::SecretsCleared { cleared: v(&[ENV]) } }));
+        assert_eq!(paying.await.unwrap(), [(old.spot.clone(), Gave::Back)]);
+        assert!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap().is_empty(), "nothing owed any more");
+
+        // The new one's goes, and a debt read before it is not paid with it.
+        let handed = {
+            let (way, to, payload) = (way.clone(), new.clone(), payload("at-new"));
+            tokio::spawn(async move { hand_over(&way, "remote_mcp:zoho-cliq:new", &to, &payload).await })
+        };
+        let kept = order(10_000).await.expect("handed over");
+        assert_eq!(kept.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload("at-new")) });
+        files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: kept.id, result: IntegrationResult::SecretsSaved { saved: v(&[ENV]) } }));
+        assert_eq!(handed.await.unwrap(), Ok(()));
+        assert_eq!(pay_all(&way, &old.places(), true).await, [(old.spot.clone(), Gave::Back)], "nothing is owed there now");
+        assert!(hand_over(&way, &keeping.key, &old, &payload("at-old")).await.is_err(), "refused once the wipe is over too");
+        assert!(order(200).await.is_none(), "the new one's is left as it is");
     }
 }

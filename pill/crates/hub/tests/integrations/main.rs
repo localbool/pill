@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod integration_profile_import;
 mod integration_sessions;
 mod integrations_proxy;
 mod integrations_suggest;

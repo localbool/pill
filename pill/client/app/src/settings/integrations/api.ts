@@ -25,12 +25,13 @@ import { keptOffDevice } from "@pill/sync";
 import type { Row } from "@pill/sync";
 import { hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
 import { hasFeature } from "../../features";
+import type { ProductFeatureId } from "../../features";
 import { onHubSwitch } from "../../shell/hubSwitch";
 import { shared } from "../shared";
 import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
-import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged } from "./catalog";
+import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
@@ -367,8 +368,8 @@ const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\
  * the roster's choice of ways is never laid under it. Where the two sign in by different
  * flows (a hub from before Google Cloud signed in with a Google account still asks for its key), the hub's `auth` is
  * taken whole: nothing of the roster's flow is that hub's to run. A way's `permissions` (what each level lets agents do, in
- * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the roster's own (worked
- * out from the manifest, never in a hub's answer), so it is kept beside the hub's `profiles`.
+ * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the
+ * hub's where it says it (it refuses by that very list), else the roster's: a hub from before never says it.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
   const base = new Map(bundled.map((m) => [slugOf(m), m]));
@@ -382,7 +383,7 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     if (auth && !apart && b.auth?.vault && h.auth?.vault) auth.vault = { ...said(b.auth.vault), ...said(h.auth.vault) };
     const words = new Map((b.auth?.providers ?? []).map((w) => [w.id, w.permissions]));
     if (auth?.providers) auth.providers = auth.providers.map((w) => (w.permissions || !words.get(w.id) ? w : { ...w, permissions: words.get(w.id) }));
-    const account = b.profiles?.account_fields;
+    const account = h.profiles?.account_fields ?? b.profiles?.account_fields;
     const runtime = { ...said(b.runtime), ...said(h.runtime) };
     // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; the hub gives
     // its first server's (Gmail's), which is not where the service runs.
@@ -419,16 +420,16 @@ export function catalogWaits(id: string): boolean {
 /**
  * The catalog of `hub`'s manifests over the bundled ones (none: the bundled alone), as a hub that offers Telegram's
  * sign-in in the app, or does not, is drawn; and one that takes pasted sign-in codes, or does not: there an integration
- * with no other way in is left out (`withoutCodeWays`). `devClis`: it offers the hosting CLIs signed in through the
- * browser; elsewhere they are left out (`withoutStaged`), whatever its answer or the bundled roster holds.
+ * with no other way in is left out (`withoutCodeWays`). `offers`: whether it offers a product feature; a built-in staged
+ * by one it does not is left out (`withoutStaged`), whatever its answer or the bundled roster holds.
  */
-export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean, devClis: boolean): Entry[] {
+export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean, offers: (feature: ProductFeatureId) => boolean): Entry[] {
   const drawn = (list: readonly RawManifest[]) => {
     const ways = inAppLogin ? list : list.map(beforeInAppLogin);
     return codes ? ways : ways.flatMap((m) => withoutCodeWays(m) ?? []);
   };
   const all = hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
-  return devClis ? all : withoutStaged(all);
+  return withoutStaged(all, offers);
 }
 
 /** Each machine the workspace's health names, and whether it is up now. */
@@ -627,16 +628,16 @@ const catalogState = shared(() => {
   const inAppLogin = createMemo(() => hasFeature("telegram_in_app_login"));
   /** Whether it takes pasted sign-in codes: until it has said so, what signs in no other way is not listed. */
   const takesCodes = createMemo(() => hubTakesSignInCodes());
-  /** Whether it offers Fly.io, Railway, Netlify, Heroku and PlanetScale: until it has said so, none is listed. */
-  const devClis = createMemo(() => hasFeature("integration_dev_clis_native_login"));
+  /** The features it offers staged built-ins by (`STAGED_BUILT_INS`), in one string: until it has said one, none staged by it is listed. */
+  const stagedOffered = createMemo(() => STAGED_FEATURES.filter((feature) => hasFeature(feature)).join(" "));
   // Built again only when the manifests change, or one of these words: a machine's word alone leaves the catalog as it is.
-  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; clis: boolean; entries: Entry[] } | null = null;
+  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; staged: string; entries: Entry[] } | null = null;
   const list = () => {
     const m = answer()?.manifests ?? null;
     const login = !!m?.length && inAppLogin();
     const codes = takesCodes();
-    const clis = devClis();
-    if (!last || last.from !== m || last.login !== login || last.codes !== codes || last.clis !== clis) last = { from: m, login, codes, clis, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes, clis) };
+    const staged = stagedOffered();
+    if (!last || last.from !== m || last.login !== login || last.codes !== codes || last.staged !== staged) last = { from: m, login, codes, staged, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes, (feature) => staged.split(" ").includes(feature)) };
     return last.entries;
   };
   const entries: CatalogList = Object.assign(list, { loaded: whole, failed: () => fullFailed() && !whole(), reload: retry });
@@ -1252,6 +1253,22 @@ export const profileLocalSigninAdopt = (a: { integration: string; profile: strin
 export const profileLocalSigninCancel = (a: { integration: string; profile: string; node: string; attempt: string }) =>
   call<{ stopped?: boolean }>("integration.profile_local_signin_cancel", { integration_id: a.integration, profile_id: a.profile, node_id: a.node, attempt: a.attempt });
 
+/** Whether the hub sets a profile up from another integration's: an app newer than its hub never offers it there. */
+export const offersProfileImport = (): boolean => hasFeature("integration_profile_import");
+
+/**
+ * Sets a new profile's secrets up from another built-in's connected profile (`auth.providers[].import_from`), on the
+ * member's press: copied by the machine that keeps both, or handed to it by the hub. Nothing secret is sent or answered,
+ * only which were kept.
+ */
+export const profileImport = (a: { integration: string; profile: string; source: string; provider?: string }) =>
+  owned<{ kind?: "integration_secrets_saved"; ok: boolean; saved_keys?: string[]; error?: string }>("integration.profile_import", {
+    integration_id: a.integration,
+    profile_id: a.profile,
+    source_profile_id: a.source,
+    ...(a.provider ? { provider: a.provider } : {}),
+  });
+
 /** Forgets a profile's secrets on its machine: the ones named, or every one. */
 export const profileSecretClear = (a: { integration: string; profile: string; node?: string; keys?: string[] }) =>
   owned<{ kind?: "integration_secrets_cleared"; ok: boolean; cleared_keys?: string[]; error?: string }>("integration.profile_secret_clear", { integration_id: a.integration, profile_id: a.profile, ...(a.node ? { node_id: a.node } : {}), ...(a.keys ? { keys: a.keys } : {}) });
@@ -1561,6 +1578,10 @@ export function foundOf(p: OwnerStepParsed | undefined): StepFound {
 
 /** The most of a step's output kept to look for a newer page in. */
 const SAID_MOST = 16_384;
+/** How much of what a failed sign-in printed is kept for its Details. */
+const PRINTED_MOST = 2000;
+/** The end of what it printed, from a whole word on: half an address has lost the name that says it holds a code. */
+const lastOf = (said: string): string => (said.length > PRINTED_MOST ? said.slice(-PRINTED_MOST).replace(/^\S*/, "") : said);
 
 /**
  * The page a step waits on now. The machine keeps the first one it printed (`verification_uri`); a step that asks for
@@ -1589,6 +1610,8 @@ export interface OwnerStepEnd {
   found: StepFound;
   exitCode?: number;
   reason: string;
+  /** The end of what the program printed, where it failed: for the fault's Details alone. */
+  output?: string;
   legacy?: boolean;
 }
 
@@ -1635,6 +1658,7 @@ export function runOwnerStepStream(a: Parameters<typeof ownerStepStart>[0], onFo
     let after = 0;
     let misses = 0;
     let said = "";
+    let printed = "";
     while (!cancelled) {
       const p = await ownerStepPoll(session, after);
       if (cancelled) break;
@@ -1651,6 +1675,7 @@ export function runOwnerStepStream(a: Parameters<typeof ownerStepStart>[0], onFo
       const e = p.output;
       after = Math.max(after, Number(e.seq) || 0);
       said = (said + (e.chunks ?? []).filter((c) => c.stream === "stdout").map((c) => str(c.text)).join("")).slice(-SAID_MOST);
+      printed = lastOf(printed + (e.chunks ?? []).map((c) => str(c.text)).join(""));
       const next = foundOf(e.parsed);
       // Only where the page is all there is: a code or a QR goes with the page it was printed with.
       if (next.url && !next.code && !next.qr) next.url = pageNow(said, next.url);
@@ -1658,7 +1683,7 @@ export function runOwnerStepStream(a: Parameters<typeof ownerStepStart>[0], onFo
         found = next;
         onFound(next);
       }
-      if (e.state !== "running") return { state: e.state, found, ...(typeof e.exit_code === "number" ? { exitCode: e.exit_code } : {}), reason: str(e.error) };
+      if (e.state !== "running") return { state: e.state, found, ...(typeof e.exit_code === "number" ? { exitCode: e.exit_code } : {}), reason: str(e.error), ...(e.state === "failed" && printed.trim() ? { output: printed.trim() } : {}) };
     }
     return { state: "cancelled", found, reason: "" };
   })().finally(() => {

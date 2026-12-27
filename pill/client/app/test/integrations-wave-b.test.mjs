@@ -50,7 +50,10 @@ test("the bundled roster is the shipped manifests, trimmed, and up to date with 
   const folders = readdirSync(PLUGINS, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(PLUGINS, d.name, "pill-plugin.json"))).map((d) => d.name).sort();
   assert.deepEqual(BUNDLED_MANIFESTS.map((m) => m.folder), folders);
   execFileSync(process.execPath, [resolve(here, "../tools/gen-integrations-roster.mjs"), "--check"], { stdio: "pipe" });
-  const text = source("settings/integrations/roster.gen.ts");
+  // A source a way is set up from names the field it copies, which may be called `client_id`: a name, never an id.
+  const names = [];
+  const text = JSON.stringify(BUNDLED_MANIFESTS, (k, v) => (k === "import_from" ? void names.push(...v.flatMap((s) => [...Object.entries(s.fields).flat(), ...s.secrets])) : v));
+  for (const name of names) assert.match(name, /^[a-z][a-z0-9_]*$/, "a field's or a secret's name alone");
   for (const dropped of ["agent_hints", "download_urls", "blocked_subcommands", "command_args", "event_schema", "client_secret", "token_url", "authorize_url", "login_args", "pair_args"]) assert.ok(!text.includes(`"${dropped}":`), `${dropped} is not shipped to the screen`);
   // A client ID is what the sign-in sheet reads to know whose client a hosted server is signed in to with: kept there
   // alone, as its manifest writes it, and never an `oauth_pkce` app's.

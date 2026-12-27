@@ -252,6 +252,10 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// built-in's own CLI or app keeps on that machine, and copies it into a
 /// profile on the owner's click once its live check passes
 /// ([`crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
+/// `integration_profile_secret_copy`: the node copies kept secrets from one
+/// of its profiles to another by itself, so their values never cross the
+/// wire ([`crate::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE`]).
+/// A node without it is never sent one.
 /// `integration_telegram_auth`: the node signs a profile in to Telegram
 /// itself, by a QR or a phone number and code, and takes the owner's
 /// answers to a live session's prompts
@@ -350,6 +354,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::terminal::TERMINAL_PTY_FEATURE,
     TOOL_RESULT_IMAGES_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE,
+    crate::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE,
     crate::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE,
     crate::storage::NODE_STORAGE_GC_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,

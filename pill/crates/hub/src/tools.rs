@@ -6869,7 +6869,7 @@ impl Tools {
     /// The catalog this hub's agents see: the built-ins and the owner's
     /// approved plugins, and whether it offers the staged ones.
     pub(crate) fn agents_catalog(&self) -> crate::integrations::AgentsCatalog {
-        crate::integrations::AgentsCatalog { known: self.way.custom_plugins.for_agents(), dev_clis: self.way.offers_feature(crate::integrations::DEV_CLIS_SIGN_IN) }
+        crate::integrations::AgentsCatalog::new(self.way.custom_plugins.for_agents(), |feature| self.way.offers_feature(feature))
     }
 
     #[allow(clippy::too_many_arguments)]

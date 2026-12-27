@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, the Terminal, password manager sync, the Vault password, agents' own credentials in Vault, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls, the redesigned Roles, the Deliverables Library's grid, Answers only and Word tracked changes and margin comments review are lived with on Redpill; every other part is unfinished", () => {
+test("the parts said to be on every hub, and those lived with on Redpill, are these; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -58,6 +58,8 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "integration_dev_clis_native_login", stage: "Redpill" },
     { id: "telegram_in_app_login", stage: "Stable" },
+    { id: "integration_profile_import", stage: "Redpill" },
+    { id: "integration_vdirsyncer", stage: "Redpill" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
@@ -443,8 +445,8 @@ test("sign-in with a pasted code waits for both the hub's words, and Settings as
 
   const api = source("settings/integrations/api.ts");
   assert.match(api, /const takesCodes = createMemo\(\(\) => hubTakesSignInCodes\(\)\);/);
-  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes, clis\)/);
-  assert.match(api, /const devClis = createMemo\(\(\) => hasFeature\("integration_dev_clis_native_login"\)\);/);
+  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes, \(feature\) => staged\.split\(" "\)\.includes\(feature\)\)/);
+  assert.match(api, /const stagedOffered = createMemo\(\(\) => STAGED_FEATURES\.filter\(\(feature\) => hasFeature\(feature\)\)\.join\(" "\)\);/);
   assert.match(api, /return codes \? ways : ways\.flatMap\(\(m\) => withoutCodeWays\(m\) \?\? \[\]\);/, "the catalog leaves out what has no other way in");
   const kinds = source("settings/integrations/SetupKinds.tsx");
   assert.match(kinds, /if \(!hubTakesSignInCodes\(\) \|\| !f\.check\(\)\) return;/, "and the sheet still sends nothing");

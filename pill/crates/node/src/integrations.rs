@@ -223,6 +223,9 @@ async fn in_line(lock: &Arc<tokio::sync::Mutex<()>>, held: usize) {
     }
 }
 
+/// Why a profile's secret was not copied to another ([`Runner::secrets_copy`]):
+/// the one it is copied from keeps none here.
+const SOURCE_KEEPS_NONE: &str = "that profile's sign-in is not kept on this machine: sign in to it again, or type it here";
 /// Names an integration's id may not have: the integrations folder's own.
 const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, uber_guard::RUNTIME, wacli::BACKGROUND];
 /// The longest one secret's value kept for a profile (a service account's
@@ -1242,6 +1245,53 @@ impl Runner {
         Ok(IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() })
     }
 
+    /// Copies kept secrets from one profile of this machine to another
+    /// ([`IntegrationOp::ProfileSecretCopy`]): each variable of `map` (the
+    /// target's) from the one it names (the source's), all of them or none.
+    /// Both profiles' locks are held, always taken in the order of their
+    /// ids, so two copies that cross never wait on each other. No value is
+    /// in an answer or an error.
+    async fn secrets_copy(&self, from: (&str, &str), to: (&str, &str), map: &BTreeMap<String, String>) -> Result<IntegrationResult, String> {
+        // As the locks and the files name them, checked before either is made.
+        let from = (integration_ok(from.0)?, from.1);
+        let to = (integration_ok(to.0)?, to.1);
+        for profile in [from.1, to.1] {
+            profile_key_check(profile)?;
+        }
+        if (from.0.as_str(), from.1) == (to.0.as_str(), to.1) {
+            return Err("a profile's secrets are not copied to itself".into());
+        }
+        if map.is_empty() {
+            return Err("no secret was named to copy".into());
+        }
+        for name in map.iter().flat_map(|(own, theirs)| [own, theirs]) {
+            if !env_name_ok(name) || env_reserved(name) {
+                return Err(format!("{name:?} cannot carry a secret"));
+            }
+        }
+        let wiped = || [&from, &to].map(|(integration, profile)| local_import::wipes_of(self, integration, profile));
+        let wipes = wiped();
+        let (first, second) = if (from.0.as_str(), from.1) < (to.0.as_str(), to.1) { (&from, &to) } else { (&to, &from) };
+        let _first = self.profile_lock(&first.0, first.1).lock_owned().await;
+        let _second = self.profile_lock(&second.0, second.1).lock_owned().await;
+        // Either removed while this waited: nothing is kept for a profile that
+        // is gone, nor read from another made again in its place.
+        if wiped() != wipes {
+            return Err(owner_step::PROFILE_REMOVED.into());
+        }
+        let mut kept = read_secrets(&self.secrets_file(&from.0, from.1)?)?;
+        let mut copied = SecretMap::default();
+        for (own, theirs) in map {
+            if let Some(value) = kept.get(theirs).filter(|value| !value.is_empty()) {
+                copied.0.insert(own.clone(), value.clone());
+            }
+        }
+        kept.values_mut().for_each(local_import::wipe);
+        let saved = if copied.0.len() == map.len() { self.secrets_set(&to.0, to.1, &copied) } else { Err(SOURCE_KEEPS_NONE.into()) };
+        copied.0.values_mut().for_each(local_import::wipe);
+        saved
+    }
+
     /// Forgets `keys` of a profile's kept secrets, or every one when none is
     /// named; the file goes once nothing is left in it. Says those it kept.
     fn secrets_clear(&self, integration: &str, profile: &str, keys: &[String]) -> Result<IntegrationResult, String> {
@@ -2051,6 +2101,10 @@ impl Runner {
                 // A vault open for it is open no more ([`vault_lease`]).
                 vault_lease::forget(self, &integration_id, &profile);
                 self.secrets_clear(&integration_id, &profile, &keys).unwrap_or_else(|why| refused(&why))
+            }
+            // Both profiles' locks, taken inside in one order.
+            IntegrationOp::ProfileSecretCopy { from_integration, from_profile, to_integration, to_profile, map } => {
+                self.secrets_copy((&from_integration, &from_profile), (&to_integration, &to_profile), &map).await.unwrap_or_else(|why| refused(&why))
             }
             // A built-in way's secret read on this machine from an app
             // signed in here (Flighty for macOS), read-only, and kept beside
@@ -15152,6 +15206,119 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
             IntegrationResult::SecretsStatus { present } => assert_eq!(present.len(), 24, "{present:?}"),
             other => panic!("{other:?}"),
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn copy_op(from: (&str, &str), to: (&str, &str), map: &[(&str, &str)]) -> IntegrationOp {
+        IntegrationOp::ProfileSecretCopy {
+            from_integration: from.0.into(),
+            from_profile: from.1.into(),
+            to_integration: to.0.into(),
+            to_profile: to.1.into(),
+            map: map.iter().map(|(own, theirs)| ((*own).to_owned(), (*theirs).to_owned())).collect(),
+        }
+    }
+
+    /// A profile's secret copied to another integration's profile on this
+    /// machine: under the target's own variable, beside what it keeps, in a
+    /// `0600` file; the source is left as it was and no value is said.
+    #[tokio::test]
+    async fn a_profiles_secret_is_copied_to_another_profile_and_never_said() {
+        let dir = scratch("secrets-copy");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        keep(&runner, "emails", "work", r#"{"MAIL_PASSWORD":"abcd-efgh-ijkl","MAIL_OTHER":"stays-behind-1"}"#);
+        keep(&runner, "calendars", "mine", r#"{"CAL_KEPT":"kept-before-1"}"#);
+        let said = runner.answer(copy_op(("emails", "work"), ("calendars", "mine"), &[("CAL_PASSWORD", "MAIL_PASSWORD")])).await;
+        assert_eq!(said, IntegrationResult::SecretsSaved { saved: vec!["CAL_PASSWORD".into()] });
+        let target = runner.secrets_file("calendars", "mine").unwrap();
+        assert_eq!(read_secrets(&target).unwrap(), [("CAL_KEPT".to_owned(), "kept-before-1".to_owned()), ("CAL_PASSWORD".to_owned(), "abcd-efgh-ijkl".to_owned())].into());
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(read_secrets(&runner.secrets_file("emails", "work").unwrap()).unwrap().len(), 2, "the source keeps its own");
+        // A target with nothing kept yet has its file made.
+        assert!(matches!(runner.answer(copy_op(("emails", "work"), ("calendars", "new"), &[("CAL_PASSWORD", "MAIL_PASSWORD")])).await, IntegrationResult::SecretsSaved { .. }));
+        assert_eq!(std::fs::metadata(runner.secrets_file("calendars", "new").unwrap()).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy that cannot be whole keeps nothing, and one that names what is
+    /// no profile, no variable or itself is refused before a file is read.
+    #[tokio::test]
+    async fn a_secret_copy_is_whole_or_refused_and_says_no_value() {
+        let dir = scratch("secrets-copy-refused");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        keep(&runner, "emails", "work", r#"{"MAIL_PASSWORD":"abcd-efgh-ijkl","MAIL_EMPTY":""}"#);
+        let (from, to) = (("emails", "work"), ("calendars", "mine"));
+        for (what, op) in [
+            ("a secret not kept", copy_op(from, to, &[("CAL_PASSWORD", "MAIL_PASSWORD"), ("CAL_TOKEN", "MAIL_TOKEN")])),
+            ("an empty one", copy_op(from, to, &[("CAL_PASSWORD", "MAIL_EMPTY")])),
+            ("a profile not there", copy_op(("emails", "gone"), to, &[("CAL_PASSWORD", "MAIL_PASSWORD")])),
+            ("nothing named", copy_op(from, to, &[])),
+            ("itself", copy_op(from, from, &[("MAIL_NEW", "MAIL_PASSWORD")])),
+            ("a source out of the folder", copy_op(("emails", "../work"), to, &[("CAL_PASSWORD", "MAIL_PASSWORD")])),
+            ("a target out of the folder", copy_op(from, ("calendars", "../mine"), &[("CAL_PASSWORD", "MAIL_PASSWORD")])),
+            ("an integration out of the folder", copy_op(("../emails", "work"), to, &[("CAL_PASSWORD", "MAIL_PASSWORD")])),
+            ("the folder's own name", copy_op(from, ("secrets", "mine"), &[("CAL_PASSWORD", "MAIL_PASSWORD")])),
+            ("a variable of the system's", copy_op(from, to, &[("PATH", "MAIL_PASSWORD")])),
+            ("a variable that is none", copy_op(from, to, &[("CAL_PASSWORD", "mail\0password")])),
+            ("an empty variable", copy_op(from, to, &[("", "MAIL_PASSWORD")])),
+        ] {
+            let said = runner.answer(op).await;
+            assert!(matches!(&said, IntegrationResult::Refused { reason } if !reason.contains("abcd-efgh")), "{what}: {said:?}");
+            assert!(!kept_there(&runner, "calendars", "mine"), "{what}: nothing kept");
+        }
+        // A file others can read is never copied from.
+        std::fs::set_permissions(runner.secrets_file("emails", "work").unwrap(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(runner.answer(copy_op(from, to, &[("CAL_PASSWORD", "MAIL_PASSWORD")])).await, IntegrationResult::Refused { .. }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn kept_there(runner: &Runner, integration: &str, profile: &str) -> bool {
+        runner.secrets_file(integration, profile).unwrap().exists()
+    }
+
+    /// Copies that cross (A to B while B to A) take both locks in one order,
+    /// so neither waits on the other for ever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn copies_that_cross_never_wait_on_each_other() {
+        let dir = scratch("secrets-copy-cross");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        keep(&runner, "alpha", "one", r#"{"A_KEY":"value-of-alpha"}"#);
+        keep(&runner, "beta", "two", r#"{"B_KEY":"value-of-beta"}"#);
+        let copies: Vec<_> = (0..200)
+            .map(|n| {
+                let runner = runner.clone();
+                let op = if n % 2 == 0 { copy_op(("alpha", "one"), ("beta", "two"), &[("A_COPY", "A_KEY")]) } else { copy_op(("beta", "two"), ("alpha", "one"), &[("B_COPY", "B_KEY")]) };
+                tokio::spawn(async move { runner.answer(op).await })
+            })
+            .collect();
+        for copy in copies {
+            let said = tokio::time::timeout(Duration::from_secs(30), copy).await.expect("never a deadlock").unwrap();
+            assert!(matches!(said, IntegrationResult::SecretsSaved { .. }), "{said:?}");
+        }
+        assert_eq!(read_secrets(&runner.secrets_file("alpha", "one").unwrap()).unwrap()["B_COPY"], "value-of-beta");
+        assert_eq!(read_secrets(&runner.secrets_file("beta", "two").unwrap()).unwrap()["A_COPY"], "value-of-alpha");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A target removed while a copy waits for its lock is never given the
+    /// secret back.
+    #[tokio::test]
+    async fn a_copy_that_waited_out_its_targets_removal_keeps_nothing() {
+        let dir = scratch("secrets-copy-wiped");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        keep(&runner, "emails", "work", r#"{"MAIL_PASSWORD":"abcd-efgh-ijkl"}"#);
+        let lock = runner.profile_lock("calendars", "mine");
+        let turn = lock.clone().lock_owned().await;
+        let held = Arc::strong_count(&lock);
+        let copy = tokio::spawn({
+            let runner = runner.clone();
+            async move { runner.answer(copy_op(("emails", "work"), ("calendars", "mine"), &[("CAL_PASSWORD", "MAIL_PASSWORD")])).await }
+        });
+        in_line(&lock, held).await;
+        local_import::note_wipe(&runner, "calendars", "mine");
+        drop(turn);
+        assert_eq!(copy.await.unwrap(), IntegrationResult::Refused { reason: owner_step::PROFILE_REMOVED.into() });
+        assert!(!kept_there(&runner, "calendars", "mine"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

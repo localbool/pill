@@ -222,13 +222,18 @@ function way(a) {
   if (Object.keys(oauth).length) w.remote_mcp_oauth = oauth;
   // A hosted server at the member's own address (`allow_custom_host`): its page says "Your server", never a host.
   if (a.remote_mcp_api_key?.allow_custom_host === true) w.remote_mcp_api_key = { allow_custom_host: true };
+  // Its own steps at the vendor's, in place of the integration's.
+  if (a.setup_steps?.length) w.setup_steps = a.setup_steps.map((s) => pick(s, ["text", "copy", "url"]));
+  // The other built-ins' profiles it is set up from in one click: which values the sheet copies, and only the names of
+  // the secrets the machine or the hub copies (never the variables they are kept in).
+  if (a.import_from?.length) w.import_from = a.import_from.map((s) => ({ ...pick(s, ["integration_id", "provider_id"]), fields: s.fields ?? {}, secrets: Object.keys(s.secrets), ...pick(s, ["scope_mismatch_hint"]) }));
   return w;
 }
 
 /**
  * The fields whose values say whose account a profile's own files were written for, by way in ("" where there is one):
  * those a template seed file (`profiles.seed_files`) is written with that are required, or an address. The hub's own
- * rule (`seeded_profile_update_ok`), which never changes one in place. Undefined where no file is written with any.
+ * rule (`account_fields`, held 1:1 by its `the_rosters_account_fields_are_the_hubs`), which never changes one in place. Undefined where no file is written with any.
  */
 export function accountFields(m) {
   const seeds = (m.profiles?.seed_files ?? []).filter((s) => s.mode === "template");

@@ -2761,6 +2761,30 @@ fn a_local_secret_import_reads_alike_in_the_schema_and_the_validator() {
     cases.refused("a way's systems as text", flighty, |m| m["auth"]["providers"][1]["os_support"] = json!("linux"), "/auth/providers/1/os_support", "type");
 }
 
+/// A way's `import_from` and `setup_steps`: the schema and
+/// `IntegrationManifest::check` take and refuse the same. That only a
+/// built-in may name another's profile, and that what it names is there, are
+/// Rust's alone.
+#[test]
+fn an_import_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let calendars = read_json(&pill_dir().join("plugins/integrations/vdirsyncer/pill-plugin.json"));
+    const AT: &str = "/auth/providers/0/import_from";
+    cases.valid("Calendar & Contacts as shipped", calendars.clone(), |_| {});
+    cases.valid("no import", calendars.clone(), |m| {
+        m["auth"]["providers"][0].as_object_mut().unwrap().remove("import_from");
+    });
+    cases.refused("a plugin of one's own as a source", calendars.clone(), |m| m["auth"]["providers"][0]["import_from"][0]["integration_id"] = json!("com.example.mail"), &format!("{AT}/0/integration_id"), "pattern");
+    cases.refused("no secret", calendars.clone(), |m| m["auth"]["providers"][0]["import_from"][0]["secrets"] = json!({}), &format!("{AT}/0/secrets"), "minProperties");
+    cases.refused("a key pill does not know", calendars.clone(), |m| m["auth"]["providers"][0]["import_from"][0]["label"] = json!("x"), &format!("{AT}/0/label"), "propertyNames");
+    cases.refused("a hint too long", calendars.clone(), |m| m["auth"]["providers"][0]["import_from"][0]["scope_mismatch_hint"] = json!("x".repeat(201)), &format!("{AT}/0/scope_mismatch_hint"), "maxLength");
+    cases.refused("a step on a plain page", calendars.clone(), |m| m["auth"]["providers"][1]["setup_steps"][0]["url"] = json!("http://example.com"), "/auth/providers/1/setup_steps/0/url", "pattern");
+    cases.refused("a step with no words", calendars, |m| {
+        m["auth"]["providers"][1]["setup_steps"][0].as_object_mut().unwrap().remove("text");
+    }, "/auth/providers/1/setup_steps/0", "required");
+}
+
 /// `auth.test_metered` (IH-2b): a test that costs money is the manifest's
 /// to say, a boolean of the integration's, beside one way in or several;
 /// the schema and the Rust validator agree on it, and the built-ins whose

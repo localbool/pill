@@ -21,7 +21,7 @@
 
 import { REVIEW, plays } from "../../kit/pieces";
 import { Seal } from "../../kit/Seal";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Skeleton, Toggle, phone, toast } from "../../kit";
 import { go, hashOf, place, settingsAt } from "../../route";
@@ -32,7 +32,7 @@ import { linePairsByNode, status } from "../../sync";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
-import { copyAs, failureCopy } from "./failureCopy";
+import { cleanDetails, copyAs, failureCopy } from "./failureCopy";
 import { couldNotFinish } from "./remoteWords";
 import type { FailureCopy } from "./failureCopy";
 import { closeSetup, openIntegrations, openSetup, setupRequest } from "./launch";
@@ -54,6 +54,8 @@ import {
   profileAdd,
   profileLocalSigninAdopt,
   profileLocalSigninCancel,
+  offersProfileImport,
+  profileImport,
   profileSecretClear,
   profileSecretImport,
   profileSecretSet,
@@ -90,9 +92,11 @@ import { finishOthers, sheetEnd, testFailWords } from "./setupEnd";
 import { AUTH_KINDS } from "./types";
 import { inFlight as creates } from "./inFlight";
 import { madeRows } from "./madeRows";
-import { goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
+import { addressesOf, goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
 import type { ProfileWrites, Written } from "./profileWrites";
 import { accountWords, againWays, importRefusal, importsLocally, wayForMachine, waysByMachine } from "./localImport";
+import { importSources, refusedSignIn } from "./profileImport";
+import type { ImportSource } from "./profileImport";
 import type { Answer, CatalogList, HostBlocked, OwnerStepEnd, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
 import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
 
@@ -209,9 +213,15 @@ export interface Flow {
    */
   imports?: boolean;
   /**
+   * The way's secrets are copied from another integration's connected profile (`import_from`), once the profile is made:
+   * nothing secret is sent or shown. A try that fails after it leaves no profile behind, so the next, by hand or not,
+   * starts clean; where the vendor refused what was copied, the source's own hint says why.
+   */
+  copies?: ImportSource;
+  /**
    * Where the run has got to, as each part begins: the tool added to the machine (`install`; never for a
-   * profile signed in again, nor a hosted server), the app read (`import`), the owner's step (`login`: only from here
-   * can a code, a page or a QR come), then the test.
+   * profile signed in again, nor a hosted server), the app read or another profile's secrets copied (`import`), the
+   * owner's step (`login`: only from here can a code, a page or a QR come), then the test.
    */
   phase?: (p: FlowPhase) => void;
   /**
@@ -239,6 +249,8 @@ export interface Flow {
   found?: (f: StepFound) => void;
   /** The sentence for a failure the hub did not say plainly. */
   fail?: () => string;
+  /** The one for a program that was killed, where `fail` points at something of the member's to check. */
+  killed?: () => string;
   /** What more is said where the sign-in itself went through and only the check after it did not. */
   untested?: () => string;
   /** The last step's words. */
@@ -260,6 +272,10 @@ export interface Setup {
   open: () => readonly RawWay[];
   /** Changes the way in, as the member's own pick does. */
   pick: (id: string) => void;
+  /** The connected profiles this way is set up from in one press: none for a profile signed in again, nor on a hub that does not. */
+  imports: () => ImportSource[];
+  /** Puts what is not secret of one in the form, and the profile on the machine that keeps it. */
+  take: (s: ImportSource) => void;
   /** Whose sign-in it is: the provider's name where there are several, else the integration's. */
   who: string;
   again: ProfileRow | undefined;
@@ -443,14 +459,15 @@ export const kindOf = (w: RawWay | undefined): AuthKind => {
 };
 
 /** The sheet's title (6.1). */
-export function titleOf(o: { name: string; kind: AuthKind; again?: { name: string }; more: boolean }): string {
+export function titleOf(o: { name: string; kind: AuthKind; again?: { name: string }; more: boolean; picking?: boolean }): string {
   if (o.again) {
     if (o.kind === "local_permission") return `Allow ${o.name} again`;
     if (o.kind === "extension_pair") return `Pair ${o.again.name} again`;
     return `Sign in to ${o.name} again`;
   }
   if (o.more) return o.kind === "extension_pair" ? "Pair another browser" : `New ${o.name} profile`;
-  return o.kind === "none" ? `Add ${o.name}` : `Connect ${o.name}`;
+  // The list of ways (`picking`) has no kind of its own yet: named as the sheet each way opens, so a pick never renames it.
+  return o.kind === "none" && !o.picking ? `Add ${o.name}` : `Connect ${o.name}`;
 }
 
 /**
@@ -1152,6 +1169,12 @@ function Frame(props: FrameProps): JSX.Element {
   const toolWords = (reason: string, fallback: string) => keepRaw(failureCopy(reason, fallback, "tool"));
   // A refusal whose line is chosen already (`remoteFinishWords`): said as it is, never read for a plainer one.
   const saidAs = (reason: string, said: string) => keepRaw(copyAs(reason, said));
+  /** A line of the sheet's own over a failure that says nothing plain: what it did say is kept for Details. */
+  const plainly = (line: string, ...raw: string[]): string => {
+    const details = cleanDetails(raw.filter(Boolean).join("\n"));
+    if (details) raws.set(line, details);
+    return line;
+  };
   /** What the failure on show said in full, where it said more than its line. */
   const faultDetails = () => raws.get(fault()) ?? "";
 
@@ -1285,7 +1308,7 @@ function Frame(props: FrameProps): JSX.Element {
         add: async (w: Written) => (cancelled ? CALLED_OFF : add(w)),
         track: inFlight.track,
       };
-      const recreate = o.way !== undefined || providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now);
+      const recreate = o.way !== undefined || providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now, addressesOf(wayOf(madeAs.way)));
       const mended = await mendMade({ ...writes, ...remakes }, id, madeAs, way === madeAs.way ? { ...now, name: madeAs.name } : now, { recreate });
       // Closed meanwhile: what the sheet still holds goes now that nothing is on its way.
       if (cancelled) undo();
@@ -1319,10 +1342,10 @@ function Frame(props: FrameProps): JSX.Element {
     const no = (r: string, w = failSays(), more = "") => fail(more ? `${words(r, w).replace(/\.$/, "")}. ${more}` : words(r, w));
     /**
      * A sign-in whose program was killed, which says nothing of the member, their code or the vendor: the kind's own
-     * sentence where it is that one already (it may name another: Google's, for a calendar), else by the integration's
-     * name, never a way's ("Browser sign-in", "Personal").
+     * sentence where it gives one, or where its failure is that one already (it may name another: Google's, for a
+     * calendar), else by the integration's name, never a way's ("Browser sign-in", "Personal").
      */
-    const cutOff = () => (failSays().endsWith(couldNotFinish("")) ? failSays() : couldNotFinish(e.name));
+    const cutOff = () => f.killed?.() ?? (failSays().endsWith(couldNotFinish("")) ? failSays() : couldNotFinish(e.name));
     /** Fails as a program that ended says: mostly its exit code alone, where the kind's own sentence is the plainer one. */
     const noEnd = (r: string) => no(bareExit(r) ? "" : r, killed(r) ? cutOff() : undefined);
     // A first sign-in that does not finish leaves nothing behind it: what the sheet made is taken back as it says so,
@@ -1394,6 +1417,16 @@ function Frame(props: FrameProps): JSX.Element {
         imported = adoptAccount(s.output.account_label);
         f.adopts.kept();
       }
+      // Another profile's sign-in: copied by its machine or the hub, never through here.
+      if (f.copies) {
+        handed = true;
+        // Never kept by a try that fails, as one typed is: the next copies them again, or is by hand.
+        ours.handed("");
+        f.phase?.("import");
+        const s = await profileImport({ integration: e.id, profile: id, source: f.copies.profile.id, ...(provider() ? { provider: provider() } : {}) });
+        if (!live(my)) return;
+        if (!s.ok) return fell(() => no(s.reason, `${f.copies!.from.name}'s sign-in could not be copied.`));
+      }
     }
     if (f.step) {
       f.phase?.("login");
@@ -1453,8 +1486,9 @@ function Frame(props: FrameProps): JSX.Element {
         if (end.legacy) oneShot = true;
         else if (end.state === "expired") return fell(() => to("expired"));
         else if (end.state === "cancelled") return fell(() => (end.reason ? no(end.reason) : to("idle")));
-        // A reason that says more than that it ended (the network was gone) is said.
-        else if (end.state !== "done") return fell(() => noEnd(end.reason));
+        // A program that ended by itself mostly says only its exit code: the kind's own sentence is the plainer one, with
+        // what the program printed under Details. A reason that says more (the network was gone) is said.
+        else if (end.state !== "done") return fell(() => (bareExit(end.reason) ? fail(plainly(killed(end.reason) ? cutOff() : failSays(), end.reason, end.output ?? "")) : noEnd(end.reason)));
         // The program printed its page and ended: its second step takes the code, once the member pastes it.
         else if (f.code && pastesCode(wayOf(provider())) && wayOf(provider()).login_complete_args?.length) {
           if (!end.found.url) return fell(() => no(""));
@@ -1481,6 +1515,12 @@ function Frame(props: FrameProps): JSX.Element {
       const t = await profileTest(e.id, id, host());
       if (!live(my)) return;
       // Its step answered: a check that failed is never said as the step refused (#45188).
+      // A secret copied from another profile that the vendor takes there and not here: made for less than this needs.
+      if (!t.ok && f.copies?.hint && refusedSignIn(t.reason)) {
+        const from = f.copies;
+        setSpent((s) => [...s, from.profile.id]);
+        return fell(() => fail(plainly(from.hint, t.reason)));
+      }
       if (!t.ok) return fell(() => no(t.reason, testFailWords({ step: f.step, name: e.name, fail: failSays() }), f.untested?.()));
       const token = f.verify?.() ?? "";
       if (token) {
@@ -1778,6 +1818,28 @@ function Frame(props: FrameProps): JSX.Element {
     );
   }
 
+  // ---------------------------------------------------------------- set up from another integration's profile
+  /** Profiles whose secret the vendor refused here: not offered again, so the form is what is left. */
+  const [spent, setSpent] = createSignal<readonly string[]>([], { ownedWrite: true });
+  const imports = (id: string) =>
+    again || !offersProfileImport()
+      ? []
+      : importSources({
+          way: wayOf(id),
+          catalog: props.catalog(),
+          profiles: rows.profiles(),
+          connections: rows.connections(),
+          machines: props.machines(),
+          fixed: fixedHost() ? host() : "",
+          can: (node) => elig().some((n) => n.id === node && n.ok),
+        }).filter((s) => !spent().includes(s.profile.id));
+  const take = (s: ImportSource) => {
+    setValues((o) => ({ ...o, ...s.fields }));
+    if (s.node && s.node !== host()) setPicked(s.node);
+    // Read by the run that follows at once: a signal's read lags its write until the flush.
+    flush();
+  };
+
   // ---------------------------------------------------------------- the context a kind is given
   const makeSetup = (id: string): Setup => {
     const way = wayOf(id);
@@ -1792,6 +1854,8 @@ function Frame(props: FrameProps): JSX.Element {
       ways,
       open: openWays,
       pick: pickWay,
+      imports: () => imports(id),
+      take,
       who: ways ? (way.name ?? e.name) : e.name,
       again,
       conn,
@@ -2025,8 +2089,8 @@ function Frame(props: FrameProps): JSX.Element {
   /** Dia already connected on that Mac: said once, over its Allow again. */
   const diaThereSays = () => (uni && e.id !== uni.parent.id && again && !uni.fixed ? `Dia is already connected on ${hostName()}.` : "");
 
-  const title = createMemo(() => (uni ? unifiedTitle({ parent: uni.parent.name, kind: kind(), again: uni.fixed ? again : undefined, dia: e.id !== uni.parent.id, more: hadAny }) : titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles })));
   const listing = () => mode === "list" && !provider() && !again;
+  const title = createMemo(() => (uni ? unifiedTitle({ parent: uni.parent.name, kind: kind(), again: uni.fixed ? again : undefined, dia: e.id !== uni.parent.id, more: hadAny }) : titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles, picking: listing() })));
   /**
    * What the chosen way recommends in its stead (`auth.providers[].instead`: Google Workspace for Gmail), before a new
    * sign-in begins or once a try ended: none where the catalog does not show it, nor for a profile signed in again.

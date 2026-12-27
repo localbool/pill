@@ -88,17 +88,21 @@ export function valuesSent(x: { ways: readonly unknown[] | null; again: unknown;
 /** Whether a removal was refused because `profile` is gone already: one before it went through, its answer lost. */
 export const goneAlready = (reason: string, profile: string): boolean => reason.includes(profile) && /does not exist|not found/i.test(reason);
 
+/** The names of a way's address fields (`type: "url"`), whose slash at the end says nothing. */
+export const addressesOf = (way: Pick<RawWay, "fields"> | undefined): ReadonlySet<string> => new Set((way?.fields ?? []).filter((f) => f.type === "url").map((f) => f.name));
+
 /**
  * Whether this try is for another account than the one a profile this sheet made was written for, where the integration
  * keeps files of its own for each profile (`account_fields`): another way in, or another value that names the account.
  * The hub never changes those in place, so such a profile goes and a new one is made. A value it did not have yet, and an
- * address with or without the slash at its end, are no other account.
+ * address (`addresses`: the way's `url` fields, `addressesOf`) with or without the slash at its end, are no other
+ * account; a slash at the end of any other value is part of it, as the hub reads it (`seeded_profile_update_ok`).
  */
-export function swapsAccount(accountFields: Readonly<Record<string, readonly string[]>> | undefined, was: Pick<Written, "way" | "fields">, now: Pick<Written, "way" | "fields">): boolean {
+export function swapsAccount(accountFields: Readonly<Record<string, readonly string[]>> | undefined, was: Pick<Written, "way" | "fields">, now: Pick<Written, "way" | "fields">, addresses: ReadonlySet<string>): boolean {
   if (!accountFields) return false;
   if (was.way && now.way !== was.way) return true;
-  const said = (v: string | undefined): string => (v ?? "").trim().replace(/\/+$/, "");
-  return (accountFields[was.way] ?? []).some((k) => said(was.fields[k]) !== "" && said(was.fields[k]) !== said(now.fields[k]));
+  const said = (k: string, v: string | undefined): string => (addresses.has(k) ? (v ?? "").trim().replace(/\/+$/, "") : (v ?? "").trim());
+  return (accountFields[was.way] ?? []).some((k) => said(k, was.fields[k]) !== "" && said(k, was.fields[k]) !== said(k, now.fields[k]));
 }
 
 /**

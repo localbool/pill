@@ -15,6 +15,7 @@ import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNL
 import { checkFailureWords } from "../../shell/refusals";
 import { midSentence } from "../connections";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
+import type { ProductFeatureId } from "../../features";
 import type { ProfileAuthState } from "./types";
 
 export { STATUS_WORD } from "./types";
@@ -54,27 +55,35 @@ export const HIDDEN_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
   [
     "microsoft-sentinel",
     "quickbooks",
-    "vdirsyncer",
   ].flatMap((id) => [id, `dev.pill.${id}`]),
 );
 export const hidden = (id: string): boolean => HIDDEN_CATALOG_IDS.has(id);
 
 /**
- * Built-ins drawn only where the hub says it offers them (`feat:integration_dev_clis_native_login`), by catalog id and
- * by manifest id: anywhere else (an older hub, one on Stable, before the first welcome) held back as the ones above
- * are, since that hub refuses to connect them. The same ones as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
+ * Built-ins drawn only where the hub says it offers each one's own feature (`feat:<feature>`): anywhere else (an older
+ * hub, one on Stable, before the first welcome) held back as the ones above are, since that hub refuses to connect
+ * them. The same ones, by the same features, as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
  */
-export const STAGED_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
-  [
-    "flyctl",
-    "heroku",
-    "netlify",
-    "planetscale",
-    "railway",
-  ].flatMap((id) => [id, `dev.pill.${id}`]),
+export const STAGED_BUILT_INS: ReadonlyArray<readonly [id: string, feature: ProductFeatureId]> = [
+  ["flyctl", "integration_dev_clis_native_login"],
+  ["heroku", "integration_dev_clis_native_login"],
+  ["netlify", "integration_dev_clis_native_login"],
+  ["planetscale", "integration_dev_clis_native_login"],
+  ["railway", "integration_dev_clis_native_login"],
+  ["vdirsyncer", "integration_vdirsyncer"],
+];
+/** Each one's feature, by catalog id and by manifest id. */
+export const STAGED_CATALOG_FEATURES: ReadonlyMap<string, ProductFeatureId> = new Map(
+  STAGED_BUILT_INS.flatMap(([id, feature]) => [id, `dev.pill.${id}`].map((by) => [by, feature] as const)),
 );
-/** The catalog without them, for a hub that does not offer them. */
-export const withoutStaged = (cat: readonly Entry[]): Entry[] => cat.filter((e) => !STAGED_CATALOG_IDS.has(e.id) && !STAGED_CATALOG_IDS.has(e.manifestId));
+/** The features themselves, once each: what a hub is asked. */
+export const STAGED_FEATURES: readonly ProductFeatureId[] = [...new Set(STAGED_CATALOG_FEATURES.values())];
+/** The catalog without the ones this hub does not offer: `offers` says whether it does a feature; by default, none. */
+export const withoutStaged = (cat: readonly Entry[], offers: (feature: ProductFeatureId) => boolean = () => false): Entry[] =>
+  cat.filter((e) => {
+    const feature = STAGED_CATALOG_FEATURES.get(e.id) ?? STAGED_CATALOG_FEATURES.get(e.manifestId);
+    return !feature || offers(feature);
+  });
 
 /**
  * The order on a shelf is the catalog's, not the alphabet's (6.7 rule 6): the everyday choice first, as the roster of
@@ -311,7 +320,7 @@ const pageless = new WeakSet<object>();
  */
 export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry | undefined {
   const e = entryOf(cat, id);
-  if (e || !id || !(hidden(id) || STAGED_CATALOG_IDS.has(id))) return e;
+  if (e || !id || !(hidden(id) || STAGED_CATALOG_FEATURES.has(id))) return e;
   // Read once: the same entry each time, so what reads it is not drawn again.
   if (!heldBack.has(id)) {
     const m = BUNDLED_MANIFESTS.find((x) => x.id === id || catalogId(x) === id);
@@ -328,12 +337,12 @@ export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry
 export const UNLISTED: Health = { word: UNLISTED_WORD, fault: false, why: "", notYet: true };
 /**
  * The connections made before their built-in was held back, each with its entry: it has no page, so its row disconnects it.
- * `cat`: the catalog once the hub has said what it offers; one offered only where the hub says so (`STAGED_CATALOG_IDS`)
+ * `cat`: the catalog once the hub has said what it offers; one offered only where the hub says so (`STAGED_CATALOG_FEATURES`)
  * and not in it is held back there too. Left out before then, when none of those is called Unlisted.
  */
 export const unlistedOf = (connections: readonly ConnectionRow[], cat?: readonly Entry[]): Array<{ k: ConnectionRow; e: Entry }> =>
   connections.flatMap((k) => {
-    const back = hidden(k.integration_id) || (!!cat && STAGED_CATALOG_IDS.has(k.integration_id) && !entryOf(cat, k.integration_id));
+    const back = hidden(k.integration_id) || (!!cat && STAGED_CATALOG_FEATURES.has(k.integration_id) && !entryOf(cat, k.integration_id));
     const e = k.tier !== "custom" && back ? namedEntry([], k.integration_id) : undefined;
     return e ? [{ k, e }] : [];
   });

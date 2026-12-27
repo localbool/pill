@@ -1318,7 +1318,7 @@ async function drawn(folder, { provider, origin = "https://hub.tail", again } = 
     },
     h,
   );
-  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", hostName: () => "Mac", say: () => {}, use: () => {}, Can: () => null };
+  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", hostName: () => "Mac", say: () => {}, use: () => {}, imports: () => [], here: () => true, Can: () => null };
   const walk = (n) => {
     if (Array.isArray(n)) return n.forEach(walk);
     if (!n || typeof n !== "object") return;
@@ -1411,7 +1411,7 @@ test("Email's own clients have no steps: the address stays under the fields, who
 test("showsInlineSetupGuide says exactly where the steps are drawn, for every built-in's OAuth ways", async () => {
   const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: (w) => !!(w?.fields?.length || w?.secrets?.length) } });
   const shown = CATALOG.flatMap((e) => (e.setup.providers ?? [e.setup]).filter((w) => K.showsInlineSetupGuide(e, w)).map((w) => (w.id ? `${e.id}:${w.id}` : e.id)));
-  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq", "zoom"]);
+  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "vdirsyncer:google", "whoop", "xero", "zendesk", "zoho-cliq", "zoom"]);
   for (const [folder, provider] of [["xero"], ["personio"], ["whoop"], ["zoho-cliq"], ["shiphero"], ["better-stack"], ["emails", "outlook_oauth"]]) {
     const { out, guided } = await drawn(folder, { provider });
     assert.equal(guided, out.some((l) => l.startsWith("S:")), folder);
@@ -1422,7 +1422,26 @@ test("showsInlineSetupGuide says exactly where the steps are drawn, for every bu
   assert.equal(K.showsInlineSetupGuide({ setupStepItems: [] }, { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}" } }), false, "no steps to draw");
 });
 
+test("an address wraps after a slash, or a dot of its host, and never inside a name in its path", async () => {
+  const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: () => false } });
+  assert.deepEqual(K.addressParts("console.cloud.google.com/apis/library/caldav.googleapis.com"), ["console.", "cloud.", "google.", "com/", "apis/", "library/", "caldav.googleapis.com"]);
+  assert.deepEqual(K.addressParts("https://hub.tail/oauth/remote-mcp/callback"), ["https://", "hub.", "tail/", "oauth/", "remote-mcp/", "callback"]);
+  assert.deepEqual(K.addressParts("northfield.zendesk.com"), ["northfield.", "zendesk.", "com"]);
+});
+
 const GUIDED = [...Object.keys(OWN_APP), "personio", "whoop", "zoho-cliq", "google-analytics", "google-search-console", "google-workspace", "slack", "shiphero"];
+
+test("Calendar & Contacts' Google has steps of its own: the client's page on the first, each API's on its own, then the fields", async () => {
+  const { out, copies, notes, inputs, way } = await drawn("vdirsyncer", { provider: "google" });
+  const [client, caldav, carddav, paste] = way.setup_steps.map((s) => `S:${s.text}`);
+  const api = (name) => `L:https://console.cloud.google.com/apis/library/${name}.googleapis.com`;
+  assert.deepEqual(out, [client, `L:${way.fields[0].create_url}`, caldav, api("caldav"), carddav, api("carddav"), paste, "FIELDS"]);
+  assert.ok([...inputs.fields, ...inputs.secrets].every((d) => !d.create_url), "its page is linked once");
+  assert.deepEqual([copies, notes], [[], []]);
+  const entry = CATALOG.find((e) => e.id === "vdirsyncer");
+  assert.deepEqual(entry.setupStepItems, [], "none are the integration's");
+  assert.deepEqual(entry.setup.providers.filter((w) => w.setup_steps).map((w) => w.id), ["google"], "the others have none");
+});
 
 test("a page that makes the app ready-made leaves nowhere to put an address, and is linked once", async () => {
   for (const folder of ["google-workspace", "slack"]) {
@@ -2260,7 +2279,12 @@ test("where to copy the link from is said only in the paste, and only while noth
   // A step names the sheet's button as it reads now and carries nothing back by hand, wherever the steps are drawn.
   assert.equal(captures.caughtWords("Click Continue to Slack and approve the app.", "Slack"), "Click Connect Slack and approve the app.");
   assert.equal(captures.caughtWords("Choose Continue to your app to finish.", "Runway"), "Choose Continue to your app to finish.");
-  assert.match(KINDS, /captureOffered\(\) === true \? caughtSteps\(x\.entry\.setupStepItems, x\.entry\.name\) : x\.entry\.setupStepItems/);
+  assert.match(KINDS, /const own = stepsOf\(x\.entry, x\.way\);\s*const steps = captureOffered\(\) === true \? caughtSteps\(own, x\.entry\.name\) : own;/);
+  // A way's own steps go through the same words: Calendar & Contacts' Google carries nothing back, so they stand as written.
+  const calendar = CATALOG.find((e) => e.id === "vdirsyncer");
+  const google = calendar.setup.providers.find((w) => w.id === "google").setup_steps;
+  assert.ok(google.length > 1);
+  assert.deepEqual(captures.caughtSteps(google, calendar.name), google);
   const GUIDE = source("settings/integrations/SetupGuide.tsx");
   assert.match(GUIDE, /const caught = \(\) => captureOffered\(\) === true && !!props\.entry\.name;/);
   assert.match(GUIDE, /caught\(\) \? caughtSteps\(props\.entry\.setupStepItems, props\.entry\.name!\) : props\.entry\.setupStepItems/);

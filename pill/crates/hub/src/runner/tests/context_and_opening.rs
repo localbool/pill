@@ -2985,10 +2985,10 @@ fn the_opening_lists_the_cli_integrations_a_thread_may_run() {
 /// listed as any other.
 #[test]
 fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
-    use crate::integrations::{has_usable_cli, usable_clis, AgentsCatalog, STAGED_BUILT_IN_INTEGRATIONS};
+    use crate::integrations::{has_usable_cli, usable_clis, AgentsCatalog, DEV_CLIS_SIGN_IN, STAGED_BUILT_IN_INTEGRATIONS, VDIRSYNCER_SIGN_IN};
     let (mut w, studio, _laptop) = sandbox_world();
     let project = w.project.clone();
-    for id in STAGED_BUILT_IN_INTEGRATIONS {
+    for (id, _) in STAGED_BUILT_IN_INTEGRATIONS {
         connect_cli(&mut w, id, Some(&studio));
         give_cli(&mut w, Some(&project), id, Some("standard"), &[], None);
     }
@@ -2996,14 +2996,17 @@ fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
     row.node = Some(studio);
     let tools = Exposed::held(catalog(), &caller_of_row(&w.store, &row).unwrap());
     assert!(!has_usable_cli(&w.store, &row, crate::integrations::catalog(), w.now).unwrap(), "a catalog alone");
-    for dev_clis in [false, true] {
-        let plugins = AgentsCatalog { known: crate::custom_plugins::Known::BuiltIn, dev_clis };
+    // Each by its own feature, whatever is said of the other's.
+    let all: &[&str] = &[DEV_CLIS_SIGN_IN, VDIRSYNCER_SIGN_IN];
+    for offered in [&all[..0], &all[..1], &all[1..], all] {
+        let plugins = AgentsCatalog::new(crate::custom_plugins::Known::BuiltIn, |feature| offered.contains(&feature));
         let mut ids: Vec<String> = usable_clis(&w.store, &row, &plugins, w.now).unwrap().into_iter().map(|cli| cli.id).collect();
         ids.sort();
-        assert_eq!(ids, if dev_clis { STAGED_BUILT_IN_INTEGRATIONS.to_vec() } else { Vec::new() });
-        assert_eq!(has_usable_cli(&w.store, &row, &plugins, w.now).unwrap(), dev_clis);
+        let wanted: Vec<&str> = STAGED_BUILT_IN_INTEGRATIONS.iter().filter(|(_, feature)| offered.contains(feature)).map(|(id, _)| *id).collect();
+        assert_eq!(ids, wanted, "{offered:?}");
+        assert_eq!(has_usable_cli(&w.store, &row, &plugins, w.now).unwrap(), !offered.is_empty(), "{offered:?}");
         let rules = opening_held(&w.store, &row, None, w.now, &tools, &plugins, false).unwrap().rules;
-        assert_eq!(rules.iter().any(|rule| rule.contains("Connected CLI integrations")), dev_clis, "{rules:?}");
+        assert_eq!(rules.iter().any(|rule| rule.contains("Connected CLI integrations")), !offered.is_empty(), "{offered:?}: {rules:?}");
     }
 }
 

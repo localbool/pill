@@ -146,6 +146,22 @@ export interface RawWay {
   os_support?: string[];
   /** Another integration recommended over this way in (`auth.providers[].instead`): `says` is one whole sentence. */
   instead?: { readonly id: string; readonly says: string };
+  /** The other built-ins' connected profiles this way is set up from in one click (`auth.providers[].import_from`). */
+  import_from?: RawImport[];
+  /** Its own steps at the vendor before signing in, in place of the integration's (Calendar & Contacts' Google). */
+  setup_steps?: SetupStepItem[];
+}
+
+/** One such source: this way's value, and the other's it is copied from. A secret is named, never sent here. */
+export interface RawImport {
+  integration_id: string;
+  /** The way in its profile signs in with; none where its integration has one. */
+  provider_id?: string;
+  fields?: Record<string, string>;
+  /** The secrets' names (the roster), or each with the other's name (the hub's manifest). */
+  secrets?: string[] | Record<string, string>;
+  /** Said where the vendor refuses what was copied: it may have been made for less than this way needs. Of an OAuth client, said while its page waits. */
+  scope_mismatch_hint?: string;
 }
 
 
@@ -210,7 +226,7 @@ export interface RawManifest {
   install?: { strategy?: string };
   triggers?: RawTrigger[];
   auth?: RawAuth;
-  /** `account_fields`: by way in, the values a profile's own files are written with that name its account (roster). */
+  /** `account_fields`: by way in, the values a profile's own files are written with that name its account. */
   profiles?: { multi_profile?: boolean; config_dir_scope?: string; account_fields?: Record<string, string[]> };
   /** A member's own plugin (`kind: "plugin"` in the hub's answer). */
   plugin?: boolean;

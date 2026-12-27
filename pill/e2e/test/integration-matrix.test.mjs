@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PILL_ROOT } from "../lib/hub.mjs";
-import { DEV_CLIS, TRACKS, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
+import { DEV_CLIS, TRACKS, VDIRSYNCER, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
 import { gateBreaches, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
@@ -49,16 +49,24 @@ test("the built-ins the hub holds back are read from its source, each a shipped 
   for (const id of held) assert.ok(ids.includes(id), `${id} is shipped`);
   // `integrations-hidden.test.mjs` (the app) and the hub's own test hold the list itself.
   assert.ok(!held.has("figma") && !held.has("figma-code-connect") && !held.has("stripe-link") && !held.has("github"));
-  const lists = 'pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[\n  "a", // "x"\n  "b-c",\n];\npub const STAGED_BUILT_IN_INTEGRATIONS: &[&str] = &[\n  "d",\n];';
-  assert.deepEqual([...heldBack([DEV_CLIS], lists)], ["a", "b-c"], "a hub that offers the staged ones");
-  assert.deepEqual([...heldBack([], lists)], ["a", "b-c", "d"], "one that does not");
-  assert.deepEqual([...heldBack([DEV_CLIS], "pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[];")], [], "none held back: every one is tried");
+  const none = "pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[];\n";
+  const lists = `pub const A: &str = "${DEV_CLIS}";\npub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[\n  "a", // "x"\n  "b-c",\n];\npub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &[\n  ("d", A), // ("y", A)\n  ("e", "${VDIRSYNCER}"),\n];`;
+  assert.deepEqual([...heldBack([DEV_CLIS, VDIRSYNCER], lists)], ["a", "b-c"], "a hub that offers every staged one");
+  assert.deepEqual([...heldBack([], lists)], ["a", "b-c", "d", "e"], "one that offers none");
+  assert.deepEqual([...heldBack([DEV_CLIS], lists)], ["a", "b-c", "e"], "each by its own feature alone");
+  assert.deepEqual([...heldBack([VDIRSYNCER], lists)], ["a", "b-c", "d"], "each by its own feature alone");
+  assert.deepEqual([...heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &[];`)], [], "none held back: every one is tried");
   assert.throws(() => heldBack([DEV_CLIS], "pub const RENAMED: &[&str] = &[];"), /no HIDDEN_BUILT_IN_INTEGRATIONS/);
-  assert.throws(() => heldBack([], "pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[];"), /no STAGED_BUILT_IN_INTEGRATIONS/);
-  // The release gate runs as a Redpill hub: the five are tried there, and are held back on a Stable one.
+  assert.throws(() => heldBack([DEV_CLIS], none), /no STAGED_BUILT_IN_INTEGRATIONS/);
+  assert.throws(() => heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &[("d", GONE)];`), /no GONE/);
+  assert.throws(() => heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &["d"];`), /is not read/);
+  // The release gate runs as a Redpill hub: the staged ones are tried there, and are held back on a Stable one.
   const five = ["flyctl", "heroku", "netlify", "planetscale", "railway"];
+  const staged = [...five, "vdirsyncer"];
   const stable = heldBack(trackOf("stable").features);
-  assert.ok(five.every((id) => !held.has(id) && stable.has(id) && ids.includes(id)));
+  assert.ok(staged.every((id) => !held.has(id) && stable.has(id) && ids.includes(id)));
+  const on = (...features) => { const back = heldBack([...trackOf("stable").features, ...features]); return staged.filter((id) => !back.has(id)); };
+  assert.deepEqual([on(), on(DEV_CLIS), on(VDIRSYNCER), on(DEV_CLIS, VDIRSYNCER)], [[], five, ["vdirsyncer"], staged], "neither, the hosting CLIs only, Calendar & Contacts only, both");
   await assert.rejects(main(["--static-only", "--track", "stable", "--only", "flyctl"]), /held back, not offered to connect/);
   const [one] = held;
   if (one) await assert.rejects(main(["--static-only", "--only", one]), /held back, not offered to connect/);

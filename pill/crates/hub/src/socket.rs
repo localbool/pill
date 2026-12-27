@@ -404,7 +404,8 @@ pub(crate) const WEIGHED: &[&str] = &[
 /// that pins it answered; Production rolled back; a vault unlocked for a
 /// lease; a plugin of the owner's let be used by agents, or put in force as
 /// its file says now; a sign-in a tool's own CLI keeps on a machine looked
-/// for, used for a profile, or that use called off.
+/// for, used for a profile, or that use called off; a connected profile's
+/// password or OAuth client copied to another integration's.
 ///
 /// And the Vault's, which the hub answers before the record is asked
 /// (`WayIn::vault`): what changes a secret or who may use it, the Vault
@@ -422,6 +423,7 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     crate::integrations::LOCAL_SIGNIN_DETECT_COMMAND,
     crate::integrations::LOCAL_SIGNIN_ADOPT_COMMAND,
     crate::integrations::LOCAL_SIGNIN_CANCEL_COMMAND,
+    pill_proto::integrations_exec::PROFILE_IMPORT_COMMAND,
     "secret.save",
     "secret.delete",
     "secret.set_policy",

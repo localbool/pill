@@ -1651,8 +1651,9 @@ pub enum Output {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// `integration.profile_secret_set`: the secrets now kept for the
-    /// profile on its machine, by the manifest's names; never a value.
+    /// `integration.profile_secret_set` and `integration.profile_import`: the
+    /// secrets now kept for the profile on its machine, by the manifest's
+    /// names; never a value.
     IntegrationSecretsSaved { ok: bool, saved_keys: Vec<String> },
     /// `integration.profile_secret_import`: the secrets the profile's
     /// machine read itself from an app signed in there and now keeps, by

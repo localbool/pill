@@ -92,10 +92,19 @@ async function press(app, scope, words) {
     const b = hit.at(-1); if (!b) return null; b.scrollIntoView({ block: 'center' });
     const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   if (!at) return false;
+  // What the presses hit, for a press that did nothing (`pressedSays`): a page that moves under one is missed by it.
+  await app.run(`(globalThis.__hits ??= (() => {
+    const hits = [];
+    for (const kind of ["pointerdown", "click"]) addEventListener(kind, (e) => hits.push([kind, location.hash.slice(0, 60), (e.target.closest?.("button, a")?.textContent ?? e.target.tagName).trim().slice(0, 60), Math.round(e.clientX), Math.round(e.clientY)].join(" ")), true);
+    return hits;
+  })(), true)`);
   await sleep(120);
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
   return true;
 }
+/** What the last presses hit, and the page and asks as they stand: for a failure's words alone. */
+const pressedSays = async (app) =>
+  J(await app.run(`({ hits: (globalThis.__hits ?? []).slice(-6), hash: location.hash, main: !!document.querySelector(".main"), body: document.body.innerText.slice(0, 500), asks: [...document.querySelectorAll("details[data-kind=ask]")].map((c) => [c.dataset.id, c.dataset.state, c.innerText.slice(0, 160)]) })`));
 /** Presses the page's primary (Connect, Add, Set up) once it is there to press (the title comes before the rows and machines it waits on); false when none comes. */
 const pagePrimary = (app, ms = 10_000) =>
   until(() => app.run(`(() => { const b = [...document.querySelectorAll('.us-page .u-btn.pri, .us-page button.pri')].find((b) => b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true'); if (!b) return false; b.click(); return true; })()`), ms);
@@ -735,7 +744,7 @@ test("an access request answered Grant in Inbox, Allow once and Deny on the thre
       assert.ok(card && card.includes("Deny") && !card.includes("Dismiss"), `the thread's card has no Dismiss (Ruling 2): ${J(card)}`);
       assert.ok(await press(app, CARD, words), words);
       const [s] = await waitSent(app, "integration.resolve_access_request", 10_000, (x) => x.args.request === r.id).catch(async (e) => {
-        throw new Error(`${e.message}\nsent: ${J((await sentList(app)).filter((x) => x.name.includes("resolve")).map((x) => x.args))}\npage: ${(await app.run("document.querySelector('.main')?.innerText ?? ''")).slice(0, 800)}`);
+        throw new Error(`${e.message}\nsent: ${J((await sentList(app)).filter((x) => x.name.includes("resolve")).map((x) => x.args))}\npressed: ${await pressedSays(app)}\npage: ${(await app.run("document.querySelector('.main')?.innerText ?? ''")).slice(0, 800)}`);
       });
       assert.equal(s.args.decision, decision);
       await until(() => reqOf(threads[i])?.decision === decision, 10_000);

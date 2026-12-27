@@ -5582,10 +5582,13 @@ async fn a_sandbox_threads_turn_is_told_the_workspace_recorded_for_its_sandbox()
 /// of them, nor asked of the owner, who could not connect it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_where_it_is_not_connected() {
-    use pill_hub::integrations::{is_hidden_built_in, Catalog, HIDDEN_BUILT_IN_INTEGRATIONS};
+    use pill_hub::integrations::{is_withheld_built_in, Catalog, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS};
     use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE};
     let shipped = Catalog::load_embedded();
-    let programs: Vec<&str> = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
+    // The hidden ones, then those staged: a stable hub (`1.0.1`) says none of
+    // their features, so it holds them back alike.
+    let held = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().chain(STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(id, _)| *id));
+    let programs: Vec<&str> = held.filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
     let [kept, .., unconnected] = programs[..] else { panic!("two held back that are programs: {programs:?}") };
 
     let mut m = setup_many("sandbox-held-back", &[("Mock Cloud", CLOUD)]).await;
@@ -5615,7 +5618,7 @@ async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_whe
         let answer: serde_json::Value = serde_json::from_str(&answer.content).unwrap();
         let listed = answer["integrations"].as_array().or_else(|| answer["entries"].as_array()).unwrap_or_else(|| panic!("{answer}"));
         let profiles = |i: &serde_json::Value| i["usable"].as_array().map(|u| u.iter().map(|p| p["profile"].as_str().unwrap().to_owned()).collect()).unwrap_or_default();
-        listed.iter().filter(|i| is_hidden_built_in(i["id"].as_str().unwrap())).map(|i| (i["id"].as_str().unwrap().to_owned(), profiles(i))).collect()
+        listed.iter().filter(|i| is_withheld_built_in(i["id"].as_str().unwrap(), |_| false)).map(|i| (i["id"].as_str().unwrap().to_owned(), profiles(i))).collect()
     }
     let words = kept.replace('-', " ");
     let default = [json!({ "query": words }), json!({ "query": words, "usable_only": false }), json!({}), json!({ "usable_only": false })];
@@ -5633,7 +5636,7 @@ async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_whe
     let suggested = tool_call(&mut conn, &thread, "suggest", "integration_suggest", json!({ "task": format!("use {words}") })).await;
     assert_eq!(suggested.error, None, "{suggested:?}");
     let suggested: serde_json::Value = serde_json::from_str(&suggested.content).unwrap();
-    assert!(!suggested["suggestions"].as_array().unwrap().iter().any(|i| is_hidden_built_in(i["id"].as_str().unwrap())), "{suggested}");
+    assert!(!suggested["suggestions"].as_array().unwrap().iter().any(|i| is_withheld_built_in(i["id"].as_str().unwrap(), |_| false)), "{suggested}");
 
     let wrong = tool_call(&mut conn, &thread, "wrong-profile", "integration_exec", json!({ "integration": kept, "profile": "nope", "args": ["--version"] })).await;
     let wrong = wrong.error.expect("no such profile");

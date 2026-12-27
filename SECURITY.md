@@ -1046,6 +1046,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   (`integration.local_signin_detect`), copying it into a profile, where an agent you give the profile to acts
   with it (`integration.profile_local_signin_adopt`), or calling that off (`integration.profile_local_signin_cancel`).
   A thread started on that machine can still read the same files itself, as below;
+- setting an integration's profile up from another one's sign-in (`integration.profile_import`): the machine that
+  keeps an app password copies it to the new profile, or the hub hands an OAuth client's secret to the new
+  profile's machine. Neither is ever shown;
 - widening which folders threads read and write (`workspace.set_folder_access`, `node.set_folder_access`,
   `project.set_folder_access`, `thread.allow_paths`), and sending a folder, a credential or a connection with a
   project's work that it did not send before (`project.set_sent`). Sending less is not held;

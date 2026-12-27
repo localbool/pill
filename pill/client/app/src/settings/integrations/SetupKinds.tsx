@@ -21,7 +21,7 @@ import { Ic } from "../../ui";
 import { asSentence } from "../../shell/refusals";
 import { hubSaidFeatures, hubTakesSignInCodes } from "../../sync";
 import { LRow, LRows } from "../DetailParts";
-import { Apart, FaultNote, ToolSays } from "./parts";
+import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
@@ -35,6 +35,8 @@ import { ExtensionPairSetup } from "./ExtensionPairSetup";
 import { IMPORT_SOURCES, appOf, importsLocally, wayFits, waySystems } from "./localImport";
 import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
+import { sameSources } from "./profileImport";
+import type { ImportSource } from "./profileImport";
 import type { Act, FlowPhase, Setup } from "./SetupSheet";
 import type { Entry, RawWay, SetupStepItem } from "./types";
 import { hasFeature } from "../../features";
@@ -137,10 +139,16 @@ export const endsOnItsMachine = (url: string | undefined): boolean => {
   }
 };
 
-/** An address that wraps after a dot or a slash, where one has to: never in the middle of a name. */
+/**
+ * Where an address may wrap: after a slash, and after a dot in its host alone. A name with dots in its path
+ * (`caldav.googleapis.com`, in Google's API library) stays whole on the next line.
+ */
+export const addressParts = (text: string): string[] => text.split(/(?<=\/)(?=[^/])|(?<=^(?:[a-z][a-z\d+.-]*:\/\/)?[^/]*\.)(?=[^./])/i);
+
+/** An address that wraps where one has to (`addressParts`): never in the middle of a name. */
 function Address(props: { text: string }): JSX.Element {
   return (
-    <For each={props.text.split(/(?<=[./])(?=[^./])/)}>
+    <For each={addressParts(props.text)}>
       {(part, i) => (
         <>
           <Show when={i() > 0}>
@@ -174,12 +182,16 @@ const pagesOf = (w: RawWay): string[] => [...(w.fields ?? []), ...(w.secrets ?? 
 /** A page's address as its link reads: two that read the same are one page to the member (Slack's new app, its list of apps). */
 const readsAs = (url: string): string => Object.values(linkLabel(url)).join("");
 
+/** The steps at the vendor a way is set up by: its own where it has some, else the integration's. */
+const stepsOf = (entry: Pick<Entry, "setupStepItems">, way: RawWay): readonly SetupStepItem[] => (way.setup_steps?.length ? way.setup_steps : entry.setupStepItems);
+
 /**
  * The guide's steps, each with the page it opens. The page the app is made on is the first step's, unless a step names
  * it: a page that follows a choice (PagerDuty's region) cannot be written in the manifest as a step's own.
  */
-const guideOf = (x: Setup): SetupStepItem[] => {
-  const steps = captureOffered() === true ? caughtSteps(x.entry.setupStepItems, x.entry.name) : x.entry.setupStepItems;
+const guideOf = (x: Setup): readonly SetupStepItem[] => {
+  const own = stepsOf(x.entry, x.way);
+  const steps = captureOffered() === true ? caughtSteps(own, x.entry.name) : own;
   const page = pagesOf(x.way)[0];
   return !page || steps.some((s) => s.url === page) ? steps : steps.map((s, i) => (i || s.url ? s : { ...s, url: page }));
 };
@@ -237,7 +249,7 @@ function SetupGuide(props: { x: Setup; redirects?: readonly string[] }): JSX.Ele
  * (`wasConnected`) has its client: its sheet draws no guide, and says none of the steps elsewhere either.
  */
 export function showsInlineSetupGuide(entry: Pick<Entry, "setupStepItems">, way: RawWay | undefined): boolean {
-  if (!way || !entry.setupStepItems.length) return false;
+  if (!way || !stepsOf(entry, way).length) return false;
   if (way.flow === "remote_mcp_oauth") return !!way.remote_mcp_oauth?.client_id;
   return way.flow === "oauth_pkce" && !brokered(way) && (hubSignIn(way) || asksAnything(way));
 }
@@ -342,6 +354,41 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   };
 }
 
+/**
+ * The connected profiles this way is set up from in one press (`Setup.imports`), over the form for doing it by hand:
+ * each by its account, the integration it is from, and the machine that keeps it where there is more than one. Nothing
+ * is copied before the press. None there, nothing is drawn.
+ */
+function ImportFrom(p: { x: Setup; onUse: (s: ImportSource) => void }): JSX.Element {
+  // The machines' list is made anew at each beat of their health: the rows stay as drawn while they say the same, so a
+  // press that straddles a beat is never lost.
+  const list = createMemo(() => p.x.imports(), { equals: sameSources });
+  return (
+    <Show when={!working(p.x) && list().length}>
+      <div class="um-int-f um-int-from" data-k="import">
+        <span class="um-int-k">Use a connected account</span>
+        <LRows label="Connected accounts">
+          <For each={list()}>
+            {(s) => (
+              <LRow
+                lead={<IntegrationIcon id={s.from.id} size={26} />}
+                name={s.account}
+                line={s.from.name}
+                value={s.machine ? <Chip>{s.machine}</Chip> : undefined}
+                end={
+                  <Btn aria-label={`Use ${s.account} from ${s.from.name}`} onClick={() => p.onUse(s)}>
+                    Use
+                  </Btn>
+                }
+              />
+            )}
+          </For>
+        </LRows>
+      </div>
+    </Show>
+  );
+}
+
 // ------------------------------------------------------------------ none: a tool with no account, only added
 
 function NoneKind(p: { x: Setup }): JSX.Element {
@@ -431,17 +478,34 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   if (pastesCode(p.x.way)) return <PasteKind x={p.x} />;
   const x = p.x;
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
+  const hasGuide = showsInlineSetupGuide(x.entry, x.way);
+  const guided = !wasConnected(x) && hasGuide;
+  /** Its program was killed: no step of the member's is to be checked. */
+  const killed = () => couldNotFinish(x.who);
   // The program says only that it ended, or nothing plain: a page closed, turned down or never reached, or a machine or a
-  // network gone, all read alike here, so none of them is named.
-  const failSays = () => couldNotFinish(x.who);
+  // network gone, all read alike here, so none of them is named. A way with steps of its own first (Google's two APIs)
+  // fails for want of one as often.
+  const failSays = () => (guided && x.way.setup_steps?.length ? `${x.who} did not finish the sign-in. Check each step below, then try again.` : killed());
+  /** What this try is set up from: the form has nothing to ask then, and would show its secret as missing. */
+  const [copied, setCopied] = createSignal<ImportSource | null>(null, { ownedWrite: true });
+  /** Where such a sign-in has got to: its client copied, then the page. */
+  const [copying, setCopying] = createSignal<ImportSource | null>(null, { ownedWrite: true });
   const go = () => {
     if (!f.check()) return;
     setFound({});
+    setCopying(null);
+    setCopied(null);
     // Live (§15.3): the page comes while the step still waits for the approval, and again for a second one.
-    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: failSays });
+    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: failSays, killed });
   };
-  const hasGuide = showsInlineSetupGuide(x.entry, x.way);
-  const guided = !wasConnected(x) && hasGuide;
+  /** The same with another profile's OAuth client: its ID copied here, its secret by the hub, then straight to the page. */
+  const use = (s: ImportSource) => {
+    setFound({});
+    setCopying(s);
+    setCopied(s);
+    x.take(s);
+    void x.run({ step: "login", stream: true, copies: s, phase: (at) => at === "login" && setCopying(null), fields: () => s.fields, account: f.account, found: setFound, fail: failSays, killed });
+  };
   const guide = () => (
     <Show when={!working(x)}>
       <SetupGuide x={x} />
@@ -456,12 +520,29 @@ function OauthKind(p: { x: Setup }): JSX.Element {
     act: () => (working(x) ? null : { label: "Continue in browser", icon: "i-open", on: go }),
     alt: () => (working(x) && reopens() ? { label: "Open the page again", on: () => void openOut(found().url) } : null),
   });
+  // Its page comes back to the machine it runs on: away from it, which one is said.
+  const where = () => (!x.here() && endsOnItsMachine(found().url) ? ` on ${x.hostName()}` : "");
   return (
     <>
-      {f.el()}
+      <ImportFrom x={x} onUse={use} />
+      <Show when={f.has}>
+        <div hidden={working(x) && !!copied()}>{f.el()}</div>
+      </Show>
       <Show when={working(x)} fallback={f.can()}>
         <SettingUp x={x}>
-          <Wait>{`Waiting for you to approve at ${at()}.`}</Wait>
+          <Show
+            when={copying()}
+            fallback={
+              <>
+                <Wait>{`Waiting for you to approve at ${at()}${where()}.`}</Wait>
+                {/* A client that takes one account alone (Google's personal one) refuses any other on its own page: nothing of
+                    that comes back here, so it is said while the page waits. */}
+                <Show when={copied()?.hint}>{(hint) => <Note>{hint()}</Note>}</Show>
+              </>
+            }
+          >
+            {(s) => <Wait label="Copying">{`Copying the client from ${s().from.name}.`}</Wait>}
+          </Show>
         </SettingUp>
       </Show>
     </>
@@ -982,9 +1063,22 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
 
 function KeyKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
+  /** This try is set up from another profile: the form has nothing to ask, and would show its secret as missing. */
+  const [copied, setCopied] = createSignal(false, { ownedWrite: true });
+  /** The profile a secret is being copied from, until it is. */
+  const [copying, setCopying] = createSignal<ImportSource | null>(null, { ownedWrite: true });
   const test = () => {
     if (!f.check()) return;
+    setCopying(null);
+    setCopied(false);
     void x.run({ secrets: f.secrets, clear: f.clear, account: f.account, fail: f.failSays });
+  };
+  /** Set up from another profile: its address is in the form from here on, so a password refused is typed under it. */
+  const use = (s: ImportSource) => {
+    setCopying(s);
+    setCopied(true);
+    x.take(s);
+    void x.run({ copies: s, phase: (at) => at === "test" && setCopying(null), fields: () => s.fields, account: f.account, fail: f.failSays });
   };
   const f = useInputs(x, { onEnter: test });
   x.use({
@@ -993,10 +1087,15 @@ function KeyKind(p: { x: Setup }): JSX.Element {
   });
   return (
     <>
-      {f.el()}
+      <ImportFrom x={x} onUse={use} />
+      <Show when={f.has}>
+        <div hidden={working(x) && copied()}>{f.el()}</div>
+      </Show>
       <Show when={working(x)} fallback={f.can()}>
         <SettingUp x={x}>
-          <Wait label="Testing">{f.testSays()}</Wait>
+          <Show when={copying()} fallback={<Wait label="Testing">{f.testSays()}</Wait>}>
+            {(s) => <Wait label="Copying">{`Copying the password from ${s().from.name}.`}</Wait>}
+          </Show>
         </SettingUp>
       </Show>
     </>
@@ -1673,7 +1772,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const guide = () => (
     <>
       <SetupGuide x={x} redirects={redirects()} />
-      <Show when={!x.entry.setupStepItems.some((s) => s.copy === REDIRECT)}>
+      <Show when={!stepsOf(x.entry, x.way).some((s) => s.copy === REDIRECT)}>
         <Redirects />
       </Show>
     </>

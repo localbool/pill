@@ -1,6 +1,6 @@
 # vdirsyncer: audit
 
-`dev.pill.vdirsyncer` · package `0.3.0` · audited 2026-12-13, its generated config on 2026-12-22.
+`dev.pill.vdirsyncer` · package `0.3.0` · audited 2026-12-13, its generated config on 2026-12-22, its one-click setup on 2026-12-23.
 
 | | |
 |---|---|
@@ -12,6 +12,7 @@
 | Levels | `standard` alone |
 | Sign-in | `api_key_guided`; Google `oauth_pkce` |
 | Runs | `any_node` on macos, linux |
+| In the catalog since | 2026-12-26 |
 
 ## Provenance
 
@@ -93,7 +94,7 @@ iCloud, Fastmail, Nextcloud and Another server are checked at their CalDAV serve
 
 Google signs in with `login_args: ["discover", "--no-list"]`, run once for the owner when a profile connects. vdirsyncer prints Google's page, opens it in a browser on its own machine and waits on `127.0.0.1`: once for calendars, then once for contacts, since each storage has its own token. Setup reads the page as it is printed, so it can be opened again on that machine. It is not offered on another device: Google sends the browser back to `127.0.0.1`, so an approval given elsewhere cannot finish.
 
-Checked on 2026-12-23 with the generated config, a made-up client and no browser: `Opening https://accounts.google.com/o/oauth2/v2/auth?...` came while the program waited, with no secret in the address; a made-up code ended it with exit 1. Not checked: a real Google approval.
+Checked on 2026-12-23 with the generated config, a made-up client and no browser: `Opening https://accounts.google.com/o/oauth2/v2/auth?...` came while the program waited, with no secret in the address; a made-up code ended it with exit 1. Not checked: a real Google approval, nor that both APIs being off ends it so.
 
 Google's `test_args` stay `["--version"]`, which proves the install alone: `discover` writes state and may wait for a browser, so it is not a background check for any way in.
 
@@ -105,7 +106,7 @@ Google's `test_args` stay `["--version"]`, which proves the install alone: `disc
 
 ## Sign-in sheet (2026-12-14)
 
-Five ways in (`Provider`): iCloud, Google, Fastmail, Nextcloud and Another server. Each gives what its own backend needs (iCloud and Fastmail an address, with their servers fixed in `preset`; Nextcloud a server and a username; Another server both addresses and a username; Google its own client), and its config is rendered from the template for that way (Profiles, above), not from one shared set of names. The password is always `VDIRSYNCER_PASSWORD`, never written into the file. Google is `oauth_pkce` with the member's own Google Cloud OAuth client (`client_id` field, `VDIRSYNCER_GOOGLE_CLIENT_SECRET`), because vdirsyncer's Google storage takes a client of its own and Pill has no verified Google app yet; the manifest names `calendar` and `carddav` in full, which is what vdirsyncer always asks Google for (`storage/google.py`). Apple's and Fastmail's pages answered 200 on 2026-12-14.
+Five ways in (`Provider`): iCloud, Google, Fastmail, Nextcloud and Another server. Each gives what its own backend needs (iCloud and Fastmail an address, with their servers fixed in `preset`; Nextcloud a server and a username; Another server both addresses and a username; Google its own client), and its config is rendered from the template for that way (Profiles, above), not from one shared set of names. The password is always `VDIRSYNCER_PASSWORD`, never written into the file. Google is `oauth_pkce` with the member's own Google Cloud OAuth client (`client_id` field, `VDIRSYNCER_GOOGLE_CLIENT_SECRET`), because vdirsyncer's Google storage takes a client of its own and Pill registers no Google app: nothing waits on Google's review, and no Pill server is in the sign-in (Google, below); the manifest names `calendar` and `carddav` in full, which is what vdirsyncer always asks Google for (`storage/google.py`). Apple's and Fastmail's pages answered 200 on 2026-12-14.
 
 ## No Read-only level (2026-12-23)
 
@@ -114,4 +115,39 @@ Five ways in (`Provider`): iCloud, Google, Fastmail, Nextcloud and Another serve
 - **No command only reads** (0.21.0, `vdirsyncer/cli/__init__.py`). `sync` and `metasync` push local changes and deletions to the server, `repair` rewrites items, and `discover` writes its cache and, with `implicit = "create"`, makes missing collections. `showconfig` prints the storages' settings.
 - **No sign-in holds it.** Google has no read-only CardDAV scope, so the old Read-only sign-in still asked for `carddav`, which writes contacts. An app-specific password (iCloud, Fastmail, Nextcloud) is never read-only.
 
-A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page, then sign in again. While Calendar & Contacts is held back from the catalog it has no page, so that is once it is shown there again. A project granted Read-only needs its access set to Standard.
+A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page, then sign in again. A project granted Read-only needs its access set to Standard.
+
+## Google: the member's own client (2026-12-23)
+
+The sheet's steps, in order:
+
+1. **Make a Desktop OAuth client** at `https://console.cloud.google.com/auth/overview/personal?clientType=desktop`, Google's personal setup: the page Google Workspace's setup uses, without its Workspace APIs and agent mark. Both values are pasted under it.
+2. **Turn on the CalDAV API**, then the **Google Contacts CardDAV API**, in the same project (`apis/library/caldav.googleapis.com`, `apis/library/carddav.googleapis.com`). vdirsyncer calls both, and Google refuses a project where either is off.
+3. **Approve twice** in the browser on the machine it runs on: Calendar, then Contacts. With the Google account that made the client: a personal client takes no other (`client_user_mismatch`, said on Google's page alone, so the sheet says it while it waits).
+
+An app left in Testing is signed out after 7 days (Connect check, above). That can be a client reused from Email: its setup opens Google's general clients page, not the personal one. The test is `--version`, so the profile still reads Connected.
+
+## Set up from another integration (`import_from`, 2026-12-23)
+
+A new profile can be set up in one press from a profile already connected. Nothing is copied before the press, and it is offered only where the hub says `feat:integration_profile_import`.
+
+| Way in | From | Value | Secret |
+|---|---|---|---|
+| `icloud` | Email, `icloud` | `email` | `HIMALAYA_PASSWORD` to `VDIRSYNCER_PASSWORD` |
+| `fastmail` | Email, `fastmail` | `email` | `HIMALAYA_PASSWORD` to `VDIRSYNCER_PASSWORD` |
+| `google` | Google Workspace | `client_id` | its OAuth client's, to `VDIRSYNCER_GOOGLE_CLIENT_SECRET` |
+| `google` | Email, `google_oauth` | `client_id` | its OAuth client's, to `VDIRSYNCER_GOOGLE_CLIENT_SECRET` |
+
+Where each secret goes:
+
+- **An app password never leaves its machine.** The machine that keeps Email's copies it to the new profile's own `0600` file (`ProfileSecretCopy`, which names variables alone). The hub never holds it, so both profiles are on that machine; one on another is refused.
+- **An OAuth client's secret is the hub's already**, sealed with the other profile's sign-in. The hub reads it in memory and hands it to the new profile's machine, as a typed one goes. The other profile's tokens are never handed over: this profile signs in to Google for itself, and asks for `calendar` and `carddav` alone.
+- **Neither is ever sent to a screen**, in an answer or an error. The answer names the secrets kept.
+
+What holds it:
+
+- Built-ins alone, on both sides. A plugin of the owner's own that names `import_from` is refused, and so is a profile of one as a source.
+- The owner's alone, never a thread's; never written to the record nor kept for a replay.
+- Only a pair the manifest names, and only where the copied values (the address, the client ID) are the same on both profiles.
+
+An app password copied from Email is checked at once, as a typed one is. Fastmail can hold one to mail alone, so a refusal there (HTTP 401 or 403) removes the new profile and says to make one with Calendars and Contacts. Not checked with a real Fastmail account.

@@ -47,6 +47,8 @@ export const PRODUCT_FEATURE_IDS = [
   "integration_code_sign_in",
   "integration_dev_clis_native_login",
   "telegram_in_app_login",
+  "integration_profile_import",
+  "integration_vdirsyncer",
   "media_renders",
   "outward_email_cal_drafts",
   "integration_subscriptions",

@@ -895,6 +895,38 @@ impl LocalSecretImport {
     }
 }
 
+/// Another built-in's connected profile this way in can be set up from, on
+/// the owner's one click (`auth.providers[].import_from`): the values it
+/// names are copied into the new profile, and the secrets it names go
+/// straight to the machine that keeps it, never to a screen. Built-ins only:
+/// a plugin of the owner's own never reads another integration's sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileImportSource {
+    /// The other integration's manifest id: `dev.pill.emails`.
+    pub integration_id: String,
+    /// The way in its profile signs in with; none for an integration with
+    /// one way in (Google Workspace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// This way's field, and the other's it is copied from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+    /// This way's secret, and the other's it is copied from.
+    pub secrets: BTreeMap<String, String>,
+    /// Said where what was copied is refused, as a vendor may hold a
+    /// password to less than this way needs (Fastmail's, to mail alone). On
+    /// an `oauth_pkce` way, said while its page waits: a client may take one
+    /// account alone, and refuses any other where Pill hears nothing of it.
+    /// One line of at most [`SCOPE_HINT_MOST`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_mismatch_hint: Option<String>,
+}
+
+/// The longest a [`ProfileImportSource::scope_mismatch_hint`] may be, in
+/// characters.
+pub const SCOPE_HINT_MOST: usize = 200;
+
 /// OS permissions a `local_permission` integration checks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3780,6 +3812,15 @@ pub struct AuthProvider {
     /// sheet names the other entry in the heading and the button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead: Option<IntegrationInstead>,
+    /// Built-ins only: other built-ins' profiles it can be set up from
+    /// ([`ProfileImportSource`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_from: Vec<ProfileImportSource>,
+    /// What else this way needs done before signing in, with its page where
+    /// it has one (Google's two APIs turned on): the sheet's own steps,
+    /// after those that make its values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_steps: Vec<SetupStep>,
 }
 
 /// The longest a `qr_code` way's `scan_hint` may be, in characters.
@@ -3923,6 +3964,10 @@ pub struct AuthWay<'a> {
     pub local_secret_import: Option<LocalSecretImport>,
     /// The systems it works on; empty: the integration's own.
     pub os_support: &'a [OsKind],
+    /// The profiles it can be set up from ([`ProfileImportSource`]).
+    pub import_from: &'a [ProfileImportSource],
+    /// Its own steps at the vendor's, beside the pages its inputs name.
+    pub setup_steps: &'a [SetupStep],
 }
 
 impl AuthWay<'_> {
@@ -4049,6 +4094,8 @@ impl IntegrationAuth {
                     remote_mcp_api_key: p.remote_mcp_api_key.as_ref(),
                     local_secret_import: p.local_secret_import,
                     os_support: &p.os_support,
+                    import_from: &p.import_from,
+                    setup_steps: &p.setup_steps,
                 })
                 .collect();
         }
@@ -4085,6 +4132,8 @@ impl IntegrationAuth {
                 remote_mcp_api_key: self.remote_mcp_api_key.as_ref(),
                 local_secret_import: self.local_secret_import,
                 os_support: &self.os_support,
+                import_from: &[],
+                setup_steps: &[],
             })
             .into_iter()
             .collect()
@@ -4796,6 +4845,9 @@ struct Header<'a> {
     icon: Option<&'a str>,
     summary: Option<&'a str>,
     setup_url: Option<&'a str>,
+    /// Two or more ways in each link their own page
+    /// ([`IntegrationManifest::ways_link_their_setup`]): no one page to name.
+    ways_link_setup: bool,
     setup_note: Option<&'a str>,
     setup_steps: &'a [SetupStep],
     tips: &'a [PluginTip],
@@ -4842,7 +4894,7 @@ impl Header<'_> {
                     wrong.push(why);
                 }
             }
-            None if self.built_in => wrong.push("a built-in plugin says where it is set up (`setup_url`, an https:// page)".into()),
+            None if self.built_in && !self.ways_link_setup => wrong.push("a built-in plugin says where it is set up (`setup_url`, an https:// page)".into()),
             None => {}
         }
         if self.setup_note.is_some_and(|note| note.trim().is_empty()) {
@@ -5684,6 +5736,19 @@ impl IntegrationManifest {
             .collect()
     }
 
+    /// Whether two or more of its ways in link a page of their own, where
+    /// what they ask for is made (an input's `create_url`, a step's `url`):
+    /// a built-in one then names no `setup_url`, as no one page is every
+    /// way's.
+    fn ways_link_their_setup(&self) -> bool {
+        let links = |way: &&AuthProvider| {
+            way.fields.iter().any(|field| field.create_url.is_some())
+                || way.secrets.iter().any(|secret| secret.create_url.is_some())
+                || way.setup_steps.iter().any(|step| step.url.is_some())
+        };
+        self.auth.providers.iter().filter(links).count() >= 2
+    }
+
     /// Everything wrong with it, in words. `package_dir` is the package's
     /// folder, where the icon is looked for. `allow_built_in` is true only
     /// for the packages pill itself ships: anything else saying
@@ -5701,6 +5766,7 @@ impl IntegrationManifest {
             icon: self.icon.as_deref(),
             summary: self.summary.as_deref(),
             setup_url: self.setup_url.as_deref(),
+            ways_link_setup: self.ways_link_their_setup(),
             setup_note: self.setup_note.as_deref(),
             setup_steps: &self.setup_steps,
             tips: &self.tips,
@@ -8393,6 +8459,83 @@ impl IntegrationManifest {
         }
     }
 
+    /// A way set up from another built-in's profile
+    /// ([`ProfileImportSource`]): a built-in's alone, of a way whose machine
+    /// keeps its secrets, each name its own, and everything it requires
+    /// copied, so one click is the whole of it. What it names at the other
+    /// integration is held by the built-ins' own tests: a manifest is
+    /// checked by itself.
+    fn check_import_from(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        if way.import_from.is_empty() {
+            return;
+        }
+        let at = format!("{}.import_from", way.at());
+        if !self.built_in {
+            wrong.push(format!("{at} is a built-in's alone: a plugin of your own never reads another integration's sign-in"));
+        }
+        if !matches!(way.flow, AuthFlow::ApiKeyGuided | AuthFlow::OauthPkce) {
+            wrong.push(format!("{at} is only for flow api_key_guided or oauth_pkce"));
+        }
+        if self.runtime.mode == RuntimeMode::RemoteMcp || way.hub_pkce() {
+            wrong.push(format!("{at} copies to a machine's kept secrets: the hub keeps this way's"));
+        }
+        let mut seen = BTreeSet::new();
+        for (i, source) in way.import_from.iter().enumerate() {
+            let here = format!("{at}[{i}]");
+            if !source.integration_id.strip_prefix("dev.pill.").is_some_and(|id| pill_proto::integration_id_check(id).is_ok_and(|said| said == id)) {
+                wrong.push(format!("{here}.integration_id {:?} is not a built-in's id (`dev.pill.<id>`)", source.integration_id));
+            }
+            if source.integration_id == self.id {
+                wrong.push(format!("{here}.integration_id names this integration itself"));
+            }
+            check_nonblank(&format!("{here}.provider_id"), source.provider_id.as_deref(), wrong);
+            if !seen.insert((source.integration_id.as_str(), source.provider_id.as_deref())) {
+                wrong.push(format!("{at} names one way of {} twice", source.integration_id));
+            }
+            if source.secrets.is_empty() {
+                wrong.push(format!("{here}.secrets is empty: name the secret to copy"));
+            }
+            for (own, theirs) in &source.fields {
+                if !way.fields.iter().any(|field| field.name == *own) {
+                    wrong.push(format!("{here}.fields names {own}, which this way does not ask for"));
+                }
+                check_nonblank(&format!("{here}.fields.{own}"), Some(theirs), wrong);
+            }
+            for (own, theirs) in &source.secrets {
+                match way.secrets.iter().find(|secret| secret.name == *own) {
+                    None => wrong.push(format!("{here}.secrets names {own}, which this way does not keep")),
+                    Some(secret) if secret.kind == SecretKind::File => wrong.push(format!("{here}.secrets.{own} is a file: only a text secret is copied")),
+                    Some(_) => {}
+                }
+                check_nonblank(&format!("{here}.secrets.{own}"), Some(theirs), wrong);
+            }
+            for name in way.fields.iter().filter(|field| field.required && !source.fields.contains_key(&field.name)).map(|field| &field.name) {
+                wrong.push(format!("{here}.fields leaves out {name}, which this way requires"));
+            }
+            for name in way.secrets.iter().filter(|secret| secret.required && !source.secrets.contains_key(&secret.name)).map(|secret| &secret.name) {
+                wrong.push(format!("{here}.secrets leaves out {name}, which this way requires"));
+            }
+            if let Some(hint) = &source.scope_mismatch_hint {
+                if hint.trim().is_empty() || hint.chars().any(char::is_control) || hint.chars().count() > SCOPE_HINT_MOST {
+                    wrong.push(format!("{here}.scope_mismatch_hint is one line of at most {SCOPE_HINT_MOST} characters"));
+                }
+            }
+        }
+    }
+
+    /// A way's own steps: words, and an `https://` page where it has one.
+    fn check_way_setup_steps(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        for (i, step) in way.setup_steps.iter().enumerate() {
+            let here = format!("{}.setup_steps[{i}]", way.at());
+            check_nonblank(&format!("{here}.text"), Some(&step.text), wrong);
+            if let Some(url) = &step.url {
+                if let Err(why) = check_https(&format!("{here}.url"), url) {
+                    wrong.push(why);
+                }
+            }
+        }
+    }
+
     /// A sign-in the member finishes with a code pasted back
     /// (`login_stdin_code`, `login_complete_args`): one or the other, of a
     /// program's own `oauth_pkce` sign-in, the code in exactly one argument;
@@ -8813,6 +8956,8 @@ impl IntegrationManifest {
         self.check_way_os_support(way, wrong);
         self.check_way_env_overrides(way, wrong);
         self.check_local_secret_import(way, wrong);
+        self.check_import_from(way, wrong);
+        self.check_way_setup_steps(way, wrong);
         if way.flow != AuthFlow::ExtensionPair && way.extension_pair.is_some() {
             wrong.push(format!("{at}.extension_pair is only for flow extension_pair"));
         }
@@ -9531,6 +9676,7 @@ impl PlaceManifest {
             icon: Some(&self.icon),
             summary: self.summary.as_deref(),
             setup_url: self.setup_url.as_deref(),
+            ways_link_setup: false,
             setup_note: self.setup_note.as_deref(),
             setup_steps: &self.setup_steps,
             tips: &self.tips,
@@ -9631,6 +9777,7 @@ impl SandboxManifest {
             icon: self.icon.as_deref(),
             summary: self.summary.as_deref(),
             setup_url: None,
+            ways_link_setup: false,
             setup_note: self.setup_note.as_deref(),
             setup_steps: &self.setup_steps,
             tips: &self.tips,

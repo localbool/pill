@@ -442,6 +442,9 @@ pub struct Files {
     /// permission and opens a pane of Privacy & Security
     /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE`]).
     integration_local_permission: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they copy a secret between two of their profiles
+    /// ([`pill_proto::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE`]).
+    integration_profile_secret_copy: Mutex<HashMap<NodeId, bool>>,
     /// What callers may see of threads and the folders their projects work
     /// in ([`Scope`]), each kept for [`SCOPE_KEPT`] under the record's
     /// revision it was read at, and served only while the record has taken
@@ -596,6 +599,7 @@ impl Files {
             integration_local_signin_adopt: Mutex::new(HashMap::new()),
             integration_vault_lease: Mutex::new(HashMap::new()),
             integration_local_permission: Mutex::new(HashMap::new()),
+            integration_profile_secret_copy: Mutex::new(HashMap::new()),
             scopes: Mutex::new(VecDeque::new()),
             roots_named: Mutex::new(HashMap::new()),
             write: crate::file_write::HubFileWrite::new(),
@@ -1110,6 +1114,8 @@ impl Files {
         // Never a cloud sandbox's link: a permission is a Mac's own.
         let local_permission = !sandbox && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE);
         self.integration_local_permission.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), local_permission);
+        let profile_secret_copy = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE);
+        self.integration_profile_secret_copy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), profile_secret_copy);
         // A node welcomed again (restarted, reconnected) holds no project
         // folders: they are named to it again with the next find.
         self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(at, _), _| at != node);
@@ -1200,6 +1206,7 @@ impl Files {
         drop_from(&self.integration_local_signin_adopt, node);
         drop_from(&self.integration_vault_lease, node);
         drop_from(&self.integration_local_permission, node);
+        drop_from(&self.integration_profile_secret_copy, node);
         self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(at, _), _| at != node);
         self.write.forget_node(node);
     }
@@ -1283,6 +1290,7 @@ impl Files {
             || has(&self.integration_local_signin_adopt, node)
             || has(&self.integration_vault_lease, node)
             || has(&self.integration_local_permission, node)
+            || has(&self.integration_profile_secret_copy, node)
             || self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().any(|(at, _)| at == node)
             || self.write.holds(node)
     }
@@ -4217,6 +4225,13 @@ impl Files {
         self.integration_local_permission.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it copies a secret
+    /// between two of its profiles itself
+    /// ([`pill_proto::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE`]).
+    pub fn copies_profile_secrets(&self, node: &NodeId) -> bool {
+        self.integration_profile_secret_copy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     fn wiping(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>> {
         self.wiping.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -4322,34 +4337,47 @@ impl Files {
         }
     }
 
-    /// Whether an order of a profile may go to its node now, `planned` for that
-    /// very profile, or for none (a connection's own use, a setup before there
-    /// is one). What a removed one left there under its slug is wiped first
-    /// ([`Files::ensure_profile_clean`]); then the record must hold the profile
+    /// Whether an order may go to its node now: `of` is each profile it reads or
+    /// writes there, with the very one it was `planned` for, or none (a
+    /// connection's own use, a setup before there is one). One, but for a copy
+    /// between two ([`Files::integration_for_profile_copy`]). What a removed one
+    /// left there under a slug is wiped first
+    /// ([`Files::ensure_profile_clean`]); then the record must hold each profile
     /// still ([`crate::integrations::profile_still_on`]), whether or not a wipe
     /// was pending: an order of a removed one's, sent after its wipe, would
     /// put back what was wiped, for the next of that name to find. But for one
     /// that only clears, locks or looks.
-    async fn may_go(&self, key: &ProfileOnNode, planned: Option<&IntegrationProfileId>, op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
+    async fn may_go(&self, of: &[(ProfileOnNode, Option<IntegrationProfileId>)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
         use pill_proto::integrations_exec::IntegrationOp;
         let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
         // A run is let go to where its profile was before it moved: its own
         // sign-in is there still, and stops a metered session begun there.
         let moved_too = matches!(op, IntegrationOp::Exec { .. });
         loop {
-            if self.wipe_pending(key) {
-                self.ensure_profile_clean(key).await?;
+            for (key, _) in of {
+                if self.wipe_pending(key) {
+                    self.ensure_profile_clean(key).await?;
+                }
             }
             if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) {
-                let (of, planned) = (key.clone(), planned.cloned());
-                match way.record.read(move |store| crate::integrations::profile_still_on(store, &of, planned.as_ref(), moved_too)).await {
+                let of = of.to_vec();
+                let still_on = way.record.read(move |store| {
+                    for (key, planned) in &of {
+                        if !crate::integrations::profile_still_on(store, key, planned.as_ref(), moved_too)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                });
+                match still_on.await {
                     Ok(true) => {}
                     Ok(false) => return Err(IntegrationCallError::Other("that profile was removed, or moved to another machine".into())),
                     Err(err) => return Err(IntegrationCallError::Other(format!("whether that profile was removed could not be read: {err}"))),
                 }
             }
-            // Removed as the record was read: looked at again.
-            if !self.wipe_pending(key) {
+            // One removed as the record was read, or as another was wiped:
+            // each is looked at again.
+            if !of.iter().any(|(key, _)| self.wipe_pending(key)) {
                 return Ok(());
             }
         }
@@ -4375,6 +4403,16 @@ impl Files {
         self.integration_checked_for_profile(node, profile, op, wait).await.map_err(IntegrationCallError::into_message)
     }
 
+    /// [`Files::integration_for_profile`] of a copy between two profiles of one
+    /// machine ([`pill_proto::integrations_exec::IntegrationOp::ProfileSecretCopy`]),
+    /// planned for that very pair: refused once either is removed, and never
+    /// sent before what a removed one left under either slug is wiped, or the
+    /// copy could read one removed profile's secret or be taken by the wipe of
+    /// another.
+    pub(crate) async fn integration_for_profile_copy(&self, node: &NodeId, from: &IntegrationProfileId, to: &IntegrationProfileId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
+        self.integration_of(node, Some(from), Some(to), op, wait).await.map_err(IntegrationCallError::into_message)
+    }
+
     /// Whether `node` is there and may be sent `op` now: what
     /// [`Files::integration`] refuses at once, asked before something good
     /// once is spent on the run (an approved draft's yes).
@@ -4397,12 +4435,20 @@ impl Files {
 
     /// [`Files::integration_checked`], as [`Files::integration_for_profile`].
     pub(crate) async fn integration_checked_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
-        // After a wipe of its profile's slug there, never beside it, nor on
-        // what a removed one left. No turn is held while it runs: a removal
-        // ends it.
-        let key = op.profile_scope().map(|(integration, slug)| (node.clone(), integration.to_owned(), slug.to_owned()));
-        if let Some(key) = key {
-            Box::pin(self.may_go(&key, profile, &op)).await?;
+        // Said by whoever plans it, as above.
+        debug_assert!(op.copies_from().is_none() || self.way.get().is_none(), "a copy says which it is from too: `integration_for_profile_copy`");
+        self.integration_of(node, None, profile, op, wait).await
+    }
+
+    /// An order past the wipe of each profile it reads or writes there, never
+    /// beside one, nor on what a removed one left ([`Files::may_go`]). No turn
+    /// is held while it runs: a removal ends it. `from`: the profile a copy
+    /// reads.
+    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        let on = |(integration, slug): (&str, &str), planned: Option<&IntegrationProfileId>| ((node.clone(), integration.to_owned(), slug.to_owned()), planned.cloned());
+        let of: Vec<_> = op.copies_from().map(|scope| on(scope, from)).into_iter().chain(op.profile_scope().map(|scope| on(scope, profile))).collect();
+        if !of.is_empty() {
+            Box::pin(self.may_go(&of, &op)).await?;
         }
         self.integration_asked(node, op, wait, false).await
     }
@@ -4552,6 +4598,7 @@ impl Files {
         }
         // An older node would refuse either as an order it cannot read.
         local_permission_gate(op, self.asks_local_permissions(node), &self.name_of(node))?;
+        profile_secret_copy_gate(op, self.copies_profile_secrets(node), &self.name_of(node))?;
         Ok(())
     }
 
@@ -9064,6 +9111,16 @@ pub fn local_permission_gate(op: &pill_proto::integrations_exec::IntegrationOp, 
     Ok(())
 }
 
+/// Whether a node that said `integration_profile_secret_copy` (or not) may
+/// be sent `op`, in the sheet's own words
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_profile_secret_copy_feature`]).
+pub fn profile_secret_copy_gate(op: &pill_proto::integrations_exec::IntegrationOp, copies: bool, machine: &str) -> Result<(), String> {
+    if op.needs_profile_secret_copy_feature() && !copies {
+        return Err(format!("{machine} runs a Pill from before one-click setup from another integration: update Pill on that machine, or type the password"));
+    }
+    Ok(())
+}
+
 /// [`appdrop_gate`] asked before an AppDrop order is sent, in
 /// [`Files::integration`]'s order: a machine that is not connected now is
 /// away, never "from before AppDrop uploads" (what it said at its last
@@ -9077,7 +9134,7 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
 
     /// A sign-in already on a machine: looked for, used and canceled only on
     /// a node that said it can; one from before is told to update.
@@ -9118,6 +9175,17 @@ mod integration_gate_tests {
             assert_eq!(local_permission_gate(&op, false, "Studio").unwrap_err(), "Update Pill on Studio to open its settings from here");
         }
         assert!(local_permission_gate(&IntegrationOp::PluginCheck { file: "/x".into() }, false, "Studio").is_ok());
+    }
+
+    /// A secret copied between two profiles goes only to a node that said it
+    /// does that; one from before is told to update.
+    #[test]
+    fn a_profile_secret_copy_goes_only_to_a_node_that_said_it_does_one() {
+        use pill_proto::integrations_exec::IntegrationOp;
+        let copy = IntegrationOp::ProfileSecretCopy { from_integration: "emails".into(), from_profile: "work".into(), to_integration: "vdirsyncer".into(), to_profile: "icloud".into(), map: Default::default() };
+        assert!(profile_secret_copy_gate(&copy, true, "studio").is_ok());
+        assert_eq!(profile_secret_copy_gate(&copy, false, "studio").unwrap_err(), "studio runs a Pill from before one-click setup from another integration: update Pill on that machine, or type the password");
+        assert!(profile_secret_copy_gate(&IntegrationOp::PluginCheck { file: "/x".into() }, false, "studio").is_ok());
     }
 
     /// AppDrop Slice 1: an AppDrop order goes only to a node that said it

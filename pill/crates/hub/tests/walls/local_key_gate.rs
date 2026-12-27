@@ -1060,6 +1060,8 @@ async fn the_local_key_says_yes_by_none_of_the_hubs_own_commands() {
         ("integration.secret_lease_unlock", json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "part": "p1", "verified_via": "passkey" })),
         ("integration.plugin_approve", json!({ "plugin": "me.weatherdesk" })),
         ("integration.plugin_update", json!({ "plugin": "me.weatherdesk", "manifest_sha256": "a".repeat(64) })),
+        // A connected profile's password or OAuth client copied to another's.
+        ("integration.profile_import", json!({ "integration_id": "vdirsyncer", "profile_id": "ipr_01ARZ3NDEKTSV4RRFFQ69G5FAV", "source_profile_id": "ipr_01ARZ3NDEKTSV4RRFFQ69G5FAW" })),
         // Whether a tool's own CLI is signed in on a machine, and whose it
         // is; that sign-in used for a profile; and that use called off.
         ("integration.local_signin_detect", json!({ "integration_id": "github", "node_id": "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV" })),

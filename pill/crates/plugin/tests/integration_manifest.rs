@@ -6909,6 +6909,105 @@ fn a_local_secret_import_is_a_built_ins_alone_and_held_to_its_importer() {
     }
 }
 
+/// `auth.providers[].import_from` and a way's own `setup_steps`: the first a
+/// built-in's alone, naming inputs the way has and every one it requires, of
+/// another built-in, once each; the second words with an `https://` page.
+#[test]
+fn an_import_is_a_built_ins_alone_and_covers_what_its_way_requires() {
+    let raw = shipped_raw("vdirsyncer");
+    assert_eq!(IntegrationManifest::from_value(raw.clone()).unwrap().check(None, true), Ok(()));
+    let refused = |what: &str, change: &dyn Fn(&mut serde_json::Value), says: &str| {
+        let mut m = raw.clone();
+        change(&mut m);
+        let wrong = IntegrationManifest::from_value(m).unwrap_or_else(|why| panic!("{what}: {why}")).check(None, true).expect_err(what).join("; ");
+        assert!(wrong.contains(says), "{what}: {wrong}");
+    };
+    // iCloud's one source, from Email.
+    fn source(m: &mut serde_json::Value) -> &mut serde_json::Value {
+        &mut m["auth"]["providers"][0]["import_from"][0]
+    }
+    refused("not built in", &|m| m["built_in"] = serde_json::json!(false), "import_from is a built-in's alone");
+    refused("not a built-in's id", &|m| source(m)["integration_id"] = serde_json::json!("com.example.mail"), "is not a built-in's id");
+    refused("itself", &|m| source(m)["integration_id"] = serde_json::json!("dev.pill.vdirsyncer"), "names this integration itself");
+    refused("a field it has not", &|m| source(m)["fields"]["user"] = serde_json::json!("email"), "names user, which this way does not ask for");
+    refused("a secret it has not", &|m| source(m)["secrets"]["token"] = serde_json::json!("password"), "names token, which this way does not keep");
+    refused("a required field left out", &|m| source(m)["fields"] = serde_json::json!({}), "leaves out email");
+    refused("no secret", &|m| source(m)["secrets"] = serde_json::json!({}), "secrets is empty");
+    refused("the same twice", &|m| {
+        let same = source(m).clone();
+        m["auth"]["providers"][0]["import_from"].as_array_mut().unwrap().push(same);
+    }, "names one way of dev.pill.emails twice");
+    refused("a blank hint", &|m| source(m)["scope_mismatch_hint"] = serde_json::json!(" "), "scope_mismatch_hint is one line");
+    refused("a hint of two lines", &|m| source(m)["scope_mismatch_hint"] = serde_json::json!("a\nb"), "scope_mismatch_hint is one line");
+    refused("a file", &|m| m["auth"]["providers"][0]["secrets"][0]["kind"] = serde_json::json!("file"), "only a text secret is copied");
+    refused("another flow", &|m| m["auth"]["providers"][0]["flow"] = serde_json::json!("device_code"), "import_from is only for flow");
+    refused("a page that is not https", &|m| m["auth"]["providers"][1]["setup_steps"][0]["url"] = serde_json::json!("http://console.cloud.google.com/x"), "setup_steps[0].url");
+    refused("a step with no words", &|m| m["auth"]["providers"][1]["setup_steps"][0]["text"] = serde_json::json!(" "), "setup_steps[0].text");
+    let mut m = raw.clone();
+    source(&mut m)["label"] = serde_json::json!("x");
+    assert!(IntegrationManifest::from_value(m).is_err(), "a key it does not know");
+    // Left out when unsaid, and as written when said.
+    let ways: Vec<integ::AuthProvider> = serde_json::from_value(raw["auth"]["providers"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&ways[0]).unwrap()["import_from"], raw["auth"]["providers"][0]["import_from"]);
+    let plain = serde_json::to_value(ways.iter().find(|way| way.id == "nextcloud").unwrap()).unwrap();
+    assert!(plain.get("import_from").is_none() && plain.get("setup_steps").is_none());
+    // Google is a Desktop client of the member's own, its two APIs a press away.
+    let google = ways.iter().find(|way| way.id == "google").unwrap();
+    assert!(google.fields.iter().map(|f| &f.create_url).chain(google.secrets.iter().map(|s| &s.create_url)).all(|url| url.as_deref() == Some("https://console.cloud.google.com/auth/overview/personal?clientType=desktop")), "one page makes both");
+    assert_eq!(
+        google.setup_steps.iter().filter_map(|step| step.url.as_deref()).collect::<Vec<_>>(),
+        ["https://console.cloud.google.com/apis/library/caldav.googleapis.com", "https://console.cloud.google.com/apis/library/carddav.googleapis.com"]
+    );
+}
+
+/// A built-in names the page it is set up on, unless two or more of its ways
+/// in each link their own: Calendar & Contacts has no one page for iCloud,
+/// Google and Fastmail, and names none.
+#[test]
+fn a_built_in_names_no_setup_page_only_where_two_ways_link_their_own() {
+    let raw = shipped_raw("vdirsyncer");
+    assert!(raw.get("setup_url").is_none(), "it names none");
+    let linked = |way: &serde_json::Value| {
+        let any = |list: &str, key: &str| way[list].as_array().is_some_and(|all| all.iter().any(|one| one.get(key).is_some()));
+        any("fields", "create_url") || any("secrets", "create_url") || any("setup_steps", "url")
+    };
+    // The manifest with its first `most` ways that link a page, the rest unlinked.
+    let with = |most: usize| {
+        let mut m = raw.clone();
+        let mut seen = 0;
+        for way in m["auth"]["providers"].as_array_mut().unwrap() {
+            if linked(way) {
+                seen += 1;
+                if seen > most {
+                    for (list, key) in [("fields", "create_url"), ("secrets", "create_url"), ("setup_steps", "url")] {
+                        for one in way.get_mut(list).and_then(|all| all.as_array_mut()).into_iter().flatten() {
+                            one.as_object_mut().unwrap().remove(key);
+                        }
+                    }
+                }
+            }
+        }
+        (m, seen)
+    };
+    // What is said of the setup page alone: an unlinked key breaks rules of its own.
+    let said = |m: serde_json::Value| -> Vec<String> { IntegrationManifest::from_value(m).unwrap().check(None, true).err().unwrap_or_default().into_iter().filter(|wrong| wrong.contains("setup_url")).collect() };
+    let (shipped, seen) = with(usize::MAX);
+    assert!(seen >= 2, "{seen} ways link their own");
+    assert_eq!(IntegrationManifest::from_value(shipped).unwrap().check(None, true), Ok(()));
+    assert_eq!(said(with(2).0), Vec::<String>::new(), "two are enough");
+    for most in [0, 1] {
+        let (unnamed, _) = with(most);
+        assert_eq!(said(unnamed.clone()).len(), 1, "{most}: one page to name");
+        let mut named = unnamed;
+        named["setup_url"] = serde_json::json!("https://example.com/setup");
+        assert_eq!(said(named), Vec::<String>::new(), "{most}: named");
+    }
+    // An address given is held to the same rule as ever.
+    let mut plain = raw.clone();
+    plain["setup_url"] = serde_json::json!("http://example.com");
+    assert_eq!(said(plain).len(), 1);
+}
+
 /// InBody runs rwestergren/inbody-api-mcp 0.1.0 from PyPI over stdio,
 /// read-only, with `mcp<2` holding FastMCP on 1.x, `.env` loading off, and
 /// both sign-in values kept as secrets so its stderr login line is scrubbed.
@@ -8675,13 +8774,16 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
     for host in ["icloud.com.evil.example", "evilicloud.com", "apple.com", "www.fastmail.com", "evil.googleusercontent.com"] {
         assert!(!reached(host), "{host}");
     }
-    // Each way says its own setup, so no line stands over them all; that a
-    // browser opens twice is said on Google's way alone.
-    assert_eq!(dav.setup_note, None);
+    // The line over every way in names none of them, and nothing is said to
+    // be written by hand; what Google asks for is said on its way alone.
+    let note = dav.setup_note.as_deref().unwrap();
+    let by_hand = |said: &str| said.contains(".vdirsyncer") || said.contains("password.fetch");
+    assert!(!note.contains("browser opens twice") && !by_hand(note), "{note}");
     for way in &dav.auth.providers {
+        assert!(!note.to_lowercase().contains(&way.name.to_lowercase()), "{}: {note}", way.id);
         let said = serde_json::to_string(way).unwrap();
-        assert_eq!(said.contains("A browser opens twice on the machine this runs on: approve Calendar, then Contacts."), way.id == "google", "{}", way.id);
-        assert!(!said.contains(".vdirsyncer") && !said.contains("password.fetch"), "no config by hand: {said}");
+        assert_eq!(said.contains("Approve Calendar, then Contacts, with the same Google account."), way.id == "google", "{}", way.id);
+        assert!(!by_hand(&said), "no config by hand: {said}");
     }
 }
 

@@ -127,6 +127,9 @@ const KEPT_OFF: readonly string[] = [
   "integration.profile_local_signin_cancel",
   // A pane of Privacy & Security opened on a Mac: replayed after a reload it would open there with nobody watching.
   "integration.open_privacy_pane",
+  // A profile set up from another one's sign-in, on the owner's one click: replayed after a reload it would copy the
+  // secrets again, over a password the member may have typed since.
+  "integration.profile_import",
   // A machine's cleanup run now, or its disk measured afresh (GC-3): each means something only as it is pressed.
   // Replayed after a reload a cleanup would delete files with nobody watching. How its cleanup is set
   // (`node.retention_configure`) is kept: it stands whenever it arrives.

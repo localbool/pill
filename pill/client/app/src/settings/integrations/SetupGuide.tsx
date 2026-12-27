@@ -31,11 +31,12 @@ export const guided = (e: Guided, formLinks: readonly string[] = []): boolean =>
 /**
  * Whether the kind's own body draws the steps (waves/active #57526): a hosted server's sign-in with the member's own
  * client, or a program's own OAuth that the hub runs or that asks for something. One that asks nothing, a key, a code or
- * a machine's setting has none of its own, nor one signed in with Pill's own client (`brokered`). The same rule as the
- * kinds' `showsInlineSetupGuide` (held to it by integrations-wave-4a.test.mjs).
+ * a machine's setting has none of its own, nor one signed in with Pill's own client (`brokered`). A way's own steps
+ * (`setup_steps`) come before the integration's. The same rule as the kinds' `showsInlineSetupGuide` (held to it by
+ * integrations-wave-4a.test.mjs).
  */
 export function hasInlineSetupGuide(e: Pick<Entry, "setupStepItems">, way: RawWay): boolean {
-  if (!e.setupStepItems.length) return false;
+  if (!way.setup_steps?.length && !e.setupStepItems.length) return false;
   if (way.flow === "remote_mcp_oauth") return !!way.remote_mcp_oauth?.client_id;
   return way.flow === "oauth_pkce" && !brokered(way) && (hubSignIn(way) || !!way.fields?.length || !!way.secrets?.length);
 }

@@ -54,7 +54,7 @@ webhook setting can never slip through. Shared fields:
 | `built_in` | Only pill.dev's own. Believed only of what pill.dev ships. |
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
-| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in with no `setup_note` and no `setup_steps` draws no setup guide: every built-in names a page, so the page alone says nothing. Leave `setup_note` out where `auth.providers` gives several ways in and each one's field hints and `create_note` say what to do: a line about all of them would stay on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
+| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in names `setup_url`, unless two or more of its `auth.providers` link pages of their own (`create_url`, or a step's `url`). A built-in with no `setup_note` and no `setup_steps` draws no setup guide: the page alone says nothing. Where `auth.providers` gives several ways in, leave `setup_note` out if each one's field hints and `create_note` say what to do, or keep it to what holds for every way and name none: it stays on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
@@ -1840,6 +1840,45 @@ account's name, until a check says.
 
 Only a hub that offers `feat:local_signin_adopt`
 asks, and only a machine whose Pill says `integration_local_signin_adopt`.
+
+`import_from` (optional, on one of `auth.providers`) is a built-in's alone too: a
+plugin of your own is refused it. It names other built-ins whose connected
+profiles this way can be set up from, on the owner's one press
+(`integration.profile_import`):
+
+```jsonc
+"import_from": [
+  { "integration_id": "dev.pill.emails",      // a built-in's manifest id
+    "provider_id": "fastmail",                // its way in; left out where it has one
+    "fields": { "email": "email" },           // this way's field: the other's
+    "secrets": { "password": "password" },    // this way's secret: the other's
+    "scope_mismatch_hint": "..." }            // said where the vendor refuses it (below)
+]
+```
+
+Every field and secret the way requires is named, each a text one, on an
+`api_key_guided` or `oauth_pkce` way whose secrets a machine keeps. The new
+profile is made with the values first; the secret then goes one of two ways,
+never to a screen, an answer or a log:
+
+- One the other profile's machine keeps is copied there by that machine
+  (`integration_profile_secret_copy`), so both profiles are on it.
+- An OAuth client's own secret, which the hub keeps with the other profile's
+  sign-in, is handed to the new profile's machine by the hub. The other's
+  tokens never are.
+
+A profile whose copied values are not the other's is refused.
+
+`scope_mismatch_hint` is one line of at most 200 characters. On an
+`api_key_guided` way it is said where the vendor refuses what was copied. On an
+`oauth_pkce` way it is said while the page waits for the approval: a client that
+takes one account alone (Google's personal one) refuses any other on its own
+page, and Pill hears nothing of it.
+
+`setup_steps` (optional, on one of `auth.providers`) is what that way alone
+needs done at the vendor before signing in (Google's CalDAV API turned on),
+in the shape of the integration's own `setup_steps`. The sign-in sheet draws
+them in their place, by the same rules, for that way.
 
 A live sign-in may ask its owner for something: a poll's `parsed.prompt` says what (`phone`,
 `code` or `password`), and `integration.owner_step_input` (`integration_owner_step_input` for a

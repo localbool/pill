@@ -127,6 +127,12 @@ test("a sign-in on a machine is looked for and used from memory only", () => {
   }
 });
 
+test("a profile set up from another one's sign-in is sent from memory only", () => {
+  const args = { integration_id: "vdirsyncer", profile_id: "ipf_1", provider: "icloud", source_profile_id: "ipf_2" };
+  assert.ok(keptOffDevice("integration.profile_import", args));
+  assert.ok(!carriesSecret("integration.profile_import", args), "it names profiles, never a secret");
+});
+
 // A metered session's stop is meant for the session running now: kept in the outbox and sent again after a reload, it
 // would stop one started since.
 test("a live session's stop is sent from memory only", () => {

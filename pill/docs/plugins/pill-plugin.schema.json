@@ -72,7 +72,7 @@
     "setup_url": {
       "type": "string",
       "pattern": "^https://[^\\s/?#]+",
-      "description": "Where a member signs up with the provider and finds the keys the plugin needs, linked from setup. An https:// page. Required of a built-in plugin; every plugin should give one."
+      "description": "Where a member signs up with the provider and finds the keys the plugin needs, linked from setup. An https:// page. Required of a built-in plugin, unless two or more of its ways to sign in link pages of their own; every plugin should give one."
     },
     "setup_note": {
       "type": "string",
@@ -5364,7 +5364,9 @@
           "remote_mcp_api_key",
           "local_secret_import",
           "os_support",
-          "instead"
+          "instead",
+          "import_from",
+          "setup_steps"
         ]
       },
       "properties": {
@@ -5583,6 +5585,47 @@
             "says"
           ],
           "additionalProperties": false
+          },
+        "import_from": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/profile_import_source"
+          },
+          "description": "Built-ins only (the Rust validator refuses it on a plugin of your own): other built-ins' connected profiles this way can be set up from, on the owner's one click."
+        },
+        "setup_steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "enum": [
+                "text",
+                "copy",
+                "url"
+              ]
+            },
+            "properties": {
+              "text": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "copy": {
+                "type": "string",
+                "minLength": 1
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          "description": "What else this way needs done before signing in, with its page where it has one (Google's CalDAV API turned on): drawn as steps after the ones that make its values."
         }
       },
       "required": [
@@ -9244,6 +9287,56 @@
           "windows"
         ]
       }
+    },
+    "profile_import_source": {
+      "description": "Another built-in's profile a way can be set up from. `fields` and `secrets` name this way's input, then the other's it is copied from; each required input of this way is named. A secret goes straight to the machine that keeps the new profile, never to a screen.",
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "integration_id",
+          "provider_id",
+          "fields",
+          "secrets",
+          "scope_mismatch_hint"
+        ]
+      },
+      "properties": {
+        "integration_id": {
+          "type": "string",
+          "pattern": "^dev\\.pill\\.[a-z0-9][a-z0-9._-]*$",
+          "description": "The other integration's manifest id: `dev.pill.emails`."
+        },
+        "provider_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "The way in its profile signs in with. Left out for an integration with one way in."
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "scope_mismatch_hint": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 200,
+          "description": "Said where what was copied is refused: a vendor may hold a password to less than this way needs. On an oauth_pkce way, said while its page waits for the approval."
+        }
+      },
+      "required": [
+        "integration_id",
+        "secrets"
+      ]
     }
   }
 }
