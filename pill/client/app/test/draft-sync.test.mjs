@@ -618,6 +618,37 @@ test("drafts from before the hub kept any go to it once; one thrown away here be
   assert.deepEqual([p.words(c), w.hub.draft(c)], ["", null]);
 });
 
+test("the sync not here yet, just after a launch: words typed meanwhile go over a draft another device left, which this page never showed; older ones, or none, give way to it", async () => {
+  const w = world();
+  const [C, D] = [thread(3), thread(4)];
+  const b = w.browser();
+  const before = await w.open(b, { late: true });
+  before.type(C, "older");
+  await w.pass(1_000);
+  await before.close();
+  const two = await w.open(w.browser());
+  for (const key of [A, B, C]) two.type(key, "left there");
+  await w.pass(3_000);
+
+  const one = await w.open(b, { late: true });
+  one.type(A, "typed here");
+  one.type(D, "only here");
+  await w.pass(1_000);
+  const each = (p) => [A, B, C, D].map((key) => p.words(key));
+  assert.deepEqual(each(one), ["typed here", "", "older", "only here"], "the line open and its copy whole, the hub's drafts are not known here yet");
+  assert.equal(w.hub.draft(A).words, "left there");
+  assert.ok(w.hub.log.every((c) => c.from === two.name), "nor is it told anything");
+
+  await one.startSync();
+  await w.pass(5_000);
+  assert.deepEqual(each(one), ["typed here", "left there", "left there", "only here"]);
+  assert.deepEqual(each(two), each(one));
+  assert.deepEqual([A, B, C, D].map((key) => w.hub.draft(key).words), each(one));
+  const said = drafting(w).length;
+  await w.pass(60_000);
+  assert.equal(drafting(w).length, said, "alike: nothing more to say");
+});
+
 test("a word being composed or keys just typed: another device's words wait, and what is typed after them stands", async () => {
   const w = world();
   const p = await w.open(w.browser());

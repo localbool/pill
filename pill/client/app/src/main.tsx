@@ -477,7 +477,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
           <DesktopCompanionSync />
           <OtherNameSync />
           {/* Snippets and unsent drafts, carried between the member's devices: after the launch, where the hub offers it. */}
-          <ComposerSyncLater after={frameReady} />
+          <ComposerSyncLater />
         </>
       ),
       mount(),
