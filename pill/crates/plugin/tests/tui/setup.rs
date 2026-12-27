@@ -251,6 +251,128 @@ fn setup_with_no_systemd_runs_the_hub_until_the_window_closes() {
     }
 }
 
+/// A hub with no service, in a folder typed on the screen: nothing but this
+/// window knows where it is.
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_with_no_systemd_goes_on_in_a_folder_typed_there() {
+    if !pill_has_systemd() {
+        in_a_folder_typed("typed", false);
+    }
+}
+
+/// The same with Background turned off, and pill.link, which does not answer.
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_with_background_off_goes_on_in_a_folder_typed_there() {
+    in_a_folder_typed("typed-off", true);
+}
+
+fn in_a_folder_typed(name: &str, manager: bool) {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a user");
+    let scratch = Scratch::new(name);
+    let bin = install(&scratch, None);
+    let services = Services(&scratch);
+    let port = free_port();
+    let own = scratch.0.join("own");
+    let folder = own.display().to_string();
+    let open = || {
+        let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only"]);
+        if !manager {
+            pill.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        }
+        let mut terminal = Terminal::open(pill, &DARK, (100, 32));
+        terminal.shows("Advanced settings");
+        terminal.sets("Data folder", &folder);
+        if manager {
+            terminal.goes_to("Background");
+            terminal.types("\x1b[C");
+        }
+        terminal.shows("Advanced settings");
+        terminal
+    };
+    let leaves = |mut terminal: Terminal| {
+        terminal.types("q");
+        assert!(terminal.ends().success());
+        let left = terminal.text();
+        let within = Instant::now() + Duration::from_secs(20);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            assert!(Instant::now() < within, "the hub outlived its window");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        left
+    };
+
+    // A new one: the first time, to its end.
+    let mut terminal = open();
+    if manager {
+        terminal.sets("Listen address", &format!("127.0.0.1:{port}"));
+        terminal.sets("Relay", &format!("https://127.0.0.1:{}", free_port()));
+        terminal.types("s");
+        terminal.shows("Can't reach pill.link. Trying again");
+        terminal.types("\x1b");
+        terminal.shows("Pair a device  p");
+    } else {
+        here_alone(&mut terminal, port);
+        terminal.types("s");
+        terminal.shows(OPEN_HERE);
+    }
+    let left = leaves(terminal);
+    assert!(left.contains(&format!("pill setup --data {folder}")), "how to be back names the folder:\n{left}");
+    assert!(own.join("record.db").exists() && !scratch.home().join(".local/share/pill-hub").exists());
+
+    // The same one, which has a hub now: its own ways, and its Home.
+    let mut terminal = open();
+    let text = terminal.shows(&format!("Listen address  127.0.0.1:{port}"));
+    assert!(!text.contains("Connection "), "{text}");
+    terminal.types("s");
+    let text = terminal.until("Home", |text| text.contains("Pair a device  p") || text.contains(" !  "));
+    assert!(text.contains("Hub only") && !text.contains(" !  "), "{text}");
+    leaves(terminal);
+    drop(services);
+}
+
+/// A folder whose hub does not start, tried again, then a new one typed: that
+/// is the first time, and ends where the first time does.
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_in_a_new_folder_after_one_that_did_not_start_is_the_first_time() {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "root's units are the whole machine's: run this as a user");
+    let scratch = Scratch::new("broken");
+    let bin = install(&scratch, None);
+    let services = Services(&scratch);
+    let port = free_port();
+    let (broken, new) = (scratch.0.join("broken"), scratch.0.join("new"));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&broken).unwrap();
+    std::fs::write(broken.join("record.db"), "no record of any hub's").unwrap();
+    let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only"]);
+    pill.env("PILL_HUB_HEALTH_TIMEOUT", "12");
+    let mut terminal = Terminal::open(pill, &DARK, (100, 32));
+    terminal.shows("Advanced settings");
+    terminal.sets("Listen address", &format!("127.0.0.1:{port}"));
+    terminal.sets("Data folder", &broken.display().to_string());
+    terminal.types("s");
+    let why = |text: &str| text.lines().find(|row| row.contains(" !  ")).map(|row| row.trim().to_owned());
+    let first = why(&terminal.shows("Pill didn't start"));
+    terminal.types("r");
+    terminal.shows("Starting");
+    assert_eq!(why(&terminal.shows("Pill didn't start")), first, "tried again, it says no more than it did");
+    terminal.types("a");
+    let text = terminal.shows("Advanced settings");
+    assert!(!text.contains("Connection "), "{text}");
+    terminal.sets("Data folder", &new.display().to_string());
+    terminal.shows("Workspace       My hive");
+    here_alone(&mut terminal, port);
+    terminal.types("s");
+    terminal.shows(OPEN_HERE);
+    assert!(unit(&scratch, "pill-hub.service").contains(&new.display().to_string()));
+    terminal.types("q");
+    assert!(terminal.ends().success());
+    drop(services);
+}
+
 #[test]
 #[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
 fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
@@ -306,8 +428,15 @@ fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
     assert!(written.contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")) && !written.contains(&other.to_string()), "{written}");
     std::fs::write(state.join("refuse"), "ExecStart").unwrap();
     let terminal = at(other);
-    terminal.shows("Refused. The hub is down: Refused");
+    terminal.shows("Refused. Your old settings didn't start either");
     assert!(!up(port));
+    // Tried again, there is no hub that ran to put back, or to speak of; its
+    // settings are kept all the same.
+    let mut terminal = terminal;
+    terminal.types("r");
+    terminal.until("the reason alone", |text| text.contains("Pill didn't start") && text.contains("Refused") && !text.contains("Refused."));
+    let written = unit(&scratch, "pill-hub.service");
+    assert!(written.contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")) && !written.contains(&other.to_string()), "{written}");
     leave(terminal);
     std::fs::remove_file(state.join("refuse")).unwrap();
     let started = scratch.command(bin.join("pill"), &["service", "start"]).output().unwrap();

@@ -303,6 +303,27 @@ fn welcome_takes_no_enter_until_it_has_been_in_sight() {
     assert!(matches!(app.screen, Screen::Advanced(_)));
 }
 
+/// `disable` in the installer opens Advanced on Mode: an Enter pressed before
+/// that is no word on it. A key that names what it does counts at once.
+#[test]
+fn advanced_takes_no_enter_for_a_choice_until_it_has_been_in_sight() {
+    let mut app = app(Asked::Setup, Ok(hub("connected", &[])));
+    app.says("   ▌  Mode ");
+    app.press("\n\n\n");
+    app.drawn();
+    app.tick += GUARD_MS - 1;
+    app.press("\n");
+    assert!(app.asked().is_empty(), "nothing has changed");
+    app.never_says("s  Restart Pill");
+    app.tick += 1;
+    app.press("\n");
+    assert_eq!(app.asked(), [Job::Agents]);
+    app.says("Agents run on your other machines or in cloud sandboxes,");
+    app.go_advanced();
+    app.press("→");
+    app.says("Agents run on your other machines or in cloud sandboxes,");
+}
+
 #[test]
 fn welcome_has_the_same_places_at_every_size() {
     let app = app(Asked::Home, down());
@@ -678,6 +699,41 @@ fn a_start_that_fails_names_the_setting_to_change_and_opens_it() {
     // In a narrow window that is whole too.
     let text = failed("Port 7420 is already in use", Some(Fix::Address)).text(50, 20);
     assert!(text.contains("under Listen") && text.contains("address."), "{text}");
+}
+
+/// The hub is looked for in a folder typed here once it runs there, and not
+/// before: a start that failed hides no hub that is somewhere else.
+#[test]
+fn a_folder_typed_is_the_hubs_only_once_it_runs_there() {
+    let mut app = app(Asked::Home, down());
+    let before = app.data();
+    app.press("a");
+    while !app.text(80, 24).contains("▌  Data folder") {
+        app.press("\t");
+    }
+    app.press("\n");
+    app.on(Event::Key(Key::CtrlU));
+    app.press("/nowhere/new\ns");
+    app.asked();
+    let there = Path::new("/nowhere/new");
+    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "Didn't start".into(), fix: None, log: vec!["no".into()] }));
+    assert_eq!(app.data(), before);
+    // Its log is the one in that folder, and leads back to where it was asked
+    // for.
+    app.press("l");
+    assert_eq!(app.asked(), [Job::Log { what: What::Hub, data: Some(there.into()) }]);
+    app.done(Done::Log(vec!["the whole log".into()]));
+    app.says("the whole log");
+    app.after(1000);
+    assert_eq!(app.asked(), [Job::Log { what: What::Hub, data: Some(there.into()) }]);
+    app.press("\x1b");
+    app.says("Pill didn't start");
+    app.says("l  Full log");
+    assert_eq!(app.data(), before);
+    app.press("r");
+    assert!(matches!(&app.asked()[..], [Job::SetUp { form, .. }] if form.data == "/nowhere/new"));
+    app.done(Done::SetUp(Said::Done(Step::Hub, "Running".into())));
+    assert_eq!(app.data(), there);
 }
 
 /// The node did not connect: Hub only, chosen then, is still the first time
@@ -1577,6 +1633,29 @@ fn a_folder_typed_that_has_a_hub_has_nothing_turned_on_for_it() {
     app.never_says("Connection ");
     folder(&mut app, &new);
     app.says("Connection      pill.link");
+
+    // The hub that was there did not start: a new folder, typed then, is the
+    // first time, and ends at a code.
+    let fresh = root.join("fresh");
+    let mut app = self::app(Asked::Home, down());
+    app.press("a");
+    folder(&mut app, &there);
+    app.press("s");
+    app.asked();
+    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "Didn't start".into(), fix: None, log: Vec::new() }));
+    app.press("r");
+    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "Didn't start".into(), fix: None, log: Vec::new() }));
+    app.press("a");
+    app.never_says("Connection ");
+    folder(&mut app, &fresh);
+    app.says("Connection      pill.link");
+    app.says("Workspace       My hive");
+    app.asked();
+    app.press("s");
+    assert!(matches!(&app.asked()[..], [Job::SetUp { form, .. }] if form.folder(&app.host) == fresh));
+    app.sees(hub("off", &[]));
+    app.done(Done::SetUp(Said::Finished));
+    assert_eq!(app.asked(), [Job::Turn { way: Way::Relay, on: true, again: false }]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1770,6 +1849,12 @@ fn this_machine_has_no_code_and_says_how_to_come_in() {
         (15, "         Expires       in 14:32"),
         (23, "     c  Copy link    s  Copy SSH command    v  Connection    Esc  Dashboard"),
     ]);
+    // One column short of them all, the way out is the last to go.
+    let footer = |w: u16| app.text(w, 20).lines().last().unwrap().trim().to_owned();
+    assert_eq!(footer(71), "c  Copy link    s  Copy SSH command    v  Connection    Esc  Dashboard");
+    assert_eq!(footer(70), "c  Copy link    s  Copy SSH command    Esc  Dashboard");
+    assert_eq!(footer(52), "c  Copy link    Esc  Dashboard");
+    assert_eq!(footer(20), "Esc  Dashboard");
     // With no other way on, `pill pair` asks how first.
     let app = {
         let mut app = self::app(Asked::Pair, Ok(hub("off", &[])));
