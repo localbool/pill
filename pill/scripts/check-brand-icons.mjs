@@ -14,10 +14,12 @@
 //
 // A check passes only when it exits 0 and says so: several of these tools do nothing, and exit 0, when run by a path
 // that is not their real one (through a symlink, as macOS's /var is), and `node --test` does the same inside another
-// `node --test`. So the root is its real path, the test runner's mark is dropped, and silence is a failure.
+// `node --test`. So the root and the temporary folder (where the icon tools' tests run copies of them) are their real
+// paths, the test runner's mark is dropped, and silence is a failure.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -75,7 +77,13 @@ if (json) {
   }
 }
 
-const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+// GITHUB_STEP_SUMMARY: the integrations audit would add its table of every integration to each job's summary.
+const { NODE_TEST_CONTEXT: _, GITHUB_STEP_SUMMARY: __, ...env } = process.env;
+try {
+  env.TMPDIR = realpathSync(tmpdir());
+} catch (e) {
+  usage(`no temporary folder: ${e.message}`);
+}
 
 /** Runs one check; `why` is what is wrong when its exit code alone does not say. */
 function run({ files, args = [], node = [], says = /\S/ }) {

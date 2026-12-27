@@ -1761,8 +1761,9 @@ unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN PILL_TELEGRAM_API_ID PIL
 # violation is repaired, never shipped around. Of this checkout, and of the
 # commit --dist was built from when that is not what is checked out here, laid
 # out from Git and checked by its own tools. A commit not in this checkout
-# cannot be: a publish of one is refused by the harness smoke gate, before
-# anything is signed. None of this run's secrets are handed to it.
+# cannot be, nor one not given, and the run says so: a publish of either is
+# refused by the harness smoke gate, before anything is signed. None of this
+# run's secrets are handed to it.
 command -v node >/dev/null 2>&1 || die "node is needed (pill/scripts/check-brand-icons.mjs)"
 icon_gate() { # what [--root dir]
   local what="$1"
@@ -1779,6 +1780,8 @@ if [ -n "$dist" ] && [ "$commit_given" = 1 ] && git -C "$smoke_git" rev-parse --
     icon_gate "$commit" --root "$work/icons"
     rm -rf "$work/icons"
   fi
+elif [ -n "$dist" ]; then
+  say "notice: the brand icons --dist was built with are not checked: $([ "$commit_given" = 1 ] && echo "$commit is not in $smoke_git (fetch it to check it)" || echo "no --commit says what it was built from"); a publish needs a commit that is"
 fi
 
 if [ "$dry" = 1 ] && [ -z "$dist" ] && [ "$build" = 0 ]; then

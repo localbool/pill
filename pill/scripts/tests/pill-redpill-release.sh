@@ -902,6 +902,12 @@ for off in FAKE_ICONS_RC FAKE_ICONS_COMMIT_RC; do
   says "  ... saying so" "$tmp/err" "check-brand-icons.mjs (above): repair and commit it; nothing was built, signed or uploaded"
   says_not "  ... nothing signed" "$log" "pill-release sign"
 done
+icons_unseen="the brand icons --dist was built with are not checked"
+says_not "  ... its commit checked, so no notice" "$tmp/err" "$icons_unseen"
+exits "brand icons: a dry run of a --dist whose commit is not in the checkout goes on" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --dist "$dist" --dry-run --commit 0000000000000000000000000000000000000001
+says "  ... saying that commit's were not checked" "$tmp/err" "$icons_unseen: 0000000000000000000000000000000000000001 is not in "
+exits "brand icons: ... as does one with no --commit" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --dist "$dist" --dry-run
+says "  ... saying so" "$tmp/err" "$icons_unseen: no --commit says what it was built from"
 for how in --dry-run "--dry-run --build --allow-dirty" "--dry-run --dist $dist" "--print-job --allow-dirty" "--build --allow-dirty"; do
   : >"$log"
   # shellcheck disable=SC2086 # the flags split on purpose

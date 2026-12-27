@@ -167,6 +167,8 @@ import { constants as osConstants, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { drawingsIn } from "../../assets/brand/icon-system/tools/drawings.mjs";
+
 export const LOCKS = Object.freeze({ "main-push": 15957, A: 15958, B: 15959, C: 15961, "C-leaf": 32115 });
 export const LANES = Object.freeze(["A", "B", "C", "C-leaf"]);
 /** Lanes C and C-leaf fill up to 8 disjoint branches; selectDynamicBatch caps a hot batch at HOT_MAX_BATCH. */
@@ -2237,15 +2239,16 @@ const BRAND_ICON_CODE = Object.freeze(["pill/crates/hub/src/", "pill/crates/node
 
 /**
  * Whether the brand icon gate could answer otherwise for `files`: anything in BRAND_ICON_PATHS, and of the hub's and the
- * node's own code only a file that says an SVG or that BRAND_ICONS_OUTSIDE names (its drawing may have just gone). So
- * most Rust batches neither run it nor share its key with a web one (reverifyOverlap).
+ * node's own code only a file the audit itself finds a drawing in (drawingsIn, of any kind; an .svg is one whole), or
+ * that BRAND_ICONS_OUTSIDE names (its drawing may have just gone). So most Rust batches neither run it nor share its
+ * key with a web one (reverifyOverlap).
  */
 export function touchesBrandIcons(files, fs) {
   if (files.some((f) => BRAND_ICON_PATHS.some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p)))) return true;
   const code = files.filter((f) => BRAND_ICON_CODE.some((p) => f.startsWith(p)));
   if (code.length === 0) return false;
   const outside = fs.readText(BRAND_ICONS_OUTSIDE) || "";
-  return code.some((f) => outside.includes(`"${f}"`) || /<svg|viewBox/.test(fs.readText(f) || ""));
+  return code.some((f) => f.endsWith(".svg") || outside.includes(`"${f}"`) || drawingsIn(f, fs.readText(f) || "").length > 0);
 }
 
 /**

@@ -29,10 +29,11 @@ const GLYPH_TEST = "pill/mobile/scripts/sprite-glyph.test.mjs";
 const PASSING_TEST = 'import { test } from "node:test";\ntest("holds", () => {});\n';
 const FAILING_TEST = 'import { test } from "node:test";\ntest("breaks", () => { throw new Error("the glyph moved"); });\n';
 
-const gate = (...args) => {
-  const r = spawnSync(process.execPath, [GATE, ...args], { encoding: "utf8", cwd: tmpdir(), maxBuffer: 2 ** 26 });
+const gateWith = (env, ...args) => {
+  const r = spawnSync(process.execPath, [GATE, ...args], { encoding: "utf8", cwd: tmpdir(), env: { ...process.env, ...env }, maxBuffer: 2 ** 26 });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };
+const gate = (...args) => gateWith({}, ...args);
 
 /** A checkout of stand-ins that all pass, each refusing arguments other than its own; `over` replaces files (null: gone). */
 function checkout(t, over = {}) {
@@ -55,8 +56,10 @@ test("this checkout passes, and the receipt says each of the eight checks did", 
   const dir = mkdtempSync(join(tmpdir(), "pill-brand-icons-receipt-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const json = join(dir, "receipt.json");
-  const r = gate("--json", json);
+  const summary = join(dir, "summary.md");
+  const r = gateWith({ GITHUB_STEP_SUMMARY: summary }, "--json", json);
   assert.equal(r.code, 0, r.err);
+  assert.ok(!existsSync(summary), "the integrations audit's table of every integration stays out of a job's summary");
   assert.match(r.out, /^brand icons: all 8 checks pass$/m);
   const said = receipt(json);
   assert.deepEqual(Object.keys(said), ["ok", "checks"]);
@@ -69,6 +72,21 @@ test("this checkout passes, and the receipt says each of the eight checks did", 
     assert.ok(Number.isInteger(c.duration_ms) && c.duration_ms >= 0, c.name);
     assert.ok(c.fix.length > 0, c.name);
   }
+});
+
+test("this checkout passes with the temporary folder reached through a symlink, as macOS's always is", (t) => {
+  // The icon tools' tests copy those tools there and run them: by a path not their own, they would do nothing.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pill-brand-icons-tmp-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "real"));
+  symlinkSync(join(dir, "real"), join(dir, "link"));
+  const r = gateWith({ TMPDIR: join(dir, "link") });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^brand icons: all 8 checks pass$/m);
+  // No such folder: nothing could be checked, and it says so.
+  const none = gateWith({ TMPDIR: join(dir, "gone") });
+  assert.equal(none.code, 2, none.err);
+  assert.match(none.err, /no temporary folder/);
 });
 
 test("--root checks that checkout, by its own tools and with each one's own arguments", (t) => {

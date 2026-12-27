@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
 import {
   AGENT_SKILL_PKG,
   CliBoard,
@@ -693,6 +694,37 @@ test("planVerification: a change to the client's bundled licences or to what the
   assert.ok(!planVerification(["NOTICE"], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
 });
 
+/** The icon audit's own detector: what it calls a drawing, and where it looks. */
+const DRAWINGS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../assets/brand/icon-system/tools/drawings.mjs");
+
+test("touchesBrandIcons: hub and node code that draws in any way the icon audit rejects plans the gate, one case a kind", () => {
+  const hub = "pill/crates/hub/src/new_page";
+  const cases = [
+    ["arrow", `${hub}.rs`, 'const CSS: &str = ".more::after { border-right: 2px solid; border-bottom: 2px solid; transform: rotate(45deg) }";', "a chevron"],
+    ["arrow", `${hub}.rs`, 'const CSS: &str = ".tip { width: 0; height: 0; border: 4px solid transparent; border-top-color: red }";', "a triangle"],
+    ["arrow", `${hub}.rs`, 'format!(".m {{ border-right: 2px solid; border-bottom: 2px solid }} .m {{ transform: rotate(45deg) }}")', "a chevron over two rules, in a format!"],
+    ["css", `${hub}.rs`, "const CSS: &str = \".x { mask: url('data:image/svg+xml,%3Cg/%3E') }\";"],
+    ["element", `${hub}.rs`, 'const JS: &str = r#"document.createElementNS(NS, "path")"#;'],
+    ["markup", `${hub}.rs`, 'const TICK: &str = r#"`<path d="M4 12"/>`"#;'],
+    ["shape", "pill/crates/node/src/new_page.rs", 'const TICK: &str = "M4 12l5 5L20 6";'],
+    ["svg", "pill/crates/node/src/new_page.rs", 'const MARK: &str = r#"<svg width="8"><use href="x"/></svg>"#;'],
+    ["symbol", `${hub}.rs`, 'const SHEET: &str = r#"<symbol id="i-x"><g/></symbol>"#;'],
+    ["typed", `${hub}.html`, "<button>\u203a</button>"],
+    ["file", `${hub}.svg`, "<svg/>"],
+  ];
+  for (const [kind, file, text, what = kind] of cases) {
+    if (kind !== "file") assert.ok(drawingsIn(file, text).some((d) => d.kind === kind), `${what}: the audit calls it ${kind}`);
+    assert.equal(touchesBrandIcons([file], fakeFs({ [file]: text })), true, what);
+  }
+  // Every kind the detector has, by its own source: a new one needs its case here.
+  const kinds = [...readFileSync(DRAWINGS, "utf8").matchAll(/\b(?:add\(|kind: )"([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(cases.map(([kind]) => kind))].sort(), [...new Set(kinds)].sort());
+  // Nothing drawn, though it speaks of drawings: no gate.
+  for (const text of ["// an <svg> with a viewBox\nfn plain() {}", 'const CSS: &str = ".row { border-bottom: 1px solid }";', '#[cfg(test)]\nmod tests {\n const X: &str = "<svg><g/></svg>";\n}']) {
+    assert.equal(touchesBrandIcons([`${hub}.rs`], fakeFs({ [`${hub}.rs`]: `fn a() {}\n${text}` })), false, text);
+  }
+});
+
 test("planVerification: a change to anything the brand icon gate reads runs it, whole", () => {
   const want = { name: "brand icons: every icon and mark as its master", cwd: ".", cmd: "node pill/scripts/check-brand-icons.mjs", keys: ["brand-icons"] };
   const templates = "pill/crates/hub/src/cards/templates.rs";
@@ -728,10 +760,7 @@ test("planVerification: a change to anything the brand icon gate reads runs it, 
   assert.deepEqual(planned("assets/brand/icon-system/ui/home.svg", fakeFs({})), [], "a tree without the gate");
 
   // Every place the icon system looks for drawings in, by its own list: a new one there must plan the gate too.
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  const drawings = join(root, "assets/brand/icon-system/tools/drawings.mjs");
-  if (!existsSync(drawings)) return; // not run from a pill checkout
-  const list = /^const PLACES = \[(.*)\];$/m.exec(readFileSync(drawings, "utf8"))[1];
+  const list = /^const PLACES = \[(.*)\];$/m.exec(readFileSync(DRAWINGS, "utf8"))[1];
   const places = [...list.matchAll(/["`]([^"`]+)["`]/g)].map((m) => m[1].replace("${APP}", "pill/client/app"));
   assert.ok(places.length >= 9, list);
   for (const place of places) {
