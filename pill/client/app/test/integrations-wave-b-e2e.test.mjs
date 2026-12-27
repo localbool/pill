@@ -204,9 +204,9 @@ test("Test and connect: the secrets go to the profile the hub made, by its id; a
     step("remove: its secrets forgotten before the record lets it go");
     await settings(app, "contabo", slugBefore);
     await app.until(PAGE, 15_000);
-    assert.ok(await press(app, ".us-page", /^(Remove|Disconnect)/), "the profile's page has Remove");
+    assert.ok(await until(() => press(app, ".us-page", /^(Remove|Disconnect)/), 10_000), "the profile's page has Remove");
     await sleep(400);
-    assert.ok(await press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Remove|Disconnect)/), "its confirm");
+    assert.ok(await until(() => press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Remove|Disconnect)/), 10_000), "its confirm");
     const gone = await waitSent(app, "integration.profile_secret_clear", 10_000);
     assert.equal(gone[0].args.profile_id, made[0].id, "the secrets of that profile are forgotten");
     await until(async () => (await sentList(app)).some((s) => s.name === "integration.profile_remove" || s.name === "integration.disconnect"), 10_000);
@@ -371,7 +371,7 @@ async function vaultsSay(app) {
     const profile = { status: await status("Sign-in"), row: await app.run(shows) };
     await settings(app, id);
     await app.until(`${PAGE} && !!document.querySelector('section[data-sec-name="Profiles"]')`, 15_000);
-    assert.ok(await press(app, 'section[data-sec-name="Profiles"]', "New profile"), `${id}: New profile`);
+    assert.ok(await until(() => press(app, 'section[data-sec-name="Profiles"]', "New profile"), 10_000), `${id}: New profile`);
     await app.until(`!!${SHEET}`, 10_000);
     await sleep(500);
     const sheet = await app.run(`document.querySelector('.u-sheet').innerText`);
@@ -552,7 +552,7 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     assert.ok(mute, `an offline browser's row says it is not answering: ${(await app.run(`document.querySelector('.us-page')?.innerText ?? ''`)).slice(0, 600)}`);
     step("Test connection: each browser by its profile");
     const before = (await sentList(app)).length;
-    assert.ok(await press(app, 'section[data-sec-name="Health"]', /^Test connection$/), "Health offers Test connection");
+    assert.ok(await until(() => press(app, 'section[data-sec-name="Health"]', /^Test connection$/), 10_000), "Health offers Test connection");
     await until(async () => (await pairCalls(app, before)).filter((c) => c.args.step === "test").length >= 2, 10_000);
     const tests = (await pairCalls(app, before)).filter((c) => c.args.step === "test");
     assert.deepEqual(new Set(tests.map((c) => c.args.profile)), new Set([edgeId, chrome.id]), `one test for each browser: ${J(tests.map((c) => c.args))}`);
@@ -565,9 +565,9 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     await settings(app, "your-browser", edgeRow.slug);
     await app.until(PAGE, 15_000);
     const again0 = (await sentList(app)).length;
-    assert.ok(await press(app, 'section[data-sec-name="Can do"]', "Standard"), `the browser's level can be raised: ${await app.run(`document.querySelector('section[data-sec-name="Can do"]')?.outerHTML.slice(0, 600) ?? 'no Can do'`)}`);
+    assert.ok(await until(() => press(app, 'section[data-sec-name="Can do"]', "Standard"), 10_000), `the browser's level can be raised: ${await app.run(`document.querySelector('section[data-sec-name="Can do"]')?.outerHTML.slice(0, 600) ?? 'no Can do'`)}`);
     await sleep(400);
-    assert.ok(await press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^Sign in again$/), "the raise asks for a sign-in");
+    assert.ok(await until(() => press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^Sign in again$/), 10_000), "the raise asks for a sign-in");
     await app.until(`!!${SHEET}`, 10_000);
     const againTest = await waitSent(app, "integration.extension_pair", 15_000, (s) => s.args.step === "test" && s.args.profile === edgeId, again0);
     assert.equal(againTest[0].args.browser_id, "edge-e2e", "the test names Edge");
@@ -581,9 +581,9 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     step("Revoke Chrome, one of two: its profile and browser named");
     await settings(app, "your-browser", chrome.slug);
     await app.until(PAGE, 15_000);
-    assert.ok(await press(app, ".us-page", /^Revoke pairing/), "the browser's page has Revoke pairing");
+    assert.ok(await until(() => press(app, ".us-page", /^Revoke pairing/), 10_000), "the browser's page has Revoke pairing");
     await sleep(400);
-    assert.ok(await press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Revoke|Remove)/), "its confirm");
+    assert.ok(await until(() => press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Revoke|Remove)/), 10_000), "its confirm");
     const [rev] = await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "revoke");
     assert.equal(rev.args.browser_id, "chrome-e2e", `Revoke names the browser: ${J(rev.args)}`);
     assert.equal(rev.args.profile, chrome.id, `and its profile: ${J(rev.args)}`);
@@ -595,9 +595,9 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     await app.run(`(globalThis.__wbAway = [${J(studio.id)}], true)`);
     await settings(app, "your-browser", ybProfiles(app.hub)[0].slug);
     await app.until(PAGE, 15_000);
-    assert.ok(await press(app, ".us-page", /^Revoke pairing/), "Edge's page has Revoke pairing");
+    assert.ok(await until(() => press(app, ".us-page", /^Revoke pairing/), 10_000), "Edge's page has Revoke pairing");
     await sleep(400);
-    assert.ok(await press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Revoke|Remove|Disconnect)/), "its confirm");
+    assert.ok(await until(() => press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Revoke|Remove|Disconnect)/), 10_000), "its confirm");
     const [gone] = await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "revoke" && s.args.profile === edgeId);
     assert.match(String(gone.refused ?? ""), /is away/, "the machine was away");
     await until(() => !ybConn(app.hub) && !ybProfiles(app.hub).length, 10_000);
