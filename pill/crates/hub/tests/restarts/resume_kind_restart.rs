@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use common::*;
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
-use serde_json::json;
+use pill_proto::ThreadId;
+use serde_json::{json, Value};
 
 const QUICK: Duration = Duration::from_secs(10);
 
@@ -42,12 +43,22 @@ fn carries_on(turn: &StartTurn, fault: &str) -> bool {
     text.contains(fault) && text.contains("Carry on") && !text.to_lowercase().contains("provider")
 }
 
-/// A turn that wrote and then failed with `error` runs again, told `fault`
-/// (its cut's reason says `reason`); the hub restarts before the node begins
-/// it, and tells it the same again, under the same id. Then it ends well.
-async fn told_again_after_a_restart(name: &str, error: &str, reason: &str, fault: &str) {
-    let scratch = Scratch::new(name);
-    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_LEAST_MS", "100")]);
+/// A thread whose turn runs again, its node paired and connected.
+struct RunAgain {
+    hub: HubProcess,
+    client: Client,
+    node: StandIn,
+    node_id: String,
+    key: String,
+    thread: String,
+    tid: ThreadId,
+    again: StartTurn,
+}
+
+/// A turn that wrote and then failed with `error`, and its run again, sent
+/// to its node, which never takes it.
+async fn run_again_after(scratch: &Scratch, error: &str) -> RunAgain {
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_LEAST_MS", "100")]);
     let mut client = hub.client();
     client.harness("a-harness");
     let (node_id, key) = hub.pair("the laptop");
@@ -62,9 +73,29 @@ async fn told_again_after_a_restart(name: &str, error: &str, reason: &str, fault
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Working on it"))).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 3, failed))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, 3)).await;
-
-    // The run again is sent; the node never takes it, and the hub restarts.
     let again = a_turn(&mut node).await;
+    RunAgain { hub, client, node, node_id, key, thread, tid, again }
+}
+
+/// The carry-on begins on its node, and ends well.
+async fn ends_well(client: &mut Client, node: &mut StandIn, thread: &str, tid: &ThreadId, carried: &StartTurn) {
+    node.applied(&carried.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(tid, 4, started()))).await;
+    node.send(&NodeFrame::Entry(mark_piece(tid, 5, ended(TurnOutcome::Completed)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, tid, 5)).await;
+    let row = wait("the turn's end", QUICK, || {
+        let (row, _) = client.thread(thread);
+        (row["state"] != "running").then_some(row)
+    });
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+}
+
+/// A turn that wrote and then failed with `error` runs again, told `fault`
+/// (its cut's reason says `reason`); the hub restarts before the node begins
+/// it, and tells it the same again, under the same id. Then it ends well.
+async fn told_again_after_a_restart(name: &str, error: &str, reason: &str, fault: &str) {
+    let scratch = Scratch::new(name);
+    let RunAgain { mut hub, mut client, node, node_id, key, thread, tid, again } = run_again_after(&scratch, error).await;
     assert!(carries_on(&again, fault), "{:?}", again.message.text);
     let events = client.events();
     let ends = events_of(&events, "thread.turn_ended", &thread);
@@ -80,16 +111,7 @@ async fn told_again_after_a_restart(name: &str, error: &str, reason: &str, fault
     assert_eq!(carried.message.id, again.message.id, "the carry-on restored under its own id");
     assert_eq!(carried.message.text, again.message.text, "told the same");
     assert!(carries_on(&carried, fault), "{:?}", carried.message.text);
-
-    node.applied(&carried.id).await;
-    node.send(&NodeFrame::Entry(mark_piece(&tid, 4, started()))).await;
-    node.send(&NodeFrame::Entry(mark_piece(&tid, 5, ended(TurnOutcome::Completed)))).await;
-    node.until("the end, acknowledged", |frame| acked(frame, &tid, 5)).await;
-    let row = wait("the turn's end", QUICK, || {
-        let (row, _) = client.thread(&thread);
-        (row["state"] != "running").then_some(row)
-    });
-    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    ends_well(&mut client, &mut node, &thread, &tid, &carried).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -105,4 +127,34 @@ async fn a_restart_before_a_lapsed_leases_run_again_began_tells_it_the_same() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_before_a_failed_mcp_servers_run_again_began_tells_it_the_same() {
     told_again_after_a_restart("resume-kind-mcp", MCP, "an MCP server failed to start (", "an MCP server failed to start").await;
+}
+
+/// The kind kept on disk is what a restarted hub tells its turn by, never its
+/// end's words read again: with the kind changed while the hub is down, on an
+/// end whose words alone say its provider, it is told the kind kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_tells_the_kind_kept_on_disk_never_its_errors_words_again() {
+    let scratch = Scratch::new("resume-kind-kept");
+    let RunAgain { mut hub, client, node, node_id, key, thread, tid, again } = run_again_after(&scratch, "502 Bad Gateway").await;
+    assert!(again.message.text.contains("its model's provider hit a passing error"), "{:?}", again.message.text);
+    drop(client);
+    drop(node);
+    hub.stop();
+
+    let db = rusqlite::Connection::open(hub.data.join("transcripts.db")).unwrap();
+    let kept: String = db.query_row("SELECT resumed FROM thread WHERE thread = ?1", [tid.as_str()], |row| row.get(0)).unwrap();
+    let mut kept: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["kind"], "provider", "{kept}");
+    kept["kind"] = json!("mcp_init");
+    let updated = db.execute("UPDATE thread SET resumed = ?1 WHERE thread = ?2", [kept.to_string().as_str(), tid.as_str()]).unwrap();
+    assert_eq!(updated, 1, "the kind kept, changed");
+    drop(db);
+
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let carried = a_turn(&mut node).await;
+    assert_eq!(carried.message.id, again.message.id, "the carry-on restored under its own id");
+    assert!(carries_on(&carried, "an MCP server failed to start"), "{:?}", carried.message.text);
+    ends_well(&mut client, &mut node, &thread, &tid, &carried).await;
 }

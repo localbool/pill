@@ -1647,6 +1647,10 @@ fn queued_sent_id(thread: &ThreadId, turn: Option<&str>, message: &str) -> Strin
     }
 }
 
+/// Why a turn someone stopped while it waited to run again after a passing
+/// fault ([`Runner::resume_after`]) is ended.
+pub(super) const RESUME_STOPPED: &str = "it was stopped while it waited to run again after a passing fault";
+
 /// The record's id for the end of a turn stopped while it waited to run
 /// again ([`Runner::resume_after`]): named for that turn, so it never takes
 /// the id an end its node wrote is told under (`turn-ended:{thread}:{seq}`,
@@ -3469,7 +3473,7 @@ impl Runner {
                     self.end_turn(&thread, format!("turn-ended:{thread}:rewind-stop:{}", event.seq), HowEnded::Interrupted, Some(why.into())).await;
                 }
                 (EventKind::ThreadInterruptAsked, Some(thread)) if self.resume_after.contains_key(&thread) => {
-                    // Run again after a passing provider fault and waiting
+                    // Run again after a passing fault and waiting
                     // to be handed to its node (B69): nothing runs there,
                     // so the stop ends the turn here, and what it would
                     // have been run again with goes too, so it does not
@@ -3493,7 +3497,7 @@ impl Runner {
                         self.stop_drops_put_back(&thread, head, turn).await;
                     }
                     self.drain_kept(&thread).await;
-                    let why = "it was stopped while it waited to run again after a passing provider error";
+                    let why = RESUME_STOPPED;
                     // Ended under an id of this turn's own, never the one
                     // its node's last end is told under
                     // (`turn-ended:{thread}:{seq}`): a cut that left no end

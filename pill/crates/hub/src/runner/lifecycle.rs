@@ -70,9 +70,9 @@ pub(crate) fn harness_output_read(transcripts: &Transcripts, thread: &ThreadId, 
 /// provider error: <its words>`.
 pub(super) const STREAMED_ERROR: &str = " ended the turn on a provider error: ";
 
-/// Why a run again after a passing provider fault is let go, its worker's
+/// Why a run again after a passing fault is let go, its worker's
 /// claims settled while it waited ([`Runner::fence_resumed`]).
-pub(super) const RESUME_FENCED: &str = "its item's claim was settled or taken back while it waited to run again after a passing provider error, so it is not run again";
+pub(super) const RESUME_FENCED: &str = "its item's claim was settled or taken back while it waited to run again after a passing fault, so it is not run again";
 
 /// Why a pickup kept for its node or the hub to come back is let go, its
 /// worker's claims settled while it waited ([`Runner::fence_pickup`]).
@@ -2250,7 +2250,7 @@ impl Runner {
         self.resume_epochs.remove(thread);
     }
 
-    /// A turn run again after a passing provider fault, still waiting to be
+    /// A turn run again after a passing fault, still waiting to be
     /// handed to its node, whose worker's claims all settled or were taken
     /// back meanwhile: nothing runs on its node, so its turn ends here, and
     /// what it would have been run again with goes too. The message its
@@ -3944,13 +3944,6 @@ impl Runner {
             // out: the message is kept for the watch.
             let watched = self.keeps_watched(&row.id, view.error.as_deref()).await;
             self.give_back_unread(&row.id, &format!("{}:reconciled", view.ended_seq), watched).await;
-            // Failed on a passing provider fault, and the record
-            // never told (B69): run again as it would have been,
-            // from the count kept on disk, so a restart gives it
-            // no fresh budget. Only an end of the turn running
-            // now: its message was the last one handed, and the
-            // record does not hold this very failure as its last
-            // turn's end already.
             // A sign-in's run once more run again so (or picked
             // up again after a crash, or cut, below) stays that,
             // with its count, read before the run again
@@ -3959,7 +3952,34 @@ impl Runner {
             // wrote first (B110, Review 1 P2-2).
             let was_again = signed_in_again_runs(self.signed_in_again.get(&row.id), row.turn.as_ref(), row.last_turn.as_ref());
             let runs = signin_runs_known(was_again, self.signin_runs.get(&row.id).copied(), row.last_turn.as_ref());
-            if let Some(error) = unhandled_transient_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            // Refused a sign-in through Pill's own gateway while
+            // the hub was away (its restart, most often): run
+            // again from the same count kept on disk, as when
+            // its end is told, never failed at once. First, as
+            // there ([`Runner::take_mark`]): whatever passing words
+            // come with it, it is the gateway's, and one past its
+            // count is taken up as nothing else below.
+            let gateway_auth = match unhandled_gateway_auth_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+                Some(error) if self.thread_uses_gateway(&row.id, Some(row)).await => Some(error),
+                _ => None,
+            };
+            if let Some(error) = gateway_auth {
+                if self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::GatewayAuth).await {
+                    if was_again {
+                        self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
+                    }
+                    return true;
+                }
+            }
+            let other_fault = gateway_auth.is_none() && !probe_failed;
+            // Failed on a passing provider fault, and the record
+            // never told (B69): run again as it would have been,
+            // from the count kept on disk, so a restart gives it
+            // no fresh budget. Only an end of the turn running
+            // now: its message was the last one handed, and the
+            // record does not hold this very failure as its last
+            // turn's end already.
+            if let Some(error) = unhandled_transient_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::of(error)).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
@@ -3972,7 +3992,7 @@ impl Runner {
             // again at once on the fresh session its engine
             // started, from the same count kept on disk, as when
             // its end is told. Never on any other harness.
-            if let Some(error) = unhandled_file_decode_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            if let Some(error) = unhandled_file_decode_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if file_decode_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) && self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::FileDecode).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
@@ -3983,7 +4003,7 @@ impl Runner {
             // A reply its model's content safety filters blocked,
             // on Antigravity, while the hub was away: run again
             // once, as when its end is told.
-            if let Some(error) = unhandled_content_blocked_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            if let Some(error) = unhandled_content_blocked_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if let Some(kind) = antigravity_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) {
                     if self.resume_transient(&row.id, view.ended_seq, error, None, kind).await {
                         if was_again {
@@ -3996,20 +4016,8 @@ impl Runner {
             // Its harness crashed under it while the hub was
             // away (HC-R2 C4): picked up again as it would have
             // been, from the crash count kept on disk.
-            if let Some(error) = unhandled_crash_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            if let Some(error) = unhandled_crash_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if self.resume_crash(&row.id, view.ended_seq, error, None).await {
-                    if was_again {
-                        self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
-                    }
-                    return true;
-                }
-            }
-            // Refused a sign-in through Pill's own gateway while
-            // the hub was away (its restart, most often): run
-            // again from the same count kept on disk, as when
-            // its end is told, never failed at once.
-            if let Some(error) = unhandled_gateway_auth_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
-                if self.thread_uses_gateway(&row.id, Some(row)).await && self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::GatewayAuth).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                     }
@@ -4337,8 +4345,9 @@ impl Runner {
                     self.clear_steered(&row.id, &format!("{AGAIN}{}", view.ended_seq));
                     // Taken up after a crash or a cut (HC-R2), it is
                     // told to pick up as it was.
-                    let crashed = view.outcome == Some(TurnOutcome::Interrupted) || view.error.as_deref().is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error));
-                    let kind = reconcile_resume_kind(view.resumed.and_then(|kept| kept.kind), view.error.as_deref());
+                    let kept_kind = view.resumed.and_then(|kept| kept.kind);
+                    let crashed = reconcile_carry_on_is_crash(view.outcome, kept_kind, view.error.as_deref());
+                    let kind = reconcile_resume_kind(kept_kind, view.error.as_deref());
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
                     let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
                     self.again.insert(row.id.clone(), message);
@@ -5862,6 +5871,18 @@ pub(super) fn reconcile_resume_kind(kept_kind: Option<ResumeKind>, error: Option
         Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
         _ => ResumeKind::Provider,
     }
+}
+
+/// Whether a thread's turn, its carry-on lost with a restart, was taken up
+/// after a cut or a crash ([`Runner::resume_crash`]), and so is told to pick
+/// up ([`Config::carry_on`]), not what it was run again for
+/// ([`reconcile_resume_kind`]). A cut always was. A crash keeps no kind with
+/// its end ([`crash_step`]): one kept with a kind (`kept_kind`) was run again
+/// for that, whatever its `error` says; with none, its error is read, as its
+/// end was when it was told.
+pub(super) fn reconcile_carry_on_is_crash(outcome: Option<TurnOutcome>, kept_kind: Option<ResumeKind>, error: Option<&str>) -> bool {
+    outcome == Some(TurnOutcome::Interrupted)
+        || (kept_kind.is_none() && error.is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error)))
 }
 
 /// What is kept on disk for a run again after a passing fault, the

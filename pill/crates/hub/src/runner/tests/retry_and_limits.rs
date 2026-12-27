@@ -5695,6 +5695,40 @@ fn a_run_again_lost_with_a_restart_is_told_as_the_kind_it_was_kept_as() {
     }
 }
 
+/// A run again let go while it waits says so of any passing fault: Pill's
+/// gateway, a lease or an MCP server is never called its provider's.
+#[test]
+fn a_run_again_let_go_while_it_waits_blames_no_provider() {
+    for (why, said) in [(RESUME_FENCED, "claim was settled or taken back"), (RESUME_STOPPED, "stopped while it waited to run again")] {
+        assert!(why.contains(said), "{why}");
+        assert!(!why.to_lowercase().contains("provider"), "{why}");
+    }
+}
+
+/// A carry-on lost with a restart is told to pick up after a cut, always,
+/// and after a crash only where its end was kept with no kind: one run again
+/// for a passing fault stays that, though its words read as a crash.
+#[test]
+fn a_lost_carry_on_is_a_crashs_only_with_no_kind_kept() {
+    const CRASH: &str = "killed by signal 9";
+    const PASSING: &str = "502 Bad Gateway";
+    const UNDECODED: &str = "Antigravity ended the turn on a provider error: The provided file is malformed or corrupted and could not be decoded.";
+    const BLOCKED: &str = "content_blocked: Antigravity ended the turn on a provider error: the reply was blocked";
+    assert!(is_unplanned_crash(CRASH) && transient_resume(PASSING) && file_decode_refusal(UNDECODED) && content_blocked(BLOCKED));
+    let failed = Some(TurnOutcome::Failed);
+    for kind in [ResumeKind::Provider, ResumeKind::GatewayAuth, ResumeKind::LeaseExpired, ResumeKind::McpInit, ResumeKind::Silence] {
+        for error in [None, Some(CRASH), Some(PASSING)] {
+            assert!(reconcile_carry_on_is_crash(Some(TurnOutcome::Interrupted), Some(kind), error), "cut: {kind:?} {error:?}");
+            assert!(!reconcile_carry_on_is_crash(failed, Some(kind), error), "kept as {kind:?}: {error:?}");
+        }
+    }
+    assert!(reconcile_carry_on_is_crash(Some(TurnOutcome::Interrupted), None, None), "a cut");
+    assert!(reconcile_carry_on_is_crash(failed, None, Some(CRASH)), "a crash");
+    for error in [None, Some(PASSING), Some(UNDECODED), Some(BLOCKED), Some("something else")] {
+        assert!(!reconcile_carry_on_is_crash(failed, None, error), "{error:?}");
+    }
+}
+
 /// A crash run again from its own end forgets what an earlier end was run
 /// again for; one taken up through its own paths leaves that end, and what
 /// it was run again for, as they were.
