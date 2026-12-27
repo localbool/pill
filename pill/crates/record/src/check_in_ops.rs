@@ -23,7 +23,7 @@ use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use serde_json::json;
 
-use crate::check_in::{claimed_at, cut, flat, hold_seen, lane_entries, lane_loads_of, project_named, seen_holds, span, stale_floor, words, AskSight, BehindSight, Line};
+use crate::check_in::{claimed_at, cut, fitted, flat, hold_seen, lane_entries, lane_loads_of, project_named, seen_holds, span, stale_floor, AskSight, BehindSight, Line};
 use crate::ctx::{self, invalid, not_allowed, Ctx, Stop, R};
 use crate::hub::{self, Mark, WorkerStart};
 use crate::may;
@@ -433,7 +433,9 @@ fn hold_role(ctx: &Ctx, project: &ProjectId, role: &RoleId) -> R<Option<Role>> {
 
 /// `item.batch`: the member, or the project's own Hive. Each item is
 /// checked and done on its own, in its own savepoint: a refused item
-/// changes nothing and never undoes another.
+/// changes nothing and never undoes another. A hold's words over their
+/// bound are cut at a word and an `auto_dispatch` the action has no use
+/// for is ignored, each said in `warnings`, never the batch refused.
 pub(crate) fn batch(ctx: &mut Ctx, a: &ItemBatch) -> R<Output> {
     let project = project_named(ctx, a.project.as_ref())?;
     if !member_or_hive(ctx, &project)? {
@@ -462,8 +464,10 @@ pub(crate) fn batch(ctx: &mut Ctx, a: &ItemBatch) -> R<Output> {
     if a.action != BatchAction::Hold && (a.reason.is_some() || a.recheck_condition.is_some()) {
         return invalid("`reason` and `recheck_condition` are for `hold`");
     }
-    if !matches!(a.action, BatchAction::Hold | BatchAction::Reclaim) && a.auto_dispatch.is_some() {
-        return invalid("`auto_dispatch` is for `hold` and `reclaim`");
+    let mut warnings: Vec<String> = Vec::new();
+    // `false` asks for what these actions do anyway: nothing to say.
+    if !matches!(a.action, BatchAction::Hold | BatchAction::Reclaim) && a.auto_dispatch == Some(true) {
+        warnings.push(format!("`auto_dispatch` ignored: it is for `hold` and `reclaim`, not `{}`", a.action.as_str()));
     }
     if a.action != BatchAction::Dispatch && (a.lease_ms.is_some() || a.prompt.is_some() || a.target.is_some()) {
         return invalid("`lease_ms`, `prompt` and `target` are for `dispatch`");
@@ -477,7 +481,16 @@ pub(crate) fn batch(ctx: &mut Ctx, a: &ItemBatch) -> R<Output> {
         return invalid("`role` is for `dispatch` and `hold`");
     }
     let hold_words = match (&a.reason, &a.recheck_condition) {
-        (Some(reason), Some(recheck)) => Some((words("`reason`", reason, CHECK_IN_HOLD_WORDS_MOST)?, words("`recheck_condition`", recheck, CHECK_IN_HOLD_WORDS_MOST)?)),
+        (Some(reason), Some(recheck)) => {
+            let mut fit = |name: &str, text: &str| -> R<String> {
+                let (text, cut) = fitted(&format!("`{name}`"), || name.to_owned(), text, CHECK_IN_HOLD_WORDS_MOST)?;
+                if let Some(cut) = cut {
+                    warnings.push(format!("`{}` cut from {} to {} characters (at most {CHECK_IN_HOLD_WORDS_MOST})", cut.path, cut.was, cut.now));
+                }
+                Ok(text)
+            };
+            Some((fit("reason", reason)?, fit("recheck_condition", recheck)?))
+        }
         (None, None) => None,
         _ => return invalid("a hold kept in the ledger names both `reason` and `recheck_condition`"),
     };
@@ -544,7 +557,7 @@ pub(crate) fn batch(ctx: &mut Ctx, a: &ItemBatch) -> R<Output> {
     pass.finish(ctx, &project.id)?;
     let succeeded = u32::try_from(results.iter().filter(|r| r.ok).count()).unwrap_or(u32::MAX);
     let attempted = u32::try_from(results.len()).unwrap_or(u32::MAX);
-    Ok(Output::Batched { action: a.action.as_str().to_owned(), attempted, succeeded, failed: attempted - succeeded, results })
+    Ok(Output::Batched { action: a.action.as_str().to_owned(), attempted, succeeded, failed: attempted - succeeded, results, warnings })
 }
 
 /// What one batch carries from item to item: what is under way (counted up

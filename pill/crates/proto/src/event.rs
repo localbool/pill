@@ -1595,13 +1595,15 @@ pub enum Output {
         skipped: Vec<LedgerSkipped>,
     },
     /// What `item.batch` did, item by item: a refused item never undoes
-    /// another.
+    /// another. `warnings`: what of the call was cut to fit or ignored.
     Batched {
         action: String,
         attempted: u32,
         succeeded: u32,
         failed: u32,
         results: Vec<BatchResult>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// A picture was uploaded: where the hub keeps it, for an icon.
     Picture {

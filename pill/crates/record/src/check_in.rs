@@ -4842,21 +4842,9 @@ pub(crate) fn project_named(ctx: &Ctx, named: Option<&ProjectId>) -> R<Project> 
     ctx.need(id.as_str())
 }
 
-/// Trimmed words, refused empty or past `most` characters.
-pub(crate) fn words(what: &str, text: &str, most: usize) -> R<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return invalid(format!("{what} is empty: name it"));
-    }
-    if text.chars().count() > most {
-        return invalid(format!("{what} is over {most} characters"));
-    }
-    Ok(text.to_owned())
-}
-
 /// Trimmed words, refused empty; past `most` characters cut at a word
 /// (ending in `…`), with what was cut said for the caller at `path`.
-fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most: usize) -> R<(String, Option<LedgerAdjusted>)> {
+pub(crate) fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most: usize) -> R<(String, Option<LedgerAdjusted>)> {
     let text = text.trim();
     if text.is_empty() {
         return invalid(format!("{what} is empty: name it"));
