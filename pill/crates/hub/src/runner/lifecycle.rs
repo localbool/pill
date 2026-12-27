@@ -1,7 +1,7 @@
 //! A turn's marks and life: ends, requeues, resumes, stale and quiet turns, reconcile.
 
 use super::*;
-use crate::transcripts::PendingRecovery;
+use crate::transcripts::{HandoffLook, HandoffLooked, PendingRecovery};
 
 /// How a turn ended, as the record says it.
 pub(crate) fn how_of(outcome: TurnOutcome) -> HowEnded {
@@ -1743,23 +1743,150 @@ impl Runner {
     }
 
     /// The handoff entries an earlier run of the hub left running for the
-    /// idle threads `node` holds, closed as soon as it is back (NH-2 R1
-    /// minor #13), each thread once per run of the hub: never one with a
-    /// handoff of this run pending, or a turn running.
-    pub(super) async fn sweep_idle_orphan_handoffs(&mut self, node: &NodeId) {
-        let idle: Vec<ThreadId> = self
-            .transcripts
-            .threads_on(node)
+    /// idle threads `node` holds, closed soon after it is back on `conn`
+    /// (NH-2 R1 minor #13), each thread once per run of the hub: never one
+    /// with a handoff of this run pending, or a turn running.
+    ///
+    /// Only which threads is worked out here. They are read off the loop, a
+    /// slice at a time and one slice at once whichever nodes are back (a
+    /// node may hold thousands, each read a wait on the disk), and what is
+    /// found is taken a slice at a time too
+    /// ([`Runner::on_orphan_handoffs_swept`]). One sweep a node: this one
+    /// takes over from any still under way, which stops.
+    pub(super) fn sweep_idle_orphan_handoffs(&mut self, node: &NodeId, conn: u64) {
+        self.chunked.orphan_sweeps.remove(node);
+        if self.outbox.connection(node) != Some(conn) {
+            return;
+        }
+        let held = self.transcripts.threads_on(node);
+        self.read_for_orphan_handoffs(node, conn, held, 0);
+    }
+
+    /// Reads those of `held` that are idle and written to since they were
+    /// last swept, off the loop, for a sweep of `node` on `conn`: its first
+    /// read (`again` 0), or its `again`th more of those that moved while
+    /// they were read, which waits a little for what they write to be kept.
+    fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32) {
+        let mut idle: Vec<_> = held
             .into_iter()
             // Idle as the node and the transcript say too (Review 1 P2-10):
             // after a restart of the hub nothing is busy here yet, and a
             // handoff's turn still running there is never settled failed.
             .filter(|(thread, view)| sweeps_as_idle(view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)))
-            .map(|(thread, _)| thread)
+            // Read only where what is found could be said now.
+            .filter(|(_, view)| self.orphans_said_on(view).is_some())
+            // Nothing written since a sweep found none open: never read.
+            .filter_map(|(thread, view)| HandoffLook::of(&thread, &view).map(|look| (view.last_at, look)))
             .collect();
-        for thread in idle {
-            Box::pin(self.sweep_orphan_handoffs(&thread, None)).await;
+        if idle.is_empty() {
+            return;
         }
+        // What was used last is what someone is likeliest to look at.
+        idle.sort_by_key(|(last_at, _)| std::cmp::Reverse(*last_at));
+        let looks: Vec<HandoffLook> = idle.into_iter().map(|(_, look)| look).collect();
+        let generation = self.next_generation();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (transcripts, tx, reader, stopped, on) = (self.transcripts.clone(), self.tx.clone(), self.chunked.orphan_reader.clone(), stop.clone(), node.clone());
+        let task = tokio::spawn(async move {
+            if again > 0 {
+                tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
+            }
+            let slices = looks.len().div_ceil(ORPHAN_SLICE);
+            for (n, slice) in looks.chunks(ORPHAN_SLICE).enumerate() {
+                let turn = reader.clone().lock_owned().await;
+                let (transcripts, stopped, slice) = (transcripts.clone(), stopped.clone(), slice.to_vec());
+                #[cfg(test)]
+                let gated = on.clone();
+                // Its turn at reading goes with the read, not with this
+                // task: a sweep stopped mid-read has the next one wait for
+                // that read to end, never read beside it.
+                let looked = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    let looked = transcripts.orphan_handoffs(&slice, || stopped.load(std::sync::atomic::Ordering::Relaxed));
+                    #[cfg(test)]
+                    super::dispatch::prep_gate::pass_orphans(&gated);
+                    looked
+                })
+                .await
+                .unwrap_or_default();
+                if tx.send(Msg::OrphanHandoffsSwept { node: on.clone(), conn, generation, looked, last: n + 1 == slices }).is_err() {
+                    return;
+                }
+            }
+        });
+        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, moved: Vec::new(), again, stop, task: task.abort_handle() });
+    }
+
+    /// Where what a sweep finds left running in a thread is said: the
+    /// sandbox link it runs over now, else its node, while that is
+    /// connected and takes the hub's handoffs.
+    fn orphans_said_on(&self, view: &ThreadView) -> Option<(NodeId, Link)> {
+        let on = view.link.clone().or_else(|| view.node.clone())?;
+        let link = self.outbox.link(&on).filter(|(_, speaks)| speaks.cross_harness)?;
+        Some((on, link))
+    }
+
+    /// A slice of `node`'s idle threads was read
+    /// ([`Runner::sweep_idle_orphan_handoffs`]): what each left running is
+    /// closed, if the sweep is still the node's own on its present
+    /// connection, and the thread is still idle and as it was read. One
+    /// that began a turn since is its turn's to sweep. One only written to
+    /// since, or whose pieces still wait to be written where something was
+    /// found, is read again after this sweep, and it alone: what was found
+    /// may say failed of a handoff that has got somewhere by now. At most
+    /// [`ORPHAN_AGAIN_MOST`] times, so one that never stands still holds up
+    /// nothing: it is left to its turn's end, or its node's next connection.
+    pub(super) fn on_orphan_handoffs_swept(&mut self, node: &NodeId, conn: u64, generation: u64, looked: Vec<HandoffLooked>, last: bool) {
+        if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
+            return;
+        }
+        if self.outbox.connection(node) != Some(conn) {
+            self.chunked.orphan_sweeps.remove(node);
+            return;
+        }
+        let mut moved = Vec::new();
+        for HandoffLooked { thread, through, open } in looked {
+            let Some(view) = self.transcripts.view(&thread).filter(|view| view.held_by(node)) else { continue };
+            if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
+                continue;
+            }
+            if view.last_seq != through || (!open.is_empty() && self.transcripts.unwritten(&thread)) {
+                moved.push(thread);
+                continue;
+            }
+            let Some((on, link)) = self.orphans_said_on(&view) else { continue };
+            if open.is_empty() {
+                self.transcripts.set(&thread, Meta::HandoffSwept(through));
+            }
+            self.settle_orphan_handoffs(&thread, &on, link, false, open);
+        }
+        let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) else { return };
+        sweep.moved.append(&mut moved);
+        if !last {
+            return;
+        }
+        let (moved, again) = (std::mem::take(&mut sweep.moved), sweep.again + 1);
+        self.chunked.orphan_sweeps.remove(node);
+        if again <= ORPHAN_AGAIN_MOST {
+            let held = moved.into_iter().filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view))).collect();
+            self.read_for_orphan_handoffs(node, conn, held, again);
+        }
+    }
+
+    /// Stops each sweep for handoffs left running whose node is no longer
+    /// on the connection it was asked for: a hub that drains to stop closes
+    /// them all with no word of each ([`Msg::NodeDown`]).
+    pub(super) fn stop_orphan_sweeps_cut_off(&mut self) {
+        let outbox = &self.outbox;
+        self.chunked.orphan_sweeps.retain(|node, sweep| outbox.connection(node) == Some(sweep.conn));
+    }
+
+    /// Whether handoffs left running are being looked for in the threads of
+    /// a node still on the connection it was asked for: `hub.settle()`
+    /// waits for it. Never for a node gone since, as each is while a hub
+    /// drains to stop.
+    pub(super) fn orphan_sweep_in_flight(&self) -> bool {
+        self.chunked.orphan_sweeps.iter().any(|(node, sweep)| self.outbox.connection(node) == Some(sweep.conn))
     }
 
     /// A turn cut to run again (a refused sign-in, a passing fault) settles
@@ -4602,6 +4729,41 @@ pub(crate) struct StaleSweepWork {
     pub step_queued: bool,
 }
 
+/// How many threads are read at once, with one reader, for handoff entries
+/// left running ([`Runner::sweep_idle_orphan_handoffs`]).
+pub(super) const ORPHAN_SLICE: usize = 64;
+
+/// How many times more a sweep reads the threads that moved while it read
+/// them ([`Runner::on_orphan_handoffs_swept`]).
+pub(super) const ORPHAN_AGAIN_MOST: u32 = 2;
+
+/// How long it waits before the first of those, and as much longer before
+/// each after it: past what a write waits to be kept with others
+/// ([`crate::Config::group_ms`]).
+const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
+/// A node's idle threads being read, off the loop, for handoff entries left
+/// running ([`Runner::sweep_idle_orphan_handoffs`]). Dropped, it stops:
+/// before its next thread, where it is reading.
+#[derive(Debug)]
+pub(crate) struct OrphanSweep {
+    pub generation: u64,
+    pub conn: u64,
+    /// The threads it read that were written to since: read again after.
+    pub moved: Vec<ThreadId>,
+    /// How many times such threads were read again before this read.
+    pub again: u32,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for OrphanSweep {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.task.abort();
+    }
+}
+
 /// What the loop has under way a slice at a time, between its messages.
 #[derive(Debug, Default)]
 pub(crate) struct Chunked {
@@ -4609,6 +4771,10 @@ pub(crate) struct Chunked {
     pub generation: u64,
     pub reconcile: Option<ReconcileWork>,
     pub sweep: Option<StaleSweepWork>,
+    /// Each node's sweep for handoffs left running, and whose turn it is to
+    /// read among them: one slice at once.
+    pub orphan_sweeps: HashMap<NodeId, OrphanSweep>,
+    pub orphan_reader: Arc<tokio::sync::Mutex<()>>,
     /// Threads looked at by reconciles taken a slice at a time, and by
     /// stale sweeps, since the hub started: what tests and diagnostics count.
     pub reconciled: u64,
@@ -4658,6 +4824,10 @@ pub struct ChunkedProbe {
     pub sweep_skipped: u64,
     pub tails_ran: Vec<(NodeId, u64, u64)>,
     pub tails_skipped: u64,
+    /// The nodes whose handoffs left running are being looked for, and the
+    /// threads swept for them.
+    pub orphan_sweeps: Vec<(NodeId, u64)>,
+    pub handoffs_swept: std::collections::HashSet<ThreadId>,
     /// The threads watched as handed over (`STALE` among them).
     pub handed_over: Vec<ThreadId>,
     pub seen_rev: pill_proto::Revision,
@@ -4912,11 +5082,11 @@ impl Runner {
         sub.switch("msg:node_up:sources");
         Box::pin(self.sources_of(&node)).await;
         // A handoff entry an earlier run of the hub left running for an
-        // idle thread of it is closed now, not at that thread's next
-        // turn's end (NH-2 R1 minor #13).
+        // idle thread of it is closed soon, not at that thread's next
+        // turn's end (NH-2 R1 minor #13): looked for off this loop.
         if tail.cross_harness {
             sub.switch("msg:node_up:orphan_handoffs");
-            Box::pin(self.sweep_idle_orphan_handoffs(&node)).await;
+            self.sweep_idle_orphan_handoffs(&node, tail.conn);
         }
         drop(sub);
         let took = began.elapsed();
@@ -5130,6 +5300,8 @@ impl Runner {
             sweep_skipped: self.chunked.sweep_skipped,
             tails_ran: self.chunked.tails_ran.clone(),
             tails_skipped: self.chunked.tails_skipped,
+            orphan_sweeps: self.chunked.orphan_sweeps.iter().map(|(node, sweep)| (node.clone(), sweep.conn)).collect(),
+            handoffs_swept: self.handoffs_swept.clone(),
             handed_over: self.handed_over.keys().cloned().collect(),
             seen_rev: self.seen_rev,
         }

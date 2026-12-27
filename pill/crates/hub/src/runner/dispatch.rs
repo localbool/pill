@@ -824,6 +824,16 @@ pub(crate) mod prep_gate {
     pub(super) fn pass_pulse(thread: &pill_proto::ThreadId) {
         pass_named(&format!("pulse:{thread}"));
     }
+
+    /// Holds each slice of `node`'s threads looked at for handoffs left
+    /// running ([`super::Runner::sweep_idle_orphan_handoffs`]), once read.
+    pub(crate) fn hold_orphans(node: &pill_proto::NodeId) -> Held {
+        hold_named(format!("orphans:{node}"))
+    }
+
+    pub(crate) fn pass_orphans(node: &pill_proto::NodeId) {
+        pass_named(&format!("orphans:{node}"));
+    }
 }
 
 /// A handoff entry frame's number in this run of the hub: two said in the
@@ -5937,8 +5947,10 @@ impl Runner {
     /// said on the sandbox link it runs over now, else its node. Once per
     /// thread in a run of the hub, and only once said: with its node away,
     /// or its transcript unread, it is looked at again at a later turn's
-    /// end. A cheap look first ([`crate::transcripts::Transcripts::has_open_handoff`]),
-    /// so a thread that never moved harness is never read for it. `handing`:
+    /// end. Only what it wrote since it was last found with none open is
+    /// looked at ([`crate::transcripts::HandoffLook::of`]), and cheaply
+    /// first, so a thread that never moved harness is never read whole for
+    /// it; found with none open again, that is kept. `handing`:
     /// as a turn is handed on that connection of its node's, said on it
     /// alone.
     pub(super) async fn sweep_orphan_handoffs(&mut self, thread: &ThreadId, handing: Option<(&NodeId, Link)>) {
@@ -5946,17 +5958,23 @@ impl Runner {
         let Some(node) = view.link.clone().or_else(|| view.node.clone()) else { return };
         let pinned = handing.filter(|(on, _)| **on == node).map(|(_, link)| link);
         let Some(link) = pinned.or_else(|| self.outbox.link(&node)).filter(|(_, speaks)| speaks.cross_harness) else { return };
-        let (transcripts, id, after) = (self.transcripts.clone(), thread.clone(), view.last_seq.saturating_sub(2_000));
-        let open = tokio::task::spawn_blocking(move || -> Result<Vec<(u64, pill_proto::transcript::EntryBody)>, String> {
-            if !transcripts.has_open_handoff(&id, after)? {
-                return Ok(Vec::new());
+        // Written nothing since it was found with none open: nothing to read.
+        let mut open = Vec::new();
+        if let Some(look) = crate::transcripts::HandoffLook::of(thread, &view) {
+            let transcripts = self.transcripts.clone();
+            let looked = tokio::task::spawn_blocking(move || transcripts.orphan_handoffs(&[look], || false)).await.unwrap_or_default();
+            let Some(looked) = looked.into_iter().next() else { return };
+            open = looked.open;
+            if open.is_empty() && self.transcripts.view(thread).is_some_and(|view| view.last_seq == looked.through) {
+                self.transcripts.set(thread, Meta::HandoffSwept(looked.through));
             }
-            transcripts.read(&id, after, 2_000, false).map(|pieces| crate::handoff::orphans(&pieces))
-        })
-        .await
-        .map_err(|err| err.to_string())
-        .and_then(|open| open);
-        let Ok(open) = open else { return };
+        }
+        self.settle_orphan_handoffs(thread, &node, link, pinned.is_some(), open);
+    }
+
+    /// What a sweep of `thread` found still running (`open`, each settled by
+    /// what came after it) is said so on `node`, and the thread is swept.
+    pub(super) fn settle_orphan_handoffs(&mut self, thread: &ThreadId, node: &NodeId, link: Link, pinned: bool, open: Vec<(u64, pill_proto::transcript::EntryBody)>) {
         self.handoffs_swept.insert(thread.clone());
         // One settled done gave its fresh session the projected history: a
         // same-harness handoff's debt is paid (NH-2 R2 note #3).
@@ -5965,7 +5983,7 @@ impl Runner {
             self.transcripts.set(thread, Meta::HandoffOwed(false));
         }
         for (generation, settled) in open {
-            self.say_handoff(&node, link, pinned.is_some(), thread, &format!("handoff:{generation}"), false, settled);
+            self.say_handoff(node, link, pinned, thread, &format!("handoff:{generation}"), false, settled);
         }
     }
 

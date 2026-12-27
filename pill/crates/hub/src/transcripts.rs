@@ -227,6 +227,11 @@ pub struct ThreadView {
     /// projected history again whatever its session now says it used
     /// ([`crate::handoff::shrinks`]). Kept on disk.
     pub handoff_owed: bool,
+    /// The last piece a sweep for handoff entries left running
+    /// ([`Transcripts::orphan_handoffs`]) found none open through: a thread
+    /// with nothing written since is never read for them again, whatever
+    /// restarts. Kept on disk.
+    pub handoff_swept: u64,
     /// Where its last turn was handed and taken: a machine, or a cloud
     /// sandbox's link. The harness session there is the one that holds its
     /// conversation, so a turn placed anywhere else is handed it whole
@@ -499,6 +504,8 @@ pub enum Meta {
     PendingRecovery(Option<Box<PendingRecovery>>),
     /// [`ThreadView::handoff_owed`].
     HandoffOwed(bool),
+    /// [`ThreadView::handoff_swept`]: only ever raised.
+    HandoffSwept(u64),
     /// [`ThreadView::last_host`]: its turn was taken there.
     LastHost(Host),
     /// [`ThreadView::rotation_sent`].
@@ -1553,6 +1560,7 @@ CREATE TABLE IF NOT EXISTS thread (\
     fork_carry INTEGER NOT NULL DEFAULT 0,\
     rotation_sent TEXT NOT NULL DEFAULT '',\
     sent_to_vm TEXT NOT NULL DEFAULT '',\
+    handoff_swept INTEGER NOT NULL DEFAULT 0,\
     last_line_at INTEGER);\
 CREATE TABLE IF NOT EXISTS piece (\
     t INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,\
@@ -2572,7 +2580,7 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 13] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 14] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2586,6 +2594,7 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 13] = [
     ("fork_carry", "INTEGER NOT NULL DEFAULT 0"),
     ("rotation_sent", "TEXT NOT NULL DEFAULT ''"),
     ("sent_to_vm", "TEXT NOT NULL DEFAULT ''"),
+    ("handoff_swept", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -2825,7 +2834,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -2885,6 +2894,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     ended_how,
                     pending_recovery,
                     handoff_owed: row.get::<_, i64>(27)? != 0,
+                    handoff_swept: row.get::<_, i64>(33)?.max(0) as u64,
                     last_host: Host::from_text(&row.get::<_, String>(28)?),
                     fork_carry: row.get::<_, i64>(29)? != 0,
                     rotation_sent: serde_json::from_str(&row.get::<_, String>(30)?).ok(),
@@ -3538,6 +3548,7 @@ impl Transcripts {
             Meta::UserStopped(turn) => view.user_stopped_turn = turn.as_deref().map(Into::into),
             Meta::PendingRecovery(pending) => view.pending_recovery = pending.clone(),
             Meta::HandoffOwed(owed) => view.handoff_owed = *owed,
+            Meta::HandoffSwept(seq) => view.handoff_swept = view.handoff_swept.max(*seq),
             Meta::LastHost(host) => view.last_host = Some(host.clone()),
             Meta::RotationSent(sent) => view.rotation_sent = sent.clone(),
             Meta::SentToVm(node) => view.sent_to_vm = node.clone().map(Box::new),
@@ -4298,15 +4309,45 @@ impl Transcripts {
     /// so a thread that never moved harness is never read whole for it.
     /// This reads the disk: call it off the async threads.
     pub fn has_open_handoff(&self, thread: &ThreadId, after: u64) -> Result<bool, String> {
-        self.with_reader(|conn| {
-            let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
-                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) AND p.seq > ?2 \
-                       AND json_extract(p.body, '$.entry.kind') = 'handoff' \
-                       AND json_extract(p.body, '$.entry.state') = 'running')";
-            let mut stmt = conn.prepare_cached(sql).map_err(|err| err.to_string())?;
-            let after = after.min(i64::MAX as u64) as i64;
-            stmt.query_row(params![thread.as_str(), after], |row| row.get::<_, bool>(0)).map_err(|err| err.to_string())
-        })
+        self.with_reader(|conn| said_open_handoff(conn, thread, after))
+    }
+
+    /// The handoff entries each of `looks` still shows running
+    /// ([`crate::handoff::orphans`]), read one thread after another with one
+    /// reader: [`Transcripts::has_open_handoff`] first, so only a thread
+    /// that moved harness is read whole. A thread that could not be read is
+    /// left out, never taken for one with none open; so are those left once
+    /// `stopped` says so, asked before a reader is taken and before each.
+    /// This reads the disk: call it off the async threads.
+    pub fn orphan_handoffs(&self, looks: &[HandoffLook], stopped: impl Fn() -> bool) -> Vec<HandoffLooked> {
+        if stopped() {
+            return Vec::new();
+        }
+        let mut looked = Vec::with_capacity(looks.len());
+        let mut unread: Option<(usize, String)> = None;
+        let read = self.with_reader(|conn| {
+            for look in looks {
+                if stopped() {
+                    break;
+                }
+                let open = said_open_handoff(conn, &look.thread, look.after).and_then(|said| match said {
+                    true => read_pieces(conn, &look.thread, look.after, HANDOFF_LOOKBACK as usize, false).map(|pieces| crate::handoff::orphans(&pieces)),
+                    false => Ok(Vec::new()),
+                });
+                match open {
+                    Ok(open) => looked.push(HandoffLooked { thread: look.thread.clone(), through: look.through, open }),
+                    Err(err) => unread.get_or_insert((0, err)).0 += 1,
+                }
+            }
+            Ok(())
+        });
+        if let Err(err) = read {
+            unread = Some((looks.len(), err));
+        }
+        if let Some((threads, err)) = unread {
+            eprintln!("pill-hub: {threads} threads could not be read for handoffs left running, so they are looked at again later: {err}");
+        }
+        looked
     }
 
     /// About how many characters the thread's actions were given and
@@ -5000,6 +5041,53 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
         rows.push(ForkRow { seq, at: piece.at, block, open: piece.open, body, entry: piece.body.entry, beside: piece.beside });
     }
     Ok(ForkPrepared { held: 0, upto, rows, finish })
+}
+
+/// How many of a thread's newest pieces are read for a handoff entry left
+/// running ([`Transcripts::orphan_handoffs`]).
+pub const HANDOFF_LOOKBACK: u64 = 2_000;
+
+/// A thread to look at for handoff entries left running: its pieces after
+/// `after`, its last then `through`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffLook {
+    pub thread: ThreadId,
+    pub after: u64,
+    pub through: u64,
+}
+
+impl HandoffLook {
+    /// `thread` as `view` has it: its newest pieces, none of those a sweep
+    /// found none open through ([`ThreadView::handoff_swept`]). `None` where
+    /// that is all of them: there is nothing to read.
+    pub fn of(thread: &ThreadId, view: &ThreadView) -> Option<HandoffLook> {
+        let through = view.last_seq;
+        (through > view.handoff_swept).then(|| HandoffLook { thread: thread.clone(), after: through.saturating_sub(HANDOFF_LOOKBACK).max(view.handoff_swept), through })
+    }
+}
+
+/// What a [`HandoffLook`] found: the entries still running, each by its
+/// generation and settled ([`crate::handoff::orphans`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandoffLooked {
+    pub thread: ThreadId,
+    pub through: u64,
+    pub open: Vec<(u64, EntryBody)>,
+}
+
+/// [`Transcripts::has_open_handoff`], with a reader held. A body is parsed
+/// only where it holds both words as JSON strings of their own, however it
+/// is spaced: words a message quotes are escaped in it, so nearly every
+/// piece is passed over by its bytes alone.
+fn said_open_handoff(conn: &Connection, thread: &ThreadId, after: u64) -> Result<bool, String> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
+               WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) AND p.seq > ?2 \
+               AND instr(p.body, '\"handoff\"') > 0 AND instr(p.body, '\"running\"') > 0 \
+               AND json_extract(p.body, '$.entry.kind') = 'handoff' \
+               AND json_extract(p.body, '$.entry.state') = 'running')";
+    let mut stmt = conn.prepare_cached(sql).map_err(|err| err.to_string())?;
+    let after = after.min(i64::MAX as u64) as i64;
+    stmt.query_row(params![thread.as_str(), after], |row| row.get::<_, bool>(0)).map_err(|err| err.to_string())
 }
 
 fn read_pieces(conn: &Connection, thread: &ThreadId, after: u64, limit: usize, detail: bool) -> Result<Vec<EntryFrame>, String> {
@@ -6091,6 +6179,7 @@ impl Writer {
                             ("UPDATE thread SET pending_recovery = ?1 WHERE id = ?2", pending.into())
                         }
                         Meta::HandoffOwed(owed) => ("UPDATE thread SET handoff_owed = ?1 WHERE id = ?2", i64::from(*owed).into()),
+                        Meta::HandoffSwept(seq) => ("UPDATE thread SET handoff_swept = MAX(handoff_swept, ?1) WHERE id = ?2", (*seq as i64).into()),
                         Meta::LastHost(host) => ("UPDATE thread SET last_host = ?1 WHERE id = ?2", host.to_text().into()),
                         Meta::RotationSent(sent) => {
                             let sent = sent.as_ref().and_then(|sent| serde_json::to_string(sent).ok()).unwrap_or_default();
@@ -10913,6 +11002,142 @@ mod tests {
         assert!(!store.view(&thread).unwrap().host_changed(&Host::Node(a)));
         assert_eq!(Host::from_text("nonsense"), None);
         assert_eq!(Host::from_text(""), None);
+    }
+
+    fn handoff(thread: &ThreadId, seq: u64, generation: u64, state: Progress) -> EntryFrame {
+        let entry = EntryBody::Handoff {
+            from: crate::handoff::end(Some("m-1"), Some("a-harness"), None),
+            to: crate::handoff::end(Some("m-2"), Some("b-harness"), None),
+            state,
+            carried: Vec::new(),
+            left_out: Vec::new(),
+            mode: None,
+            carried_tokens: None,
+            target_window: None,
+            generation: Some(generation),
+            from_slot: None,
+            to_slot: None,
+        };
+        EntryFrame { entry: Some(entry), ..text(thread, seq, seq, false, "") }
+    }
+
+    /// The look for a handoff said running passes over by its bytes alone a
+    /// piece that does not hold both words as JSON strings, and finds the
+    /// same ones for it: however the body is spaced, never one settled,
+    /// one whose words a message only quotes, nor another kind of entry
+    /// that runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handoff_said_running_is_found_however_its_piece_is_spaced() {
+        let dir = scratch("handoff-spaced");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (compact, spaced, pretty, settled, quoted, broken): (ThreadId, ThreadId, ThreadId, ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(2), ids.id(3), ids.id(4), ids.id(5), ids.id(6));
+        let (store, _out, _marks) = store(&dir, &node);
+        let words = r#"{"entry":{"kind":"handoff","state":"running"}}"#;
+        for piece in [
+            handoff(&compact, 1, 7, Progress::Running),
+            handoff(&spaced, 1, 7, Progress::Running),
+            handoff(&pretty, 1, 7, Progress::Running),
+            handoff(&settled, 1, 7, Progress::Done),
+            text(&quoted, 1, 1, false, words),
+            text(&broken, 1, 1, false, "words"),
+        ] {
+            assert_eq!(store.take(&node, &piece), Taken::Next);
+            store.write(&node, piece).await;
+        }
+        store.flush().await;
+        let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        // It parses every body, so none that is no JSON is written under it.
+        raw.execute_batch("DROP INDEX piece_member_msg").unwrap();
+        let body = |thread: &ThreadId| -> String { raw.query_row("SELECT body FROM piece WHERE t = (SELECT id FROM thread WHERE thread = ?1)", [thread.as_str()], |row| row.get(0)).unwrap() };
+        let rewrite = |thread: &ThreadId, body: &str| assert_eq!(raw.execute("UPDATE piece SET body = ?1 WHERE t = (SELECT id FROM thread WHERE thread = ?2)", params![body, thread.as_str()]).unwrap(), 1);
+        assert!(body(&compact).contains(r#""kind":"handoff""#), "as the writer spaces it: {}", body(&compact));
+        rewrite(&spaced, &body(&spaced).replace("\":", "\" : "));
+        assert!(body(&spaced).contains(r#""kind" : "handoff""#), "{}", body(&spaced));
+        let value: serde_json::Value = serde_json::from_str(&body(&pretty)).unwrap();
+        rewrite(&pretty, &serde_json::to_string_pretty(&value).unwrap());
+        rewrite(&broken, "no JSON at all");
+
+        for thread in [&compact, &spaced, &pretty] {
+            assert!(store.has_open_handoff(thread, 0).unwrap(), "{}", body(thread));
+            assert!(!store.has_open_handoff(thread, 1).unwrap(), "none after it");
+        }
+        for thread in [&settled, &quoted] {
+            assert!(!store.has_open_handoff(thread, 0).unwrap(), "{}", body(thread));
+        }
+        assert!(!store.has_open_handoff(&broken, 0).unwrap(), "never parsed, so never an error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Threads looked at together for handoffs left running: each settled by
+    /// what came after it, one that never moved with none, only pieces past
+    /// `after` read; one that cannot be read left out, those beside it still
+    /// read; and none read once told to stop. How far a thread was found
+    /// with none only rises, and is kept across a restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn handoffs_left_running_are_looked_for_in_many_threads_at_once() {
+        let dir = scratch("handoff-orphans");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (failed, done, quiet, closed, unread): (ThreadId, ThreadId, ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(2), ids.id(3), ids.id(4), ids.id(5));
+        {
+            let (store, _out, _marks) = store(&dir, &node);
+            for piece in [
+                handoff(&failed, 1, 7, Progress::Running),
+                handoff(&done, 1, 8, Progress::Running),
+                text(&done, 2, 2, false, "got somewhere"),
+                text(&quiet, 1, 1, false, "hello"),
+                handoff(&closed, 1, 9, Progress::Running),
+                handoff(&closed, 2, 9, Progress::Done),
+                handoff(&unread, 1, 7, Progress::Running),
+            ] {
+                assert_eq!(store.take(&node, &piece), Taken::Next);
+                store.write(&node, piece).await;
+            }
+            store.flush().await;
+            let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            // It parses every body, so none that is no JSON is written under it.
+            raw.execute_batch("DROP INDEX piece_member_msg").unwrap();
+            raw.execute("UPDATE piece SET body = '\"handoff\" \"running\" and no JSON' WHERE t = (SELECT id FROM thread WHERE thread = ?1)", [unread.as_str()]).unwrap();
+
+            let look = |thread: &ThreadId, after: u64| HandoffLook { thread: thread.clone(), after, through: store.view(thread).unwrap().last_seq };
+            let looks = [look(&unread, 0), look(&failed, 0), look(&done, 0), look(&quiet, 0), look(&closed, 0)];
+            let looked = store.orphan_handoffs(&looks, || false);
+            type Found<'a> = (&'a ThreadId, u64, Vec<(u64, Progress)>);
+            let found: Vec<Found> = looked
+                .iter()
+                .map(|one| {
+                    let open = one.open.iter().map(|(generation, entry)| match entry {
+                        EntryBody::Handoff { state, .. } => (*generation, *state),
+                        other => panic!("{other:?}"),
+                    });
+                    (&one.thread, one.through, open.collect())
+                })
+                .collect();
+            assert_eq!(found, vec![(&failed, 1, vec![(7, Progress::Failed)]), (&done, 2, vec![(8, Progress::Done)]), (&quiet, 1, vec![]), (&closed, 2, vec![])]);
+            assert!(store.orphan_handoffs(&[look(&failed, 1)], || false)[0].open.is_empty(), "nothing before `after` is read");
+            let asked = std::cell::Cell::new(0);
+            let some = store.orphan_handoffs(&looks[1..], || asked.replace(asked.get() + 1) == 3);
+            assert_eq!(some.len(), 2, "stopped before the third");
+            asked.set(0);
+            assert!(store.orphan_handoffs(&looks, || asked.replace(asked.get() + 1) == 0).is_empty());
+            assert_eq!(asked.get(), 1, "stopped before it takes a reader");
+
+            assert_eq!(store.view(&closed).unwrap().handoff_swept, 0);
+            store.set(&closed, Meta::HandoffSwept(1));
+            assert_eq!(HandoffLook::of(&closed, &store.view(&closed).unwrap()), Some(HandoffLook { thread: closed.clone(), after: 1, through: 2 }), "from where it was swept");
+            store.set(&closed, Meta::HandoffSwept(2));
+            assert_eq!(HandoffLook::of(&closed, &store.view(&closed).unwrap()), None, "swept through its last");
+            store.set(&closed, Meta::HandoffSwept(1));
+            assert_eq!(store.view(&closed).unwrap().handoff_swept, 2, "never lowered");
+            store.flush().await;
+        }
+        let (store, _out, _marks) = store(&dir, &node);
+        assert_eq!(store.view(&closed).unwrap().handoff_swept, 2, "kept across a restart");
+        assert_eq!(store.view(&failed).unwrap().handoff_swept, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A handoff's distilled brief is kept beside the transcript under its

@@ -459,6 +459,11 @@ pub enum Msg {
     /// The next slice of the stale sweep under way ([`Runner::start_stale_sweep`]),
     /// if it is still `generation`'s.
     StaleSweepStep { generation: u64 },
+    /// Some of `node`'s idle threads were read, off the loop, for handoff
+    /// entries an earlier run of the hub left running
+    /// ([`Runner::sweep_idle_orphan_handoffs`]), by the sweep `generation`
+    /// of its connection `conn`. `last`: that sweep has read them all.
+    OrphanHandoffsSwept { node: NodeId, conn: u64, generation: u64, looked: Vec<crate::transcripts::HandoffLooked>, last: bool },
     /// For tests alone: a reconcile asked as a batch of events (`node`
     /// none) or a node back on `conn` asks it.
     #[cfg(test)]
@@ -474,6 +479,11 @@ pub enum Msg {
     #[cfg(test)]
     #[doc(hidden)]
     SweepIdle { row: Box<Thread>, answer: oneshot::Sender<Option<String>> },
+    /// For tests alone: `thread` looked at for handoffs left running, as at
+    /// its turn's end, or as a turn of it is `handing` to its node.
+    #[cfg(test)]
+    #[doc(hidden)]
+    SweepOrphans { thread: ThreadId, handing: Option<NodeId>, answer: oneshot::Sender<()> },
     /// For tests alone: how many turns were prepared off the loop so far,
     /// and which are now.
     #[cfg(test)]
@@ -562,12 +572,15 @@ impl Msg {
             Msg::Canary(_) => "msg:canary",
             Msg::ReconcileStep { .. } => "msg:reconcile_step",
             Msg::StaleSweepStep { .. } => "msg:stale_sweep_step",
+            Msg::OrphanHandoffsSwept { .. } => "msg:orphan_handoffs_swept",
             #[cfg(test)]
             Msg::Reconcile { .. } => "msg:reconcile",
             #[cfg(test)]
             Msg::ChunkedProbe(_) => "msg:chunked_probe",
             #[cfg(test)]
             Msg::SweepIdle { .. } => "msg:sweep_idle",
+            #[cfg(test)]
+            Msg::SweepOrphans { .. } => "msg:sweep_orphans",
             #[cfg(test)]
             Msg::PrepProbe(_) => "msg:prep_probe",
             #[cfg(test)]
@@ -585,7 +598,7 @@ impl Msg {
                 let high = events.iter().map(|event| event.rev).max()?;
                 Some(format!("revs {low}..{high} n={}", events.len()))
             }
-            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } => Some(format!("node {node}")),
+            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } | Msg::OrphanHandoffsSwept { node, .. } => Some(format!("node {node}")),
             Msg::ReconcileStep { generation } | Msg::StaleSweepStep { generation } => Some(format!("generation {generation}")),
             Msg::State { frame, .. } => Some(format!("thread {}", frame.thread)),
             Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } => Some(format!("thread {thread}")),
@@ -1879,6 +1892,9 @@ impl Runner {
                 }
                 Msg::NodeUp { node, conn, live, speaks, await_word_conn } => {
                     self.up_on.insert(node.clone(), conn);
+                    // What an earlier connection's sweep still reads is
+                    // this one's to look at, once its threads are.
+                    self.chunked.orphan_sweeps.remove(&node);
                     // It says again how each folder stands. Its index or
                     // clock may have begun anew: nothing it said on an
                     // earlier connection makes that old.
@@ -2081,6 +2097,7 @@ impl Runner {
                         self.closing_nodes.remove(&node);
                         self.back_live.remove(&node);
                         self.up_on.remove(&node);
+                        self.chunked.orphan_sweeps.remove(&node);
                         // What it said its threads run or hold is kept
                         // served for now: a link that drops for a moment
                         // leaves their harness working there, asking the
@@ -2259,10 +2276,12 @@ impl Runner {
                 }
                 Msg::Settle(done) => {
                     // A turn-end probe still running, a turn being prepared,
-                    // or a reconcile or a stale sweep under way a slice at a
+                    // or a reconcile, a stale sweep or a connected node's
+                    // sweep of handoffs left running under way a slice at a
                     // time: what was told before this is handled once it is
                     // done.
-                    if self.delegation_busy() || self.reconcile_in_flight() || self.stale_sweep_in_flight() || !self.chunked.preps.flight.is_empty() {
+                    self.stop_orphan_sweeps_cut_off();
+                    if self.delegation_busy() || self.reconcile_in_flight() || self.stale_sweep_in_flight() || self.orphan_sweep_in_flight() || !self.chunked.preps.flight.is_empty() {
                         self.later(Duration::from_millis(5), Msg::Settle(done));
                     } else {
                         let _ = done.send(());
@@ -2292,6 +2311,7 @@ impl Runner {
                 Msg::StaleSweep => Box::pin(self.start_stale_sweep()).await,
                 Msg::StaleSweepStep { generation } => Box::pin(self.stale_sweep_step(generation)).await,
                 Msg::ReconcileStep { generation } => Box::pin(self.reconcile_step(generation)).await,
+                Msg::OrphanHandoffsSwept { node, conn, generation, looked, last } => self.on_orphan_handoffs_swept(&node, conn, generation, looked, last),
                 #[cfg(test)]
                 Msg::Reconcile { node, conn } => self.request_reconcile(ReconcileScope::of(node, conn), None).await,
                 #[cfg(test)]
@@ -2303,6 +2323,12 @@ impl Runner {
                     let id = row.id.clone();
                     Box::pin(self.sweep_idle_thread(*row)).await;
                     let _ = answer.send(self.swept_idle.get(&id).cloned());
+                }
+                #[cfg(test)]
+                Msg::SweepOrphans { thread, handing, answer } => {
+                    let link = handing.as_ref().and_then(|node| self.outbox.link(node));
+                    Box::pin(self.sweep_orphan_handoffs(&thread, handing.as_ref().zip(link))).await;
+                    let _ = answer.send(());
                 }
                 #[cfg(test)]
                 Msg::PrepProbe(answer) => {
