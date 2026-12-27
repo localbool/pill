@@ -249,7 +249,7 @@ impl ParakeetWorker {
         }
         crate::keys::kek::scrub(command.as_std_mut());
         command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-        let mut child = command.spawn().map_err(|err| format!("the dictation worker did not start: {err}"))?;
+        let mut child = runners::spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("the dictation worker did not start: {err}"))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("the dictation worker has no pipes".into()) };
         let said = drain(child.stderr.take());
         let mut me = ParakeetWorker { child, stdin, stdout: tokio::io::BufReader::new(stdout), said, next_id: 1 };
@@ -342,7 +342,7 @@ impl WhisperServer {
         crate::keys::kek::scrub(command.as_std_mut());
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         die_with_the_hub(&mut command);
-        let mut child = match command.spawn() {
+        let mut child = match runners::spawn_retrying_busy(&mut command, None).await {
             Ok(child) => child,
             Err(err) => {
                 if let Some(dir) = &own_dir {

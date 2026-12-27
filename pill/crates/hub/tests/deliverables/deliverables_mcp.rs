@@ -539,7 +539,11 @@ async fn a_text_deliverable_is_previewed_and_compared_by_lines_and_never_patched
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_revision_of_a_published_card_wakes_nobody_and_a_file_they_edit_still_does() {
     let mut w = world("ni-w2-card-wakes").await;
-    let (writer, member, docs) = (w.writer.clone(), w.member.clone(), w.docs.clone());
+    let (writer, member) = (w.writer.clone(), w.member.clone());
+    // The thread keeps each card itself, as `integrations::git_forge` and
+    // AppDrop do: a member registering one for it would tell the thread so
+    // (stale work), and whether that came before the edits below was a race.
+    let agent = Actor::Thread { thread: writer.clone() };
     let mut revisions = Vec::new();
     for (n, (provider, external_id, media_type)) in [
         ("github", "github.com/pill-tech/pill#4182", "application/vnd.pill.pull-request+json"),
@@ -552,7 +556,7 @@ async fn a_members_revision_of_a_published_card_wakes_nobody_and_a_file_they_edi
     .enumerate()
     {
         let source = DeliverableSource::Provider { provider: provider.into(), external_id: external_id.into(), url: None };
-        let id = match w.done(&member, "deliverable.register", json!({ "project": docs, "thread": writer, "name": external_id, "media_type": media_type, "source": source })).await.output {
+        let id = match w.done(&agent, "deliverable.register", json!({ "name": external_id, "media_type": media_type, "source": source })).await.output {
             Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable,
             other => panic!("{other:?}"),
         };
@@ -563,17 +567,21 @@ async fn a_members_revision_of_a_published_card_wakes_nobody_and_a_file_they_edi
             other => panic!("{other:?}"),
         }
     }
-    // A file on a machine, edited last: told of, as is the forge's document.
-    let (_, edited) = w.register("Plan.xlsx", XLSX, "/work/plan.xlsx", Some(&writer), workbook()).await;
-    w.told(&writer, edited.as_str(), 1).await;
+    // The forge's document, edited: told of. Waited for first, so the thread
+    // has a message queued before a member registers the file below for it:
+    // that registration then wakes nobody either.
     let (_, _, document) = revisions.pop().unwrap();
     w.told(&writer, document.as_str(), 1).await;
+    // A file on a machine, edited last: told of too.
+    let (_, edited) = w.register("Plan.xlsx", XLSX, "/work/plan.xlsx", Some(&writer), workbook()).await;
+    w.told(&writer, edited.as_str(), 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let queued = w.queued(&writer).await;
     for (provider, media_type, revision) in revisions {
         assert!(!queued.iter().any(|text| text.contains(revision.as_str())), "{provider} {media_type}: its thread was woken: {queued:?}");
     }
     assert_eq!(queued.len(), 2, "the two edits alone: {queued:?}");
+    w.hub.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

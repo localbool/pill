@@ -651,6 +651,49 @@ fn all_taken(wanted: &[(String, String)], taken: Vec<Option<RunnerFile>>) -> Res
     wanted.iter().zip(taken).map(|((path, _), file)| file.ok_or_else(|| format!("the runner's archive holds no `{path}`"))).collect()
 }
 
+/// How often, and how long apart, a spawn refused with `ETXTBSY` is tried
+/// again (at most 1 s of backoff sleeps, never past the run's deadline).
+#[cfg(unix)]
+const BUSY_RETRIES: u32 = 50;
+#[cfg(unix)]
+const BUSY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Starts `cmd`. A program just written (a runner just installed) can be
+/// busy (`ETXTBSY`) for a moment on Linux, while another thread's forked
+/// child still holds it open for writing until it execs: that refusal alone
+/// is tried again, a bounded number of times and never past `deadline`. Any
+/// other error is returned at once, as is the refusal once out of tries.
+pub(crate) async fn spawn_retrying_busy(cmd: &mut tokio::process::Command, deadline: Option<tokio::time::Instant>) -> std::io::Result<tokio::process::Child> {
+    #[cfg(unix)]
+    {
+        let busy = |err: &std::io::Error| err.kind() == std::io::ErrorKind::ExecutableFileBusy || err.raw_os_error() == Some(libc::ETXTBSY);
+        let left = || deadline.map_or(BUSY_BACKOFF, |at| at.saturating_duration_since(tokio::time::Instant::now()));
+        let mut retries = 0;
+        loop {
+            match cmd.spawn() {
+                Err(err) if busy(&err) => {
+                    if retries >= BUSY_RETRIES || left().is_zero() {
+                        return Err(err);
+                    }
+                    retries += 1;
+                    tokio::time::sleep(BUSY_BACKOFF.min(left())).await;
+                    // The sleep may have reached the deadline: never spawn
+                    // at or past it.
+                    if left().is_zero() {
+                        return Err(err);
+                    }
+                }
+                spawned => return spawned,
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = deadline;
+        cmd.spawn()
+    }
+}
+
 /// How long a runner may take to say how it is used.
 const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -672,8 +715,12 @@ const LOADER_SAYS: &[&str] = &[
 /// code signature refused, an instruction this CPU lacks). How it answers
 /// is not read otherwise.
 pub async fn starts(binary: &Path) -> Result<(), String> {
-    let run = tokio::process::Command::new(binary).arg("--help").stdin(std::process::Stdio::null()).kill_on_drop(true).output();
-    let ran = match tokio::time::timeout(STARTS_WITHIN, run).await {
+    let mut command = tokio::process::Command::new(binary);
+    command.arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    // Spawned before the wait below begins: a runner that never started is
+    // an error, never taken for one still running when its time is up.
+    let child = spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("the runner does not start on this machine: {err}"))?;
+    let ran = match tokio::time::timeout(STARTS_WITHIN, child.wait_with_output()).await {
         Err(_) => return Ok(()),
         Ok(Err(err)) => return Err(format!("the runner does not start on this machine: {err}")),
         Ok(Ok(ran)) => ran,
@@ -703,8 +750,10 @@ pub async fn check_lib(worker: &Path, lib: &Path) -> Result<(), String> {
         command.env(LIBRARY_PATH_ENV, library_path(dir));
     }
     crate::keys::kek::scrub(command.as_std_mut());
-    let run = command.stdin(std::process::Stdio::null()).kill_on_drop(true).output();
-    let ran = match tokio::time::timeout(CHECK_LIB_WITHIN, run).await {
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let deadline = tokio::time::Instant::now() + CHECK_LIB_WITHIN;
+    let run = async { spawn_retrying_busy(&mut command, Some(deadline)).await?.wait_with_output().await };
+    let ran = match tokio::time::timeout_at(deadline, run).await {
         Err(_) => return Err(format!("the resident library did not load within {} s", CHECK_LIB_WITHIN.as_secs())),
         Ok(Err(err)) => return Err(format!("the dictation worker did not start: {err}")),
         Ok(Ok(ran)) => ran,
@@ -1594,6 +1643,67 @@ mod tests {
         }
         assert!(starts(&script("fine", "echo usage >&2; exit 1")).await.is_ok());
         assert!(starts(&dir.join("none")).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A script at `name` in `dir` that runs, and a handle holding it open
+    /// for writing: Linux refuses to run it (`ETXTBSY`) until that closes.
+    #[cfg(target_os = "linux")]
+    fn held_open(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\necho usage\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let refused = std::process::Command::new(&path).spawn().map(|_| ()).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::ETXTBSY), "{refused}");
+        (path, held)
+    }
+
+    /// A runner still held open for writing as it is first run (by a child
+    /// another thread forked while it was written) starts once let go of.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_runner_busy_for_a_moment_starts_once_it_is_let_go() {
+        let dir = scratch("busy-moment");
+        let (path, held) = held_open(&dir, "runner");
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(held);
+        });
+        assert_eq!(starts(&path).await, Ok(()));
+        letting_go.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One never let go of is an error once the tries, or the time, are
+    /// used up: never taken for a runner that started. The clock is paused,
+    /// so each wait is exactly the backoff slept.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_that_stays_busy_is_an_error_within_its_bounds() {
+        let dir = scratch("busy-for-good");
+        let (path, held) = held_open(&dir, "runner");
+        let within = |began: tokio::time::Instant, most: std::time::Duration| {
+            let took = began.elapsed();
+            // Tokio's timer rounds each sleep up to a millisecond.
+            assert!(took >= most && took <= most + std::time::Duration::from_millis(u64::from(BUSY_RETRIES)), "{took:?} of {most:?}");
+        };
+        let began = tokio::time::Instant::now();
+        let why = starts(&path).await.unwrap_err();
+        assert!(why.starts_with("the runner does not start on this machine: ") && why.contains("os error 26"), "{why}");
+        within(began, BUSY_BACKOFF * BUSY_RETRIES);
+        // Never past a deadline sooner than that.
+        let began = tokio::time::Instant::now();
+        let deadline = std::time::Duration::from_millis(50);
+        let err = spawn_retrying_busy(&mut tokio::process::Command::new(&path), Some(began + deadline)).await.unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ETXTBSY), "{err}");
+        within(began, deadline);
+        // Any other refusal is said at once.
+        let began = tokio::time::Instant::now();
+        let err = spawn_retrying_busy(&mut tokio::process::Command::new(dir.join("none")), None).await.unwrap_err();
+        assert_eq!((err.kind(), began.elapsed()), (std::io::ErrorKind::NotFound, std::time::Duration::ZERO));
+        drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
