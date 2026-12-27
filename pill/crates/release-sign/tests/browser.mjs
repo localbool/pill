@@ -12,11 +12,11 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findChrome, launchChrome } from "../../../e2e/lib/chrome.mjs";
@@ -43,8 +43,8 @@ writeFileSync(at("gh/stable.json"), JSON.stringify({ schema: 1, channel: "stable
 writeFileSync(at("gh/ota-compat.json"), JSON.stringify({ schema_version: 1, min_native_version: "1.0.0", current_native_version: "1.0.2" }));
 program(at("bin/gh"), `#!/bin/sh
 case "$1 $2" in
-  "release view") cat '${at("gh/view")}' ;;
-  "release download") cp '${at("gh/dist")}/'* "$7" ;;
+  "release view") case "$*" in *"--json assets") cat '${at("gh/assets")}' ;; *) cat '${at("gh/view")}' ;; esac ;;
+  "auth token") echo test-token ;;
   "release upload") cp "$4" "$5" '${at("up")}/' ;;
   "release edit" | "attestation verify") ;;
   "api repos/pill-tech/pill") echo main ;;
@@ -55,7 +55,20 @@ case "$1 $2" in
   *) exit 9 ;;
 esac
 `);
-program(at("bin/curl"), "#!/bin/sh\nprintf 404\n");
+// There is no live release. A draft's file is asked for on stdin, by its place in the draft.
+program(at("bin/curl"), `#!/bin/sh
+to=; last=; id=
+for a; do
+  case "$last" in -o) to=$a ;; -K) id=$(sed -n 's|^url = ".*/\\([0-9]*\\)"$|\\1|p') ;; esac
+  last=$a
+done
+[ -n "$id" ] || { printf 404; exit; }
+set -- '${at("gh/dist")}/'*
+shift $((id - 1))
+cp "$1" "$to"; printf 200
+`);
+const held = execFileSync("sh", ["-c", 'for f in "$1"/*; do echo "$f"; done', "sh", at("gh/dist")]).toString().trim().split("\n");
+writeFileSync(at("gh/assets"), JSON.stringify({ assets: held.map((f, i) => ({ name: basename(f), size: statSync(f).size, apiUrl: `https://api.github.com/repos/pill-tech/pill/releases/assets/${i + 1}`, state: "uploaded" })) }));
 program(at("bin/aws"), "#!/bin/sh\nexit 0\n");
 
 // The site: HTTPS on its own name, in front of the console's loopback port.
