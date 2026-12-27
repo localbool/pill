@@ -199,6 +199,55 @@ test("as the member has it (no test hooks): nothing more while the launch is on 
   }
 });
 
+test("the composer's sync (no test hooks): never asked for where the hub offers no part of it; where it does, after the first wave, with the words typed before it carried", { timeout: 240_000 }, async (t) => {
+  const SYNC = /\/composerSync-/;
+  const was = process.env.PILL_DEMO_HUB_ENV;
+  const env = was ? JSON.parse(was) : {};
+  const features = (...more) => [env.PILL_HUB_FEATURES, ...more].filter(Boolean).join(",");
+  process.env.PILL_DEMO_HUB_ENV = J({ ...env, PILL_HUB_FEATURES: features("-synced_drafts", "-synced_snippets") });
+  let app;
+  try {
+    app = await openApp({ signal: t.signal, restartable: true });
+  } finally {
+    if (was === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = was;
+  }
+  try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete globalThis.__PILL_TEST__" });
+    const launch = async () => {
+      await app.run("(window.__old = true, location.hash = '#/', setTimeout(() => location.reload(), 0), true)").catch(() => {});
+      await app.until("!window.__old && !!document.querySelector('.home-th .cmp [contenteditable]')", 30_000);
+    };
+    const asked = () => app.run(ASKED);
+    const last = `${ASKED}.some((r) => /\\/InAppChat-/.test(r.file))`;
+
+    await launch();
+    await app.until(last, 60_000);
+    assert.deepEqual((await asked()).filter((r) => SYNC.test(r.file)), [], "neither part offered: not asked for, everything else in");
+
+    // The hub, updated, offers both: this very page has it then, with no reload.
+    await app.run("(window.__same = true)");
+    await app.restartHub("", { PILL_HUB_FEATURES: features("synced_drafts", "synced_snippets") });
+    await app.until(`${ASKED}.some((r) => ${SYNC}.test(r.file))`, 60_000);
+    assert.equal(await app.run("window.__same === true"), true, "the same page");
+
+    await launch();
+    await app.run("(document.querySelector('.home-th .cmp [contenteditable]').focus(), true)");
+    await app.send("Input.insertText", { text: "Typed before it came" });
+    assert.deepEqual((await asked()).filter((r) => SYNC.test(r.file)), [], "not as the first screen is drawn");
+    await app.until(`${ASKED}.some((r) => ${SYNC}.test(r.file))`, 60_000);
+    const all = await asked();
+    const at = (name) => all.find((r) => name.test(r.file) && r.file.endsWith(".js"))?.at;
+    assert.ok(at(SYNC) > at(/\/frame-/), `asked for at ${Math.round(at(SYNC))} ms, the frame's at ${Math.round(at(/\/frame-/))}`);
+    const end = Date.now() + 15_000;
+    const carried = () => rows(app.hub, "composer_draft").some((r) => r.words === "Typed before it came");
+    while (!carried() && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+    assert.ok(carried(), "the hub has the words");
+  } finally {
+    await app.close();
+  }
+});
+
 /** Put in before the page's own scripts: the launch never ends, so what no one asks for by name never comes. */
 const NEVER_OVER = `(() => { const wait = window.setTimeout; window.setTimeout = (run, ms, ...rest) => wait(run, ms === ${LAUNCH_MS} ? 3600000 : ms, ...rest); })()`;
 
