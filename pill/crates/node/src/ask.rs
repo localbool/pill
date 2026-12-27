@@ -1409,7 +1409,9 @@ async fn run(node: &Arc<Node>, ask: &AskHarness, job: &Active, stopped: watch::R
         Some(thread) => {
             let kind = ReadOnlyHarness::of(&ask.harness).ok_or_else(|| READ_ONLY_HARNESS_REFUSED.to_owned())?;
             let row = node.shared.store.thread(thread).map_err(|err| format!("this machine could not read thread {thread}'s record: {err:#}"))?;
-            let isolated = node.shared.vm.env_for(thread.as_str()).is_some();
+            // Its folder is a VM's to write where a thread above it runs in
+            // one too, or that cannot be told.
+            let isolated = node.shared.isolated_or_under_isolated(thread).unwrap_or(true);
             Some((kind, read_only_folder(thread, row.as_ref(), isolated, &node.shared.config.paths().real_home)?))
         }
     };
@@ -3300,6 +3302,37 @@ mod tests {
             session_thread: None,
         };
         assert_eq!(key(&WarmHarness::of_ask(&ask), "rev1", cli), k);
+    }
+
+    /// A read-only consult reads no folder an Isolated VM writes: not of a
+    /// thread kept in one, with no VM now, nor of a bare helper under it, nor
+    /// of one whose own row, or one above it, does not read. Another thread's
+    /// is looked for (it is not there, so no harness starts).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_consult_reads_no_folder_under_an_isolated_thread() {
+        let place = crate::node::test_node::Place::new("ask-vm");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&helper));
+        let unread = place.thread(node.store(), "unread", None);
+        let under_unread = place.thread(node.store(), "under unread", Some(&unread));
+        let beside = place.thread(node.store(), "beside", None);
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [unread.thread.as_str()]).unwrap();
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        assert!(node.shared.vm.env_for(parent.thread.as_str()).is_none());
+        std::fs::remove_dir_all(place.work()).unwrap();
+        let isolated = "runs in an Isolated VM";
+        for (row, says) in [(&parent, isolated), (&helper, isolated), (&deeper, isolated), (&unread, "could not read thread"), (&under_unread, isolated), (&beside, "folder is not there")] {
+            let ask: AskHarness = serde_json::from_value(serde_json::json!({
+                "id": format!("ask-{}", row.title), "harness": "claude-code", "system": "", "prompt": "hi", "auth": { "mode": "api" }, "read_only_thread": row.thread,
+            }))
+            .unwrap();
+            let (job, stopped) = node.asks.begin(&ask.id).unwrap();
+            let why = run(&node, &ask, &job, stopped, None).await.expect_err("a consult ran");
+            assert!(why.contains(says), "{}: {why}", row.title);
+        }
+        node.engine.shutdown().await;
     }
 
     /// An asked standby's folder is read once for what its run used (its

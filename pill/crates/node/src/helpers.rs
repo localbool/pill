@@ -64,11 +64,26 @@ struct Waiting {
 }
 
 impl Waiting {
+    /// Whether the chat the run was for is taken away as it is refused: only
+    /// where it was made for the run, no thread's when it was asked for, nor
+    /// now, but for the row its own leave added (`made`). One that cannot be
+    /// told is left.
+    fn leaves_nothing(&self, node: &Arc<Node>, made: Option<&ThreadId>) -> bool {
+        !self.known
+            && match node.store().thread_id_of_chat(&self.ask.chat) {
+                Ok(None) => true,
+                Ok(Some(thread)) => made == Some(&thread),
+                Err(_) => false,
+            }
+    }
+
     /// Tell the run that waits that it may not start, and the list of the
-    /// thread that asked what its call is told.
-    fn not_started(self, node: &Arc<Node>, reason: String) {
+    /// thread that asked what its call is told. Its chat goes as
+    /// [`Waiting::leaves_nothing`] says.
+    fn not_started(self, node: &Arc<Node>, reason: String, made: Option<&ThreadId>) {
         threads::note(node, &self.frame.parent, Note::NotStarted { text: crate::engine::not_started_text(&reason) });
-        let _ = self.reply.send(Err(NotStarted { reason, leave_nothing: !self.known }));
+        let leave_nothing = self.leaves_nothing(node, made);
+        let _ = self.reply.send(Err(NotStarted { reason, leave_nothing }));
     }
 }
 
@@ -122,15 +137,32 @@ pub fn run(node: &Arc<Node>) {
     });
 }
 
+/// Why a run is refused where who asks for it is no thread the node knows.
+pub(crate) const ASKER_UNKNOWN: &str = "the thread that asked is not one the hub knows";
+
 /// Ask the hub whether a run may start.
 fn asked(node: &Arc<Node>, question: Question) {
     let Question { ask, reply } = question;
-    let known = node.store().thread_id_of_chat(&ask.chat).ok().flatten();
+    let known = match node.store().thread_id_of_chat(&ask.chat) {
+        Ok(known) => known,
+        // It may well be a thread's: refused, and never taken away for it.
+        Err(err) => {
+            tracing::warn!(chat = %ask.chat, error = %format!("{err:#}"), "a run one thread starts in another is refused: whether that one is a thread here could not be read");
+            let _ = reply.send(Err(NotStarted { reason: format!("this machine's node could not read whether it has the thread asked for ({err:#})"), leave_nothing: false }));
+            return;
+        }
+    };
     let refuse = |reason: &str| NotStarted { reason: reason.to_owned(), leave_nothing: known.is_none() };
     let Ok(Some(parent)) = node.store().thread_id_of_chat(&ask.asking) else {
-        let _ = reply.send(Err(refuse("the thread that asked is not one the hub knows")));
+        let _ = reply.send(Err(refuse(ASKER_UNKNOWN)));
         return;
     };
+    // Never asked of the hub: no leave of its would let it run here.
+    if let Some(why) = node.shared.start_refusal(&parent, known.as_ref()) {
+        tracing::info!(asked_by = %parent, reason = %why, "a run one thread starts in another is refused before the hub is asked");
+        let _ = reply.send(Err(refuse(&why)));
+        return;
+    }
     let proposed: ThreadId = known.clone().unwrap_or_else(|| node.new_id());
     let frame = HelperFrame {
         thread: proposed.clone(),
@@ -159,7 +191,7 @@ fn asked(node: &Arc<Node>, question: Question) {
         tokio::time::sleep(wait).await;
         if let Some(waiting) = node.helpers.take(&proposed, Some(n)) {
             tracing::warn!(thread = %proposed, "the hub did not say in time whether a thread may start");
-            waiting.not_started(&node, format!("the hub did not say within {} seconds whether it may start", wait.as_secs().max(1)));
+            waiting.not_started(&node, format!("the hub did not say within {} seconds whether it may start", wait.as_secs().max(1)), None);
         }
     });
 }
@@ -176,7 +208,7 @@ pub async fn granted(node: &Arc<Node>, grant: HelperGrant) -> anyhow::Result<()>
             Ok(())
         }
         Err(err) => {
-            waiting.not_started(node, format!("this machine could not take the hub's leave: {err:#}"));
+            waiting.not_started(node, format!("this machine could not take the hub's leave: {err:#}"), Some(&grant.thread));
             Err(err)
         }
     }
@@ -185,6 +217,14 @@ pub async fn granted(node: &Arc<Node>, grant: HelperGrant) -> anyhow::Result<()>
 async fn admit(node: &Arc<Node>, waiting: &Waiting, grant: &HelperGrant) -> anyhow::Result<()> {
     anyhow::ensure!(!grant.token.trim().is_empty(), "the hub's leave holds no token");
     let (ask, parent) = (&waiting.ask, &waiting.frame.parent);
+    // Asked again, before anything is written: a thread may have come to run
+    // in an Isolated VM while the hub was asked, and the chat to be another
+    // thread's, or one that does not read.
+    let now = node.store().thread_id_of_chat(&ask.chat)?;
+    anyhow::ensure!(now.as_ref() == waiting.known.then_some(&waiting.frame.thread), "the thread asked for is not the one the hub was asked about any more");
+    if let Some(why) = node.shared.start_refusal(parent, waiting.known.then_some(&waiting.frame.thread)) {
+        anyhow::bail!(why);
+    }
     if let Some(table) = &grant.harness {
         // The hub's own, never the address runs are given in its place.
         let mut settings = node.shared.raw_settings();
@@ -408,7 +448,7 @@ pub fn refused(node: &Arc<Node>, refusal: HelperRefusal) -> anyhow::Result<()> {
         anyhow::bail!("nothing waits for leave under {}: it was answered before, or not in time", refusal.helper);
     };
     let reason = refusal.reason.trim();
-    waiting.not_started(node, if reason.is_empty() { "the hub did not allow it".to_owned() } else { reason.to_owned() });
+    waiting.not_started(node, if reason.is_empty() { "the hub did not allow it".to_owned() } else { reason.to_owned() }, None);
     Ok(())
 }
 
@@ -432,7 +472,7 @@ pub fn queued(node: &Arc<Node>, order: HelperQueued) -> anyhow::Result<()> {
         reason: QUEUED_WITHDRAWN.to_owned(),
         at: now_ms(),
     }));
-    open.not_started(node, format!("{why}; it was not queued"));
+    open.not_started(node, format!("{why}; it was not queued"), None);
     Ok(())
 }
 
@@ -457,7 +497,8 @@ pub fn turn_ended(node: &Arc<Node>, parent: &ThreadId) {
             reason: reason.clone(),
             at: now_ms(),
         }));
-        let _ = open.reply.send(Err(NotStarted { reason, leave_nothing: !open.known }));
+        let leave_nothing = open.leaves_nothing(node, None);
+        let _ = open.reply.send(Err(NotStarted { reason, leave_nothing }));
     }
 }
 
@@ -559,6 +600,144 @@ mod tests {
         assert!(keep_known_line(&store, &known, &own_parent).unwrap());
         assert_eq!(store.allowed_threads(&known).unwrap(), sorted(vec![known.clone(), own_parent.clone()]), "its own parent's line, whole");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A question of the engine's door for `chat`, asked by `asking`, given
+    /// to the node; and where its answer comes.
+    fn put(node: &Arc<Node>, asking: &str, chat: &str) -> oneshot::Receiver<Result<(), NotStarted>> {
+        let (reply, answer) = oneshot::channel();
+        asked(node, Question { ask: StartAsk { chat: chat.into(), asking: asking.into(), ..ask() }, reply });
+        answer
+    }
+
+    /// A run asked for from an Isolated VM, or from any depth under one, or
+    /// for a bare helper under one, is refused with nothing asked of the hub.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_asked_for_from_an_isolated_vm_is_never_asked_of_the_hub() {
+        let place = crate::node::test_node::Place::new("asked");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&helper));
+        let other = place.thread(node.store(), "other", None);
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        // Who asks, for which chat, and whether that chat is a thread already.
+        for (asking, chat, known) in [
+            (&parent, "chat-new", false),
+            (&helper, "chat-new", false),
+            (&deeper, "chat-new", false),
+            (&parent, other.chat.as_str(), true),
+            (&deeper, other.chat.as_str(), true),
+            (&other, helper.chat.as_str(), true),
+            (&other, deeper.chat.as_str(), true),
+        ] {
+            let refused = put(&node, &asking.chat, chat).await.unwrap().expect_err("it was let start");
+            assert!(refused.reason.contains("Isolated VM"), "{} for {chat}: {}", asking.title, refused.reason);
+            assert_eq!(refused.leave_nothing, !known, "{} for {chat}", asking.title);
+        }
+        // What cannot be told is refused as well.
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [other.thread.as_str()]).unwrap();
+        let refused = put(&node, &other.chat, "chat-new").await.unwrap().expect_err("it was let start");
+        assert!(refused.leave_nothing && refused.reason.contains("could not read"), "{}", refused.reason);
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = NULL WHERE thread = ?1", [other.thread.as_str()]).unwrap();
+        assert_eq!(node.helpers.asked.load(Ordering::Acquire), 0, "the hub was asked");
+        assert!(node.helpers.waiting().is_empty());
+
+        // Outside any, and for a helper in a VM of its own, the hub is asked.
+        node.shared.vm.keep_in(helper.thread.as_str()).unwrap();
+        let _new = put(&node, &other.chat, "chat-new");
+        let _own_vm = put(&node, &other.chat, &helper.chat);
+        assert_eq!(node.helpers.asked.load(Ordering::Acquire), 2);
+        assert_eq!(node.helpers.waiting().len(), 2);
+        node.engine.shutdown().await;
+    }
+
+    /// The thread that asked came to run in an Isolated VM while the hub was
+    /// asked: its leave is not taken. Nothing is written, new helper or known,
+    /// and the run that waits is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_leave_that_comes_once_its_asker_is_isolated_is_not_taken() {
+        let place = crate::node::test_node::Place::new("late-leave");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let outside = place.thread(node.store(), "outside", None);
+        let known = ThreadRow { thread: node.new_id(), chat: "chat-known".into(), parent: Some(parent.thread.clone()), token: None, ..parent.clone() };
+        node.store().add_thread(&known).unwrap();
+        let table: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../harnesses/codex.json")).unwrap();
+        // Asked for a new thread and a known one by the parent, and for the
+        // known one by a thread that stays outside.
+        for (asking, chat) in [(&parent, "chat-new"), (&parent, "chat-known"), (&outside, "chat-known")] {
+            let answer = put(&node, &asking.chat, chat);
+            let [frame] = node.helpers.waiting().try_into().expect("one question");
+            node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+            let leave = HelperGrant { harness: Some(table.clone()), reads_only: Some(false), ..grant(&frame.thread) };
+            let what = format!("{} for {chat}", asking.title);
+            assert!(granted(&node, leave).await.expect_err(&what).to_string().contains("Isolated VM"), "{what}");
+            let told = answer.await.unwrap().expect_err(&what);
+            assert!(told.reason.contains("Isolated VM"), "{what}: {}", told.reason);
+            assert_eq!(told.leave_nothing, chat == "chat-new", "{what}");
+            assert!(node.shared.raw_settings().harnesses.is_empty(), "{what}: the leave's settings were kept");
+            assert!(node.store().allowed_threads(&frame.thread).unwrap().is_empty(), "{what}: a line was kept");
+            if chat == "chat-new" {
+                assert!(!node.store().thread_exists(&frame.thread).unwrap(), "{what}: a row was left");
+            } else {
+                assert_eq!(node.store().thread(&frame.thread).unwrap().unwrap().token, None, "{what}: a token was left");
+            }
+            assert!(node.helpers.waiting().is_empty());
+            node.shared.vm.let_out(parent.thread.as_str()).unwrap();
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// The chat asked for came to be a thread's, or one that does not read,
+    /// while the hub was asked: the leave is not taken, and however the
+    /// question ends the chat is not taken away for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_that_came_to_be_a_threads_meanwhile_is_neither_started_nor_taken_away() {
+        let place = crate::node::test_node::Place::new("late-chat");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let rename = |from: &str, to: &str| assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET thread = ?2 WHERE thread = ?1", [from, to]).unwrap(), 1);
+        for (known, unread) in [(false, false), (false, true), (true, true)] {
+            for end in ["leave", "refusal", "turn ended"] {
+                let what = format!("known: {known}, unread: {unread}, end: {end}");
+                let row = ThreadRow { thread: node.new_id(), chat: format!("chat-{}", uuid::Uuid::new_v4()), token: None, ..asker.clone() };
+                if known {
+                    node.store().add_thread(&row).unwrap();
+                }
+                let answer = put(&node, &asker.chat, &row.chat);
+                let [frame] = node.helpers.waiting().try_into().expect("one question");
+                if !known {
+                    node.store().add_thread(&row).unwrap();
+                }
+                if unread {
+                    rename(row.thread.as_str(), "no thread");
+                }
+                match end {
+                    "leave" => {
+                        let leave = HelperGrant { harness: None, reads_only: Some(false), ..grant(&frame.thread) };
+                        granted(&node, leave).await.expect_err(&what);
+                    }
+                    "refusal" => node.helpers.take(&frame.thread, None).unwrap().not_started(&node, "no".into(), None),
+                    _ => turn_ended(&node, &asker.thread),
+                }
+                let told = answer.await.unwrap().expect_err(&what);
+                assert!(!told.leave_nothing, "{what}: the chat is taken away");
+                if unread {
+                    rename("no thread", row.thread.as_str());
+                }
+                assert_eq!(node.store().thread(&row.thread).unwrap().unwrap().token, None, "{what}: a token was left");
+                if !known {
+                    assert!(!node.store().thread_exists(&frame.thread).unwrap(), "{what}: a second row was made");
+                    assert!(node.store().allowed_threads(&frame.thread).unwrap().is_empty(), "{what}: a line was kept");
+                }
+            }
+        }
+        // One that is still no thread's goes with the turn that asked.
+        let answer = put(&node, &asker.chat, "chat-no-threads");
+        turn_ended(&node, &asker.thread);
+        assert!(answer.await.unwrap().expect_err("the turn ended").leave_nothing);
+        node.engine.shutdown().await;
     }
 
     /// A run refused while the helper is put under read-only leaves no token

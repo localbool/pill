@@ -246,9 +246,11 @@ pub struct NotStarted {
 /// Asked before a run that one thread's agent starts in another thread.
 #[async_trait::async_trait]
 pub trait StartGate: Send + Sync + 'static {
-    /// Whether the thread may run as it is: it was started through the hub
-    /// and holds its token.
-    fn ready(&self, chat: &str) -> bool;
+    /// Whether the thread `chat` may run as it is when `asker`'s agent asks:
+    /// it was started through the hub and holds its token, and neither is
+    /// kept off this machine by an Isolated VM. False where that cannot be
+    /// told: [`StartGate::may_start`] then says why not.
+    fn ready(&self, asker: &str, chat: &str) -> bool;
     /// Whether the run may start. This waits for the hub.
     async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted>;
 }
@@ -1742,8 +1744,10 @@ impl Hooked {
         // No run of any thread ever starts the engine's own server.
         request.mcp = None;
         // A system job's run reaches no tool at all: not a plugin's, not one
-        // the node carries.
-        if bare {
+        // the node carries. A run in an Isolated VM is given no plugin's
+        // either: each is a program of this machine's.
+        let in_vm = extras.env.contains_key(zeron_harness::ISOLATED_VM_ENV);
+        if bare || in_vm {
             request.extra_mcp.clear();
         }
         if let Some(chat) = chat_id {
@@ -1798,7 +1802,7 @@ impl Hooked {
         // A run that may only read is never given computer use: the
         // desktop can write files and drive any app.
         let read_only = request.sandbox == zeron_proto::SandboxLevel::ReadOnly;
-        request.extra_mcp.extend(extras.tool_servers.into_iter().filter(|_| !bare).filter(|server| !(read_only && server.name == pill_proto::cua::CUA_SERVER)).map(|server| {
+        request.extra_mcp.extend(extras.tool_servers.into_iter().filter(|_| !bare && !in_vm).filter(|server| !(read_only && server.name == pill_proto::cua::CUA_SERVER)).map(|server| {
             let mut env: BTreeMap<String, String> =
                 server.env.into_iter().filter(|(name, _)| !crate::node::SECRET_VARS.contains(&name.as_str())).collect();
             if server.name != pill_proto::cua::CUA_SERVER {
@@ -1970,7 +1974,7 @@ impl Door {
     /// Hold a run that `asker`'s agent wants to start in `target` until the
     /// hub has allowed it.
     async fn allowed(&self, asker: &str, target: &str, text: &str) -> Result<(), RpcError> {
-        if asker == target || self.gate.ready(target) {
+        if asker == target || self.gate.ready(asker, target) {
             return Ok(());
         }
         // A thread the engine does not hold: the engine says so itself.
@@ -2052,6 +2056,12 @@ impl RpcService for Door {
             let target = params.get("chatId").and_then(Value::as_str).unwrap_or_default().to_owned();
             let asking = Self::asking();
             let by_agent = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. });
+            // An agent's call that does not say whose it is has no thread the
+            // hub could be asked for: never let past the gate for that.
+            if by_agent && asking.is_none() {
+                tracing::info!(thread = %target, "a run asked for by an agent that names no thread: refused");
+                return Err(RpcError::Failed(not_started_text(crate::helpers::ASKER_UNKNOWN)));
+            }
             let text = whole_text(&mut params, pointer, by_agent);
             let verdict = self.between_threads(&target, &text, asking.as_deref());
             if matches!(verdict, Verdict::Refuse) {
@@ -2328,7 +2338,7 @@ mod tests {
         struct Open;
         #[async_trait::async_trait]
         impl StartGate for Open {
-            fn ready(&self, _chat: &str) -> bool {
+            fn ready(&self, _asker: &str, _chat: &str) -> bool {
                 true
             }
             async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
@@ -3294,6 +3304,157 @@ mod tests {
             registry.prepare_run(zeron_engine::HarnessId::Muse, Some(chat), &mut request).await.unwrap();
             assert_eq!([ISOLATED_VM_ENV, GUEST_SERVERS_ENV].map(|name| request.env.get(name).map(String::as_str)), said, "{chat}");
         }
+    }
+
+    /// A run in an Isolated VM is given no plugin's tool server, whichever
+    /// harness it is for; one on the machine keeps its own.
+    #[tokio::test]
+    async fn a_run_in_an_isolated_vm_is_given_no_plugins_tool_server() {
+        struct Isolates;
+        impl RunHook for Isolates {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let mut extras = RunExtras::default();
+                // One of the machine's own, should a hook leave it in.
+                extras.tool_servers.push(serde_json::from_value(json!({ "name": "machine", "command": "m", "args": [], "env": {} })).unwrap());
+                if chat == Some("isolated") {
+                    extras.env.insert(zeron_harness::ISOLATED_VM_ENV.to_owned(), "vm-1".to_owned());
+                }
+                Ok(extras)
+            }
+        }
+        use zeron_engine::HarnessId;
+        let hooked = Hooked::new(Arc::new(Isolates));
+        for harness in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi, HarnessId::Muse, HarnessId::Opencode, HarnessId::Antigravity] {
+            for (chat, kept) in [("thread", vec!["plugin", "machine"]), ("isolated", vec![])] {
+                let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({
+                    "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null,
+                    "extraMcp": [{ "name": "plugin", "command": "p", "args": [], "env": {} }],
+                }))
+                .unwrap();
+                // A request that says it is in one is not taken at its word.
+                request.env.insert(zeron_harness::ISOLATED_VM_ENV.to_owned(), "vm-forged".to_owned());
+                hooked.prepare_inner(harness, Some(chat), &mut request).await.unwrap();
+                assert_eq!(request.extra_mcp.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), kept, "{harness:?}, {chat}");
+            }
+        }
+    }
+
+    /// The door, on a real node: a run asked for from an Isolated VM is
+    /// refused though the thread it is for holds its token already, which
+    /// stays; a thread made for the run is taken out of the engine again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_door_starts_no_run_asked_for_from_an_isolated_vm() {
+        use crate::node::test_node::{Place, chat_in_engine};
+        let place = Place::new("door");
+        let node = place.node().await;
+        crate::helpers::run(&node);
+        let asker = place.thread(node.store(), "asker", None);
+        let target = place.thread(node.store(), "target", None);
+        for chat in [&asker.chat, &target.chat] {
+            chat_in_engine(&node, chat, &place.work()).await;
+        }
+        let core = node.engine.runtime.core();
+        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), gate: node.shared.clone() };
+        let held = |chat: &str| core.workspace.chat(chat).unwrap().is_some();
+        let refused = |answer: Result<(), RpcError>| match answer {
+            Err(RpcError::Failed(why)) => why,
+            other => panic!("the run was not refused: {other:?}"),
+        };
+        door.allowed(&asker.chat, &target.chat, "hi").await.expect("the target holds its token");
+
+        node.shared.vm.keep_in(asker.thread.as_str()).unwrap();
+        let why = refused(door.allowed(&asker.chat, &target.chat, "hi").await);
+        assert!(why.starts_with(NOT_STARTED) && why.contains("Isolated VM"), "{why}");
+        assert!(held(&target.chat), "a thread there already is never taken away");
+        assert_eq!(node.store().thread(&target.thread).unwrap().unwrap().token.as_deref(), Some("a-token"));
+
+        chat_in_engine(&node, "chat-new", &place.work()).await;
+        assert!(held("chat-new"));
+        let why = refused(door.allowed(&asker.chat, "chat-new", "hi").await);
+        assert!(why.contains("Isolated VM"), "{why}");
+        assert!(!held("chat-new"), "a thread made for a refused run was left in the engine");
+        assert_eq!(node.store().thread_id_of_chat("chat-new").unwrap(), None);
+
+        // An asker the node does not know has no leave of its own.
+        let why = refused(door.allowed("chat-of-no-thread", &target.chat, "hi").await);
+        assert!(why.contains("not one the hub knows"), "{why}");
+        assert!(held(&target.chat));
+
+        node.shared.vm.let_out(asker.thread.as_str()).unwrap();
+        door.allowed(&asker.chat, &target.chat, "hi").await.expect("let out, it asks as before");
+        node.engine.shutdown().await;
+    }
+
+    /// The door, on a real node: where the row of the thread asked for does not
+    /// read, the run is refused, whoever asks, and the thread stays in the
+    /// engine: it is not one made for the run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_run_never_takes_away_a_thread_whose_row_does_not_read() {
+        use crate::node::test_node::{Place, chat_in_engine};
+        let place = Place::new("door-unread");
+        let node = place.node().await;
+        crate::helpers::run(&node);
+        let isolated = place.thread(node.store(), "isolated", None);
+        let bare = place.thread(node.store(), "bare", None);
+        let target = place.thread(node.store(), "target", None);
+        for row in [&isolated, &bare, &target] {
+            chat_in_engine(&node, &row.chat, &place.work()).await;
+        }
+        node.shared.vm.keep_in(isolated.thread.as_str()).unwrap();
+        assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET thread = 'no thread' WHERE thread = ?1", [target.thread.as_str()]).unwrap(), 1);
+        assert!(node.store().thread_id_of_chat(&target.chat).is_err());
+
+        let core = node.engine.runtime.core();
+        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), gate: node.shared.clone() };
+        for asker in [&isolated, &bare] {
+            let Err(RpcError::Failed(why)) = door.allowed(&asker.chat, &target.chat, "hi").await else { panic!("{}: the run was not refused", asker.title) };
+            assert!(why.starts_with(NOT_STARTED) && why.contains("could not read"), "{}: {why}", asker.title);
+            assert!(core.workspace.chat(&target.chat).unwrap().is_some(), "{}: a thread there already was taken away", asker.title);
+            assert!(node.helpers.waiting().is_empty(), "{}: the hub was asked", asker.title);
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// The door, on a real node: an agent's call that names no thread starts
+    /// no run and gives no message, though the target holds its token; nothing
+    /// of it reaches the engine. The node's own call goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_door_lets_no_agent_past_that_names_no_thread() {
+        use crate::node::test_node::{Place, chat_in_engine};
+        use zeron_rpc::{Caller, with_caller};
+        /// The engine behind the door: what reached it.
+        #[derive(Default)]
+        struct Reached(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl RpcService for Reached {
+            async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+                self.0.lock().unwrap().push(method.to_owned());
+                Err(RpcError::Failed("reached".into()))
+            }
+        }
+        let place = Place::new("door-unnamed");
+        let node = place.node().await;
+        let target = place.thread(node.store(), "target", None);
+        chat_in_engine(&node, &target.chat, &place.work()).await;
+        let reached = Arc::new(Reached::default());
+        let door = Door { inner: reached.clone(), workspace: node.engine.runtime.core().workspace.clone(), gate: node.shared.clone() };
+        let calls = [
+            (methods::QUEUE_COMMAND, json!({ "chatId": target.chat, "command": { "kind": "run", "request": { "prompt": "hi" } } })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": target.chat, "command": { "kind": "steer", "prompt": "hi" } })),
+            (methods::QUEUE_MESSAGE, json!({ "chatId": target.chat, "text": "hi" })),
+        ];
+        for (method, params) in calls {
+            let why = |answer: Result<RpcReply, RpcError>| match answer {
+                Err(RpcError::Failed(why)) => why,
+                _ => panic!("{method} was answered: {params}"),
+            };
+            let refused = why(with_caller(Caller::Agent { chat: None }, door.handle(method, params.clone())).await);
+            assert!(refused.starts_with(NOT_STARTED) && refused.contains("not one the hub knows"), "{params}: {refused}");
+            assert!(reached.0.lock().unwrap().is_empty(), "{params} reached the engine");
+            assert_eq!(why(with_caller(Caller::Local, door.handle(method, params.clone())).await), "reached", "{params}");
+            assert_eq!(std::mem::take(&mut *reached.0.lock().unwrap()), [method], "{params}");
+        }
+        node.engine.shutdown().await;
     }
 
     /// Which program a harness is started by is the node's to say, and only for

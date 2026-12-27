@@ -1696,12 +1696,25 @@ fn folder_of(row: &ThreadRow) -> Option<PathBuf> {
 }
 
 /// The thread's folder where its files are checkpointed and put back: none
-/// for a thread kept in an Isolated VM. Its VM writes the folder, whose
-/// `.git/config` and attributes name programs git starts (a filter, as
-/// files are added), and this git would run them outside the VM. Such a
-/// thread is as one in no checkout: its conversation alone is rewound.
-fn checkpoint_folder(vm: &crate::vm::VmManager, row: &ThreadRow) -> Option<PathBuf> {
-    folder_of(row).filter(|_| !vm.is_kept_in(row.thread.as_str()))
+/// for a thread that runs in an Isolated VM or under one that does, or where
+/// that cannot be told ([`crate::node::Shared::isolated_or_under_isolated`]).
+/// The VM writes the folder, whose `.git/config` and attributes name programs
+/// git starts (a filter, as files are added), and this git would run them
+/// outside the VM. Such a thread is as one in no checkout: its conversation
+/// alone is rewound.
+fn checkpoint_folder(shared: &crate::node::Shared, row: &ThreadRow) -> Option<PathBuf> {
+    folder_of(row).filter(|_| !shared.isolated_or_under_isolated(&row.thread).unwrap_or(true))
+}
+
+/// A thread's folder is a VM's to write from now: the end of its last turn on
+/// the machine, should it be being kept, is waited for (at most
+/// [`CHECKPOINT_WAIT`]), and none is kept later. False where it was still
+/// being kept after that.
+pub async fn left_to_vm(thread: &ThreadId) -> bool {
+    let lock = lock_of(thread.as_str());
+    let one = tokio::time::timeout(CHECKPOINT_WAIT, lock.lock()).await;
+    open_turns().remove(thread.as_str());
+    one.is_ok()
 }
 
 /// The last transcript piece the node gave the thread, as its merge keeps it.
@@ -1719,11 +1732,9 @@ pub async fn pre_turn(node: &Arc<Node>, row: &ThreadRow) -> bool {
     tag_node(node);
     let thread = row.thread.as_str().to_owned();
     let lock = lock_of(&thread);
-    let Some(folder) = checkpoint_folder(&node.shared.vm, row) else {
-        // Its last turn may have run on the machine: that one's end is done
-        // being kept before a VM writes the folder, and none is kept later.
-        let _ = tokio::time::timeout(CHECKPOINT_WAIT, lock.lock()).await;
-        open_turns().remove(&thread);
+    let Some(folder) = checkpoint_folder(&node.shared, row) else {
+        // Its last turn may have run on the machine.
+        let _ = left_to_vm(&row.thread).await;
         return false;
     };
     let key = last_seq(node, &row.thread);
@@ -1731,6 +1742,10 @@ pub async fn pre_turn(node: &Arc<Node>, row: &ThreadRow) -> bool {
     let work = async {
         // The last turn's end marks, should they still be being kept, first.
         let _one = lock.lock().await;
+        // Come under an Isolated VM since ([`left_to_vm`]).
+        if checkpoint_folder(&node.shared, row).is_none() {
+            return Taken::NotGit;
+        }
         let Some(repo) = Repo::open(&folder).await else { return Taken::NotGit };
         activate(&thread, &repo.top);
         let taken = take_in(&repo, &thread, key, Phase::Pre, deadline).await;
@@ -1902,7 +1917,7 @@ pub async fn read_rewind(node: &Arc<Node>, order: &ReadRewind) -> RewindFrame {
         Err(err) => return RewindFrame { error: Some(err.to_string()), ..base },
     };
     let shown = Shown::of(order.versions.clone(), order.version);
-    match preview_at(checkpoint_folder(&node.shared.vm, &row).as_deref(), row.thread.as_str(), order.message_seq, &shown).await {
+    match preview_at(checkpoint_folder(&node.shared, &row).as_deref(), row.thread.as_str(), order.message_seq, &shown).await {
         Ok(plan) => with_plan(base, &plan),
         Err(why) => RewindFrame { error: Some(why), ..base },
     }
@@ -1965,7 +1980,7 @@ pub async fn rewind(node: &Arc<Node>, order: &RewindOrder) -> RewindFrame {
         set_pending(node, &row.thread, PENDING_FILES, undo, held_before.clone());
         frame
     };
-    let Some(folder) = checkpoint_folder(&node.shared.vm, &row) else { return done(base) };
+    let Some(folder) = checkpoint_folder(&node.shared, &row) else { return done(base) };
     if !fit_id(&thread) {
         return done(base);
     }
@@ -2027,7 +2042,7 @@ async fn undo_rewind(node: &Arc<Node>, row: &ThreadRow, undo: &RewindUndo, base:
         undo.clone()
     };
     let Some(safety_ref) = undo.safety_ref.as_deref().filter(|_| !undo.paths.is_empty() || !undo.turns.is_empty()) else { return released(RewindFrame { rolled_back: true, ..base }) };
-    let Some(folder) = checkpoint_folder(&node.shared.vm, row) else { return released(base) };
+    let Some(folder) = checkpoint_folder(&node.shared, row) else { return released(base) };
     let repo = match Repo::probe(&folder).await {
         Opened::Repo(repo) => repo,
         Opened::NotGit => return released(RewindFrame { error: Some("the thread's folder is in no checkout now".into()), ..base }),
@@ -2224,36 +2239,29 @@ mod tests {
         }
     }
 
-    /// A thread kept in an Isolated VM has no folder this git runs in,
-    /// until it is let out onto its machine; another thread keeps its own.
+    /// A thread kept in an Isolated VM, and one under it, has no folder this
+    /// git runs in, until it is let out onto its machine; nor has one whose
+    /// line does not read. Another thread keeps its own.
     #[test]
     fn a_thread_in_an_isolated_vm_has_no_folder_to_checkpoint() {
-        use crate::vm::{config::SystemClock, NoDriver, VmManager};
-        let dir = Dir::new("vm");
-        let vm = VmManager::new(&dir.0, Arc::new(NoDriver), Arc::new(SystemClock), "pill-node".into());
-        let row = |thread: &str| ThreadRow {
-            thread: ThreadId::parse(thread).unwrap(),
-            chat: "chat".into(),
-            title: "A thread".into(),
-            harness: "claude-code".into(),
-            model: None,
-            folder: dir.0.to_string_lossy().into_owned(),
-            parent: None,
-            token: None,
-            merge: "{}".into(),
-            quiet_after_ms: None,
-            created_at: 1,
-            ask_before: pill_proto::wire::AskBefore::Nothing,
-            effort: None,
-            run_auth: None,
-        };
-        let (inside, beside) = (row("thr_01JD0000000000000000000001"), row("thr_01JD0000000000000000000002"));
-        assert_eq!(checkpoint_folder(&vm, &inside), Some(dir.0.clone()));
-        vm.keep_in(inside.thread.as_str()).unwrap();
-        assert_eq!(checkpoint_folder(&vm, &inside), None);
-        assert_eq!(checkpoint_folder(&vm, &beside), Some(dir.0.clone()));
-        vm.let_out(inside.thread.as_str()).unwrap();
-        assert_eq!(checkpoint_folder(&vm, &inside), Some(dir.0.clone()));
+        let place = crate::node::test_node::Place::new("checkpoint-vm");
+        let shared = place.shared();
+        let inside = place.thread(&shared.store, "inside", None);
+        let helper = place.thread(&shared.store, "helper", Some(&inside));
+        let beside = place.thread(&shared.store, "beside", None);
+        let folder = |row: &ThreadRow| checkpoint_folder(&shared, row);
+        for row in [&inside, &helper, &beside] {
+            assert_eq!(folder(row), Some(place.work()), "{}", row.title);
+        }
+        shared.vm.keep_in(inside.thread.as_str()).unwrap();
+        assert_eq!(folder(&inside), None);
+        assert_eq!(folder(&helper), None, "a helper under it works in the folder its VM writes");
+        assert_eq!(folder(&beside), Some(place.work()));
+        shared.vm.let_out(inside.thread.as_str()).unwrap();
+        assert_eq!(folder(&inside), Some(place.work()));
+        assert_eq!(folder(&helper), Some(place.work()));
+        shared.store.hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        assert_eq!(folder(&helper), None, "what is above it cannot be told");
     }
 
     #[tokio::test]

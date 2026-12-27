@@ -3215,7 +3215,14 @@ async fn a_helper_is_reported_with_its_parent_and_answers_once() {
     assert!(why.contains("goes back by itself"), "{why}");
     // A thread that is not a helper of the receiver is not in the way.
     let other = from_thread("Somebody else", "11111111-2222-4333-8444-555555555555", "Hello from elsewhere");
-    engine.call("QueueCommand", run(helper_engine_id, other)).await.expect("a message from an unrelated thread goes through");
+    // An agent's bridge that does not say which thread it serves is refused,
+    // whatever sender the text names: the hub could not be asked for it.
+    let why = engine.call("QueueCommand", run(helper_engine_id, other.clone())).await.expect_err("an agent that names no thread is refused");
+    assert!(why.contains("the thread that asked is not one the hub knows"), "{why}");
+    assert!(engine.thread_by_id(helper_engine_id).await.is_some(), "the thread it was meant for is left as it is");
+    // The app itself needs no leave.
+    let mut app = EngineSocket::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token"), None).await;
+    app.call("QueueCommand", run(helper_engine_id, other)).await.expect("a message from an unrelated thread goes through");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(hub.seen(|seen| seen.ended(&parent).len()), turns_before, "the refused message started no turn");
     assert_eq!(message_texts(&hub.seen(|seen| seen.list(&parent).to_vec())), ["Begin"]);
@@ -3245,7 +3252,7 @@ async fn a_helper_is_reported_with_its_parent_and_answers_once() {
         .await
         .unwrap();
     assert!(engine.thread_by_id(untitled).await.unwrap()["title"].is_null());
-    engine.call("QueueCommand", run(untitled, "Count the files in this folder and say how many".into())).await.unwrap();
+    app.call("QueueCommand", run(untitled, "Count the files in this folder and say how many".into())).await.unwrap();
     let named = engine.thread_by_id(untitled).await.unwrap();
     assert_eq!(named["title"], "Count the files in this folder and", "{named}");
 

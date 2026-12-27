@@ -1040,6 +1040,15 @@ impl RunHook for Shared {
             None => None,
         };
         let in_vm = vm_env.is_some();
+        // With no VM of its own, a helper under an isolated thread would run
+        // on this machine in the folder that thread's guest writes: it does
+        // not start, nor where what is above it cannot be told.
+        if !in_vm
+            && let Some(row) = &own
+            && let Some(why) = self.bare_refusal(&row.thread)
+        {
+            return Err(why);
+        }
         // The servers of `tool-servers.json` start on this machine: never
         // for a run in an Isolated VM.
         let mut extras = RunExtras { tool_servers: if in_vm { Vec::new() } else { self.tool_servers.clone() }, ..RunExtras::default() };
@@ -1825,8 +1834,10 @@ fn isolate(harness: &str, vm_env: Option<std::collections::BTreeMap<String, Stri
 
 #[async_trait::async_trait]
 impl StartGate for Shared {
-    fn ready(&self, chat: &str) -> bool {
-        self.store.thread_of_chat(chat).ok().flatten().is_some_and(|row| row.token.is_some())
+    fn ready(&self, asker: &str, chat: &str) -> bool {
+        let Ok(Some(asker)) = self.store.thread_id_of_chat(asker) else { return false };
+        let Ok(Some(row)) = self.store.thread_of_chat(chat) else { return false };
+        row.token.is_some() && self.start_refusal(&asker, Some(&row.thread)).is_none()
     }
 
     async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted> {
@@ -1857,6 +1868,77 @@ impl Shared {
             || std::env::var("PILL_SANDBOX_PROVIDER").is_ok_and(|provider| !provider.trim().is_empty())
     }
 
+    /// Whether `thread` itself runs in an Isolated VM: kept in one, with or
+    /// without a VM now, or with one here.
+    pub(crate) fn is_vm_isolated(&self, thread: &pill_proto::ThreadId) -> bool {
+        self.vm.is_kept_in(thread.as_str()) || self.vm.id_for(thread.as_str()).is_some()
+    }
+
+    /// The nearest thread above `thread` (never itself) that runs in an
+    /// Isolated VM; none where no thread up to the root does. An error where
+    /// that cannot be told (the store does not say, a thread above itself, or
+    /// more than [`MOST_ABOVE`] of them), which a caller takes as isolated.
+    ///
+    /// The node knows what is above a helper its engine started
+    /// (`helpers::new_helper_row`) alone: a thread the hub makes has no parent
+    /// here (`drive::create`), and rests on where the hub places its turns.
+    pub(crate) fn isolated_ancestor(&self, thread: &pill_proto::ThreadId) -> Result<Option<pill_proto::ThreadId>, String> {
+        let mut seen = std::collections::HashSet::from([thread.clone()]);
+        let mut at = thread.clone();
+        while let Some(above) = self.store.thread_parent(&at).map_err(|err| format!("this machine's node could not read which thread is above {at} ({err:#})"))? {
+            if self.is_vm_isolated(&above) {
+                return Ok(Some(above));
+            }
+            if !seen.insert(above.clone()) {
+                return Err(format!("the thread {above} is above itself: whether {thread} is under an Isolated VM cannot be told"));
+            }
+            if seen.len() > MOST_ABOVE + 1 {
+                return Err(format!("more than {MOST_ABOVE} threads are above {thread}: whether it is under an Isolated VM cannot be told"));
+            }
+            at = above;
+        }
+        Ok(None)
+    }
+
+    /// Why `thread`, given no VM of its own, may run nothing on this machine,
+    /// if so: a thread above it runs in an Isolated VM, whose guest writes the
+    /// folder they share, or whether one does cannot be told.
+    pub(crate) fn bare_refusal(&self, thread: &pill_proto::ThreadId) -> Option<String> {
+        match self.isolated_ancestor(thread) {
+            Ok(None) => None,
+            Ok(Some(above)) => Some(format!("the thread {above} above this one runs in an Isolated VM, and this one has none of its own: its run does not start on this machine")),
+            Err(why) => Some(why),
+        }
+    }
+
+    /// Whether `thread`, or any thread above it, runs in an Isolated VM; an
+    /// error as [`Shared::isolated_ancestor`]'s.
+    pub(crate) fn isolated_or_under_isolated(&self, thread: &pill_proto::ThreadId) -> Result<bool, String> {
+        if self.is_vm_isolated(thread) {
+            return Ok(true);
+        }
+        self.isolated_ancestor(thread).map(|above| above.is_some())
+    }
+
+    /// Why no run that `asker`'s agent starts in another thread may start, if
+    /// so: `asker` runs in an Isolated VM or under a thread that does, or
+    /// `target` (a thread the node knows already) would run on this machine
+    /// under one. A VM takes one run at a time, so a helper is never run in
+    /// its parent's; and never on the machine in its place.
+    pub(crate) fn start_refusal(&self, asker: &pill_proto::ThreadId, target: Option<&pill_proto::ThreadId>) -> Option<String> {
+        match self.isolated_or_under_isolated(asker) {
+            Ok(false) => {}
+            Ok(true) => return Some("the thread that asked runs in an Isolated VM, or under one that does: it starts no run on this machine".to_owned()),
+            Err(why) => return Some(why),
+        }
+        let target = target.filter(|target| !self.is_vm_isolated(target))?;
+        match self.isolated_ancestor(target) {
+            Ok(None) => None,
+            Ok(Some(_)) => Some("a thread above it runs in an Isolated VM, and it has none of its own: it does not run on this machine".to_owned()),
+            Err(why) => Some(why),
+        }
+    }
+
     /// Why `thread` may not drive this machine's desktop, if it may not.
     /// Computer use acts on the host itself, so a thread kept apart from
     /// the host (an Isolated VM) or in a sandbox would reach out of it
@@ -1870,9 +1952,10 @@ impl Shared {
     }
 
     /// Why `thread` may drive no desktop at all, here or on another machine
-    /// through the hub: it runs in an Isolated VM, or only reads.
+    /// through the hub: it runs in an Isolated VM or under a thread that does
+    /// (or that cannot be told), or only reads.
     pub fn thread_desktop_refusal(&self, thread: &pill_proto::ThreadId) -> Option<&'static str> {
-        desktop_refusal_of(self.vm.env_for(thread.as_str()).is_some() || self.vm.is_kept_in(thread.as_str()), self.store.reads_only(thread).ok())
+        desktop_refusal_of(self.isolated_or_under_isolated(thread).unwrap_or(true), self.store.reads_only(thread).ok())
     }
 
     /// Whether `thread`'s harness is given the `pill_cua` server: it may
@@ -1882,6 +1965,9 @@ impl Shared {
         self.thread_desktop_refusal(thread).is_none() && ((self.cua.local_offered() && !self.in_sandbox()) || self.cua.remote_offered())
     }
 }
+
+/// The most threads above one that [`Shared::isolated_ancestor`] looks at.
+const MOST_ABOVE: usize = 64;
 
 /// Why a thread may not drive this machine's own desktop from a cloud
 /// sandbox: there is none of the person's there. Another machine's it may,
@@ -1909,6 +1995,109 @@ pub fn desktop_refusal_of(in_vm: bool, reads_only: Option<bool>) -> Option<&'sta
 /// in an Isolated VM.
 pub fn host_access_allowed(harness: &str, granted: bool, reads_only: Option<bool>, in_vm: bool) -> bool {
     pill_proto::api::harness_id(harness) == "antigravity" && granted && reads_only == Some(false) && !in_vm
+}
+
+/// A node of its own for a test, its threads and its Isolated VMs' marks,
+/// with no hub to dial and no VM booted.
+#[cfg(test)]
+pub(crate) mod test_node {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::store::ThreadRow;
+
+    /// A test's folder, removed when dropped: the node's own (`data`) and,
+    /// beside it, the one its threads work in (`work`).
+    pub(crate) struct Place(PathBuf);
+
+    impl Place {
+        pub(crate) fn new(name: &str) -> Self {
+            let place = Self(std::env::temp_dir().join(format!("pill-node-{name}-{}", uuid::Uuid::new_v4())));
+            std::fs::create_dir_all(place.data()).unwrap();
+            std::fs::create_dir_all(place.work()).unwrap();
+            place
+        }
+
+        pub(crate) fn data(&self) -> PathBuf {
+            self.0.join("data")
+        }
+
+        pub(crate) fn work(&self) -> PathBuf {
+            self.0.join("work")
+        }
+
+        /// What the node shares, opened (again) on its folder.
+        pub(crate) fn shared(&self) -> Shared {
+            let config = Config {
+                data: self.data(),
+                hub: "ws://127.0.0.1:9".into(),
+                key: "a-key".into(),
+                node: None,
+                engine_port: Some(0),
+                engine_feed: "http://127.0.0.1:9".into(),
+                heartbeat_ms: 15_000,
+                key_file: None,
+                stop_grace: std::time::Duration::from_secs(1),
+                run_taken: std::time::Duration::from_secs(5),
+                join: None,
+            };
+            Shared::open(config, Store::open(&self.data().join("node.sqlite3")).unwrap(), Settings::default()).unwrap()
+        }
+
+        /// The node, its engine running.
+        pub(crate) async fn node(&self) -> Arc<Node> {
+            let shared = Arc::new(self.shared());
+            let options = engine::Options { data_dir: self.data().join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+            let engine = Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
+            Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(&self.data()).unwrap()))
+        }
+
+        /// A thread's row, kept in `store`: on the engine's stand-in, holding
+        /// a token, under `parent`.
+        pub(crate) fn thread(&self, store: &Store, name: &str, parent: Option<&ThreadRow>) -> ThreadRow {
+            let row = ThreadRow {
+                thread: IdGen::new().id(now_ms()),
+                chat: format!("chat-{name}-{}", uuid::Uuid::new_v4()),
+                title: name.to_owned(),
+                harness: "mock".into(),
+                model: None,
+                folder: self.work().to_string_lossy().into_owned(),
+                parent: parent.map(|row| row.thread.clone()),
+                token: Some("a-token".into()),
+                merge: "{}".into(),
+                quiet_after_ms: None,
+                created_at: 1,
+                ask_before: Default::default(),
+                effort: None,
+                run_auth: None,
+            };
+            store.add_thread(&row).unwrap();
+            row
+        }
+
+        /// A VM of `thread`'s, as an earlier run of the node left it: found
+        /// as the node is next opened.
+        pub(crate) fn vm_left_for(&self, thread: &pill_proto::ThreadId, id: &str) {
+            let at = crate::vm::image::instances_dir(&self.data()).join(id);
+            std::fs::create_dir_all(at.join("tmp")).unwrap();
+            std::fs::write(at.join("overlay.img"), b"").unwrap();
+            let meta = json!({ "id": id, "key": thread.as_str(), "compartment": null, "label": "a", "folder": self.work(), "started_at": 1, "driver": null });
+            std::fs::write(at.join("vm.json"), meta.to_string()).unwrap();
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `chat`, made in the engine and named, working in `folder`.
+    pub(crate) async fn chat_in_engine(node: &Node, chat: &str, folder: &Path) {
+        let config = json!({ "harness": "mock", "sandbox": "workspace-write", "access": "supervised" });
+        node.engine.call(engine::CALL_CHANGE, json!({ "op": "createChat", "chatId": chat, "deviceId": node.engine.device(), "cwd": folder, "config": config })).await.unwrap();
+        node.engine.call(engine::CALL_CHANGE, json!({ "op": "renameChat", "chatId": chat, "title": "A thread" })).await.unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -3548,6 +3737,140 @@ mod tests {
             drop(shared);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A helper with no VM of its own, at any depth under a thread that runs in
+    /// an Isolated VM, never starts on the machine nor drives its desktop; in
+    /// a VM of its own it runs there; and once the thread above is let out, it
+    /// runs here again.
+    #[tokio::test]
+    async fn a_bare_helper_under_an_isolated_thread_never_runs_on_the_machine() {
+        let place = test_node::Place::new("under-vm");
+        let shared = place.shared();
+        let parent = place.thread(&shared.store, "parent", None);
+        let helper = place.thread(&shared.store, "helper", Some(&parent));
+        let deeper = place.thread(&shared.store, "deeper", Some(&helper));
+        let beside = place.thread(&shared.store, "beside", None);
+        let runs = |shared: &Shared, row: &crate::store::ThreadRow| shared.before_run("mock", Some(&row.chat));
+        for row in [&parent, &helper, &deeper, &beside] {
+            assert!(!runs(&shared, row).unwrap().env.contains_key("PILL_VM"), "{}", row.title);
+            assert_eq!(shared.isolated_ancestor(&row.thread), Ok(None));
+            assert_eq!(shared.thread_desktop_refusal(&row.thread), None, "{}", row.title);
+        }
+
+        shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        assert_eq!(shared.isolated_ancestor(&parent.thread), Ok(None), "none is above it");
+        assert_eq!(shared.isolated_or_under_isolated(&parent.thread), Ok(true));
+        for row in [&helper, &deeper] {
+            assert_eq!(shared.isolated_ancestor(&row.thread), Ok(Some(parent.thread.clone())), "{}", row.title);
+            let why = runs(&shared, row).err().expect("a bare helper of an isolated thread was let run on the machine");
+            assert!(why.contains("Isolated VM") && why.contains(parent.thread.as_str()), "{why}");
+            assert!(shared.thread_desktop_refusal(&row.thread).unwrap().contains("Isolated VM"), "{}", row.title);
+            assert!(!shared.cua_offered_to(&row.thread), "{}", row.title);
+        }
+        assert!(runs(&shared, &beside).is_ok(), "a thread not under it");
+        assert_eq!(shared.thread_desktop_refusal(&beside.thread), None);
+        drop(shared);
+
+        // In a VM of its own it runs there, and what is under it is under two.
+        place.vm_left_for(&helper.thread, "vm-h");
+        let shared = place.shared();
+        shared.vm.set_for_check();
+        assert!(shared.vm.is_kept_in(parent.thread.as_str()));
+        assert_eq!(runs(&shared, &helper).unwrap().env.get("PILL_VM").map(String::as_str), Some("vm-h"));
+        assert!(shared.thread_desktop_refusal(&helper.thread).is_some(), "its own VM keeps it off the desktop");
+        assert_eq!(shared.isolated_ancestor(&deeper.thread), Ok(Some(helper.thread.clone())), "the nearest");
+        assert!(runs(&shared, &deeper).is_err());
+
+        // Let out, each: on the machine again.
+        shared.vm.let_out(parent.thread.as_str()).unwrap();
+        assert!(runs(&shared, &deeper).is_err(), "still under the helper's");
+        assert!(shared.vm.stop("vm-h").await.unwrap());
+        shared.vm.let_out(helper.thread.as_str()).unwrap();
+        for row in [&parent, &helper, &deeper] {
+            assert!(!runs(&shared, row).unwrap().env.contains_key("PILL_VM"), "{}", row.title);
+            assert_eq!(shared.thread_desktop_refusal(&row.thread), None, "{}", row.title);
+        }
+    }
+
+    /// Where what is above a thread cannot be told (threads above each other,
+    /// too many, or a row that does not read), it is taken as isolated.
+    #[test]
+    fn a_thread_whose_line_cannot_be_told_is_taken_as_isolated() {
+        let place = test_node::Place::new("line-untold");
+        let shared = place.shared();
+        let refused = |row: &crate::store::ThreadRow, what: &str| {
+            assert!(shared.isolated_ancestor(&row.thread).is_err(), "{what}");
+            assert!(shared.isolated_or_under_isolated(&row.thread).is_err(), "{what}");
+            assert!(shared.before_run("mock", Some(&row.chat)).is_err(), "{what}: it ran on the machine");
+            assert!(shared.thread_desktop_refusal(&row.thread).is_some(), "{what}: it drives the desktop");
+            assert!(!shared.ready(&row.chat, &row.chat), "{what}");
+        };
+        let set_parent = |row: &crate::store::ThreadRow, parent: &str| {
+            assert_eq!(shared.store.hold_db_for_test().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", [row.thread.as_str(), parent]).unwrap(), 1);
+        };
+
+        // Its own parent, and two above each other.
+        let own = place.thread(&shared.store, "own", None);
+        set_parent(&own, own.thread.as_str());
+        refused(&own, "its own parent");
+        let first = place.thread(&shared.store, "first", None);
+        let second = place.thread(&shared.store, "second", Some(&first));
+        set_parent(&first, second.thread.as_str());
+        let under = place.thread(&shared.store, "under", Some(&second));
+        for row in [&first, &second, &under] {
+            refused(row, "a circle");
+        }
+
+        // A thread above it whose own parent does not read back.
+        let broken = place.thread(&shared.store, "broken", None);
+        let helper = place.thread(&shared.store, "helper", Some(&broken));
+        assert_eq!(shared.isolated_ancestor(&helper.thread), Ok(None));
+        set_parent(&broken, "no thread's id");
+        refused(&helper, "a row that does not read");
+
+        // As many above it as are looked at, and one more.
+        let mut row = place.thread(&shared.store, "root", None);
+        for n in 0..MOST_ABOVE {
+            row = place.thread(&shared.store, &format!("line-{n}"), Some(&row));
+        }
+        assert_eq!(shared.isolated_ancestor(&row.thread), Ok(None));
+        assert!(shared.before_run("mock", Some(&row.chat)).is_ok());
+        refused(&place.thread(&shared.store, "too-deep", Some(&row)), "too many above it");
+    }
+
+    /// The engine's door is let past at once only where the thread asked for
+    /// holds its token and neither it nor the one that asks is kept off this
+    /// machine: a token held already is no way round.
+    #[test]
+    fn a_token_held_is_no_way_past_an_isolated_vm() {
+        let place = test_node::Place::new("ready");
+        let shared = place.shared();
+        let parent = place.thread(&shared.store, "parent", None);
+        let helper = place.thread(&shared.store, "helper", Some(&parent));
+        let other = place.thread(&shared.store, "other", None);
+        let unleft = crate::store::ThreadRow { thread: IdGen::new().id(now_ms()), chat: "chat-unleft".into(), token: None, ..other.clone() };
+        shared.store.add_thread(&unleft).unwrap();
+        let ready = |asker: &crate::store::ThreadRow, target: &crate::store::ThreadRow| shared.ready(&asker.chat, &target.chat);
+
+        assert!(ready(&parent, &helper) && ready(&helper, &other) && ready(&other, &helper));
+        assert!(!ready(&parent, &unleft), "it holds no token");
+        assert!(!shared.ready("chat-of-no-thread", &other.chat), "nobody knows who asks");
+        assert!(!shared.ready(&parent.chat, "chat-of-no-thread"));
+
+        shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        assert!(!ready(&parent, &other), "asked from an Isolated VM");
+        assert!(!ready(&helper, &other), "asked from under one");
+        assert!(!ready(&other, &helper), "a bare helper under one");
+        assert!(ready(&other, &parent), "the isolated thread itself runs in its VM");
+        // The helper in one of its own: it may be asked, and may not ask.
+        shared.vm.keep_in(helper.thread.as_str()).unwrap();
+        assert!(ready(&other, &helper));
+        assert!(!ready(&helper, &other));
+
+        shared.vm.let_out(helper.thread.as_str()).unwrap();
+        shared.vm.let_out(parent.thread.as_str()).unwrap();
+        assert!(ready(&parent, &helper) && ready(&helper, &other) && ready(&other, &helper));
     }
 
     /// An isolated run is told its VM and what starts it there over anything its

@@ -2921,11 +2921,51 @@ where
 /// slots' (one left draining too): where its runs go changes, and a process
 /// goes on where it was started.
 async fn end_all_processes(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<()> {
-    let mut chats = std::collections::BTreeSet::from([row.chat.clone()]);
-    chats.extend(node.store().harness_sessions(&row.thread)?.into_iter().map(|slot| slot.chat_id).filter(|chat| !chat.is_empty()));
-    for chat in chats {
+    for chat in chats_of(node, row)? {
         if let Some(ended) = end_if_live(node.engine.has_process(&chat), || node.engine.end_processes(&chat)).await? {
             tracing::info!(thread = %row.thread, chat, ended, "a process of the thread's is ended: where the thread runs changed");
+        }
+    }
+    Ok(())
+}
+
+/// The chats a thread's processes are up in: its own, and each of its slots'.
+fn chats_of(node: &Node, row: &ThreadRow) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let mut chats = std::collections::BTreeSet::from([row.chat.clone()]);
+    chats.extend(node.store().harness_sessions(&row.thread)?.into_iter().map(|slot| slot.chat_id).filter(|chat| !chat.is_empty()));
+    Ok(chats)
+}
+
+/// [`end_all_processes`] as a VM comes to write the folder `row` works in:
+/// the engine waits only so long for a process to end, so one still up after
+/// that is an error.
+async fn end_all_for_vm(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<()> {
+    end_all_processes(node, row).await?;
+    none_left_up(&row.thread, &chats_of(node, row)?, |chat| node.engine.has_process(chat))
+}
+
+/// An error where a process of `thread`'s is still up in one of `chats`.
+fn none_left_up(thread: &ThreadId, chats: &std::collections::BTreeSet<String>, up: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    if let Some(chat) = chats.iter().find(|chat| up(chat)) {
+        tracing::warn!(%thread, chat, "a process on the machine did not end in time: the turn that needs an Isolated VM does not begin");
+        anyhow::bail!("a process of the thread {thread} on this machine did not end in time, and the turn runs in an Isolated VM only once it has");
+    }
+    Ok(())
+}
+
+/// Ends every process that the helpers under `thread`, at any depth, have up
+/// on this machine, as `thread` comes to run in an Isolated VM: they work in
+/// the folder its guest now writes, and none starts here from then on
+/// ([`crate::node::Shared::isolated_ancestor`]). A helper in a VM of its own
+/// is left as it is. One that cannot be ended fails the turn, which ends them
+/// again when it is next asked: the thread is not settled in before. This
+/// machine's git is done keeping the end of a turn ended so by then, or never
+/// keeps it ([`crate::checkpoints::left_to_vm`]).
+async fn end_bare_helpers(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Result<()> {
+    for helper in node.store().helpers_under(thread)? {
+        if !node.shared.is_vm_isolated(&helper.thread) {
+            end_all_for_vm(node, &helper).await?;
+            anyhow::ensure!(crate::checkpoints::left_to_vm(&helper.thread).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", helper.thread);
         }
     }
     Ok(())
@@ -2987,6 +3027,16 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         .as_ref()
         .filter(|handoff| handoff.drains && harness_changed)
         .map(|handoff| crate::handoff::KeptOnRefusal { node: node.clone(), thread: row.thread.clone(), slot_id: pill_proto::wire::foreground_slot(&held.harness), harness: held.harness.clone(), generation: handoff.generation, armed: true });
+    // A turn on the machine for a thread under one in an Isolated VM: its run
+    // would be refused as it starts ([`crate::node::Shared::before_run`]).
+    // Refused here, before anything is written, this machine's git runs in the
+    // folder they share or the hub is told that it began.
+    if order.isolated.is_none()
+        && let Some(why) = node.shared.bare_refusal(&row.thread)
+    {
+        tracing::warn!(thread = %row.thread, "{why}");
+        anyhow::bail!(why);
+    }
     // Never a model of one provider's family in another's account harness
     // (Antigravity bans an account used with another harness): refused
     // before anything is written, whichever harness was said or held, on the
@@ -3246,7 +3296,8 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             vm_stopped(&node.shared.vm, key, &mut stopped).await?;
             let settled = node.shared.vm.keep_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             if !settled || node.shared.vm.id_for(key).is_none() {
-                end_all_processes(node, &row).await?;
+                end_all_for_vm(node, &row).await?;
+                end_bare_helpers(node, &row.thread).await?;
                 node.shared.vm.settle_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             }
             // Not in a VM that would not run its harness.
@@ -7542,6 +7593,178 @@ mod tests {
         assert_eq!(looked, [rows[0].thread.clone(), rows[4].thread.clone()]);
         assert!(parked_on(&settings, "antigravity", started.clone(), row_of, has_process).is_empty(), "antigravity is looked at before a turn only");
         assert!(parked_on(&settings, "codex", started, row_of, has_process).is_empty());
+    }
+
+    /// A run up in `row`'s chat: the engine's stand-in, waiting on a question.
+    async fn run_up(place: &crate::node::test_node::Place, node: &Arc<Node>, row: &ThreadRow) {
+        crate::node::test_node::chat_in_engine(node, &row.chat, &place.work()).await;
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": row.folder, "sandbox": "workspace-write", "autoApprove": false, "access": "supervised", "resume": null });
+        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !node.engine.has_process(&row.chat) {
+            assert!(std::time::Instant::now() < until, "{}: its run never started", row.title);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The turn of `row`'s that takes it into an Isolated VM.
+    fn isolated_turn(row: &ThreadRow) -> StartTurn {
+        serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "thread": row.thread,
+            "message": { "id": uuid::Uuid::new_v4().to_string(), "from": { "kind": "system" }, "text": "hi" },
+            "token": "a-token",
+            "isolated": { "key": row.thread },
+        }))
+        .unwrap()
+    }
+
+    /// As a thread comes to run in an Isolated VM, what its helpers run on the
+    /// machine is ended with its own, at any depth; a helper in a VM of its
+    /// own, and a thread beside, run on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_bare_helpers_are_ended_as_it_comes_to_run_in_a_vm() {
+        let place = crate::node::test_node::Place::new("vm-entry");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&bare));
+        let own_vm = place.thread(node.store(), "own-vm", Some(&parent));
+        let under_own = place.thread(node.store(), "under-own", Some(&own_vm));
+        let beside = place.thread(node.store(), "beside", None);
+        for row in [&parent, &bare, &deeper, &own_vm, &under_own, &beside] {
+            run_up(&place, &node, row).await;
+        }
+        node.shared.vm.keep_in(own_vm.thread.as_str()).unwrap();
+        let up = |row: &ThreadRow| node.engine.has_process(&row.chat);
+
+        // The turn does not go on here (no VM runs the stand-in): only once
+        // all of it is ended.
+        let refused = start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        assert!(refused.to_string().contains("Isolated VM"), "{refused:#}");
+        for row in [&parent, &bare, &deeper, &under_own] {
+            assert!(!up(row), "{} runs on on the machine", row.title);
+        }
+        assert!(up(&own_vm), "a helper in a VM of its own was ended");
+        assert!(up(&beside), "a thread not under it was ended");
+        assert!(node.shared.vm.keep_in(parent.thread.as_str()).unwrap(), "all of it ended, the thread is settled in");
+        node.engine.shutdown().await;
+    }
+
+    /// Where a thread's helpers cannot be read, its turn fails and it is not
+    /// settled in its VM: the next turn ends them again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn helpers_that_cannot_be_read_leave_a_thread_unsettled_until_they_are_ended() {
+        let place = crate::node::test_node::Place::new("vm-entry-fails");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        let odd = place.thread(node.store(), "odd", Some(&parent));
+        run_up(&place, &node, &bare).await;
+        let rename = |from: &str, to: &str| assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET thread = ?2 WHERE thread = ?1", [from, to]).unwrap(), 1);
+        rename(odd.thread.as_str(), "no thread");
+        assert!(end_bare_helpers(&node, &parent.thread).await.is_err());
+        let failed = start(&node, isolated_turn(&parent), None).await.expect_err("its helpers could not be read");
+        assert!(format!("{failed:#}").contains("not a thread id"), "{failed:#}");
+        assert!(node.shared.vm.is_kept_in(parent.thread.as_str()), "it runs nothing on the machine meanwhile");
+        assert!(!node.shared.vm.keep_in(parent.thread.as_str()).unwrap(), "it was settled in with its helpers still up");
+        assert!(node.engine.has_process(&bare.chat));
+
+        rename("no thread", odd.thread.as_str());
+        start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        assert!(!node.engine.has_process(&bare.chat), "the next turn ends what the last could not");
+        assert!(node.shared.vm.keep_in(parent.thread.as_str()).unwrap());
+        node.engine.shutdown().await;
+    }
+
+    /// The turn of `row`'s that runs on the machine: the engine's stand-in
+    /// asks before it does anything, and waits.
+    fn machine_turn(row: &ThreadRow) -> StartTurn {
+        StartTurn { isolated: None, ask_before: Some(pill_proto::wire::AskBefore::Everything), ..isolated_turn(row) }
+    }
+
+    /// The git refs kept for `row` in `folder`.
+    fn refs_kept(folder: &std::path::Path, row: &ThreadRow) -> Vec<String> {
+        let out = std::process::Command::new("git").arg("-C").arg(folder).args(["for-each-ref", "--format=%(refname)"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().lines().filter(|name| name.contains(row.thread.as_str())).map(str::to_owned).collect()
+    }
+
+    /// A bare helper's turn on the machine, under a thread in an Isolated VM,
+    /// is refused before anything of it is written or this machine's git runs
+    /// in the folder they share; and a turn under way as the thread comes into
+    /// its VM is ended, with nothing of its end kept from then on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bare_helpers_turn_under_an_isolated_thread_is_refused_with_no_checkpoint() {
+        let place = crate::node::test_node::Place::new("bare-turn");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(place.work()).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(place.work().join("notes.md"), "hello\n").unwrap();
+        git(&["add", "notes.md"]);
+        git(&["commit", "-q", "-m", "first"]);
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let running = place.thread(node.store(), "running", Some(&parent));
+        let idle = place.thread(node.store(), "idle", Some(&parent));
+        let late = place.thread(node.store(), "late", Some(&parent));
+        for row in [&parent, &running, &idle, &late] {
+            crate::node::test_node::chat_in_engine(&node, &row.chat, &place.work()).await;
+        }
+
+        // Outside any: its turn begins, checkpointed.
+        start(&node, machine_turn(&running), None).await.unwrap();
+        let begun = refs_kept(&place.work(), &running);
+        assert!(begun.iter().any(|name| name.ends_with("/pre")), "{begun:?}");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !node.engine.turn_running(&running.chat) {
+            assert!(std::time::Instant::now() < until, "its run never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // A turn whose end comes only once the folder is left to a VM.
+        assert!(crate::checkpoints::pre_turn(&node, &late).await);
+        let opened = refs_kept(&place.work(), &late);
+        assert!(!opened.is_empty());
+        assert!(crate::checkpoints::left_to_vm(&late.thread).await);
+        crate::checkpoints::post_turn(&late, 7);
+
+        // The thread above it comes into its VM: ended, and what is kept of
+        // its end was kept before the turn went on.
+        start(&node, isolated_turn(&parent), None).await.expect_err("the stand-in runs in no VM");
+        let before = refs_kept(&place.work(), &running);
+        assert!(!node.engine.has_process(&running.chat));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(refs_kept(&place.work(), &running), before, "this machine's git ran in the folder the VM writes");
+        assert_eq!(refs_kept(&place.work(), &late), opened, "the end of a turn was kept once the folder was a VM's");
+
+        // Refused from now on, with nothing written.
+        for row in [&running, &idle] {
+            let turn = machine_turn(row);
+            let message = turn.message.id.clone();
+            let kept = refs_kept(&place.work(), row);
+            let refused = start(&node, turn, None).await.expect_err("a bare helper's turn began under an isolated thread");
+            assert!(refused.to_string().contains("Isolated VM"), "{}: {refused:#}", row.title);
+            assert!(node.store().message(&row.thread, &message).unwrap().is_none(), "{}: its message was kept as given", row.title);
+            assert!(!node.engine.has_process(&row.chat), "{}", row.title);
+            assert!(!crate::checkpoints::pre_turn(&node, row).await, "{}", row.title);
+            assert_eq!(refs_kept(&place.work(), row), kept, "{}", row.title);
+        }
+        assert!(refs_kept(&place.work(), &idle).is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// A process the engine stopped waiting for is still up: the thread is not
+    /// taken for one that runs nothing on the machine.
+    #[test]
+    fn a_process_that_outlives_its_end_keeps_a_thread_from_being_settled() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000047").unwrap();
+        let chats = ["own", "slot"].map(str::to_owned).into();
+        assert!(none_left_up(&thread, &chats, |_| false).is_ok());
+        let left = none_left_up(&thread, &chats, |chat| chat == "slot").unwrap_err();
+        assert!(left.to_string().contains("did not end in time"), "{left:#}");
     }
 
     /// The project a turn says is kept for the thread's runs, and a helper

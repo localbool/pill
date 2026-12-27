@@ -32,7 +32,7 @@ struct Open;
 
 #[async_trait::async_trait]
 impl StartGate for Open {
-    fn ready(&self, _chat: &str) -> bool {
+    fn ready(&self, _asker: &str, _chat: &str) -> bool {
         true
     }
 

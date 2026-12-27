@@ -189,11 +189,20 @@ pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: im
 /// Why a job for a thread in an Isolated VM is refused.
 pub const ISOLATED: &str = "Commands for this thread run only in its Isolated VM";
 
+/// Why a job for a thread under one in an Isolated VM is refused, or where
+/// whether it is cannot be told.
+pub const UNDER_ISOLATED: &str = "This thread is under one in an Isolated VM, or this machine can't tell, so its commands never run on the machine";
+
 /// Why a job is refused before it runs, if it is: never on the machine
 /// for a thread whose commands run in its VM. The hub says so, and so does
-/// the VM the thread has here; either is enough.
+/// the VM the thread has here, or, for a job of its own, that it is kept in
+/// one though it has none now; any is enough. A remote command's thread is on
+/// another machine: that it was kept in here says how it last ran here, not
+/// how it runs now, which the hub knows. The threads above a job's own thread
+/// are looked at once it is taken ([`Folders::kept_off`]).
 pub fn refusal(order: &RunJob, vm: &crate::vm::VmManager) -> Option<&'static str> {
-    (order.isolated || vm.id_for(order.thread.as_str()).is_some()).then_some(ISOLATED)
+    let thread = order.thread.as_str();
+    (order.isolated || (!order.remote && vm.is_kept_in(thread)) || vm.id_for(thread).is_some()).then_some(ISOLATED)
 }
 
 /// Why a remote command is refused while the member has remote commands
@@ -249,12 +258,28 @@ fn home() -> Option<std::path::PathBuf> {
 /// Where a job finds the folder its thread works in: the node's store.
 pub trait Folders: Send + Sync + Clone + 'static {
     fn store(&self) -> &crate::store::Store;
+
+    /// Whether nothing of `thread` runs on this machine: it, or a thread
+    /// above it, runs in an Isolated VM, or that cannot be told. Reads the
+    /// store: never on the runtime's own threads.
+    fn kept_off(&self, thread: &pill_proto::ThreadId) -> bool;
 }
 
 impl Folders for Arc<Node> {
     fn store(&self) -> &crate::store::Store {
         Node::store(self)
     }
+
+    fn kept_off(&self, thread: &pill_proto::ThreadId) -> bool {
+        self.shared.isolated_or_under_isolated(thread).unwrap_or(true)
+    }
+}
+
+/// [`Folders::kept_off`], off the runtime's own threads; a look that stopped
+/// tells nothing.
+async fn kept_off<F: Folders>(folders: &F, thread: &pill_proto::ThreadId) -> bool {
+    let (folders, thread) = (folders.clone(), thread.clone());
+    tokio::task::spawn_blocking(move || folders.kept_off(&thread)).await.unwrap_or(true)
 }
 
 /// Runs a job for one of the node's threads. Never waits on the store: the
@@ -334,12 +359,16 @@ pub fn given_env(env: std::collections::BTreeMap<String, String>) -> Result<Vec<
 
 /// As [`run`], once refused or not: taken now, and run in the folder
 /// `thread` works in once it is looked up, from memory when it can be,
-/// else from the file, off the runtime's own threads.
+/// else from the file, off the runtime's own threads; as the threads above
+/// it are ([`Folders::kept_off`]).
 pub fn run_in_thread<S: Sink + Clone, F: Folders>(sink: S, folders: F, job: JobId, thread: pill_proto::ThreadId, command: String, env: Vec<(String, String)>) {
     if !claim(&sink, &job) {
         return;
     }
     tokio::spawn(async move {
+        if kept_off(&folders, &thread).await {
+            return give_up(&sink, &job, UNDER_ISOLATED);
+        }
         let folder = match folders.store().thread_folder_cached(&thread) {
             Some(folder) => Ok(Some(folder)),
             None => {
@@ -371,6 +400,9 @@ pub fn run_in_folder<S: Sink + Clone, F: Folders>(sink: S, folders: F, job: JobI
     }
     tokio::spawn(async move {
         if let Some(thread) = own {
+            if kept_off(&folders, &thread).await {
+                return give_up(&sink, &job, UNDER_ISOLATED);
+            }
             let here = match folders.store().thread_folder_cached(&thread) {
                 Some(_) => Ok(true),
                 None => {
@@ -1524,6 +1556,96 @@ mod tests {
         fn store(&self) -> &crate::store::Store {
             self
         }
+
+        fn kept_off(&self, _thread: &pill_proto::ThreadId) -> bool {
+            false
+        }
+    }
+
+    /// No command of a thread kept in an Isolated VM, with one now or not, or
+    /// of a bare helper under it, runs on the machine, in its own folder or
+    /// one the job names; nor of one whose line does not read. A thread
+    /// beside runs its own.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_job_runs_on_the_machine_under_an_isolated_thread() {
+        let place = crate::node::test_node::Place::new("jobs-vm");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let deeper = place.thread(node.store(), "deeper", Some(&helper));
+        let unread = place.thread(node.store(), "unread", None);
+        let beside = place.thread(node.store(), "beside", None);
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [unread.thread.as_str()]).unwrap();
+        let order = |row: &crate::store::ThreadRow| RunJob { job: id(40), thread: row.thread.clone(), command: "true".into(), isolated: false, env: Default::default(), folder: None, remote: false };
+        assert_eq!(refusal(&order(&parent), &node.shared.vm), None);
+        node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        assert_eq!(node.shared.vm.id_for(parent.thread.as_str()), None);
+        assert_eq!(refusal(&order(&parent), &node.shared.vm), Some(ISOLATED), "kept in, with no VM now");
+        assert_eq!(refusal(&order(&beside), &node.shared.vm), None);
+
+        let mut n = 40;
+        for (row, runs) in [(&parent, false), (&helper, false), (&deeper, false), (&unread, false), (&beside, true)] {
+            for named in [false, true] {
+                n += 1;
+                let marker = place.data().join(format!("ran-{n}"));
+                let command = format!("touch '{}'", marker.display());
+                let seen = Seen::default();
+                if named {
+                    run_in_folder(seen.clone(), node.clone(), id(n), Some(row.thread.clone()), command, place.work(), Vec::new());
+                } else {
+                    run_in_thread(seen.clone(), node.clone(), id(n), row.thread.clone(), command, Vec::new());
+                }
+                let got = seen.until_ended().await;
+                let end = if runs { JobOutKind::Ended { exit_code: Some(0), stopped: false } } else { JobOutKind::Failed { reason: UNDER_ISOLATED.into() } };
+                assert_eq!(got.last().unwrap().out, end, "{}, a folder named: {named}", row.title);
+                assert_eq!(marker.exists(), runs, "{}, a folder named: {named}", row.title);
+                assert!(!running_ids().contains(&id(n)));
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A remote command of a thread that was kept in an Isolated VM here, has
+    /// none now and has gone to another machine runs; a job of its own does
+    /// not. With a VM of its still here, or where the hub says it is isolated,
+    /// neither does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_command_runs_though_its_thread_was_once_kept_in_a_vm_here() {
+        let place = crate::node::test_node::Place::new("jobs-remote-vm");
+        let with_vm: pill_proto::ThreadId = pill_proto::IdGen::new().id(1_700_000_000_000);
+        place.vm_left_for(&with_vm, "vm-1");
+        let node = place.node().await;
+        node.shared.settings.write().unwrap().remote_commands = true;
+        let gone = place.thread(node.store(), "gone", None).thread;
+        node.shared.vm.keep_in(gone.as_str()).unwrap();
+        assert!(node.shared.vm.is_kept_in(gone.as_str()) && node.shared.vm.id_for(gone.as_str()).is_none());
+        // The VM alone is enough: its thread is not marked as kept in.
+        node.shared.vm.let_out(with_vm.as_str()).unwrap();
+        assert!(!node.shared.vm.is_kept_in(with_vm.as_str()) && node.shared.vm.id_for(with_vm.as_str()).is_some());
+
+        let mut n = 60;
+        for (thread, remote, isolated, runs) in [(&gone, true, false, true), (&gone, false, false, false), (&gone, true, true, false), (&with_vm, true, false, false), (&with_vm, false, false, false)] {
+            n += 1;
+            let what = format!("{thread}, remote: {remote}, isolated: {isolated}");
+            let marker = place.data().join(format!("ran-{n}"));
+            let folder = Some(place.work().to_string_lossy().into_owned());
+            let order = RunJob { job: id(n), thread: thread.clone(), command: format!("touch '{}'", marker.display()), isolated, env: Default::default(), folder, remote };
+            assert_eq!(refusal(&order, &node.shared.vm), (!runs).then_some(ISOLATED), "{what}");
+            run(&node, order);
+            if !runs {
+                assert!(!running_ids().contains(&id(n)), "{what}: it was taken");
+            }
+            for _ in 0..400 {
+                if !running_ids().contains(&id(n)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(marker.exists(), runs, "{what}");
+        }
+        node.engine.shutdown().await;
     }
 
     fn a_store_with(folder: &std::path::Path) -> (Arc<crate::store::Store>, pill_proto::ThreadId, std::path::PathBuf) {
