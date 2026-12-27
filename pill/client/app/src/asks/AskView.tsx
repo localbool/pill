@@ -44,7 +44,7 @@ import { askedPage, tookAskPage } from "./askPage";
 import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
 import { categoryOf } from "./native";
-import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords } from "./refusal";
+import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { answering, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
@@ -69,6 +69,10 @@ import { notesGoing, notesLanded } from "./pageNotes";
 import { WORDS, optionLabel, stagedValue } from "./rowAnswer";
 import { dictatingIn } from "../dictation/voiceHost";
 import { cardKind } from "./proposalFacts";
+import type { Placing } from "./proposalFacts";
+import { BundleActs, BundleStrip, ScopeHead, stageAll, useBulk, useBundle } from "./BundleReview";
+import { pickedAny } from "./bundleScope";
+import { stopAt, stopSeen, stoppedIn } from "./stopped";
 import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount, stateOf } from "./Questions";
 import type { Missing, QState } from "./Questions";
 import { Backing, Ledger } from "./Ledger";
@@ -136,7 +140,7 @@ export function chosenOf(p: Row): string[] {
 }
 
 /** A part read as it stands, not answered here: what it showed and asked, then its answer, or Not answered. */
-function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; thread: string | null; watch: () => unknown }): JSX.Element {
+function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; thread: string | null; watch: () => unknown; placing?: Placing; under?: string }): JSX.Element {
   const s = () => spec(props.part);
   const k = () => str(s().kind);
   const pid = () => str(props.part.id);
@@ -144,15 +148,15 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
   const opts = () => options(props.part);
   const chosen = createMemo(() => chosenOf(props.part));
   return (
-    <section class={{ "akv-pt": true, akq: true, "akq-card": carded(props.part) }} data-part={pid()} aria-labelledby={`${props.id}-h`}>
-      <h2 class="akq-h" id={`${props.id}-h`} tabindex="-1">
+    <section class={{ "akv-pt": true, akq: true, "akq-card": carded(props.part) }} data-part={pid()} aria-labelledby={props.under ? `${props.under} ${props.id}-h` : `${props.id}-h`}>
+      <h2 class="akq-h" id={`${props.id}-h`} tabindex="-1" aria-level={props.under ? 3 : undefined}>
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
         </Show>
         <span class="akv-q">{headingOf(props.part)}</span>
       </h2>
       <div class="akq-b">
-        <PartLead ask={props.ask} part={props.part} id={props.id} live={false} />
+        <PartLead ask={props.ask} part={props.part} id={props.id} live={false} placing={props.placing} />
         <Show when={!cardKind(props.ask, props.part)}>
           <ReviewBlocks blocks={props.part.blocks} ask={str(props.ask.id)} part={null} thread={props.thread} id={`${props.id}-bk`} live={false} watch={props.watch} />
         </Show>
@@ -372,7 +376,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    *  (`answeredTold`: while those terms are to be had). */
   const [answeredTold, setAnsweredTold] = createSignal(true, { ownedWrite: true });
   const shareAnswered = createMemo(() => member() && !open() && shown().length === 1 && !!shareChoiceOf(shown()[0]!) && drawsCardApproval(shown()[0]!));
-  const numbers = createMemo(() => new Map(shown().length > 1 ? shown().map((p, i) => [str(p.id), i + 1] as const) : []));
+  // ---- A bundle of proposed settings (`BundleReview.tsx`): its changes under the place each is in, answered together ----
+  const bundled = useBundle(ask, shown, project);
+  /** The parts as the page lays them out: a bundle's by place. What is sent stays in the order asked (`qs`). */
+  const laidOut = createMemo((): readonly Row[] => bundled.bundle()?.laidOut ?? shown());
+  /** Each question's number, down the page. */
+  const numbers = createMemo(() => new Map(laidOut().length > 1 ? laidOut().map((p, i) => [str(p.id), i + 1] as const) : []));
+  const asRead = <T,>(list: readonly T[], id: (x: T) => string): T[] => [...list].sort((a, b) => (numbers().get(id(a)) ?? 0) - (numbers().get(id(b)) ?? 0));
+  /** The place a part stands under, and whether it is the first there. */
+  const groupOf = (p: Row) => (bundled.grouped() ? bundled.bundle()!.groups.find((g) => g.parts.some((x) => str(x.part.id) === str(p.id))) : undefined);
+  const groupHead = (p: Row) => ((g) => (g && str(g.parts[0]!.part.id) === str(p.id) ? g : undefined))(groupOf(p));
+  const groupId = (key: string) => `akv-${props.id}-in-${key.replace(/\W+/g, "-")}`;
+  const under = (p: Row) => ((g) => (g ? groupId(g.key) : undefined))(groupOf(p));
+  /** Under a place's name its cards do not say it again; under none known, each says what the hub calls it. */
+  const placing = (p: Row): Placing | undefined => ((s) => (!s ? undefined : s.kind === "unknown" ? "always" : bundled.grouped() ? "headed" : undefined))(bundled.bundle()?.scopes.get(str(p.id)));
   const openParts = createMemo(() => shown().filter((p) => !p.answer));
   // Asked when the ask was first drawn: any other arrived by an answer picked since.
   let firstAsked: Set<string> | null = null;
@@ -388,6 +405,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     // The same answers are the same list: a page read again that counts the same notes never redraws the bar's read-back.
     equals: (a, b) => a.length === b.length && a.every((q, i) => sameQ(q, b[i]!)),
   });
+  /** The same, as they are read down the page. */
+  const qsRead = createMemo(() => (bundled.grouped() ? asRead(qs(), (q) => str(q.part.id)) : qs()));
+  const bulk = useBulk(() => props.id, qs);
 
   // ---- A script approval (N4): every program can be read word for word; "Approve and turn on" is on from the start ----
   // The same proposal is the same card: a new row of the ask (any revision) keeps every block as it was (a block shown
@@ -652,7 +672,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           // Folded to its icon on a narrow bar (`commentFold.ts`): the icon opens it, the caret in it. Only while the field
           // is away: an opened one is focused as it is, never folded shut by its own icon.
           const row = field?.closest<HTMLElement>(".akb-row[data-fold]");
-          const cm = row?.querySelector<HTMLButtonElement>(":scope > .akb-acts > .akb-cm");
+          const cm = row?.querySelector<HTMLButtonElement>(":scope > .akb-acts > .akb-cm") ?? field?.closest(".akq")?.querySelector<HTMLButtonElement>(".abn-cm");
           if (field && cm && cm.getClientRects().length > 0 && field.getClientRects().length === 0) cm.click();
           field?.scrollIntoView({ block: "nearest" });
           field?.focus({ preventScroll: true });
@@ -866,6 +886,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   // ---- Sending ----
   const [busy, setBusy] = createSignal(false);
   const [faults, setFaults] = createSignal<Readonly<Record<string, Missing>>>({});
+  // The one change that kept the others from being made (`stopped.ts`): gone to once it is drawn to be answered again,
+  // whichever screen the answers were sent from.
+  createEffect(
+    () => ((pid) => (pid && answerable() && !busy() && openParts().some((p) => str(p.id) === pid) ? pid : null))(stoppedIn(props.id)),
+    (pid) => {
+      if (!pid) return;
+      stopSeen(props.id);
+      requestAnimationFrame(() => requestAnimationFrame(() => !gone && jump(pid, "pointer")));
+    },
+  );
   /** A file is still on its way up for a question answered by its files: Send waits for it (`rowAnswer.ts` alike). A
    * question answered in words instead, or skipped, sends no file, so one still going there holds nothing back. */
   // Nor while a comment's file is going up: it goes with its answer, whatever answers the question.
@@ -896,7 +926,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         approve,
         threadTitle: str(src.thread()?.title) || undefined,
         projectName,
-        parts: shown().map((p) => ({ label: headingOf(p), done: !!p.answer || sent.has(pid(p)), required: p.required !== false })),
+        parts: laidOut().map((p) => ({ label: bundled.labelOf(p)?.text ?? headingOf(p), done: !!p.answer || sent.has(pid(p)), required: p.required !== false })),
         noteCount: taken.reduce((n, x) => n + (notesSent.get(x.part) ?? 0), 0),
         secretScope: str(spec0.scope) === "workspace" ? "Workspace" : projectName,
       },
@@ -1136,7 +1166,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (end !== "prompted") hapticNotify("warning");
     setBusy(false);
   };
-  const submit = async (e: MouseEvent, verdict?: "yes" | "no" | "always") => {
+  /** `verdict` "rest": a yes to every question not answered yet, sent with the others (a bundle's Approve all). */
+  const submit = async (e: MouseEvent, verdict?: "yes" | "no" | "always" | "rest") => {
     const letGo = keepOwn();
     try {
       await submitNow(e, verdict);
@@ -1144,7 +1175,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       letGo();
     }
   };
-  const submitNow = async (e: MouseEvent, verdict?: "yes" | "no" | "always") => {
+  const submitNow = async (e: MouseEvent, pressed?: "yes" | "no" | "always" | "rest") => {
     if (busy() || !answerable() || dictating()) return;
     // The Quick review this answer is sent in, read before any wait: one that lands after a step still counts there.
     const rqSessionId = rqOn() ? (reviewQueue()?.id ?? null) : null;
@@ -1152,6 +1183,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (waiting()) return showChanges();
     // An ask that opened by itself after an answer takes a press only once it had been in place a while.
     if (!pressCounts(`ask:${props.id}`, clickStart(e))) return;
+    if (pressed === "rest") {
+      if (uploading()) return;
+      stageAll(
+        props.id,
+        qs().flatMap((q) => (pickedAny(q) ? [] : [q.part])),
+        "yes",
+      );
+      flush();
+    }
+    const verdict = pressed === "rest" ? undefined : pressed;
     const list = qs();
     if (!list.length) return;
     notesSent = new Map(list.map((q) => [str(q.part.id), notesFor(q.part)]));
@@ -1209,7 +1250,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const what = missingOf(q);
       return what ? [[str(q.part.id), what] as [string, Missing]] : [];
     });
-    if (missing.length) return showMissing(missing);
+    // The one nearest the top first, as they are read.
+    if (missing.length) return showMissing(asRead(missing, ([pid]) => pid));
     setFaults({});
     const sending = list.filter((q) => q.value && !q.skipped);
     if (!sending.length) return;
@@ -1271,7 +1313,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       return { ask: props.id, part: pid, value, ...(note ? { note } : {}), ...carried, ...expectRev(props.id, pid) };
     });
     let why = "";
+    let stopped: string | null = null;
     let left = false;
+    stopSeen(props.id);
     // Felt once under the finger for the whole step: `success` as the first answer goes out (in the call that sends it,
     // never after the hub's round trip), a `warning` if any is refused. Each part inside answers quietly.
     let feltYes = false;
@@ -1299,6 +1343,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         const res = await going;
         if (!res.ok) {
           why = refusalWords(res.reason);
+          stopped = stoppedPart(res.rejected);
           if (isRewrittenRefusal(res.reason)) for (const a of answers) refusedAsRewritten(props.id, a.part, why);
         } else {
           const out = (res.output ?? {}) as Row;
@@ -1311,7 +1356,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (why) {
       hapticNotify("warning");
       setBusy(false);
-      setRefused(why);
+      // One change stopped the rest: why is said on it, and the page goes to it.
+      if (stopped && answers.some((a) => a.part === stopped)) stopAt(props.id, stopped);
+      else setRefused(why);
       return;
     }
     if (left) {
@@ -1559,7 +1606,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return k === "choice" || k === "pick" || (VERDICTS.has(k) && numbers().has(str(q.part.id)));
   };
   const optTarget = createMemo(() => {
-    const list = qs().filter(optEligible);
+    const list = qsRead().filter(optEligible);
     const focused = rqFocusPart();
     return str((focused ? list.find((q) => str(q.part.id) === focused) : undefined)?.part.id ?? list[0]?.part.id);
   });
@@ -1642,7 +1689,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Dismissed ask={ask()!} id={`akv-${props.id}-wd`} class="akv-wd">
         {(note) => <Words text={note} id={`akv-${props.id}-wn`} class="akm" />}
       </Dismissed>
-      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
+      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 && !bundled.bundle() ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
       {/* A revision the ask pins (DELIVERABLES_UNIFIED_SPEC 11.4): the file itself, between the facts and the question. */}
       <AskPin ask={props.id}
         askRev={ask()?.rev as number | string | undefined}
@@ -1672,9 +1719,26 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       {/* An ask that asks reads its story, what it rests on, then its questions; one that shows something to judge (a
           page, a draft, a change, an approval) reads its story, the thing itself, then what it rests on. */}
       <Show when={!judge()}>{backing()}</Show>
-      <div class="akv-parts">
-        <For each={shown()} keyed={(p) => str(p.id)}>
+      <Show when={bundled.bundle()}>
+        {(b) => (
+          <BundleStrip
+            bundle={b()}
+            ask={{ state: state(), together: !!ask()?.together }}
+            index={b().laidOut.map((p) => ((l) => ({ part: str(p.id), n: numbers().get(str(p.id)) ?? 1, ...(l?.scope ? { heading: l.scope, about: [l.name, l.model].filter(Boolean).join(" ") } : { heading: l?.name ?? headingOf(p), about: l?.model ?? "" }) }))(bundled.labelOf(p)))}
+            onJump={jump}
+          >
+            {/* A phone's answer bar stands after the last change: the same actions, where the ask opens. */}
+            <Show when={phone() && answerable() && qs().length > 3}>
+              <BundleActs bulk={bulk} held={busy() || uploading() || dictating()} onApproveAll={(e) => void submit(e, "rest")} onSend={(e) => void submit(e)} class="abn-acts" />
+            </Show>
+          </BundleStrip>
+        )}
+      </Show>
+      <div class="akv-parts" data-bundle={bundled.bundle() ? "" : undefined}>
+        <For each={laidOut()} keyed={(p) => str(p.id)}>
           {(p) => (
+            <>
+            <Show when={groupHead(p())}>{(g) => <ScopeHead group={g()} id={groupId(g().key)} />}</Show>
             <Show
               when={!(script() && str(p().id) === scriptPid())}
               fallback={
@@ -1927,7 +1991,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             >
             <Show
               when={partLive(p())}
-              fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
+              fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} placing={placing(p())} under={under(p())} />}
             >
               <Question
                 ask={ask()!}
@@ -1942,6 +2006,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 ensureActive={(value) => ensureActive(str(p().id), value)}
                 disabled={busy()}
                 notes={notesFor(p())}
+                label={bundled.labelOf(p())?.text}
+                placing={placing(p())}
+                under={under(p())}
+                quiet={!!bundled.bundle()}
                 rqOptTarget={(rqOn() || singleExpanded()) && optTarget() === str(p().id)}
               />
             </Show>
@@ -1957,6 +2025,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             </Show>
             </Show>
             </Show>
+            </>
           )}
         </For>
       </div>
@@ -2164,7 +2233,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <Show when={answerable() && !page() && qs().length > 0 && !(script() && qs().length === 1) && !(pinned() && pinVerdict())}>
                   <AnswerBar
                     ask={a()}
-                    qs={qs()}
+                    qs={qsRead()}
                     numbers={numbers()}
                     busy={busy()}
                     uploading={uploading()}
@@ -2173,6 +2242,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     always={qs().length === 1 && canAlways(a(), qs()[0]!.part)}
                     onSend={(e, v) => void submit(e, v)}
                     onJump={jump}
+                    bundle={bundled.bundle() ? { scopeOf: (p) => bundled.labelOf(p)?.scope ?? "", bulk, onApproveAll: (e) => void submit(e, "rest") } : undefined}
                   />
                 </Show>
               </article>

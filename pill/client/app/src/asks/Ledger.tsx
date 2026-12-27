@@ -20,8 +20,33 @@ import { sameContent } from "./sameContent";
 
 const UNMEASURED: Record<string, string> = { projected: "Projected", not_checked: "Not checked", pending: "Pending" };
 
-/** A question as the index lists it: its number and its heading. */
-export type Indexed = { part: string; n: number; heading: string };
+/** A question as the index lists it: its number and its heading; for a bundle's change, `about` it too: its place is the
+ *  heading then, and what changes there comes after it (`BundleReview.tsx`). */
+export type Indexed = { part: string; n: number; heading: string; about?: string };
+
+/** The questions by number, each a way down to it. */
+export function QuestionIndex(props: { questions: readonly Indexed[]; onJump: (part: string, by: "pointer" | "key") => void }): JSX.Element {
+  return (
+    <ol class="akl-qi">
+      <For each={props.questions}>
+        {(q) => (
+          <li>
+            <span class="n num">{q.n}</span>
+            <button type="button" class={q.about === undefined ? "lk" : "lk abn-k"} onClick={(e) => props.onJump(q.part, e.detail > 0 ? "pointer" : "key")}>
+              <Show when={q.about !== undefined} fallback={q.heading}>
+                <bdi class="abn-kp">{q.heading}</bdi>
+                <Show when={q.about}>
+                  {" "}
+                  <bdi class="abn-kq">{q.about}</bdi>
+                </Show>
+              </Show>
+            </button>
+          </li>
+        )}
+      </For>
+    </ol>
+  );
+}
 
 /** The ledger's story: Updated, Why, the questions' index, the parts the agent named. */
 /** `told`: the ask's own part says what its context would (a share's terms, as the hub keeps them), so its words are left out. */
@@ -80,22 +105,7 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
         </Show>
         <For each={why()}>{(s, i) => row(s.label, <Words text={s.text} id={`${props.id}-why-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
         <Show when={indexed()}>
-          {row(
-            `${props.questions.length} questions`,
-            <ol class="akl-qi">
-              <For each={props.questions}>
-                {(q) => (
-                  <li>
-                    <span class="n num">{q.n}</span>
-                    <button type="button" class="lk" onClick={(e) => props.onJump(q.part, e.detail > 0 ? "pointer" : "key")}>
-                      {q.heading}
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ol>,
-            "akl-ix",
-          )}
+          {row(`${props.questions.length} questions`, <QuestionIndex questions={props.questions} onJump={props.onJump} />, "akl-ix")}
         </Show>
         <For each={rest()}>{(s, i) => row(s.label, <Words text={s.text} id={`${props.id}-s-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
       </dl>

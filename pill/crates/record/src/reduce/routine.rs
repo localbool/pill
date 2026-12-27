@@ -7321,11 +7321,16 @@ pub(crate) fn reshown_proposal(ctx: &mut Ctx, ask: &Ask, at: usize, routine: &Ro
     let by = std::mem::replace(&mut ctx.actor, Actor::Thread { thread: asker });
     let shown = proposal_part(ctx, routine, Some(&ask.id));
     ctx.actor = by;
-    let (_, part) = shown?;
+    let (title, part) = shown?;
     let PartSpec::Change { after, .. } = part.spec else {
         return crate::ctx::invalid("only a proposed routine is shown again");
     };
-    Ok((after, part.blocks))
+    let project = match &routine.scope {
+        Scope::Project { project } => Some(project),
+        Scope::Workspace => None,
+    };
+    let blocks = super::setting::header_kept(ctx, ask, at, title, project, part.blocks)?;
+    Ok((after, blocks))
 }
 
 /// Whether two `when`s run the same program: a watcher's, if either has one.

@@ -323,6 +323,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // neither: a hub from before them never takes back a `connected` an app
     // still holds from a newer one, nor moves a time on.
     redpill("device_last_active", "Live Active now and Last active timestamps in Settings > Devices and Notifications"),
+    redpill("cross_project_settings_propose", "Bundled settings proposals spanning multiple projects and workspace settings (up to 32 changes) with grouped review and one-click approval"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -672,6 +673,20 @@ mod tests {
         assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
         for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build's agents are
+    /// told of one project a bundle and its app reviews one as it did.
+    #[test]
+    fn cross_project_bundles_are_offered_by_a_redpill_build_and_no_public_one() {
+        let id = crate::command::CROSS_PROJECT_SETTINGS_FEATURE;
+        assert_eq!(id, "cross_project_settings_propose");
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some("-cross_project_settings_propose")));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(id)), "{public}");
         }
     }
 

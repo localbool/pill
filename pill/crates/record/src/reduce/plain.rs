@@ -2143,14 +2143,20 @@ pub(crate) fn role_changes(was: &Role, will: &Role) -> Vec<&'static str> {
     fields.into_iter().filter(|(_, changed)| *changed).map(|(label, _)| label).collect()
 }
 
+/// What the workspace's own settings are said to be in, where a title says
+/// whose each is.
+pub(crate) const WORKSPACE_WORD: &str = "Workspace";
+
 /// A role's change in plain words: a title naming the role and what
 /// changes, then each field that changes as it is now and as it would be.
 /// Rows by their names (places, connections, outcomes), as the thread
 /// asking may see them; never an id or a field's own name.
 /// A role's change in words (title, what it is, what it would be) and the
 /// same fields kept apart, a label and its value each, for each side.
+/// `placed`: the title says whose role it is even where it is the asking
+/// thread's own project's, or the workspace's (a bundle of several).
 #[allow(clippy::type_complexity)]
-pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, String, String, (Vec<(String, String)>, Vec<(String, String)>))> {
+pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role, placed: bool) -> R<(String, String, String, (Vec<(String, String)>, Vec<(String, String)>))> {
     let sight = sight_of(ctx)?;
     let named = |id: &str| name_of(ctx, id, sight.as_ref()).known().unwrap_or_else(|| "one not found".to_owned());
     let workspace = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.asks_first).unwrap_or_default();
@@ -2298,7 +2304,8 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role) -> R<(String, Strin
         _ => None,
     };
     let whose = match (&was.scope, asker) {
-        (Scope::Project { project }, Some(own)) if own.as_ref() != Some(project) => {
+        (Scope::Workspace, _) if placed => format!(" in {WORKSPACE_WORD}"),
+        (Scope::Project { project }, Some(own)) if placed || own.as_ref() != Some(project) => {
             name_of(ctx, project.as_str(), sight.as_ref()).known().map(|name| format!(" in {name}")).unwrap_or_default()
         }
         _ => String::new(),
@@ -2547,8 +2554,8 @@ mod tests {
                     super::super::setup::role_made(&a, RoleId::parse("rol_01JD0000000000000000000000").unwrap(), Vec::new())
                 };
                 let (with, without) = (role(Some(target.clone())), role(None));
-                said.push(format!("{:?}", role_words(ctx, &without, &with)?));
-                said.push(format!("{:?}", role_words(ctx, &with, &without)?));
+                said.push(format!("{:?}", role_words(ctx, &without, &with, false)?));
+                said.push(format!("{:?}", role_words(ctx, &with, &without, false)?));
                 let create = command("role.create", serde_json::json!({ "scope": { "kind": "workspace" }, "name": "Builder", "target": target }));
                 said.push(format!("{:?} {:?}", words(ctx, &create)?, fields(ctx, &create)?));
             }

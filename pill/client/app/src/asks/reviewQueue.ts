@@ -384,13 +384,15 @@ export function openRequestField(root: ParentNode | null | undefined): HTMLTextA
 /**
  * What the queue's Enter hint says on `root` (the ask as drawn), as the view's Enter decides it: nothing while What
  * changes? is open (Enter puts the caret there) or with no filled button Enter can press now (a held one, a file still
- * going up), Compare while a pinned file has changed, else Answer.
+ * going up), Compare while a pinned file has changed, a bundle's own words while it approves every change ("Approve all
+ * 14"), else Answer.
  */
-export function rqEnterHint(root: ParentNode): "Answer" | "Compare" | null {
+export function rqEnterHint(root: ParentNode): string | null {
   if (openRequestField(root)) return null;
   const pri = root.querySelector<HTMLButtonElement>(RQ_PRIMARY);
   if (!pri || pri.disabled) return null;
-  return /^Compare\b/.test((pri.textContent ?? "").trim()) ? "Compare" : "Answer";
+  const says = (pri.textContent ?? "").trim();
+  return /^Compare\b/.test(says) ? "Compare" : /^Approve all \d+$/.test(says) ? says : "Answer";
 }
 
 // For the tests only.

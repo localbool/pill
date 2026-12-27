@@ -1,0 +1,261 @@
+/* A bundle of proposed settings reviewed as one (`BundleReview.tsx`): the line over its changes, each place's name over
+   its own, and a thread's card of one too long to read there. What it holds is plain text and only what is pressed is a
+   pill, told from what it stands on by a tone step (`--step`), never a line or a shadow; one hairline stands between two
+   places, and nowhere else. */
+
+.abn {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+/* The facts on one line: the count leads, in the page's reading face, and where there are many opens their index. */
+.abn-f,
+.abn-ix > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  min-width: 0;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.abn-ix > summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--u-tap);
+  list-style: none;
+  cursor: pointer;
+}
+:is(.abn-f, .abn-ix > summary) > b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  font-weight: 600;
+}
+.abn-ix > summary::-webkit-details-marker {
+  display: none;
+}
+.abn-ix > summary > b > .abn-ix-c {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.abn-ix[open] > summary > b > .abn-ix-c {
+  transform: rotate(180deg);
+}
+.abn-ix[open] > summary {
+  margin-bottom: 8px;
+}
+.abn-ix > summary:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+/* Its index: the place is the way down to a change, what changes there after it. Two columns where there is room. */
+.bd .abn-ix .akl-qi {
+  display: block;
+  columns: 2 260px;
+  column-gap: 24px;
+}
+.bd .abn-ix .akl-qi > li {
+  break-inside: avoid;
+  padding-block: 2px;
+}
+.bd .akl-qi .lk.abn-k {
+  display: block;
+  text-decoration: none;
+}
+.bd .akl-qi .lk.abn-k > .abn-kp {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--u-text) 35%, transparent);
+  text-underline-offset: 3px;
+}
+.bd .akl-qi .lk.abn-k > .abn-kq {
+  margin-inline-start: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+/* A phone's own actions, where the ask opens: side by side, half the line each, how it stands under them. */
+.abn-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.abn-acts > .btn {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  min-width: min-content;
+  height: auto;
+  min-height: 44px;
+  padding: 6px 14px;
+  border-radius: var(--u-r-pill);
+}
+.abn-acts > .abn-tl {
+  flex: 1 1 100%;
+}
+
+/* A place's mark, one size whether a picture, a letter or a glyph, and its name, on one line. */
+.abn-i.abn-i.abn-i {
+  box-sizing: border-box;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.abn-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The place leads its changes, and each question follows it: what tells thirteen alike apart is read first. */
+.bd .akv-parts > .abn-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-title);
+}
+.abn-hn {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.bd .akv-parts > .akq ~ .abn-h {
+  margin-top: 12px;
+  padding-top: 24px;
+  border-top: 1px solid var(--u-rule);
+}
+.bd .akv-parts > .abn-h ~ .akq > .akq-h {
+  font: var(--u-t-read);
+  font-weight: 600;
+}
+.bd .akv-parts > .abn-h ~ .akq > .akq-act {
+  height: 24px;
+}
+/* 12px under the question: the part's row gap (`.akv-pt`) and this margin add up to 24 elsewhere. */
+.bd .akv-parts[data-bundle] > .akq > .akq-b {
+  margin-top: 0;
+}
+/* The answers on one line, wrapping where they must. */
+.bd .akv-parts[data-bundle] .aop-list {
+  flex-flow: row wrap;
+  gap: 4px;
+}
+.bd .akv-parts[data-bundle] .aop-o {
+  width: auto;
+  border-radius: var(--u-r-pill);
+}
+/* One mark (the Model row's) and one left edge, at rest and with Edit open. */
+.bd .akv-parts[data-bundle] .aki-pal {
+  display: none;
+}
+.bd .akv-parts[data-bundle] .aki-role {
+  grid-template-columns: minmax(0, 1fr);
+}
+.bd .akv-parts[data-bundle] .aki-role-b {
+  display: grid;
+}
+.bd .akv-parts[data-bundle] .aki-role-b > * {
+  grid-column: 1 / -1;
+}
+/* A change's comment while it holds nothing: one quiet line. */
+.bd .akv-parts[data-bundle] .abn-cm {
+  justify-self: start;
+  min-height: var(--u-tap);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+
+/* The answer bar's chips and count, for a bundle. */
+.bd .akb-rb > .akb-i > .abn-s {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.abn-tl {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+
+/* A thread's card: the places it reaches, a line each, their names and what changes there on two edges. */
+.abn-c {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.abn-c > .abn-f > b {
+  font: var(--u-t-name);
+}
+.abn-l {
+  display: grid;
+  grid-template-columns: 20px fit-content(45%) minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.abn-r {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-width: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+.abn-w {
+  min-width: 0;
+  margin-inline-start: 4px;
+  overflow: hidden;
+  color: var(--u-text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.abn-w, .abn-n) > b {
+  margin-inline-start: 8px;
+  color: var(--u-text);
+  font: inherit;
+}
+.abn-m {
+  grid-column: 2 / -1;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+/* All in one place, its changes are named themselves: the whole line is each one's, but for how it ended. */
+.abn-l[data-one] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.abn-l[data-one] > .abn-m,
+.abn-l[data-one] > .abn-r:not([data-ended]) > .abn-n {
+  grid-column: 1 / -1;
+}
+
+/* A finger's room: the facts that open the index, every line of it, and a comment's own. */
+@media (any-hover: none), (pointer: coarse) {
+  .abn-ix > summary,
+  .bd .akv-parts[data-bundle] .abn-cm {
+    min-height: 44px;
+  }
+  .bd .akl-qi .lk.abn-k {
+    padding-block: 10px;
+  }
+}
+.phn .abn-ix > summary,
+.bd .phn .akv-parts[data-bundle] .abn-cm {
+  min-height: 44px;
+}
+.bd .phn .akl-qi .lk.abn-k {
+  padding-block: 10px;
+}

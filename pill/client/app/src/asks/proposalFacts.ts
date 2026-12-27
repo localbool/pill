@@ -164,8 +164,15 @@ export function bundleLead(block: Row): { what: string; why: string } | null {
   return { what: str(items[0]!.value), why: str(items.find((i) => str(i.label) === "Why")?.value) };
 }
 
+/**
+ * Whether a card says whose rule or role it is: where that is not the ask's own project's (`foreign`, any ask's); always,
+ * its own project's and the workspace's too (an ask whose changes are in several places, `bundleScope.ts`); or not at
+ * all, under the name of the place it is in (`headed`).
+ */
+export type Placing = "foreign" | "always" | "headed";
+
 /** What a proposed rule or role says beside its fields. `project`: the ask's own, which goes without saying. */
-export function cardFacts(part: Row, project: string | null | undefined): CardFacts {
+export function cardFacts(part: Row, project: string | null | undefined, placing: Placing = "foreign"): CardFacts {
   const c = commandOf(part);
   const args = c?.args ?? {};
   const making = c?.name === "role.create" || c?.name === "rule.add";
@@ -174,7 +181,7 @@ export function cardFacts(part: Row, project: string | null | undefined): CardFa
   const model = fields.includes("model");
   const pick = p?.kind === "role" && model ? p.model : null;
   const drawn = (key: string) => (RUNS_ON.has(key) ? !!chipSays(pick, key) : fields.includes(FIELD_OF[key] ?? ""));
-  const here = (key: string) => key === "scope" && isObj(args.scope) && !!project && str(args.scope.project) === project;
+  const here = (key: string) => key === "scope" && (placing === "headed" || (placing === "foreign" && isObj(args.scope) && !!project && str(args.scope.project) === project));
   const cleared = rowsCleared(args);
   const out: CardFacts = { what: "", why: "", facts: [], now: {}, was: {}, diff: null, rest: [] };
   /** The fields said, and the halves of what it may use, each by itself. */
@@ -338,10 +345,10 @@ export function factsEdited(facts: readonly Fact[], proposed: ModelPick | null, 
  * scope. By its row (`about`), as a new one says where it belongs (`scope`); while that is not read, or its project has
  * no name here, in the hub's own line, which names both (`what`).
  */
-export function whose(f: CardFacts, about: Row | null | undefined, project: string | null | undefined, nameOf: (project: string) => string): { scope: string; what: string } {
+export function whose(f: CardFacts, about: Row | null | undefined, project: string | null | undefined, nameOf: (project: string) => string, placing: Placing = "foreign"): { scope: string; what: string } {
   const at = isObj(about?.scope) ? about.scope : {};
   const own = str(at.project);
-  if (own && own === project) return { scope: "", what: "" };
+  if (placing === "headed" ? !!about : placing === "foreign" && own && own === project) return { scope: "", what: "" };
   const scope = own ? nameOf(own) : str(at.kind) === "workspace" ? "Workspace" : "";
   return scope ? { scope, what: "" } : { scope: "", what: f.what };
 }

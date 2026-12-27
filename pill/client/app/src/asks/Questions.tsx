@@ -47,6 +47,9 @@ import { ProposalEditor, ProposalText, blocksBeside, editorShown, editsInPlace }
 import { OWN } from "./ownParts";
 import { ProposalActions, ProposalCard } from "./ProposalCard";
 import { cardKind } from "./proposalFacts";
+import type { Placing } from "./proposalFacts";
+import { BundleActs } from "./BundleReview";
+import type { Bulk } from "./BundleReview";
 import { minorWords } from "./currency";
 import { SPEND_PART_HEADING, SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
@@ -333,7 +336,7 @@ export function CommentIcon(props: { fold: CommentFold; field: string }): JSX.El
 }
 
 /** What a part rests on, before what it asks: an approval's Does, Where and Undo, a change, a sign-off, a spend. */
-export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: boolean; live?: boolean; words?: boolean }): JSX.Element {
+export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: boolean; live?: boolean; words?: boolean; placing?: Placing }): JSX.Element {
   /** Its proposal drawn as fields: only where it is answered (`live`), never on a part read as it stands. */
   const editing = () => props.live !== false && editorShown(str(props.ask.id), props.part);
   const s = () => spec(props.part);
@@ -349,7 +352,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
     <>
       <Switch>
         <Match when={card()}>
-          <ProposalCard ask={str(props.ask.id)} row={props.ask} part={props.part} id={`${props.id}-pe`} thread={str(props.ask.thread) || null} live={props.live !== false} disabled={props.disabled} />
+          <ProposalCard ask={str(props.ask.id)} row={props.ask} part={props.part} id={`${props.id}-pe`} thread={str(props.ask.thread) || null} live={props.live !== false} disabled={props.disabled} placing={props.placing} />
         </Match>
         <Match when={k() === "approve" && !native()}>
           <Show when={approval().length}>
@@ -475,6 +478,13 @@ export function Question(props: {
   disabled?: boolean;
   /** The member's notes that go with its answer (`askReviewNotes.ts`): a no sends them back. */
   notes?: number;
+  /** A bundle's change (`BundleReview.tsx`): its name, for a screen reader; whether its card says where it is; and the
+   *  heading of the place it stands under. */
+  label?: string;
+  placing?: Placing;
+  under?: string;
+  /** One of a bundle's changes: its comment, while it holds nothing, is one quiet line that opens it. */
+  quiet?: boolean;
   /** The question the Review queue's 1 to 9 pick on (`reviewQueue.ts`): marked for them and for their keys. */
   rqOptTarget?: boolean;
 }): JSX.Element {
@@ -534,12 +544,13 @@ export function Question(props: {
     // A comment goes beside a pick, beside files once one is up, beside notes sent back, or when carrying files/references.
     return (picked().length || st().sendsNotes || (k() === "file" && st().value) || carriesNote(h())) && takesNote(k()) ? "note" : null;
   };
+  const fold = commentFold({ ask: askId, part: pid, can: () => !!props.quiet && field() === "note" });
   const hid = () => `${props.id}-h`;
   /** A proposed rule or role: the question is its card's head, and Edit stands at the end of its line. */
   const card = createMemo(() => cardKind(props.ask, props.part) !== null);
   return (
-    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={hid()}>
-      <h2 class="akq-h" id={hid()} tabindex="-1">
+    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={props.under ? `${props.under} ${hid()}` : hid()}>
+      <h2 class="akq-h" id={hid()} tabindex="-1" aria-level={props.under ? 3 : undefined}>
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
         </Show>
@@ -550,7 +561,7 @@ export function Question(props: {
       </Show>
       <div class="akq-b">
         <Rewritten ask={askId()} part={props.part} />
-        <PartLead ask={props.ask} part={props.part} id={props.id} disabled={props.disabled} words={false} />
+        <PartLead ask={props.ask} part={props.part} id={props.id} disabled={props.disabled} words={false} placing={props.placing} />
         <Show when={!card() && blocksBeside(askId(), props.part)}>
           <ReviewBlocks blocks={props.part.blocks} ask={askId()} part={pid()} thread={props.thread} id={`${props.id}-bk`} live watch={props.watch} />
         </Show>
@@ -641,7 +652,7 @@ export function Question(props: {
         <Show when={rows().length}>
           <Options
             name={groupName(`aq-${askId()}-${pid()}`)}
-            legend={headingOf(props.part)}
+            legend={props.label ? `${headingOf(props.part)} ${props.label}` : headingOf(props.part)}
             choices={rows()}
             recommended={str(props.part.recommended) || null}
             picked={picked()}
@@ -660,7 +671,19 @@ export function Question(props: {
           />
         </Show>
         <Show when={field()}>
-          {(f) => <Field ask={askId()} part={pid()} words={f() === "words"} id={`${props.id}-f`} class="akq-f" fallback={k() === "text" ? str(props.part.recommended) : undefined} />}
+          {(f) => {
+            const box = (own?: CommentFold) => <Field ask={askId()} part={pid()} words={f() === "words"} id={`${props.id}-f`} class="akq-f" fallback={k() === "text" ? str(props.part.recommended) : undefined} fold={own} />;
+            return (
+              <Show when={props.quiet} fallback={box()}>
+                <Show when={fold.folded()}>
+                  <button type="button" class="lk abn-cm" ref={(el: HTMLButtonElement) => fold.button(el)} onClick={() => fold.toggle()}>
+                    Add a comment
+                  </button>
+                </Show>
+                <div hidden={fold.folded()}>{box(fold)}</div>
+              </Show>
+            );
+          }}
         </Show>
         <Show when={props.fault === "words" && !st().value}>
           <p class="akq-er" role="alert">
@@ -724,10 +747,26 @@ export function AnswerBar(props: {
   /** Sends the one question's verdict, or (with no value) whatever is picked; on several questions, every answer. */
   onSend: (e: MouseEvent, verdict?: "yes" | "no" | "always") => void;
   onJump: (part: string, by: "pointer" | "key") => void;
+  /** Its questions are a bundle's changes (`BundleReview.tsx`): where each is, by part, what is picked for them all, and
+   *  every one approved in one press. */
+  bundle?: { scopeOf: (part: Row) => string; bulk: Bulk; onApproveAll: (e: MouseEvent) => void };
 }): JSX.Element {
   const askId = () => str(props.ask.id);
   const one = () => (props.qs.length === 1 ? props.qs[0]! : null);
   const held = () => props.busy || !!props.uploading || !!props.dictating;
+  // ---- A bundle's changes (`BundleReview.tsx`): nothing to read back while none is picked ----
+  const none = () => props.bundle?.bulk.picks().state === "none";
+  const chipSays = (q: QState) => (props.bundle && !q.value && !q.skipped ? (q.words ? "In words" : "No answer") : readBack(q));
+  // One picked by hand: its chip comes to the line's middle, the page left where it is. A pick for many moves nothing.
+  let chips: HTMLParagraphElement | undefined;
+  const picks = createMemo(() => (props.bundle ? props.qs.map((q) => [str(q.part.id), q.words ? "words" : str(q.value?.kind)] as const) : []), { equals: sameContent });
+  createEffect(picks, (now, was) => {
+    if (!was) return;
+    const before = new Map(was);
+    const changed = now.filter(([id, kind]) => before.get(id) !== kind);
+    const chip = changed.length === 1 && changed[0]![1] ? chips?.querySelector<HTMLElement>(`[data-chip="${CSS.escape(changed[0]![0])}"]`) : null;
+    if (chip) centreChip(chip);
+  });
   /** A page's What changes? is open in the bar (`.is-req`): A and the Review queue's Enter put the caret in it, never send. */
   const [requestPrompt, setRequestPrompt] = createSignal(false, { ownedWrite: true });
   return (
@@ -742,13 +781,15 @@ export function AnswerBar(props: {
         fallback={
           <>
             {/* One line of chips, however many questions and however long an answer: it scrolls sideways on purpose. */}
-            <p class="akb-rb" data-scroll-x="">
+            <Show when={!none()}>
+            <p class="akb-rb" data-scroll-x="" ref={(el: HTMLParagraphElement) => (chips = el)}>
               <For each={props.qs}>
                 {(q) => (
                   <button
                     type="button"
                     class="lk akb-i"
-                    title={readBack(q)}
+                    data-chip={str(q.part.id)}
+                    title={((at) => (at ? `${at}: ${chipSays(q)}` : chipSays(q)))(props.bundle?.scopeOf(q.part))}
                     data-empty={!q.value && !q.skipped && !q.sendsNotes ? "" : undefined}
                     onFocus={(e) => clearChip(e.currentTarget)}
                     onClick={(e) => {
@@ -757,17 +798,30 @@ export function AnswerBar(props: {
                     }}
                   >
                     <span class="n num">{props.numbers.get(str(q.part.id))}</span>
-                    <span class="t">{readBack(q)}</span>
+                    <Show when={props.bundle?.scopeOf(q.part)}>{(at) => <span class="abn-s">{at()}</span>}</Show>
+                    <span class="t">{chipSays(q)}</span>
                   </button>
                 )}
               </For>
             </p>
-            <div class="acts akb-acts">
-              <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
-                {((n) => (n === 1 ? "Send 1 answer" : `Send ${n} answers`))(props.qs.filter((q) => q.value).length)}
-              </button>
-              <Refused why={props.why} />
-            </div>
+            </Show>
+            <Show
+              when={props.bundle}
+              fallback={
+                <div class="acts akb-acts">
+                  <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
+                    {((n) => (n === 1 ? "Send 1 answer" : `Send ${n} answers`))(props.qs.filter((q) => q.value).length)}
+                  </button>
+                  <Refused why={props.why} />
+                </div>
+              }
+            >
+              {(b) => (
+                <BundleActs bulk={b().bulk} held={held()} onApproveAll={(e) => b().onApproveAll(e)} onSend={(e) => props.onSend(e)} class="acts akb-acts">
+                  <Refused why={props.why} />
+                </BundleActs>
+              )}
+            </Show>
           </>
         }
       >

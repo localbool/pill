@@ -150,7 +150,7 @@ export function SingleAskFocusBar(props: { beside: boolean; onBeside: () => void
 }
 
 /** `options`: how many 1 to 9 pick from, 9 at most. */
-type Seen = { options: number; enter: "Answer" | "Compare" | null; note: boolean };
+type Seen = { options: number; enter: string | null; note: boolean };
 
 /**
  * The keys the queue takes, on a desktop's wide pane only (`review-queue.css`): each said only where it does something

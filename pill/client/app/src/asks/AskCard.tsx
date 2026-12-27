@@ -65,7 +65,7 @@ import type { Value } from "./when";
 import { AnsweredFiles, FileUpload } from "./FileUpload";
 import { knownFile } from "./fileUploads";
 import { filesLabel, storedFiles } from "./fileWords";
-import { SKIP, fileSendLabel, stagedValue } from "./rowAnswer";
+import { SKIP, approves, fileSendLabel, stagedValue } from "./rowAnswer";
 import { SecretPart, isSecretPart } from "./SecretPart";
 import { ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
 import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendApprovalPart";
@@ -95,6 +95,9 @@ import { ModelChoice } from "./ModelPart";
 import { ProposalEditor, ProposalText, blocksBeside, editorShown, editsInPlace } from "./ProposalEditor";
 import { ProposalCard } from "./ProposalCard";
 import { cardKind } from "./proposalFacts";
+import type { Placing } from "./proposalFacts";
+import { BundlePreview, useBundle } from "./BundleReview";
+import { answerOf, answerRows, answering as answeringRows } from "./answerRows";
 import { answerEach, answerSpoken, answered } from "./answerSend";
 
 // Kept by these names for the screens that draw the card too: how an answer goes is a module of its own (`answerSend.ts`),
@@ -834,6 +837,8 @@ export function decision(p: Row): { line: string; rest: string[]; dictated?: boo
   if (s === "preflight_approval" && (kind === "yes" || kind === "no")) return { line: preflightDone(p, readPreflight(spec(p))).word, rest: [] };
   if (s === "secret_lease" && (kind === "yes" || kind === "no")) return { line: leaseDoneLine(p), rest: [] };
   if (s === "vault_unlock" && (kind === "yes" || kind === "no")) return { line: unlockDone(p.answer).word, rest: [] };
+  // Said yes to and not made: it could no longer be, by the time its yes came (`PartAnswer::lapsed`).
+  if ((kind === "yes" || kind === "always") && (p.answer as Row | undefined)?.lapsed) return { line: "Not made", rest: [] };
   if (kind === "yes") return { line: s === "draft" ? "Sent" : s === "sign_off" ? "Signed off" : "Approved", rest: [] };
   if (kind === "always") return { line: "Approved, and from now on", rest: [] };
   if (kind === "no") return { line: s === "approve" ? "Declined" : s === "page" ? "Sent back" : "Not now", rest: [] };
@@ -1188,7 +1193,7 @@ function FileAnswer(props: { ask: string; part: Row; first: boolean; words: bool
   );
 }
 
-function Part(props: { ask: string; askRow?: Row; title: string; part: Row; first: boolean; big: boolean; live: boolean; pending?: boolean; always: boolean; words: boolean; note?: boolean; trail?: () => JSX.Element; watch?: () => unknown; thread?: string | null; native?: boolean; onTerms?: (told: boolean) => void; ensureActive?: EnsureActive; onEl?: (el: HTMLElement) => void }): JSX.Element {
+function Part(props: { ask: string; askRow?: Row; title: string; part: Row; first: boolean; big: boolean; live: boolean; pending?: boolean; always: boolean; words: boolean; note?: boolean; trail?: () => JSX.Element; watch?: () => unknown; thread?: string | null; native?: boolean; placing?: Placing; onTerms?: (told: boolean) => void; ensureActive?: EnsureActive; onEl?: (el: HTMLElement) => void }): JSX.Element {
   const s = () => spec(props.part);
   const id = () => str(props.part.id);
   const body = () => str(s().what) || str(s().after) || `${str(s().vendor)} ${str(s().item)}`.trim();
@@ -1351,7 +1356,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
               <PageReview page={str(s().page)} id={`pg-${props.ask}-${id()}`} live watch={props.watch} ask={props.ask} noteTo={{ kind: "ask", ask: props.ask, part: id() }} />
             </Match>
             <Match when={card()}>
-              <ProposalCard ask={props.ask} row={props.askRow} part={props.part} id={`pe-${props.ask}-${id()}`} thread={props.thread ?? null} live disabled={!!props.pending} head={4} />
+              <ProposalCard ask={props.ask} row={props.askRow} part={props.part} id={`pe-${props.ask}-${id()}`} thread={props.thread ?? null} live disabled={!!props.pending} head={4} placing={props.placing} />
             </Match>
             {/* A proposal the member may change before confirming: its fields, edited in place. */}
             <Match when={editorShown(props.ask, props.part)}>
@@ -1750,6 +1755,16 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
   // the ask's page, `AskView.tsx`).
   const [termsTold, setTermsTold] = createSignal(true, { ownedWrite: true });
   const shareTold = createMemo(() => termsTold() && ask()?.state === "open" && parts().length === 1 && open1().length === 1 && drawsCardApproval(parts()[0]!));
+  // ---- A bundle of proposed settings: long, or over several places, it is read on the ask's own page ----
+  const bundled = useBundle(ask, parts, () => str(ask()?.project) || str(thread()?.project) || null);
+  const previewed = createMemo(() => ((b) => (b && parts().length > (b.crossScope ? 3 : 4) ? b : null))(bundled.bundle()));
+  /** Every change can be approved from here: none edited, commented on, answered otherwise, or rewritten since it was read. */
+  const approvable = createMemo(() => {
+    const a = ask();
+    if (!a || !previewed() || a.state !== "open" || settlingNow()) return false;
+    const r = answerOf(a);
+    return r.ok && !r.own && r.parts.length === parts().length && approves(r.parts) && r.parts.every((p) => p.mine === null);
+  });
   /** The part a spoken answer goes to: the first open one, when it asks for words. */
   const spokenPart = createMemo(() => {
     const p = open1()[0];
@@ -1917,7 +1932,27 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
               </>
             }
           >
-            <For each={parts()} keyed={(p) => str(p.id)}>
+            <Show when={previewed()}>
+              {(b) => (
+                <div class="pt">
+                  <BundlePreview bundle={b()} ask={{ state: str(a().state), together: !!a().together }} labelOf={bundled.labelOf} />
+                  <Show when={a().state === "open"}>
+                    <div class="acts">
+                      <button type="button" class="btn pri" onClick={() => openAsk(props.id)}>
+                        Review
+                      </button>
+                      <Show when={approvable()}>
+                        <button type="button" class="btn" data-hold="" disabled={answeringRows().has(props.id)} onClick={() => void answerRows([a()])}>
+                          Approve all {b().changes}
+                        </button>
+                      </Show>
+                      {trailPlace() === "row" ? trail() : null}
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <For each={previewed() ? [] : parts()} keyed={(p) => str(p.id)}>
               {(p) => (
                 <Show
                   when={!(script() && str(script()!.part.id) === str(p().id))}
@@ -1950,6 +1985,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
                   watch={() => a().rev}
                   thread={str(a().thread) || null}
                   native={!!a().record_raised}
+                  placing={bundled.grouped() ? "always" : undefined}
                   onTerms={setTermsTold}
                   ensureActive={(value) => ensureActive(str(p().id), value)}
                   onEl={(el) => partEls.set(str(p().id), el)}
@@ -1961,7 +1997,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
           <Show when={trailPlace() === "line"}>
             <p class="dsc">{trail()}</p>
           </Show>
-          <Show when={big() && a().state === "open"}>
+          <Show when={big() && a().state === "open" && !previewed()}>
             <span class="rdl">
               <button type="button" class="lk" onClick={() => openAsk(props.id)}>
                 Read it all

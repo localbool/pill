@@ -5713,6 +5713,31 @@ fn a_thread_raises_asks_only_for_itself_or_threads_it_answers_for() {
     assert!(matches!(w.refused(World::agent(&helper), asking(&assistant, vec![text_part()])), Rejected::NotAllowed { .. }));
 }
 
+/// One change to roles of one name in several projects, proposed by a helper
+/// outside them, is told to the assistant a line each that says which role
+/// and whose: never the same line over and over.
+#[test]
+fn the_assistant_is_told_which_change_of_a_bundle_each_part_is() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Move the auditors");
+    let changes: Vec<serde_json::Value> = ["Launch", "Books"]
+        .into_iter()
+        .map(|name| {
+            let project = w.project(name);
+            let role = w.role("gate-auditor", |r| r.scope = Scope::Project { project: project.clone() });
+            serde_json::json!({ "change": { "name": "role.update", "args": { "role": role, "at_once": 2 } }, "why": "" })
+        })
+        .collect();
+    let propose: Command = serde_json::from_value(serde_json::json!({ "name": "settings.propose", "args": { "title": "Two audits at once", "context": "Audits queue behind each other in both projects, so each would run two.", "changes": changes } })).unwrap();
+    let ask = raised_ask(&w.ok(World::agent(&helper), propose));
+    let told = told_to(&w, &assistant);
+    let line = |part: &str| told.lines().find(|line| line.contains(&format!("part `{part}`"))).unwrap_or_else(|| panic!("no line for {part}: {told}")).to_owned();
+    assert!(told.contains(ask.id.as_str()));
+    assert!(line("c1").contains("Change the role gate-auditor in Launch: threads at once: "), "{told}");
+    assert!(line("c2").contains("Change the role gate-auditor in Books: threads at once: "), "{told}");
+}
+
 /// An ask that makes a one-time secret is told to the assistant as the
 /// owner's to confirm in the app: it is never invited to answer it, while
 /// any other ask of its family is.

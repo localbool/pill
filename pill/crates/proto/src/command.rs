@@ -155,7 +155,12 @@ pub struct ProposedRoleModel {
 }
 
 /// The most changes one `settings.propose` bundles.
-pub const BUNDLED_CHANGES_MOST: usize = 12;
+pub const BUNDLED_CHANGES_MOST: usize = 32;
+
+/// The feature (`crate::features`) under which agents are told a bundle may
+/// span projects and the workspace, and its review groups them. The record
+/// takes such a bundle either way.
+pub const CROSS_PROJECT_SETTINGS_FEATURE: &str = "cross_project_settings_propose";
 
 /// Several settings proposed to the member as one ask, a part each
 /// (`settings.propose`): together (default), none is made until all are
@@ -169,7 +174,7 @@ pub struct SettingsPropose {
     /// True (default): the changes go together.
     #[serde(default = "yes", deserialize_with = "null_as_yes")]
     pub together: bool,
-    /// 1 to 12 changes, all in one project or all outside projects.
+    /// 1 to 32 changes, in one or more projects, the workspace, or both.
     pub changes: Vec<BundledChange>,
 }
 
@@ -8469,7 +8474,7 @@ commands! {
     "routine.run_now" => RoutineRunNow(OnRoutine), Anyone, None, "Run a routine now, once. The member or its project's Hive; never a routine.";
     "routine.reset_position" => RoutineResetPosition(OnRoutine), Member, None, "Forget where a routine stopped reading.";
     "routine.remove" => RoutineRemove(OnRoutine), Member, None, "Remove a routine. Its runs stay in the log.";
-    "settings.propose" => SettingsPropose(SettingsPropose), Anyone, None, "Propose several settings to the member as one ask, a part each with why: roles made or changed, rules, a project's name, icon, gates, places, repositories, shared work, targets, memory, check-ins, quiet timeout, and new routines or outcomes. All in one project, or all outside projects. Together (default), the yeses are made at once or not at all.";
+    "settings.propose" => SettingsPropose(SettingsPropose), Anyone, None, "Propose several settings to the member as one ask, a part each with why: roles made or changed, rules, a project's name, icon, gates, places, repositories, shared work, targets, memory, check-ins, quiet timeout, and new routines or outcomes. 1 to 32 changes, in one or more projects, the workspace, or both. Together (default), the yeses are made at once or not at all.";
 
     "connection.make" => ConnectionMake(ConnectionMake), Anyone, None, "Make an integration: requires `name`, `kind`, `runs_on`, `summary`, and one backend (`reader` `#!` script, `cli`, or `mcp`), plus `use_when`. Audit open source before building one. It runs in test first.";
     "connection.update" => ConnectionUpdate(ConnectionUpdate), Anyone, None, "A new version of an integration: its reader, backend, summary, `use_when` (empty clears it) or declarations. It runs in test again unless only words change while ok.";

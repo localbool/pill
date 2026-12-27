@@ -9455,7 +9455,7 @@ pub(crate) fn plain_reason(why: &Rejected) -> String {
         Rejected::MembersOnly { .. } | Rejected::HubOnly { .. } | Rejected::RoleMayNot { .. } => return "it is not allowed now".to_owned(),
         Rejected::Full { .. } => return "there is no room for it now".to_owned(),
         Rejected::ClaimConflict { .. } => return "another thread is working on it now".to_owned(),
-        Rejected::NotAllowed { reason } | Rejected::PinnedPush { reason } | Rejected::Invalid { reason } | Rejected::Conflict { reason } | Rejected::Stranded { reason, .. } => reason.as_str(),
+        Rejected::NotAllowed { reason } | Rejected::PinnedPush { reason } | Rejected::Invalid { reason } | Rejected::Conflict { reason } | Rejected::AskPart { reason, .. } | Rejected::Stranded { reason, .. } => reason.as_str(),
         _ => "",
     };
     let words: Vec<&str> = said

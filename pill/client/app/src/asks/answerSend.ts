@@ -8,7 +8,7 @@ import { str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
-import { isRewrittenRefusal, refusalWords } from "./refusal";
+import { THIS_STOPPED, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { heldNow, hold, refusedAsRewritten, release } from "./held";
 import { signAnswer } from "./dictatedAnswer";
 import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
@@ -136,7 +136,8 @@ export function answerStart(ask: string, part: string, value: Record<string, unk
       return why;
     };
     return sent.answer.then(
-      (a) => refused(finish(a.ok ? null : refusalWords(a.reason), !a.ok && isRewrittenRefusal(a.reason))),
+      // Itself what stopped its ask's others: said as that, never as one of the rest.
+      (a) => refused(finish(a.ok ? null : stoppedPart(a.rejected) === part ? THIS_STOPPED : refusalWords(a.reason), !a.ok && isRewrittenRefusal(a.reason))),
       (e: unknown) => refused(finish(refusalWords(e instanceof Error ? e.message : "connection"), false)),
     );
   };

@@ -2450,6 +2450,13 @@ pub enum Rejected {
     Invalid { reason: String },
     #[error("the ask cannot be answered as written")]
     AskRefused { parts: Vec<PartRefusal> },
+    /// One part's yes could not be made, in an ask whose changes are made
+    /// together or not at all: nothing was answered and nothing made.
+    /// `part` is that part's id in the ask, so a client says why on it and
+    /// on no other, by the kind (`ask_part`), never by the words. A hub
+    /// from before it said `conflict` with the same reason.
+    #[error("{reason}")]
+    AskPart { part: String, reason: String },
     #[error("{reason}")]
     Conflict { reason: String },
     /// An item another thread holds the live claim of (HM-3): final for
@@ -2627,6 +2634,10 @@ impl Rejected {
             reason: reason.into(),
         }
     }
+    /// [`Rejected::AskPart`]: the part of an ask made whole that stopped it.
+    pub fn ask_part(part: impl Into<String>, reason: impl Into<String>) -> Rejected {
+        Rejected::AskPart { part: part.into(), reason: reason.into() }
+    }
     pub fn not_found(row: RowRef) -> Rejected {
         Rejected::NotFound { row }
     }
@@ -2702,6 +2713,17 @@ mod tests {
         assert_eq!(said, serde_json::json!({ "why": "pinned_push", "reason": "open the ask in Inbox" }));
         assert_eq!(serde_json::from_value::<Rejected>(said).unwrap(), refused);
         assert_eq!(refused.to_string(), "open the ask in Inbox");
+    }
+
+    /// The kind the web client reads (`refusal.ts`, `stoppedPart`): the part
+    /// by its id, and its reason alone in words.
+    #[test]
+    fn a_part_that_stopped_its_ask_is_named_by_its_id() {
+        let refused = Rejected::ask_part("c2", "The role changed.");
+        let said = serde_json::to_value(&refused).unwrap();
+        assert_eq!(said, serde_json::json!({ "why": "ask_part", "part": "c2", "reason": "The role changed." }));
+        assert_eq!(serde_json::from_value::<Rejected>(said).unwrap(), refused);
+        assert_eq!(refused.to_string(), "The role changed.");
     }
 
     /// With harnesses to choose from, one is to be named; with none, naming

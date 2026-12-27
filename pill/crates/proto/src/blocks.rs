@@ -608,6 +608,20 @@ fn local_src(what: &str, src: &str) -> Result<(), String> {
 /// on each option of a choice. Their counts and their size together are
 /// bounded.
 pub fn check_ask_blocks(ask: &[ReviewBlock], parts: &[(&[ReviewBlock], Vec<&[ReviewBlock]>)]) -> Result<(), String> {
+    check_blocks_within(ask, parts, TOTAL_BLOCKS_MOST, "put a large page in your folder and show it by its `path`, or as a `page`")
+}
+
+/// [`check_ask_blocks`] for an ask the record raises itself, whose blocks it
+/// built from the changes asked: a bundle of settings says each of its
+/// changes in full, so its count in all grows with its parts. What one part
+/// shows, their media and their bytes are bounded as any ask's are; over
+/// the bytes, its changes are split over several asks, since it takes no file.
+pub fn check_record_ask_blocks(ask: &[ReviewBlock], parts: &[(&[ReviewBlock], Vec<&[ReviewBlock]>)]) -> Result<(), String> {
+    check_blocks_within(ask, parts, TOTAL_BLOCKS_MOST.max(ASK_BLOCKS_MOST + parts.len() * PART_BLOCKS_MOST), "split its changes over several asks")
+}
+
+/// `too_large`: what to do about blocks that hold too many bytes.
+fn check_blocks_within(ask: &[ReviewBlock], parts: &[(&[ReviewBlock], Vec<&[ReviewBlock]>)], most: usize, too_large: &str) -> Result<(), String> {
     if ask.len() > ASK_BLOCKS_MOST {
         return Err(format!("an ask shows at most {ASK_BLOCKS_MOST} blocks"));
     }
@@ -637,17 +651,14 @@ pub fn check_ask_blocks(ask: &[ReviewBlock], parts: &[(&[ReviewBlock], Vec<&[Rev
             each(option, &format!("part {}'s option {}", index + 1, o + 1))?;
         }
     }
-    if total > TOTAL_BLOCKS_MOST {
-        return Err(format!("an ask shows at most {TOTAL_BLOCKS_MOST} blocks in all"));
+    if total > most {
+        return Err(format!("an ask shows at most {most} blocks in all"));
     }
     if media > MEDIA_ITEMS_MOST {
         return Err(format!("an ask shows at most {MEDIA_ITEMS_MOST} pictures, clips, PDFs and recordings in all, a gallery's and a comparison's counted"));
     }
     if bytes > BLOCKS_BYTES_MOST {
-        return Err(format!(
-            "an ask's blocks hold at most {} KiB: put a large page in your folder and show it by its `path`, or as a `page`",
-            BLOCKS_BYTES_MOST / 1024
-        ));
+        return Err(format!("an ask's blocks hold at most {} KiB: {too_large}", BLOCKS_BYTES_MOST / 1024));
     }
     Ok(())
 }
@@ -775,9 +786,20 @@ mod tests {
         let eight: Vec<ReviewBlock> = (0..8).map(|_| link()).collect();
         let twelve: Vec<ReviewBlock> = (0..12).map(|_| link()).collect();
         assert!(check_ask_blocks(&twelve, &[(&eight, vec![]), (&eight, vec![])]).unwrap_err().contains("24 blocks in all"));
+        // One the record raises holds as many as its parts may, each part
+        // bounded as ever.
+        let bundle: Vec<(&[ReviewBlock], Vec<&[ReviewBlock]>)> = (0..32).map(|_| (eight.as_slice(), vec![])).collect();
+        assert!(check_ask_blocks(&[], &bundle).unwrap_err().contains("24 blocks in all"));
+        assert!(check_record_ask_blocks(&[], &bundle).is_ok());
+        assert!(check_record_ask_blocks(&[], &[(&part, vec![])]).unwrap_err().contains("part 1 shows at most 8"));
         let big = block(json!({ "kind": "html_view", "html": "x".repeat(200 * 1024) }));
         let bigger = block(json!({ "kind": "html_view", "html": "y".repeat(100 * 1024) }));
-        assert!(check_ask_blocks(&[big, bigger], &[]).unwrap_err().contains("256 KiB"));
+        let large = [big, bigger];
+        let said = check_ask_blocks(&large, &[]).unwrap_err();
+        assert!(said.contains("256 KiB") && said.contains("`path`"), "{said}");
+        // One the record built takes no file: its changes are split instead.
+        let said = check_record_ask_blocks(&large, &[]).unwrap_err();
+        assert!(said.contains("256 KiB") && said.contains("split its changes over several asks") && !said.contains("`path`"), "{said}");
         let wrong = block(json!({ "kind": "link", "url": "nope" }));
         assert!(check_ask_blocks(&[link(), wrong], &[]).unwrap_err().contains("the ask's block 2 (link)"));
     }

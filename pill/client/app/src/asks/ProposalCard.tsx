@@ -29,7 +29,7 @@ import { EditedMark, RoleFields, RuleFields, editorShown, editsInPlace, openFiel
 import { ReviewBlocks } from "./ReviewBlocks";
 import { commandOf } from "./native";
 import { RUNS_ON, atOnceWas, cardFacts, factsEdited, modelWas, speedSaid, wasWords, whose, whySaid } from "./proposalFacts";
-import type { CardFacts, Fact } from "./proposalFacts";
+import type { CardFacts, Fact, Placing } from "./proposalFacts";
 import "../design/asks-interactive.css";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
@@ -128,6 +128,8 @@ export function ProposalCard(props: {
   disabled?: boolean;
   /** Its head's level; none where the question over it is its head (Inbox's page). */
   head?: 3 | 4;
+  /** Whether it says whose it is: where not the ask's own project's, unless told (`proposalFacts.ts`). */
+  placing?: Placing;
 }): JSX.Element {
   const m = useModel();
   const data = usePickerData(m);
@@ -139,13 +141,13 @@ export function ProposalCard(props: {
   const off = () => !!props.disabled || editsGoing(props.ask, str(props.part.id));
   const editing = () => props.live && editorShown(props.ask, props.part);
   const facts = createMemo((): CardFacts => {
-    const f = cardFacts(props.part, str(props.row?.project) || null);
+    const f = cardFacts(props.part, str(props.row?.project) || null, props.placing);
     return f.why && whySaid(props.row, f.why) ? { ...f, why: "" } : f;
   });
   const target = useRow("role", () => (command()?.name === "role.update" ? str(args().role) || null : null));
   const rule = useRow("rule", () => (command()?.name === "rule.edit" ? str(args().rule) || null : null));
-  /** Whose rule or role it changes, where that is not the ask's own project. */
-  const theirs = createMemo(() => (changes() ? whose(facts(), role() ? target() : rule(), str(props.row?.project) || null, (id) => str(m.projects().find((p) => p.id === id)?.name).trim()) : { scope: "", what: "" }));
+  /** Whose rule or role it changes, where the card says so (`placing`). */
+  const theirs = createMemo(() => (changes() ? whose(facts(), role() ? target() : rule(), str(props.row?.project) || null, (id) => str(m.projects().find((p) => p.id === id)?.name).trim(), props.placing) : { scope: "", what: "" }));
   const roleOf = () => (proposal()?.kind === "role" ? (proposal() as Extract<Proposal, { kind: "role" }>) : null);
   const says = (f: "name" | "text" | "model" | "at_once") => !!roleOf()?.fields.includes(f);
   // A role changed is called what it is now, its new name one of its changes; a new one, what it was proposed as, so its

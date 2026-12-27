@@ -944,6 +944,7 @@ impl Hub {
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
+            let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -959,6 +960,8 @@ impl Hub {
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
+                // Nor that a bundle of settings may span projects, where no screen groups one.
+                let catalog = if cross_project { catalog } else { catalog.without_cross_project_settings() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }

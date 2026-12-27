@@ -270,9 +270,9 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   const note = v.slice(noteAt, noteEnd);
   inOrder(note, "e.preventDefault();", ".focus(", "N");
   // N on a comment folded to its icon (a bar under 700px): the icon opens it first, and only while the field is away, so
-  // N again on an opened, empty field focuses it rather than folding it shut.
+  // N again on an opened, empty field focuses it rather than folding it shut. A bundle's folded comment opens the same way.
   assert.match(note, /const row = field\?\.closest<HTMLElement>\("\.akb-row\[data-fold\]"\);/);
-  assert.match(note, /const cm = row\?\.querySelector<HTMLButtonElement>\(":scope > \.akb-acts > \.akb-cm"\);/);
+  assert.match(note, /const cm = row\?\.querySelector<HTMLButtonElement>\(":scope > \.akb-acts > \.akb-cm"\) \?\? field\?\.closest\("\.akq"\)\?\.querySelector<HTMLButtonElement>\("\.abn-cm"\);/);
   assert.match(note, /if \(field && cm && cm\.getClientRects\(\)\.length > 0 && field\.getClientRects\(\)\.length === 0\) cm\.click\(\);/);
   inOrder(note, "e.preventDefault();", "cm.click()", "the key never typed, folded or not");
   inOrder(note, "cm.click()", "field?.focus({ preventScroll: true });", "opened, then focused");
@@ -601,6 +601,8 @@ test("M1: the Enter hint says what Enter does: nothing while What changes? is op
   const P = RQ.RQ_PRIMARY;
   assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Approve" })] })), "Answer");
   assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: " Compare changes " })] })), "Compare");
+  assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Approve all 14" })] })), "Approve all 14", "a bundle: Enter approves every change, and says so");
+  assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Send 14 answers" })] })), "Answer");
   assert.equal(RQ.rqEnterHint(rootOf({ [P]: [el({ text: "Approve", disabled: true })] })), null, "a held button: nothing said");
   assert.equal(RQ.rqEnterHint(rootOf({})), null, "no filled button: nothing said");
   // What changes? open: Enter puts the caret in it, so the hint says no press, even with a filled button beside it.

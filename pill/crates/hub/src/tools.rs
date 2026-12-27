@@ -3316,6 +3316,14 @@ pub const SNIPPET_TOOLS: &[&str] = &["snippet_save", "snippet_remove"];
 const VIEW_BADGE_TOOL: &str = "sidebar_page_badge_set";
 /// The tools that give a View its icon.
 const VIEW_ICON_TOOLS: [&str; 2] = ["sidebar_page_upsert", "sidebar_page_update_meta"];
+/// The most changes `settings_propose` says it takes, and where, on a hub
+/// that does not offer bundles across projects
+/// ([`Catalog::without_cross_project_settings`]).
+const SINGLE_PROJECT_CHANGES_MOST: usize = 12;
+/// What its description says of where a bundle's changes are: as offered,
+/// and where bundles across projects are not.
+const CROSS_PROJECT_SAID: &str = "1 to 32 changes, in one or more projects, the workspace, or both.";
+const SINGLE_PROJECT_SAID: &str = "All in one project, or all outside projects.";
 /// What both say of an icon of the View's own.
 const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
 
@@ -6929,6 +6937,22 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer bundles across projects
+    /// (`command::CROSS_PROJECT_SETTINGS_FEATURE`) lists them:
+    /// `settings_propose` says one project a bundle and at most
+    /// [`SINGLE_PROJECT_CHANGES_MOST`] changes. The record takes a wider one
+    /// all the same.
+    pub fn without_cross_project_settings(mut self) -> Catalog {
+        for tool in self.list.iter_mut().filter(|tool| tool.name == "settings_propose") {
+            tool.description = tool.description.replace(CROSS_PROJECT_SAID, SINGLE_PROJECT_SAID);
+            if let Some(most) = tool.input.pointer_mut("/properties/changes/maxItems") {
+                *most = json!(SINGLE_PROJECT_CHANGES_MOST);
+            }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The catalog without these of the hub's own tools
     /// ([`hub_tools`], [`crate::Config::withheld_tools`]): in no list, found
     /// by no search, and refused when called anyway ([`Tools::dispatch`]).
@@ -9716,6 +9740,28 @@ mod tests {
         }
         differ.sort_unstable();
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
+    }
+
+    /// Where bundles across projects are not offered, `settings_propose` says
+    /// one project and twelve changes; every other tool is as it was, and so
+    /// is what a call's arguments are read against.
+    #[test]
+    fn settings_propose_says_one_project_until_bundles_across_several_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_cross_project_settings());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
+        assert_eq!(differ, ["settings_propose"]);
+        let said = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "settings_propose").cloned().unwrap();
+        let (with, without) = (said(&on), said(&off));
+        assert_eq!(with.input["properties"]["changes"]["maxItems"], json!(pill_proto::command::BUNDLED_CHANGES_MOST));
+        assert_eq!(pill_proto::command::BUNDLED_CHANGES_MOST, 32);
+        assert_eq!(without.input["properties"]["changes"]["maxItems"], json!(12));
+        assert!(with.description.contains(CROSS_PROJECT_SAID) && !with.description.contains(SINGLE_PROJECT_SAID), "{}", with.description);
+        assert!(without.description.contains(SINGLE_PROJECT_SAID) && !without.description.contains(CROSS_PROJECT_SAID), "{}", without.description);
+        let whole = serde_json::to_string(&without).unwrap();
+        assert!(!whole.contains("32") && !whole.contains("or more projects"), "{whole}");
     }
 
     /// MCP tool parity Wave 1: every integration management tool, setup

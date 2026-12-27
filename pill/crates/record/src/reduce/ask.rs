@@ -606,7 +606,8 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // should be, and any page it shows (a comparison's too) one there that
     // the raiser sees.
     let placed: Vec<(&[ReviewBlock], Vec<&[ReviewBlock]>)> = a.parts.iter().map(|p| (p.blocks.as_slice(), option_blocks(&p.spec))).collect();
-    if let Err(why) = check_ask_blocks(&a.blocks, &placed) {
+    let checked = if record { check_record_ask_blocks(&a.blocks, &placed) } else { check_ask_blocks(&a.blocks, &placed) };
+    if let Err(why) = checked {
         return invalid(why);
     }
     for (blocks, options) in std::iter::once((a.blocks.as_slice(), Vec::new())).chain(placed.iter().cloned()) {
@@ -1100,14 +1101,21 @@ fn short(text: &str, most: usize) -> String {
     cut
 }
 
-/// A part in a few words: what it asks, as its kind and its own words.
-fn part_said(spec: &PartSpec) -> String {
+/// A part in a few words: what it asks, as its kind and its own words. One
+/// of a bundle of settings leads with which change it is and where ("Change
+/// the role gate-auditor in Books: model"), so the same change to roles of
+/// one name in several projects is never the same line twice.
+fn part_said(part: &Part) -> String {
+    let spec = &part.spec;
     let joined = |bits: &[&str]| bits.iter().map(|b| b.trim()).filter(|b| !b.is_empty()).collect::<Vec<_>>().join(" \u{2014} ");
     let said = match spec {
         PartSpec::Approve { action, does, .. } => joined(&[does.as_str(), action.as_str()]),
         // It may quote a command to run: no link's key nor address's user
         // part, cut before it is kept short.
-        PartSpec::Change { before, after, .. } => pill_proto::link_tokens::redact(&format!("{} \u{2192} {}", before.trim(), after.trim())),
+        PartSpec::Change { before, after, .. } => {
+            let which = super::setting::bundled_what(&part.blocks).map(|what| format!("{what}: ")).unwrap_or_default();
+            pill_proto::link_tokens::redact(&format!("{which}{} \u{2192} {}", before.trim(), after.trim()))
+        }
         PartSpec::Draft { recipient, text, .. } => format!("to {}: {}", recipient.trim(), text.trim()),
         PartSpec::SignOff { what, .. } => what.clone(),
         PartSpec::Spend { vendor, item, amount, currency, how_often, .. } => {
@@ -1221,7 +1229,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     }
     for part in ask.active_parts() {
         let required = if part.required { "" } else { " (optional)" };
-        text.push_str(&format!("\n  - part `{}`{required}: {}", part.id, part_said(&part.spec)));
+        text.push_str(&format!("\n  - part `{}`{required}: {}", part.id, part_said(part)));
     }
     // One that makes a one-time secret (a pairing link, a join token, a
     // move of the hub) is never the assistant's to answer
@@ -2480,8 +2488,11 @@ fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, of: ChangeOf, before: String, af
                 Some(project) => ctx.get::<Project>(project.as_str())?.map(|p| p.name).unwrap_or_default(),
                 None => String::new(),
             };
-            let from = discussion.map(|d| d.title).unwrap_or_default();
+            let from = discussion.as_ref().map(|d| d.title.clone()).unwrap_or_default();
             let blocks = super::native_ask_blocks::outcome(&project, &title, &statement, &from);
+            let said = super::setting::outcome_title(&title);
+            let own = discussion.and_then(|d| d.project);
+            let blocks = super::setting::header_kept(ctx, ask, at, said, own.as_ref(), blocks)?;
             Ok(Reshown { of: ChangeOf::Outcome { title, statement }, before, after: words, blocks, kind: "outcome" })
         }
         ChangeOf::Routine { routine } => {

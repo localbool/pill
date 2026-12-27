@@ -1,6 +1,7 @@
 //! Several settings proposed to the member as one ask (`settings.propose`):
 //! a part each, with why, every one checked as a thread's own setting is
-//! checked before it is asked, all in one project. Together (the default),
+//! checked before it is asked, in one project, several, or the workspace.
+//! Together (the default),
 //! nothing is made until every part is answered, and then every yes is made
 //! at once, or none when what one was asked about changed since. Apart,
 //! each yes is made as it is given.
@@ -201,22 +202,19 @@ fn a_bundle_about_another_project_names_it_in_every_header() {
     assert_eq!(what(&ask.parts[1]), "Change a rule in The office move");
 }
 
-/// Only a thread proposes; one to twelve changes; all in one project.
+/// Only a thread proposes, and one to thirty-two changes.
 #[test]
-fn a_bundle_is_a_threads_of_one_to_twelve_changes_in_one_project() {
+fn a_bundle_is_a_threads_of_one_to_thirty_two_changes() {
     let mut w = World::new();
     let launch = w.project("Spring launch");
-    let books = w.project("Books");
     let hive = w.hive(&launch);
     let member = w.member();
     let refused = w.refused(member, propose(vec![rule_add(&launch)], true));
     assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
     let refused = w.refused(World::agent(&hive), propose(Vec::new(), true));
-    assert!(refused.to_string().contains("1 to 12"), "{refused}");
-    let refused = w.refused(World::agent(&hive), propose((0..13).map(|_| rule_add(&launch)).collect(), true));
-    assert!(refused.to_string().contains("1 to 12"), "{refused}");
-    let refused = w.refused(World::agent(&hive), propose(vec![rule_add(&launch), heartbeat(&books)], true));
-    assert!(refused.to_string().contains("same project"), "{refused}");
+    assert!(refused.to_string().contains("1 to 32"), "{refused}");
+    let refused = w.refused(World::agent(&hive), propose((0..33).map(|_| rule_add(&launch)).collect(), true));
+    assert!(refused.to_string().contains("1 to 32"), "{refused}");
     let mut long = rule_add(&launch);
     long["why"] = json!("why\nnot");
     let refused = w.refused(World::agent(&hive), propose(vec![long], true));
@@ -464,7 +462,7 @@ fn a_refused_setting_rolls_back_an_outcome_in_its_bundle() {
     assert_eq!(w.store.find::<Role>(reviewer.as_str()).unwrap().unwrap().rev, rev, "the role itself is as it was");
     w.ok(w.member(), answer(&ask, "c1", AnswerValue::Yes));
     let refused = w.refused(w.member(), answer(&ask, "c2", AnswerValue::Yes));
-    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    assert!(matches!(&refused, Rejected::AskPart { part, .. } if part == "c1"), "the part that stopped it, not the one answered last: {refused:?}");
     assert!(w.store.all::<Outcome>().unwrap().iter().all(|o| o.title != "Reviews on time"), "an outcome outlived its bundle's refusal");
     assert_eq!(w.ask(&ask.id).state, AskState::Open);
 }
@@ -481,4 +479,357 @@ fn each_bundled_change_is_told_by_what_it_is() {
     w.ok(w.member(), answer(&ask, "c2", AnswerValue::Yes));
     let told = w.store.find::<Thread>(hive.as_str()).unwrap().unwrap().queued.iter().rev().find(|m| m.id.starts_with(pill_record::TOLD)).map(|m| m.text.clone()).unwrap_or_default();
     assert!(told.contains("Research") && !told.contains("The proposed change"), "{told}");
+}
+
+// ------------------------------------------------- across several projects
+
+/// What a part's header says it is.
+fn what(part: &Part) -> String {
+    drawn(part).into_iter().find(|(label, _, _)| label == "What").map(|(_, value, _)| value).unwrap_or_else(|| panic!("no header: {:?}", part.blocks))
+}
+
+fn auditor(w: &mut World, project: &ProjectId) -> RoleId {
+    w.role("gate-auditor", |r| r.scope = Scope::Project { project: project.clone() })
+}
+
+fn limit(role: &RoleId) -> serde_json::Value {
+    json!({ "change": { "name": "role.update", "args": { "role": role, "at_once": 2 } }, "why": "" })
+}
+
+fn workspace_rule() -> serde_json::Value {
+    json!({ "change": { "name": "rule.add", "args": { "scope": { "kind": "workspace" }, "text": "Audits read the exact commit" } }, "why": "Every project's audits" })
+}
+
+fn at_once(w: &World, role: &RoleId) -> Option<u32> {
+    w.store.find::<Role>(role.as_str()).unwrap().unwrap().at_once
+}
+
+fn audited(w: &World) -> bool {
+    w.store.all::<Rule>().unwrap().into_iter().any(|r| r.text == "Audits read the exact commit" && r.scope == Scope::Workspace && r.state == RuleState::Active)
+}
+
+/// Every part answered yes in one step, as the app's Approve all sends it.
+fn yes_to_all(ask: &Ask) -> Command {
+    let answers: Vec<_> = ask.parts.iter().map(|part| json!({ "ask": ask.id, "part": part.id, "value": { "kind": "yes" } })).collect();
+    command("ask.answer_many", json!({ "answers": answers, "through": "web" }))
+}
+
+/// Changes in two projects and the workspace are one ask, and each part's
+/// header says where it is: the asking thread's own project and the
+/// workspace too, and never twice where a title names its project already.
+#[test]
+fn a_bundle_across_projects_says_where_every_part_is() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let (ours, theirs) = (auditor(&mut w, &launch), auditor(&mut w, &books));
+    let shared = w.role("Reader", |r| r.scope = Scope::Workspace);
+    let hive = w.hive(&launch);
+    let routine = json!({ "change": { "name": "routine.propose", "args": { "scope": { "kind": "project", "project": launch }, "name": "Weekly digest", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up the week" } } }, "why": "" });
+    let outcome = json!({ "change": { "name": "outcome.propose", "args": { "project": launch, "title": "Audits on time" } }, "why": "" });
+    let changes = vec![limit(&ours), limit(&theirs), limit(&shared), rule_add(&launch), workspace_rule(), role_create(&books), heartbeat(&books), routine, outcome];
+    let ask = raised(&w.ok(World::agent(&hive), propose(changes, true)));
+    assert_eq!(
+        ask.parts.iter().map(what).collect::<Vec<_>>(),
+        [
+            "Change the role gate-auditor in Spring launch: threads at once",
+            "Change the role gate-auditor in Books: threads at once",
+            "Change the role Reader in Workspace: threads at once",
+            "Add a rule in Spring launch",
+            "Add a rule in Workspace",
+            "Create the role Research in Books",
+            &what(&ask.parts[6]),
+            "A new routine: Weekly digest in Spring launch",
+            "A new outcome: Audits on time in Spring launch",
+        ]
+    );
+    assert_eq!(what(&ask.parts[6]).matches("Books").count(), 1, "{}", what(&ask.parts[6]));
+    // In one place, nothing more is said than before.
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![limit(&ours), rule_add(&launch)], true)));
+    assert_eq!(ask.parts.iter().map(what).collect::<Vec<_>>(), ["Change the role gate-auditor: threads at once", "Add a rule"]);
+}
+
+/// A rollout over thirteen projects and the workspace, and the most changes
+/// one bundle takes, are each one ask whose parts all show what they change,
+/// made whole by one step.
+#[test]
+fn a_rollout_across_many_projects_is_approved_in_one_step() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hive = w.hive(&launch);
+    for many in [13, 31] {
+        let roles: Vec<(String, RoleId)> = (0..many)
+            .map(|n| {
+                let name = format!("Project {many}-{n}");
+                let project = w.project(&name);
+                (name, auditor(&mut w, &project))
+            })
+            .collect();
+        let mut changes: Vec<_> = roles.iter().map(|(_, role)| limit(role)).collect();
+        let mut rule = workspace_rule();
+        rule["change"]["args"]["text"] = json!(format!("Audits of {many}"));
+        changes.push(rule);
+        let ask = raised(&w.ok(World::agent(&hive), propose(changes, true)));
+        assert_eq!(ask.parts.len(), many + 1);
+        for (part, (name, _)) in ask.parts.iter().zip(&roles) {
+            assert_eq!(what(part), format!("Change the role gate-auditor in {name}: threads at once"));
+            assert!(part.blocks.len() > 1, "its fields are shown, not its header alone: {:?}", part.blocks);
+        }
+        w.ok(w.member(), yes_to_all(&ask));
+        assert!(roles.iter().all(|(_, role)| at_once(&w, role) == Some(2)));
+        assert!(w.store.all::<Rule>().unwrap().iter().any(|r| r.text == format!("Audits of {many}")));
+        assert_eq!(w.ask(&ask.id).state, AskState::Answered);
+    }
+}
+
+/// A sealed project, and a role in one, read exactly as ones not there, with
+/// a project the thread does see beside them and in either order.
+#[test]
+fn a_sealed_project_in_a_bundle_across_projects_reads_as_one_not_there() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let vault = w.project("Vault");
+    let hidden = auditor(&mut w, &vault);
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", json!({ "name": "Vault", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", json!({ "project": vault, "compartment": sealed })));
+    let hive = w.hive(&launch);
+    let no_project = ProjectId::parse("prj_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    let no_role = RoleId::parse("rol_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    let pairs = [
+        (rule_add(&vault), rule_add(&no_project), vault.to_string(), no_project.to_string()),
+        (heartbeat(&vault), heartbeat(&no_project), vault.to_string(), no_project.to_string()),
+        (limit(&hidden), limit(&no_role), hidden.to_string(), no_role.to_string()),
+    ];
+    for (sealed, missing, sealed_id, missing_id) in pairs {
+        for last in [true, false] {
+            let beside = |change: &serde_json::Value| {
+                let mut changes = vec![rule_add(&launch), rule_add(&books)];
+                changes.insert(if last { 2 } else { 0 }, change.clone());
+                propose(changes, true)
+            };
+            let a = w.refused(World::agent(&hive), beside(&sealed));
+            let b = w.refused(World::agent(&hive), beside(&missing));
+            assert!(matches!((&a, &b), (Rejected::NotFound { .. }, Rejected::NotFound { .. })), "{a:?} / {b:?}");
+            assert_eq!(a.to_string().replace(&sealed_id, "X"), b.to_string().replace(&missing_id, "X"));
+            assert!(!a.to_string().contains("Vault"), "{a}");
+        }
+    }
+    assert!(w.store.all::<Ask>().unwrap().is_empty(), "asked all the same");
+}
+
+/// What only a project's own Hive proposes is still refused of another
+/// project's, whatever else rides in the bundle.
+#[test]
+fn a_bundle_across_projects_carries_no_more_say_than_each_change_has() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let hive = w.hive(&launch);
+    let on = !w.store.find::<Project>(books.as_str()).unwrap().unwrap().settings.memory.on;
+    for theirs in [
+        json!({ "change": { "name": "outcome.propose", "args": { "project": books, "title": "Close the month" } }, "why": "" }),
+        json!({ "change": { "name": "project.set_memory", "args": { "project": books, "on": on } }, "why": "" }),
+        json!({ "change": { "name": "routine.propose", "args": { "scope": { "kind": "project", "project": books }, "name": "Close", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Close the month" } } }, "why": "" }),
+    ] {
+        let refused = w.refused(World::agent(&hive), propose(vec![rule_add(&launch), theirs], true));
+        assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+    }
+}
+
+/// What the hub queued on a thread to tell it a whole bundle lapsed.
+fn told_lapsed(w: &World, thread: &ThreadId) -> String {
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    row.queued.iter().rev().find(|m| m.id.starts_with("bundle-lapsed:")).map(|m| m.text.clone()).unwrap_or_else(|| panic!("not told: {:?}", row.queued))
+}
+
+/// Together, a role changed since in one project stops the changes in every
+/// other, and the note and the asker are told which project's it was.
+#[test]
+fn together_a_role_changed_in_one_project_stops_every_other_and_is_named() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let (ours, theirs) = (auditor(&mut w, &launch), auditor(&mut w, &books));
+    let hive = w.hive(&launch);
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![limit(&ours), limit(&theirs), workspace_rule()], true)));
+    w.ok(w.member(), command("role.update", json!({ "role": theirs, "text": "Audits the books" })));
+    w.ok(w.member(), yes_to_all(&ask));
+    assert_eq!((at_once(&w, &ours), at_once(&w, &theirs)), (None, None));
+    assert!(!audited(&w), "half a bundle made");
+    let ask = w.ask(&ask.id);
+    assert_eq!(ask.state, AskState::Withdrawn);
+    let note = ask.withdrawn.map(|w| w.note).unwrap_or_default();
+    assert!(note.contains("The role gate-auditor in Books changed") && note.contains("none of these changes"), "{note}");
+    let told = told_lapsed(&w, &hive);
+    assert!(told.contains("the role gate-auditor in Books changed"), "{told}");
+}
+
+/// Together, one project's change the record refuses as it is made rolls
+/// back another's made in the same step, and says whose it was.
+#[test]
+fn together_a_change_refused_in_one_project_rolls_back_the_others() {
+    let mut w = World::new();
+    w.harness("a harness");
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let (ours, theirs) = (auditor(&mut w, &launch), auditor(&mut w, &books));
+    let hive = w.hive(&launch);
+    let model = json!({ "change": { "name": "role.update", "args": { "role": theirs, "model": "m", "harness": "a harness" } }, "why": "" });
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![limit(&ours), workspace_rule(), model], true)));
+    w.ok(w.member(), Command::HarnessRemove(OnHarness { harness: "a harness".into() }));
+    let refused = w.refused(w.member(), yes_to_all(&ask));
+    assert!(matches!(&refused, Rejected::AskPart { part, .. } if part == "c3") && refused.to_string().contains("gate-auditor in Books"), "{refused:?}");
+    assert_eq!(at_once(&w, &ours), None, "a change in one project outlived its bundle's refusal");
+    assert!(!audited(&w));
+    assert_eq!(w.ask(&ask.id).state, AskState::Open);
+}
+
+/// A role sealed away from the asker since, then changed, stops the bundle
+/// as one removed does: neither it nor its project is named to the thread.
+#[test]
+fn together_a_role_sealed_away_since_is_not_named() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let (ours, theirs) = (auditor(&mut w, &launch), w.role("Bookkeeper", |r| r.scope = Scope::Project { project: books.clone() }));
+    let hive = w.hive(&launch);
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![limit(&ours), limit(&theirs)], true)));
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", json!({ "name": "Private", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", json!({ "project": books, "compartment": sealed })));
+    w.ok(w.member(), command("project.rename", json!({ "project": books, "name": "Acquisition" })));
+    w.ok(w.member(), command("role.update", json!({ "role": theirs, "name": "Closer" })));
+    w.ok(w.member(), yes_to_all(&ask));
+    assert_eq!((at_once(&w, &ours), at_once(&w, &theirs)), (None, None));
+    let note = w.ask(&ask.id).withdrawn.map(|w| w.note).unwrap_or_default();
+    let told = told_lapsed(&w, &hive);
+    for said in [&note, &told] {
+        assert!(!said.is_empty() && !said.contains("Closer") && !said.contains("Acquisition"), "{said}");
+    }
+}
+
+/// Apart, one project's lapsed change leaves every other to be made, and
+/// says which project's it was.
+#[test]
+fn apart_a_role_changed_in_one_project_leaves_the_others() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let (ours, theirs) = (auditor(&mut w, &launch), auditor(&mut w, &books));
+    let hive = w.hive(&launch);
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![limit(&theirs), limit(&ours), workspace_rule()], false)));
+    w.ok(w.member(), command("role.update", json!({ "role": theirs, "text": "Audits the books" })));
+    w.ok(w.member(), yes_to_all(&ask));
+    assert_eq!((at_once(&w, &ours), at_once(&w, &theirs)), (Some(2), None));
+    assert!(audited(&w));
+    let ask = w.ask(&ask.id);
+    assert_eq!(ask.state, AskState::Answered);
+    let lapsed: Vec<&str> = ask.parts.iter().filter(|p| p.answer.as_ref().is_some_and(|a| a.lapsed.is_some())).map(|p| p.id.as_str()).collect();
+    assert_eq!(lapsed, ["c1"]);
+    let told = told(&w, &hive);
+    assert!(told.contains("gate-auditor in Books"), "{told}");
+}
+
+/// A part the member edits in a bundle across projects still says where it
+/// is and why, its own thread's project and an outcome's too; in a bundle of
+/// one place, no more than before.
+#[test]
+fn an_edited_part_still_says_where_it_is_and_why() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Books");
+    let hive = w.hive(&launch);
+    let outcome = json!({ "change": { "name": "outcome.propose", "args": { "project": launch, "title": "Audits on time" } }, "why": "Two were late" });
+    let edit = |ask: &Ask, part: &str, proposal: serde_json::Value| command("ask.edit", json!({ "ask": ask.id, "part": part, "patch": { "kind": "change", "proposal": proposal } }));
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![role_create(&launch), rule_add(&books), workspace_rule(), outcome], true)));
+    w.ok(w.member(), edit(&ask, "c1", json!({ "kind": "role", "name": "Reading" })));
+    w.ok(w.member(), edit(&ask, "c2", json!({ "kind": "rule", "text": "Cite the page too" })));
+    w.ok(w.member(), edit(&ask, "c3", json!({ "kind": "rule", "text": "Audits read one commit" })));
+    w.ok(w.member(), edit(&ask, "c4", json!({ "kind": "outcome", "title": "Audits in a day" })));
+    let ask = w.ask(&ask.id);
+    assert_eq!(ask.parts.iter().map(what).collect::<Vec<_>>(), ["Create the role Reading in Spring launch", "Add a rule in Books", "Add a rule in Workspace", "A new outcome: Audits in a day in Spring launch"]);
+    let why = |part: &Part| drawn(part).into_iter().find(|(label, _, _)| label == "Why").map(|(_, value, _)| value);
+    assert_eq!(ask.parts.iter().map(why).collect::<Vec<_>>(), [Some("Reading needs its own role".to_owned()), None, Some("Every project's audits".to_owned()), Some("Two were late".to_owned())]);
+
+    let one = raised(&w.ok(World::agent(&hive), propose(vec![role_create(&launch), rule_add(&launch)], true)));
+    w.ok(w.member(), edit(&one, "c1", json!({ "kind": "role", "name": "Reading" })));
+    assert_eq!(what(&w.ask(&one.id).parts[0]), "Create the role Reading");
+}
+
+/// The workspace's changes alone, asked from a project's thread, say they
+/// are the workspace's, edited too: the thread's own project is never read
+/// into a header that names none.
+#[test]
+fn a_bundle_of_the_workspace_asked_from_a_project_says_it_is_the_workspaces() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hive = w.hive(&launch);
+    let shared = w.role("Reader", |r| r.scope = Scope::Workspace);
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![limit(&shared), workspace_rule()], true)));
+    assert_eq!(ask.parts.iter().map(what).collect::<Vec<_>>(), ["Change the role Reader in Workspace: threads at once", "Add a rule in Workspace"]);
+    w.ok(w.member(), command("ask.edit", json!({ "ask": ask.id, "part": "c2", "patch": { "kind": "change", "proposal": { "kind": "rule", "text": "Audits read one commit" } } })));
+    assert_eq!(what(&w.ask(&ask.id).parts[1]), "Add a rule in Workspace");
+    w.ok(w.member(), command("role.update", json!({ "role": shared, "text": "Reads the exact commit" })));
+    w.ok(w.member(), yes_to_all(&ask));
+    let note = w.ask(&ask.id).withdrawn.map(|w| w.note).unwrap_or_default();
+    assert!(note.contains("The role Reader in Workspace changed"), "{note}");
+}
+
+/// A workspace's role is seen from open work alone: changed after the thread
+/// that asked went behind a sealed wall, or came to straddle one, it stops
+/// the bundle as one removed does, and is named to nobody.
+#[test]
+fn together_a_workspace_role_is_not_named_to_an_asker_sealed_or_straddling_since() {
+    for straddles in [false, true] {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let books = w.project("Books");
+        let shared = w.role("Reader", |r| r.scope = Scope::Workspace);
+        let asker = if straddles {
+            // Its work is the launch's, and its parent's is the books': once
+            // the books are sealed, it has a side on each.
+            let root = w.hive(&books);
+            let mut create = new_thread(Some(&launch), "Launch, from the books");
+            create.parent = Some(ThreadParent { thread: root, parent_as: ParentAs::Helper });
+            made(&w.ok(w.member(), Command::ThreadCreate(create)))
+        } else {
+            w.hive(&launch)
+        };
+        let ask = raised(&w.ok(World::agent(&asker), propose(vec![limit(&shared), rule_add(&launch)], true)));
+        let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", json!({ "name": "Private", "sealed": true }))));
+        let behind = if straddles { &books } else { &launch };
+        w.ok(w.member(), command("project.set_compartment", json!({ "project": behind, "compartment": sealed })));
+        w.ok(w.member(), command("role.update", json!({ "role": shared, "name": "Closer" })));
+        w.ok(w.member(), yes_to_all(&ask));
+        assert_eq!(at_once(&w, &shared), None);
+        assert!(!cited(&w), "half a bundle made");
+        let after = w.ask(&ask.id);
+        assert_eq!(after.state, AskState::Withdrawn);
+        let note = after.withdrawn.map(|w| w.note).unwrap_or_default();
+        let told = told_lapsed(&w, &asker);
+        for said in [&note, &told] {
+            assert!(!said.is_empty() && !said.contains("Closer") && !said.contains("Reader"), "straddles: {straddles}: {said}");
+        }
+        assert!(told.contains("a role was removed"), "read as one removed: {told}");
+    }
+}
+
+/// A change with no lapse of its own that the record refuses as it is made
+/// stops the bundle by its part's id, and the words say which change it was.
+#[test]
+fn together_a_setting_refused_outright_is_named_by_its_part() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let books = w.project("Networking");
+    let hive = w.hive(&launch);
+    let rule: RuleId = made(&w.ok(w.member(), command("rule.add", json!({ "scope": { "kind": "project", "project": books }, "text": "Name the port" }))));
+    let edit = json!({ "change": { "name": "rule.edit", "args": { "rule": rule, "text": "Name the port and the host" } }, "why": "" });
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![rule_add(&launch), edit], true)));
+    w.ok(w.member(), command("rule.remove", json!({ "rule": rule })));
+    let refused = w.refused(w.member(), yes_to_all(&ask));
+    assert!(matches!(&refused, Rejected::AskPart { part, .. } if part == "c2"), "{refused:?}");
+    let said = refused.to_string();
+    assert!(said.contains(&what(&ask.parts[1])) && said.contains("in Networking") && said.contains("Nothing in this ask was changed"), "{said}");
+    assert!(!cited(&w), "half a bundle made");
+    assert_eq!(w.ask(&ask.id).state, AskState::Open);
 }

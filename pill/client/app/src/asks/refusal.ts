@@ -15,6 +15,18 @@ const PATHS_CAP = /\bat most \d+ paths\b/;
 /** Said when the hub refused an answer because its part was rewritten since it was read (`expect_rev`). */
 export const REWRITTEN = "This part was just rewritten. Check it, then answer again.";
 
+/**
+ * Said when the hub made none of an ask's changes because one of them could not be made: of the ask, where which one is
+ * not said here, and on the very change that stopped it (`stoppedPart`).
+ */
+export const ONE_STOPPED = "One change can no longer be made, so none were.";
+export const THIS_STOPPED = "This change can no longer be made, so none were. Pick Not now, or ask the thread to propose it again.";
+
+/** The change that stopped its ask's others, by its part's id, as the hub types it (`Rejected::AskPart`); else null. */
+export function stoppedPart(rejected: { why?: unknown; part?: unknown } | null | undefined): string | null {
+  return rejected?.why === "ask_part" && typeof rejected.part === "string" ? rejected.part || null : null;
+}
+
 /** Whether the hub refused an answer because its part was rewritten since it was read: the refusal is the look. */
 export function isRewrittenRefusal(reason: string): boolean {
   const r = reason.toLowerCase();
@@ -83,6 +95,9 @@ export function dismissRefusal(reason: string, sent: { ask?: string; refs?: bool
 
 /** Why an answer was not taken, said to the person who gave it. */
 export function refusalWords(reason: string): string {
+  // First of all: the hub's words name the role and the project that stopped it, and a project may be called anything
+  // ("Networking" is no connection lost). An older hub says it in words alone.
+  if (reason.toLowerCase().includes("nothing in this ask was changed")) return ONE_STOPPED;
   if (isRewrittenRefusal(reason)) return REWRITTEN;
   if (isRoutineChangedRefusal(reason)) return ROUTINE_CHANGED;
   if (isInactiveRefusal(reason)) return ANSWER_EARLIER;
