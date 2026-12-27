@@ -17,7 +17,7 @@
 :where(.bd details) *::after{box-sizing:border-box}
 /* (The parts named: their own sheets come later, or weigh as much, and would win the tie the scope won.) */
 .scr.pd :where(details:not(.th *),details:not(.th *) *,.th .ask details,.th .ask details *),
-.scr.pd :where(details) :is(.pfn-p,.kl,.r5p-day){font-variant-numeric:tabular-nums}
+.scr.pd :where(details) :is(.pfn-p,.kl){font-variant-numeric:tabular-nums}
 .scr :where(.s10g details,.s10g details *){font-variant-numeric:tabular-nums!important}
 :where(.bd details) button{font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
 :where(.bd details) :where(h1,h2,h3,h4,input,select,textarea,output,legend){font:inherit;letter-spacing:inherit}

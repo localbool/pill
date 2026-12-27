@@ -52,10 +52,13 @@ const context = (browser, v, more = {}) => browser.newContext({ viewport: { widt
 
 // ------------------------------------------------------------------------------------------------- the built sheets
 
-/** The built stylesheets, the page's own first and each screen's after it, as the app loads them. */
+/** The built stylesheets, in the cascade rank order `chunks.ts` (`sNN-` first, unnamed after) gives them in the app. */
+const rankOf = (name) => Number(/^s(\d\d)-/.exec(name)?.[1] ?? 100);
 const built = () => {
-  const names = readdirSync(DIST).filter((n) => n.endsWith(".css"));
-  return [...names.filter((n) => n.startsWith("index-")), ...names.filter((n) => !n.startsWith("index-"))].map((n) => readFileSync(join(DIST, n), "utf8")).join("\n");
+  const names = readdirSync(DIST)
+    .filter((n) => n.endsWith(".css"))
+    .sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
+  return names.map((n) => readFileSync(join(DIST, n), "utf8")).join("\n");
 };
 /** The same with no scope reaching a `<details>` or into it, as the older WebKit has it. */
 const cut = (css) => css.replace(/@scope\s*\(\.bd\)\s*to\s*\(/g, "@scope (.bd) to (details,").replace(/@scope\s*\(\.bd\)\s*\{/g, "@scope (.bd) to (details){");
