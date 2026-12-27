@@ -3409,7 +3409,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   createEffect(
     () => {
       const w = window() as Window | undefined;
-      const wanted = messageable() && startUnloaded(w) && status()?.line !== "offline";
+      // Nor while the rest of the window is a moment behind (`hydrating`): it may hold the thread's start.
+      const wanted = messageable() && startUnloaded(w) && !w!.hydrating && status()?.line !== "offline";
       // Never the thread's tail: a window jumped away asks nothing as pieces come (Up does, once, if it fell behind).
       return wanted ? `${remoteKey()}|${w!.after}|${w!.detached ? 1 : 0}|${link()}` : "";
     },
@@ -3859,7 +3860,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const runLook = createMemo(() => {
     const w = window() as Window | undefined;
     // Not while a move away waits: its fallback writes the address.
-    if (!runParam() || !addressed() || runNow() || !w || w.loading) return "";
+    if (!runParam() || !addressed() || runNow() || !w || w.loading || w.hydrating) return "";
     return w.more ? `more:${w.after}` : "none";
   });
   createEffect(runLook, (look) => {
@@ -4177,7 +4178,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   });
   const { own, follows, tall, endNow, toEnd } = follow;
   createEffect(
-    () => !!window() && !window()?.loading,
+    () => !!window() && !window()?.loading && !window()?.hydrating,
     (ready) => {
       if (ready) follow.opened(OPEN_MS);
     },
@@ -4792,7 +4793,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const live = () => !!scroller?.isConnected;
     await until(() => {
       const w = untrack(window) as Window | undefined;
-      return !!w && !w.loading && untrack(turns).length > 0;
+      // Whole: the turn read may be above the newest turns a window first comes with (`hydrating`).
+      return !!w && !w.loading && !w.hydrating && untrack(turns).length > 0;
     }, live, 4000);
     const el0 = scroller;
     // The reader's own scroll meanwhile stands.

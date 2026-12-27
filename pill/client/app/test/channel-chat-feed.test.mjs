@@ -536,6 +536,33 @@ async function scenarios(build) {
     m.dispose();
   });
 
+  test("a window whose older pieces are a moment behind asks for none: reading back starts, if it must, once it is whole", async () => {
+    const older = { after: 40, more: true, pieces: [words(41), words(42)] };
+    // What was said is in the rest of it: no page is ever asked for.
+    const f = mount({ id: "thr_noor", rev: 1, state: "warm" });
+    setWin({ ...older, after: 60, hydrating: true });
+    await tick();
+    for (const a of asks.splice(0)) a.ok({ sent: [] });
+    await tick();
+    assert.equal(mores.length, 0, "not while the rest is on its way");
+    setWin({ ...older, pieces: [msg(41, "Hello"), words(42)] });
+    await tick();
+    assert.equal(mores.length, 0);
+    assert.equal(drawn(f.reports).at(-1), "Hello");
+    f.dispose();
+    // It is not: read back from the whole window's start, once.
+    const g = mount({ id: "thr_noor", rev: 1, state: "warm" });
+    setWin({ ...older, after: 60, hydrating: true });
+    await tick();
+    for (const a of asks.splice(0)) a.ok({ sent: [] });
+    await tick();
+    assert.equal(mores.length, 0);
+    setWin(older);
+    await tick();
+    assert.equal(mores.length, 1);
+    g.dispose();
+  });
+
   test("reading back stops at its cap: then the sheet is told it holds nothing, and Show earlier reads on", async () => {
     const pagers = [];
     const m = mount({ id: "thr_noor", state: "warm", rev: 1 }, { line: "open" }, { onPager: (thread, p) => pagers.push(p && { thread, hasMore: p.hasMore, loading: p.loading, more: typeof p.more }) });

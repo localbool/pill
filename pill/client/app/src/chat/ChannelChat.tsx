@@ -209,7 +209,8 @@ export function ThreadFeed(props: {
   );
   const pageAt = createMemo(() => {
     const w = window();
-    if (!w || w.loading || !paging() || !sentSettled()) return null;
+    // Nor while older pieces it holds are a moment behind: they may hold what was said here.
+    if (!w || w.loading || w.hydrating || !paging() || !sentSettled()) return null;
     return `${id()}\u0001${w.after ?? 0}`;
   });
   // Mirrors of the signals for the effects' callbacks, which read no signal.

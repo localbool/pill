@@ -1994,10 +1994,11 @@ export function traySayer(say: (words: string) => void, timers: SayTimers = PAGE
 
 /**
  * Whether what the background group counts has come in: the thread's window live from the hub (never the device's
- * copy, read before the hub answers), its row, its tool calls and the threads it started.
+ * copy, read before the hub answers) and whole (never its newest turns alone, the rest a moment behind), its row, its
+ * tool calls and the threads it started.
  */
-export const trayReadyOf = (f: { window: { live?: boolean; loading?: boolean } | null | undefined; row: unknown; jobs: boolean; threads: boolean }): boolean =>
-  !!f.window && f.window.live === true && !f.window.loading && f.row !== undefined && f.jobs && f.threads;
+export const trayReadyOf = (f: { window: { live?: boolean; loading?: boolean; hydrating?: boolean } | null | undefined; row: unknown; jobs: boolean; threads: boolean }): boolean =>
+  !!f.window && f.window.live === true && !f.window.loading && !f.window.hydrating && f.row !== undefined && f.jobs && f.threads;
 
 /**
  * What holds the turn, counted by kind from the background group's own rows (`blocking`): the one source for the live
