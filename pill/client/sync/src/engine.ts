@@ -79,6 +79,8 @@ export interface EngineOptions {
   listGrace?: GraceBounds;
   /** How long after a long thread's newest pieces the rest of its first window goes (`HYDRATE_AFTER`). At 0 it goes whole. */
   hydrateAfter?: number;
+  /** How often at most the window of a thread the page shows nowhere is sent (`REST_EVERY`). */
+  restEvery?: number;
   /** Threads' runs read from the device ahead of being opened: how many, how many at a time, how far apart (`PRELOAD`). */
   preload?: Preload;
   /** The project on screen from the start (`view` later). */
@@ -277,6 +279,12 @@ interface Sub {
   painted?: boolean;
   /** Of a thread: its first window went cut to the pieces from `from` on, the rest to follow at `timer` (`firstPaint`). */
   tail?: { from: number; timer: ReturnType<typeof setTimeout> };
+  /** Of a thread: the page shows it nowhere for now (`putToRest`), so its window goes only once in a while (`REST_EVERY`). */
+  resting?: boolean;
+  /** Of a thread at rest that moved since its window was last sent: when it goes next. */
+  restTimer?: ReturnType<typeof setTimeout>;
+  /** Of a thread: the last `rest` that moved its view, said with each window since (`Value.gen`). */
+  gen?: number;
 }
 
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -298,18 +306,22 @@ const SLOW_READ = 150;
 
 /**
  * How long a thread with no view left stays open on the hub (and its run at its bound on screen), and how many at once:
- * switched back to, nothing is asked of the hub, and every piece that came meanwhile is held.
+ * switched back to, nothing is asked of the hub, and every piece that came meanwhile is held. Short: the page has kept
+ * most of them a while already (`client.ts` `THREAD_GRACE_MS`) before it lets go.
  */
-export const WORKER_CLOSE_GRACE_MS = 60_000;
+export const WORKER_CLOSE_GRACE_MS = 20_000;
 export const WORKER_CLOSE_GRACE_MAX = 24;
 /** How long a list nothing watches goes on taking its rows' changes, and how many: watched again, it is sorted already. */
 export const WORKER_LIST_GRACE_MS = 20_000;
 export const WORKER_LIST_GRACE_MAX = 32;
 
+/** How often (milliseconds) at most the window of a thread the page keeps but shows nowhere is sent (`putToRest`). */
+export const REST_EVERY = 1_000;
+
 /**
- * A long thread's first window is sent in two: its newest `FIRST_PAINT` pieces at once, which is what a screen shows,
- * and the whole window `HYDRATE_AFTER` milliseconds later. Only where a watch asks for `FIRST_PAINT_LIMIT` pieces or
- * more and there are over `FIRST_PAINT_OVER` to send.
+ * A long thread's first window is sent in two: its newest turns at once, `FIRST_PAINT` pieces or a few more, which is
+ * what a screen shows, and the whole window `HYDRATE_AFTER` milliseconds later. Only where a watch asks for
+ * `FIRST_PAINT_LIMIT` pieces or more, there are over `FIRST_PAINT_OVER` to send, and no turn is cut by it (`turnCut`).
  */
 export const FIRST_PAINT = 40;
 export const FIRST_PAINT_OVER = 48;
@@ -326,6 +338,34 @@ export interface Preload {
 export const PRELOAD: Preload = { threads: 16, batch: 4, wait: 50 };
 /** Nothing is read ahead this soon (milliseconds) after a list or a thread was put on screen: that comes first. */
 const PRELOAD_QUIET = 250;
+
+/**
+ * Where a window may be cut to its newest pieces so that what is left is read as it is in the whole of it: the last
+ * place at or before `most` where a turn starts, with the messages it was started by, or where none is under way.
+ * 0: nowhere. A turn cut in its middle would be drawn as another one, not running, and drawn anew once whole.
+ */
+export function turnCut(pieces: Piece[], most: number): number {
+  let cut = 0;
+  // Whether an agent's words here would belong to a turn begun before, and the first of the messages right before here.
+  let open = false;
+  let messages = -1;
+  for (let i = 0; i <= most && i < pieces.length; i++) {
+    const p = pieces[i]!;
+    // Never drawn, and of no turn: words taken back.
+    if (p.retract) continue;
+    if (p.turn?.mark === "started") cut = messages >= 0 ? messages : i;
+    else if (!open && messages < 0) cut = i;
+    if (p.turn?.mark === "started") open = true;
+    else if (p.turn?.mark === "ended") open = false;
+    if (p.entry?.kind === "message") {
+      if (messages < 0) messages = i;
+    } else {
+      messages = -1;
+      if (p.entry || p.ask) open = true;
+    }
+  }
+  return cut;
+}
 
 /** Where piece `seq` is among `pieces` (the one holding it, else the first after it), or -1. */
 function frontAt(pieces: Piece[], seq: number): number {
@@ -854,6 +894,11 @@ export class Engine {
    * runs stay whole and live; closed once their time is up, or without a word when the line goes.
    */
   private readonly closing: Grace;
+  /**
+   * Threads at rest the hub was told are closed (`unseen`), though their windows are kept: on screen to `threads`, so
+   * their runs stay whole, and opened again once shown (`unpark`).
+   */
+  private readonly parked = new Set<string>();
   /** Lists nothing watches, still taking their rows' changes (`WORKER_LIST_GRACE_MS`), by key. */
   private readonly idleLists: Grace;
   /** How many runs are left to read ahead of being opened (`preloadSoon`), and the batch waiting. */
@@ -1599,7 +1644,7 @@ export class Engine {
     const receipt = this.pacer.receipt();
     if (receipt !== null) out.push({ t: "ping", n: receipt });
     for (const thread of this.threads.onScreen) {
-      if (isThreadId(thread)) out.push({ t: "open", thread, have: this.lastOf(thread) });
+      if (isThreadId(thread) && !this.parked.has(thread)) out.push({ t: "open", thread, have: this.lastOf(thread) });
     }
     this.paging.clear();
     this.pagingThread.clear();
@@ -2066,6 +2111,7 @@ export class Engine {
         // A live picture of the screen a thread drives: only for a thread this client has open, handed to the page as
         // it came and never kept (the preview draws the newest, by `seq`).
         const { t: _t, ...pip } = frame;
+        if (this.unseen(frame.thread_id)) break;
         this.post({ op: "cua_pip", frame: pip });
         break;
       }
@@ -2073,6 +2119,7 @@ export class Engine {
         // A live picture of a metered session's screen (a cloud simulator, a cloud browser): only for a thread this
         // client has open, handed on as it came and never kept (the viewer draws the newest, by `seq`).
         const { t: _t, ...pip } = frame;
+        if (this.unseen(frame.thread_id)) break;
         this.post({ op: "integration_pip", frame: pip });
         break;
       }
@@ -2121,6 +2168,7 @@ export class Engine {
         // A cloud browser's whole live view, as it arrives or rotates: a bearer address, handed on and never kept (no
         // disk, no outbox, no log).
         const { t: _t, ...live } = frame;
+        if (this.unseen(frame.thread_id)) break;
         this.post({ op: "integration_live_url", frame: live });
         break;
       }
@@ -2662,7 +2710,12 @@ export class Engine {
       case "more": {
         this.lastLoad = now();
         const sub = this.subs.get(message.sub);
-        if (sub?.thread) {
+        if (sub?.thread && sub.tail) {
+          // The older pieces asked for are held already, and were about to follow (`firstPaint`): they go now.
+          this.wholeNow(sub);
+          this.touchedThreads.add(sub.thread);
+          this.schedule();
+        } else if (sub?.thread) {
           // Counted from what the view shows: a view held at its live tail may show more than its limit (live pieces
           // added at its foot), so a limit counted from the run's end alone would ask for nothing more.
           let shown = sub.limit ?? 200;
@@ -2673,7 +2726,6 @@ export class Engine {
           }
           sub.limit = shown + (message.count ?? 200);
           this.pageFailed.delete(sub.thread);
-          this.wholeNow(sub);
           this.fill(sub.thread, sub.limit, true);
           this.touchedThreads.add(sub.thread);
           this.schedule();
@@ -2684,7 +2736,10 @@ export class Engine {
         this.reading(message.sub, message.seq);
         break;
       case "rest":
-        this.putToRest(message.sub);
+        this.putToRest(message.sub, message.gen);
+        break;
+      case "wake":
+        this.wake(message.sub);
         break;
       case "jump":
         this.jumpTo(message.thread, message.seq, message.limit !== undefined ? { limit: message.limit } : {});
@@ -2904,11 +2959,20 @@ export class Engine {
 
   private subscribe(id: number, what: Want, answer = true): Sub | undefined {
     const was = this.subs.get(id);
+    if (was?.thread !== undefined && "thread" in what && was.thread === what.thread) {
+      // The same watch asking for more pieces: nothing of the thread is let go of on the way, neither its run nor what is
+      // known of it, and the page is never sent less than it draws.
+      was.what = what;
+      was.limit = Math.max(was.limit ?? 200, what.limit ?? 200);
+      this.lastLoad = now();
+      this.wholeNow(was);
+      this.touchedThreads.add(was.thread);
+      this.schedule();
+      return undefined;
+    }
     if (was) this.unsubscribe(id);
     if (!("row" in what)) this.lastLoad = now();
     const sub: Sub = { sub: id, what };
-    // The same watch asking for more pieces: the page draws it already, and is never sent less of it.
-    if (was?.painted && "thread" in what && was.thread === what.thread) sub.painted = true;
     this.subs.set(id, sub);
     if ("row" in what) {
       sub.place = placeOf(what.row.kind, what.row.key);
@@ -2962,7 +3026,7 @@ export class Engine {
         }
         // Its run on the device, read now: the window is drawn once it is in (`readRuns` touches the thread).
         void this.readRuns([what.thread]);
-      }
+      } else this.unpark(what.thread);
     }
     // A thread whose run is still being read from the device is drawn when it is in (`undrawn`), not empty first.
     if (answer && this.ready) this.refresh(sub);
@@ -3242,6 +3306,7 @@ export class Engine {
       if (held && held.subs.size === 0 && held.picks.size === 0) this.idleLists.hold(sub.list);
     } else if (sub.thread) {
       this.wholeNow(sub);
+      this.sentNow(sub);
       const set = this.threadSubs.get(sub.thread);
       set?.delete(id);
       if (set?.size === 0) {
@@ -3254,7 +3319,8 @@ export class Engine {
         this.pageFailed.delete(sub.thread);
         this.forgetJumps(sub.thread);
         // With no line, or refused, the hub does not have it open: nothing is spared by waiting.
-        if (this.line.open && !refused && isThreadId(sub.thread)) {
+        if (this.parked.delete(sub.thread)) this.threads.show(sub.thread, false);
+        else if (this.line.open && !refused && isThreadId(sub.thread)) {
           // Off the screen it is at its live tail again, as `threads.show` leaves it.
           this.threads.jumpToLatest(sub.thread);
           this.closing.hold(sub.thread);
@@ -3274,6 +3340,33 @@ export class Engine {
     for (const thread of this.closing.clear()) this.threads.show(thread, false);
   }
 
+  /**
+   * A live picture of a screen (or where one is watched) came for `thread`: whether nobody here sees it, the thread only
+   * kept. The hub takes a thread open here as watched, and has its screen captured and sent for as long: it is closed
+   * there at once, its window still kept. One this client does not know is left to the page, as any frame of it is.
+   */
+  private unseen(thread: string | undefined): boolean {
+    if (!thread) return false;
+    if (this.closing.take(thread)) {
+      this.closeNow(thread);
+      return true;
+    }
+    const subs = [...(this.threadSubs.get(thread) ?? [])];
+    if (subs.length === 0 || !subs.every((id) => this.subs.get(id)?.resting)) return false;
+    if (!this.parked.has(thread)) {
+      this.parked.add(thread);
+      const run = this.threads.run(thread);
+      if (run) run.live = false;
+      this.line.send({ t: "close", thread });
+    }
+    return true;
+  }
+
+  /** A thread shown again that the hub was told is closed (`unseen`) is opened there, from the last piece held. */
+  private unpark(thread: string) {
+    if (this.parked.delete(thread)) this.line.send({ t: "open", thread, have: this.lastOf(thread) });
+  }
+
   /** A list nothing watches is let go of. */
   private dropList(key: string) {
     const held = this.lists.get(key);
@@ -3287,9 +3380,8 @@ export class Engine {
    * after a reload is drawn from memory: a few at a time, once caught up, and never while anything else is read or was
    * just put on screen. So many in all for a session, not for each catch-up; none past the runs memory holds.
    */
-  private preloadSoon() {
+  private preloadSoon(wait = (this.opts.preload ?? PRELOAD).wait) {
     if (this.preloadTimer || this.stopped || this.preloadLeft <= 0 || !this.disk.loadRuns) return;
-    const { wait } = this.opts.preload ?? PRELOAD;
     this.preloadTimer = setTimeout(() => {
       this.preloadTimer = null;
       this.preloadNext();
@@ -3297,10 +3389,10 @@ export class Engine {
   }
 
   private preloadNext() {
-    // Not caught up: the next catch-up's end begins it again. A device that fails its reads is left alone.
-    if (this.stopped || this.signedOut !== null || !this.caughtUp || this.runsFailed) return;
-    if (!this.whole || this.copy.catching || this.runReads.size > 0 || now() - this.lastLoad < PRELOAD_QUIET) {
-      this.preloadSoon();
+    // Not caught up: the catch-up's end begins it again. A device that fails its reads is left alone.
+    if (this.stopped || this.signedOut !== null || !this.caughtUp || this.copy.catching || this.runsFailed) return;
+    if (!this.whole || this.runReads.size > 0 || now() - this.lastLoad < PRELOAD_QUIET) {
+      this.preloadSoon(PRELOAD_QUIET);
       return;
     }
     const most = Math.min((this.opts.preload ?? PRELOAD).batch, this.preloadLeft, this.threads.bounds.runs - this.threads.runs.size);
@@ -3424,14 +3516,33 @@ export class Engine {
       this.undrawn.delete(thread);
       sub.drawn = true;
     } else if (this.undrawn.get(thread) !== "slow" && !this.ahead(thread)) return;
-    out.push({ sub: sub.sub, value: this.firstPaint(sub, thread, this.window(thread, sub.limit ?? 200, sub)) });
+    this.sentNow(sub);
+    const value = this.firstPaint(sub, thread, this.window(thread, sub.limit ?? 200, sub));
+    out.push({ sub: sub.sub, value, ...(sub.gen !== undefined ? { gen: sub.gen } : {}) });
+  }
+
+  /** The window of a thread at rest goes, or is wanted no more: none is owed. */
+  private sentNow(sub: Sub) {
+    if (sub.restTimer) clearTimeout(sub.restTimer);
+    sub.restTimer = undefined;
+  }
+
+  /** A thread at rest moved: its window goes at the end of `REST_EVERY`, with all that moved by then. */
+  private restLater(sub: Sub, thread: string) {
+    sub.restTimer ??= setTimeout(() => {
+      sub.restTimer = undefined;
+      const out: Value[] = [];
+      this.threadValue(sub, thread, out);
+      this.send(out);
+    }, this.opts.restEvery ?? REST_EVERY);
   }
 
   /**
-   * A watch's first window of a long thread, cut to its newest pieces (`FIRST_PAINT`): a fifth of the pieces to copy to
+   * A watch's first window of a long thread, cut to its newest turns (`FIRST_PAINT`): a fraction of the pieces to copy to
    * the page and read there before anything is on screen. The whole window follows (`HYDRATE_AFTER`). Until then it says
-   * that it loads, with more to come, so the page asks for nothing; pieces that come meanwhile are added at its foot. Only
-   * a plain view of the live tail is cut: a piece jumped to, or a reader up in it, is sent whole, and at once.
+   * so (`hydrating`), with more to come; pieces that come meanwhile are added at its foot. Only a plain view of the live
+   * tail is cut (a piece jumped to, or a reader up in it, is sent whole, and at once), never in the middle of a turn, and
+   * only where it spares half the window or more.
    */
   private firstPaint(sub: Sub, thread: string, w: Window): Window {
     const wait = this.opts.hydrateAfter ?? HYDRATE_AFTER;
@@ -3446,14 +3557,15 @@ export class Engine {
       w.jumpFailed === undefined &&
       !this.jumpAnchor.has(thread) &&
       (sub.readSeq ?? null) === null;
-    if (plain && !sub.painted) {
+    const at = plain && !sub.painted ? turnCut(w.pieces, w.pieces.length - FIRST_PAINT) : 0;
+    if (at > 0 && at * 2 >= w.pieces.length) {
       const timer = setTimeout(() => {
         sub.tail = undefined;
         const out: Value[] = [];
         this.threadValue(sub, thread, out);
         this.send(out);
       }, wait);
-      sub.tail = { from: firstOf(w.pieces[w.pieces.length - FIRST_PAINT]!), timer };
+      sub.tail = { from: firstOf(w.pieces[at]!), timer };
     } else if (!plain) this.wholeNow(sub);
     if (w.pieces.length > 0) sub.painted = true;
     const cut = sub.tail ? frontAt(w.pieces, sub.tail.from) : 0;
@@ -3461,7 +3573,7 @@ export class Engine {
       this.wholeNow(sub);
       return w;
     }
-    return { ...w, after: w.pieces[cut - 1]!.seq, pieces: w.pieces.slice(cut), more: true, loading: true };
+    return { ...w, after: w.pieces[cut - 1]!.seq, pieces: w.pieces.slice(cut), more: true, hydrating: true };
   }
 
   /** A watch's next window goes whole: nothing is left to follow a first one that was cut. */
@@ -3913,14 +4025,21 @@ export class Engine {
   }
 
   /**
-   * Nothing on the page shows the thread for now (`ToWorker` `rest`), though it is watched still: its view is again what a
-   * watch just made has, so drawn again it is at the live tail with the pieces the watch asked for. Where another watch
-   * shows the thread, a jump is that one's too, and stays.
+   * Nothing on the page shows the thread for now (`ToWorker` `rest`), though it is watched still: its window goes once in
+   * a while alone (`restLater`). With `gen`, its view was moved, and is again what a watch just made has, sent at once: so
+   * drawn again it is at the live tail with the pieces the watch asked for. Where another watch shows the thread, a jump
+   * is that one's too, and stays.
    */
-  private putToRest(id: number) {
+  private putToRest(id: number, gen?: number) {
     const sub = this.subs.get(id);
     const thread = sub?.thread;
     if (!sub || !thread) return;
+    if (gen === undefined) {
+      sub.resting = true;
+      return;
+    }
+    sub.resting = false;
+    sub.gen = gen;
     sub.readSeq = null;
     sub.limit = "thread" in sub.what ? (sub.what.limit ?? 200) : 200;
     if (this.threadSubs.get(thread)?.size === 1) this.jumpToLatest(thread);
@@ -3928,8 +4047,20 @@ export class Engine {
       sub.fromSeq = undefined;
       sub.fromRun = undefined;
       this.touchedThreads.add(thread);
-      this.schedule();
     }
+    this.flush();
+    sub.resting = true;
+  }
+
+  /** The page shows the thread again (`ToWorker` `wake`): what moved while it was at rest goes now. */
+  private wake(id: number) {
+    const sub = this.subs.get(id);
+    if (!sub?.thread) return;
+    sub.resting = false;
+    this.unpark(sub.thread);
+    if (!sub.restTimer) return;
+    this.touchedThreads.add(sub.thread);
+    this.flush();
   }
 
   /** The latest asked for: every watch of the thread is the run's last pieces again (`window`'s `fromSeq`). */
@@ -4037,7 +4168,8 @@ export class Engine {
         const held = this.heldBack(thread);
         for (const id of this.threadSubs.get(thread) ?? []) {
           const sub = this.subs.get(id);
-          if (sub) {
+          if (sub?.resting) this.restLater(sub, thread);
+          else if (sub) {
             if (!held) this.fill(thread, sub.limit ?? 200);
             this.threadValue(sub, thread, out);
           }
@@ -4524,6 +4656,9 @@ export class Engine {
     this.held.clear();
     this.cancelCheckpoint();
     this.forgetClosing();
+    this.parked.clear();
+    if (this.preloadTimer) clearTimeout(this.preloadTimer);
+    this.preloadTimer = null;
     this.threads.clear();
     this.savedTails = {};
     this.undrawn.clear();
@@ -4558,6 +4693,7 @@ export class Engine {
     this.idleLists.flush();
     for (const held of this.lists.values()) held.list = new List(held.list.spec, []);
     this.refreshAll();
+    for (const sub of this.subs.values()) this.sentNow(sub);
     this.touched.clear();
     this.status(reason);
   }
@@ -4581,7 +4717,10 @@ export class Engine {
     this.stopped = true;
     this.closing.clear();
     this.idleLists.flush();
-    for (const sub of this.subs.values()) this.wholeNow(sub);
+    for (const sub of this.subs.values()) {
+      this.wholeNow(sub);
+      this.sentNow(sub);
+    }
     if (this.preloadTimer) clearTimeout(this.preloadTimer);
     this.preloadTimer = null;
     this.stopProbe();

@@ -112,8 +112,12 @@ interface Watched {
   listeners: Set<Listener<never>>;
   /** Of a thread: how many pieces its subscription asked for. */
   limit?: number;
+  /** The worker was sent the subscription: only then is it told to let go of it. */
+  sent: boolean;
   /** Of a thread: its view was moved (older pages, a jump) or its reader is up, so it is not as one just opened is. */
   moved?: boolean;
+  /** Of a thread: how often its view was put back as it was left (`rest`). A window from before the last is not taken. */
+  gen?: number;
 }
 
 /**
@@ -580,21 +584,28 @@ export class Pill {
     this.unsubsOwed = [];
     this.counts.posted++;
     this.counts.subs += subs.length;
+    for (const { sub } of subs) {
+      const w = this.bySub.get(sub);
+      if (w) w.sent = true;
+    }
     if (subs.length === 1 && unsubs.length === 0) this.port.postMessage({ op: "sub", sub: subs[0]!.sub, what: subs[0]!.what } satisfies ToWorker);
     else if (subs.length === 0 && unsubs.length === 1) this.port.postMessage({ op: "unsub", sub: unsubs[0]! } satisfies ToWorker);
     else this.port.postMessage({ op: "subs", subs, unsubs } satisfies ToWorker);
   }
 
+  /** Owed once a subscription, however often it is asked again before it goes: as it was last asked. */
   private subLater(sub: number, what: Want) {
-    this.subsOwed.push({ sub, what });
+    const owed = this.subsOwed.find((s) => s.sub === sub);
+    if (owed) owed.what = what;
+    else this.subsOwed.push({ sub, what });
     this.soon();
   }
 
-  private unsubLater(sub: number) {
-    // Made and let go before it was sent: neither goes.
-    const at = this.subsOwed.findIndex((s) => s.sub === sub);
+  private unsubLater(w: Watched) {
+    // What is owed of it never goes. The worker is told only of one it was sent: made and let go before, neither goes.
+    const at = this.subsOwed.findIndex((s) => s.sub === w.sub);
     if (at >= 0) this.subsOwed.splice(at, 1);
-    else this.unsubsOwed.push(sub);
+    if (w.sent) this.unsubsOwed.push(w.sub);
     this.soon();
   }
 
@@ -844,6 +855,8 @@ export class Pill {
     this.counts.values++;
     const w = this.bySub.get(v.sub);
     if (!w) return;
+    // Sent before the worker heard its view was put back (`leave`): where the thread was left, not where it is.
+    if (w.gen !== undefined && v.gen !== w.gen) return;
     // A snapshot sent again as what changed: folded into the one held.
     w.value = isPicksDelta(v.value) ? foldPicks(w.value as Picks | undefined, v.value) : v.value;
     w.has = true;
@@ -864,7 +877,7 @@ export class Pill {
   private watch<T>(key: string, what: Want, fn: Listener<T>): () => void {
     let w = this.watched.get(key);
     if (!w) {
-      w = { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, listeners: new Set() };
+      w = { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, sent: false, listeners: new Set() };
       this.watched.set(key, w);
       this.bySub.set(w.sub, w);
       if ("thread" in what) w.limit = what.limit ?? 200;
@@ -876,6 +889,7 @@ export class Pill {
         w.limit = what.limit ?? 200;
         this.subLater(w.sub, what);
       }
+      if (kept && "thread" in what) this.post({ op: "wake", sub: w.sub });
       if (w.has) fn(w.value as T, w.pending, w.cut);
     }
     w.listeners.add(fn as Listener<never>);
@@ -909,11 +923,14 @@ export class Pill {
       this.release(w.key);
       return;
     }
-    if (w.moved) {
+    if (pool === this.kept.threads && !w.moved) this.post({ op: "rest", sub: w.sub });
+    else if (w.moved) {
       // Opened again, a thread is at its live tail with the pieces a watch asks for, never where it was left: the worker
-      // puts its view back so. A window away from the tail, or one saying where it jumped, is not shown again meanwhile.
+      // puts its view back so. A window away from the tail, or one saying where it jumped, is not shown again meanwhile,
+      // nor is one still on its way from before (`gen`).
       w.moved = false;
-      this.post({ op: "rest", sub: w.sub });
+      w.gen = (w.gen ?? 0) + 1;
+      this.post({ op: "rest", sub: w.sub, gen: w.gen });
       const value = w.value as Window;
       if (value.detached || value.jumping !== undefined || value.jumped !== undefined || value.jumpFailed !== undefined) {
         w.has = false;
@@ -929,7 +946,7 @@ export class Pill {
     if (!w || w.listeners.size > 0) return;
     this.watched.delete(key);
     this.bySub.delete(w.sub);
-    this.unsubLater(w.sub);
+    this.unsubLater(w);
   }
 
   /** The engine is stopping: what is kept goes with it, and the worker need not be told. */

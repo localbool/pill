@@ -9,7 +9,7 @@ import { Pill, THREAD_CACHE_MAX, THREAD_CACHE_OFFLINE } from "../src/client.js";
 import type { Port, Retention } from "../src/client.js";
 import { NoDisk } from "../src/disk.js";
 import type { Disk, First, Rest } from "../src/disk.js";
-import { Engine, FIRST_PAINT, FIRST_PAINT_OVER, WORKER_CLOSE_GRACE_MAX } from "../src/engine.js";
+import { Engine, FIRST_PAINT, FIRST_PAINT_OVER, WORKER_CLOSE_GRACE_MAX, turnCut } from "../src/engine.js";
 import type { EngineOptions } from "../src/engine.js";
 import type { ClientFrame, HubFrame, Page, Piece, Row } from "../src/frames.js";
 import { Grace } from "../src/grace.js";
@@ -27,6 +27,15 @@ const SIZE = { wire: 0, json: 0, heard: 0, readMs: 0 };
 /** A piece of its own block: no two join, so one stored piece is one joined piece. */
 const piece = (seq: number): Piece => ({ seq, at: seq, block: seq, entry: { kind: "text", text: `p${seq}` } as never });
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => piece(from + i));
+/** Turns of ten pieces: a message, the turn's start, seven pieces of words and its end, from piece 1 on. */
+const turnPiece = (seq: number): Piece => {
+  const at = (seq - 1) % 10;
+  if (at === 0) return { seq, at: seq, block: seq, entry: { kind: "message", text: `m${seq}` } as never };
+  if (at === 1) return { seq, at: seq, block: 0, turn: { mark: "started" } };
+  if (at === 9) return { seq, at: seq, block: 0, turn: { mark: "ended", outcome: "completed" } };
+  return piece(seq);
+};
+const turns = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => turnPiece(from + i));
 const tick = () => new Promise<void>((r) => setImmediate(r));
 
 test("Grace: each key goes once, in the order held, at its time or when there are too many; one taken back or forgotten never does", async () => {
@@ -59,7 +68,9 @@ function page(retention?: Partial<Retention>) {
   const deliver = (m: ToPage) => listener?.({ data: m } as MessageEvent);
   const subs = () => sent.flatMap((m) => (m.op === "sub" ? [m] : m.op === "subs" ? m.subs : []));
   const unsubs = () => sent.flatMap((m) => (m.op === "unsub" ? [m.sub] : m.op === "subs" ? m.unsubs : []));
-  const give = (sub: number, value: unknown) => deliver({ op: "values", values: [{ sub, value } as Value] });
+  const give = (sub: number, value: unknown, gen?: number) => deliver({ op: "values", values: [{ sub, value, ...(gen !== undefined ? { gen } : {}) } as Value] });
+  /** What the worker was told since the first `from` messages, but what is subscribed. */
+  const told = (from = 0) => sent.slice(from).filter((m) => m.op !== "sub" && m.op !== "unsub" && m.op !== "subs");
   /** Watches a thread, its window come. */
   const open = async (thread: string, last = 3) => {
     const seen: Window[] = [];
@@ -70,11 +81,11 @@ function page(retention?: Partial<Retention>) {
     return { watch, sub, seen };
   };
   const status = (s: Partial<Status>) => deliver({ op: "status", status: { ...pill.status, ready: true, ...s } });
-  return { pill, sent, subs, unsubs, give, open, status };
+  return { pill, sent, subs, unsubs, give, told, open, status };
 }
 const win = (thread: string, last: number, more: Partial<Window> = {}): Window => ({ thread, after: 0, last, pieces: range(1, last), more: false, live: true, loading: false, ...more });
 
-test("page: a thread switched away from is held as fresh as on screen, and switched back to it is drawn at once with nothing sent", async () => {
+test("page: a thread switched away from is held as fresh as on screen, and switched back to it is drawn at once; the worker is told alone that it rests, and is shown", async () => {
   const p = page();
   const a = await p.open(A);
   a.watch.stop();
@@ -90,7 +101,8 @@ test("page: a thread switched away from is held as fresh as on screen, and switc
   const back = p.pill.watchThread(A, (w) => again.push(w));
   assert.deepEqual(again.map((w) => w.last), [4], "drawn in the same tick");
   await tick();
-  assert.equal(p.sent.length, before, "the worker is told nothing");
+  assert.deepEqual(p.sent.slice(before), [{ op: "wake", sub: a.sub }]);
+  assert.deepEqual(p.told(), [{ op: "rest", sub: a.sub }, { op: "rest", sub: b.sub }, { op: "wake", sub: a.sub }]);
   // The stale stop again takes nothing with it.
   a.watch.stop();
   p.give(a.sub, win(A, 5));
@@ -127,7 +139,7 @@ test("page: the reader gone is said at once, a thread kept too; a stale watch mo
   // As `useThread` lets go of a pane, and as one that says it late.
   a.watch.reading(null);
   a.watch.stop();
-  assert.deepEqual(p.sent.slice(-3), [{ op: "reading", sub: a.sub, seq: 2 }, { op: "reading", sub: a.sub, seq: null }, { op: "rest", sub: a.sub }]);
+  assert.deepEqual(p.sent.slice(-3), [{ op: "reading", sub: a.sub, seq: 2 }, { op: "reading", sub: a.sub, seq: null }, { op: "rest", sub: a.sub, gen: 1 }]);
   a.watch.reading(null);
   assert.deepEqual(p.sent.at(-1), { op: "reading", sub: a.sub, seq: null });
   const before = p.sent.length;
@@ -146,10 +158,26 @@ test("page: a thread left away from its live tail is put back there, and not dra
   a.watch.jumpTo(1);
   p.give(a.sub, win(A, 2, { detached: true, jumped: 1 }));
   a.watch.stop();
-  assert.deepEqual(p.sent.at(-1), { op: "rest", sub: a.sub });
+  assert.deepEqual(p.sent.at(-1), { op: "rest", sub: a.sub, gen: 1 });
   assert.equal(p.pill.thread(A), undefined);
-  p.give(a.sub, win(A, 9));
+  // Still on its way from before the worker heard: where it was left, whether anything shows the thread by then or not.
+  p.give(a.sub, win(A, 2, { detached: true, jumped: 1 }));
+  assert.equal(p.pill.thread(A), undefined);
+  const again: Window[] = [];
+  const back = p.pill.watchThread(A, (w) => again.push(w));
+  p.give(a.sub, win(A, 2, { detached: true, jumped: 1 }));
+  assert.deepEqual(again, []);
+  p.give(a.sub, win(A, 9), 1);
   assert.equal(p.pill.thread(A)?.last, 9, "the live tail, as the worker sends it");
+  // Jumped again, and left again: each put back is told apart.
+  back.jumpTo(1);
+  p.give(a.sub, win(A, 2, { detached: true, jumped: 1 }), 1);
+  assert.equal((again.at(-1) as Window | undefined)?.detached, true, "a jump of its own is drawn");
+  back.stop();
+  p.give(a.sub, win(A, 2, { detached: true, jumped: 1 }), 1);
+  assert.equal(p.pill.thread(A), undefined);
+  p.give(a.sub, win(A, 9), 2);
+  assert.equal(p.pill.thread(A)?.last, 9);
   void p.pill.stop();
 });
 
@@ -165,6 +193,50 @@ test("page: watched again for more pieces than it was kept for, the same subscri
   assert.deepEqual(p.subs().at(-1), { op: "sub", sub: a.sub, what: { thread: A, limit: 500 } });
   assert.deepEqual(p.unsubs(), []);
   void p.pill.stop();
+});
+
+test("page: a watch asked for more pieces and let go of before that was sent is let go of in the worker, once, and never asked for again", async () => {
+  type P = ReturnType<typeof page>;
+  // Each ends what a kept thread's watch asked again for, in the tick it was asked: `bumps` times, each for more.
+  const ends: Array<[string, Partial<Retention> | undefined, (p: P) => void]> = [
+    ["signed out", undefined, (p) => p.status({ signedOut: "revoked" })],
+    ["let go of at once", undefined, (p) => p.give(p.subs()[0]!.sub, win(A, 0, { failed: "no" }))],
+    ["pushed out by another", { threads: { ms: 60_000, most: 1 } }, (p) => p.pill.watchThread(B, () => {}).stop()],
+  ];
+  for (const [how, retention, end] of ends) {
+    for (const bumps of [1, 2]) {
+      const p = page(retention);
+      const a = await p.open(A);
+      const b = await p.open(B);
+      a.watch.stop();
+      await tick();
+      const before = p.sent.length;
+      // The page's own `rest` and `wake` send what is owed as they go: held back here, as nothing else sends it.
+      const inside = p.pill as unknown as { post(m: ToWorker): void };
+      const { post } = inside;
+      inside.post = (m) => void p.sent.push(m);
+      for (let n = 1; n <= bumps; n++) p.pill.watchThread(A, () => {}, 200 + n * 100).stop();
+      if (how === "pushed out by another") b.watch.stop();
+      else end(p);
+      inside.post = post;
+      await tick();
+      const at = `${how}, asked again ${bumps} times`;
+      const after = p.sent.slice(before).flatMap((m) => (m.op === "unsub" ? [m.sub] : m.op === "subs" ? m.unsubs : []));
+      assert.deepEqual(after.filter((s) => s === a.sub), [a.sub], `${at}: let go of, once`);
+      assert.equal(p.subs().filter((s) => s.sub === a.sub).length, 1, `${at}: not asked for again`);
+      assert.equal(p.pill.thread(A), undefined, at);
+      void p.pill.stop();
+    }
+  }
+  // Still wanted: asked for once, as last asked.
+  const p = page();
+  const a = await p.open(A);
+  a.watch.stop();
+  (p.pill as unknown as { post(m: ToWorker): void }).post = () => {};
+  p.pill.watchThread(A, () => {}, 300).stop();
+  p.pill.watchThread(A, () => {}, 400);
+  await tick();
+  assert.deepEqual(p.subs().slice(1).map((s) => s.what), [{ thread: A, limit: 400 }]);
 });
 
 test("page: nothing is kept of a thread the hub refused, of one no value came of, after a sign-out, or once stopped", async () => {
@@ -239,7 +311,11 @@ test("page: rows and lists are kept a shorter while, apart: many rows let go of 
 function rig(extra: Partial<EngineOptions> = {}) {
   const sent: ClientFrame[] = [];
   const posted: Array<{ sub: number; value: unknown }> = [];
-  const post = (m: ToPage) => void (m.op === "values" && posted.push(...m.values));
+  const ops: string[] = [];
+  const post = (m: ToPage) => {
+    ops.push(m.op);
+    if (m.op === "values") posted.push(...m.values);
+  };
   const engine = new Engine({ url: "ws://127.0.0.1:1/", token: "t", post, offline: true, locks: null, saveEvery: 60_000, ...extra });
   const line = { up: true };
   Object.defineProperty(engine.line, "open", { get: () => line.up });
@@ -272,9 +348,9 @@ function rig(extra: Partial<EngineOptions> = {}) {
     engine.handle({ op: "sub", sub, what: { thread, limit } });
     return sub;
   };
-  const live = (thread: string, after: number, count: number) => read({ t: "pieces", thread, after, pieces: range(after + 1, after + count), live: true } as HubFrame);
+  const live = (thread: string, after: number, count: number, of = range) => read({ t: "pieces", thread, after, pieces: of(after + 1, after + count), live: true } as HubFrame);
   const unsub = (sub: number) => engine.handle({ op: "unsub", sub });
-  return { engine, inside, sent, line, read, settle, said, windows, watch, live, unsub, pages: () => sent.filter((f): f is Page => f.t === "page") };
+  return { engine, inside, sent, ops, line, read, settle, said, windows, watch, live, unsub, pages: () => sent.filter((f): f is Page => f.t === "page") };
 }
 
 test("worker: A, B, A again: the hub is asked to open each once and to close neither, and what came meanwhile is held", async () => {
@@ -386,7 +462,7 @@ test("worker: a thread left in a window jumped to, or with older pieces read in,
       if (how === "unsub") {
         r.unsub(sub);
         sub = r.watch(A, 60);
-      } else r.engine.handle({ op: "rest", sub });
+      } else r.engine.handle({ op: "rest", sub, gen: 1 });
       await r.settle();
       const w = r.windows(sub).at(-1)!;
       assert.deepEqual([w.detached, w.jumped, w.last, w.pieces.length], [undefined, undefined, 1_100, 60], how);
@@ -434,70 +510,101 @@ test("worker: a list nothing watches goes on taking its rows' changes, and is ta
   assert.equal(r.inside.idleLists.size, 0);
 });
 
-test("worker: a long thread's first window is its newest pieces, the whole one a moment later, never cut again", async () => {
+test("worker: a long thread's first window is its newest turns, the whole one a moment later, never cut again", async () => {
   const r = rig();
   try {
     const a = r.watch(A);
-    r.live(A, 0, 250);
+    r.live(A, 0, 250, turns);
     await r.settle();
     const w = r.windows(a).at(-1)!;
-    assert.deepEqual([w.pieces.length, w.after, w.last, w.more, w.loading], [FIRST_PAINT, 210, 250, true, true]);
+    assert.deepEqual([w.pieces.length, w.after, w.last, w.more, w.loading, w.hydrating], [FIRST_PAINT, 210, 250, true, false, true]);
     // One that comes meanwhile is added at its foot; its first piece stays.
-    r.read({ t: "piece", thread: A, p: piece(251) } as HubFrame);
+    r.read({ t: "piece", thread: A, p: turnPiece(251) } as HubFrame);
     await r.settle();
     assert.deepEqual([r.windows(a).at(-1)!.after, r.windows(a).at(-1)!.last], [210, 251]);
     const n = r.windows(a).length;
     await until(() => r.windows(a).length > n, 2_000, "the rest");
     const whole = r.windows(a).at(-1)!;
-    assert.deepEqual([whole.pieces.length, whole.after, whole.loading, whole.more], [201, 50, false, true]);
+    assert.deepEqual([whole.pieces.length, whole.after, whole.loading, whole.more, whole.hydrating], [201, 50, false, true, undefined]);
     assert.deepEqual(r.pages(), [], "nothing asked of the hub");
-    r.read({ t: "piece", thread: A, p: piece(252) } as HubFrame);
+    r.read({ t: "piece", thread: A, p: turnPiece(252) } as HubFrame);
     await r.settle();
     assert.equal(r.windows(a).at(-1)!.pieces.length, 202);
-    // The same watch asking for more is drawn already.
-    r.engine.handle({ op: "sub", sub: a, what: { thread: A, limit: 240 } });
-    assert.equal(r.windows(a).at(-1)!.pieces.length, 240);
   } finally {
     r.engine.stop();
   }
+});
+
+test("worker: a first window never starts in the middle of a turn: with the messages that started it, or whole", async () => {
+  const mark = (seq: number, what: string): Piece => ({ seq, at: seq, block: 0, turn: { mark: what } });
+  const say = (seq: number): Piece => ({ seq, at: seq, block: seq, entry: { kind: "message", text: "m" } as never });
+  const cutOf = async (pieces: Piece[]) => {
+    const r = rig();
+    try {
+      const a = r.watch(A);
+      r.read({ t: "pieces", thread: A, after: 0, pieces, live: true } as HubFrame);
+      await r.settle();
+      const w = r.windows(a).at(-1)!;
+      return w.hydrating ? w.pieces[0]!.seq : null;
+    } finally {
+      r.engine.stop();
+    }
+  };
+  // A running turn of 60 pieces at the end of 150, two messages before its start: it is there from its first message.
+  const running = [...range(1, 86), mark(87, "ended"), say(88), say(89), mark(90, "started"), ...range(91, 150)];
+  assert.equal(await cutOf(running), 88);
+  // The turn before it lost, its end never said: the next one's start ends it all the same.
+  assert.equal(await cutOf([mark(1, "started"), ...range(2, 87), say(88), say(89), mark(90, "started"), ...range(91, 150)]), 88);
+  // A message in the middle of a turn starts none.
+  assert.equal(await cutOf([mark(1, "started"), ...range(2, 109), say(110), ...range(111, 150)]), null, "one running turn: whole");
+  // The only seam spares too little to be worth two windows.
+  assert.equal(await cutOf([...range(1, 28), mark(29, "ended"), say(30), mark(31, "started"), ...range(32, 150)]), null);
+  assert.equal(turnCut([mark(1, "ended"), say(2), { ...piece(3), entry: undefined, retract: true }, mark(4, "started"), piece(5)], 4), 1, "words taken back part nothing");
+  assert.equal(turnCut([], 5), 0);
 });
 
 test("worker: a short thread, or a watch of few pieces, is sent whole at once", async () => {
   const r = rig();
   try {
     const a = r.watch(A);
-    r.live(A, 0, FIRST_PAINT_OVER);
+    r.live(A, 0, FIRST_PAINT_OVER, turns);
     const b = r.watch(B, 59);
-    r.live(B, 0, 100);
+    r.live(B, 0, 100, turns);
     await r.settle();
     await sleep(40);
-    assert.deepEqual(r.windows(a).filter((w) => w.pieces.length).map((w) => [w.pieces.length, w.loading]), [[FIRST_PAINT_OVER, false]]);
-    assert.deepEqual(r.windows(b).filter((w) => w.pieces.length).map((w) => [w.pieces.length, w.loading]), [[59, false]]);
+    assert.deepEqual(r.windows(a).filter((w) => w.pieces.length).map((w) => [w.pieces.length, w.hydrating]), [[FIRST_PAINT_OVER, undefined]]);
+    assert.deepEqual(r.windows(b).filter((w) => w.pieces.length).map((w) => [w.pieces.length, w.hydrating]), [[59, undefined]]);
   } finally {
     r.engine.stop();
   }
 });
 
-test("worker: a jump, older pieces or the latest asked for in that moment are sent whole at once; let go of, nothing follows", async () => {
-  const asks: Array<[string, (r: ReturnType<typeof rig>, sub: number) => void, number]> = [
-    ["jump", (r) => r.engine.handle({ op: "jump", thread: A, seq: 100 }), 200],
-    ["more", (r, sub) => r.engine.handle({ op: "more", sub, count: 20 }), 220],
-    ["latest", (r) => r.engine.handle({ op: "latest", thread: A }), 200],
+test("worker: a jump, older pieces or the latest asked for in that moment are sent whole at once, older ones off what is held; let go of, nothing follows", async () => {
+  const asks: Array<[string, (r: ReturnType<typeof rig>, sub: number) => void]> = [
+    ["jump", (r) => r.engine.handle({ op: "jump", thread: A, seq: 1_100 })],
+    ["more", (r, sub) => r.engine.handle({ op: "more", sub, count: 200 })],
+    ["latest", (r) => r.engine.handle({ op: "latest", thread: A })],
   ];
-  for (const [what, ask, pieces] of asks) {
+  for (const [what, ask] of asks) {
     const r = rig({ hydrateAfter: 30 });
     try {
       const a = r.watch(A);
-      r.live(A, 0, 250);
+      r.live(A, 1_000, 250, turns);
       await r.settle();
       assert.equal(r.windows(a).at(-1)!.pieces.length, FIRST_PAINT);
       ask(r, a);
       await r.settle();
       const n = r.windows(a).length;
-      assert.equal(r.windows(a).at(-1)!.pieces.length, pieces, what);
-      assert.equal(r.windows(a).at(-1)!.loading, false, what);
+      const w = r.windows(a).at(-1)!;
+      assert.deepEqual([w.pieces.length, w.loading, w.hydrating], [200, false, undefined], what);
       await sleep(50);
       assert.equal(r.windows(a).length, n, `${what}: and not again`);
+      assert.deepEqual(r.pages(), [], `${what}: nothing asked of the hub`);
+      // Asked again once whole, older pieces are the hub's to send.
+      if (what === "more") {
+        ask(r, a);
+        assert.equal(r.pages().length, 1);
+      }
     } finally {
       r.engine.stop();
     }
@@ -505,7 +612,7 @@ test("worker: a jump, older pieces or the latest asked for in that moment are se
   const r = rig({ hydrateAfter: 30 });
   try {
     const a = r.watch(A);
-    r.live(A, 0, 250);
+    r.live(A, 0, 250, turns);
     await r.settle();
     const n = r.windows(a).length;
     r.unsub(a);
@@ -513,6 +620,137 @@ test("worker: a jump, older pieces or the latest asked for in that moment are se
     assert.equal(r.windows(a).length, n);
   } finally {
     r.engine.stop();
+  }
+});
+
+test("worker: the same watch asking for more pieces lets go of nothing on the way, the line up or down", async () => {
+  for (const up of [true, false]) {
+    const r = rig({ hydrateAfter: 0, closeGrace: { ms: 0, most: 0 } });
+    try {
+      const long = (seq: number): Piece => ({ seq, at: seq, block: seq, entry: { kind: "text", text: "x".repeat(1_000) } as never });
+      const a = r.watch(A);
+      r.read({ t: "pieces", thread: A, after: 100, pieces: Array.from({ length: 300 }, (_, i) => long(101 + i)), live: true } as HubFrame);
+      r.read({ t: "piece", thread: A, p: long(401) } as HubFrame);
+      await r.settle();
+      const { bytes } = r.engine.threads.run(A)!;
+      assert.ok(bytes > BOUNDS.screenful, "more than is kept of a thread off the screen");
+      const known = r.engine as unknown as { heard: Map<string, number>; pageFailed: Map<string, number> };
+      known.pageFailed.set(A, 100);
+      if (!up) {
+        r.line.up = false;
+        r.inside.lineState("offline");
+      }
+      r.engine.handle({ op: "sub", sub: a, what: { thread: A, limit: 280 } });
+      await r.settle();
+      assert.equal(r.windows(a).at(-1)!.pieces.length, 280, `up ${up}`);
+      assert.equal(r.engine.threads.run(A)!.bytes, bytes, "none of the run trimmed");
+      assert.deepEqual([known.heard.has(A), known.pageFailed.get(A)], [true, 100]);
+      assert.deepEqual([r.said("open"), r.said("close")], [[A], []]);
+    } finally {
+      r.engine.stop();
+    }
+  }
+});
+
+test("worker: a thread at rest is sent once in a while, whatever comes; shown again, what moved goes at once", async () => {
+  const r = rig({ hydrateAfter: 0, restEvery: 60 });
+  try {
+    const a = r.watch(A);
+    r.live(A, 0, 250);
+    await r.settle();
+    r.engine.handle({ op: "rest", sub: a });
+    let n = r.windows(a).length;
+    const stream = async (from: number, to: number) => {
+      for (let seq = from; seq <= to; seq++) {
+        r.read({ t: "piece", thread: A, p: piece(seq) } as HubFrame);
+        await r.settle();
+      }
+    };
+    await stream(251, 270);
+    assert.equal(r.windows(a).length, n, "none as they came");
+    await until(() => r.windows(a).length > n, 2_000, "sent in its turn");
+    assert.equal(r.windows(a).length, n + 1);
+    assert.equal(r.windows(a).at(-1)!.last, 270);
+    n = r.windows(a).length;
+    await sleep(80);
+    assert.equal(r.windows(a).length, n, "nothing moved: nothing sent");
+    await stream(271, 280);
+    r.engine.handle({ op: "wake", sub: a });
+    assert.deepEqual([r.windows(a).length, r.windows(a).at(-1)!.last], [n + 1, 280], "in the same tick");
+    await stream(281, 282);
+    assert.equal(r.windows(a).length, n + 3, "each as it comes again");
+    await sleep(80);
+    assert.equal(r.windows(a).length, n + 3, "none left over");
+    // Shown again with nothing new: nothing sent.
+    r.engine.handle({ op: "rest", sub: a });
+    r.engine.handle({ op: "wake", sub: a });
+    await r.settle();
+    assert.equal(r.windows(a).length, n + 3);
+    // Let go of, signed out or stopped with one owed: it never goes.
+    for (const end of [r.unsub, () => r.inside.signOut("revoked"), () => r.engine.stop()]) {
+      const sub = r.watch(A);
+      r.engine.handle({ op: "rest", sub });
+      r.read({ t: "failed", req: 0, thread: A, reason: "no" } as HubFrame);
+      await r.settle();
+      const s = (r.engine as unknown as { subs: Map<number, { restTimer?: unknown }> }).subs.get(sub)!;
+      assert.ok(s.restTimer);
+      end(sub);
+      assert.equal(s.restTimer, undefined);
+    }
+  } finally {
+    r.engine.stop();
+  }
+});
+
+test("worker: a live picture of a screen for a thread nobody sees is dropped and closes the thread on the hub; shown again, it is opened from where it was", async () => {
+  const kinds: Array<[string, object]> = [
+    ["cua_pip", { t: "cua_pip", thread_id: A, seq: 1 }],
+    ["integration_pip", { t: "integration_pip", thread_id: A, session_id: "s", seq: 1 }],
+    ["integration_live_url", { t: "integration_session_live_url", thread_id: A, session_id: "s", seq: 1, live_url: "https://example.com" }],
+  ];
+  for (const [op, frame] of kinds) {
+    const r = rig({ hydrateAfter: 0 });
+    const got = () => r.ops.filter((o) => o === op).length;
+    try {
+      // On screen: handed on.
+      let a = r.watch(A);
+      r.live(A, 0, 100);
+      await r.settle();
+      r.read(frame as HubFrame);
+      assert.deepEqual([got(), r.said("close")], [1, []], op);
+      // At rest: closed, once, its run and window kept.
+      r.engine.handle({ op: "rest", sub: a });
+      r.read(frame as HubFrame);
+      r.read(frame as HubFrame);
+      assert.deepEqual([got(), r.said("close")], [1, [A]], op);
+      assert.equal(r.engine.threads.run(A)!.pieces.length, 100);
+      // A new line does not open it.
+      assert.deepEqual(r.inside.greet(true).filter((f) => f.t === "open"), []);
+      r.engine.handle({ op: "wake", sub: a });
+      assert.deepEqual(r.sent.at(-1), { t: "open", thread: A, have: 100 });
+      r.read(frame as HubFrame);
+      assert.equal(got(), 2, "seen again");
+      // At rest again, closed, and let go of: not closed twice.
+      r.engine.handle({ op: "rest", sub: a });
+      r.read(frame as HubFrame);
+      r.unsub(a);
+      assert.deepEqual(r.said("close"), [A, A]);
+      assert.equal(r.engine.threads.onScreen.has(A), false);
+      // Let go of, still open on the hub: closed at once.
+      a = r.watch(A);
+      r.unsub(a);
+      assert.equal(r.inside.closing.size, 1);
+      r.read(frame as HubFrame);
+      assert.deepEqual([got(), r.said("close"), r.inside.closing.size], [2, [A, A, A], 0]);
+      // Another view of it still up: seen.
+      a = r.watch(A);
+      r.watch(A);
+      r.engine.handle({ op: "rest", sub: a });
+      r.read(frame as HubFrame);
+      assert.deepEqual([got(), r.said("close").length], [3, 3]);
+    } finally {
+      r.engine.stop();
+    }
   }
 });
 
@@ -563,6 +801,21 @@ test("a tail of the hub's own is drawn while the device is still read; one that 
     await r.settle();
     const whole = r.windows(a).at(-1)!;
     assert.deepEqual([whole.after, whole.pieces.length, whole.loading, whole.more], [0, 20 + FIRST_PAINT, false, false]);
+  } finally {
+    r.engine.stop();
+  }
+});
+
+test("signed out, nothing is read ahead", async () => {
+  const reads: string[][] = [];
+  const r = await onDevice({ [A]: 3 }, async (threads) => (reads.push(threads), []), { preload: { threads: 16, batch: 4, wait: 10 } });
+  try {
+    caughtUp(r);
+    assert.ok(r.inside.preloadTimer);
+    r.inside.signOut("revoked");
+    assert.equal(r.inside.preloadTimer, null);
+    await sleep(30);
+    assert.deepEqual(reads, []);
   } finally {
     r.engine.stop();
   }
