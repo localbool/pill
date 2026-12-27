@@ -14,7 +14,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
@@ -24,7 +24,7 @@ import { LOCKUPS, STOP, compose, openPr, key, keyTo, openMenu, places } from "./
 import { seedLongThread } from "./thread-ergonomics-shots.mjs";
 import { askOf, cmd, madeId, seedAsks } from "./asks-interactive-world.mjs";
 import { HC, contrast as ratio, near, pixels, rgb, typed } from "./forced-colors-pixels.mjs";
-import { accent, followups, openFollowup } from "./high-contrast-followup-shots.mjs";
+import { CURRENT, accent, followups, openFollowup, wikiFind, wikiStep } from "./high-contrast-followup-shots.mjs";
 
 // Roles as it was and Cloud sandboxes' Jobs section are drawn only on a hub that does not offer what took their place
 // (`roles/RolesScreen.tsx`, `settings/Sandboxes.tsx`): the demo's is told to leave both out.
@@ -159,9 +159,14 @@ test("Find's linked results from the foot of a phone have the Turn Outline's fra
     [PANEL, "box-sizing:border-box;border:1px solid CanvasText;border-bottom:0"],
     ...drawer.map(([sel, body]) => [sel.replace('.te-assets[data-mode="sheet"] .te-bd', `${PANEL} .lnp-bd`), body]),
     ["mark.tf-mk", "background:Mark;color:MarkText"],
-    // Then the matches in the thread, the bar's and the way back's line, and the switches.
+    // Then the matches in the thread, the one stepped onto apart by the elements it is in, the bar's glass, its and the way
+    // back's line, and the switches.
+    ["[data-tf-current]", "forced-color-adjust:none;border-color:CanvasText!important;background:none!important;box-shadow:none!important;color:CanvasText!important"],
+    ["a[data-tf-current]", "color:LinkText!important"],
+    ["[data-tf-current]>:not([data-tf-current])", "forced-color-adjust:auto"],
     ["::highlight(pill-find)", "background-color:Highlight;color:HighlightText"],
-    ["::highlight(pill-find-current)", "background-color:Highlight;color:HighlightText;text-decoration:underline 2px;text-decoration-skip-ink:none"],
+    ["::highlight(pill-find-current)", "background-color:Mark;color:MarkText;text-decoration:underline 2px MarkText"],
+    [".tf-ic", "color:CanvasText"],
     [".tf-bar", "border:1px solid CanvasText;padding:3px"],
     [".tf-jump", "border:1px solid CanvasText;padding:3px 3px 3px 15px"],
     [".tf-t", "--u-hover:ButtonFace;--u-step:Highlight;--u-text:ButtonText;forced-color-adjust:none;background:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder"],
@@ -173,6 +178,15 @@ test("Find's linked results from the foot of a phone have the Turn Outline's fra
   assert.match(css, /\n\.tf-jump\{[^}]*box-sizing:border-box;padding:4px 4px 4px 16px;/);
   assert.match(blocks[0], /\n  @supports selector\(::-webkit-scrollbar\)\{\n/);
   assert.doesNotMatch(css.replace(blocks[0], ""), /\b(?:Canvas|Mark)(?:Text)?\b|forced-color/);
+});
+
+test("the elements the match stepped onto is in are marked for High Contrast alone: no other rule, and nothing else, reads it", () => {
+  const all = readdirSync(SRC, { recursive: true }).filter((f) => /\.(?:css|tsx?)$/.test(f)).filter((f) => readFileSync(resolve(SRC, f), "utf8").includes("data-tf-current")).sort();
+  assert.deepEqual(all, ["thread/search/highlight.ts", "thread/search/search.css"]);
+  const css = readFileSync(resolve(SRC, all[1]), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const [block] = css.match(/@media \(forced-colors:active\)\{\n[\s\S]*?\n\}/g);
+  assert.equal(block.split("data-tf-current").length - 1, 4);
+  assert.doesNotMatch(css.replace(block, ""), /data-tf-current/);
 });
 
 test("the kit's fields say their caret; an accent chosen gives its own to a caret and a selection, never in High Contrast", () => {
@@ -205,6 +219,7 @@ test("the screenshots panel from a phone's foot has the frame Find's results hav
   // The enlarged frame's line takes its 1px from the padding: the picture stays as large.
   assert.match(css, /\.th>\.ssp-big\{[^}]*padding:12px 16px;/);
   assert.ok(block.includes(".th>.ssp-big{padding:11px 15px;border:1px solid CanvasText}"));
+  assert.match(block, /\.ssp-film\{margin-inline-end:-11px;padding-inline-end:3px;scrollbar-gutter:stable;/);
   assert.match(block, /\.ssp-film>:not\(\[aria-selected="true"\]\)\{forced-color-adjust:auto\}/);
   assert.match(block, /\.ssp-f\[aria-selected="true"\]\{[^}]*forced-color-adjust:none;background:Highlight;color:HighlightText\}/);
   assert.doesNotMatch(block, /outline/);
@@ -1460,8 +1475,12 @@ async function sides(app, sel, d, r, colour) {
 }
 /** A painted highlight as the screen has it: its fill (the commonest tone in it), its ink (the furthest from that), and whether a line runs under its words. */
 async function lit(app, name) {
-  const b = await app.run(`(() => { for (const r of CSS.highlights.get(${J(name)}) ?? []) { const b = r.getClientRects()[0]; if (!b || b.width < 8 || b.top < 0 || b.bottom > innerHeight) continue; if (document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)?.closest('.msgs')) return [b.left, b.top, b.right, b.bottom]; } return null; })()`);
+  const b = await app.run(`(() => { for (const r of CSS.highlights.get(${J(name)}) ?? []) { const b = r.getClientRects()[0]; if (!b || b.width < 8 || b.top < 0 || b.bottom > innerHeight) continue; if (document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)?.closest('.msgs, .wk-md')) return [b.left, b.top, b.right, b.bottom]; } return null; })()`);
   assert.ok(b, `a ${name} in sight`);
+  return tones(app, b);
+}
+/** The fill, the ink and the line of what is painted in the box `b`. */
+async function tones(app, b) {
   const points = [];
   for (let y = b[1] + 1; y < b[3] - 1; y += 0.5) for (let x = b[0] + 0.5; x < b[2] - 0.5; x += 0.5) points.push([x, y]);
   const all = Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at), seen = new Map();
@@ -1511,16 +1530,18 @@ for (const v of VIEWS)
 
           // Find in the thread: the bar, a switch on and one off, the match stepped onto and another.
           await to(mine.find());
-          await still_(`find ${mode}`, [".tf-row > *", ".tf-opts > .tf-t", ".tf-bar"], forced);
+          await still_(`find ${mode}`, [".tf-bar .tf-ic", ".tf-bar .tf-b", ".tf-opts > .tf-t", ".tf-bar"], forced);
           const [on, off] = [await read(app, '.tf-t[aria-pressed="true"]'), await read(app, '.tf-t[aria-pressed="false"]')];
           if (!forced) assert.deepEqual([on.shadow, off.shadow, off.bg, await app.run(`getComputedStyle(document.querySelector('.tf-bar')).borderTopWidth`)], ["none", "none", CLEAR, "0px"], `${tag}: flat`);
           else {
             const [cur, other] = [await lit(app, "pill-find-current"), await lit(app, "pill-find")];
             const say = { current: cur, other, read: [ratio(cur.ink, cur.fill), ratio(other.ink, other.fill)], apart: ratio(cur.fill, other.fill), page: [ratio(cur.fill, rgb(sys.Canvas)), ratio(other.fill, rgb(sys.Canvas))] };
             console.log(`matches, ${tag}: ${J(say)}`);
-            assert.ok(near(other.fill, rgb(sys.Highlight, sys.Canvas)), `${tag}: the system's selection: ${J(say)}`);
-            assert.ok(say.read.every((n) => n >= 4.5) && say.page.every((n) => n >= 3), `${tag}: both read, and seen on the page: ${J(say)}`);
-            assert.ok(cur.line >= 0.95 && other.line < 0.8, `${tag}: the one stepped onto alone has a line under it: ${J(say)}`);
+            assert.ok(near(other.fill, rgb(sys.Highlight, sys.Canvas)) && near(cur.fill, rgb(sys.Mark)), `${tag}: the system's selection, and its mark for the one stepped onto: ${J(say)}`);
+            assert.ok((await app.run(CURRENT)).marked, `${tag}: the words it is in are marked`);
+            assert.equal((await read(app, ".tf-ic")).ink, sys.CanvasText, `${tag}: the bar's glass`);
+            assert.ok(say.read.every((n) => n >= 4.5) && say.page[1] >= 3, `${tag}: both read, and the others seen on the page: ${J(say)}`);
+            assert.ok(cur.line >= 0.7 && other.line < 0.6, `${tag}: the one stepped onto alone has a line under it, but for its letters' tails: ${J(say)}`);
             await framed("Find's bar", ".tf-bar", 13);
             assert.deepEqual([paint(on), paint(off)], [{ bg: sys.Highlight, ink: sys.HighlightText, shadow: "none" }, { bg: sys.ButtonFace, ink: sys.ButtonText, shadow: HAIR(sys.ButtonBorder) }], `${tag}: a switch on, and off`);
             const dead = await app.run(`(() => { const b = document.querySelector('.tf-t[aria-pressed="false"]'), c = b.cloneNode(true); c.disabled = true; b.after(c); const r = __hc(c); c.remove(); return r; })()`);
@@ -1541,9 +1562,52 @@ for (const v of VIEWS)
           // Away from the live end: the way back; and Find in a task's own flow.
           await to(mine.jump());
           await still_(`jump ${mode}`, [".tf-jump-d", ".tf-jump-b", ".tf-jump"], forced);
-          if (forced) await framed("the way back", ".tf-jump", 99);
+          if (forced) {
+            await framed("the way back", ".tf-jump", 99);
+            await keyTo(app, ".tf-jump-b");
+            const r = await ring(app, ".tf-jump-b");
+            assert.deepEqual([r.on, r.style, r.width, r.colour, r.off], [true, "solid", 2, sys.CanvasText, -2], `${tag}: the way back focused, clear of that line`);
+          }
+
+          // Small words, in a thread; then each kind of words in a doc, whose Find is painted by the same names.
+          await to(mine.small());
+          const small = await app.run(CURRENT);
+          assert.ok(small.size <= 13 && small.marked, `${tag}: ${J(small)}`);
+          if (forced) {
+            const [cur, other] = [await lit(app, "pill-find-current"), await lit(app, "pill-find")];
+            console.log(`a small match, ${tag}: ${J({ ...small, cur, other })}`);
+            assert.ok(near(cur.fill, rgb(sys.Mark)) && ratio(cur.ink, cur.fill) >= 4.5 && near(other.fill, rgb(sys.Highlight, sys.Canvas)), `${tag}: in small words: ${J([cur, other])}`);
+          }
+          await to(mine.wiki());
+          const stood = [];
+          for (const words of ["harbor", "the harbor"]) {
+            await wikiFind(app, words);
+            const n = Number(await app.run(`document.querySelector('.wk .wk-find-n').textContent.split('/')[1]`));
+            for (let i = 0; i < n; i++, await wikiStep(app)) {
+              const at = await app.run(CURRENT);
+              assert.ok(at?.marked, `${tag}: ${words}, ${i + 1} of ${n}: marked where it is, and only there: ${J(at)}`);
+              stood.push(at.in.join("+"));
+              if (!forced) {
+                // Marked or not, drawn the same.
+                const same = await app.run(`(() => { const say = (e) => { const s = getComputedStyle(e); return [s.color, s.background, s.border, s.boxShadow, s.forcedColorAdjust].join(); }; return [...document.querySelectorAll('[data-tf-current]')].every((e) => { const a = say(e); e.removeAttribute('data-tf-current'); const b = say(e); e.setAttribute('data-tf-current', ''); return a === b; }); })()`);
+                assert.ok(same, `${tag}: ${words}, ${i + 1}: the mark draws nothing`);
+                continue;
+              }
+              for (const box of at.boxes) {
+                const t = await tones(app, box);
+                assert.ok(near(t.fill, rgb(sys.Mark)) && ratio(t.ink, t.fill) >= 4.5, `${tag}: ${words}, in ${at.in}, ${at.size}px: ${J({ at, t })}`);
+              }
+              console.log(`a doc's match, ${tag}: ${J([words, at.in, at.size, at.boxes.length])}`);
+              const left = await app.run(`[...document.querySelectorAll('[data-tf-current]')].map((e) => { const s = getComputedStyle(e); return [e.matches('a'), s.color, s.borderBottomWidth === '0px' ? null : s.borderBottomColor]; })`);
+              for (const [link, ink, line] of left) assert.ok(ink === (link ? await app.run(`(() => { const i = document.createElement('i'); i.style.cssText = 'forced-color-adjust:none;color:LinkText'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })()`) : sys.CanvasText) && (line === null || line === sys.CanvasText), `${tag}: its other words, and a line under them: ${J(left)}`);
+            }
+          }
+          for (const k of [/^a$/, /^code$/, /^th$/, /^td$/, /\+/]) assert.ok(stood.some((x) => k.test(x)), `${tag}: a match ${k}: ${J(stood)}`);
+          await app.run(`(document.querySelector('.wk .wk-find-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true)`);
+          await wait(400);
+          assert.equal(await app.run(`document.querySelectorAll('[data-tf-current]').length`), 0, `${tag}: Find closed, nothing is left marked`);
           await to(mine.taskFind());
-          await still_(`task find ${mode}`, [".tf-inline .tf-row > *", ".tf-inline .tf-bar"], forced);
+          await still_(`task find ${mode}`, [".tf-inline .tf-ic", ".tf-inline .tf-b", ".tf-inline .tf-bar"], forced);
           if (forced) await framed("Find in a task", ".tf-inline .tf-bar", 13);
 
           // The screenshots: the frame shown, a phone's sheet and its scroll bar's room, the enlarged one.
@@ -1563,6 +1627,15 @@ for (const v of VIEWS)
             await keyTo(app, '.ssp-f[aria-selected="true"]');
             const r = await ring(app, '.ssp-f[aria-selected="true"]');
             assert.deepEqual([r.on, r.width, r.colour, r.off], [true, 2, sys.HighlightText, -4], `${tag}: the frame shown, focused`);
+            // A newer frame comes: it is the one shown, and the focus stays on the row it was on.
+            await app.run(`(() => { const e = document.activeElement, next = e.previousElementSibling; e.setAttribute('aria-selected', 'false'); next.setAttribute('aria-selected', 'true'); next.scrollIntoView({ block: 'nearest' }); return true; })()`);
+            await wait(300);
+            const HELD = '.ssp-f:focus', held = await ring(app, HELD), [mine_, theirs] = [await read(app, HELD), await read(app, '.ssp-f[aria-selected="true"]')];
+            assert.deepEqual([held.on, held.width, held.colour, held.off, mine_.bg, theirs.bg], [true, 2, sys.CanvasText, -2, CLEAR, sys.Highlight], `${tag}: the row the keyboard was on, no longer shown`);
+            const q = (row, part) => `document.querySelector(${J(`${row} ${part}`)})`;
+            const said = (await pixels(app, { words: Object.fromEntries([".ssp-fn", ".ssp-fl", ".ssp-fa"].flatMap((p) => [[`held ${p}`, q(HELD, p)], [`shown ${p}`, q('.ssp-f[aria-selected="true"]', p)]])) })).words;
+            console.log(`a newer frame, ${tag}: ${J(said)}`);
+            for (const [k, w] of Object.entries(said)) assert.ok(near(w.on, /^held/.test(k) ? rgb(sys.Canvas) : rgb(sys.Highlight, sys.Canvas)) && ratio(w.ink, w.on) >= 4.5, `${tag}: ${k} is read: ${J(w)}`);
           }
           await mine.screenshots().done(app);
           await to(mine.enlarged());

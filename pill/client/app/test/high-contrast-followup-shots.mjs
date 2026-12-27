@@ -15,12 +15,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { rows } from "./deliverables-seed.mjs";
+import { cmd, rows } from "./deliverables-seed.mjs";
 import { MODES, VIEWS, at, atScene, scenes, seedScenes, wait } from "./high-contrast-forced-colors-shots.mjs";
 import { keyTo, places } from "./high-contrast-keyboard-shots.mjs";
 
 const J = JSON.stringify;
 const HOME = { hash: "", ready: `!!document.querySelector('.col, .main') && __pill.the().status.caughtUp` };
+/** A Wiki doc with a match in each kind of words Find meets: plain, bold beside plain, a link's, code's, and a table's small ones. */
+const DOC = { slug: "harbor-notes", title: "Harbor notes", body: "The harbor opens at six.\n\nWalk the **harbor gate** twice before noon.\n\nSee the [harbor list](https://example.com/list) for the berths.\n\nSet `harbor.yaml` once.\n\n| Harbor | Berths |\n| --- | --- |\n| Old harbor | 12 |\n| New quay | 8 |\n" };
 /** The first `selector` in sight. */
 const seen = (selector) => `[...document.querySelectorAll(${J(selector)})].find((e) => e.getClientRects().length)`;
 const go = (project, screen) => `(__pill.go(${J({ project, screen })}), true)`;
@@ -44,6 +46,8 @@ export async function openFollowup({ accents = false, signal = null, ...options 
     const items = rows(app.hub, "item").filter((i) => i.outcome && !i.closed && i.state !== "closed");
     const task = items.find((i) => i.claim?.thread) ?? items[0];
     const project = rows(app.hub, "thread").find((t) => t.id === thread)?.project ?? null;
+    const wrote = cmd(app.hub, "wiki.write", { project: ids.project, ...DOC, summary: "Notes for the shots", expected_version: 0, change_summary: "New" });
+    if (wrote?.ok === false) throw new Error(`the doc was not written: ${J(wrote).slice(0, 300)}`);
     return Object.assign(app, { ids, find: { thread, project, task: task.id, outcome: task.outcome, home: task.project ?? null } });
   } catch (e) {
     await app.close();
@@ -70,6 +74,16 @@ export async function toggle(app, words, on) {
 /** The match stepped onto and one more in sight: Find walked back until both are. */
 const PAIR = `(() => { const box = (n) => [...(CSS.highlights.get(n) ?? [])].map((r) => r.getClientRects()[0]).filter((b) => { if (!b || b.width < 8 || b.top < 0 || b.bottom > innerHeight) return false; const e = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return !!e?.closest('.msgs'); }); return box('pill-find-current').length > 0 && box('pill-find').length > 0; })()`;
 
+/** The match stepped onto: the words it is in, their size, and whether each element it runs through, and no other, is marked. */
+export const CURRENT = `(() => { const r = [...(CSS.highlights.get('pill-find-current') ?? [])][0]; if (!r) return null; const c = r.commonAncestorContainer, on = []; const w = document.createTreeWalker(c.nodeType === 3 ? c.parentNode : c, NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) if (r.intersectsNode(n) && !(n === r.endContainer && !r.endOffset) && !(n === r.startContainer && r.startOffset === n.length)) on.push(n.parentElement); const set = [...new Set(on)], got = [...document.querySelectorAll('[data-tf-current]')]; return { in: set.map((e) => e.closest('a') ? 'a' : e.closest('code, [data-markdown=inline-code]') ? 'code' : e.closest('th, [data-markdown=th]') ? 'th' : e.closest('td, [data-markdown=td]') ? 'td' : (e.dataset.markdown ?? e.tagName.toLowerCase())), size: Math.min(...set.map((e) => parseFloat(getComputedStyle(e).fontSize))), marked: got.length === set.length && set.every((e) => got.includes(e)), boxes: [...r.getClientRects()].filter((b) => b.width > 2).map((b) => [b.left, b.top, b.right, b.bottom]) }; })()`;
+/** A step of the doc's own Find. */
+export const wikiStep = async (app) => (await app.run(`(document.querySelector('.wk .wk-find-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })), true)`), await wait(450));
+export async function wikiFind(app, text) {
+  await app.run(`(() => { const i = document.querySelector('.wk .wk-find-in'); i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await app.until(`/^[1-9]/.test(document.querySelector('.wk .wk-find-n')?.textContent ?? '')`, 10_000);
+  await wait(500);
+}
+
 /** Each place of this wave, as `atScene` takes it, `null` where a size has none. */
 export function followups(app) {
   const f = app.find;
@@ -91,6 +105,32 @@ export function followups(app) {
         for (let i = 0; i < 12 && !(await a.run(PAIR)); i++) (await enter(a, true), await wait(600));
         if (!(await a.run(PAIR))) throw new Error("no two matches in sight");
         await wait(500);
+      },
+    }),
+    // The match stepped onto in small words (a changed file's name, code), with another in sight.
+    small: () => ({
+      ...thread,
+      name: "find-small",
+      act: async (a) => {
+        await openFind(a);
+        await toggle(a, "Tool output", true);
+        const there = async () => (await a.run(PAIR)) && (await a.run(CURRENT))?.size <= 13;
+        for (let i = 0; i < 16 && !(await there()); i++) (await enter(a, true), await wait(600));
+        if (!(await there())) throw new Error("no match in small words stepped onto");
+        await wait(500);
+      },
+    }),
+    // A Wiki doc's Find, which paints as a thread's: on its first match.
+    wiki: () => ({
+      ...HOME,
+      name: "find-doc",
+      open: go(app.ids.project, { kind: "wiki", slug: DOC.slug }),
+      opened: `/berths/.test(document.querySelector('.wk .wk-read .wk-md')?.textContent ?? '') && !!${seen(".wk .wk-find-open")}`,
+      act: async (a) => {
+        await wait(500);
+        await a.run(`(${seen(".wk .wk-find-open")}.click(), true)`);
+        await a.until(`!!document.querySelector('.wk .wk-find-in')`, 10_000);
+        await wikiFind(a, "harbor");
       },
     }),
     // Round to the thread's first messages: away from its live end, the way back is offered.
@@ -199,7 +239,7 @@ async function main() {
     try {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const mine = followups(app), older = { ...scenes(app.ids), ...places(app.ids) };
-      const list = [mine.find(), mine.jump(), mine.outcome(), mine.task(), mine.taskFind(), mine.screenshots(), mine.enlarged(), ...["tabs", "access", "senders", "search", "role"].map((k) => older[k](phone, v.finger))];
+      const list = [mine.find(), mine.small(), mine.wiki(), mine.jump(), mine.outcome(), mine.task(), mine.taskFind(), mine.screenshots(), mine.enlarged(), ...["tabs", "access", "senders", "search", "role"].map((k) => older[k](phone, v.finger))];
       const png = async () => Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64");
       for (const mode of MODES)
         for (const forced of [true, false])

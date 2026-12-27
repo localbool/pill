@@ -51,7 +51,7 @@
   /* Its list's scroll bar as theirs, a solid 4px, in the room the panel leaves past the rows: over them it stood on the
      shown one's fill. The rows are as wide as they were, and the bar well clear of the panel's edge. */
   @supports selector(::-webkit-scrollbar){
-    .th>.lnp.ssp[data-mode="sheet"] .ssp-film{margin-inline-end:-12px;padding-inline-end:4px;scrollbar-gutter:stable;scrollbar-color:auto;forced-color-adjust:none}
+    .th>.lnp.ssp[data-mode="sheet"] .ssp-film{margin-inline-end:-11px;padding-inline-end:3px;scrollbar-gutter:stable;scrollbar-color:auto;forced-color-adjust:none}
     .th>.lnp.ssp[data-mode="sheet"] .ssp-film>:not([aria-selected="true"]){forced-color-adjust:auto}
     .th>.lnp.ssp[data-mode="sheet"] .ssp-film::-webkit-scrollbar{width:8px}
     .th>.lnp.ssp[data-mode="sheet"] .ssp-film::-webkit-scrollbar-button{display:none}

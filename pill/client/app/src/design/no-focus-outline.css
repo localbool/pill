@@ -139,7 +139,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.row,.u-row,.us-row,.us-side-row,.wk-row,.wk-nn,.wk-shl,.wk-nc,.ait,.ia-card,.u-more-b,.u-dock-b,.nst-b,.sb-split,.u-bar-back):focus-visible,
   :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
   :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
-  :is(.sh,.col,.thh,.u-bar-tools,.tf-bar) :is(button,a):focus-visible,
+  :is(.sh,.col,.thh,.u-bar-tools,.tf-bar,.tf-jump) :is(button,a):focus-visible,
   :is(.pgh,.amh)>.ib:focus-visible,
   .bd .app.r27>.rail>button:focus-visible,
   /* A choice in a track, and the older kind's face: outside, it ran over the track's own line and into the next. */
@@ -195,7 +195,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   /* The item of a menu or a list the keyboard is on is the system's selection, whole: its icons and second words too. A
      field that filters a list keeps the focus itself, and marks the item its Enter takes: whatever said so last, the keys
      or a pointer (Start in's and the Inbox's scope, a split's threads, Files' Go to, a composer's @ and /). */
-  :is([role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"]):focus-visible,
+  :is([role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"]):focus-visible:not(:where(.ssp-f)),
   :root[data-kbd] :is([role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"])[data-highlighted],
   :root[data-kbd] .s10m .bls:focus-visible .bli[data-highlighted],
   .spk-p[data-modality="keyboard"] .spk-o[data-highlighted],
@@ -205,9 +205,10 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .mnp .mni[data-highlighted],
   .u-mp-row.u-mp-kb{--step:Highlight !important;--surf:Highlight !important;--panel:Highlight !important;--control:Highlight !important;--control-g:Highlight !important;--ground:Highlight !important;--u-step:Highlight !important;--u-control:Highlight !important;--u-hover:Highlight !important;--text:HighlightText !important;--text-2:HighlightText !important;--u-text:HighlightText !important;--u-text-2:HighlightText !important;--fault:HighlightText !important;--u-fault:HighlightText !important;--yours:HighlightText !important;--on-yours:Highlight !important;forced-color-adjust:none;outline:none !important;background:Highlight !important;color:HighlightText !important}
   .ntp-o.on>.ntp-lead{background:none}
-  /* A screenshot's row is the selection because it is the one shown, the focus on it or not: there a ring in its ink says
-     the keyboard is on it too. */
-  .ssp-f[aria-selected="true"]:focus-visible{outline:2px solid HighlightText !important;outline-offset:-4px !important}
+  /* A screenshot's row is the selection because it is the one shown, the focus on it or not, and a newer one can take that
+     from the row the keyboard is on: so the keyboard's is a ring alone, inside the row, in the ink of what it is on. */
+  .ssp-f:focus-visible{outline:2px solid CanvasText !important;outline-offset:-2px !important}
+  .ssp-f[aria-selected="true"]:focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
 }
 
 /* In Windows' forced colors the version picked in a page's history is marked only by its outline (asks-pages.css):
