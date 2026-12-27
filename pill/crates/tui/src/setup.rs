@@ -237,9 +237,8 @@ fn why_not(host: &Host, form: &Form) -> Why {
 /// at work is stopped at all.
 pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Option<usize>) -> bool, window: &dyn Fn(Child)) {
     let failed = |step: Step, why: Why| {
-        let log = host.log(What::Hub, &form.folder(host), 8);
         // Only what a hub wrote of its own start says more.
-        let log = if matches!(step, Step::Workspace | Step::Service) { Vec::new() } else { log };
+        let log = if matches!(step, Step::Workspace | Step::Service) { Vec::new() } else { last_of(host.log(What::Hub, &form.folder(host), 60)) };
         say(Said::Failed { step, why: why.said, fix: why.fix, log });
     };
     let data = form.folder(host);
@@ -300,10 +299,20 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
             return;
         }
     }
-    // Back as it was, and whether it is, said after why.
+    // By its own word: a service whose hub fails as it starts is said to run
+    // too, between two tries.
+    let ran = runs && was.as_ref().is_some_and(|was| healthy_within(ANSWERS, &probe(&was.clients), |_| true).is_some());
+    // Back as it was, and whether it is, said after why. One that did not run
+    // is not started, or spoken of: only its settings come back, where they
+    // are not the ones that are written.
     let undo = |why: Why| match &was {
-        Some(was) => Why { said: put_back(host, was, &why.said), ..why },
-        None => why,
+        Some(was) if ran => Why { said: put_back(host, was, &why.said), ..why },
+        Some(was) if *was != service || !form.background => {
+            let _ = host.act(What::Hub, Act::Stop);
+            let _ = host.write_hub(was);
+            why
+        }
+        _ => why,
     };
     if form.background {
         if !same {
@@ -372,6 +381,16 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
     say(Said::Finished);
 }
 
+/// How long a hub that runs is given to say so.
+const ANSWERS: Duration = Duration::from_secs(3);
+
+/// The end of a log, for the card that says why: a line written over and over,
+/// by a hub that was started again and again, is there once.
+fn last_of(mut log: Vec<String>) -> Vec<String> {
+    log.dedup();
+    log.split_off(log.len().saturating_sub(8))
+}
+
 fn port_taken(clients: &str) -> Why {
     Why { said: format!("Port {} is already in use", clients.rsplit(':').next().unwrap_or_default()), fix: Some(Fix::Address) }
 }
@@ -393,7 +412,11 @@ fn in_window(host: &Host, service: &HubService, kept: &[(String, String)], owner
 }
 
 fn wait_healthy(address: &str, wanted: impl Fn(&Health) -> bool) -> Option<Health> {
-    let until = Instant::now() + patience();
+    healthy_within(patience(), address, wanted)
+}
+
+fn healthy_within(limit: Duration, address: &str, wanted: impl Fn(&Health) -> bool) -> Option<Health> {
+    let until = Instant::now() + limit;
     loop {
         if let Some(health) = health(address).filter(|health| health.healthy && wanted(health)) {
             return Some(health);
@@ -420,12 +443,8 @@ pub fn current(written: &Written, host: &Host) -> HubService {
 /// Puts the hub back as `was`, and says so after `why`: that it runs only
 /// when it does.
 fn put_back(host: &Host, was: &HubService, why: &str) -> String {
-    let back = host.write_hub(was).and_then(|()| host.act(What::Hub, Act::Restart)).and_then(|()| wait_healthy(&probe(&was.clients), |_| true).map(drop).ok_or_else(|| "It didn't answer".to_owned()));
-    let why = why.trim_end_matches('.');
-    match back {
-        Ok(()) => format!("{why}. It runs as before"),
-        Err(also) => format!("{why}. The hub is down: {also}"),
-    }
+    let back = host.write_hub(was).and_then(|()| host.act(What::Hub, Act::Restart)).is_ok_and(|()| wait_healthy(&probe(&was.clients), |_| true).is_some());
+    format!("{}. {}", why.trim_end_matches('.'), if back { "It runs as before" } else { "Your old settings didn't start either" })
 }
 
 /// Writes the service changed and starts the hub again on it. One that does
@@ -651,6 +670,17 @@ mod tests {
         assert_eq!(nodes_wanted(&at("100.99.1.1:7421", true), today), Ok("100.101.102.103:7421".into()));
         assert_eq!(nodes_wanted(&at("100.101.102.103:7421", true), today), Err(Machines::Join), "it is back");
         assert_eq!(nodes_wanted(&at("100.99.1.1:7421", true), || None), Err(Machines::Left));
+    }
+
+    #[test]
+    fn a_line_a_hub_wrote_at_each_try_is_shown_once() {
+        let log = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>();
+        assert_eq!(last_of(log(&["up", "in use", "in use", "in use", "in use"])), log(&["up", "in use"]));
+        assert_eq!(last_of(log(&["a", "b", "a", "b"])), log(&["a", "b", "a", "b"]), "only one after another");
+        // The last eight there are once that is done.
+        let long: Vec<String> = (0..10).flat_map(|n| [format!("line {n}"), format!("line {n}")]).collect();
+        assert_eq!(last_of(long), (2..10).map(|n| format!("line {n}")).collect::<Vec<_>>());
+        assert!(last_of(Vec::new()).is_empty());
     }
 
     #[test]
