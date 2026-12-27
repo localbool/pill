@@ -74,7 +74,7 @@ export default function PaginatedDocView(props: PaginatedDocViewProps) {
   const [attempt, setAttempt] = createSignal(0, { ownedWrite: true });
   /**
    * Font gaps, kept on the view (`data-font-gaps`) for whoever looks into it: F-Office's own warnings for text the pack
-   * had no face or glyph for, and Pill's lines for characters a pack face draws blank (`officeFonts`'s `blankGlyphGaps`).
+   * had no face or glyph for.
    */
   const [gaps, setGaps] = createSignal("", { ownedWrite: true });
   /** Why the last open or paint failed: kept on the notice (`data-reason`) for whoever looks into it, never shown. */

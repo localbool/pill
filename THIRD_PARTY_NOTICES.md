@@ -866,9 +866,9 @@ Each is under the **SIL Open Font License 1.1**, whose full text ships beside it
 
 ## F-Office and the Office page fonts in the pill.dev web client
 
-The pill.dev web client (`pill/client/app`) bundles [F-Office](https://github.com/osolmaz/f-office)
-`@f-office/core` 0.9.1, pinned exactly in `pill/client/app/package-lock.json`
-(`https://registry.npmjs.org/@f-office/core/-/core-0.9.1.tgz`), to lay a `.docx`
+The pill.dev web client (`pill/client/app`) bundles [F-Office](https://github.com/f-hq/f-office)
+`@f-office/core` 0.14.0, pinned exactly in `pill/client/app/package-lock.json`
+(`https://registry.npmjs.org/@f-office/core/-/core-0.14.0.tgz`), to lay a `.docx`
 out as Microsoft Word prints it and paint its pages (the document view's Pages,
 `pill/client/app/src/deliverables/office/foffice.worker.ts`). It is loaded,
 unmodified, in a worker and chunk of its own, with its WebAssembly, only when
@@ -910,12 +910,18 @@ for:
   [liberationfonts/liberation-fonts](https://github.com/liberationfonts/liberation-fonts) release 2.1.5.
 - Arimo CF Regular 7.06.1 (`OFL-ArimoCF.txt`): Copyright 2026 The Arimo CF
   Project Authors, Copyright 2026 The Arimo Project Authors, Copyright 2015 The
-  Mirza Project Authors (its licence file); the font's own copyright string
-  reads "Copyright 2020 The Arimo Project Authors", and its README also credits
-  Inter (The Inter Project Authors, OFL-1.1) for characters Arial lacks.
+  Mirza Project Authors, Copyright (c) 2016 The Inter Project Authors, Copyright
+  2022 The Noto Project Authors (Noto Sans, Noto Sans Armenian, Noto Sans Hebrew
+  and Noto Sans Arabic); the font's own copyright string reads "Copyright 2020
+  The Arimo Project Authors".
 - Tinos CF Regular 7.12.1 (`OFL-TinosCF.txt`): Copyright 2026 The Tinos CF
   Project Authors, Copyright 2026 The Tinos Project Authors, Copyright 2015 The
-  Mirza Project Authors.
+  Mirza Project Authors, Copyright 2022 The Noto Project Authors (Noto Serif,
+  Noto Serif Armenian, Noto Sans Symbols and Noto Sans Arabic), and, for number
+  forms from DejaVu Sans, Copyright (c) 2003 by Bitstream, Inc. (Bitstream Vera
+  is a trademark of Bitstream, Inc.) and Copyright (c) 2006 by Tavmjong Bah
+  (Arev); DejaVu changes are in the public domain. The Bitstream Vera and Arev
+  licences are in that file, after the OFL.
 - Intos CF Regular and Bold 2.01.1 (`OFL-IntosCF.txt`) and Intos Display CF
   Regular 2.01.1 (`OFL-IntosDisplayCF.txt`): Copyright 2026 The Intos CF
   Project Authors (Intos Display CF: The Intos Display CF Project Authors),
@@ -929,8 +935,8 @@ for:
 - The CF fonts are from [compatifont/compatifont](https://github.com/compatifont/compatifont)
   (`fonts/celeborn-cf/files`, `fonts/arimo-cf/files`, `fonts/tinos-cf/files`,
   `fonts/intos-cf/files`, `fonts/intos-display-cf/files`), the files F-Office
-  names for Calibri, Arial, Times New Roman, Aptos and Aptos Display, and ship
-  unmodified. Carlito, Caladea and
+  names for Calibri, Arial, Times New Roman, Aptos and Aptos Display (Arimo CF
+  and Tinos CF from its release v0.3.1), and ship unmodified. Carlito, Caladea and
   Liberation Mono ship as lossless WOFF2 repackagings of the published TTFs (no
   font data or names changed).
 

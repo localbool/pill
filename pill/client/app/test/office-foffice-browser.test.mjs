@@ -62,7 +62,7 @@ const TNR_THEN_CALIBRI = [
   { font: "Calibri", text: "Signed for the finance team, in Calibri." },
 ];
 
-/** The families fixture: none of them has a twin of its own in the pack (F-Office 0.9.1 has none for them). */
+/** The families fixture: none of them has a twin of its own in the pack (F-Office 0.14.0 has none for them). */
 const FAMILIES = [
   { font: "Calibri Light", text: "A heading in Calibri Light, Word's heading font", size: 32 },
   { font: "Tahoma", text: "نمت الإيرادات بنسبة ١٨ خلال الربع، بقيادة منطقة الخليج.", rtl: true },
@@ -604,11 +604,9 @@ describe("Pages in a browser", { skip: BROWSER_SKIP }, () => {
         assert.ok(s.right > s.ink * 0.15, `the right-to-left paragraphs are drawn, against the right margin: ${J(s)}`);
         rec.arabic = s;
         const gaps = await run(`document.querySelector(${J(`${MAIN} .dlv-pages`)}).dataset.fontGaps ?? ""`);
-        // Every Arabic letter has a face: no run left out, no empty boxes. The one gap said is the fixture's ٪ (U+066A),
-        // which Arimo CF and Tinos CF as pinned draw blank (compatifont/compatifont#98; officeFonts.ts OFFICE_BLANK_GLYPHS).
-        const said = gaps.split(" | ").filter(Boolean);
-        rec.arabicGaps = said;
-        assert.ok(said.length > 0 && said.every((g) => /^font .+ is drawn with (Arimo|Tinos) CF, which draws U\+066A ARABIC PERCENT SIGN blank \(1 in the document, in any font\)$/.test(g)), `only ٪ is said, as drawn blank (${gaps})`);
+        // Every character has a face and a glyph, the fixture's ٪ (U+066A) too: no run left out, no empty boxes.
+        rec.arabicGaps = gaps;
+        assert.equal(gaps, "", `every run has a face (${gaps})`);
         await shot("pages-arabic");
         await crop("pages-arabic-100", await pageTop(1, 0.3));
         await toEdit();

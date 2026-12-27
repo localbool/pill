@@ -35,7 +35,7 @@
     "build:secrets": "vite build -c vite.secrets.config.ts"
   },
   "dependencies": {
-    "@f-office/core": "0.9.1",
+    "@f-office/core": "0.14.0",
     "@ironcalc/wasm-xlsx": "0.9.1",
     "@p10node/office-engine": "0.22.0",
     "@pierre/diffs": "1.6.4",

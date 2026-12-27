@@ -29,8 +29,8 @@ export interface FofficeOpened {
   /** The WebAssembly memory's size once laid out, in bytes. */
   wasmBytes: number;
   /**
-   * Text F-Office could not draw as written: a family with no face, or glyphs no face it holds has (`fontGaps`), or
-   * glyphs a pack face draws blank (`officeFonts`'s `blankGlyphGaps`). At most eight.
+   * Text F-Office could not draw as written: a family with no face, or glyphs no face it holds has (`fontGaps`). At
+   * most eight.
    */
   fontGaps: string[];
 }
