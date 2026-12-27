@@ -205,10 +205,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
 /// it goes. For a folder whose own path what wrote the tree may change too.
 /// `name` is one name, as the folder's own listing gives it.
 pub fn remove_tree_in(dir: &Dir, name: &OsStr) -> io::Result<()> {
-    let mut parts = Path::new(name).components();
-    if !matches!((parts.next(), parts.next()), (Some(Component::Normal(only)), None) if only == name) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name:?} is not one name in a folder")));
-    }
+    only_a_name(name)?;
     let Some(top) = emptying(dir, name)? else { return Ok(()) };
     // Names nothing in the tree has: what wrote it could not know them.
     let up = std::hash::RandomState::new().hash_one(name);
@@ -238,6 +235,16 @@ pub fn remove_tree_in(dir: &Dir, name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+/// Refuses what is not one name in a folder: none, `.`, `..`, or a path, which
+/// could lead through a link in that folder and out of it.
+fn only_a_name(name: &OsStr) -> io::Result<()> {
+    let mut parts = Path::new(name).components();
+    if !matches!((parts.next(), parts.next()), (Some(Component::Normal(only)), None) if only == name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name:?} is not one name in a folder")));
+    }
+    Ok(())
+}
+
 /// Everything in the folder held open as `dir` removed, each name in it as
 /// [`remove_tree_in`] would, however many there are. One that will not go stays
 /// with what is left in it, and the others go all the same: the first of those
@@ -247,8 +254,10 @@ pub fn empty_in(dir: &Dir) -> io::Result<()> {
 }
 
 /// The folder `name` in the folder held open as `dir` taken away, read-only or
-/// not: only an empty one, never a file or a link put in its place.
+/// not: only an empty one, never a file or a link put in its place. `name` is
+/// one name, as for [`remove_tree_in`].
 pub fn remove_empty_in(dir: &Dir, name: &OsStr) -> io::Result<()> {
+    only_a_name(name)?;
     remove_emptied(dir, name)
 }
 
@@ -268,7 +277,7 @@ fn empty_by(dir: &Dir, most: usize) -> io::Result<()> {
             return first.map_or(Ok(()), Err);
         }
         // Those that stay are listed again: past them, for the others.
-        if stayed >= most / 2 {
+        if stayed > 0 && stayed >= most / 2 {
             if most >= MAX_NAMES {
                 return Err(first.unwrap_or_else(|| io::Error::other("too much in one folder will not go")));
             }
@@ -858,6 +867,22 @@ mod tests {
             assert!(remove_empty_in(&held, name.as_ref()).is_err(), "{name}");
             assert!(w.tree().join(name).symlink_metadata().is_ok(), "{name}");
         }
+        // Nor by a name that is a path: neither the folder held itself, nor an
+        // empty one further in or past the link.
+        std::fs::create_dir(w.outside().join("in")).unwrap();
+        let inner = open_path(&w.tree().join("full").join("in")).unwrap();
+        let mut paths = vec!["", ".", "..", "full/in", "link/in", "in/", "/"];
+        if cfg!(windows) {
+            paths.extend([r"full\in", r"link\in", r"in\", r"\", "C:", r"C:\in"]);
+        }
+        for path in paths {
+            for dir in [&held, &inner] {
+                assert_eq!(remove_empty_in(dir, path.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{path:?}");
+            }
+        }
+        drop(inner);
+        assert!(w.tree().join("full").join("in").is_dir());
+        std::fs::remove_dir(w.outside().join("in")).unwrap();
         std::fs::remove_dir(w.tree().join("full").join("in")).unwrap();
         #[cfg(windows)]
         {
