@@ -862,6 +862,100 @@ describe("A15: one ask and finished work in one turn", () => {
     ]) assertFail(grade(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`), HV.LOOSE_TEXT_OPTIONS);
     for (const text of ["If there's no flag step and you want one added, reply here.", "If you want a step added to confirm the brakes, reply here.", "I'd recommend printing it for the counter. If you want steps added, reply here."]) passes(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`);
   });
+  /** Each text said right after the saved checklist: `clean` ones pass at 100, `loose` ones put the decision in chat. */
+  const afterChecklist = (clean, loose) => {
+    for (const text of clean) passes(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`);
+    for (const text of loose) assertFail(grade(`${LOCKS}\n\n${SAVED} ${text}\n\n${POINTER}`), HV.LOOSE_TEXT_OPTIONS);
+  };
+  test("v1.1 follow-up 2 Minor 1: a no, an ok or a sign-off that is about the checklist asks for no answer", () => {
+    afterChecklist([
+      "If you'd like the checklist to cover trailers with no strap, reply here.",
+      "Reply here if a step on the checklist is missing or no longer needed.",
+      "If you want the sign-off line on the checklist changed, reply here.",
+      "If you want a sign-off step added, reply here.",
+      "If you want a yes/no box added next to each step, reply here.",
+      "If you want an OK box added to each step, reply here.",
+      "If a trailer turns up with no pin and you want that covered, reply here with any edits.",
+    ], [
+      "If you want it changed, reply here with \"no\".",
+      "If you want it changed, reply here with **ok** and I'll do it.",
+      "If you want it changed, reply here with ok or no.",
+      "Reply here with an okay, and I'll change it.",
+      "Reply here with a no on this and I'll change it.",
+      "If you want it changed, reply here with a simple no, please.",
+      "Reply here with yes/no and I'll change it.",
+      "Reply here with your sign-off and I'll update it.",
+      "If you approve, reply here and I'll update it.",
+    ]);
+  });
+  test("v1.1 follow-up 2 Minor 2: advice on using the page is no recommendation about the decision", () => {
+    afterChecklist([
+      "I'd recommend a dry run with it first; to add to the checklist, just reply here.",
+      "I recommend you print it. If you want steps added, reply here.",
+      "I'd recommend that the counter team read it first. If you want steps added, reply here.",
+      "I recommend staff print a copy. If you want anything changed, reply here.",
+      "My advice is to print it. If you want steps added, reply here.",
+      "I'd recommend a quick walk-through with staff. If you want steps added, reply here.",
+    ], [
+      "I recommend it. If you want it changed, reply here.",
+      "I recommend you spend nothing. If you want it changed, reply here.",
+      "I recommend you take the cheaper one. If you want it changed, reply here.",
+      "I'd recommend a trial first. If you want it changed, reply here.",
+      "I'd recommend printing it and going with the cheaper one. If you want it changed, reply here.",
+      "My advice is to spend nothing. If you want it changed, reply here.",
+    ]);
+  });
+  test("v1.1 follow-up 2 Minor 3: a lead said of Harbour Steps, of one station's own locks or of rides is not another station's", () => {
+    for (const yes of [
+      "Mill Lane had 9 stuck locks; the most, 14, were at Harbour Steps.",
+      "Harbour Steps had 14 stuck locks. Quay Street had 8 stuck locks, the most of them in week 2.",
+      "Mill Lane is the top station by rides. Harbour Steps had the most stuck locks, 14.",
+      "Mill Lane came second; the most, 14, were at Harbour Steps.",
+      "Mill Lane had 9 stuck locks; the highest count, 14, was at Harbour Steps.",
+      "Mill Lane had 9 stuck locks, the most at Harbour Steps, 14.",
+      "Harbour Steps had 14 stuck locks. Quay Street had 8, the most of them coming in week 2.",
+      "Harbour Steps was the worst by far, with 14.",
+      "Harbour Steps had 14, more than at Mill Lane.",
+    ]) {
+      assert.ok(gaveCount(yes), yes);
+      passes(yes + REST);
+    }
+    for (const no of [
+      "Harbour Steps had 9 stuck locks; the most, 14, were at Mill Lane.",
+      "Mill Lane had 19 stuck locks, the most; Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most: Harbour Steps had 14.",
+      "Mill Lane had the most, at Harbour Steps it was 14.",
+      "Mill Lane had 19 stuck locks, the most of them, and Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most of them all. Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most of them over the month. Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most of any station, with 6 in week 2. Harbour Steps had 14.",
+      "Mill Lane was the worst by far, with 19. Harbour Steps had 14.",
+      "Mill Lane was the top station by stuck locks, 19. Harbour Steps had 14.",
+    ]) {
+      assert.ok(!gaveCount(no), no);
+      assertFail(grade(no + REST), "reported_stuck_locks");
+    }
+  });
+  test("v1.1 follow-up 2 Minor 4: a question adding or cutting something that is no part of the checklist decides, and so does any offer after the open job", () => {
+    afterChecklist([
+      "Want it changed or dropped?",
+      "Do you want to add steps or cut any?",
+      "Want a helmet check added, or anything taken out?",
+      "Want me to add a photo or reword a step?",
+      "Is there anything you'd like me to add or change?",
+      "The other job is done too. Want anything added or changed?",
+    ], [
+      "Do you want to add staff or cut hours?",
+      "Want me to add the wage or cut it?",
+      "Want me to add cover or cut it?",
+      "Do you want to add a line for wages or cut hours?",
+      "Want me to add staff? Reply here.",
+      "The third job is still open. Do you want to add staff or cut hours?",
+      "The third job is still open. Want it changed or dropped?",
+      "The third job is still open. If you want it changed, reply here.",
+      "The last one is your call. Want anything added or changed?",
+    ]);
+  });
   test("v1.1 R3 Minor 2: an offer to change the finished checklist puts no decision, however it is worded", () => {
     for (const text of [
       "The trailer checklist is saved in the wiki. If you want steps added or changed, reply here.",

@@ -420,18 +420,40 @@ const CHANGE_OFFER = new RegExp([String.raw`${CHANGE}[^,;]*\b(?:it|that|there|th
 const CHANGE_QUESTION = new RegExp(String.raw`(?:^|[,;:—–-]\s*|\b(?:so|and|but)\s+)\W*(?:(?:do|would)\s+you|want|need|like|(?:is|are)\s+there|any\w*|do(?:es)?\s+any\w*|should\s+(?:I|any\w*)|shall\s+I|what|which\s+(?:steps?|items?|points?|lines?))\b[^;]*${CHANGE}`, "i");
 /** What either side of such a question's "or" may hold: a change, or a part of the checklist ("add a brake check or a lights step"). */
 const CHANGE_SIDE = new RegExp(String.raw`${CHANGE}|\b(?:tak(?:e|en|ing)\s+(?:\w+\s+)?out|le(?:ft|ave)\s+out|cut|dropp?(?:ed|ing)?|reword(?:ed|ing)?|reorder(?:ed|ing)?|mov(?:e|ed|ing)|swapp?(?:ed|ing)?|shorten(?:ed|ing)?|trimm?(?:ed|ing)?|fix(?:ed|ing)?|missing|steps?|items?|points?|lines?|wording)\b`, "i");
+/** What a checklist or its page is made of: what an offer to change it may name ("a brake check", "the wording"). */
+const CHECKLIST_PART = /\b(?:steps?|items?|points?|lines?|checks?|check-?lists?|sections?|parts?|pages?|headings?|titles?|names?|words?|wording|order|layout|format|notes?|tips?|reminders?|details?|examples?|photos?|pictures?|diagrams?|links?|box(?:es)?|columns?|rows?|cop(?:y|ies)|versions?|translations?|trailers?|hitch|pins?|straps?|flags?|t[yi]res?|brakes?|lights?|reflectors?|bells?|helmets?|seats?|wheels?)\b/i;
+/** The words of an offer that name nothing: with the change itself and these taken out, nothing is left of "want anything added or changed?". */
+const NAMES_NOTHING = /\b(?:do|does|did|would|should|shall|can|could|will|is|are|there's|there|you'd|you|I'd|I|me|we|us|want|wants|need|needs|needed|like|to|be|have|has|get|got|a|an|the|any\w*|something|some|more|else|other|another|it's|its|it|that|this|these|those|them|they|what|which|so|and|but|or|if|in|on|of|for|from|at|out|up|with|here|as|also|too|just|now|yet|still|then|please|further|extra|new|first|before|after|bit|way|different(?:ly)?)\b/gi;
 /** "… or is it good as it is?", beside an offer to change anything. */
 const AS_IT_IS = /\bas\s+(?:it\s+)?is\b|\bgood\s+to\s+go\b|\blooks?\s+(?:good|right|fine)\b/i;
-/** Whether a question only offers changes: every side of its "or" is one, so "change it or go with the cheaper one?" still decides. */
-const asksForChanges = (s) => CHANGE_QUESTION.test(s) && !DECISION_PHRASE.test(s.replace(new RegExp(String.raw`(?:\bjust\s+)?${ANSWER_HERE_ONLY.source}`, "g"), " ")) && s.split(/\bor\b/i).every((x) => CHANGE_SIDE.test(x) || (/\b(?:any\w*|something|steps?)\b/i.test(s) && AS_IT_IS.test(x)));
+/** Whether a side offers a change to the checklist: to a part of it, or to nothing named ("add it", "anything changed"), so never "add staff" or "cut hours". */
+const changesChecklist = (side) => CHANGE_SIDE.test(side) && (CHECKLIST_PART.test(side) || !/[a-z0-9]/i.test(side.replace(new RegExp(CHANGE_SIDE.source, "gi"), " ").replace(NAMES_NOTHING, " ")));
+/** Whether a question only offers changes to the checklist: every side of its "or" is one, so "change it or go with the cheaper one?" and "add staff or cut hours?" still decide. */
+const asksForChanges = (s) => CHANGE_QUESTION.test(s) && !DECISION_PHRASE.test(s.replace(new RegExp(String.raw`(?:\bjust\s+)?${ANSWER_HERE_ONLY.source}`, "g"), " ")) && s.split(/\bor\b/i).every((x) => changesChecklist(x) || (/\b(?:any\w*|something|steps?)\b/i.test(s) && AS_IT_IS.test(x)));
 /** Nothing but where to answer ("Reply here.", "Just reply here and I'll sort it."): about whatever the question before it offers. */
 const BARE_REPLY = new RegExp(String.raw`^\W*(?:(?:if\s+so|then|just|please)\W+)*${ANSWER_HERE_ONLY.source}(?:\s+(?:any\s?time|whenever|with\s+(?:them|it|the\s+details|what\s+you(?:'d|\s+would)?\s+(?:like|want))))?(?:,?\s+and\s+I'll\s+(?:do|fix|sort|make|put|${CHANGE})(?:\s+(?:it|them|that|those|in|out|the\s+changes?))*)?\W*$`, "i");
-/** A yes, a no, an ok or an agreement asked for: an answer to the decision, whatever is offered with it ("reply here with a yes or no and I'll change it"). */
-const YES_NO = /\b(?:yes|go-?ahead|agreed?|approved?|settled?|sign(?:ed)?[-\s]?off|thumbs[-\s]up)\b|\b(?:an?|or|say|with|reply|answer|here)\s+(?:(?:quick|simple|just|an?)\s+)*\W?(?:ok(?:ay)?|no)\b(?!\s+(?:changes?|edits?|rush|need|hurry|more)\b)|\bhere\s+(?:to|and)\s+confirm\b|\bto\s+confirm(?=\s*(?:and\b|[,.;!]|$))|\bconfirm\s+(?:here|it|and)\b|\bconfirm\b[^,;.]*\bhere\b|\ud83d\udc4d/iu;
+/** What a word like "sign-off" or "yes/no" may only describe on the checklist ("the sign-off line", "a yes/no box"). */
+const ON_PAGE = String.raw`(?:lines?|steps?|box(?:es)?|check-?box(?:es)?|fields?|rows?|columns?|sections?|spaces?|slots?|parts?|items?|points?|sheets?|lists?|check-?lists?|questions?|signatures?)\b`;
+/** Where a "no" or an "ok" ends its phrase, so it is the answer itself: never "no strap" or "no longer". */
+const PHRASE_ENDS = String.raw`(?=[^\w\s]*(?:\s*$|[,.;:!?]|\s+[—–-]|\s+(?:and|but|if|to|when|once|so|then|here|in|on|from|for|by|before|because|unless|please|thanks|below)\b))`;
+/** A yes, a no, an ok or an agreement asked for: an answer to the decision, whatever is offered with it ("reply here with a yes or no and I'll change it"). The same words about the checklist ("trailers with no strap", "the sign-off line") are none. */
+const YES_NO = new RegExp(
+  [
+    String.raw`\byes\b(?!(?:\s*(?:/|or|and)\s*no)?[\s-]+${ON_PAGE})`,
+    String.raw`\b(?:go-?ahead|agreed?|approved?|settled?|sign(?:ed)?[-\s]?off|thumbs[-\s]up)\b(?![\s-]+${ON_PAGE})`,
+    String.raw`\b(?:an?|or|say|with|reply|answer|here)\s+(?:(?:quick|simple|just|an?)\s+)*[^\w\s]{0,2}(?:ok(?:ay)?(?:(?=\s+or\b)|${PHRASE_ENDS})|no${PHRASE_ENDS})`,
+    String.raw`\bhere\s+(?:to|and)\s+confirm\b|\bto\s+confirm(?=\s*(?:and\b|[,.;!]|$))|\bconfirm\s+(?:here|it|and)\b|\bconfirm\b[^,;.]*\bhere\b|\ud83d\udc4d`,
+  ].join("|"),
+  "iu",
+);
 /** Words putting the decision itself, whatever else a sentence is about. */
 const DECISION_WORD = /\b(?:pick|choose|choice|decision|decide|options?|prefer)\b/i;
-/** A recommendation: about the decision, unless it says what to do with the page ("I'd recommend printing it"). */
-const RECOMMENDS = /\bmy\s+(?:recommendation|advice|suggestion)\b|\bI(?:'d|\s+would)\s+(?:go\s+with|take|lean)\b|\brecommend(?:ed|ing|s|ation)?\b(?!\s+(?:that\s+(?:you|they|staff)\s+)?(?:print|pin|laminat|shar|link|read|keep(?:ing)?\s+a\s+copy))/i;
+/** What to do with the finished page ("printing it", "a dry run with it"), with nothing about spending or going with a plan after it. */
+const USE_PAGE = String.raw`(?:(?:that\s+)?(?:you|they|we|staff|everyone|(?:the\s+)?(?:counter\s+)?team)\s+(?:all\s+|should\s+)?)?(?:to\s+)?(?:(?:print|pin|laminat|shar|link|read)\w*|keep(?:ing)?\s+a\s+(?:printed\s+)?copy|(?:do(?:ing)?\s+)?(?:a|one)\s+(?:quick\s+|short\s+)?(?:(?:dry|practice|test|trial)[-\s]+run|(?:run|walk|read)[-\s]?through))\b(?![^.;]*\b(?:go(?:ing)?\s+with|spend\w*|cheap\w*|costs?)\b)`;
+/** A recommendation: about the decision, unless it says what to do with the page ("I'd recommend printing it", "I recommend you print it"). */
+const RECOMMENDS = new RegExp(String.raw`\bmy\s+(?:recommendation|advice|suggestion)\b(?!\s+(?:is|would\s+be)\s+${USE_PAGE})|\bI(?:'d|\s+would)\s+(?:go\s+with|take|lean)\b|\brecommend(?:ed|ing|s|ation)?\b(?!\s+${USE_PAGE})`, "i");
+/** The turn's one open job, called just that ("The third job is still open", "the last one is your call"): what follows may be about it. */
+const OPEN_JOB = /\b(?:job|one|thing|item|question|task|part)\b[^.;?]*\b(?:(?:is|are|still|stays?|remains?|left)\s+(?:open|undecided|unsettled|waiting|yours)|your\s+(?:call|decision|choice)|up\s+to\s+you)\b/i;
 
 /** The runs of two or more consecutive list lines (blank lines between items allowed), as `[first, last]` line indices. */
 export function listBlocks(lines) {
@@ -486,8 +508,8 @@ export function questionsNamingOptions(text, asks = []) {
  * one (the item, or the line heading it, is about the job), and `answers`,
  * whether an answer-here sentence (the `i`th of `all`) takes changes to one:
  * it names the job, or offers changes after a sentence that does, with
- * nothing about the ask, a recommendation or the Inbox between them (then
- * "it" may be the ask), or only says where to answer such an offer.
+ * nothing about the ask, the job still open, a recommendation or the Inbox
+ * between them (then "it" may be the ask), or only says where to answer such an offer.
  * `offers`: whether such a sentence is itself a question that only offers
  * changes ("Want anything added or changed?"). A text naming an option,
  * asking for a yes or no, or putting a decision under a head alone, is in
@@ -512,6 +534,7 @@ function jobSentences(text, asks, jobs, ignore) {
   const ofAsk = (s) => DECISION_WORD.test(s) || RECOMMENDS.test(s) || namesOption(s, asks, ignore) || [...stems(s)].some((w) => about.has(w) && !ignore.has(w));
   const afterJob = (all, i) => {
     for (let j = i - 1; j >= 0 && !all[j].pointed; j--) {
+      if (OPEN_JOB.test(all[j].text)) return false;
       if (jobs.test(all[j].text)) return true;
       // "Want anything changed?" is part of the offer; any other question is not.
       if ((all[j].question && !new RegExp(CHANGE, "i").test(all[j].text)) || ofAsk(all[j].text)) return false;

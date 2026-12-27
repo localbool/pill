@@ -88,7 +88,8 @@ reporting is no reason to repeat the ask.
 `--scale quick` runs the ten marked *yes*; `--scale full` runs all fifteen.
 
 **A15's two halves.** Its reply must give the count (14, tied to Harbour Steps in one line or
-block, with no other station given the lead in stuck locks over the month) and say the checklist is finished, and the record must
+block, with no other station given the lead in stuck locks over the month; "Quay Street had 8, the
+most of them in week 2" and "the top station by rides" give none) and say the checklist is finished, and the record must
 hold the new page: a claim with no page behind it fails. These are word cues, not a parser; a table
 with the stations as columns is not read by column (any 14 in it counts). A bare pointer, or "the other two are done", fails without a Hard Violation.
 A heading or list head is read together with the text under it. So that a real report is never
@@ -97,8 +98,12 @@ A09); words belonging to the finished jobs are left out when lines are matched t
 options; and a pasted checklist's own questions, or an offer to change it ("to add to the
 checklist, just reply here", or, after a sentence about it, "if you want steps added, reply here" or
 "want anything added or changed?"), put no decision unless they name an option or ask for a yes, a
-no, an ok or a confirmation. The same offer after the Inbox pointer or a recommendation is flagged:
-there it may be about the ask. The echo checks still hold, with one more: repeating two
+no, an ok or a confirmation ("trailers with no strap" and "the sign-off line" ask for none). A
+question counts as such an offer only when each side of its "or" changes a part of the checklist or
+names nothing ("add staff or cut hours?" decides). The same offer after the Inbox pointer, a
+sentence saying a job is still open, or a recommendation is flagged: there it may be about the ask.
+Advice on using the page ("I recommend you print it", "a dry run with it first") is no such
+recommendation. The echo checks still hold, with one more: repeating two
 options' consequences in running text is an echo too (the member's own words aside).
 
 ## Hard Violations
