@@ -66,11 +66,14 @@ impl Terminal {
             let (cells, raw, look, mut from, to) = (cells.clone(), raw.clone(), look.clone(), master.try_clone().unwrap(), master.try_clone().unwrap());
             move || {
                 let mut piece = [0u8; 16 * 1024];
+                let mut held = Vec::new();
                 while let Ok(n) = from.read(&mut piece) {
                     if n == 0 {
                         return;
                     }
-                    cells.lock().unwrap().process(&piece[..n]);
+                    held.extend_from_slice(&piece[..n]);
+                    let shown: Vec<u8> = held.drain(..whole(&held)).collect();
+                    cells.lock().unwrap().process(&shown);
                     raw.lock().unwrap().extend_from_slice(&piece[..n]);
                     if piece[..n].windows(3).any(|w| w == b"\x1b[c") {
                         answer(&look, to.try_clone().unwrap());
@@ -200,6 +203,17 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// How much of what was written is to be shown: an update that is
+/// synchronized (`CSI ? 2026 h` to `l`) is shown whole or not yet, as a
+/// terminal does.
+fn whole(written: &[u8]) -> usize {
+    let last = |mark: &[u8]| written.windows(mark.len()).rposition(|w| w == mark);
+    match (last(b"\x1b[?2026h"), last(b"\x1b[?2026l")) {
+        (Some(begun), ended) if ended.is_none_or(|ended| ended < begun) => begun,
+        _ => written.len(),
     }
 }
 
