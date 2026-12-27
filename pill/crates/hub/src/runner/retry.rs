@@ -3200,11 +3200,18 @@ impl Runner {
         if outside {
             channel = plain.into_iter().chain(channel).collect();
         } else {
+            // Onto several threads' messages taken together, each says whose
+            // it is: with no line of its own it would read as the last's.
+            let several = self.joins_several(&thread);
             for steer in plain {
                 steered |= !matches!(steer.by, Actor::Hub);
                 senders.join(&steer.by);
                 words_join(&mut opened_file, &mut by, &Folded::of([&steer.by]));
-                text = format!("{text}\n\n{}", steer.text);
+                let words = match several {
+                    true => self.joined_words(&thread, vec![(steer.word().clone(), steer.channel.sent_at, steer.text.clone())]).await,
+                    false => steer.text.clone(),
+                };
+                text = format!("{text}\n\n{words}");
                 attached = pill_proto::joined_attached(attached, steer.channel.attached);
                 local_key |= steer.channel.local_key;
                 merge_tags(&mut mentions, &steer.mentions);
@@ -3216,8 +3223,10 @@ impl Runner {
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
         let mut message = match &unread {
-            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file },
+            // Another thread's keeps when it was sent, and several taken
+            // together whose they are: its turn is told both again.
+            Some(said) => QueuedMessage { id, text, by, at: if matches!(said.by, Actor::Thread { .. }) { said.at } else { self.clock.now() }, via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: said.coalesced_ids.clone(), coalesced_from: said.coalesced_from.clone() },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: Vec::new(), coalesced_from: Vec::new() },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {

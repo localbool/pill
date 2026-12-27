@@ -1848,7 +1848,7 @@ impl Runner {
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();
@@ -4511,7 +4511,16 @@ impl Runner {
             None
         };
         let context = join_context(context.as_deref(), backup);
-        let sender = sender_message_context(&message.by, thread, &message.text, message.via.as_deref(), self.noted(thread, &message.id), &names);
+        // What still waits in its queue behind this message (behind a
+        // steer put back ahead of it, a member's message, another target, or
+        // past what one turn takes together): in the message's context,
+        // never the opening. Nothing, and nothing read, when none does.
+        let pending = match row.queued.iter().any(|queued| queued.id != message.id) {
+            true => Box::pin(self.pending_behind(&row, &message.id, QueueReader::of(&exposed))).await,
+            false => None,
+        };
+        let context = join_context(context.as_deref(), pending);
+        let sender = sender_message_context(&message.by, thread, &message.text, message.via.as_deref(), self.noted(thread, &message.id), &names, SentWhen::of(&message, self.clock.now()));
         let context = join_context(context.as_deref(), sender);
         // What the hub noted the thread ran on, put back should its sign-in
         // be refused below: a turn that never went anywhere moved nothing.

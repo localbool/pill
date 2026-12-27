@@ -335,7 +335,7 @@ fn a_report_to_an_archived_coordinator_reaches_a_live_worker_of_its_scope() {
 
         let report = |to: &ThreadId, text: &str| if attached { say_attached(to, text) } else { say(to, text) };
         let sent = w.ok(World::agent(&worker), report(&l.coord, "Notes drafted."));
-        assert_eq!(sent.output, Output::Done);
+        assert!(matches!(sent.output, Output::MessageQueued { .. }), "{:?}", sent.output);
         let queued = events_of(&sent.events, EventKind::ThreadMessageQueued);
         assert_eq!(queued.len(), 1, "{:?}", sent.events);
         assert_eq!(queued[0].detail["rerouted_from"], serde_json::json!(l.coord.to_string()));

@@ -1046,6 +1046,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ThreadQueuedEdit(_)
         | Command::ThreadQueuedMove(_)
         | Command::ThreadQueuedCancel(_)
+        | Command::ThreadQueuedClear(_)
         | Command::ThreadArchive(_)
         | Command::ThreadUnarchive(_)
         | Command::ThreadRemove(_)
@@ -7232,6 +7233,8 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;

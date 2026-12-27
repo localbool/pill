@@ -446,6 +446,8 @@ mod tests {
             attached: Some(true),
             // And that it only tells a file was opened.
             opened_file: true,
+            // And when it was sent.
+            sent_at: Some(1_798_298_325_000),
         };
         let signal = crate::channels::TurnSignal { channel: "Custom chat".into(), to: from, message_id: Some("c-2".into()), read: true, typing: false };
         let outside = Actor::Outside { name: "Ana".into() };

@@ -74,7 +74,7 @@ fn words_folded_from_several_senders_are_never_told_as_one_senders() {
     let routine = Actor::Routine { routine: ids.id(4) };
     let named = SenderNames { member: Some("Rowan".into()), ..SenderNames::default() };
     let noted = |summary: Option<&'static str>, senders: &[&Actor]| Steered { summary, folded: Folded::of(senders.iter().copied()) };
-    let tag = |by: &Actor, noted: &Steered| sender_message_context(by, &me, "Your last turn was cut short: go on.\n\nStop", None, Some(noted), &named).unwrap();
+    let tag = |by: &Actor, noted: &Steered| sender_message_context(by, &me, "Your last turn was cut short: go on.\n\nStop", None, Some(noted), &named, SentWhen::default()).unwrap();
 
     // A carry-on with the member's queued words: they are his, said so.
     let his = tag(&Actor::Hub, &noted(Some(RESUMED_WITH_QUEUED), &[&Actor::Hub, &owner()]));
@@ -102,7 +102,7 @@ fn words_folded_from_several_senders_are_never_told_as_one_senders() {
     assert_eq!(tag(&Actor::Hub, &noted(Some(QUEUED_MIXED), &[&agent_of, &other_agent])), others);
     assert_eq!(tag(&agent_of, &noted(None, &[&agent_of, &other_agent])), others);
     // Even where a channel's note would stand in for a member's tag.
-    assert_eq!(sender_message_context(&owner(), &me, "x", Some("iMessage"), Some(&noted(None, &[&owner(), &agent_of])), &named).as_deref(), Some(several));
+    assert_eq!(sender_message_context(&owner(), &me, "x", Some("iMessage"), Some(&noted(None, &[&owner(), &agent_of])), &named, SentWhen::default()).as_deref(), Some(several));
     // One sender's folded steers, or a put-back of his alone, stay his.
     assert_eq!(tag(&owner(), &noted(Some(RESUMED_WITH_QUEUED), &[&owner()])), "[From Rowan (member)]");
     assert_eq!(tag(&owner(), &noted(None, &[])), "[From Rowan (member)]");
@@ -144,14 +144,14 @@ fn a_senders_names_are_read_only_as_the_told_thread_may_see_them() {
     // The member, by the name the record keeps.
     let names = sender_names(&w.store, &w.me.clone(), &w.talk).unwrap();
     assert_eq!(names.member.as_deref(), Some("The owner"));
-    assert_eq!(sender_message_context(&w.me.clone(), &w.talk, "Go", None, None, &names).as_deref(), Some("[From The owner (member)]"));
+    assert_eq!(sender_message_context(&w.me.clone(), &w.talk, "Go", None, None, &names, SentWhen::default()).as_deref(), Some("[From The owner (member)]"));
 
     // Another thread of the same project: its title and role.
     let peer = w.row(&w.peer);
     let role = w.store.find::<Role>(peer.role.as_ref().unwrap().as_str()).unwrap().unwrap().name;
     let names = sender_names(&w.store, &agent(&w.peer), &w.talk).unwrap();
     assert_eq!((names.thread_title.as_deref(), names.thread_role.as_deref()), (Some(peer.title.as_str()), Some(role.as_str())));
-    let said = sender_message_context(&agent(&w.peer), &w.talk, "Done", None, None, &names).unwrap();
+    let said = sender_message_context(&agent(&w.peer), &w.talk, "Done", None, None, &names, SentWhen::default()).unwrap();
     assert!(said.contains(&format!("\"{}\" ({role}, {})", peer.title, w.peer)), "{said}");
     // The thread itself is never looked up: it is the system's.
     assert_eq!(sender_names(&w.store, &agent(&w.talk), &w.talk).unwrap(), SenderNames::default());
@@ -165,7 +165,7 @@ fn a_senders_names_are_read_only_as_the_told_thread_may_see_them() {
     for (sender, title) in [(&hidden, "Hidden handoff"), (&audit, "Client A audit")] {
         let names = sender_names(&w.store, &agent(sender), &w.talk).unwrap();
         assert_eq!(names, SenderNames::default(), "{title} named across the compartment");
-        let said = sender_message_context(&agent(sender), &w.talk, "Psst", None, None, &names).unwrap();
+        let said = sender_message_context(&agent(sender), &w.talk, "Psst", None, None, &names, SentWhen::default()).unwrap();
         assert_eq!(said, format!("[From agent thread {sender} \u{2014} this message is from another agent, not the member.]"));
         assert!(!said.contains(title), "{said}");
     }

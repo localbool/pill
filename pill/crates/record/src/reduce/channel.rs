@@ -1980,6 +1980,8 @@ fn deliver(
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     let mut message = message;
     // The member's own word on his line carries his direct instruction; a
@@ -4083,6 +4085,8 @@ mod tests {
             local_key: false,
             attached: None,
             opened_file: false,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
         }
     }
 

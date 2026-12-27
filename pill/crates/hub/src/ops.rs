@@ -1674,7 +1674,7 @@ mod tests {
         let settling = waits.clone();
         let asker = thread.clone();
         let watch = waits.watch_op(&thread, "q1");
-        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, turn: None, routine: None };
+        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, at: 5, turn: None, routine: None };
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert!(settling.settle_op(&asker, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback)), "watched: taken");
@@ -1890,7 +1890,7 @@ mod tests {
         let into = handed.clone();
         ops.peer_waits.set_fallback(move |fallback| into.lock().unwrap().push(fallback));
         let watch = ops.peer_waits.watch_op(&thread, "q1");
-        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, turn: None, routine: None };
+        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, at: 5, turn: None, routine: None };
         assert!(ops.peer_waits.settle_op(&thread, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback.clone())));
         let mut handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None, trouble: None }))];
         ops.give_up(&thread, "c1");
@@ -1913,7 +1913,7 @@ mod tests {
         let into = handed.clone();
         ops.peer_waits.set_fallback(move |fallback| into.lock().unwrap().push(fallback));
         let watch = ops.peer_waits.watch_op(&thread, "q1");
-        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, turn: None, routine: None };
+        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, at: 5, turn: None, routine: None };
         assert!(ops.peer_waits.settle_op(&thread, "q1", PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }, Some(fallback.clone())));
         let handles = vec![Handle::Peer(Box::new(PeerOp { question: "q1".into(), watch, peer: None, asked_at: None, trouble: None }))];
         let Handle::Peer(peer) = &handles[0] else { unreachable!() };

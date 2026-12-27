@@ -105,6 +105,8 @@ pub struct PeerFallback {
     pub text: String,
     /// The record's event the outcome came in, for the steer's id.
     pub seq: u64,
+    /// When that event was: when the answer was sent, as its steer says.
+    pub at: pill_proto::Millis,
     /// The asking turn it goes into, while that runs.
     pub turn: Option<String>,
     /// The routine whose run the answer was given on (invariant 9): the
@@ -800,7 +802,7 @@ mod tests {
     }
 
     fn fallback(question: &str) -> PeerFallback {
-        PeerFallback { asker: thread(1), question: question.into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 7, turn: Some("turn-1".into()), routine: None }
+        PeerFallback { asker: thread(1), question: question.into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 7, at: 5, turn: Some("turn-1".into()), routine: None }
     }
 
     /// Every fallback the runner is handed, in order.

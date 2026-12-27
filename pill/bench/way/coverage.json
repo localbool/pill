@@ -4320,6 +4320,12 @@
         "A1.thread.queued-edit"
       ]
     },
+    "thread_queued_clear": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Cancels several queued messages at once, by id or by when they were queued; the frozen v1.1 scenarios cover the same queue through `thread_queued_cancel`."
+    },
     "thread_queued_edit": {
       "kind": "command",
       "core": null,
@@ -4327,6 +4333,12 @@
       "scenarios": [
         "A1.thread.queued-edit"
       ]
+    },
+    "thread_queued_list": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Pages through what waits in a thread's queue; the frozen v1.1 scenarios read a queue through `record_rows`, and a probe comes with the next scenario set."
     },
     "thread_queued_move": {
       "kind": "command",

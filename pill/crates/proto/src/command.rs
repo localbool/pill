@@ -4484,6 +4484,23 @@ pub struct QueuedOne {
     pub message: String,
 }
 
+/// Several queued messages cancelled at once: those `messages` names, those
+/// queued by `before_at`, or, given both, those that are both. One of the two
+/// is needed, so a queue is never emptied by a call that names nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QueuedClear {
+    pub thread: ThreadId,
+    /// Their ids (`thread_queued_list`). One no longer queued is passed over.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
+    /// Those queued at or before this time (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_at: Option<Millis>,
+    /// Why, in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A thread's integration setup step the hub ran at once, as the member,
 /// on his direct instruction its turn carried (`way_in`): the record keeps
 /// its `setting.changed` line, as for any setting applied so.
@@ -4582,6 +4599,18 @@ pub struct SteerFolded {
     /// ([`crate::QueuedMessage::opened_file`]): put back, it still does.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
     pub opened_file: bool,
+    /// The messages a turn took with it as it started
+    /// ([`crate::QueuedMessage::coalesced_ids`]), for one put back.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_ids: Vec<String>,
+    /// Who sent those it holds ([`crate::QueuedMessage::coalesced_from`]),
+    /// for one put back: several senders' words stay said as several's.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_from: Vec<Actor>,
+    /// When another thread sent it (the first of several), which its turn is
+    /// told whenever it is taken. None from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Millis>,
 }
 
 impl SteerFolded {
@@ -4611,6 +4640,9 @@ impl SteerFolded {
             local_key: false,
             attached: None,
             opened_file: false,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
+            sent_at: None,
         }
     }
 }
@@ -8384,7 +8416,7 @@ commands! {
     "harness.update" => HarnessUpdate(HarnessUpdateChange), Member, None, "Update a harness's CLI on one machine to its newest release, or call its update off: the workspace's owner alone. A thread sends it through `harness_updates`, which reads how it stands and checks for a release too.";
 
     "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq): told as data.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
-    "thread.send" => ThreadSend(ThreadText), Anyone, None, "Send a message to a thread; it waits in the thread's pending list until delivered. `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until it is delivered. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
+    "thread.send" => ThreadSend(ThreadText), Anyone, None, "Queue a message for a thread's next turn (`thread_steer` enters a running one). `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until the thread's next turn takes it, never put into one that runs (`thread.steer` does that): consecutive messages other threads sent, alike in where they run and whose word they carry, are taken together by one turn, oldest first, each under its sender and when it was sent. The answer says how the thread stands and how many wait. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
     "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record `refs` (`[{kind,id}]`, never files), view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, notice, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
     "thread.steer" => ThreadSteer(ThreadText), Anyone, None, "Send a message into the turn that is running, without stopping what it does. Refused when no turn runs: send it instead. Its `mentions`, and a kept file named in its words, are those of `thread.send`.";
     "thread.interrupt" => ThreadInterrupt(OnThread), Anyone, None, "Stop a thread's turn and everything it started; the thread stays warm. A turn only wanted or waiting for room is dropped at once.";
@@ -8412,6 +8444,7 @@ commands! {
     "thread.queued_edit" => ThreadQueuedEdit(QueuedEdit), Anyone, None, "Edit a message that is queued to be sent.";
     "thread.queued_move" => ThreadQueuedMove(QueuedMove), Anyone, None, "Move a queued message to another place in line.";
     "thread.queued_cancel" => ThreadQueuedCancel(QueuedOne), Anyone, None, "Cancel a message that is queued to be sent.";
+    "thread.queued_clear" => ThreadQueuedClear(QueuedClear), Anyone, None, "Cancel several queued messages at once: those `messages` names, those queued by `before_at`, or both together (one is needed). Never the one a running turn is taking. A thread clears its own queue or one it manages; elsewhere, only messages it sent. Read them first with `thread_queued_list`.";
     "thread.archive" => ThreadArchive(OnThread), Anyone, None, "Archive a thread: kept, back with `thread_unarchive` (`thread_remove` is for good). Its claims, board schedules, watches and open asks end; unarchiving does not bring those back.";
     "thread.unarchive" => ThreadUnarchive(OnThread), Member, None, "Bring an archived thread back, asleep: it takes messages again. Refused while its project is archived.";
     "thread.remove" => ThreadRemove(ThreadRemove), Member, None, "Remove a thread for good, with what it holds (messages, asks, wakes, claims, helpers); running turns stop, log stays. To keep it: `thread_archive`. Ask the owner first (`ask_raise`) unless just confirmed.";
@@ -10236,6 +10269,7 @@ mod tests {
                     "queued_edit",
                     "queued_move",
                     "queued_cancel",
+                    "queued_clear",
                     "archive",
                     "unarchive",
                     "remove",
@@ -10576,7 +10610,8 @@ mod tests {
         // `sidebar_page.badge_set` (+1, a View's status badge).
         // `node.spotlight_configure` and `node.spotlight_refresh` (+2, a
         // Mac's Spotlight exclusions).
-        assert_eq!(wanted.len(), 483);
+        // `thread.queued_clear` (+1, several queued messages cancelled at once).
+        assert_eq!(wanted.len(), 484);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

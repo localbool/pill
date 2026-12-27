@@ -413,6 +413,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::ThreadQueuedEdit(a) => run::queued_edit(ctx, a),
         C::ThreadQueuedMove(a) => run::queued_move(ctx, a),
         C::ThreadQueuedCancel(a) => run::queued_cancel(ctx, a),
+        C::ThreadQueuedClear(a) => run::queued_clear(ctx, a),
         C::ThreadArchive(a) => run::thread_archive(ctx, a),
         C::ThreadUnarchive(a) => run::thread_unarchive(ctx, a),
         C::ThreadsSettleIdle(a) => auto_settle::settle_idle(ctx, a),

@@ -523,6 +523,8 @@ fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> 
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;

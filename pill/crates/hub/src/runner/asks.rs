@@ -699,7 +699,7 @@ impl Runner {
         // A contact's conversation's question is queued, never steered
         // (the record holds it so): one steered here is never a contact's.
         let context = peer_questions_note(std::slice::from_ref(&asked), Some(question), &[]);
-        let order = Order::Steer { id: question.to_owned(), thread, by: Actor::Thread { thread: from }, text, mentions: Vec::new(), context, ephemeral: true, channel: ChannelSteer { attached: Some(false), ..ChannelSteer::default() }, signal: None };
+        let order = Order::Steer { id: question.to_owned(), thread, by: Actor::Thread { thread: from }, text, mentions: Vec::new(), context, ephemeral: true, channel: ChannelSteer { attached: Some(false), sent_at: Some(at).filter(|at| *at > 0), ..ChannelSteer::default() }, signal: None };
         self.on_order(turn, order).await;
     }
 
@@ -748,7 +748,7 @@ impl Runner {
         let steers = !queued && !blocking && !self_cancelled;
         // What came back, as steered here or handed back by a dropped
         // `op_wait` ([`Runner::peer_fallback`]): the same steer either way.
-        let came = peer_back(&thread, answered, seq, detail);
+        let came = peer_back(&thread, answered, seq, at, detail);
         let fallback = steers.then(|| came.clone());
         // One the record queued for the asker is kept marked so: the
         // `op_wait` that takes it lets that message go. With the turn that
@@ -796,11 +796,11 @@ impl Runner {
 }
 
 /// What came back for a peer question `thread` asked, as the record's event
-/// (`seq`, `detail`) says it: what the runner steers into the asking turn,
+/// (`seq`, `at`, `detail`) says it: what the runner steers into the asking turn,
 /// or hands an `op_wait` to take in its place. An answer given on a
 /// routine's run's doing keeps that run's mark (invariant 9), however it
 /// is steered.
-fn peer_back(thread: &ThreadId, answered: bool, seq: u64, detail: &serde_json::Value) -> crate::peer_waits::PeerFallback {
+fn peer_back(thread: &ThreadId, answered: bool, seq: u64, at: Millis, detail: &serde_json::Value) -> crate::peer_waits::PeerFallback {
     crate::peer_waits::PeerFallback {
         asker: thread.clone(),
         question: detail["question"].as_str().unwrap_or_default().to_owned(),
@@ -808,6 +808,7 @@ fn peer_back(thread: &ThreadId, answered: bool, seq: u64, detail: &serde_json::V
         answered,
         text: detail["text"].as_str().unwrap_or_default().to_owned(),
         seq,
+        at,
         turn: detail["turn"].as_str().map(str::to_owned),
         routine: ChannelSteer::routine_of(detail),
     }
@@ -819,11 +820,11 @@ fn peer_back(thread: &ThreadId, answered: bool, seq: u64, detail: &serde_json::V
 /// either way, and so does the message it is folded back as should it
 /// miss the turn. None when who answered is no thread.
 fn peer_steer(back: crate::peer_waits::PeerFallback) -> Option<(Option<String>, Order)> {
-    let crate::peer_waits::PeerFallback { asker, question, by, answered, text, seq, turn, routine } = back;
+    let crate::peer_waits::PeerFallback { asker, question, by, answered, text, seq, at, turn, routine } = back;
     let from = ThreadId::parse(&by).ok()?;
     let text = peer_answer_text(&question, &by, answered, &text);
     // The hub's framing of a peer's answer: never written by `thread.send_attached`.
-    let channel = ChannelSteer { routine, attached: Some(false), ..ChannelSteer::default() };
+    let channel = ChannelSteer { routine, attached: Some(false), sent_at: Some(at).filter(|at| *at > 0), ..ChannelSteer::default() };
     let order = Order::Steer { id: format!("peer:{question}:{seq}"), thread: asker, by: Actor::Thread { thread: from }, text, mentions: Vec::new(), context: None, ephemeral: false, channel, signal: None };
     Some((turn, order))
 }
@@ -1234,7 +1235,7 @@ mod tests {
             if let Some(routine) = &mark {
                 detail["routine"] = serde_json::json!(routine.to_string());
             }
-            let came = peer_back(&asker, true, 9, &detail);
+            let came = peer_back(&asker, true, 9, NOW, &detail);
             assert_eq!(came.routine, mark, "read off the event");
             // Taken by an `op_wait`, dropped before it answered: handed back.
             let waits = Arc::new(PeerWaits::default());
@@ -1253,12 +1254,13 @@ mod tests {
                 assert_eq!((id.as_str(), &thread, turn.as_deref(), ephemeral), ("peer:q1:9", &asker, Some("turn-1"), false), "{path}");
                 assert_eq!(by, Actor::Thread { thread: ThreadId::parse(peer).unwrap() }, "{path}");
                 assert_eq!(channel.routine, mark, "{path}: steered as the routine's run's (or none's)");
+                assert_eq!(channel.sent_at, Some(NOW), "{path}: told as sent when it was answered");
                 let folded = channel.message(&id, &text, &by, NOW, Vec::new());
                 assert_eq!(folded.from_routine, mark, "{path}: folded back, still the run's (or none's)");
             }
         }
         // Answered by no thread: nothing to steer, either way.
-        let nobody = peer_back(&asker, false, 3, &serde_json::json!({ "question": "q2", "by": "", "text": "gone" }));
+        let nobody = peer_back(&asker, false, 3, NOW, &serde_json::json!({ "question": "q2", "by": "", "text": "gone" }));
         assert!(peer_steer(nobody).is_none());
     }
 }

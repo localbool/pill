@@ -871,7 +871,10 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // never core, listed by a hub that offers them alone).
     // 225 since a View's status badge (`sidebar_page_badge_set`; deferred,
     // never core, listed by a hub that offers `sidebar_view_badges` alone).
-    assert!(worker.len() <= 225, "{} worker tools", worker.len());
+    // 227 since a queue's `thread_queued_list` (a read) and
+    // `thread_queued_clear` (held by the record as `thread_queued_cancel`
+    // is) are a worker's; deferred, never core.
+    assert!(worker.len() <= 227, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1422,9 +1425,19 @@ mod ceilings {
     // 613_632 B (`job_01MASH3S7Q5ZDD3ZN48T0V1HDV`), each ceiling to the next
     // 500 B: 232_500 -> 233_000, 239_000 -> 240_000, 392_000 -> 394_000,
     // 567_000 -> 569_000, 612_000 -> 614_000.
-    pub const WORKER_BYTES: usize = 233_000;
-    pub const WRITER_TOOLS: usize = 232;
-    pub const WRITER_BYTES: usize = 240_000;
+    // `thread_queued_list` and `thread_queued_clear` (+2 to every tier through
+    // `WORKER_TOOLS` and the Hive's `thread_` prefix; deferred, never core):
+    // worker 227, writer 234, Hive 357, home 523, owner 604. Measured as sent
+    // over main `de65e69f` (`job_01MAVTQF7SJ2DV9A5A0KJ4AVV0`): worker
+    // 231_246 B, writer 238_095 B, Hive 391_407 B, home 541_478 B, owner
+    // 617_136 B, each ceiling to the next 500 B. All but the owner's come
+    // down, main having cut its lists since they were last set (no `project`
+    // on a project thread's board and wiki tools, no board tools for Home):
+    // 233_000 -> 231_500, 240_000 -> 238_500, 394_000 -> 391_500,
+    // 570_500 -> 541_500, 615_500 -> 617_500.
+    pub const WORKER_BYTES: usize = 231_500;
+    pub const WRITER_TOOLS: usize = 234;
+    pub const WRITER_BYTES: usize = 238_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1480,8 +1493,9 @@ mod ceilings {
     // measured 391_859 B (`job_01MAS7M0QDX4DTX7X0Y07WHBWB`); ceiling rises to
     // the next 500 B (389_500 -> 392_000). No worker or writer has them.
     // A View's status badge (+1, see the worker's note): Hive 355.
-    pub const HIVE_TOOLS: usize = 355;
-    pub const HIVE_BYTES: usize = 394_000;
+    // A queue's two tools (+2, see the worker's note): Hive 357.
+    pub const HIVE_TOOLS: usize = 357;
+    pub const HIVE_BYTES: usize = 392_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1648,10 +1662,12 @@ mod ceilings {
     // never core): home 559, owner 602. Measured with them on main
     // `7afd3ad918`: home 570_339 B, owner 615_024 B, each to the next 500 B
     // (569_500 -> 570_500, 614_000 -> 615_500).
-    pub const HOME_TOOLS: usize = 559;
-    pub const HOME_BYTES: usize = 570_500;
-    pub const OWNER_TOOLS: usize = 602;
-    pub const OWNER_BYTES: usize = 615_500;
+    // A queue's two tools (+2, see the worker's note): owner 604; home 523 as
+    // counted, without the board tools it is no longer offered.
+    pub const HOME_TOOLS: usize = 523;
+    pub const HOME_BYTES: usize = 542_000;
+    pub const OWNER_TOOLS: usize = 604;
+    pub const OWNER_BYTES: usize = 617_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

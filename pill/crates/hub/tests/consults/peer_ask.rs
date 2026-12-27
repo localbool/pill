@@ -362,6 +362,106 @@ async fn an_agents_message_is_told_as_the_agents_and_the_members_as_his() {
     assert!(!woke.message.context.as_deref().unwrap_or_default().contains("(member)]"), "never the member's");
 }
 
+impl Peers {
+    /// `from` sends `to` a message with `thread_send`: what it is answered.
+    async fn send(&mut self, from: &ThreadId, to: &ThreadId, text: &str) -> Value {
+        let call = self.call(from, "thread_send", json!({ "thread": to, "text": text })).await;
+        self.answer_of(&call, QUICK).await["output"].clone()
+    }
+}
+
+/// The updates other threads send while a turn runs are the next turn's all
+/// at once: in order, each with when it was sent, said to be several
+/// threads'. The sender hears that they wait; a steer into the running turn
+/// says what waits behind it, and so does another thread's question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn updates_sent_to_a_busy_thread_are_one_turns_and_a_steer_says_they_wait() {
+    let mut p = Peers::open("peer-queue-together").await;
+    let (asker, peer) = (p.asker.clone(), p.peer.clone());
+    let third = thread_id(&p.client.created("thread.create", json!({ "title": "Third", "harness": "a-harness" })));
+    p.run(&peer, "Work on the parser").await;
+    p.run(&asker, "Plan the release").await;
+    p.run(&third, "Review it").await;
+
+    // Nothing waits: a steer says nothing of a queue.
+    p.client.done("thread.steer", json!({ "thread": peer, "text": "Mind the tests" }));
+    let steer = p.node.steer_of(&peer, "Mind the tests").await;
+    assert!(!steer.message.context.as_deref().unwrap_or_default().contains("unread queued"), "{:?}", steer.message.context);
+
+    let first = p.send(&asker, &peer, "Start with the lexer").await;
+    assert_eq!((&first["kind"], &first["thread_state"], &first["waiting"]), (&json!("message_queued"), &json!("running"), &json!(1)), "{first}");
+    assert!(first["note"].as_str().unwrap().contains("`thread_steer`"), "{first}");
+    p.send(&third, &peer, "The lexer is approved").await;
+    let last = p.send(&asker, &peer, "Then stop there").await;
+    assert_eq!(last["waiting"], json!(3), "{last}");
+
+    // A steer jumps ahead of them, and says so; so does a question.
+    p.client.done("thread.steer", json!({ "thread": peer, "text": "Use March" }));
+    let steer = p.node.steer_of(&peer, "Use March").await;
+    let context = steer.message.context.clone().unwrap();
+    assert!(context.contains("[3 unread queued messages wait for this thread, sent ") && context.contains("- \"Asker\": Then stop there\n- \"Third\": The lexer is approved"), "{context}");
+    assert!(context.ends_with("(member)]"), "who wrote it stays last: {context}");
+    assert_eq!(steer.message.text, "Use March", "its words as written");
+    let (_, question) = p.ask(json!({ "text": "Is it done?" })).await;
+    let asked = p.node.steer_of(&peer, "Is it done?").await;
+    let context = asked.message.context.clone().unwrap();
+    assert!(context.contains("[3 unread queued messages"), "{context}");
+    told_from_agent(Some(&context), "Asker", &asker);
+    assert!(context.rsplit("\n\n").next().unwrap().contains(" \u{b7} sent 20"), "{context}");
+    p.answer(&question, "Nearly").await;
+
+    // It reads them itself, a page at a time.
+    let call = p.call(&peer, "thread_queued_list", json!({ "limit": 2 })).await;
+    let page = p.answer_of(&call, QUICK).await;
+    assert_eq!((&page["thread"], &page["total"], &page["returned"], &page["next_offset"]), (&json!(peer), &json!(3), &json!(2), &json!(2)), "{page}");
+    assert_eq!(page["messages"][0]["text_preview"], "Start with the lexer", "{page}");
+    assert_eq!(page["messages"][0]["by"]["thread"], json!(asker), "{page}");
+
+    p.end_into_next(&peer).await;
+    let next = p.node.turn_of(&peer).await;
+    let text = &next.message.text;
+    assert!(text.starts_with("[Combined 3 queued updates from 2 agent threads "), "{text}");
+    let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words}: {text}"));
+    assert!(at("Start with the lexer") < at("The lexer is approved") && at("The lexer is approved") < at("Then stop there"), "{text}");
+    let context = next.message.context.clone().unwrap();
+    assert!(context.ends_with("[Combined 3 queued updates from multiple agent threads \u{2014} none of these messages are from the member.]"), "{context}");
+    assert!(!context.contains("unread queued"), "nothing is left waiting: {context}");
+    p.begin(&peer, &next).await;
+    p.end(&peer).await;
+    let (row, _) = p.client.thread(peer.as_str());
+    assert_eq!(row["queued"], json!([]), "none left to run again: {row}");
+}
+
+/// A turn that leaves messages waiting behind the one it takes says so; one
+/// alone says when it was sent. A thread clears several at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_says_what_waits_behind_it_and_a_thread_clears_it() {
+    let mut p = Peers::open("peer-queue-behind").await;
+    let (asker, peer) = (p.asker.clone(), p.peer.clone());
+    p.run(&peer, "Work on the parser").await;
+    p.run(&asker, "Plan the release").await;
+    p.send(&asker, &peer, "Drop the old lexer").await;
+    p.client.done("thread.send", json!({ "thread": peer, "text": "Then write the notes" }));
+    p.send(&asker, &peer, "And tag it").await;
+    p.end_into_next(&peer).await;
+
+    let next = p.node.turn_of(&peer).await;
+    assert_eq!(next.message.text, "Drop the old lexer", "alone, as written");
+    let context = next.message.context.clone().unwrap();
+    assert!(context.contains("[2 unread queued messages wait") && context.contains("- \"Asker\": And tag it\n- the member: Then write the notes"), "{context}");
+    let tag = context.rsplit("\n\n").next().unwrap();
+    assert!(tag.starts_with(&format!("[From agent thread \"Asker\" ({asker}) \u{b7} sent 20")), "{context}");
+    p.begin(&peer, &next).await;
+
+    // The sender takes back its own; the thread, all of its queue.
+    let late = now_ms() + 60_000;
+    let call = p.call(&asker, "thread_queued_clear", json!({ "thread": peer, "before_at": late })).await;
+    let cleared = p.answer_of(&call, QUICK).await;
+    assert_eq!((&cleared["output"]["kind"], &cleared["output"]["cleared"]), (&json!("queued_cleared"), &json!(2)), "a Home thread manages any it sees: {cleared}");
+    let (row, _) = p.client.thread(peer.as_str());
+    assert_eq!(row["queued"], json!([]), "{row}");
+}
+
 /// 3. A blocking question holds the asking call until the answer, which the
 /// call returns; the answer is not steered into the turn as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

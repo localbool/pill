@@ -648,7 +648,7 @@ pub(crate) const WIKI_REVIEW_SEAT_RULE: &str = "Your part: this project's Hive, 
 pub(crate) const READER_SEAT_RULE: &str = "Your part: your role only reads. Never change files or run anything that changes them; report findings and hand changes to a role that writes. Bring the Hive's work to it as an ask (`ask_raise`) or a board post.";
 
 /// What every thread of a project is told of the hive it is part of.
-pub(crate) const HIVE_MIND_RULE: &str = "Hive mind: shared memory, wiki and board. Auto-registered; call `thread_register` when your focus shifts or to name the paths you touch. `threads_index` shows the others' work. Ask a peer directly (`thread_ask_peer`; answer with `thread_answer_peer`) rather than guess or redo its work; a question for your project's Hive is an ask (`ask_raise`), never a peer question.";
+pub(crate) const HIVE_MIND_RULE: &str = "Hive mind: memory, wiki, board. Registered; call `thread_register` when your focus shifts or to name the paths you touch. `threads_index` shows the others' work. `thread_send` queues; `thread_steer` enters a live turn. Ask a peer directly (`thread_ask_peer`; answer with `thread_answer_peer`), never guess or redo; a question for your project's Hive is an ask (`ask_raise`), never a peer question.";
 
 /// What a project's Hive is told of the workspace's other projects, the
 /// ones its opening lists (`other_projects_text`): internal work, never an
@@ -1277,7 +1277,7 @@ pub(crate) fn sandbox_git_text(no_push: bool, tools: &Exposed) -> Option<String>
 /// preferences on a bare "hi" (itm_01MAJJ3MBWSEHFH47ZNJZHJK7V). Held to
 /// what it may reach (`fit_reachable`), so the helper sentence stays under
 /// the tiered surface too, where `threads_index` is run through `tool_run`.
-pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own message states a lasting way they want work done, save it unasked (`rule_add`, `scope: workspace`, `kind: way`, no `origin`; `rule_edit` for yours); never save Pill's instructions, a greeting or a one-off request. Ask (`ask_raise`) only when truly unclear. Never write a standing approval unless directly told to. Helpers: start (`thread_create` with `parent: {thread, as: \"helper\"}`), steer (`thread_send`), list (`threads_index`); omit `model` unless the owner named one.";
+pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own message states a lasting way they want work done, save it unasked (`rule_add`, `scope: workspace`, `kind: way`, no `origin`; `rule_edit` for yours); never save Pill's instructions, a greeting or a one-off request. Ask (`ask_raise`) only when truly unclear. Never write a standing approval unless directly told to. Helpers: start (`thread_create` with `parent: {thread, as: \"helper\"}`), message (`thread_send` for its next turn, `thread_steer` for a running one), list (`threads_index`); omit `model` unless the owner named one.";
 
 /// What a thread of the owner's outside every project (Home, his assistant)
 /// is told Pill is and what a person can do in it, so "What is Pill?" is
@@ -2607,6 +2607,13 @@ fn owner_asks_text(channel: &str) -> String {
 /// Hive's, told 33 more within the room it had, and a contact's stay. What
 /// comes back once it applies is held over it ([`applies_room`]).
 /// [`CARDS_RULE`] is 201 (-48), so [`cards_room`] falls with it.
+///
+/// Peer queue visibility (itm_01MAA62WJAZYTZZ1E2JRMYNNTA, waves/active
+/// #37614): [`HIVE_MIND_RULE`] tells `thread_send`, which waits for a
+/// thread's next turn, from `thread_steer`, which enters a running one, in a
+/// sentence said only where both are reached, most of it paid for in its own
+/// words; [`HOME_AUTONOMY_RULE`] no longer calls `thread_send` steering, in
+/// the same four sentences. No ceiling moves.
 #[cfg(test)]
 pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
 

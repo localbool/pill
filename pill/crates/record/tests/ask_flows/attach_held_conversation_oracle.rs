@@ -114,7 +114,7 @@ fn read_alike(w: &mut World, by: &Actor, to: &ThreadId, kind: RefKind, held: &st
 fn resolves(w: &mut World, by: &Actor, to: &ThreadId, kind: RefKind, id: &str, title: &str, what: &str) {
     let before = queued(w, to);
     let sent = w.send(by.clone(), carrying(to, kind, id)).unwrap_or_else(|why| panic!("{what}: {why}"));
-    assert!(matches!(sent.output, Output::Done), "{what}: {:?}", sent.output);
+    assert!(matches!(sent.output, Output::MessageQueued { .. }), "{what}: {:?}", sent.output);
     let row = w.store.find::<Thread>(to.as_str()).unwrap().expect("the thread is there");
     assert_eq!(row.queued.len(), before + 1, "{what}: nothing was queued");
     let said = serde_json::to_string(&row.queued.last()).unwrap();

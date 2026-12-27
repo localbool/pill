@@ -1653,6 +1653,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "reply.formats" => built_on_heap(|| answer_reply_formats(sight, name, args)),
         "thread.changes" => built_on_heap(|| answer_thread_changes(record, with, sight, actor, name, args)),
         "thread.rewind_preview" => built_on_heap(|| answer_thread_rewind_preview(record, with, sight, actor, name, args)),
+        "thread.queued_list" => built_on_heap(|| answer_thread_queued_list(record, sight, name, args)),
         "items.closed" => built_on_heap(|| answer_items_closed(record, sight, name, args)),
         "page.read" => built_on_heap(|| answer_page_read(record, with, sight, name, args)),
         "channel.location" => built_on_heap(|| answer_channel_location(record, with, actor, name, args)),
@@ -2155,6 +2156,119 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
         "skipped_large_files": files.skipped_large_files,
         "harness_rewind_mode": REWIND_HARNESS_MODE,
     }))
+}
+
+/// `thread.queued_list`, for [`read_seen_here`]: a page of what waits in the
+/// queue of a thread the caller sees, told of it what `record.rows` tells of
+/// the same row ([`Seer::see`]): no thread or routine it may not see is
+/// named as a sender. One it may not see reads as one that is not there.
+async fn answer_thread_queued_list(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::ThreadQueuedListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let thread = sight.thread_or_own(asked.thread.clone())?;
+    let id = thread.clone();
+    let agent = sight.thread.is_some();
+    let queued = record
+        .read_fast(move |store| {
+            let Some(mut row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+            row.queued = row.queued.into_iter().map(queued_by_word).collect();
+            let row = serde_json::to_value(row).unwrap_or(Value::Null);
+            let about = match agent {
+                true => About::beside(store, std::slice::from_ref(&row))?,
+                false => About::read_for(store, AboutNeeds::default())?,
+            };
+            let seen = Seer::new(&sight, &about).see(RowCollection::Threads, row);
+            Ok(seen.map(|mut row| match row.get_mut("queued").map(Value::take) {
+                Some(Value::Array(queued)) => queued,
+                _ => Vec::new(),
+            }))
+        })
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| format!("thread {thread} does not exist"))?;
+    Ok(queued_page(&thread, &queued, &asked, agent))
+}
+
+/// `message` listed as whose word it is ([`QueuedMessage::word`]), marked
+/// where it only tells that a file was opened: posted as the member's, that
+/// is the hub's, never listed as something he said.
+///
+/// [`QueuedMessage::word`]: pill_proto::QueuedMessage::word
+fn queued_by_word(message: pill_proto::QueuedMessage) -> pill_proto::QueuedMessage {
+    let by = message.word().clone();
+    pill_proto::QueuedMessage { by, ..message.taken() }
+}
+
+/// A page of `queued` (a thread's queue as its reader may be told it,
+/// oldest first), as [`answer_thread_queued_list`] answers it. A thread's
+/// page is held near [`AGENT_READ_BYTE_CAP`](crate::projection::AGENT_READ_BYTE_CAP):
+/// it stops before the message that would pass it (`next_offset` reads on),
+/// and a first one too long by itself is cut to fit (`truncated`), so
+/// reading on always ends.
+fn queued_page(thread: &ThreadId, queued: &[Value], asked: &pill_proto::reads::ThreadQueuedListArgs, agent: bool) -> Value {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
+    use pill_proto::reads::{QUEUED_LIST_DEFAULT, QUEUED_LIST_MOST, QUEUED_PREVIEW_DEFAULT, QUEUED_PREVIEW_MOST};
+    let limit = asked.limit.unwrap_or(QUEUED_LIST_DEFAULT).clamp(1, QUEUED_LIST_MOST) as usize;
+    let offset = asked.offset.unwrap_or(0) as usize;
+    let chars = match asked.preview_chars.unwrap_or(QUEUED_PREVIEW_DEFAULT) {
+        0 => usize::MAX,
+        chars => chars.min(QUEUED_PREVIEW_MOST) as usize,
+    };
+    let at_of = |m: &Value| m["at"].as_i64().unwrap_or(0);
+    let matched: Vec<&Value> = queued.iter().filter(|m| asked.since_at.is_none_or(|since| at_of(m) >= since) && asked.before_at.is_none_or(|before| at_of(m) <= before)).collect();
+    let told = |m: &Value, chars: usize| {
+        let text = m["text"].as_str().unwrap_or_default();
+        let cut = text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
+        let some = |key: &str| m[key].as_array().is_some_and(|list| !list.is_empty());
+        let mut entry = json!({
+            "id": m["id"],
+            "at": at_of(m),
+            "sent_utc": pill_record::utc_second(at_of(m)),
+            "by": m["by"],
+            "text_preview": &text[..cut],
+            "text_len": text.chars().count(),
+            "truncated": cut < text.len(),
+            "has_attachments": some("attachments"),
+            "has_target": m.get("execution_target").is_some_and(|target| !target.is_null()),
+            "coalesced_count": m["coalesced_ids"].as_array().map_or(0, Vec::len),
+        });
+        // Said only of the few that are.
+        if m["opened_file"] == true {
+            entry["opened_file"] = json!(true);
+        }
+        entry
+    };
+    let room = if agent { AGENT_READ_BYTE_CAP - NOTE_RESERVE } else { usize::MAX };
+    let mut messages: Vec<Value> = Vec::new();
+    let mut used = 0;
+    for m in matched.iter().skip(offset).take(limit) {
+        let mut entry = told(m, chars);
+        let mut size = json_bytes(&entry) + 1;
+        if used + size > room {
+            if !messages.is_empty() {
+                break;
+            }
+            // Halved until it fits: an escape is never cut in two.
+            let mut fits = chars.min(room);
+            while size > room && fits > 0 {
+                fits /= 2;
+                entry = told(m, fits);
+                size = json_bytes(&entry) + 1;
+            }
+        }
+        used += size;
+        messages.push(entry);
+    }
+    let next = offset.saturating_add(messages.len());
+    let more = next < matched.len();
+    json!({
+        "thread": thread,
+        "total": queued.len(),
+        "matched": matched.len(),
+        "returned": messages.len(),
+        "has_more": more,
+        "next_offset": more.then_some(next),
+        "messages": messages,
+    })
 }
 
 /// `items.closed`, for [`read_seen_here`].
@@ -11125,6 +11239,87 @@ mod thread_refs {
         let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
         let whole = outcome(json!(HIDDEN), json!(GHOST_BOOK));
         assert_eq!(Seer::new(&member, &about).see(RowCollection::Outcomes, whole.clone()), Some(whole));
+    }
+
+    /// A queue is read a page at a time, oldest first, each message by a
+    /// preview; a thread's page is held near the cap and always moves on,
+    /// a message too long for it by itself cut to fit.
+    #[test]
+    fn a_queue_is_read_a_page_at_a_time_within_the_cap() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+        use pill_proto::reads::ThreadQueuedListArgs as Asked;
+        let thread = ThreadId::parse(PEER).unwrap();
+        let message = |n: i64, text: &str| json!({ "id": format!("m{n}"), "text": text, "by": { "kind": "thread" }, "at": 1_798_298_325_000 + n * 1_000 });
+        let queue: Vec<Value> = (0..202).map(|n| message(n, &format!("Update {n}: {}", "caf\u{e9} ".repeat(100)))).collect();
+        let ids = |page: &Value| page["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+        let first = queued_page(&thread, &queue, &Asked::default(), false);
+        assert_eq!((first["total"].as_u64(), first["matched"].as_u64(), first["returned"].as_u64(), first["next_offset"].as_u64()), (Some(202), Some(202), Some(20), Some(20)));
+        let one = &first["messages"][0];
+        assert_eq!((one["sent_utc"].as_str(), one["truncated"].as_bool(), one["text_len"].as_u64()), (Some("2026-12-26 15:18:45Z"), Some(true), Some(510)));
+        assert_eq!(one["text_preview"].as_str().unwrap().chars().count(), 240);
+        assert_eq!((&one["has_attachments"], &one["has_target"], &one["coalesced_count"]), (&json!(false), &json!(false), &json!(0)));
+        // By time, both ends in it.
+        let at = |n: i64| Some(1_798_298_325_000 + n * 1_000);
+        let some = queued_page(&thread, &queue, &Asked { since_at: at(3), before_at: at(5), ..Asked::default() }, false);
+        assert_eq!((ids(&some), &some["has_more"], &some["next_offset"]), (vec!["m3".into(), "m4".into(), "m5".into()], &json!(false), &Value::Null));
+        // Bounds: at most 100 a page and 4000 characters; 0 is all of it.
+        assert_eq!(queued_page(&thread, &queue, &Asked { limit: Some(5_000), ..Asked::default() }, false)["returned"], json!(100));
+        assert_eq!(queued_page(&thread, &[message(1, &"x".repeat(9_000))], &Asked { preview_chars: Some(9_000), ..Asked::default() }, false)["messages"][0]["text_preview"].as_str().unwrap().len(), 4_000);
+        assert_eq!(queued_page(&thread, &queue, &Asked { preview_chars: Some(0), limit: Some(1), ..Asked::default() }, false)["messages"][0]["truncated"], json!(false));
+
+        // A thread reads on to the end, every message once, no page over.
+        for chars in [None, Some(0), Some(10)] {
+            let (mut seen, mut offset) = (Vec::new(), 0);
+            loop {
+                let page = queued_page(&thread, &queue, &Asked { offset: Some(offset), limit: Some(100), preview_chars: chars, ..Asked::default() }, true);
+                assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} bytes", json_bytes(&page));
+                seen.extend(ids(&page));
+                match page["next_offset"].as_u64() {
+                    Some(next) => offset = next as u32,
+                    None => break,
+                }
+            }
+            assert_eq!(seen, queue.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), "{chars:?}");
+        }
+        let long = [message(1, &"\"\n".repeat(20_000)), message(2, "After it")];
+        let page = queued_page(&thread, &long, &Asked { preview_chars: Some(0), ..Asked::default() }, true);
+        assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP && page["messages"][0]["truncated"] == true && !page["messages"][0]["text_preview"].as_str().unwrap().is_empty(), "{page}");
+        assert_eq!(page["messages"][0]["text_len"], json!(40_000), "said how much was cut: {page}");
+        // Past the end: nothing, and nothing more.
+        let past = queued_page(&thread, &queue, &Asked { offset: Some(500), ..Asked::default() }, true);
+        assert_eq!((&past["returned"], &past["has_more"]), (&json!(0), &json!(false)));
+    }
+
+    /// The word that a file of the member's was opened is listed as the
+    /// hub's, and marked, though it is posted as his (one a record queued
+    /// before it was marked, by its id); his own message stays his.
+    #[test]
+    fn an_opened_files_word_is_listed_as_the_hubs() {
+        let his = json!({ "kind": "member", "member": "mem_01JD0000000000000000000001" });
+        let queue = [
+            json!({ "id": "m1", "text": "Go", "by": his, "at": 1 }),
+            json!({ "id": "m2", "text": "The file was opened.", "by": his, "at": 2, "opened_file": true }),
+            json!({ "id": format!("{}r:t1:0", pill_proto::OPENED_FILE), "text": "The file was opened.", "by": his, "at": 3 }),
+            json!({ "id": "m4", "text": "Their file was opened.", "by": { "kind": "outside", "name": "Ana" }, "at": 4, "opened_file": true }),
+        ]
+        .map(|m| serde_json::to_value(queued_by_word(serde_json::from_value(m).unwrap())).unwrap());
+        let page = queued_page(&ThreadId::parse(PEER).unwrap(), &queue, &Default::default(), true);
+        let told: Vec<(&Value, Option<&Value>)> = page["messages"].as_array().unwrap().iter().map(|m| (&m["by"]["kind"], m.get("opened_file"))).collect();
+        let (hub, member, outside, yes) = (json!("hub"), json!("member"), json!("outside"), json!(true));
+        assert_eq!(told, [(&member, None), (&hub, Some(&yes)), (&hub, Some(&yes)), (&outside, Some(&yes))], "{page}");
+    }
+
+    /// Who sent the messages a queued one holds is told as who sent it is:
+    /// a thread its reader does not see by no id.
+    #[test]
+    fn who_sent_what_a_queued_message_holds_is_named_only_as_seen() {
+        let about = about();
+        let sight = sight(&[ME, PEER]);
+        let row = json!({ "id": PEER, "title": "Seen", "queued": [{ "id": "q1", "text": "go", "by": { "kind": "thread", "thread": ME }, "at": 1, "coalesced_ids": ["q2"], "coalesced_from": [{ "kind": "thread", "thread": ME }, { "kind": "thread", "thread": HIDDEN }] }] });
+        let told = Seer::new(&sight, &about).see(RowCollection::Threads, row).expect("the peer is seen");
+        assert!(!told.to_string().contains(HIDDEN), "{told}");
+        assert_eq!(told["queued"][0]["coalesced_from"], json!([{ "kind": "thread", "thread": ME }, { "kind": "thread" }]));
     }
 
     /// A thread row seen names the place it runs on only where that place

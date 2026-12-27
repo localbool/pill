@@ -1580,6 +1580,52 @@ pub(super) fn folded_tag(by: &Actor, noted: &Steered) -> String {
     }
 }
 
+/// A wait this long is said beside when a message was sent
+/// ([`SentWhen::said`]).
+const DELAY_SAID_FROM_MS: Millis = 60_000;
+
+/// When another thread's message was sent, as it is handed over, and what
+/// it holds: what [`sender_message_context`] says of it beside its sender.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SentWhen {
+    /// When its sender sent it; none where that is not known, or where it
+    /// holds several messages, each of which says its own.
+    pub at: Option<Millis>,
+    /// Now, as it is handed to its turn.
+    pub now: Millis,
+    /// How many messages it holds that no one thread sent
+    /// (`QueuedMessage::coalesced_from`): 0 for any other.
+    pub several: usize,
+    /// How many threads sent those: 0 where `several` is.
+    pub senders: usize,
+}
+
+impl SentWhen {
+    /// Of a queued message, taken by a turn at `now`.
+    pub(crate) fn of(message: &QueuedMessage, now: Millis) -> SentWhen {
+        let (several, senders) = match message.coalesced_from.len() {
+            0 | 1 => (0, 0),
+            senders => (message.coalesced_ids.len() + 1, senders),
+        };
+        SentWhen { at: Some(message.at).filter(|at| *at > 0 && message.coalesced_ids.is_empty()), now, several, senders }
+    }
+
+    /// Of a steer sent at `at`, put into its turn at `now`.
+    pub(crate) fn steered(at: Option<Millis>, now: Millis) -> SentWhen {
+        SentWhen { at: at.filter(|at| *at > 0), now, several: 0, senders: 0 }
+    }
+
+    /// ` · sent 2026-12-26 15:18:45Z`, and from a minute on how long it
+    /// waited (`, queued 9h 34m ago`), so an order overtaken since is seen
+    /// for what it is. Nothing where when it was sent is not known.
+    fn said(&self) -> String {
+        let Some(at) = self.at else { return String::new() };
+        let waited = self.now.saturating_sub(at);
+        let late = if waited >= DELAY_SAID_FROM_MS { format!(", queued {} ago", waited_words(waited)) } else { String::new() };
+        format!(" \u{b7} sent {}{late}", pill_record::utc_second(at))
+    }
+}
+
 /// Who wrote a turn's message or a steer, as its agent is told right above
 /// its words (`TurnMessage.context`, never the transcript): the member by
 /// name, another agent's thread by its title, role and id, or the system by
@@ -1594,10 +1640,16 @@ pub(super) fn folded_tag(by: &Actor, noted: &Steered) -> String {
 /// the hub's, a routine's or a thread's carrying a channel to answer on is
 /// tagged as any other. `steered`: what was noted for the message
 /// ([`Runner::again_steered`]). `names`: as [`sender_names`] read them for
-/// the told thread, `target`.
-pub(crate) fn sender_message_context(by: &Actor, target: &ThreadId, text: &str, via: Option<&str>, steered: Option<&Steered>, names: &SenderNames) -> Option<String> {
-    if let Some(noted) = steered.filter(|noted| noted.folded.mixed()) {
+/// the told thread, `target`. `sent`: when another thread's was sent, and
+/// how many it holds where several threads' were taken together
+/// ([`SentWhen`]): then it is said to be several's, never the first's, and
+/// folded only once someone else's words joined theirs.
+pub(crate) fn sender_message_context(by: &Actor, target: &ThreadId, text: &str, via: Option<&str>, steered: Option<&Steered>, names: &SenderNames, sent: SentWhen) -> Option<String> {
+    if let Some(noted) = steered.filter(|noted| noted.folded.mixed() && noted.folded.senders.len() > sent.senders) {
         return Some(folded_tag(by, noted));
+    }
+    if sent.several > 1 {
+        return Some(format!("[Combined {} queued updates from multiple agent threads \u{2014} none of these messages are from the member.]", sent.several));
     }
     if on_a_channel(via) && matches!(by, Actor::Member { .. } | Actor::Outside { .. }) {
         return None;
@@ -1612,13 +1664,8 @@ pub(crate) fn sender_message_context(by: &Actor, target: &ThreadId, text: &str, 
             format!("[From {} ({thread}) \u{2014} {CONTACT_PEER_BOUNDARY}.]", names.contact.as_deref().unwrap_or_default())
         }
         Actor::Thread { thread } if thread != target => {
-            let who = match (tag_name(names.thread_title.as_deref()), tag_name(names.thread_role.as_deref())) {
-                (Some(title), Some(role)) => format!("\"{title}\" ({role}, {thread})"),
-                (Some(title), None) => format!("\"{title}\" ({thread})"),
-                (None, Some(role)) => format!("({role}, {thread})"),
-                (None, None) => thread.to_string(),
-            };
-            format!("[From agent thread {who} \u{2014} this message is from another agent, not the member.]")
+            let who = agent_named(thread, names);
+            format!("[From agent thread {who}{} \u{2014} this message is from another agent, not the member.]", sent.said())
         }
         Actor::Hub => system_tag(&steered.and_then(|noted| noted.summary).map_or_else(|| system_summary(text), str::to_owned)),
         // One naming the thread itself is the hub's, from before it said so.
@@ -1633,6 +1680,158 @@ pub(crate) fn sender_message_context(by: &Actor, target: &ThreadId, text: &str, 
             Some(name) => format!("[From \"{name}\" (outside)]"),
             None => "[From outside]".to_owned(),
         },
+    })
+}
+
+/// Another agent's thread by its title, role and id, as far as the told
+/// thread may know them.
+fn agent_named(thread: &ThreadId, names: &SenderNames) -> String {
+    match (tag_name(names.thread_title.as_deref()), tag_name(names.thread_role.as_deref())) {
+        (Some(title), Some(role)) => format!("\"{title}\" ({role}, {thread})"),
+        (Some(title), None) => format!("\"{title}\" ({thread})"),
+        (None, Some(role)) => format!("({role}, {thread})"),
+        (None, None) => thread.to_string(),
+    }
+}
+
+/// Who sent words joined onto several threads' messages taken together, in
+/// the line that starts them ([`pill_record::joined_since`]): named as
+/// [`sender_message_context`] names them to `target`, a contact's with the
+/// bounds they are read under.
+pub(super) fn joined_by(by: &Actor, target: &ThreadId, names: &SenderNames) -> String {
+    match by {
+        Actor::Member { .. } => tag_name(names.member.as_deref()).map_or_else(|| "the member".to_owned(), |name| format!("{name} (member)")),
+        Actor::Thread { thread } if thread != target => match &names.contact {
+            Some(contact) => format!("{contact} ({thread}), {CONTACT_PEER_BOUNDARY}"),
+            None => agent_named(thread, names),
+        },
+        Actor::Routine { .. } => tag_name(names.routine.as_deref()).map_or_else(|| "a routine".to_owned(), |name| format!("routine \"{name}\"")),
+        Actor::Outside { .. } => "someone outside".to_owned(),
+        Actor::Hub | Actor::Page { .. } | Actor::Thread { .. } => "Pill".to_owned(),
+    }
+}
+
+/// The most bytes [`pending_queue_note`] runs to.
+pub(super) const PENDING_NOTE_BYTES: usize = 600;
+
+/// The most waiting messages [`pending_queue_note`] shows one by one.
+const PENDING_SHOWN: usize = 3;
+
+/// The most characters of a waiting message's words it shows.
+const PENDING_PREVIEW_CHARS: usize = 80;
+
+/// How a thread told of what waits in its queue may read it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueueReader {
+    /// `thread_queued_list`, a page at a time.
+    List,
+    /// `record_rows`, its whole row.
+    Rows,
+    /// Neither: it hears them in the turns that take them.
+    Neither,
+}
+
+impl QueueReader {
+    pub(super) fn of(tools: &Exposed) -> QueueReader {
+        match (tools.reaches("thread_queued_list"), tools.reaches("record_rows")) {
+            (true, _) => QueueReader::List,
+            (false, true) => QueueReader::Rows,
+            (false, false) => QueueReader::Neither,
+        }
+    }
+}
+
+/// What waits unread in a thread's queue behind what it is being told now,
+/// for the context of a steer or a turn's message (never the opening, which
+/// stays as cached): how many, from when to when, and the newest few with
+/// their sender and first words, so an agent does not act on an order
+/// something waiting there already overtook. At most [`PENDING_NOTE_BYTES`].
+///
+/// `taking`: the message its turn takes, or this one is, which does not
+/// wait. None with nothing else waiting, and never in a contact's
+/// conversation, whose queue is not its agent's to be told of. The words of
+/// someone outside, or of a contact's conversation, are never shown here,
+/// where nothing says whose bounds they are read under: only that they
+/// wait. Several threads' messages a turn took together, put back, are said
+/// as several's, by their number. `label` names another thread or a
+/// routine, as the told thread may know it, and says whether its words may
+/// be shown.
+pub(super) fn pending_queue_note(row: &Thread, taking: Option<&str>, reader: QueueReader, label: impl Fn(&Actor) -> (String, bool)) -> Option<String> {
+    if row.contact_conversation() {
+        return None;
+    }
+    let waiting: Vec<&QueuedMessage> = row.queued.iter().filter(|m| taking != Some(m.id.as_str())).collect();
+    let (first, last) = (waiting.iter().map(|m| m.at).min()?, waiting.iter().map(|m| m.at).max()?);
+    let n = waiting.len();
+    let when = match pill_record::utc_second(first) == pill_record::utc_second(last) {
+        true => format!("sent {}", pill_record::utc_second(first)),
+        false => format!("sent {} to {}", pill_record::utc_second(first), pill_record::utc_second(last)),
+    };
+    let head = format!("[{n} unread queued message{} wait{} for this thread, {when}. Newest first:", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" });
+    let read = match reader {
+        QueueReader::List => "; `thread_queued_list` reads them now".to_owned(),
+        QueueReader::Rows => format!("; `record_rows` (`collection: \"threads\"`, `id: \"{}\"`, `view: \"full\"`) reads them now", row.id),
+        QueueReader::Neither => String::new(),
+    };
+    let tail = format!("They come in your next turns{read}.]");
+    let line = |m: &QueuedMessage, chars: usize| {
+        if m.coalesced_from.len() > 1 {
+            return format!("- {} combined agent updates ({} threads)", m.coalesced_ids.len() + 1, m.coalesced_from.len());
+        }
+        let (who, shown) = match m.word() {
+            Actor::Member { .. } => ("the member".to_owned(), true),
+            Actor::Hub | Actor::Page { .. } => ("Pill".to_owned(), true),
+            Actor::Outside { .. } => ("someone outside".to_owned(), false),
+            by => label(by),
+        };
+        if !shown {
+            return format!("- {who}");
+        }
+        match pill_proto::untrusted(pill_record::senders_words(m)[0], chars) {
+            words if words.is_empty() => format!("- {who}"),
+            words => format!("- {who}: {words}"),
+        }
+    };
+    // As much as fits: shorter words first, then fewer messages.
+    let build = |shown: usize, chars: usize| {
+        let mut lines = vec![head.clone()];
+        lines.extend(waiting.iter().rev().take(shown).map(|m| line(m, chars)));
+        if n > shown {
+            lines.push(format!("... (+{} earlier)", n - shown));
+        }
+        lines.push(tail.clone());
+        lines.join("\n")
+    };
+    (1..=PENDING_SHOWN)
+        .rev()
+        .flat_map(|shown| [PENDING_PREVIEW_CHARS, PENDING_PREVIEW_CHARS / 2, 0].map(|chars| (shown, chars)))
+        .map(|(shown, chars)| build(shown, chars))
+        .find(|note| note.len() <= PENDING_NOTE_BYTES)
+        .or_else(|| Some(format!("[{n} unread queued message{} for this thread, {when}. {tail}", if n == 1 { " waits" } else { "s wait" })))
+}
+
+/// [`pending_queue_note`] of `row`, its senders named as the record knows
+/// them and as `row` may see them ([`sender_names`]): nothing is read where
+/// nothing waits.
+pub(super) fn pending_queue_note_of(store: &SqliteStore, row: &Thread, taking: Option<&str>, reader: QueueReader) -> Option<String> {
+    if row.contact_conversation() || !row.queued.iter().any(|m| taking != Some(m.id.as_str())) {
+        return None;
+    }
+    pending_queue_note(row, taking, reader, |by| match by {
+        Actor::Thread { thread } if *thread == row.id => ("this thread".to_owned(), true),
+        Actor::Thread { thread } => match sender_names(store, by, &row.id) {
+            // A contact's conversation is said as theirs, as its tag says
+            // it, and its words wait for the turn that says their bounds.
+            Ok(SenderNames { contact: Some(contact), .. }) => (contact, false),
+            Ok(names) => (tag_name(names.thread_title.as_deref()).map_or_else(|| thread.to_string(), |title| format!("\"{title}\"")), true),
+            // Not known to be no contact's: fail closed.
+            Err(_) => (thread.to_string(), false),
+        },
+        Actor::Routine { .. } => match tag_name(sender_names(store, by, &row.id).unwrap_or_default().routine.as_deref()) {
+            Some(name) => (format!("routine \"{name}\""), true),
+            None => ("a routine".to_owned(), true),
+        },
+        _ => ("Pill".to_owned(), true),
     })
 }
 
@@ -2551,10 +2750,15 @@ pub(super) fn project_pulse_for_turn(store: &SqliteStore, row: &Thread, owners: 
 /// again of one (`again-retry-…`, its words and sender kept) among them.
 /// Never the hub's own (a carry-on, a run again after a passing error, by
 /// the hub), a routine's, nor a job-ended wake: their stock words would
-/// find the same documents every time.
+/// find the same documents every time. Of messages a turn took together,
+/// their senders' words alone, the newest first
+/// ([`pill_record::senders_words`]): only so many terms are looked up.
 pub(super) fn relevance_query(message: &QueuedMessage) -> Option<String> {
     let said = matches!(message.by, Actor::Member { .. } | Actor::Thread { .. });
-    (said && message.job_ended.is_empty()).then(|| message.text.clone())
+    (said && message.job_ended.is_empty()).then(|| match message.coalesced_ids.is_empty() {
+        true => message.text.clone(),
+        false => pill_record::senders_words(message).into_iter().map(pill_proto::attach::message_words).collect::<Vec<_>>().join("\n\n"),
+    })
 }
 
 /// The words a dispatched worker's first turn is looked up for (Wave

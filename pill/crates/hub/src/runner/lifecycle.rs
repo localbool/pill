@@ -1969,6 +1969,9 @@ impl Runner {
             local_key: message.local_key,
             attached: message.attached,
             opened_file: message.opened_file,
+            coalesced_ids: message.coalesced_ids.clone(),
+            coalesced_from: message.coalesced_from.clone(),
+            sent_at: Some(message.at),
         });
         let applied = match self.record.hub(id, folded).await {
             Ok(applied) => applied,
@@ -2613,6 +2616,9 @@ impl Runner {
             local_key: carry.local_key,
             attached: carry.attached,
             opened_file: carry.opened_file,
+            coalesced_ids: carry.coalesced_ids.clone(),
+            coalesced_from: carry.coalesced_from.clone(),
+            sent_at: Some(carry.at),
         });
         match self.record.hub(id, folded).await {
             // Its summary goes with it to the id the record queued it under.
@@ -3455,7 +3461,7 @@ impl Runner {
                 attachments: Vec::new(),
                 // Told as the system's, summed up from its words: a nudge
                 // set to other words is said as what they read as.
-                mentions: Vec::new(), context: sender_message_context(&Actor::Hub, &thread, &self.config.nudge, None, None, &SenderNames::default()),
+                mentions: Vec::new(), context: sender_message_context(&Actor::Hub, &thread, &self.config.nudge, None, None, &SenderNames::default(), SentWhen::default()),
                 attachment_notes: None,
                 files: Vec::new(),
                 staged: Vec::new(),
@@ -4207,7 +4213,7 @@ impl Runner {
                         _ => ResumeKind::Provider,
                     };
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
-                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false };
+                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
                     self.again.insert(row.id.clone(), message);
                 }
                 // An end its node wrote that the record was never told

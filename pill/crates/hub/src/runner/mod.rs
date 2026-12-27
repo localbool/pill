@@ -47,6 +47,7 @@ use crate::helper::{self, ByRecord, HelperAnswer, HelperAsk};
 use crate::keys::Keys;
 use crate::limit_watch::BackScope;
 use crate::outbox::{Link, Outbox, Speaks};
+use crate::reads::built_on_heap;
 use crate::record::Record;
 use crate::settings::NodeSettings;
 use crate::tokens::Tokens;
@@ -1737,6 +1738,10 @@ impl Runner {
         Box::pin(self.reconcile(node))
     }
 
+    /// The loop: one message at a time, each done before the next is taken.
+    /// Its frame is under everything the runner does, and an unoptimised
+    /// build gives it room for each future it builds, `Box::pin`ned or not.
+    /// The biggest are made with [`built_on_heap`], outside this frame.
     pub(crate) async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
         // Each step of the start, then each message, is held as a stage:
         // one held too long is a stall the watch says, with its name.
@@ -1979,9 +1984,9 @@ impl Runner {
                     // is never cut for it.
                     let mut sub = health.enter("msg:node_up:settle", None);
                     if let Some(live) = &live {
-                        Box::pin(self.settle(&node, conn, live)).await;
+                        built_on_heap(|| self.settle(&node, conn, live)).await;
                     } else {
-                        Box::pin(self.recover_pending(&node, 0)).await;
+                        built_on_heap(|| self.recover_pending(&node, 0)).await;
                     }
                     // What could not be said of its threads' consults while
                     // it was away is said now; one nobody runs any longer is
@@ -2115,9 +2120,9 @@ impl Runner {
                         self.request_reconcile(ReconcileScope::of(Some(node), conn), None).await;
                     }
                 }
-                Msg::AwayCheck { node, since } => Box::pin(self.on_away(node, since)).await,
+                Msg::AwayCheck { node, since } => built_on_heap(|| self.on_away(node, since)).await,
                 Msg::WordDue { node, connection } => self.on_word_due(&node, connection),
-                Msg::NoNodeCheck { thread, since } => Box::pin(self.on_no_node(thread, since)).await,
+                Msg::NoNodeCheck { thread, since } => built_on_heap(|| self.on_no_node(thread, since)).await,
                 Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
                 Msg::Applied { node: _, applied } => Box::pin(self.on_applied(applied)).await,
                 Msg::State { node, frame } => {
@@ -2241,7 +2246,7 @@ impl Runner {
                 Msg::QuietDecided { thread, turn, stuck, decided } => Box::pin(self.on_quiet_decided(thread, turn, stuck, decided)).await,
                 Msg::ActionJudged { thread, ask, detail, judged } => Box::pin(self.on_action_judged(thread, ask, detail, judged)).await,
                 Msg::Helper { node, frame } => Box::pin(self.on_helper(node, frame)).await,
-                Msg::HelperWithdrawn { node, frame } => Box::pin(self.on_helper_withdrawn(node, frame)).await,
+                Msg::HelperWithdrawn { node, frame } => built_on_heap(|| self.on_helper_withdrawn(node, frame)).await,
                 Msg::Gap { node: _, thread, at } => {
                     let text = format!(
                         "Piece {at} of thread {thread} never reached the hub and its node no longer holds it. The thread's list stops before it."
@@ -2318,32 +2323,32 @@ impl Runner {
                         _ => false,
                     };
                     if current {
-                        Box::pin(self.want(&thread)).await;
+                        built_on_heap(|| self.want(&thread)).await;
                     }
                 }
-                Msg::Retry { thread, seq } => Box::pin(self.on_retry(thread, seq, false)).await,
-                Msg::Wake { thread, seq } => Box::pin(self.on_retry(thread, seq, true)).await,
+                Msg::Retry { thread, seq } => built_on_heap(|| self.on_retry(thread, seq, false)).await,
+                Msg::Wake { thread, seq } => built_on_heap(|| self.on_retry(thread, seq, true)).await,
                 Msg::Leased { node, request, result } => Box::pin(self.on_leased(node, request, result)).await,
                 Msg::LeaseRetry { thread, message } => Box::pin(self.on_lease_retry(thread, message)).await,
                 Msg::SigninRetry { thread, message } => Box::pin(self.on_signin_retry(thread, message)).await,
                 Msg::WantRetry { thread, message, generation } => Box::pin(self.on_want_retry(thread, message, generation)).await,
                 Msg::HandoffBrief { thread, key, brief } => Box::pin(self.on_handoff_brief(thread, key, brief)).await,
-                Msg::GhostCheck { thread, since } => Box::pin(self.on_ghost_check(thread, since)).await,
+                Msg::GhostCheck { thread, since } => built_on_heap(|| self.on_ghost_check(thread, since)).await,
                 Msg::StopCheck { thread, turn, started_seq } => Box::pin(self.on_stop_check(thread, turn, started_seq)).await,
                 Msg::RefusedTurnCheck { thread, started, seq, token } => Box::pin(self.on_refused_turn_check(thread, started, seq, token)).await,
-                Msg::RewindEnded { thread, applied } => Box::pin(self.on_rewind_ended(thread, applied)).await,
+                Msg::RewindEnded { thread, applied } => built_on_heap(|| self.on_rewind_ended(thread, applied)).await,
                 Msg::HoldsWorkClearDue { thread, token } => Box::pin(self.on_holds_work_clear_due(thread, token)).await,
-                Msg::LimitWatch { harness, generation, periodic, back } => Box::pin(self.on_limit_watch(harness, generation, periodic, back)).await,
-                Msg::LimitProbe { harness, generation, node, model, request, result } => Box::pin(self.on_limit_probe(harness, generation, node, model, request, result)).await,
-                Msg::LimitResume { thread, epoch } => Box::pin(self.on_limit_resume(thread, epoch)).await,
-                Msg::ResumeDue { thread, epoch } => Box::pin(self.on_resume_due(thread, epoch)).await,
-                Msg::ParkedWake { thread, wakes } => Box::pin(self.wake_parked(&thread, wakes)).await,
+                Msg::LimitWatch { harness, generation, periodic, back } => built_on_heap(|| self.on_limit_watch(harness, generation, periodic, back)).await,
+                Msg::LimitProbe { harness, generation, node, model, request, result } => built_on_heap(|| self.on_limit_probe(harness, generation, node, model, request, result)).await,
+                Msg::LimitResume { thread, epoch } => built_on_heap(|| self.on_limit_resume(thread, epoch)).await,
+                Msg::ResumeDue { thread, epoch } => built_on_heap(|| self.on_resume_due(thread, epoch)).await,
+                Msg::ParkedWake { thread, wakes } => built_on_heap(|| self.wake_parked(&thread, wakes)).await,
                 Msg::SandboxReady { thread } => Box::pin(self.dispatch(&thread, None, false)).await,
                 Msg::SandboxStatus { thread, status } => self.on_sandbox_status(&thread, status).await,
                 Msg::SandboxFailed { thread, why } => {
                     if let Some(since) = self.waiting.get(&thread).copied() {
                         self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: true });
-                        Box::pin(self.on_no_node(thread, since)).await;
+                        built_on_heap(|| self.on_no_node(thread, since)).await;
                     }
                 }
                 Msg::SandboxFull { thread, provider, limits, why } => Box::pin(self.on_sandbox_full(thread, provider, limits, why)).await,
@@ -3615,6 +3620,7 @@ impl Runner {
         // reacted to; and its channel is shown it was read once
         // its turn has it.
         let mut channel = ChannelSteer::of_detail(&event.detail);
+        channel.sent_at = channel.sent_at.or(Some(event.at).filter(|at| *at > 0));
         let (said, signal, on_assistant) = match channel.via.is_some() {
             true => {
                 let steered = channel.message(&message, &text, &by, self.clock.now(), Vec::new());

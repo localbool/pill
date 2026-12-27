@@ -1916,6 +1916,7 @@ pub const PARITY_READS: &[&str] = &[
     // lazy tool held to what the thread sees.
     INBOX_HISTORY_READ,
     "thread.rewind_preview",
+    "thread.queued_list",
 ];
 
 /// The Inbox's past: the asks, notices and integration access requests
@@ -3032,7 +3033,46 @@ pub fn reads() -> Vec<ReadSpec> {
             description: "Preview rewinding a thread to a member's message, changing nothing: the turns set aside, whether its folder kept git checkpoints, each file its turns touched since (what putting it back does, `external_conflict` if someone else changed it), untracked files too large to keep, and how its harness is rewound. With no checkpoints, its conversation alone. A thread reads its own, or those it may see.\n\nPreview rewinding a thread to a member's message, changing nothing: how many turns it sets aside, whether its folder kept git checkpoints, each file its turns touched since with what putting it back does (status, additions, deletions) and whether someone else changed it since (`external_conflict`), untracked files too large to keep, and how its harness is rewound. A folder in no git checkout, or a thread with none, rewinds its conversation alone. A thread reads its own, or those of threads it may see.",
             args: schema_of::<ThreadRewindPreviewArgs>(),
         },
+        ReadSpec {
+            name: "thread.queued_list",
+            description: "Read the messages waiting in a thread's queue, oldest first, a page at a time: each one's id, sender, time sent (UTC) and a preview of its words. `since_at` and `before_at` narrow by when it was queued; `next_offset` reads on. A thread reads its own when it names none, or those it may see. Cancel several with `thread_queued_clear`.",
+            args: schema_of::<ThreadQueuedListArgs>(),
+        },
     ]
+}
+
+/// The messages one `thread.queued_list` page gives when it names no `limit`.
+pub const QUEUED_LIST_DEFAULT: u32 = 20;
+/// The most messages one `thread.queued_list` page gives.
+pub const QUEUED_LIST_MOST: u32 = 100;
+/// The characters of each message's words shown when no `preview_chars` is
+/// named.
+pub const QUEUED_PREVIEW_DEFAULT: u32 = 240;
+/// The most characters of each message's words `preview_chars` shows; 0
+/// shows them whole.
+pub const QUEUED_PREVIEW_MOST: u32 = 4_000;
+
+/// `thread.queued_list`: a page of what waits in a thread's queue.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadQueuedListArgs {
+    /// Left out by a thread: its own.
+    #[serde(default, alias = "id", skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// Only those queued at or after this time (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_at: Option<Millis>,
+    /// Only those queued at or before this time (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_at: Option<Millis>,
+    /// Default 20, at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// How many matches to pass over (`next_offset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Characters of each message shown: default 240, at most 4000; 0 for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_chars: Option<u32>,
 }
 
 /// `job.find_verified`: receipts by job, or by tree and command.

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::ask::{Ask, PartRefusal};
 use crate::ids::*;
-use crate::rows::{Actor, AnyRow, Capacity, ChannelAddress, ChannelStyle, ProjectState, Revision, RowRef, Runner};
+use crate::rows::{Actor, AnyRow, Capacity, ChannelAddress, ChannelStyle, ProjectState, Revision, RowRef, Runner, ThreadState};
 
 macro_rules! event_kinds {
     ($( $(#[$meta:meta])* $variant:ident => $name:tt ),* $(,)?) => {
@@ -1381,6 +1381,25 @@ pub enum Output {
     },
     /// It had room and started.
     Started,
+    /// A message was queued for a thread (`thread.send`,
+    /// `thread.send_attached`): how that thread stands, and how many
+    /// messages wait there with it, the one its running turn takes aside.
+    MessageQueued {
+        message: String,
+        thread_state: ThreadState,
+        waiting: usize,
+        /// What the sender does well to know: left out when the thread is at
+        /// rest with nothing else waiting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// What `thread.queued_clear` took off a thread's queue, and how many
+    /// messages wait there still.
+    QueuedCleared {
+        cleared: usize,
+        remaining: usize,
+        ids: Vec<String>,
+    },
     /// A node's computer use was asked to restart, let its desktop go, or
     /// stop a thread's use of it. `queued_offline`: the node is away, and
     /// the hub gives it the order when it is back.

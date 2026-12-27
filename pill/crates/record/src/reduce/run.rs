@@ -1590,13 +1590,15 @@ pub(crate) fn thread_send_carrying(
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(attached),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     // A thread's blind retry (its call timed out while the record kept the
     // first) is that message again, still waiting: nothing queued, told or
     // woken twice. Asked once everything that may refuse it has passed, so
     // a refused retry is refused as the first would be.
-    if sent_again(ctx, &row, &message) {
-        return Ok(Output::Done);
+    if let Some(first) = sent_again(ctx, &row, &message).map(str::to_owned) {
+        return message_queued(ctx, &row, first);
     }
     let mut message = QueuedMessage { id: ctx.ids.ulid(ctx.now).to_string(), ..message };
     // The first message of a thread made with its claim (`thread.create`'s
@@ -1698,7 +1700,33 @@ pub(crate) fn thread_send_carrying(
     if row.state == ThreadState::Queued && (by_member || pushed_to_head) {
         restand(ctx, &row.id)?;
     }
-    Ok(Output::Done)
+    message_queued(ctx, &row, message.id)
+}
+
+/// What queuing `message` in `row` answers its sender: how the thread
+/// stands, how many messages wait there (the one its running turn takes
+/// aside), and what to do about it where that is worth saying. Asked only
+/// once everything that may refuse the sender has passed, so it tells
+/// nothing of a thread it may not write to. `thread_steer` is named only to
+/// a sender that may steer the thread ([`worker_reaches`]).
+fn message_queued(ctx: &Ctx, row: &Thread, message: String) -> R<Output> {
+    let taking = row.may_take();
+    let waiting = row.queued.iter().filter(|m| taking != Some(m.id.as_str())).count().max(1);
+    let note = match (row.state, waiting) {
+        (ThreadState::Running, _) => {
+            let steers = match worker_reaches(ctx, row, true) {
+                Ok(()) => true,
+                Err(crate::ctx::Stop::No(_)) => false,
+                Err(err) => return Err(err),
+            };
+            let count = if waiting > 1 { format!(" ({waiting} messages wait)") } else { String::new() };
+            let urgent = if steers { " If it can't wait, `thread_steer` puts it into the running turn." } else { "" };
+            Some(format!("The thread is running a turn: this waits for its next one{count}.{urgent} `thread_queued_edit` or `thread_queued_cancel` changes what you sent."))
+        }
+        (_, 1) => None,
+        (_, waiting) => Some(format!("{waiting} messages wait in this thread's queue, this one included.")),
+    };
+    Ok(Output::MessageQueued { message, thread_state: row.state, waiting, note })
 }
 
 /// How long after a thread sends a message, or asks a question not
@@ -1724,10 +1752,11 @@ const THREAD_RETRY_DEDUP_WINDOW_MS: Millis = 120_000;
 /// question, not a message). One delivered (`hub.queued_sent`) or cancelled
 /// since is gone from the queue, so the same words sent then are a new
 /// message. A thread's first message is read without the standing approvals
-/// the hub added to it, which its sender never wrote.
-fn sent_again(ctx: &Ctx, row: &Thread, message: &QueuedMessage) -> bool {
+/// the hub added to it, which its sender never wrote. The id of the one
+/// that waits, where it does.
+fn sent_again<'a>(ctx: &Ctx, row: &'a Thread, message: &QueuedMessage) -> Option<&'a str> {
     if !matches!(ctx.actor, Actor::Thread { .. }) {
-        return false;
+        return None;
     }
     let newest = row.queued.iter().rev().find(|m| {
         !m.id.starts_with(FOLDED)
@@ -1736,7 +1765,7 @@ fn sent_again(ctx: &Ctx, row: &Thread, message: &QueuedMessage) -> bool {
             && !row.peer_questions.iter().any(|q| q.id == m.id)
             && m.by == ctx.actor
     });
-    newest.is_some_and(|m| {
+    newest.filter(|m| {
         m.at <= ctx.now
             && ctx.now - m.at <= THREAD_RETRY_DEDUP_WINDOW_MS
             && (m.text == message.text || (row.last_seq == 0 && said::without_approvals(&m.text) == message.text))
@@ -1748,6 +1777,7 @@ fn sent_again(ctx: &Ctx, row: &Thread, message: &QueuedMessage) -> bool {
             && m.local_key == message.local_key
             && m.attached == message.attached
     })
+    .map(|m| m.id.as_str())
 }
 
 /// A parent sent its own helper a task ([`thread_send_carrying`]): its
@@ -3891,7 +3921,7 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     let at = queued_at(&row, &a.message)?;
     // A member edits any message waiting; a thread only one it sent.
     if let Actor::Thread { thread } = &ctx.actor {
-        if !matches!(&row.queued[at].by, Actor::Thread { thread: by } if by == thread) {
+        if !sent_alone_by(&row.queued[at], thread) {
             return not_allowed("a thread edits only a message it sent itself");
         }
     }
@@ -3923,8 +3953,11 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     // Reworded, its words are the editor's, typed: a `pill-attached` block
     // in them is words, never the hub's own (`QueuedMessage::attached`). An
     // edit of its tags or target alone keeps what it was.
+    // Nor are they several threads' messages taken together any more.
     if reworded {
         row.queued[at].attached = Some(false);
+        row.queued[at].coalesced_ids.clear();
+        row.queued[at].coalesced_from.clear();
     }
     // Edited with the hub's local key alone, it is that key's from here,
     // whoever sent it: his message carries his word no more.
@@ -3991,6 +4024,85 @@ pub(crate) fn queued_move(ctx: &mut Ctx, a: &QueuedMove) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Whether `thread` sent `m`, and everything `m` holds: a message several
+/// threads' were taken into ([`coalesce_peers`]), put back after its turn
+/// failed, is no one sender's to reword or take back.
+fn sent_alone_by(m: &QueuedMessage, thread: &ThreadId) -> bool {
+    let its = |by: &Actor| matches!(by, Actor::Thread { thread: by } if by == thread);
+    its(&m.by) && m.coalesced_from.iter().all(its)
+}
+
+/// Why a thread may not take a message off a queue.
+const CANCEL_REFUSED: &str = "a project's thread cancels a message it sent, or one queued for itself or a thread it started; its project's Hive any of the project; the owner's assistant or a thread outside projects any it sees";
+
+/// The most characters `thread.queued_clear` keeps of its `reason`.
+const CLEAR_REASON_CHARS: usize = 300;
+
+/// Several queued messages cancelled at once, each as [`queued_cancel`]
+/// would: those named, those queued by a time, or, with both given, those
+/// that are both. One no longer queued is passed over, and so is the one a
+/// running turn takes or may be taking, whoever asks. A thread that manages
+/// the queue clears any of it; another only what it sent itself: naming one
+/// it did not is refused, and by time alone the rest are left.
+pub(crate) fn queued_clear(ctx: &mut Ctx, a: &QueuedClear) -> R<Output> {
+    by_member_hub_or_thread(ctx, "thread.queued_clear")?;
+    if a.messages.is_empty() && a.before_at.is_none() {
+        return invalid("name the `messages` to cancel, or a time they were queued by (`before_at`)");
+    }
+    let mut row: Thread = ctx.need(a.thread.as_str())?;
+    thread_seen_by_actor(ctx, &row)?;
+    // Nor does it take back what waits there, its own handoffs included.
+    actor_kept_from_assistant(ctx, &row)?;
+    let own_only = match &ctx.actor {
+        Actor::Thread { thread } if !manages_after_a2a_check(ctx, &row)? => Some(thread.clone()),
+        _ => None,
+    };
+    let taking = row.may_take().map(str::to_owned);
+    let asked = |m: &QueuedMessage| (a.messages.is_empty() || a.messages.contains(&m.id)) && a.before_at.is_none_or(|by| m.at <= by);
+    let mut ids: Vec<String> = Vec::new();
+    for m in row.queued.iter().filter(|m| asked(m)) {
+        if own_only.as_ref().is_some_and(|me| !sent_alone_by(m, me)) {
+            if a.messages.is_empty() {
+                continue;
+            }
+            return not_allowed(CANCEL_REFUSED);
+        }
+        if taking.as_deref() != Some(m.id.as_str()) {
+            ids.push(m.id.clone());
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Output::QueuedCleared { cleared: 0, remaining: row.queued.len(), ids });
+    }
+    row.queued.retain(|m| !ids.contains(&m.id));
+    // A cut turn's carry-on taken off the queue: nothing carries it on.
+    if row.cut_for.as_ref().and_then(|cut| cut.message.as_ref()).is_some_and(|carry| ids.contains(carry)) {
+        row.cut_for = None;
+    }
+    // Peer questions no turn will answer now go back to their askers. None
+    // is the running turn's: that one's message is never taken off here.
+    let (unanswered, kept): (Vec<PeerQuestion>, Vec<PeerQuestion>) = std::mem::take(&mut row.peer_questions).into_iter().partition(|q| ids.contains(&q.id));
+    row.peer_questions = kept;
+    // A turn that waits is for what heads the queue now.
+    sync_queued_turn(ctx, &mut row)?;
+    ctx.put(&mut row)?;
+    let why = a.reason.as_deref().map(|why| pill_proto::untrusted(why, CLEAR_REASON_CHARS)).filter(|why| !why.is_empty());
+    for id in &ids {
+        let mut detail = json!({ "message": id });
+        if let Some(why) = &why {
+            detail["why"] = json!(why);
+        }
+        ctx.emit(EventKind::ThreadQueuedCancelled, ctx::row_ref(&row), detail);
+    }
+    if row.state == ThreadState::Queued {
+        restand(ctx, &row.id)?;
+    }
+    let (id, remaining) = (row.id.clone(), row.queued.len());
+    peers_come_back(ctx, &id, unanswered, "it was taken off the queue")?;
+    queue_emptied_at_rest(ctx, &row)?;
+    Ok(Output::QueuedCleared { cleared: ids.len(), remaining, ids })
+}
+
 pub(crate) fn queued_cancel(ctx: &mut Ctx, a: &QueuedOne) -> R<Output> {
     by_member_hub_or_thread(ctx, "thread.queued_cancel")?;
     let mut row: Thread = ctx.need(a.thread.as_str())?;
@@ -4001,9 +4113,8 @@ pub(crate) fn queued_cancel(ctx: &mut Ctx, a: &QueuedOne) -> R<Output> {
     // A thread takes off a message it sent itself, or any of a thread it
     // manages.
     if let Actor::Thread { thread } = &ctx.actor {
-        let own = matches!(&row.queued[at].by, Actor::Thread { thread: by } if by == thread);
-        if !own && !manages_after_a2a_check(ctx, &row)? {
-            return not_allowed("a project's thread cancels a message it sent, or one queued for itself or a thread it started; its project's Hive any of the project; the owner's assistant or a thread outside projects any it sees");
+        if !sent_alone_by(&row.queued[at], thread) && !manages_after_a2a_check(ctx, &row)? {
+            return not_allowed(CANCEL_REFUSED);
         }
     }
     // Whether the running turn takes it, read while it is still queued:
@@ -4141,11 +4252,17 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
     // turn had taken it ([`head_turn`]). Nor is it joined with another, which
     // may carry it.
     let put_back_let_go = a.front && super::direct::put_back_let_go(&row);
+    // Another thread's words keep when they were sent, which the turn that
+    // takes them is told; anyone else's wait from now, as they always did.
+    let sent_at = match (&a.by, a.sent_at) {
+        (Actor::Thread { .. }, Some(at)) if at > 0 => at.min(ctx.now),
+        _ => ctx.now,
+    };
     let mut message = QueuedMessage {
         id: format!("{}{}", if a.failed { FAILED } else { FOLDED }, ctx.ids.ulid(ctx.now)),
         text: a.text.clone(),
         by: a.by.clone(),
-        at: ctx.now,
+        at: sent_at,
         via: a.via.clone(),
         via_id: a.via_id.clone(),
         via_from: a.via_from.clone(),
@@ -4165,6 +4282,8 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         local_key,
         attached: a.attached,
         opened_file: a.opened_file,
+        coalesced_ids: a.coalesced_ids.clone(),
+        coalesced_from: a.coalesced_from.clone(),
     };
     // The word that a file of his was opened brings none of his either.
     if message.from_routine.is_none() && !put_back_let_go && !message.tells_opened_file() {
@@ -6730,6 +6849,7 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
             if origin != json!({}) {
                 detail["origin"] = origin;
             }
+            coalesced_detail(&row, is_carried, &mut detail);
             ctx.emit(EventKind::TurnStarted, ctx::row_ref(&row), detail);
             return Ok(Output::Started);
         }
@@ -7081,7 +7201,8 @@ pub(crate) fn turn_routine_of(ctx: &Ctx, row: &Thread, turn: &TurnId) -> R<Optio
 /// whether it lets go of the member's word is said by what it takes
 /// (`direct::starts_with_head`), as is whether it goes back to the hub's
 /// local key alone (`direct::heard`), and the thread's workspace routine hold
-/// follows the turn that takes it ([`keep_routine_hold`]).
+/// follows the turn that takes it ([`keep_routine_hold`]). Messages other
+/// threads sent that wait together are taken as one ([`coalesce_peers`]).
 ///
 /// [`keep_routine_hold`]: super::assistant::keep_routine_hold
 /// [`mark_stale_wake`]: super::board::mark_stale_wake
@@ -7096,8 +7217,264 @@ pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<
         }
         consume_cut_carried_on(row);
         super::board::mark_stale_wake(ctx, row)?;
+        coalesce_peers(ctx, row)?;
     }
     super::assistant::keep_routine_hold(ctx.conn, row)
+}
+
+/// The most messages of other threads one turn takes together
+/// ([`coalesce_peers`]).
+pub const MAX_PEER_COALESCE_COUNT: usize = 50;
+
+/// The most bytes their words run to as one message, each with the line that
+/// says whose it is.
+pub const MAX_PEER_COALESCE_BYTES: usize = 64 * 1024;
+
+/// The most characters a sender's name runs to in a combined message.
+const PEER_LABEL_CHARS: usize = 80;
+
+/// Whether `m`, waiting in `row`'s queue, is a plain message another thread
+/// sent it, which a turn may take together with others like it
+/// ([`coalesce_peers`]). Never one of a person's, a routine's or the hub's
+/// own, nor one that means more than its words where it stands:
+///
+/// - one the record or the hub queued under an id that says what it is (a
+///   steer folded back, a failed turn's message, an answer to a question, a
+///   wake, a job's end): only a message as it was sent has a bare ULID;
+/// - a peer's question, answered by its own turn;
+/// - a channel's, a routine's run's, or a cut turn's carry-on;
+/// - the message a version of the thread starts with;
+/// - one that already holds several (its turn failed before it was handed);
+/// - the word that a file was opened, the hub's whoever it is posted as.
+///
+/// Nor any in a contact's conversation, whose messages are each told under
+/// bounds of their own.
+fn eligible_peer_coalesce(row: &Thread, m: &QueuedMessage) -> bool {
+    !row.contact_conversation()
+        && matches!(&m.by, Actor::Thread { thread } if *thread != row.id)
+        && pill_proto::is_ulid(&m.id)
+        && !row.peer_questions.iter().any(|q| q.id == m.id)
+        && m.via.is_none()
+        && m.via_id.is_none()
+        && m.via_from.is_none()
+        && m.via_group.is_none()
+        && !row.routine_runs.contains_key(&m.id)
+        && row.cut_for.as_ref().and_then(|cut| cut.message.as_deref()) != Some(m.id.as_str())
+        && !row.versions.iter().any(|v| v.message.as_deref() == Some(m.id.as_str()))
+        && m.job_ended.is_empty()
+        && m.coalesced_ids.is_empty()
+        && !m.tells_opened_file()
+}
+
+/// Whether `next`, right behind `head` and what it holds already, may be
+/// taken by the same turn: a plain message of another thread's
+/// ([`eligible_peer_coalesce`]) that is the same routine's run's or none's
+/// (invariant 9), carries the same word of the member's, was sent with the
+/// same key, and runs where the thread, moved to `head`'s target already,
+/// runs now (a target change is a hard boundary).
+fn compatible_peer_next(row: &Thread, head: &QueuedMessage, next: &QueuedMessage) -> bool {
+    eligible_peer_coalesce(row, next)
+        && head.from_routine == next.from_routine
+        && head.directed_by == next.directed_by
+        && head.local_key == next.local_key
+        && next
+            .execution_target
+            .as_ref()
+            .is_none_or(|t| t.is_empty() || t.met_by(row.harness.as_deref(), row.model.as_deref(), row.effort.as_deref(), row.speed.as_deref()))
+}
+
+/// Who sent a combined message's part, as the thread that takes it may know
+/// them: the sending thread's title and role where it sees that thread
+/// ([`peer_sees`]), and its id. Each made safe to say in one line
+/// (`pill_proto::untrusted`), so no title can end the line it stands in or
+/// read as a tag of the hub's. None for a contact's conversation: its words
+/// are told as theirs, under bounds of their own, never among others'.
+fn peer_label(ctx: &Ctx, row: &Thread, sender: &ThreadId) -> R<Option<String>> {
+    let Some(from) = ctx.get::<Thread>(sender.as_str())? else { return Ok(Some(sender.to_string())) };
+    if super::assistant::is_contact_thread(&from) {
+        return Ok(None);
+    }
+    if !peer_sees(ctx, row, &from)? {
+        return Ok(Some(sender.to_string()));
+    }
+    let said = |name: &str| Some(pill_proto::untrusted(name, PEER_LABEL_CHARS)).filter(|name| !name.is_empty());
+    let role = match &from.role {
+        Some(role) => ctx.get::<Role>(role.as_str())?.and_then(|role| said(&role.name)),
+        None => None,
+    };
+    Ok(Some(match (said(&from.title), role) {
+        (Some(title), Some(role)) => format!("\"{title}\" ({role}, {sender})"),
+        (Some(title), None) => format!("\"{title}\" ({sender})"),
+        (None, Some(role)) => format!("({role}, {sender})"),
+        (None, None) => sender.to_string(),
+    }))
+}
+
+/// A time in UTC, to the second: `2026-12-26 15:18:45Z`.
+pub fn utc_second(at: Millis) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at).unwrap_or_default().format("%Y-%m-%d %H:%M:%SZ").to_string()
+}
+
+/// How the line that starts each part of a combined message begins.
+const UPDATE_LINE: &str = "--- Update ";
+
+/// How the line that starts words joined onto a combined message since
+/// begins ([`joined_since`]): an [`UPDATE_LINE`] too, so a sender's own is
+/// quoted as any other.
+const JOINED_LINE: &str = "--- Update sent later \u{b7} ";
+
+/// A combined message's part, its sender's words: any line of theirs that
+/// reads as the start of another part is quoted, so none can put words in
+/// another sender's name. A line starts after any character that ends one
+/// ([`ends_line`]), and reads as what it shows: whatever hides in it or
+/// spaces it out is passed over, an object's stand-in (U+FFFC) as hidden
+/// and a blank Braille cell (U+2800) as the space it looks like.
+fn own_words(text: &str) -> std::borrow::Cow<'_, str> {
+    let hidden = |c: char| pill_proto::is_invisible(c) || c == '\u{fffc}' || (c.is_control() && !c.is_whitespace());
+    let forged = |line: &str| {
+        let shown: String = line.chars().filter(|c| !hidden(*c)).map(|c| if c == '\u{2800}' { ' ' } else { c }).collect();
+        shown.split_whitespace().take(2).eq(UPDATE_LINE.split_whitespace())
+    };
+    if !text.split_inclusive(ends_line).any(forged) {
+        return text.into();
+    }
+    text.split_inclusive(ends_line).map(|line| if forged(line) { format!("> {line}") } else { line.to_owned() }).collect::<String>().into()
+}
+
+/// Whether a line ends at `c`, for whoever reads the text: not only `\n`,
+/// but a carriage return, a vertical tab, a form feed, the information
+/// separators, the next-line control and Unicode's line and paragraph
+/// separators.
+fn ends_line(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Words `who` sent, joined onto a combined message after it was taken (a
+/// steer, as its held turn is run again), under a line of their own: they
+/// never read as the sender's of its last part. `who` is said in one line,
+/// made safe by whoever names them; `at`: when they were sent, where known.
+pub fn joined_since(who: &str, at: Option<Millis>, text: &str) -> String {
+    let sent = at.filter(|at| *at > 0).map(|at| format!(" \u{b7} {}", utc_second(at))).unwrap_or_default();
+    format!("{JOINED_LINE}{who}{sent} ---\n{}", own_words(text))
+}
+
+/// The words senders wrote in `message`, the newest first: of one that
+/// holds several ([`coalesce_peers`]), each part's without the lines Pill
+/// put around them, which name no work, and so of what was joined onto it
+/// since ([`joined_since`]); of any other, its text. Never empty.
+pub fn senders_words(message: &QueuedMessage) -> Vec<&str> {
+    let n = message.coalesced_ids.len() + 1;
+    let mut parts = Vec::with_capacity(n);
+    let mut rest = message.text.as_str();
+    for i in (1..=n).filter(|_| n > 1) {
+        // Each part's line is Pill's: a sender's own is quoted ([`own_words`]).
+        let part = rest.split_once(format!("\n\n{UPDATE_LINE}{i}/{n} \u{b7} ").as_str());
+        let Some((before, (_, words))) = part.and_then(|(before, after)| Some((before, after.split_once('\n')?))) else {
+            return vec![&message.text];
+        };
+        if i > 1 {
+            parts.push(before);
+        }
+        rest = words;
+    }
+    if n > 1 {
+        let line = format!("\n\n{JOINED_LINE}");
+        let mut since = rest.split(line.as_str());
+        parts.extend(since.next());
+        parts.extend(since.map(|joined| joined.split_once('\n').map_or(joined, |(_, words)| words)));
+    } else {
+        parts.push(rest);
+    }
+    parts.reverse();
+    parts
+}
+
+/// The messages other threads sent that wait together at the head of `row`'s
+/// queue, taken by the turn starting now as one: a thread that was busy
+/// reads all that came meanwhile at once, rather than a turn for each, the
+/// newest behind every one it overtook. Strictly in the order they came, up
+/// to the first that may not join ([`compatible_peer_next`]): none is moved
+/// past another. Held to [`MAX_PEER_COALESCE_COUNT`],
+/// [`MAX_PEER_COALESCE_BYTES`] and the most files and tags one message has;
+/// what is past them waits for the next turn.
+///
+/// The first keeps its id, so handing it over, putting it back and taking it
+/// out of the queue go as for any message; the ids of the others are kept on
+/// it (`coalesced_ids`), as is who sent them all (`coalesced_from`). One
+/// message alone is left exactly as it is.
+fn coalesce_peers(ctx: &Ctx, row: &mut Thread) -> R<()> {
+    let Some(head) = row.queued.first() else { return Ok(()) };
+    if row.queued.len() < 2 || !eligible_peer_coalesce(row, head) || !compatible_peer_next(row, head, &row.queued[1]) {
+        return Ok(());
+    }
+    // Each sender's label, read once.
+    let mut labels: Vec<(ThreadId, String)> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut attachments: Vec<pill_proto::AttachmentMeta> = Vec::new();
+    let mut mentions: Vec<TurnMention> = Vec::new();
+    // The longest its opening line and each `Update i/N` run to.
+    let mut bytes = 256;
+    for m in row.queued.iter().take(MAX_PEER_COALESCE_COUNT) {
+        if !parts.is_empty() && !compatible_peer_next(row, head, m) {
+            break;
+        }
+        let Actor::Thread { thread } = &m.by else { break };
+        let label = match labels.iter().find(|(id, _)| id == thread) {
+            Some((_, label)) => label.clone(),
+            None => {
+                let Some(label) = peer_label(ctx, row, thread)? else { break };
+                labels.push((thread.clone(), label.clone()));
+                label
+            }
+        };
+        let said = format!("{label} \u{b7} {} ---\n{}", utc_second(m.at), own_words(&m.text));
+        bytes += said.len() + "\n\n--- Update 50/50 \u{b7} ".len();
+        let more: Vec<_> = m.attachments.iter().filter(|a| !attachments.iter().any(|kept| kept.id == a.id)).cloned().collect();
+        let tags = pill_proto::dedupe_mentions(&[mentions.as_slice(), m.mentions.as_slice()].concat());
+        let over = attachments.len() + more.len() > pill_proto::attach::ATTACHMENTS_MOST || tags.len() > MAX_MENTIONS;
+        if bytes > MAX_PEER_COALESCE_BYTES || (over && !parts.is_empty()) {
+            break;
+        }
+        attachments.extend(more);
+        mentions = tags;
+        parts.push(said);
+    }
+    let n = parts.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let joined: Vec<QueuedMessage> = row.queued.drain(1..n).collect();
+    let head = &mut row.queued[0];
+    let mut from = vec![head.by.clone()];
+    for m in joined {
+        if !from.contains(&m.by) {
+            from.push(m.by);
+        }
+        head.attached = pill_proto::joined_attached(head.attached, m.attached);
+        head.coalesced_ids.push(m.id);
+    }
+    head.mentions = mentions;
+    head.attachments = attachments;
+    let mut text = match from.len() {
+        1 => format!("[Combined {n} queued updates from this agent thread (oldest to newest \u{2014} later updates supersede earlier ones):]"),
+        k => format!("[Combined {n} queued updates from {k} agent threads (oldest to newest \u{2014} later updates supersede earlier ones; none from the member):]"),
+    };
+    for (i, said) in parts.iter().enumerate() {
+        text.push_str(&format!("\n\n{UPDATE_LINE}{}/{n} \u{b7} {said}", i + 1));
+    }
+    head.text = text;
+    head.coalesced_from = from;
+    Ok(())
+}
+
+/// The messages the turn starting now took with the one that heads `row`'s
+/// queue ([`coalesce_peers`]), said on its `thread.turn_started`: they leave
+/// the queue with it, told by no event of their own. Nothing for a turn that
+/// takes nothing of the queue (`carried`), nor for one message alone.
+pub(crate) fn coalesced_detail(row: &Thread, carried: bool, detail: &mut serde_json::Value) {
+    if let Some(head) = row.queued.first().filter(|head| !carried && !head.coalesced_ids.is_empty()) {
+        detail["coalesced_messages"] = json!(head.coalesced_ids);
+    }
 }
 
 /// A role by the name a tool gave a helper of `parent`: a role of the
@@ -10744,6 +11121,8 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     row.versions.push(ThreadVersion {
         n,
@@ -11504,6 +11883,8 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             local_key: asker.local_key,
             attached: Some(false),
             opened_file: false,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
         });
     }
     row.peer_questions.push(question.clone());
@@ -11768,6 +12149,8 @@ fn back_to_asker(
             local_key: by_local_key,
             attached: Some(false),
             opened_file: false,
+            coalesced_ids: Vec::new(),
+            coalesced_from: Vec::new(),
         });
     }
     if !into_turn {
@@ -12096,6 +12479,133 @@ mod target_boundary_tests {
         let mut empty = queued("empty", None);
         empty.execution_target = Some(ExecutionTarget::default());
         assert!(!target_after(&[queued("wake", None), empty], 0), "an empty target is no boundary");
+    }
+}
+
+#[cfg(test)]
+mod peer_coalesce_tests {
+    use pill_proto::command::Command;
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{compatible_peer_next, eligible_peer_coalesce, own_words};
+
+    const ME: &str = "thr_01JD0000000000000000000001";
+    const PEER: &str = "thr_01JD0000000000000000000002";
+
+    fn message(n: u8, extra: serde_json::Value) -> QueuedMessage {
+        let mut message = json!({ "id": format!("01JD00000000000000000000{n:02}"), "text": "Go", "by": { "kind": "thread", "thread": PEER }, "at": 1 });
+        message.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(message).unwrap()
+    }
+
+    fn with_row(check: impl FnOnce(Thread)) {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let create: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "title": "Plan" } })).unwrap();
+        crate::RecordStore::apply(&mut store, &Envelope::new("c1".to_string(), Actor::Member { member: owner }, create), 1).unwrap();
+        let mut row = store.all::<Thread>().unwrap().remove(0);
+        row.id = ME.parse().unwrap();
+        check(row);
+    }
+
+    /// Only a plain message another thread sent is taken with others:
+    /// whatever says more than its words where it stands is left alone.
+    #[test]
+    fn only_a_plain_message_of_another_threads_is_taken_with_others() {
+        with_row(|row| {
+            assert!(eligible_peer_coalesce(&row, &message(1, json!({}))));
+            let ulid = "01JD0000000000000000000001";
+            for (what, extra) in [
+                ("the member's", json!({ "by": { "kind": "member", "member": "mem_01JD0000000000000000000001" } })),
+                ("someone outside's", json!({ "by": { "kind": "outside", "name": "Ana" } })),
+                ("the hub's", json!({ "by": { "kind": "hub" } })),
+                ("a routine's", json!({ "by": { "kind": "routine", "routine": "rtn_01JD0000000000000000000001" } })),
+                ("the thread's own", json!({ "by": { "kind": "thread", "thread": ME } })),
+                ("one folded back", json!({ "id": format!("folded-{ulid}") })),
+                ("one put back", json!({ "id": format!("failed-{ulid}") })),
+                ("a told line", json!({ "id": format!("told:{ulid}") })),
+                ("one held", json!({ "id": format!("held:{ulid}") })),
+                ("a job's end", json!({ "id": format!("job-ended:{ulid}") })),
+                ("a wake", json!({ "id": format!("wake:{ulid}") })),
+                ("a board watch's wake", json!({ "id": format!("board:{ulid}") })),
+                ("a peer's answer", json!({ "id": format!("peer-answer:q:{ulid}") })),
+                ("a channel's", json!({ "via": "iMessage" })),
+                ("a channel's, by its id", json!({ "via_id": "m1" })),
+                ("a group's", json!({ "via_group": "g1" })),
+                ("one that holds several", json!({ "coalesced_ids": ["01JD0000000000000000000009"] })),
+                ("one that tells a file was opened", json!({ "opened_file": true })),
+            ] {
+                assert!(!eligible_peer_coalesce(&row, &message(1, extra)), "{what}");
+            }
+            let one = message(1, json!({}));
+            let mut cut = row.clone();
+            cut.cut_for = Some(serde_json::from_value(json!({ "by": { "kind": "hub" }, "message": one.id })).unwrap());
+            assert!(!eligible_peer_coalesce(&cut, &one), "a cut turn's carry-on");
+            let mut run = row.clone();
+            run.routine_runs.insert(one.id.clone(), "run_01JD0000000000000000000001".parse().unwrap());
+            assert!(!eligible_peer_coalesce(&run, &one), "a routine's run's");
+            let mut asked = row.clone();
+            asked.peer_questions.push(serde_json::from_value(json!({ "id": one.id, "from": PEER, "text": "Go", "at": 1, "blocking": false })).unwrap());
+            assert!(!eligible_peer_coalesce(&asked, &one), "a question");
+            let mut contacts = row.clone();
+            contacts.assistant = Some(AssistantSession {
+                session_context: SessionContext::MessageAssistant,
+                contact_id: "ctc_01JD0000000000000000000001".parse().unwrap(),
+                contact_name: "Noor".into(),
+                contact_tier: Tier::Trusted,
+                line: "iMessage".into(),
+                agent: false,
+                stored: false,
+                reads: false,
+            });
+            assert!(!eligible_peer_coalesce(&contacts, &one), "in a contact's conversation");
+        });
+    }
+
+    /// Two are one turn's only when they are the same routine's run's or
+    /// none's (invariant 9), carry the same word of the member's, were sent
+    /// with the same key, and run where the thread runs.
+    #[test]
+    fn whose_word_and_run_a_message_carries_is_never_mixed() {
+        with_row(|mut row| {
+            row.harness = Some("claude".into());
+            row.model = Some("Opus".into());
+            let routine = json!({ "from_routine": "rtn_01JD0000000000000000000001" });
+            let word = json!({ "directed_by": { "member": "mem_01JD0000000000000000000001", "depth": 1, "root_thread": PEER } });
+            let key = json!({ "local_key": true });
+            let plain = json!({});
+            for (a, b) in [(&routine, &plain), (&word, &plain), (&key, &plain), (&routine, &word)] {
+                assert!(!compatible_peer_next(&row, &message(1, a.clone()), &message(2, b.clone())), "{a} {b}");
+                assert!(!compatible_peer_next(&row, &message(1, b.clone()), &message(2, a.clone())), "{b} {a}");
+                assert!(compatible_peer_next(&row, &message(1, a.clone()), &message(2, a.clone())), "{a} twice");
+            }
+            let to = |target: serde_json::Value| message(2, json!({ "execution_target": target }));
+            for (target, joins) in [
+                (json!({}), true),
+                (json!({ "harness": "claude" }), true),
+                (json!({ "harness": "claude", "model": "Opus" }), true),
+                (json!({ "harness": "codex" }), false),
+                (json!({ "model": "Sonnet" }), false),
+                (json!({ "effort": "high" }), false),
+                (json!({ "speed": "fast" }), false),
+            ] {
+                assert_eq!(compatible_peer_next(&row, &message(1, plain.clone()), &to(target.clone())), joins, "{target}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_line_that_reads_as_another_part_is_quoted() {
+        assert_eq!(own_words("--- a rule\nand words"), "--- a rule\nand words");
+        assert_eq!(own_words("a\n  --- Update 2/2 x\nb\n"), "a\n>   --- Update 2/2 x\nb\n");
+        // Whatever hides within its first words, or spaces them out.
+        for forged in ["\u{2800}--- Update 2/2", "\u{fffc}--- Update 2/2", "---\u{2800}Update 2/2", "--- Update sent later", "-\u{200b}-- Update 2/2", "--- Up\u{2060}date 2/2", "---\u{a0}Update 2/2", "---  Update 2/2", "\u{0}--- Update 2/2", "\u{e0041}--- Update 2/2"] {
+            assert_eq!(own_words(&format!("a\r\n{forged}\u{2029}b")), format!("a\r\n> {forged}\u{2029}b"), "{forged:?}");
+        }
+        for plain in ["see --- Update 2/2", "--- Updated notes", "---Update", "a\rb\u{2028}c\u{200b}"] {
+            assert_eq!(own_words(plain), plain);
+        }
     }
 }
 

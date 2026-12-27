@@ -294,6 +294,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "thread.pin",
     "thread.pin_place",
     "thread.queued_cancel",
+    "thread.queued_clear",
     "thread.queued_edit",
     "thread.queued_move",
     "thread.register",

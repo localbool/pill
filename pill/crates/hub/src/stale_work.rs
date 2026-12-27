@@ -6125,9 +6125,11 @@ pub fn latest_request(row: &Thread) -> Option<String> {
 }
 
 /// A message's words as a request, cleaned and cut to
-/// [`DUPLICATE_PROMPT_MOST`] bytes.
+/// [`DUPLICATE_PROMPT_MOST`] bytes: of messages a turn took together, their
+/// senders' words alone, the newest first ([`pill_record::senders_words`]).
 fn request_of(message: &pill_proto::QueuedMessage) -> Option<String> {
-    let words = pill_proto::attach::plain_words(pill_proto::attach::message_words(&message.text));
+    let said = pill_record::senders_words(message);
+    let words = said.into_iter().map(|words| pill_proto::attach::plain_words(pill_proto::attach::message_words(words))).collect::<Vec<_>>().join("\n\n");
     let words = clip(&safe_text(&words), DUPLICATE_PROMPT_MOST);
     (!words.is_empty()).then_some(words)
 }

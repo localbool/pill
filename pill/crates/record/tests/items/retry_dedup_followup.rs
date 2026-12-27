@@ -131,7 +131,7 @@ fn routine(w: &mut World, project: &ProjectId) -> RoutineId {
 fn sent_again(w: &mut World, by: &ThreadId, command: Command, to: &ThreadId) {
     let before = queued(w, to);
     let again = w.ok(World::agent(by), command);
-    assert!(matches!(again.output, Output::Done), "{:?}", again.output);
+    assert!(matches!(again.output, Output::MessageQueued { .. }), "{:?}", again.output);
     assert!(again.events.is_empty(), "nothing queued, told or woken again: {:?}", again.events);
     assert_eq!(queued(w, to), before, "no message more");
 }

@@ -1269,6 +1269,8 @@ const CURATED: &[(&str, &str)] = &[
     ("thread_restore", "Restore a thread's changes"),
     ("thread_rewind", "Rewind a thread to a message"),
     ("thread_rewind_preview", "Preview a thread's rewind"),
+    ("thread_queued_clear", "Cancel several queued messages"),
+    ("thread_queued_list", "List a thread's queued messages"),
     ("thread_allow_paths", "Add folders a thread may use"),
     ("thread_wait_helpers", "Set how a thread waits on its helpers"),
     ("thread_integration_choose", "Choose a thread's integration"),
@@ -2490,7 +2492,8 @@ pub const CONTACT_HIVE_TOOLS: &[&str] = &["assistant_note_write", "assistant_not
 /// it stops, archives, steers, renames and links, reorders or empties the
 /// queue of, and wakes only itself and the threads it started
 /// (`run::may_manage_thread`, `run::manages`, `run::worker_reaches`;
-/// `thread.queued_cancel` also a message it sent itself), hands off only
+/// `thread.queued_cancel` and `thread.queued_clear` also a message it sent
+/// itself), hands off only
 /// those (`run::own_or_member`), and moves a thread only into its own
 /// project (`run::thread_move`); it wakes an item only of its own project,
 /// or one it owes or holds (`item::own_project`), and never one parked or
@@ -2658,6 +2661,8 @@ pub const WORKER_TOOLS: &[&str] = &[
     "thread_queued_edit",
     "thread_queued_move",
     "thread_queued_cancel",
+    "thread_queued_clear",
+    "thread_queued_list",
     "wake_set",
     "wake_cancel",
     // Another model's answer to a question (`consult.rs`), a consult
@@ -4795,12 +4800,13 @@ const ROW_NOT_READS: &[&str] = &["new", "create", "add", "file", "raise", "start
 
 /// What [`RECORD_ROWS`] scores over its words when a query reads rows:
 /// above any tool that only shares a collection's noun with it (an
-/// `item_*`, `ask_*`, `wake_*` or `job_*` tool, `items_closed`: 10 to 14),
+/// `item_*`, `ask_*`, `wake_*` or `job_*` tool, `items_closed`: 10 to 14) or
+/// also says `list` (`thread_queued_list` for `list jobs of my threads`),
 /// and at least the two words [`listed_matches`] holds a listed tool to.
 /// Never for a write, a job's log or a transcript ([`ROW_NOT_READS`]:
 /// `job_output` and `recall_read` read those), nor closed rows. What
 /// [`THREADS_INDEX`] scores over its words when a query reads threads, too.
-const ROWS_READ_SCORE: usize = 20;
+const ROWS_READ_SCORE: usize = 24;
 
 /// Whether `asked` (a query's words) reads open rows of the record: it
 /// names a collection ([`ROW_NOUNS`], or `in_rows`: `tool_find`'s family is
@@ -12221,7 +12227,8 @@ mod tests {
                 "job_find_verified",
                 "channel_in_app_feed",
                 "inbox_history",
-                "thread_rewind_preview"
+                "thread_rewind_preview",
+                "thread_queued_list"
             ]
         );
         for (tool, read) in &reads {

@@ -108,7 +108,7 @@ fn writes(w: &mut World, by: &Actor, test: bool, target: &ThreadId, what: &str) 
         assert!(matches!(applied.output, Output::Skipped { .. }), "{what}: {:?}", applied.output);
         assert_eq!(queued(w, target), before, "{what}: a test run queued a message");
     } else {
-        assert!(matches!(applied.output, Output::Done), "{what}: {:?}", applied.output);
+        assert!(matches!(applied.output, Output::MessageQueued { .. }), "{what}: {:?}", applied.output);
     }
 }
 

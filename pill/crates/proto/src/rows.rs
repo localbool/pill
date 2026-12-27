@@ -5938,6 +5938,17 @@ pub struct QueuedMessage {
     /// record ([`QueuedMessage::tells_opened_file`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opened_file: bool,
+    /// The messages of other threads a turn took with this one as it
+    /// started, by id, oldest first: each was queued on its own until then,
+    /// and its words are in `text` under its sender and when it was sent.
+    /// Empty for a message on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_ids: Vec<String>,
+    /// Who sent the messages it holds, each once, the first to write first:
+    /// two or more say it is no one sender's (`by` is the first's alone).
+    /// Empty for a message on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_from: Vec<Actor>,
 }
 
 /// How the id of the word that a released message's file has been opened

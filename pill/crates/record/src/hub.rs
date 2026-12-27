@@ -865,6 +865,8 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 local_key,
                 attached: Some(false),
                 opened_file: false,
+                coalesced_ids: Vec::new(),
+                coalesced_from: Vec::new(),
             };
             row.queued.push(message.clone());
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
@@ -4317,6 +4319,8 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 local_key,
                 attached: Some(false),
                 opened_file: false,
+                coalesced_ids: Vec::new(),
+                coalesced_from: Vec::new(),
             };
             let id = message.id.clone();
             row.queued.push(message);
@@ -7190,14 +7194,12 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                         RowRef::new(RowKind::QueueEntry, key),
                         crate::reduce::run::turn_started_detail(&row, json!({ "who": entry.who, "to": entry.waits_for, "turn": row.turn, "stood": stood(&entry) })),
                     );
-                    ctx.emit(
-                        EventKind::TurnStarted,
-                        ctx::row_ref(&row),
-                        crate::reduce::run::turn_started_event_detail(
-                            &row,
-                            json!({ "turn": row.turn, "place": row.place, "role": row.role, "model": runs.model, "harness": runs.harness, "account": runs.account, "origin": origin }),
-                        ),
+                    let mut started = crate::reduce::run::turn_started_event_detail(
+                        &row,
+                        json!({ "turn": row.turn, "place": row.place, "role": row.role, "model": runs.model, "harness": runs.harness, "account": runs.account, "origin": origin }),
                     );
+                    crate::reduce::run::coalesced_detail(&row, carried, &mut started);
+                    ctx.emit(EventKind::TurnStarted, ctx::row_ref(&row), started);
                 }
             }
             // Jobs are not run by this slice of the record.
@@ -9833,6 +9835,8 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         local_key: crate::reduce::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     row.queued.push(message.clone());
     // A Hive thread waiting in the queue: what it was told may
@@ -16385,6 +16389,8 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         local_key: crate::reduce::direct::by_local_key(ctx)?,
         attached: Some(false),
         opened_file: false,
+        coalesced_ids: Vec::new(),
+        coalesced_from: Vec::new(),
     };
     row.queued.push(message.clone());
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;

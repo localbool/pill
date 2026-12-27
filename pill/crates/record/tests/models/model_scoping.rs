@@ -640,6 +640,35 @@ fn a_queued_messages_target_moves_the_thread_as_its_turn_starts_in_order() {
     assert_eq!((row.harness.as_deref(), row.model.as_deref()), (Some("pi"), Some("gpt-6-sol")));
 }
 
+/// Messages other threads sent are taken together only where they run in one
+/// place: one set to run elsewhere ends what a turn takes, and starts a turn
+/// there with what is behind it and names nowhere else.
+#[test]
+fn agents_messages_taken_together_stop_at_a_target() {
+    let mut w = World::new();
+    shared_router(&mut w);
+    w.place("The office machine", 4);
+    let thread = made_on(&mut w, "claude-opus-5-5", "pi");
+    let lead = w.thread(None, "Lead the launch");
+    for text in ["One", "Two", "Three, in OpenCode", "Four"] {
+        w.pass(1_000);
+        w.ok(World::agent(&lead), send_to(&thread, text, None));
+    }
+    let third = thread_row(&w, &thread).queued[2].id.clone();
+    w.ok(w.member(), edit_target(&thread, &third, "Three, in OpenCode", Some(Some(target(Some("opencode"), None, None)))));
+
+    want(&mut w, &thread);
+    let row = thread_row(&w, &thread);
+    assert_eq!((row.state, row.harness.as_deref(), row.queued.len()), (ThreadState::Running, Some("pi"), 3), "{:?}", row.queued);
+    assert!(row.queued[0].text.contains("One") && row.queued[0].text.contains("Two") && !row.queued[0].text.contains("Three"), "{}", row.queued[0].text);
+
+    take_head_and_end(&mut w, &thread);
+    want(&mut w, &thread);
+    let row = thread_row(&w, &thread);
+    assert_eq!((row.harness.as_deref(), row.queued.len()), (Some("opencode"), 1), "moved there, with what came after it: {:?}", row.queued);
+    assert!(row.queued[0].text.contains("Three, in OpenCode") && row.queued[0].text.contains("Four"), "{}", row.queued[0].text);
+}
+
 /// A target the record would never run is refused as the message is
 /// queued, and nothing is queued: Claude in Codex, a harness never added,
 /// an effort the model does not offer.
