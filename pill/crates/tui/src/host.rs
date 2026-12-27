@@ -689,8 +689,7 @@ impl Host {
             return None;
         }
         let ran = run("loginctl", &["show-user", &self.me.name, "-p", "Linger", "--value"], QUICK, |_| false)?;
-        // Logged in nowhere, logind knows them only by their mark.
-        Some(ran.out.trim() == "yes" || Path::new("/var/lib/systemd/linger").join(&self.me.name).exists())
+        Some(lingers_from(&ran, Path::new("/var/lib/systemd/linger"), &self.me.name))
     }
 
     /// Whether a service here ends with its user's last session unless that
@@ -924,6 +923,16 @@ fn read_plist(text: &str) -> Written {
     written
 }
 
+/// What logind answered of `user`: its yes or no is the whole of it. Logged
+/// in nowhere, it knows them only by their mark in `marks`.
+fn lingers_from(ran: &Ran, marks: &Path, user: &str) -> bool {
+    match ran.out.trim() {
+        "yes" if ran.ok => true,
+        "no" if ran.ok => false,
+        _ => marks.join(user).exists(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -947,6 +956,20 @@ pub(crate) mod tests {
 
     fn service(root: &Path, only: bool) -> HubService {
         HubService { data: root.join("a \"b\" $HOME 100% \\ & <c> 'd'"), clients: "127.0.0.1:7420".into(), only, user: None, nodes: None }
+    }
+
+    #[test]
+    fn a_linger_mark_counts_only_where_logind_says_neither_yes_nor_no() {
+        let marks = scratch("linger");
+        std::fs::write(marks.join("marked"), "").unwrap();
+        let lingers = |ok, out: &str, user| lingers_from(&Ran { ok, out: out.into(), all: out.into() }, &marks, user);
+        assert!(lingers(true, "yes\n", "sam"));
+        assert!(!lingers(true, "no\n", "marked"), "its no stands, whatever this machine has");
+        for (ok, out) in [(false, ""), (true, ""), (false, "no\n")] {
+            assert!(lingers(ok, out, "marked"), "{ok} {out:?}");
+            assert!(!lingers(ok, out, "sam"), "{ok} {out:?}");
+        }
+        std::fs::remove_dir_all(&marks).unwrap();
     }
 
     /// The units are the installer's own, byte for byte: its functions are
