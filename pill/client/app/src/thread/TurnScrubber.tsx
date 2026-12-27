@@ -232,7 +232,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   // Earlier turns read in come in above: the list is scrolled by the room they took, so the row that was first stays where
   // it was, and the mark stands on its row at once (it has not moved, its number has). Show earlier gone with the last of
   // them, a focus in it goes to that row. Another kind chosen, the rows are others: the mark is on its row at once there
-  // too, never gliding in over rows it was not at.
+  // too, never gliding in over rows it was not at, and that row stands in the middle of the list, as when it opened.
   let first: { id: string; filter: OutlineFilter; y: number } | null = null;
   let earlierBtn: HTMLButtonElement | undefined;
   let earlierFocus = false;
@@ -242,17 +242,37 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
     // No next focus: the row may be going with the focus in it, or the window lost it.
     else queueMicrotask(() => void (el.isConnected && document.activeElement !== el && (earlierFocus = false)));
   };
+  // The mark put, not gliding, until its new place has been drawn: two frames. One pair of frames at a time: another call
+  // within them starts them again, so the first never ends the second early.
+  let stillFrame = 0;
+  const endStill = (box: HTMLElement | undefined) => {
+    if (stillFrame) cancelAnimationFrame(stillFrame);
+    stillFrame = 0;
+    delete box?.dataset.still;
+  };
+  const holdStill = (box: HTMLElement) => {
+    endStill(box);
+    box.dataset.still = "";
+    stillFrame = requestAnimationFrame(() => (stillFrame = requestAnimationFrame(() => endStill(box))));
+  };
+  onCleanup(() => endStill(listEl));
   const keepFirst = (rows: readonly Landmark[]) => {
     const box = listEl;
     const drawn = box && rows.length ? box.querySelectorAll<HTMLElement>(".te-row") : null;
     const filter = props.filter();
-    if (!box || !drawn?.[0]) return void (first = null);
+    if (!box || !drawn?.[0]) {
+      // Closed, or nothing listed.
+      endStill(box);
+      return void (first = null);
+    }
+    const turned = !!first && first.filter !== filter;
     const row = first?.filter === filter ? drawn[rows.findIndex((l) => l.id === first!.id)] : undefined;
     const by = row ? row.offsetTop - first!.y : 0;
-    if (by || (first && first.filter !== filter)) {
-      box.dataset.still = "";
+    if (by || turned) {
+      holdStill(box);
       if (by) box.scrollTop += by;
-      requestAnimationFrame(() => requestAnimationFrame(() => delete box.dataset.still));
+      // A kind the reader's own landmark is not of has no row of theirs to bring in: the list stays where it is.
+      if (turned) reveal(hereRow(), true);
     }
     if (earlierFocus && !earlierBtn?.isConnected) {
       earlierFocus = false;
@@ -506,8 +526,9 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
             </div>
           </Show>
           {/* The box scrolls and the rows' own list, inside it, cuts the mark at its ends: one still gliding from a row
-              further down than a filtered list goes never gives it something to scroll to. */}
-          <div class="te-ol-list" ref={(el: HTMLDivElement) => (listEl = el)} onScroll={edges}>
+              further down than a filtered list goes never gives it something to scroll to. No stop for Tab: Firefox makes
+              one of any box that scrolls, here a nameless one between the filter and the rows, which the keys go to. */}
+          <div class="te-ol-list" tabindex="-1" ref={(el: HTMLDivElement) => (listEl = el)} onScroll={edges}>
             <ol class="te-list" aria-label="Landmarks" style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}>
               <Show when={props.more()}>
                 <li class="te-li">

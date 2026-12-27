@@ -7,28 +7,29 @@
 // or from the foot), nothing cut at the screen's edges or scrolling sideways, a finger's 44px (38px pills), the capsule
 // clear of the reading column and the pane's edge by 8px, one size however long the thread, its mark whole and on its middle
 // (`checkMark`) and seen as painted (`paintedMark`), named for where the reader is and of how many, no mid-dot and no raw
-// id in what is drawn. Each miss is a FAIL line and in manifest.json `fails`, and
+// id in what is drawn. In High Contrast the Outline or the drawer is read off the picture itself too: its line, its ground,
+// its title and its rows painted (`paintedPanel`). Each miss is a FAIL line and in manifest.json `fails`, and
 // the run exits 1.
 //
 //   CHROME=… [SHOT_DEVICES=desktop,phone] [SHOT_SCENES=outline] [SHOT_SCALE=2] [SHOT_CLOSE=1] node test/thread-ergonomics-shots.mjs <folder> [png|webp]
 //
 // Writes <device>-<mode>-<scene>.<ext> (device: desktop-1440x900, desktop-1920x1080 (the Outline alone), tablet-land-1194x834-coarse, tablet-834x1194-coarse,
 // phone-390x844-coarse; mode: dark, light) and manifest.json. Scenes: head (nothing open: the capsule at rest where there
-// is room), outline (kept open by a press, or from More), asks (then the asks alone chosen, the reader at the last), assets; on the desktop short (three landmarks, at rest at the
+// is room), outline (kept open by a press, or from More), asks (then the asks alone chosen, the reader at the last), back (then every kind again, their row in sight), assets; on the desktop short (three landmarks, at rest at the
 // second), end (at the last),
 // short-peek and peek (hovered), step (from the mark onto back: the row it goes to lit), earlier (the list at its top,
 // Show earlier over the first row), scrub (dragged, not let go), many (forty
 // landmarks, hovered), rtl (right to left, hovered), tile (a computer use preview as a Tile, the capsule given way); on its side with the sidebar
 // folded, folded-rest, folded-short, folded-end, folded (the Outline by a tap), folded-scrub and folded-scrub-many (dragged by a finger, the
-// second through forty landmarks). In Windows High Contrast: forced and folded-forced, the capsule; outline-forced and asks-forced (every
-// device), folded-outline-forced and folded-asks-forced, the Outline kept open; on the desktop row-forced (the focus on the row before the
+// second through forty landmarks). In Windows High Contrast: forced and folded-forced, the capsule; outline-forced, asks-forced and back-forced (every
+// device), the same three with folded- before them, the Outline kept open; on the desktop row-forced (the focus on the row before the
 // reader's), here-forced (on the reader's), step-forced (the row a step goes to lit, the reader's stepped back), scrub-forced,
 // pill-forced and other-forced (the kind chosen focused, and another), assets-forced (the drawer); on the desktop, the tablet
 // upright and the phone assets-pill-forced, assets-other-forced and assets-field-forced (its kind chosen focused, another, and
 // its search field). The mark focused: mark-forced, the Outline kept open mark-on-forced, and the step back focused,
 // arrow-forced; the same under a finger, folded- before each.
 // close-forced (the Outline over the pane or from the foot): its Close focused. In a narrow window
-// (window-560x900, a mouse) the Outline as a sheet. of-14 and of-40: the eleventh of so many, at rest. Also exports the seeds the browser test uses (`seedLongThread`, `seedPrompts`).
+// (window-560x900, a mouse) the Outline as a sheet; in a short one (short-1440x600) asks and back, its list longer than it shows. of-14 and of-40: the eleventh of so many, at rest. Also exports the seeds the browser test uses (`seedLongThread`, `seedPrompts`).
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
@@ -221,6 +222,53 @@ export function checkPainted(ink, place, least = 3) {
   });
 }
 
+/**
+ * The Outline (or the drawer) as a picture of the page has it (`shot`, base64), in High Contrast: how much of each side's
+ * line is in the system's ink and of the ground just inside its first in the system's own, and the contrast of its title's
+ * words and of each whole row's on what they stand on. Read off the very picture kept, never another taken after it: one
+ * was once kept with the panel all but gone from it, laid out as ever (waves/active #79040).
+ */
+export async function paintedPanel(app, shot, type = "image/png") {
+  return app.run(`(async () => {
+    const p = document.querySelector('.th > .te-ol') ?? document.querySelector('.th > .te-assets');
+    if (!p) return null;
+    const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(shot)}), (c) => c.charCodeAt(0))], { type: ${J(type)} }));
+    const pen = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d', { willReadFrequently: true });
+    pen.drawImage(img, 0, 0);
+    const k = img.width / innerWidth, px = (x, y) => [...pen.getImageData(Math.min(img.width - 1, Math.floor(x * k)), Math.min(img.height - 1, Math.floor(y * k)), 1, 1).data].slice(0, 3);
+    const sys = (c) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color.match(/[\\d.]+/g).slice(0, 3).map(Number); e.remove(); return v; };
+    const [ink, ground] = [sys('CanvasText'), sys('Canvas')];
+    const share = (points, colour) => Math.round(points.filter(([x, y]) => px(x, y).every((v, i) => Math.abs(v - colour[i]) <= ${type === "image/png" ? 24 : 64})).length / points.length * 100) / 100;
+    const b = p.getBoundingClientRect(), s = getComputedStyle(p), n = (v) => parseFloat(s[v]) || 0;
+    // Along each side it has a line on, clear of its round corners.
+    const off = Math.max(n('borderTopLeftRadius'), n('borderBottomLeftRadius')) + 4;
+    const walk = (from, to, at) => Array.from({ length: 100 }, (_, i) => at(from + off + (to - from - 2 * off) * (i + 0.5) / 100));
+    const along = { Top: (d) => walk(b.left, b.right, (x) => [x, b.top + d]), Right: (d) => walk(b.top, b.bottom, (y) => [b.right - d, y]), Bottom: (d) => walk(b.left, b.right, (x) => [x, b.bottom - d]), Left: (d) => walk(b.top, b.bottom, (y) => [b.left + d, y]) };
+    const sides = Object.keys(along).filter((k) => n('border' + k + 'Width') > 0);
+    const light = (c) => c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (x, y) => { const [hi, lo] = [light(x), light(y)].sort((m, o) => o - m); return (hi + 0.05) / (lo + 0.05); };
+    const box = (e) => { const g = document.createRange(); g.selectNodeContents(e); const w = g.getBoundingClientRect(), o = e.getBoundingClientRect(); return { l: Math.max(w.left, o.left), t: w.top, r: Math.min(w.right, o.right), b: w.bottom }; };
+    const words = (e) => { const { l, t, r, b } = box(e), on = px(l + 0.5, t + 0.5); let best = 1; for (let y = t; y < b; y += 1 / k) for (let x = l; x < r; x += 1 / k) best = Math.max(best, ratio(px(x, y), on)); return Math.round(best * 100) / 100; };
+    // A row cut or fading at an end of the list is no word to read.
+    const list = p.querySelector('.te-ol-list, .te-bd').getBoundingClientRect();
+    const rows = [...p.querySelectorAll('.te-earlier > .te-rn, .te-row > .te-rn, .te-rb .te-rn')].filter((e) => { const { t, b } = box(e); return b > t && t >= list.top + 12 && b <= list.bottom - 12 && b <= innerHeight; });
+    return { line: Object.fromEntries(sides.map((k) => [k.toLowerCase(), share(along[k](0.5), ink)])), ground: share(along.Left(4), ground), title: words(p.querySelector('.te-t')), rows: rows.map((e) => [e.textContent.trim().slice(0, 40), words(e)]) };
+  })()`);
+}
+
+/** The painted panel's misses: a line on it unbroken, its own ground inside, its title at 7 to 1 and its rows' words at 4.5. */
+export function checkPanel(p) {
+  if (!p) return ["no panel to read"];
+  const out = [], lines = Object.entries(p.line);
+  if (!lines.length) out.push("the panel has no line round it");
+  for (const [side, v] of lines) if (v < 0.95) out.push(`the panel's ${side} line painted for ${Math.round(v * 100)}% of it`);
+  if (p.ground < 0.95) out.push(`the panel's ground painted for ${Math.round(p.ground * 100)}% of its edge`);
+  if (p.title < 7) out.push(`the panel's title painted at ${p.title}:1, under 7`);
+  if (!p.rows.length) out.push("no row of the panel to read");
+  for (const [name, v] of p.rows) if (v < 4.5) out.push(`the row ${J(name)} painted at ${v}:1, under 4.5`);
+  return out;
+}
+
 // ------------------------------------------------------------------------------------------------- the pictures
 
 /** The page's facts a shot is checked against. */
@@ -244,6 +292,7 @@ export const FACTS = `(() => {
     buttonR: (() => { const b = th?.querySelector('.thh .te-ab'); return b ? parseFloat(getComputedStyle(b).borderTopLeftRadius) || 0 : null; })(),
     jumpR: (() => { const b = assets && [...assets.querySelectorAll('.te-rj')][0]; return b ? parseFloat(getComputedStyle(b).borderTopLeftRadius) || 0 : null; })(),
     pointer: matchMedia('(pointer: coarse)').matches ? 'coarse' : 'fine',
+    forced: matchMedia('(forced-colors: active)').matches,
     vw: innerWidth, vh: innerHeight,
     overflowX: document.documentElement.scrollWidth > innerWidth + 1,
     pane: r(th), lin: th?.dataset.lin ?? null,
@@ -383,8 +432,10 @@ export function checkShot(f, device, scene) {
       if (f.assets.mode !== "beside" && !f.assets.scrim) out.push("no scrim under the drawer");
       if (f.assets.mode === "sheet" && Math.abs(f.assets.bottom - f.vh) > 1) out.push(`the sheet ends ${f.assets.bottom}, not at the screen's foot ${f.vh}`);
       if (f.assets.mode !== "beside") out.push(...checkSurface("the drawer", f.surfAssets, f.assets.mode, f));
-      // Lifted, the drawer drops the side region's 1px edge; beside the pane it keeps it (#52092).
-      if (f.surfAssets && f.assets.mode !== "beside" && f.surfAssets.edge !== 0) out.push(`the drawer ${f.assets.mode} keeps a ${f.surfAssets.edge}px edge`);
+      // Lifted, the drawer drops the side region's 1px edge; beside the pane it keeps it (#52092). High Contrast, which
+      // drops the lift, draws it a 1px line of its own.
+      const line = f.forced ? 1 : 0;
+      if (f.surfAssets && f.assets.mode !== "beside" && f.surfAssets.edge !== line) out.push(`the drawer ${f.assets.mode} has a ${f.surfAssets.edge}px edge, not ${line}px`);
       if (f.surfAssets && f.assets.mode === "beside" && f.surfAssets.edge !== 1) out.push(`the drawer beside has a ${f.surfAssets.edge}px edge, not 1px`);
       if (f.jumpR !== null && f.assets.jumps.length && f.jumpR < f.assets.jumps[0][1] / 2) out.push(`Jump to turn corners ${f.jumpR}px, not round`);
     }
@@ -402,6 +453,8 @@ export function checkEnds(f, device, scene) {
   if (device.name.startsWith("desktop") && ["peek", "step", "earlier", "outline"].includes(scene) && l.past > 0) out.push(`the long thread's Outline cut by ${l.past}px`);
   // One kind, a row or two: nothing past either end, and no room kept for a bar it does not have (itm_01MAM9CD).
   if (scene.endsWith("asks") && (l.past > 0 || l.above || l.below || l.sb !== "0px")) out.push(`the asks alone measured as a list that scrolls: ${J(l)}`);
+  // Every kind again (itm_01MATJXN): the reader's row is the thread's last, so a list that scrolls is at its foot.
+  if (scene.endsWith("back") && l.past > 0 && !(l.above && !l.below)) out.push(`every kind again, the reader's row out of sight: ${J(l)}`);
   if (scene === "many" && !(l.above && l.below)) out.push(`forty turns opened in their middle: ${J(l)}`);
   return out;
 }
@@ -488,14 +541,16 @@ export const DEVICES = [
   { name: "tablet-834x1194-coarse", width: 834, height: 1194, touch: true, mobile: false, rail: false, outline: "over", assets: "over" },
   { name: "phone-390x844-coarse", width: 390, height: 844, touch: true, mobile: true, rail: false, outline: "sheet", assets: "sheet" },
   // A narrow window on a computer: a phone's frame under a mouse (`window`: no phone's own viewport), the Outline alone.
-  { name: "window-560x900", width: 560, height: 900, touch: false, mobile: true, window: true, rail: false, outline: "sheet", assets: "sheet", only: ["outline", "outline-forced", "asks", "asks-forced", "close-forced"] },
+  { name: "window-560x900", width: 560, height: 900, touch: false, mobile: true, window: true, rail: false, outline: "sheet", assets: "sheet", only: ["outline", "outline-forced", "asks", "asks-forced", "back", "back-forced", "close-forced"] },
+  // A short window: the popover shows eight rows of the long thread's.
+  { name: "short-1440x600", width: 1440, height: 600, touch: false, mobile: false, rail: true, outline: "pop", assets: "beside", only: ["asks", "asks-forced", "back", "back-forced"] },
 ];
 
 /** What each High Contrast scene opens: the plain scene of the same name (one with a `FOCUS`: that, then the focus moved). */
 const MARKED = ["mark-forced", "mark-on-forced", "arrow-forced"];
 const DRAWER = ["assets-pill-forced", "assets-other-forced", "assets-field-forced"];
 const FORCED = {
-  "asks-forced": "asks", "folded-asks-forced": "folded-asks",
+  "asks-forced": "asks", "folded-asks-forced": "folded-asks", "back-forced": "back", "folded-back-forced": "folded-back",
   "outline-forced": "outline", "folded-outline-forced": "folded", "row-forced": "outline", "here-forced": "outline", "pill-forced": "outline", "other-forced": "outline", "step-forced": "step", "scrub-forced": "scrub", "assets-forced": "assets",
   "close-forced": "outline", ...Object.fromEntries(DRAWER.map((s) => [s, "assets"])),
   ...Object.fromEntries(MARKED.flatMap((s) => [[s, s.includes("-on-") ? "outline" : "head"], [`folded-${s}`, s.includes("-on-") ? "folded" : "folded-rest"]])),
@@ -531,7 +586,7 @@ async function main() {
   const only = (process.env.SHOT_DEVICES ?? "").split(",").filter(Boolean);
   const devices = only.length ? DEVICES.filter((d) => only.some((o) => d.name.startsWith(o))) : DEVICES;
   const onlyScenes = (process.env.SHOT_SCENES ?? "").split(",").filter(Boolean);
-  const scenes = ["head", "outline", "asks", "assets"].filter((s) => !onlyScenes.length || onlyScenes.includes(s));
+  const scenes = ["head", "outline", "asks", "back", "assets"].filter((s) => !onlyScenes.length || onlyScenes.includes(s));
   const manifest = [];
   const fails = [];
   const app = await openApp({ width: 1440, height: 900, hover: true, scale: Number(process.env.SHOT_SCALE) || 1 });
@@ -603,8 +658,8 @@ async function main() {
         const own = [
           ...scenes,
           // Nothing opened (the capsule a finger is shown, at rest), a tap on its mark, and a finger's drag.
-          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced", "folded-outline-forced", "folded-asks", "folded-asks-forced", ...MARKED.map((s) => `folded-${s}`)].filter(wants) : []),
-          ...(device.name.startsWith("tablet-land") || device.width >= 1920 ? [] : ["outline-forced", "asks-forced"].filter(wants)),
+          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced", "folded-outline-forced", "folded-asks", "folded-asks-forced", "folded-back", "folded-back-forced", ...MARKED.map((s) => `folded-${s}`)].filter(wants) : []),
+          ...(device.name.startsWith("tablet-land") || device.width >= 1920 ? [] : ["outline-forced", "asks-forced", "back-forced"].filter(wants)),
           ...(device.rail === false ? ["close-forced", ...DRAWER].filter(wants) : []),
           // The tile: a computer use preview in its Tile form beside the column (P1-1), the sidebar folded, the pane wide
           // enough (1264px beside the 768 column; shot at Full HD).
@@ -622,7 +677,8 @@ async function main() {
           const does = FORCED[scene] ?? scene;
           try {
             const on = scene.includes("short") ? short.thread : scene.endsWith("many") || scene.endsWith("of-40") ? many.thread : scene.endsWith("of-14") ? fourteen.thread : w.thread;
-            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$|asks(-forced)?$/.test(scene) ? 0 : 3);
+            // `earlier` at the end as it opens: up from it the turns before are read in ahead, and Show earlier is gone.
+            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$|(asks|back)(-forced)?$|^earlier$/.test(scene) ? 0 : 3);
             // The same mark however long the thread: 11 of 14 and 11 of 40.
             if (/of-(14|40)$/.test(scene)) missing = await hopTo(11, scene.slice(-2));
             // Windows High Contrast, as the browser stands in for it, its own light and dark.
@@ -658,7 +714,7 @@ async function main() {
               }
               missing = await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && !!document.querySelector('.th > .te-ol .te-row[data-lit]')`, 3_000).then(() => null, () => "no row under the drag");
               after = () => (device.touch ? touch("touchEnd") : mouse("mouseReleased", at.x, at.y - 58, { button: "left", clickCount: 1 }));
-            } else if (does === "outline" || does === "folded" || does.endsWith("asks")) {
+            } else if (does === "outline" || does === "folded" || /(asks|back)$/.test(does)) {
               if (await app.run(`!!document.querySelector('.th > .te-rail .te-trg')`)) await pressOn(`document.querySelector('.th > .te-rail .te-trg')`, device.touch);
               else {
                 await pressOn(`document.querySelector('.thh [aria-label=More]')`, device.touch);
@@ -668,11 +724,19 @@ async function main() {
               }
               missing = await app.until(`!!document.querySelector('.th > .te-ol')`, 5_000).then(() => null, () => "the Outline never opened");
               // The reader at the thread's last ask, the asks alone chosen: their row kept, in a list of one or two.
-              if (!missing && does.endsWith("asks")) {
+              if (!missing && /(asks|back)$/.test(does)) {
+                const every = await app.run(`document.querySelectorAll('.th > .te-ol .te-row').length`);
                 await sleep(500);
                 await pressOn(`[...document.querySelectorAll('.th > .te-ol .te-pill')].find((p) => p.textContent.startsWith('Asks'))`, device.touch);
                 if (!device.touch) await mouse("mouseMoved", 4, 4);
                 missing = await app.until(`[...document.querySelectorAll('.th > .te-ol .te-row')].every((r) => r.dataset.kind === 'ask')`, 2_000).then(() => null, () => "the asks alone never listed");
+                // And every kind again.
+                if (!missing && does.endsWith("back")) {
+                  await sleep(500);
+                  await pressOn(`[...document.querySelectorAll('.th > .te-ol .te-pill')].find((p) => p.textContent.startsWith('All'))`, device.touch);
+                  if (!device.touch) await mouse("mouseMoved", 4, 4);
+                  missing = await app.until(`document.querySelectorAll('.th > .te-ol .te-row').length >= ${every}`, 2_000).then(() => null, () => "every kind never listed again");
+                }
               }
             } else if (scene === "tile") {
               missing = await app.until(`document.querySelector('.th.pane .cua-pv')?.dataset.form === 'tile'`, 30_000).then(() => null, () => "no Tile");
@@ -699,6 +763,7 @@ async function main() {
           const file = `${device.name}-${mode}-${scene}.${format}`;
           const g = await app.send("Page.captureScreenshot", format === "png" ? { format: "png" } : { format: "webp", quality: 80 });
           writeFileSync(join(out, file), Buffer.from(g.data, "base64"));
+          const painted = scene.endsWith("forced") && (f.outline || f.assets) ? await paintedPanel(app, g.data, `image/${format}`).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) })) : undefined;
           // The capsule close to (SHOT_CLOSE=1): its mark, its steps and its fill, four times the size. 7px round it:
           // the Outline begins 8px to one side of it, and this browser's scroll bar (a Mac draws none at rest) 8px to the other.
           if (process.env.SHOT_CLOSE && f.rail) {
@@ -719,13 +784,13 @@ async function main() {
           if (FOCUS[scene]?.includes(".te-trg") && f.fills) f.fills = [];
           const failed = f.error
             ? [`no facts: ${f.error}`]
-            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-asks", "asks", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(does) ? "outline" : does === "assets" || does === "outline" ? does : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, does), ...checkGrid(f)];
+            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-asks", "asks", "folded-back", "back", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(does) ? "outline" : does === "assets" || does === "outline" ? does : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(painted === undefined ? [] : painted?.error ? [`the panel's pixels: ${painted.error}`] : checkPanel(painted)), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, does), ...checkGrid(f)];
           if (scene === "tile") await cuaHold({});
           for (const m of failed) {
             fails.push(`${file}: ${m}`);
             console.log(`FAIL ${file}: ${m}`);
           }
-          manifest.push({ file, device: device.name, mode, scene, missing, facts: f, ink, fails: failed });
+          manifest.push({ file, device: device.name, mode, scene, missing, facts: f, ink, painted, fails: failed });
           console.log(`${file}: ${failed.length ? "FAIL" : "ok"} ${J({ place: f.place, ink, rail: f.rail, drawn: f.drawn, outline: f.outline && { mode: f.outline.mode, rows: f.outline.rows?.length }, assets: f.assets && { mode: f.assets.mode, rows: f.assets.rows?.length }, button: f.button })}`);
           // Wave N13 follow-up Fix 1: on a computer, a chosen filter pill keyboard-focused (its 9% fill kept), drawn too.
           if (scene === "outline" && !missing && device.name.startsWith("desktop")) {
