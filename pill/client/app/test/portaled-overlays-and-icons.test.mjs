@@ -2,24 +2,28 @@
 // Two defects of WebKit's, both in Safari 26 and WebKitGTK 2.50 to 2.52 (the Linux app), neither in the WebKit Playwright
 // ships, so each is stood in for in a way any engine can show:
 //
-//   - a rule in an `@scope` reaches no `<details>`, nor its summary and its body, which are slotted into its shadow tree
-//     (webkit.org/b/308330): a chevron was 300x150 and black, a card 24px wider than its column. Here every built
-//     `@scope (.bd)` is ended at `details`, which leaves the same elements out, and every `<details>`
-//     (details-fixtures.mjs) must be drawn as with the scopes whole (design/details-scope.css);
+//   - a rule in an `@scope` reaches no element with a shadow tree of the browser's own, nor what is slotted into it
+//     (webkit.org/b/308330): a `<details>`, its summary and its body, and a field. A chevron was 300x150 and black, a card
+//     24px wider than its column, Search the system's own field. Here every built `@scope (.bd)` is ended at those (HOSTS),
+//     which leaves the same elements out, and every `<details>` (details-fixtures.mjs) and every kind of field wherever a
+//     board names it must be drawn as with the scopes whole (design/details-scope.css);
 //   - a positioned grid as tall as its content takes its rows as stretching over its `max-height` first: the question
 //     before an update stood 876px tall, not 226. Here each overlay that is a grid is made taller than its content, and
 //     nothing in it may move (app.css, `[popover]`).
 //
-// The first reaches a field's placeholder too, which is in the field's own shadow tree: it was the browser's pale grey. No
-// selector ends a scope there, so the scoped rules for it are taken out of the page and it must keep its color.
+// The first reaches a field's placeholder and its clear button too, which are in the field's own shadow tree: the one was
+// the browser's pale grey, the other a second cross. No selector ends a scope there, so the scoped rules for a placeholder
+// are taken out of the page and it must keep its color; the clear button goes with its field.
 //
-// Then the windows themselves, opened in the app on the demo hub: drawn where they are written, inside `.bd > .scr.pd`
+// Then fields in the app on the demo hub (Search, a task's note, a sign-in's code, an answer in a thread, Attach), read
+// before and after the scopes are cut under them. And the windows themselves, opened in the app on the demo hub: drawn where they are written, inside `.bd > .scr.pd`
 // (ui-sdk lifts them into the top layer and portals nothing while the browser has `showPopover`), with the app's colors,
 // type and icons, Dark and Light, on a desktop (in a palette too), an iPad and a phone.
 //
 //   CHROME=… PLAYWRIGHT_DIR=<folder with node_modules/playwright and its WebKit> node --test test/portaled-overlays-and-icons.test.mjs
 //
-// Without PLAYWRIGHT_DIR the WebKit half is skipped, and says so. `OVERLAY_SHOTS=<folder>` keeps a picture of each window.
+// Without PLAYWRIGHT_DIR the WebKit half is skipped, and says so. `OVERLAY_SHOTS=<folder>` keeps a picture of each window,
+// and three of each field's screen: `whole`, `cut` (as an older WebKit has it) and `cut-bare` (that, without the sheet).
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +31,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { splitList } from "./css-selectors.mjs";
 import { DETAILS } from "./details-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -60,8 +65,14 @@ const built = () => {
     .sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
   return names.map((n) => readFileSync(join(DIST, n), "utf8")).join("\n");
 };
-/** The same with no scope reaching a `<details>` or into it, as the older WebKit has it. */
-const cut = (css) => css.replace(/@scope\s*\(\.bd\)\s*to\s*\(/g, "@scope (.bd) to (details,").replace(/@scope\s*\(\.bd\)\s*\{/g, "@scope (.bd) to (details){");
+/** What has a shadow tree of the browser's own, where the older WebKit applies no scoped rule. */
+const HOSTS = "details,input:not([type=checkbox],[type=radio]),textarea,progress,meter,video,audio";
+/** The same with no scope reaching one of them or into it, as the older WebKit has it. */
+const cut = (css) => css.replace(/@scope\s*\(\.bd\)\s*to\s*\(/g, `@scope (.bd) to (${HOSTS},`).replace(/@scope\s*\(\.bd\)\s*\{/g, `@scope (.bd) to (${HOSTS}){`);
+/** A selector of details-scope.css's for a field itself: how far its board reaches is said after the field. */
+const FOR_FIELD = /:where\(\.bd :is\([^{}]*\binput,\s*textarea|(?:input|textarea)(?::first-child)?:where\(\.bd /;
+/** The same without those rules. */
+const bareFields = (css) => css.replace(/[^{};]*\{[^{}]*\}/g, (rule) => (FOR_FIELD.test(rule.slice(0, rule.indexOf("{"))) ? "" : rule));
 /** The same without details-scope.css: every rule that names a `details` inside a `:where()`. */
 const bare = (css) => css.replace(/[^{};]*(?::where\((?:\.bd|\.s10g|\.me)?[^{}()]*\bdetails\b)[^{}]*\{[^{}]*\}/g, "");
 
@@ -98,6 +109,55 @@ const PLACES = [
   ["an ask", (f) => `<article class="ask">${f}</article>`],
   ["an ask in a thread", (f) => `<div class="main"><div class="th"><article class="ask">${f}</article></div></div>`],
 ];
+/** The rest of what a board's rule finds a field by, and every kind of field with nothing round it. */
+const KINDS = [
+  ...FIELDS,
+  `<div class="comp"><div class="comp-t"><textarea data-f></textarea></div></div>`,
+  `<div class="comp"><textarea data-f hidden></textarea></div>`,
+  `<label class="fld sm"><input data-f></label>`,
+  `<div class="gkv"><label class="fld"><input data-f></label></div>`,
+  `<label class="fld"><textarea data-f></textarea></label>`,
+  `<label class="fld num"><input data-f type="number" value="17"></label>`,
+  `<div class="pz-d"><input data-f></div>`,
+  `<input data-f type="file" class="sr">`,
+  `<input data-f class="u-input mono" style="transition:opacity 1s;animation:spin 1s">`,
+  ...["text", "search", "password", "email", "url", "tel", "number", "date", "time", "file", "color", "range"].map((t) => `<input data-f type="${t}">`),
+  ...["textarea", "progress", "meter", "video", "audio"].map((t) => `<${t} data-f></${t}>`),
+  // Whose own sheets come after details-scope.css.
+  `<div class="onb"><input data-f class="onb-in"></div>`,
+  `<div class="onb"><textarea data-f class="onb-cpt"></textarea></div>`,
+  `<div class="u-sheet"><textarea data-f class="pm-t"></textarea></div>`,
+  `<div class="dla"><input data-f class="pdfe-field"></div>`,
+  `<div class="dla"><textarea data-f class="pdfe-fsheet-input"></textarea></div>`,
+  `<div class="dlv-rl-composer"><textarea data-f class="dlv-rl-field"></textarea></div>`,
+  `<div class="dlv-tab-edit"><input data-f class="dlv-tab-input"></div>`,
+];
+const AROUND = [
+  ...PLACES,
+  ["Roles, Search's and a task's screen at once", (f) => `<div class="main s10h s10e">${f}</div>`],
+  ["the sidebar", (f) => `<div class="col">${f}</div>`],
+  ["a sheet", (f) => `<div class="sheet">${f}</div>`],
+];
+/** Every field: its name, and its size and all that is computed for it. */
+const READ_FIELDS = `[...document.querySelectorAll('[data-f]')].map((e) => {
+  const c = getComputedStyle(e), r = e.getBoundingClientRect(), o = { 'its box': [r.width, r.height].join('x') };
+  for (const p of c) if (!p.startsWith('--')) o[p] = c.getPropertyValue(p);
+  return [[e.localName + (e.type ? '[' + e.type + ']' : ''), ...e.classList].join('.'), o];
+})`;
+/** Every selector in a scope. */
+const SCOPED = `(() => {
+  const out = new Set();
+  const walk = (at, scoped) => {
+    for (const r of at.cssRules ?? []) {
+      if (scoped && r.selectorText) out.add(r.selectorText);
+      walk(r, scoped || r.cssText.startsWith('@scope'));
+    }
+  };
+  for (const s of document.styleSheets) walk(s, false);
+  return [...out];
+})()`;
+/** What a selector's subject is: all after its last combinator. */
+const subjectOf = (sel) => splitList(sel.replace(/\s*([>+~])\s*/g, " "), " ").at(-1);
 /** Takes every rule for a placeholder out of every scope, and says how many there were. */
 const UNSCOPE = `(() => {
   let n = 0;
@@ -111,13 +171,13 @@ const UNSCOPE = `(() => {
   for (const s of document.styleSheets) walk(s, false);
   return n;
 })()`;
-const differ = (a, b) => {
+const differ = (a, b, of = (i) => DETAILS[i][0]) => {
   const out = [];
   a.forEach((els, i) =>
     els.forEach(([name, was], k) => {
       const now = b[i][k][1];
       const props = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((p) => was[p] !== now[p]);
-      if (props.length) out.push(`${DETAILS[i][0]}: ${name}: ${props.slice(0, 6).map((p) => `${p} ${was[p]} -> ${now[p]}`).join("; ")}`);
+      if (props.length) out.push(`${of(i)}: ${name}: ${props.slice(0, 6).map((p) => `${p} ${was[p]} -> ${now[p]}`).join("; ")}`);
     }),
   );
   return out;
@@ -261,6 +321,89 @@ for (const [engine, off] of engines()) {
     }
   });
 
+  test(`${engine}: every field is drawn the same where no scoped rule reaches it`, { skip: off, timeout: 600_000 }, async () => {
+    const browser = await launch(engine);
+    try {
+      const css = built();
+      const without = bareFields(css);
+      assert.ok(without.length < css.length - 3000, "details-scope.css's rules for a field are found in the build");
+      const all = AROUND.flatMap(([at, wrap]) => KINDS.map((f) => [`${at}: ${f.replace(/ data-f| placeholder="[^"]*"/g, "")}`, wrap(f)]));
+      const body = all.map(([, html]) => html).join("");
+      const of = (i) => all[i][0];
+      const bad = [];
+      const names = new Set();
+      const missed = new Map();
+      for (const [v, mode, reducedMotion] of [...VIEWS.map((v) => [v, "ink"]), [VIEWS[0], "paper"], [VIEWS[0], "ink", "reduce"]]) {
+        const ctx = await context(browser, v, { reducedMotion });
+        const read = async (sheet) => {
+          const p = await ctx.newPage();
+          await p.setContent(page(sheet, body, mode, v.phone, ""));
+          const got = (await p.evaluate(READ_FIELDS)).map((x) => [x]);
+          // A rule of a board's for a field that no field here is found by: a new one needs its field, and its line in the sheet.
+          // Left out: what holds only check boxes and radios (an older WebKit reaches those), `.dr`, on no field today, and a
+          // field that is a screen itself (`textarea:where(.s10h)`, the other half of how tools/boards.py holds a rule).
+          if (sheet === css && !reducedMotion) {
+            const sels = (await p.evaluate(SCOPED)).flatMap((l) => splitList(l)).filter((x) => /^(?:input|textarea)\b|:is\((?:input|textarea)\b/.test(subjectOf(x)) && !/::|\.(?:md|seg|op|bt|ck|dr)\b|:where\(\.(?:s10\w|th \.ask)\)$/.test(x));
+            const lost = await p.evaluate(`${J(sels)}.filter((x) => ![...document.querySelectorAll('[data-f]')].some((e) => e.matches(x)))`);
+            for (const x of sels) names.add(x);
+            for (const x of sels) missed.set(x, (missed.get(x) ?? true) && lost.includes(x));
+          }
+          await p.close();
+          return got;
+        };
+        const at = [engine, v.name, mode, ...(reducedMotion ? ["less motion"] : [])].join(" ");
+        const whole = await read(css);
+        assert.equal(whole.length, all.length);
+        bad.push(...differ(whole, await read(cut(css)), of).map((x) => `${at}: ${x}`));
+        // The stand-in shows the defect, and where scopes work the sheet draws nothing of its own.
+        assert.ok(differ(whole, await read(cut(without)), of).length > 100, `${at}: without the sheet's rules the scopes' loss is seen`);
+        bad.push(...differ(await read(without), whole, of).map((x) => `${at}, scopes whole: ${x}`));
+        await ctx.close();
+      }
+      assert.ok(names.size >= 15, `the boards' rules for a field are found: ${names.size}`);
+      bad.push(...[...missed].filter(([, no]) => no).map(([x]) => `${engine}: a board's rule for a field that no field here has: ${x}`));
+      assert.deepEqual(bad, []);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`${engine}: a search field has no clear button of the browser's own where no scoped rule reaches into it`, { skip: off, timeout: 120_000 }, async () => {
+    const browser = await launch(engine);
+    try {
+      const css = built();
+      const mute = css.replace(/:where\(\.bd [^{}]*\)::-webkit-search-cancel-button\{[^{}]*\}/g, "");
+      assert.ok(mute.length < css.length, "the sheet's rules for it are found in the build");
+      const at = PLACES.filter(([n]) => ["the page", "a task", "a page's body", "an ask", "an ask in a thread"].includes(n));
+      const ctx = await context(browser, VIEWS[0]);
+      const p = await ctx.newPage();
+      // Words in it and the pointer on it: when a browser draws the button. Pictures, as no style of it can be read.
+      const look = async (sheet) => {
+        const out = [];
+        for (const [, wrap] of at) {
+          await p.setContent(page(sheet, `<div style="position:fixed;top:0;left:0;width:320px;height:200px">${wrap(FIELDS[1])}</div>`, "ink", false));
+          const f = p.locator("[data-f]");
+          await f.fill("venue");
+          await f.evaluate((e) => e.blur());
+          await f.hover();
+          out.push((await f.screenshot()).toString("base64"));
+        }
+        return out;
+      };
+      const whole = await look(css);
+      const lost = await look(cut(css));
+      const bare = await look(cut(mute));
+      at.forEach(([n], i) => {
+        assert.ok(lost[i] === whole[i], `${engine}: ${n}: a clear button is drawn`);
+        // Playwright's WebKit paints none, with the rules or without, so there this holds nothing.
+        if (engine === "chrome") assert.ok(bare[i] !== whole[i], `${engine}: ${n}: without the sheet's rules the scopes' loss is seen`);
+      });
+      await ctx.close();
+    } finally {
+      await browser.close();
+    }
+  });
+
   test(`${engine}: no floating grid spreads its rows over a height that is not its content's`, { skip: off, timeout: 120_000 }, async () => {
     const browser = await launch(engine);
     try {
@@ -299,6 +442,12 @@ const begin = async () => {
   const thread = rows(app.hub, "thread").find((t) => t.title === "Pick the venue").id;
   cmd(app.hub, "ask.raise", { thread, title: "Which day do we ship?", context: "The venue closes on Friday.", parts: [{ id: "day", kind: "choice", question: "Which day?", options: [{ id: "fri", label: "Friday", consequence: "Before the weekend." }, { id: "mon", label: "Monday", consequence: "A quieter start." }], recommended: "fri" }] });
   at.ask = rows(app.hub, "ask").find((a) => a.title === "Which day do we ship?").id;
+  cmd(app.hub, "thread.create", { project: at.project, title: "Name the release", harness: "claude-code" });
+  at.thread = rows(app.hub, "thread").find((t) => t.title === "Name the release").id;
+  cmd(app.hub, "ask.raise", { thread: at.thread, title: "Name the release", context: "The notes go out with it.", parts: [{ id: "name", kind: "text", question: "What do we call it?" }] });
+  at.outcome = rows(app.hub, "outcome").find((o) => o.project === at.project).id;
+  cmd(app.hub, "item.file", { project: at.project, outcome: at.outcome, title: "Confirm the office address", closes_on: { kind: "manual" }, holder: { kind: "member", member: rows(app.hub, "member")[0].id } });
+  at.item = rows(app.hub, "item").find((i) => i.title === "Confirm the office address").id;
   if (shots) mkdirSync(shots, { recursive: true });
 };
 after(async () => {
@@ -512,6 +661,140 @@ for (const [engine, off] of engines(live)) {
           await ctx.close();
         }
       assert.deepEqual(bad, []);
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+/** The screens whose fields leaned on a board's rule: each opened as a person opens it, `field` the one it is about. */
+const SCREENS = [
+  { name: "search", field: ".srw .pf input", open: WINDOWS.find((w) => w.name === "search").open },
+  { name: "task note", field: "#itm-n", open: (p) => p.evaluate(`(__pill.go({ project: ${J(at.project)}, screen: { kind: "outcome", id: ${J(at.outcome)}, item: ${J(at.item)} } }), true)`) },
+  {
+    name: "sign-in code",
+    field: '.us-page .acx input[placeholder="Paste the code"]',
+    open: async (p) => {
+      await p.evaluate(`(location.hash = "#/settings/models/claude-code", true)`);
+      // Begun on the hub, which every page then shows as begun: one started before is there already, or has lapsed.
+      const field = p.locator('.us-page .acx input[placeholder="Paste the code"]').first();
+      await p.locator(".us-page .acx .acx-acct").first().waitFor({ timeout: 20_000 });
+      for (let i = 0; i < 5 && !(await field.isVisible()); i++) {
+        await p.evaluate(`__pill.the().send("account.sign_in", { account: "Claude Max" }).answer.then(() => true, () => false)`);
+        await field.waitFor({ timeout: 4_000 }).catch(() => {});
+      }
+    },
+  },
+  { name: "answer in a thread", field: "article.ask .comp.sl input", open: (p) => p.evaluate(`(location.hash = ${J(`#/p/${at.project}/t/${at.thread}`)}, true)`) },
+  {
+    name: "attach",
+    field: ".rfw .pf input",
+    open: async (p) => {
+      await p.evaluate(`(location.hash = ${J(`#/p/${at.project}/t/${at.thread}`)}, true)`);
+      await p.locator("article.ask .akna-clip:visible").first().click();
+    },
+  },
+];
+/** The scoped blocks of every sheet on the page as they are written, kept for `RECUT`: read back from a rule, a browser
+ * loses a shorthand of a variable that a longhand follows (`font:var(--t-title);line-height:32px`). */
+const SCOPES = `(async () => {
+  const blocks = (css) => {
+    const out = [];
+    for (let at = css.indexOf('@scope'); at >= 0; at = css.indexOf('@scope', at)) {
+      let depth = 0, quote = '', i = at;
+      for (; i < css.length; i++) {
+        const c = css[i];
+        if (c === '\\\\') i++;
+        else if (quote) quote = c === quote ? '' : quote;
+        else if (c === '"' || c === "'") quote = c;
+        else if (c === '{') depth++;
+        else if (c === '}' && !--depth) break;
+      }
+      out.push(css.slice(at, i + 1));
+      at = i + 1;
+    }
+    return out;
+  };
+  globalThis.__scopes = new Map(await Promise.all([...document.styleSheets].filter((s) => s.href).map(async (s) => [s, blocks(await (await fetch(s.href)).text())])));
+  return true;
+})()`;
+/**
+ * Cuts the scopes of the sheets on the page, as `cut` does a sheet's text; with `bare`, takes details-scope.css's rules for
+ * a field out too. Answers how many it changed.
+ */
+const RECUT = (bare) => `(() => {
+  const HOSTS = ${J(HOSTS)}, cut = ${cut}, FOR_FIELD = ${FOR_FIELD};
+  let n = 0;
+  for (const s of document.styleSheets) {
+    const rules = [...s.cssRules], scoped = rules.flatMap((r, i) => (r.cssText.startsWith('@scope') ? [i] : []));
+    if (${bare}) {
+      for (let i = rules.length - 1; i >= 0; i--) if (FOR_FIELD.test(rules[i].selectorText ?? '')) (s.deleteRule(i), n++);
+      continue;
+    }
+    const written = __scopes.get(s) ?? [];
+    if (scoped.length !== written.length) throw new Error(s.href + ': ' + scoped.length + ' scopes on the page, ' + written.length + ' in its text');
+    scoped.forEach((i, k) => {
+      const now = cut(written[k]);
+      if (now === written[k]) return;
+      (s.deleteRule(i), s.insertRule(now, i), n++);
+    });
+  }
+  return n;
+})()`;
+/** Every field on the page that is drawn: where it is, all that is computed for it, and where what it stands in is. */
+const READ_LIVE = `[...document.querySelectorAll(${J(HOSTS)})].filter((e) => e.localName !== 'details' && e.getClientRects().length).map((e) => {
+  const box = (x) => { const r = x.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 100) / 100).join(' '); };
+  const c = getComputedStyle(e), o = { 'its box': box(e), 'the box round it': box(e.parentElement) };
+  for (const p of c) if (!p.startsWith('--')) o[p] = c.getPropertyValue(p);
+  return [[[e.localName + '[' + e.type + ']', ...e.classList].join('.') + ' ' + (e.getAttribute('aria-label') || e.placeholder || e.id), o]];
+})`;
+
+for (const [engine, off] of engines(live)) {
+  test(`${engine}: the app's fields stay as they are when no scoped rule reaches them, on every surface, in Dark and Light`, { skip: off, timeout: 900_000 }, async () => {
+    await begin();
+    const browser = await launch(engine);
+    const bad = [];
+    const seen = new Set();
+    try {
+      for (const v of VIEWS)
+        for (const mode of ["ink", "paper"]) {
+          const ctx = await context(browser, v);
+          await ctx.addInitScript("globalThis.__PILL_TEST__ = true;");
+          for (const w of SCREENS) {
+            const name = `${engine} ${v.name} ${mode}: ${w.name}`;
+            const p = await ctx.newPage();
+            const shot = (state) => shots && p.screenshot({ path: join(shots, `field-${engine}-${v.name}-${mode}-${w.name.replace(/\W+/g, "-")}-${state}.png`) });
+            try {
+              await p.goto(`http://127.0.0.1:${app.port}/?mode=${mode}`);
+              await p.waitForFunction(`typeof __pill !== "undefined" && !!document.querySelector(".col, .main") && !document.querySelector(".app[inert]")`, null, { timeout: 40_000 });
+              await w.open(p);
+              await p.locator(w.field).first().waitFor({ state: "visible", timeout: 20_000 });
+              // Nothing eased: a style read as it changes would be the old one.
+              await p.addStyleTag({ content: STILL.replace(/<\/?style>/g, "") });
+              await p.waitForTimeout(700);
+              await shot("whole");
+              await p.evaluate(SCOPES);
+              // In one go, so nothing the hub sends comes between.
+              const got = await p.evaluate(`(() => { const read = () => ${READ_LIVE}; const whole = read(), n = ${RECUT(false)}, lost = read(); return { n, whole, lost }; })()`);
+              assert.ok(got.n >= 5, `the boards' scopes are cut: ${got.n}`);
+              assert.ok(got.whole.length === got.lost.length && got.whole.length > 0, `${got.whole.length} fields, then ${got.lost.length}`);
+              const of = () => name;
+              bad.push(...differ(got.whole, got.lost, of));
+              await shot("cut");
+              const bare = await p.evaluate(`(() => { const n = ${RECUT(true)}; return { n, now: ${READ_LIVE} }; })()`);
+              assert.ok(bare.n >= 15, `the sheet's rules for a field are taken out: ${bare.n}`);
+              if (differ(got.lost, bare.now, of).length) seen.add(w.name);
+              await shot("cut-bare");
+            } catch (e) {
+              bad.push(`${name}: ${String(e.message).slice(0, 300)}`);
+              await shot("FAIL")?.catch(() => {});
+            }
+            await p.close();
+          }
+          await ctx.close();
+        }
+      assert.deepEqual(bad, []);
+      assert.deepEqual([...seen].sort(), SCREENS.map((w) => w.name).sort(), "without the sheet the scopes' loss is seen on each of them, on one surface at least");
     } finally {
       await browser.close();
     }
