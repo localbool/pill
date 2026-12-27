@@ -50,7 +50,9 @@ export function vaultLockFrom(workspace: () => Row | undefined): () => void {
     else if (!known) return before;
     return vaultLockOf(row).enabled && (status()?.features == null || vaultPasswordOffered());
   });
-  createEffect(vaultLockOn, (on, was) => {
+  // Its first run is held against what was said before this model came: one mounted beside another turns no lock on or off,
+  // so it ends no unlock on its way and takes back nothing a read said.
+  createEffect(vaultLockOn, (on, was = before) => {
     if (on === was) return;
     // The row says it itself now, whatever a read said before it.
     setSaidShut(false);

@@ -584,6 +584,78 @@ test("the registry: a command or a provider added from another screen (Wave N11'
   assert.match(commandsSrc, /export function registerPaletteCommand\(cmd: PaletteCommand\): \(\) => void/);
 });
 
+// The desktop app's main window has two models while its Menu Bar is on, and each adds Quick review under one id.
+for (const [what, add] of [
+  ["provider", (title) => C.registerPaletteCommandProvider("asks.quick-review", () => [{ id: "asks.quick-review", title, run: () => {} }])],
+  ["command", (title) => C.registerPaletteCommand({ id: "asks.quick-review", title, run: () => {} })],
+]) {
+  test(`the registry: a ${what} added twice under one id is the latest's while it is there, then the earlier one's, in any order`, () => {
+    C.resetPaletteRegistry();
+    let heard = 0;
+    const stopHearing = C.onPaletteRegistryChange(() => heard++);
+    const told = () => heard - (heard = 0);
+    const now = () => C.paletteCommands(ctxOf()).filter((c) => c.id === "asks.quick-review").map((c) => c.title);
+    assert.deepEqual(now(), []);
+
+    // The Menu Bar turned on and off, twice.
+    const app = add("app");
+    for (let i = 0; i < 2; i++) {
+      const menuBar = add("menu bar");
+      assert.deepEqual(now(), ["menu bar"], "offered once, by the latest");
+      menuBar();
+      assert.deepEqual(now(), ["app"], "the app's own again");
+      told();
+      menuBar();
+      assert.deepEqual(now(), ["app"], "taken away twice takes nothing else with it");
+      assert.equal(told(), 0, "and nobody is told");
+    }
+
+    // The earlier one goes first.
+    const second = add("second");
+    told();
+    app();
+    assert.deepEqual(now(), ["second"]);
+    assert.equal(told(), 1);
+    second();
+    assert.deepEqual(now(), []);
+    assert.equal(told(), 1);
+    app();
+    second();
+    assert.equal(told(), 0);
+
+    // From before a reset: what was added since stays.
+    const stale = add("stale");
+    C.resetPaletteRegistry();
+    assert.deepEqual(now(), []);
+    const fresh = add("fresh");
+    told();
+    stale();
+    assert.deepEqual(now(), ["fresh"]);
+    assert.equal(told(), 0);
+    fresh();
+    assert.deepEqual(now(), []);
+    stopHearing();
+    C.resetPaletteRegistry();
+  });
+}
+
+test("the registry: the same provider or command added twice is two, each taken away by its own", () => {
+  C.resetPaletteRegistry();
+  const cmd = { id: "same", title: "Same", run: () => {} };
+  const provider = () => [cmd];
+  for (const add of [() => C.registerPaletteCommandProvider("same", provider), () => C.registerPaletteCommand(cmd)]) {
+    const offered = () => byId(C.paletteCommands(ctxOf())).has("same");
+    const first = add();
+    const second = add();
+    first();
+    first();
+    assert.equal(offered(), true, "the second still offers it");
+    second();
+    assert.equal(offered(), false);
+  }
+  C.resetPaletteRegistry();
+});
+
 test("Settle idle threads (P1-1) settles only listed threads nothing holds, in this place, never the thread shown", () => {
   const at = T0;
   const roles = { hive: new Set(["rol_hive"]), workspace: new Set(["rol_ws"]) };
