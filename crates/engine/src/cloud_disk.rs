@@ -346,10 +346,11 @@ fn is_cargo_target(path: &Path) -> bool {
 fn git_tracks_anything_in(checkout: &Path, dir: &Path) -> bool {
     // Without the checkout's own config, which may name programs to run.
     let args = ["ls-files".as_ref(), "--".as_ref(), dir.as_os_str()];
-    let Ok(held) = pill_git_confine::hold(Path::new("git"), checkout, &args) else {
+    let git = pill_git_confine::program();
+    let Ok(held) = pill_git_confine::hold(&git, checkout, &args) else {
         return true;
     };
-    let mut command = std::process::Command::new("git");
+    let mut command = std::process::Command::new(&git);
     held.apply(command.current_dir(checkout));
     let listed = command.output();
     match listed {
@@ -698,5 +699,17 @@ mod tests {
         assert!(usage.total_bytes > 0);
         assert!(usage.used_bytes <= usage.total_bytes);
         assert!(usage_of(Path::new("/no/such/path")).is_none());
+    }
+
+    /// `PATH` may name the folder git is started in ahead of the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_checkout_is_never_run() {
+        let test = "a_git_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+            let root = &planted.root;
+            assert!(git_tracks_anything_in(root, &root.join("a.txt")));
+            assert!(!git_tracks_anything_in(root, &root.join("git")));
+        });
     }
 }

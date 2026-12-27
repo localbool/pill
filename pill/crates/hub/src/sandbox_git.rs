@@ -2030,7 +2030,7 @@ async fn run_git(
             let why = format!("{what} ran out of time (timed out)");
             return Err(GitFail { why: why.clone(), kind: GitFailKind::Transient, shared: SharedFail::Raw(why), shareable: forge_failed || deadline_is_cap, timed_out: true });
         }
-        let mut git = tokio::process::Command::new(&limits.git);
+        let mut git = tokio::process::Command::new(pill_git_confine::resolved(Path::new(&limits.git)));
         git.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             // No one's own Git settings, credential helpers or stores.

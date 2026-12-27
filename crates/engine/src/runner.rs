@@ -231,7 +231,7 @@ async fn prepare_checkout_with(
     let mut delay = retry_base;
     let mut last = String::new();
     for attempt in 1..=4 {
-        let mut clone = tokio::process::Command::new("git");
+        let mut clone = tokio::process::Command::new(pill_git_confine::program());
         clone.arg("clone");
         if let Some(branch) = session.branch.as_deref() {
             clone.args(["--branch", branch]);
@@ -286,7 +286,7 @@ async fn prepare_checkout_with(
             None => format!("git checkout -B {branch}"),
         }),
     );
-    let checkout = tokio::process::Command::new("git")
+    let checkout = tokio::process::Command::new(pill_git_confine::program())
         .arg("-C")
         .arg(path)
         .args(["checkout", "-B", &branch])
@@ -320,7 +320,7 @@ async fn prepare_checkout_with(
 /// `origin/{branch}`, when the session pushed that branch before this clone.
 async fn pushed_session_branch(path: &Path, branch: &str) -> Option<String> {
     let remote = format!("origin/{branch}");
-    let found = tokio::process::Command::new("git")
+    let found = tokio::process::Command::new(pill_git_confine::program())
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--verify", "--quiet"])

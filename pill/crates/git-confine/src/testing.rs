@@ -202,3 +202,74 @@ pub fn name_a_pack_of(own: &Path, other: &Path, id: &str) {
     file.extend([0; 20]);
     std::fs::write(own.join(".git/objects/pack/multi-pack-index"), file).unwrap();
 }
+
+/// Says a process of a test's own was started by [`with_a_planted_git`].
+const AGAIN: &str = "PILL_TEST_PLANTED_GIT";
+
+/// A repository with a program named `git` in it, that leaves a mark where it
+/// runs.
+pub struct Planted {
+    /// A folder of the test's own, its path as it really is.
+    pub dir: PathBuf,
+    /// The working tree, in `dir`: `a.txt` committed on `main`, `git` untracked.
+    pub root: PathBuf,
+    pub commit: String,
+}
+
+impl Planted {
+    fn make() -> Planted {
+        let dir = std::env::temp_dir().join(format!("pill-planted-git-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let root = dir.join("repo");
+        std::fs::create_dir(&root).unwrap();
+        good(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        good(&root, &["add", "a.txt"]);
+        good(&root, &["commit", "-q", "-m", "one"]);
+        let commit = good(&root, &["rev-parse", "HEAD"]).trim().to_owned();
+        let planted = Planted { dir, root, commit };
+        script(&planted.root.join("git"), &format!("echo \"$@\" >> '{}'", planted.mark().display()));
+        planted
+    }
+
+    fn mark(&self) -> PathBuf {
+        self.dir.join("planted-git-ran")
+    }
+
+    /// What it was run with, if it was.
+    pub fn ran(&self) -> Option<String> {
+        std::fs::read_to_string(self.mark()).ok()
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Runs `body` with a `PATH` whose first entry is the folder a program is
+/// started in, said each way it may be, and a [`Planted`] repository, whose
+/// `git` a bare name started there runs: `body` must not. The test calling
+/// this, `test` in `module` (`module_path!()`), is run again for each in a
+/// process of its own: no other test meets that `PATH`.
+pub fn with_a_planted_git(module: &str, test: &str, body: impl FnOnce(&Planted)) {
+    if std::env::var_os(AGAIN).is_some() {
+        let planted = Planted::make();
+        assert!(Command::new("git").arg("status").current_dir(&planted.root).status().unwrap().success());
+        assert_eq!(planted.ran().as_deref(), Some("status\n"), "a bare name runs the planted one");
+        std::fs::remove_file(planted.mark()).unwrap();
+        body(&planted);
+        assert_eq!(planted.ran(), None, "the git planted in the repository was run");
+        return;
+    }
+    // (As the test binary names it: without the crate.)
+    let name = module.split_once("::").map_or_else(|| test.to_owned(), |(_, module)| format!("{module}::{test}"));
+    for ahead in ["", ".", "./"] {
+        let path = format!("{ahead}:{}", std::env::var("PATH").unwrap());
+        let out = Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture"]).env("PATH", &path).env(AGAIN, "1").output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{name}, {ahead:?} ahead in PATH: {said}");
+    }
+}

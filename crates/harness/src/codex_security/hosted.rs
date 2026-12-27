@@ -243,11 +243,12 @@ pub async fn head_revision(repository: &Path) -> Result<String, String> {
     // Without the repository's own config: a partial clone's may name the
     // program that fetches a missing commit.
     let dir = repository.to_path_buf();
-    let held = tokio::task::spawn_blocking(move || pill_git_confine::hold(Path::new("git"), &dir, &["rev-parse", "--verify", "HEAD^{commit}"]))
+    let git = pill_git_confine::program();
+    let mut command = tokio::process::Command::new(&git);
+    let held = tokio::task::spawn_blocking(move || pill_git_confine::hold(&git, &dir, &["rev-parse", "--verify", "HEAD^{commit}"]))
         .await
         .map_err(|e| format!("git could not run: {e}"))?
         .map_err(|e| format!("git could not run: {e}"))?;
-    let mut command = tokio::process::Command::new("git");
     held.apply(command.as_std_mut());
     let out = command
         .current_dir(repository)
@@ -1139,5 +1140,16 @@ echo '{"jsonrpc":"2.0","id":"run","result":{"version":2,"status":"completed","sc
             assert_eq!(reply["result"]["status"], status, "{reply}");
         }
         assert_eq!(executor.0.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// `PATH` may name the folder git is started in ahead of the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_checkout_is_never_run() {
+        let test = "a_git_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            assert_eq!(run.block_on(head_revision(&planted.root)).unwrap(), planted.commit);
+        });
     }
 }

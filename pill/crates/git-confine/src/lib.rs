@@ -65,11 +65,13 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 mod at;
 mod folder;
+mod program;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 
 pub use folder::Folder;
 use folder::Kind;
+pub use program::{program, resolved};
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;
@@ -2519,6 +2521,9 @@ struct Keep<'a> {
 ///
 /// `config` is only asked one setting (`--get`), and is answered without the
 /// repository's includes.
+///
+/// `git` is what the caller then starts, [`program`]: by a bare name it would
+/// be looked for in `dir` as well, where `PATH` has a relative entry.
 pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
     hold_with(git, dir, args, &[], None)
 }
@@ -2555,6 +2560,8 @@ pub fn hold_with<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(Os
 }
 
 fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString, OsString)], stdin: Option<&[u8]>, keep: Option<Keep<'_>>) -> Result<Held, String> {
+    let git = resolved(git);
+    let git = git.as_path();
     let word = |at: usize| args.get(at).and_then(|arg| arg.as_ref().to_str());
     let at = command_at(args).unwrap_or(args.len());
     let command = word(at).unwrap_or_default();

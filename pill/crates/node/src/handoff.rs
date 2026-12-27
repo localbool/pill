@@ -338,9 +338,10 @@ pub async fn folder_drift(folder: &str) -> Vec<String> {
     // Kept from the folder's own config, which may name programs to run and
     // be an Isolated VM's guest's to write.
     let dir = std::path::PathBuf::from(folder);
-    let held = tokio::task::spawn_blocking(move || pill_git_confine::hold(std::path::Path::new("git"), &dir, &["status", "--porcelain", "--no-renames"])).await;
+    let git = pill_git_confine::program();
+    let mut command = tokio::process::Command::new(&git);
+    let held = tokio::task::spawn_blocking(move || pill_git_confine::hold(&git, &dir, &["status", "--porcelain", "--no-renames"])).await;
     let Ok(Ok(held)) = held else { return Vec::new() };
-    let mut command = tokio::process::Command::new("git");
     held.apply(command.as_std_mut());
     command.env("GIT_OPTIONAL_LOCKS", "0").current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     // Started under the spawn lock, waited on outside it.
@@ -1019,5 +1020,16 @@ mod tests {
         // none of what it was.
         std::fs::remove_dir_all(&dir).unwrap();
         assert_ne!(workspace_incarnation(&folder, "nod-a"), first);
+    }
+
+    /// `PATH` may name the folder git is started in ahead of the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_checkout_is_never_run() {
+        let test = "a_git_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            assert_eq!(run.block_on(folder_drift(planted.root.to_str().unwrap())), ["git"]);
+        });
     }
 }

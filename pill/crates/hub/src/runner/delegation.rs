@@ -1629,6 +1629,8 @@ pub async fn git_facts(dir: &Path) -> Option<GitSettlementFacts> {
         return None;
     }
     let at = dir.to_path_buf();
+    let git = pill_git_confine::program();
+    let mut command = tokio::process::Command::new(&git);
     let holding = tokio::task::spawn_blocking(move || {
         let repo = pill_git_confine::find_repo(&at).ok()??;
         // One found at the home folder or above it is not this folder's own.
@@ -1638,10 +1640,9 @@ pub async fn git_facts(dir: &Path) -> Option<GitSettlementFacts> {
             return None;
         }
         let args = ["-c", "core.attributesfile=/dev/null", "-c", "core.untrackedCache=false", "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=all", "--", "."];
-        pill_git_confine::hold(Path::new("git"), &at, &args).ok()
+        pill_git_confine::hold(&git, &at, &args).ok()
     });
     let held = tokio::time::timeout(GIT_PROBE_TIMEOUT, holding).await.ok()?.ok()??;
-    let mut command = tokio::process::Command::new("git");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);

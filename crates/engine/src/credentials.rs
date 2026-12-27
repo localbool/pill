@@ -1343,8 +1343,9 @@ fn ensure_claude_onboarded(file: &Path) {
 async fn configure_git_helper(home: &Path, store: &Path) -> bool {
     let key = "credential.https://github.com.helper";
     let value = format!("store --file=\"{}\"", store.display());
+    let program = pill_git_confine::program();
     let git = |args: &[&str]| {
-        let mut cmd = tokio::process::Command::new("git");
+        let mut cmd = tokio::process::Command::new(&program);
         cmd.args(args)
             .env("HOME", home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1499,8 +1500,9 @@ async fn configure_git_identity(home: &Path, identity: &GitIdentity) {
         .map(std::path::PathBuf::from)
         .filter(|dir| own_home || dir.starts_with(home))
         .unwrap_or_else(|| home.join(".config"));
+    let program = pill_git_confine::program();
     let git = |args: &[&str]| {
-        let mut cmd = tokio::process::Command::new("git");
+        let mut cmd = tokio::process::Command::new(&program);
         cmd.args(args)
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", &xdg_config)

@@ -1680,6 +1680,9 @@ impl Git {
         if self.cancelled() {
             return Err(format!("git {what} was cancelled"));
         }
+        // One git for all of this run, by its whole path: a bare name would be
+        // looked for in `cwd` too, where `PATH` has a relative entry.
+        let bin = pill_git_confine::resolved(&self.bin);
         // In a repository of the hub's own that borrows its cache's objects.
         let own = cwd.is_some() && cwd == self.own.as_deref();
         let isolated = isolated || own;
@@ -1696,9 +1699,9 @@ impl Git {
         let held = match cwd {
             Some(dir) if !isolated => Some(
                 match &self.within {
-                    Some(within) if self.reading => pill_git_confine::hold_reading(&self.bin, within, dir, args),
-                    Some(within) => pill_git_confine::hold_within(&self.bin, within, dir, args),
-                    None => pill_git_confine::hold(&self.bin, dir, args),
+                    Some(within) if self.reading => pill_git_confine::hold_reading(&bin, within, dir, args),
+                    Some(within) => pill_git_confine::hold_within(&bin, within, dir, args),
+                    None => pill_git_confine::hold(&bin, dir, args),
                 }
                 .map_err(|e| format!("git {what}: {e}"))?,
             ),
@@ -1711,9 +1714,9 @@ impl Git {
         let borrowed = self.borrows.as_deref().filter(|_| isolated).map(std::slice::from_ref);
         let reads = held.as_ref().and_then(|held| held.reads()).or(borrowed);
         let mut command = match (held.as_ref().and_then(|held| held.writes()), reads) {
-            (writes, Some(reads)) => walls::reading_only(&self.bin, &reads.iter().collect::<Vec<_>>(), &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
-            (Some(writes), None) => walls::writing_only(&self.bin, &writes.iter().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
-            (None, None) => Command::new(&self.bin),
+            (writes, Some(reads)) => walls::reading_only(&bin, &reads.iter().collect::<Vec<_>>(), &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (Some(writes), None) => walls::writing_only(&bin, &writes.iter().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (None, None) => Command::new(&bin),
         };
         command.args(held.as_ref().map_or(args, |held| &held.args));
         if isolated {
@@ -1773,7 +1776,7 @@ impl Git {
             }
         });
         command.stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| format!("git could not be run ({}): {e}", self.bin.display()))?;
+        let mut child = command.spawn().map_err(|e| format!("git could not be run ({}): {e}", bin.display()))?;
         let writer = match input {
             Input::Bytes(bytes) => {
                 let mut stdin = child.stdin.take();
@@ -6703,6 +6706,28 @@ mod tests {
                 assert_eq!(given, value, "{var}, isolated: {isolated}");
             }
         }
+    }
+
+    /// The git that is run is the one the walls let in, never one planted in
+    /// the folder it runs in, however it is kept to that.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_folder_is_never_run() {
+        pill_git_confine::testing::with_a_planted_git(module_path!(), "a_git_planted_in_the_folder_is_never_run", |planted| {
+            let (own, head) = (&planted.root, &planted.commit);
+            for (how, git) in [("as it is", Git::default()), ("writing", Git::default().within(own)), ("reading", Git::default().reading_within(own))] {
+                assert_eq!(&git.git_ok(own, &["rev-parse", "HEAD"]).unwrap().line(), head, "{how}");
+                assert_eq!(git.git_ok(own, &["status", "--porcelain"]).unwrap().line(), "?? git", "{how}");
+                // As in the hub's own cache.
+                let ran = git.run(Some(own), &os(&["rev-parse", "HEAD"]), Input::Null, Output::Capture, &[], true).unwrap();
+                assert!(ran.ok && &ran.line() == head, "{how}: {}", ran.stderr);
+            }
+            let made = Command::new(pill_git_confine::program()).current_dir(own).args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "two"]).status().unwrap();
+            assert!(made.success());
+            let info = Git::default().export(&ExportRequest { folder: own, branch: Some("main"), commit: None, base: Some(head), max_bytes: 1 << 20, skip_dirty: false, out: &planted.dir.join("bundle") }).unwrap();
+            assert_eq!(Git::default().git_ok(own, &["rev-parse", "HEAD"]).unwrap().line(), info.commit);
+            assert_ne!(&info.commit, head);
+        });
     }
 
     /// Nor by a checkpoint's list, its walks around a damaged history among

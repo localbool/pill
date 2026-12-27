@@ -167,12 +167,13 @@ pub struct Repos {
     inner: std::sync::Arc<ReposInner>,
 }
 
-/// `args` in `cwd` given to `cmd`, without the config of the repository there:
-/// a folder may be someone else's to write (an Isolated VM's guest's), and that
-/// config can name programs git runs. What is given back is kept until git has
-/// ended, and finished then.
+/// `args` in `cwd` given to `cmd`, a run of `git`, without the config of the
+/// repository there: a folder may be someone else's to write (an Isolated VM's
+/// guest's), and that config can name programs git runs. What is given back is
+/// kept until git has ended, and finished then.
 async fn confined(
     cmd: &mut tokio::process::Command,
+    git: PathBuf,
     args: &[&str],
     cwd: Option<&Path>,
 ) -> Result<Option<pill_git_confine::Held>, EngineError> {
@@ -180,7 +181,7 @@ async fn confined(
         // In no repository yet, it makes one: held all the same, to no program
         // its address or this process's own variables name.
         if args.first() == Some(&"clone") {
-            let held = pill_git_confine::hold(Path::new("git"), Path::new("."), args)
+            let held = pill_git_confine::hold(&git, Path::new("."), args)
                 .map_err(|e| EngineError::Other(format!("git: {e}")))?;
             held.apply(cmd.as_std_mut());
             return Ok(Some(held));
@@ -196,11 +197,10 @@ async fn confined(
     };
     let dir = cwd.to_path_buf();
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    let held =
-        tokio::task::spawn_blocking(move || pill_git_confine::hold(Path::new("git"), &dir, &args))
-            .await
-            .map_err(|e| EngineError::Other(format!("git spawn failed: {e}")))?
-            .map_err(|e| EngineError::Other(format!("git: {e}")))?;
+    let held = tokio::task::spawn_blocking(move || pill_git_confine::hold(&git, &dir, &args))
+        .await
+        .map_err(|e| EngineError::Other(format!("git spawn failed: {e}")))?
+        .map_err(|e| EngineError::Other(format!("git: {e}")))?;
     cmd.current_dir(cwd);
     held.apply(cmd.as_std_mut());
     Ok(Some(held))
@@ -335,7 +335,8 @@ impl Repos {
 
     /// Run `git <args>` (optionally under `cwd`), returning trimmed stdout.
     async fn git(&self, args: &[&str], cwd: Option<&Path>) -> Result<String, EngineError> {
-        let mut cmd = tokio::process::Command::new("git");
+        let git = pill_git_confine::program();
+        let mut cmd = tokio::process::Command::new(&git);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -343,7 +344,7 @@ impl Repos {
             // Let Git handle long native paths without persisting user config.
             cmd.args(["-c", "core.longpaths=true"]);
         }
-        let held = confined(&mut cmd, args, cwd).await?;
+        let held = confined(&mut cmd, git, args, cwd).await?;
         cmd.stdin(std::process::Stdio::null());
         let output = cmd.output().await.map_err(|e| {
             EngineError::Other(format!("git {args:?} in {cwd:?} failed to start: {e}"))
@@ -368,13 +369,14 @@ impl Repos {
         args: &[&str],
         cwd: Option<&Path>,
     ) -> Result<Option<String>, EngineError> {
-        let mut cmd = tokio::process::Command::new("git");
+        let git = pill_git_confine::program();
+        let mut cmd = tokio::process::Command::new(&git);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.as_std_mut().creation_flags(0x08000000);
         }
-        let held = confined(&mut cmd, args, cwd).await?;
+        let held = confined(&mut cmd, git, args, cwd).await?;
         cmd.stdin(std::process::Stdio::null());
         let output = cmd
             .output()
@@ -2748,6 +2750,31 @@ mod tests {
         assert!(Path::new(&worktree.path).starts_with(code.join("wt").join("comet")));
     }
 
+    /// `PATH` may name the folder git is started in ahead of the system's.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_planted_in_the_checkout_is_never_run() {
+        let test = "a_git_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_a_planted_git(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            let root = &planted.root;
+            let repos = Repos::with_worktrees_root(
+                &planted.dir.join("data"),
+                "test",
+                planted.dir.join("worktrees"),
+            );
+            run.block_on(async {
+                let said = repos.git(&["rev-parse", "HEAD"], Some(root)).await;
+                assert_eq!(said.unwrap(), planted.commit);
+                let args = ["rev-parse", "--verify", "--quiet", "HEAD"];
+                let said = repos.git_probe(&args, Some(root)).await;
+                assert_eq!(said.unwrap().as_ref(), Some(&planted.commit));
+                let worktree = repos.create_worktree(root, "main").await.unwrap();
+                assert!(Path::new(&worktree.path).join("a.txt").is_file());
+            });
+        });
+    }
+
     fn plain_git(repo: &Path, args: &[&str]) {
         let ran = std::process::Command::new("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
@@ -3562,9 +3589,10 @@ tmpfs /run tmpfs rw 0 0
     /// refs in files, or it is run in it by nothing here.
     #[tokio::test]
     async fn a_git_run_in_no_folder_makes_a_repository_git_can_be_run_in() {
-        let mut cmd = tokio::process::Command::new("git");
+        let git = pill_git_confine::program();
+        let mut cmd = tokio::process::Command::new(&git);
         cmd.env("GIT_REFERENCE_BACKEND", "reftable");
-        let held = confined(&mut cmd, &["clone", "--", "from", "to"], None)
+        let held = confined(&mut cmd, git, &["clone", "--", "from", "to"], None)
             .await
             .expect("no folder to look at");
         assert!(held.is_some());

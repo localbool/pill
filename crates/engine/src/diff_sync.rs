@@ -1167,13 +1167,14 @@ async fn confined_git_with<S: AsRef<OsStr>>(
     let dir = root.to_path_buf();
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
     let given = env.clone();
+    let git = pill_git_confine::program();
+    let mut cmd = tokio::process::Command::new(&git);
     let held = tokio::task::spawn_blocking(move || {
-        pill_git_confine::hold_with(Path::new("git"), &dir, &args, &given, None)
+        pill_git_confine::hold_with(&git, &dir, &args, &given, None)
     })
     .await
     .map_err(|error| EngineError::Other(format!("git spawn failed: {error}")))?
     .map_err(|error| EngineError::Other(format!("git: {error}")))?;
-    let mut cmd = tokio::process::Command::new("git");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

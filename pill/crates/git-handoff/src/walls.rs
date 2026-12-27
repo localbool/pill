@@ -142,10 +142,7 @@ fn beside(own: &Path, home: Option<&Path>) -> Vec<PathBuf> {
 /// The program `bin`, as it is found to be run, every link followed.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn on_path(bin: &Path) -> Option<PathBuf> {
-    if bin.components().count() > 1 {
-        return bin.canonicalize().ok();
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(bin)).find(|at| at.is_file())?.canonicalize().ok()
+    pill_git_confine::resolved(bin).canonicalize().ok()
 }
 
 /// Seatbelt goes by where a file really is, every link followed: a link in the
@@ -249,7 +246,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_git_and_its_own_programs_are_found() {
-        let found = programs(Path::new("git"));
+        let git = pill_git_confine::program();
+        let found = programs(&git);
+        assert!(git.is_absolute() && found.contains(&git.canonicalize().unwrap()), "{}: {found:?}", git.display());
         assert!(found.iter().any(|path| path.is_file() && path.file_name().is_some_and(|name| name == "git")), "{found:?}");
         assert!(found.iter().any(|path| path.ends_with("git-core") && path.is_dir()), "{found:?}");
         assert!(!SYSTEM.contains(&"/etc") && !SYSTEM.contains(&"/opt") && !SYSTEM.contains(&"/usr"));
