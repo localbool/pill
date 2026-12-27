@@ -3028,7 +3028,8 @@ impl SqliteStore {
     }
 
     /// What decides whose words `thread` may be told, as one number: zero
-    /// for a thread that is no assistant's. By key and index alone.
+    /// for a thread that is no assistant's. By key and index, no thread
+    /// opened but those in no project.
     pub fn assistant_access_print(&self, thread: &Thread) -> Result<u64, StoreError> {
         Ok(crate::reduce::assistant::access_print(&self.conn, thread)?)
     }

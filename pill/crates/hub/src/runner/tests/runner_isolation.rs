@@ -2133,6 +2133,38 @@ async fn a_turn_whose_row_cannot_be_read_for_a_moment_is_still_sent() {
     stopped(hub, dir).await;
 }
 
+/// One that cannot be read for longer than its looks last is not left for
+/// good with its message queued: it is looked at afresh after a rest, as
+/// often as it takes, and sent once, with what came for it meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ran_out_of_looks_is_looked_at_again_after_a_rest() {
+    let (hub, owner, dir) = hub_that_runs("unread-long").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    // Every look of the first round, of the one after it, and one more.
+    let twice_over = 2 * (usize::from(dispatch::UNREAD_MOST) + 1) + 1;
+    let taken_up = resting_thread(&hub, &owner, "Taken up").await;
+    dispatch::prep_gate::hurry(&taken_up);
+    dispatch::prep_gate::unreadable(&taken_up, twice_over);
+    say(&hub, &owner, &taken_up, "begin").await;
+    node.started(&taken_up, 1).await;
+    assert_eq!(dispatch::prep_gate::unreadable_left(&taken_up), 0);
+
+    let handed = resting_thread(&hub, &owner, "Handed").await;
+    dispatch::prep_gate::hurry(&handed);
+    let gate = dispatch::prep_gate::hold(&handed);
+    say(&hub, &owner, &handed, "begin").await;
+    reading(&gate, 1).await;
+    steer(&hub, &owner, &handed, "and this").await;
+    preps(&hub).await;
+    dispatch::prep_gate::unreadable(&handed, twice_over);
+    gate.release();
+    within("the steer is sent", || async { (node.told(&handed).len() == 2).then_some(()) }).await;
+    assert_eq!(dispatch::prep_gate::unreadable_left(&handed), 0);
+    node.caught_up(&hub).await;
+    assert_eq!(node.told(&handed), ["start begin", "steer and this"]);
+    stopped(hub, dir).await;
+}
+
 /// A stop as a turn is being prepared stops what the thread's earlier
 /// harnesses still drain, as any stop does: their leases go, and its node
 /// is told.

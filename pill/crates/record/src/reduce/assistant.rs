@@ -6210,10 +6210,10 @@ pub struct HiveView {
     pub contacts: std::collections::HashMap<ContactId, Contact>,
     /// For a contact's turn, the conversations active lately that it may be
     /// told nothing of: with a contact out of its view (read only, private,
-    /// blocked, sealed in, out of its circle), or sealed in themselves. The
-    /// owner's side is told most of them, so what his assistant answers him
-    /// soon after may repeat them. Never told of, nor that they are there.
-    /// Empty for the owner's side.
+    /// blocked, sealed in, out of its circle), or sealed in themselves; one
+    /// archived since too. The owner's side is told most of them, so what
+    /// his assistant answers him soon after may repeat them. Never told of,
+    /// nor that they are there. Empty for the owner's side.
     pub walled: Vec<Thread>,
     /// The workspace's members, so whose words a member's are is told by
     /// their role: the owner's, or another's by name.
@@ -6237,10 +6237,11 @@ pub struct HiveView {
 ///   circle, and its circle's ([`circle_of`]). One kept private still reads
 ///   its circle; no one reads it.
 ///
-/// Never a thread of a project, a helper, a routine's run, or one sealed in.
+/// Never a thread of a project, a helper, a routine's run, one sealed in, or
+/// one archived, which is only ever counted ([`HiveView::walled`]).
 pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(&ThreadId) -> bool) -> R<Option<HiveView>> {
-    let top = |row: &Thread| row.project.is_none() && row.parent.is_none() && !matches!(row.origin, ThreadOrigin::Routine { .. }) && !row.origin.is_hidden_hub() && row.state != ThreadState::Archived;
-    if !top(me) {
+    let top = |row: &Thread| row.project.is_none() && row.parent.is_none() && !matches!(row.origin, ThreadOrigin::Routine { .. }) && !row.origin.is_hidden_hub();
+    if !top(me) || me.state == ThreadState::Archived {
         return Ok(None);
     }
     let mut owners = Owners::of(conn)?;
@@ -6272,8 +6273,10 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
     let contacts: std::collections::HashMap<ContactId, Contact> = known.into_iter().map(|c| (c.id.clone(), c)).collect();
     let told_owners = owners_side || contacts.values().any(|c| c.tier() == Tier::Owner);
     let candidates: Vec<(String, String)> = {
-        let mut stmt = conn.prepare_cached("SELECT id, state FROM r_thread WHERE gone = 0 AND project IS NULL AND state != 'archived' ORDER BY id")?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        // A contact's turn is asked of the archived too: putting a
+        // conversation away takes back nothing the owner was told of it.
+        let mut stmt = conn.prepare_cached("SELECT id, state FROM r_thread WHERE gone = 0 AND project IS NULL AND (?1 OR state != 'archived') ORDER BY id")?;
+        let rows = stmt.query_map([!owners_side], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let (mut siblings, mut walled) = (Vec::new(), Vec::new());
@@ -6298,7 +6301,7 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
             walled.push(row);
             continue;
         }
-        if !open {
+        if !open || row.state == ThreadState::Archived {
             continue;
         }
         let line = match (&row.assistant, &row.origin) {
@@ -6324,11 +6327,12 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
 /// (Assistant Hive Mind S3): it changes with every contact written (its
 /// tier, hive mind, privacy, memory, wiki, addresses, people), with which
 /// thread is the owner's assistant, with which projects are in which
-/// compartment and which of those are sealed, with which threads are
-/// outside every project (a conversation moved into one, sealed or not,
-/// leaves the hive mind), and with whose each line is (its
-/// `member_address`, by which a group's people resolve to the owner). Never
-/// with a thread's words, turns or state. A turn prepared on another value
+/// compartment and which of those are sealed, with which of the assistant's
+/// conversations are outside every project (one moved into a project, sealed
+/// or not, or archived, leaves the hive mind), and with whose each line is
+/// (its `member_address`, by which a group's people resolve to the owner).
+/// Never with a thread's words or turns, nor with any other thread: one of
+/// Home's, a helper, a routine's run. A turn prepared on another value
 /// is never handed what was read for it. Zero, at the cost of one row read,
 /// for a thread that is no assistant's (a project's own work; or no tag,
 /// opened by no channel, not the owner's assistant): nothing of a contact's
@@ -6355,12 +6359,16 @@ pub(crate) fn access_print(conn: &rusqlite::Connection, row: &Thread) -> R<u64> 
             said.push_str(&format!("|{id}:{compartment}"));
         }
     }
-    // Read from the index on `project, state` alone, no row opened. A
-    // thread's own revision moves with every message, so it stands for
-    // nothing here; and the index gives them by state, which a turn's start
-    // moves: summed, so their order is nothing either.
-    let mut stmt = conn.prepare_cached("SELECT id FROM r_thread WHERE project IS NULL AND state != 'archived'")?;
-    let mut rows = stmt.query([])?;
+    // The conversations [`hive_view`] weighs, found through the index on
+    // `project, state`. A thread's own revision moves with every message, so
+    // it stands for nothing here; and the index gives them by state, which a
+    // turn's start moves: summed, so their order is nothing either.
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM r_thread WHERE project IS NULL AND state != 'archived' \
+         AND (json_extract(body, '$.assistant') IS NOT NULL OR json_extract(body, '$.origin.kind') = 'channel' OR id = ?1) \
+         AND json_extract(body, '$.parent') IS NULL AND json_extract(body, '$.origin.kind') IS NOT 'routine'",
+    )?;
+    let mut rows = stmt.query([current.as_ref().map_or("", |id| id.as_str())])?;
     let (mut outside, mut count) = (0u64, 0u64);
     while let Some(row) = rows.next()? {
         outside = outside.wrapping_add(fnv1a64(row.get::<_, String>(0)?.as_bytes()));

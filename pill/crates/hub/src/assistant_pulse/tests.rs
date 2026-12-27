@@ -753,6 +753,108 @@ async fn a_walled_contact_written_to_or_heard_in_the_owners_chat_counts_as_spoke
     lacks(&w.told("Tara"), &["canary"]);
 }
 
+/// So too where the owner had his assistant write to someone out of view,
+/// from this chat of his or another gone quiet since, and they said
+/// nothing. Someone in view written to so keeps nothing back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_from_the_owners_own_chat_to_someone_out_of_view_counts_as_written_to() {
+    for (n, (to, tara_told, uma_told)) in [(number("Pia"), false, false), ("+15550177".to_owned(), false, false), (number("Rae"), true, false), (number("Uma"), false, true)].into_iter().enumerate() {
+        let mut w = World::new(&format!("echo-owner-sent-{n}"));
+        let mine = w.talk("Owner").id;
+        w.says("Owner", "Owner", "tell them dinner is off").await;
+        w.went_out(&mine, phone(&to), "canary-sent");
+        w.answers("Owner", "Told them: canary-off").await;
+        for (reader, told) in [("Tara", tara_told), ("Uma", uma_told)] {
+            let text = w.told(reader);
+            has(&text, &["tell them dinner is off"]);
+            assert_eq!(text.contains("canary-off"), told, "{to} to {reader}:\n{text}");
+            lacks(&text, &["canary-sent"]);
+        }
+        // Long after, what he is answered is told as ever.
+        w.now += RECENT_MS + MIN;
+        w.says("Owner", "Owner", "and lunch?").await;
+        w.answers("Owner", "Lunch at one").await;
+        has(&w.told("Tara"), &["Lunch at one"]);
+    }
+}
+
+/// So where it was sent from another conversation of the owner's, quiet for
+/// longer than what is told goes back by the time the answer is told on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_from_another_of_the_owners_chats_gone_quiet_counts_as_written_to() {
+    let mut w = World::new("echo-owner-quiet");
+    let wren = w.contact("Wren").id;
+    w.apply(&w.me.clone(), Command::AssistantContactSetTier(ContactSetTier { contact: wren, access: AccessChoice::preset(Tier::Owner) }));
+    let other = w.talk("Wren");
+    assert!(other.assistant.as_ref().is_some_and(|tag| tag.contact_tier == Tier::Owner), "the premise: another conversation of his: {:?}", other.assistant);
+    w.says("Wren", "Wren", "tell her dinner is off").await;
+    w.went_out(&other.id, phone(&number("Pia")), "canary-sent");
+    w.ends(&other.id).await;
+    w.now += 20 * MIN;
+    w.says("Owner", "Owner", "did you tell her?").await;
+    w.answers("Owner", "Yes: canary-off").await;
+    w.now += 15 * MIN;
+    let told = w.told("Tara");
+    has(&told, &["did you tell her?"]);
+    lacks(&told, &["canary", "tell her dinner is off"]);
+}
+
+/// A walled contact's conversation the owner puts away soon after they spoke
+/// is counted still, and told of to no one; so is no one's put away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_walled_conversation_archived_soon_after_they_spoke_is_counted_still() {
+    let mut w = World::new("echo-archived");
+    let me = w.me.clone();
+    w.says("Pia", "Pia", "canary-quits").await;
+    let pias = w.talk("Pia").id;
+    w.ends(&pias).await;
+    w.says("Rae", "Rae", "rae-was-here").await;
+    let raes = w.talk("Rae").id;
+    w.ends(&raes).await;
+    for id in [&pias, &raes] {
+        w.apply(&me, serde_json::from_value(serde_json::json!({ "name": "thread.archive", "args": { "thread": id } })).unwrap());
+        assert_eq!(w.row(id).state, ThreadState::Archived);
+    }
+    w.now += MIN;
+    w.says("Owner", "Owner", "any news?").await;
+    w.answers("Owner", "Yes: canary-quits").await;
+    let told = w.told("Tara");
+    has(&told, &["any news?"]);
+    lacks(&told, &["canary", "Pia", "rae-was-here"]);
+    lacks(&w.told("Owner"), &["canary-quits", "rae-was-here"]);
+    w.now += RECENT_MS + MIN;
+    w.says("Owner", "Owner", "and dinner?").await;
+    w.answers("Owner", "Dinner at eight").await;
+    has(&w.told("Tara"), &["Dinner at eight"]);
+}
+
+/// So where a walled contact spoke before more pieces than are looked
+/// through, few of them anything said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_walled_conversation_too_long_to_look_through_counts_as_spoken_before() {
+    let mut w = World::new("echo-long");
+    w.says("Pia", "Pia", "canary-early").await;
+    w.now += MIN;
+    w.says("Owner", "Owner", "any news?").await;
+    w.answers("Owner", "canary-early").await;
+    w.now += 5 * MIN;
+    let pias = w.talk("Pia").id;
+    let raw = rusqlite::Connection::open(w.dir.join("transcripts.db")).unwrap();
+    raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let wrote = raw
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
+             INSERT INTO piece (t, seq, at, block, open, body) SELECT (SELECT id FROM thread WHERE thread = ?2), 100 + i, ?3, 9, 1, '{\"entry\":{\"kind\":\"text\",\"text\":\"on \"}}' FROM n",
+            rusqlite::params![WALLED_SCAN_MOST, pias.as_str(), w.now],
+        )
+        .unwrap();
+    assert_eq!(wrote as u64, WALLED_SCAN_MOST);
+    assert!(w.transcripts.said_since(&pias, 0, false, SAID_MOST, WALLED_SCAN_MOST).unwrap().is_empty(), "the premise: her words are past the look");
+    let told = w.told("Tara");
+    has(&told, &["any news?"]);
+    lacks(&told, &["canary"]);
+}
+
 /// What went out to the owner is told a contact by the turn it went out in:
 /// never one an out-of-view message opened, however long before (past what
 /// is told of, too) and whoever spoke in it since; never one no turn read
@@ -990,6 +1092,22 @@ async fn the_walls_move_with_a_chats_project_and_a_lines_owner() {
         w.apply(&Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: rae.clone(), person_waiting: true, move_up_only_if_queued: false }));
     }
     assert_eq!((w.row(&rae).state, print(&w)), (ThreadState::Running, before), "a turn begun moves no wall");
+
+    // Nor a thread of Home's made, or put away: no conversation of his.
+    let by = w.me.clone();
+    let home = match w.apply(&by, serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "Home" } })).unwrap()) {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(print(&w), before, "a thread of Home's");
+    w.apply(&by, serde_json::from_value(serde_json::json!({ "name": "thread.archive", "args": { "thread": home } })).unwrap());
+    assert_eq!(print(&w), before, "a thread of Home's put away");
+    let olga = w.talk("Olga").id;
+    w.apply(&by, serde_json::from_value(serde_json::json!({ "name": "thread.archive", "args": { "thread": olga } })).unwrap());
+    let before = match print(&w) {
+        now if now != before => now,
+        _ => panic!("a contact's conversation put away moves the walls"),
+    };
 
     let me = w.me.clone();
     let update: Command = serde_json::from_value(serde_json::json!({ "name": "channel.update", "args": { "channel": LINE, "member_address": phone("+15550101") } })).unwrap();

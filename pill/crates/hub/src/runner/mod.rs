@@ -324,6 +324,9 @@ pub enum Msg {
     /// A turn that found no room was moved in the record since it was
     /// prepared: it is placed again, as the record has it now.
     PlaceAgain { thread: ThreadId },
+    /// A turn that could not be made ready, however often it was looked at,
+    /// has rested: it is looked at afresh ([`Runner::look_again`]).
+    LookAgain { thread: ThreadId },
     Applied { node: NodeId, applied: wire::Applied },
     /// A thread's state, as its node said it on its connection `conn`, where
     /// that is known.
@@ -549,6 +552,7 @@ impl Msg {
             Msg::WordDue { .. } => "msg:word_due",
             Msg::NoNodeCheck { .. } => "msg:no_node_check",
             Msg::PlaceAgain { .. } => "msg:place_again",
+            Msg::LookAgain { .. } => "msg:look_again",
             Msg::Applied { .. } => "msg:applied",
             Msg::State { .. } => "msg:state",
             Msg::Quiet { .. } => "msg:quiet",
@@ -627,7 +631,7 @@ impl Msg {
             Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } | Msg::OrphanHandoffsSwept { node, .. } | Msg::OrphanSweepDue { node, .. } => Some(format!("node {node}")),
             Msg::ReconcileStep { generation } | Msg::StaleSweepStep { generation } => Some(format!("generation {generation}")),
             Msg::State { frame, .. } => Some(format!("thread {}", frame.thread)),
-            Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } => Some(format!("thread {thread}")),
+            Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } | Msg::LookAgain { thread } => Some(format!("thread {thread}")),
             _ => None,
         }
     }
@@ -2222,6 +2226,7 @@ impl Runner {
                 Msg::WordDue { node, connection } => self.on_word_due(&node, connection),
                 Msg::NoNodeCheck { thread, since } => built_on_heap(|| self.on_no_node(thread, since)).await,
                 Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
+                Msg::LookAgain { thread } => Box::pin(self.dispatch(&thread, None, false)).await,
                 Msg::Applied { node, applied } => Box::pin(self.on_applied(&node, applied)).await,
                 Msg::State { node, conn, frame } => {
                     let known = self.transcripts.view(&frame.thread);

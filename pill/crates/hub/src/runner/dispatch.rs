@@ -86,8 +86,26 @@ pub(super) fn withheld_wait(times: u8) -> Duration {
 }
 
 /// How many times a turn the record cannot be read for is looked at again
-/// (about half a minute in all): past them it is left to the stale sweep.
-const UNREAD_MOST: u8 = 9;
+/// (about half a minute in all): past them it is looked at only every
+/// [`UNREAD_REST`].
+pub(super) const UNREAD_MOST: u8 = 9;
+
+/// How long a turn that ran out of looks ([`UNREAD_MOST`]) rests before it
+/// is looked at afresh. Short of its node coming back, nothing else would
+/// look: its message is queued still, and the stale sweep takes no running
+/// thread with one queued.
+const UNREAD_REST: Duration = Duration::from_secs(60);
+
+/// How long `thread`'s turn waits to be looked at again: `wait`, but for a
+/// test's thread that never waits long (`prep_gate::hurry`).
+#[cfg_attr(not(test), allow(unused_variables))]
+fn look_wait(thread: &ThreadId, wait: Duration) -> Duration {
+    #[cfg(test)]
+    if prep_gate::hurries(thread) {
+        return wait.min(prep_gate::HURRIED);
+    }
+    wait
+}
 
 /// How long before the look numbered `tries` (from one) at a turn the record
 /// could not be read for: twice as long each time, five seconds at most.
@@ -727,6 +745,10 @@ pub(crate) mod prep_gate {
     static GATES: Mutex<Option<HashMap<String, Gate>>> = Mutex::new(None);
     static UNREADABLE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     static WAIT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static HURRY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The longest a hurried thread's turn waits between looks.
+    pub(super) const HURRIED: Duration = Duration::from_millis(5);
 
     /// How long a turn that waits its context out waits for each part of it:
     /// its flush and its read together under what a turn is prepared in
@@ -771,6 +793,16 @@ pub(crate) mod prep_gate {
 
     pub(super) fn waits_out(thread: &pill_proto::ThreadId) -> bool {
         WAIT_OUT.lock().unwrap().iter().any(|kept| kept == thread.as_str())
+    }
+
+    /// From here on `thread`'s turns wait only a moment between looks
+    /// ([`super::look_wait`]).
+    pub(crate) fn hurry(thread: &pill_proto::ThreadId) {
+        HURRY.lock().unwrap().push(thread.to_string());
+    }
+
+    pub(super) fn hurries(thread: &pill_proto::ThreadId) -> bool {
+        HURRY.lock().unwrap().iter().any(|kept| kept == thread.as_str())
     }
 
     pub(super) fn fails(thread: &pill_proto::ThreadId) -> bool {
@@ -2829,15 +2861,17 @@ impl Runner {
     /// The record could not be read for `thread`'s turn (`why`): it is
     /// looked at again in a moment ([`unread_wait`]), held as being prepared
     /// meanwhile, so nothing held for it is told early, and a store failing
-    /// for a moment never leaves it unsent. Past [`UNREAD_MOST`] looks it is
-    /// left to the stale sweep, what it was asked with given back.
+    /// for a moment never leaves it unsent. Past [`UNREAD_MOST`] looks what
+    /// it was asked with is given back, and it is looked at afresh after a
+    /// rest ([`UNREAD_REST`]), so one failing for long never does either.
     fn look_again(&mut self, thread: &ThreadId, key: Option<PrepKey>, resent: bool, mut ask: PrepAsk, why: &str) -> Result<(), Box<PrepAsk>> {
         ask.unread += 1;
         if ask.unread > UNREAD_MOST {
-            eprintln!("pill-hub: thread {thread}'s turn could not be made ready {UNREAD_MOST} times ({why}); it is left to the next look at running turns");
+            eprintln!("pill-hub: thread {thread}'s turn could not be made ready {UNREAD_MOST} times ({why}); looked at again in {} s", UNREAD_REST.as_secs());
+            self.later(look_wait(thread, UNREAD_REST), Msg::LookAgain { thread: thread.clone() });
             return Err(Box::new(ask));
         }
-        let wait = unread_wait(ask.unread);
+        let wait = look_wait(thread, unread_wait(ask.unread));
         eprintln!("pill-hub: thread {thread}'s turn could not be made ready ({why}); looked at again in {} ms", wait.as_millis());
         self.look_in(thread, key, resent, ask, wait);
         Ok(())
@@ -2941,7 +2975,7 @@ impl Runner {
         // read for it, its opening's wikis as its recall and pulse, may be
         // someone's now walled off. Never passed over, however often it was
         // prepared again: at once the first times, then after a wait that
-        // grows, and past its looks it is left to the stale sweep.
+        // grows, and past its looks after a rest.
         //
         // With it, in the same look at the record, whether what the turn was
         // prepared from changed: the walls are judged first, by themselves.
