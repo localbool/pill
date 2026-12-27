@@ -12,7 +12,7 @@
 //! only what reaches it. No read gives a secret's value: secrets are
 //! listed by name, and the record keeps none.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pill_proto::reads::{
     ChannelSentArgs, ItemsClosedArgs, OnProjectRead, PageReadArgs, ReadAll, RecordRowsArgs, RowCollection, SettingsListArgs, ThreadChangesArgs, ThreadRewindPreviewArgs,
@@ -740,6 +740,27 @@ pub(crate) fn threads_named(store: &SqliteStore, rows: &[&Value]) -> Result<Hash
         threads.extend(thread.as_deref().and_then(|t| ThreadId::parse(t).ok()));
     }
     Ok(threads)
+}
+
+/// Those of `threads` and `items` the thread `caller` sees, its sight read
+/// once for them all, of only the threads that decide it
+/// ([`sight_among_bounded`]): those asked about, and those that owe the items
+/// asked about. An item is seen as every read of items has it
+/// ([`Seer::item`]): by its project and the thread that owes it, and never
+/// one that is not there.
+pub(crate) fn threads_and_items_seen(store: &SqliteStore, caller: &Thread, threads: BTreeSet<ThreadId>, items: BTreeSet<pill_proto::ItemId>) -> Result<(BTreeSet<ThreadId>, BTreeSet<pill_proto::ItemId>), StoreError> {
+    let mut about = About::read_for(store, AboutNeeds::default())?;
+    let ids: Vec<String> = items.iter().map(|item| item.to_string()).collect();
+    for (id, project, thread, state) in store.item_abouts_of(&ids)? {
+        if let Some(thread) = &thread {
+            about.place_thread(store, thread)?;
+        }
+        about.items.insert(id, ItemAbout { project, thread, owed: matches!(state.as_deref(), Some("open" | "later")) });
+    }
+    let owing = about.threads.keys().filter_map(|thread| ThreadId::parse(thread).ok());
+    let sight = sight_among_bounded(store, caller, threads.iter().cloned().chain(owing))?;
+    let seer = Seer::new(&sight, &about);
+    Ok((threads.into_iter().filter(|thread| sight.sees_thread_id(thread)).collect(), items.into_iter().filter(|item| seer.item(item.as_str())).collect()))
 }
 
 /// A node's or a place's skills or MCP servers (`items`) as a caller that
@@ -12139,6 +12160,93 @@ mod sight_among_parity {
         assert_eq!(whole.len(), 2);
         assert!(whole.iter().all(|row| row["git_config"].get("sign_in").is_some()), "the member reads them whole");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// [`threads_and_items_seen`], asked of every item and thread at once or
+    /// of one alone, tells each as every read of items and threads has it
+    /// with the whole record ([`Seer::item`], [`Sight::sees_thread_id`]): an
+    /// item by its project and the thread that owes it, that thread past a
+    /// sealed wall, the assistant's or removed since, and an item taken out
+    /// or never there.
+    #[test]
+    fn the_items_and_threads_named_are_seen_as_the_whole_record_has_them() {
+        let dir = std::env::temp_dir().join(format!("pill-items-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let sealed = r.member("project.create", json!({ "name": "Client A" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let copy = r.member("thread.create", json!({ "project": open, "title": "The copy" }));
+        let secret = r.member("thread.create", json!({ "project": sealed, "title": "Client figures" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        // An open project's thread under what is sealed below.
+        let straddler = r.member("thread.create", json!({ "project": open, "title": "From Client A", "parent": { "thread": secret, "as": "helper" } }));
+        let (leaver, home_leaver) = (r.member("thread.create", json!({ "project": open, "title": "Short-lived" })), r.member("thread.create", json!({ "title": "Short-lived, at home" })));
+        let (mine, maya) = assistant(&mut r);
+        let mut owed = |by: &str, project: Option<&str>, title: &str| r.owe(by, project, title).unwrap_or_else(|why| panic!("{title}: {why}"));
+        let of_copy = owed(&copy, Some(&open), "Owed by the copy");
+        let of_straddler = owed(&straddler, Some(&open), "Owed from Client A");
+        let of_leaver = owed(&leaver, Some(&open), "Owed by one removed");
+        let of_home = owed(&home, None, "Owed at home");
+        let of_home_leaver = owed(&home_leaver, None, "Owed at home by one removed");
+        let of_mine = owed(&mine, None, "Owed by the assistant");
+        let unfiled = r.member("item.file", json!({ "project": open, "title": "Owed by none", "auto_dispatch": false }));
+        let of_sealed = r.member("item.file", json!({ "project": sealed, "title": "Client A's own", "auto_dispatch": false }));
+        let taken_out = r.member("item.file", json!({ "project": open, "title": "Taken out", "auto_dispatch": false }));
+        let compartment = r.member("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+        r.member("project.set_compartment", json!({ "project": sealed, "compartment": compartment }));
+        for gone in [&leaver, &home_leaver] {
+            r.member("thread.remove", json!({ "thread": gone }));
+        }
+        // One of no project and owed by none, as the workspace's own.
+        let unowned = "itm_01JD0000000000000000000001".to_owned();
+        let mut row = r.store.find::<pill_proto::Item>(&unfiled).unwrap().unwrap();
+        (row.id, row.project, row.thread) = (unowned.parse().unwrap(), None, None);
+        r.put(&row);
+        rusqlite::Connection::open(&r.path).unwrap().execute("UPDATE r_item SET gone = 1 WHERE id = ?1", [&taken_out]).unwrap();
+        let never = "itm_01JD0000000000000000000002".to_owned();
+
+        let items = [&of_copy, &of_straddler, &of_leaver, &of_home, &of_home_leaver, &of_mine, &unfiled, &of_sealed, &taken_out, &unowned, &never];
+        let threads = [&planning, &copy, &secret, &home, &straddler, &leaver, &home_leaver, &mine, &maya];
+        let every_item: BTreeSet<pill_proto::ItemId> = items.iter().map(|item| item.parse().unwrap()).collect();
+        let every_thread: BTreeSet<ThreadId> = threads.iter().map(|thread| thread.parse().unwrap()).collect();
+        let about = About::read(&r.store).unwrap();
+        for caller in [&planning, &copy, &secret, &home, &straddler, &mine, &maya] {
+            let row = r.thread(caller);
+            let whole = sight_of(&r.store, row.clone()).unwrap();
+            let seer = Seer::new(&whole, &about);
+            let (threads_seen, items_seen) = threads_and_items_seen(&r.store, &row, every_thread.clone(), every_item.clone()).unwrap();
+            assert_eq!(items_seen, every_item.iter().filter(|item| seer.item(item.as_str())).cloned().collect(), "{}", row.title);
+            assert_eq!(threads_seen, every_thread.iter().filter(|thread| whole.sees_thread_id(thread)).cloned().collect(), "{}", row.title);
+            for item in &every_item {
+                let (_, alone) = threads_and_items_seen(&r.store, &row, BTreeSet::new(), BTreeSet::from([item.clone()])).unwrap();
+                assert_eq!(!alone.is_empty(), items_seen.contains(item), "{}, of {item} alone", row.title);
+            }
+        }
+        // The premise that parity bites.
+        let (_, seen) = threads_and_items_seen(&r.store, &r.thread(&planning), BTreeSet::new(), every_item.clone()).unwrap();
+        for (item, sees, what) in [
+            (&of_copy, true, "owed by a thread of its project"),
+            (&unfiled, true, "owed by none"),
+            (&of_leaver, true, "its thread removed, left to its project"),
+            (&unowned, true, "the workspace's own"),
+            (&of_straddler, false, "of its project, owed past the wall"),
+            (&of_sealed, false, "a sealed project's"),
+            (&of_home_leaver, false, "of no project, its thread removed"),
+            (&of_mine, false, "the assistant's"),
+            (&taken_out, false, "taken out"),
+            (&never, false, "never there"),
+        ] {
+            assert_eq!(seen.iter().any(|seen| seen.as_str() == item.as_str()), sees, "{what}");
+        }
+        let (_, seen) = threads_and_items_seen(&r.store, &r.thread(&secret), BTreeSet::new(), every_item).unwrap();
+        assert_eq!(seen.iter().map(|item| item.as_str()).collect::<Vec<_>>(), [of_sealed.as_str()], "sealed work sees its own alone");
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

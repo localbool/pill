@@ -748,6 +748,7 @@ async fn a_step_fours_thread_and_a_closed_items_follow_up_pass_the_push_gate_of_
             at: 1,
             any_branch: Some(false),
             pusher_seen: false,
+            item_seen: false,
         })
         .unwrap();
     let push = json!({ "handoff": handoff, "remote_branch": "wip/feat-x" });
@@ -1094,6 +1095,7 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
         at: 1,
         any_branch: Some(any_branch),
         pusher_seen: false,
+        item_seen: false,
     };
     ledger.record_push(&pushed("ghp_step1", &step1, "feat/pr-7", false)).unwrap();
     ledger.record_push(&pushed("ghp_hive", &hive, "feat/hive", true)).unwrap();
@@ -1217,6 +1219,7 @@ async fn a_refusal_names_the_thread_holding_an_item_or_a_branch_only_while_the_c
             at: 1,
             any_branch: Some(false),
             pusher_seen: false,
+            item_seen: false,
         };
         ledger.record_push(&push).unwrap();
     }
@@ -1238,12 +1241,14 @@ async fn a_refusal_names_the_thread_holding_an_item_or_a_branch_only_while_the_c
 }
 
 /// Through a real hub: `branch_list` and `branch_fetch` name the thread that
-/// published a handoff only while the caller sees it, else null, and a list
-/// narrowed to one it does not see is empty. Here a thread started from
-/// another project's, sealed midway (from either side), one removed since,
-/// and the owner's assistant's own conversation.
+/// published a handoff, and the item it is for, only while the caller sees
+/// them, else null; a list narrowed to one it does not see is empty, and a
+/// publish for such an item is refused as for one there is none of. Here a
+/// thread started from another project's, sealed midway (from either side),
+/// one removed since, and the owner's assistant's own conversation, each
+/// owing an item of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_handoffs_thread_is_named_only_while_the_caller_sees_it() {
+async fn a_handoffs_thread_and_item_are_named_only_while_the_caller_sees_them() {
     let scratch = Scratch::new("git-handoff-source");
     let bare = scratch.dir.join("origin.git");
     init_bare(&bare);
@@ -1274,10 +1279,16 @@ async fn a_handoffs_thread_is_named_only_while_the_caller_sees_it() {
     }
     let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     let mut made = HashMap::new();
+    let mut items = HashMap::new();
     for thread in [&worker, &leaver, &walled] {
+        // An item of the project each owes itself, and holds.
+        let filed = client.done("item.file", json!({ "project": project, "thread": thread, "title": format!("Owed by {thread}"), "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": thread, "lease": 3_600_000 } }));
+        let item = filed["output"]["item"].as_str().unwrap().to_owned();
         node.turn(&mut client, thread).await;
         let published = ok(&node.call(thread, "branch_publish", json!({})).await);
         assert_eq!(published["source_thread"].as_str(), Some(thread.as_str()), "its own, always");
+        assert_eq!(published["item"].as_str(), Some(item.as_str()), "and the item it holds");
+        items.insert(thread.to_string(), item);
         made.insert(thread.to_string(), published["handoff"].as_str().unwrap().to_owned());
     }
     // One the owner's assistant published, as the store keeps it.
@@ -1285,29 +1296,62 @@ async fn a_handoffs_thread_is_named_only_while_the_caller_sees_it() {
     let own = pill_hub::git_handoff::resolve(&store, &project, Some(&made[worker.as_str()]), None, None, now_ms()).unwrap();
     let bundle = scratch.dir.join("assistant.bundle");
     std::fs::copy(store.bundle_path(&project, &own.id), &bundle).unwrap();
-    let kept = pill_hub::git_handoff::Handoff { id: "gho_01JD00000000000000000000AS".into(), source_thread: assistant.clone(), ..own };
+    // For an item of no project, owed by that conversation.
+    let filed = client.done("item.file", json!({ "thread": assistant, "title": "Owed by the assistant", "auto_dispatch": false }));
+    items.insert(assistant.clone(), filed["output"]["item"].as_str().unwrap().to_owned());
+    let kept = pill_hub::git_handoff::Handoff { id: "gho_01JD00000000000000000000AS".into(), source_thread: assistant.clone(), item: Some(items[&assistant].clone()), ..own };
     store.insert(&kept, &bundle).unwrap();
     made.insert(assistant.clone(), kept.id);
 
-    // Whom `caller`'s list says published each, by handoff.
-    async fn listed(node: &mut Node, caller: &ThreadId, args: Value) -> HashMap<String, Value> {
+    // Whom `caller`'s list says published each, and the item it is for, by
+    // handoff.
+    async fn listed(node: &mut Node, caller: &ThreadId, args: Value) -> HashMap<String, (Value, Value)> {
         let page = ok(&node.call(caller, "branch_list", args).await);
-        page["handoffs"].as_array().unwrap().iter().map(|row| (row["handoff"].as_str().unwrap().to_owned(), row["source_thread"].clone())).collect()
+        page["handoffs"].as_array().unwrap().iter().map(|row| (row["handoff"].as_str().unwrap().to_owned(), (row["source_thread"].clone(), row["item"].clone()))).collect()
     }
-    let expected = |seen: &[&ThreadId]| -> HashMap<String, Value> { made.iter().map(|(by, id)| (id.clone(), if seen.iter().any(|seen| seen.as_str() == by) { json!(by) } else { Value::Null })).collect() };
+    // Each named where the thread is among `seen`, and its item where that
+    // is among `items_of`.
+    let expected = |seen: &[&ThreadId], items_of: &[&ThreadId]| -> HashMap<String, (Value, Value)> {
+        let among = |these: &[&ThreadId], by: &str, name: &str| if these.iter().any(|this| this.as_str() == by) { json!(name) } else { Value::Null };
+        made.iter().map(|(by, id)| (id.clone(), (among(seen, by, by), among(items_of, by, &items[by])))).collect()
+    };
+    // What a publish for an item says to a thread that does not hold it.
+    let unheld = async |node: &mut Node, item: &str| refused(&node.call(&worker, "branch_publish", json!({ "item": item })).await).replace(item, "<item>");
 
-    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&[&worker, &leaver, &walled]), "all but the assistant's");
+    let open = [&worker, &leaver, &walled];
+    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&open, &open), "all but the assistant's");
     for by in [&leaver, &walled] {
-        assert_eq!(listed(&mut node, &worker, json!({ "thread": by })).await, HashMap::from([(made[by.as_str()].clone(), json!(by))]));
+        let row = HashMap::from([(made[by.as_str()].clone(), (json!(by), json!(items[by.as_str()])))]);
+        assert_eq!(listed(&mut node, &worker, json!({ "thread": by })).await, row);
+        assert_eq!(listed(&mut node, &worker, json!({ "item": items[by.as_str()] })).await, row);
         let fetched = ok(&node.call(&worker, "branch_fetch", json!({ "handoff": made[by.as_str()] })).await);
-        assert_eq!(fetched["source_thread"], json!(by));
+        assert_eq!((&fetched["source_thread"], &fetched["item"]), (&json!(by), &json!(items[by.as_str()])));
     }
+    assert!(unheld(&mut node, &items[walled.as_str()]).await.contains(&format!("held by {walled}")), "seen, its holder is said");
 
     client.done("thread.remove", json!({ "thread": leaver }));
     let compartment = client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
     client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
-    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&[&worker]), "nor one removed, or sealed from it");
-    assert_eq!(listed(&mut node, &walled, json!({})).await, expected(&[&walled]), "nor from the other side");
+    // An item whose thread is removed is its project's still: seen as every
+    // read of items has it.
+    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&[&worker], &[&worker, &leaver]), "nor one removed, or sealed from it");
+    let of_leaver = HashMap::from([(made[leaver.as_str()].clone(), (Value::Null, json!(items[leaver.as_str()])))]);
+    assert_eq!(listed(&mut node, &worker, json!({ "item": items[leaver.as_str()] })).await, of_leaver);
+    let across = listed(&mut node, &walled, json!({})).await;
+    assert_eq!(across[&made[walled.as_str()]].0, json!(walled), "its own");
+    assert!(across.iter().all(|(id, (by, _))| *id == made[walled.as_str()] || by.is_null()), "nor from the other side: {across:?}");
+    assert_eq!(across[&made[worker.as_str()]].1, Value::Null, "nor the item of one it does not see");
+    let never = "itm_01JD0000000000000000000009";
+    let none = unheld(&mut node, never).await;
+    for item in [items[walled.as_str()].as_str(), items[&assistant].as_str(), never] {
+        assert!(listed(&mut node, &worker, json!({ "item": item })).await.is_empty(), "narrowed to {item}");
+        assert_eq!(unheld(&mut node, item).await, none, "said as an item there is none of");
+    }
+    for by in [walled.as_str(), assistant.as_str()] {
+        let fetched = node.call(&worker, "branch_fetch", json!({ "handoff": made[by] })).await;
+        assert!(!fetched.content.contains(&items[by]), "{}", fetched.content);
+        assert_eq!(ok(&fetched)["item"], Value::Null);
+    }
     for by in [leaver.as_str(), walled.as_str(), assistant.as_str(), "thr_01JD0000000000000000000009"] {
         assert!(listed(&mut node, &worker, json!({ "thread": by })).await.is_empty(), "narrowed to {by}");
         if let Some(handoff) = made.get(by) {
@@ -1378,6 +1422,7 @@ async fn a_fix_round_pushes_as_soon_as_it_ties_its_item_while_step_ones_stays_op
             at: 1,
             any_branch: Some(false),
             pusher_seen: false,
+            item_seen: false,
         };
         ledger.record_push(&push).unwrap();
     }

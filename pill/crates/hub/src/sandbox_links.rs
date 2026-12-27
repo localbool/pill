@@ -12082,6 +12082,7 @@ esac
                 at: 1_000,
                 any_branch: Some(false),
                 pusher_seen: false,
+                item_seen: false,
             })
             .unwrap();
         noted.put_checkpoint(&checkpoint(&t, "sb-new", "", "gho_named", 10)).unwrap();

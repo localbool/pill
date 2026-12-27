@@ -142,7 +142,7 @@ use pill_proto::wire::{
     check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
     NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
 };
-use pill_proto::{Actor, NodeId, ProjectId, ThreadId};
+use pill_proto::{Actor, ItemId, NodeId, ProjectId, ThreadId};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -272,10 +272,10 @@ pub struct Handoff {
 }
 
 impl Handoff {
-    /// As a tool answers with it: the thread that published it named only
-    /// when the caller sees it (`source_thread_seen`, as [`Seen`] has it),
-    /// else null.
-    pub fn json(&self, source_thread_seen: bool) -> Value {
+    /// As a tool answers with it: the thread that published it and the item
+    /// it is for named only when the caller sees each (`source_thread_seen`,
+    /// `item_seen`, as [`Seen`] has them), else null.
+    pub fn json(&self, source_thread_seen: bool, item_seen: bool) -> Value {
         json!({
             "handoff": self.id,
             "repo": self.repo,
@@ -289,7 +289,7 @@ impl Handoff {
             "dirty": self.dirty,
             "bundle_bytes": self.bundle_bytes,
             "source_thread": source_thread_seen.then_some(&self.source_thread),
-            "item": self.item,
+            "item": self.item.as_deref().filter(|_| item_seen),
             "note": self.note,
             "created_at": self.created_at,
             "expires_at": self.expires_at,
@@ -1103,6 +1103,7 @@ fn push_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushRecord> {
         at: row.get(10)?,
         any_branch: row.get(11)?,
         pusher_seen: false,
+        item_seen: false,
     })
 }
 
@@ -1136,6 +1137,22 @@ pub struct PushRecord {
     /// (`live_push`, `sighted`): only then does a refusal name `thread`.
     /// Never kept in the ledger, so false as read from it.
     pub pusher_seen: bool,
+    /// Whether that caller is known to see `item` (`sighted`), as
+    /// `pusher_seen` is of its pusher: only then does a refusal name it.
+    pub item_seen: bool,
+}
+
+impl PushRecord {
+    /// The item it was for, if any.
+    fn for_item(&self) -> Option<&str> {
+        self.item.as_deref().filter(|item| !item.is_empty())
+    }
+
+    /// Whether it names a thread or an item its caller is not known to see
+    /// ([`sighted`] looks them up).
+    fn unsighted(&self) -> bool {
+        !self.pusher_seen || (self.for_item().is_some() && !self.item_seen)
+    }
 }
 
 /// Whether a push by `thread` (started by `parent`, holding the claims
@@ -2541,70 +2558,101 @@ pub(crate) enum ItemStanding {
     Unknown,
 }
 
-/// Those of `others` the thread `caller` sees, as its reads have it
-/// ([`crate::reads::sight_among_bounded`], read once for them all): not one
-/// across a sealed wall, a conversation of the assistant's held from it, nor
-/// one no longer there.
-fn threads_seen(store: &pill_record::SqliteStore, caller: &ThreadId, others: BTreeSet<ThreadId>) -> Result<BTreeSet<ThreadId>, pill_record::StoreError> {
-    let Some(row) = store.find::<pill_proto::Thread>(caller.as_str())? else { return Ok(BTreeSet::new()) };
-    let sight = crate::reads::sight_among_bounded(store, &row, others.iter().cloned())?;
-    Ok(others.into_iter().filter(|other| sight.sees_thread_id(other)).collect())
+/// Threads and items, by their ids: those an answer or a refusal would name,
+/// or those of them its caller sees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub threads: BTreeSet<ThreadId>,
+    pub items: BTreeSet<ItemId>,
 }
 
-/// [`threads_seen`] of one, itself always.
-fn sees_thread(store: &pill_record::SqliteStore, caller: &ThreadId, other: &ThreadId) -> Result<bool, pill_record::StoreError> {
-    Ok(caller == other || !threads_seen(store, caller, BTreeSet::from([other.clone()]))?.is_empty())
+impl Named {
+    fn is_empty(&self) -> bool {
+        self.threads.is_empty() && self.items.is_empty()
+    }
 }
 
-/// Which threads an answer or a refusal may name to the thread `caller`:
-/// itself, and those of the ones asked about it sees.
+/// Those of `asked` the thread `caller` sees, as its reads have it
+/// ([`crate::reads::threads_and_items_seen`], read once for them all; not at
+/// all for none): no thread across a sealed wall, a conversation of the
+/// assistant's held from it, nor one no longer there; and no item of a
+/// project it does not see, owed by such a thread, nor one not there.
+fn named_seen(store: &pill_record::SqliteStore, caller: &ThreadId, asked: Named) -> Result<Named, pill_record::StoreError> {
+    if asked.is_empty() {
+        return Ok(asked);
+    }
+    let Some(row) = store.find::<pill_proto::Thread>(caller.as_str())? else { return Ok(Named::default()) };
+    let (threads, items) = crate::reads::threads_and_items_seen(store, &row, asked.threads, asked.items)?;
+    Ok(Named { threads, items })
+}
+
+/// Which threads and items an answer or a refusal may name to the thread
+/// `caller`: itself, and those of the ones asked about it sees.
 struct Seen {
     caller: ThreadId,
-    others: BTreeSet<ThreadId>,
+    named: Named,
 }
 
 impl Seen {
-    /// Asks `remotes` once for all of `threads` but the caller itself, and
-    /// not at all when there is no other. A failed read (logged) is no
-    /// thread seen, never a call's failure: nor is what is no thread's id.
-    async fn of<'a>(remotes: &dyn Remotes, caller: &ThreadId, threads: impl IntoIterator<Item = &'a str>) -> Seen {
-        let asked: BTreeSet<ThreadId> = threads.into_iter().filter(|thread| *thread != caller.as_str()).filter_map(|thread| ThreadId::parse(thread).ok()).collect();
-        let others = if asked.is_empty() {
-            asked
-        } else {
-            remotes.threads_seen(asked).await.unwrap_or_else(|why| {
-                eprintln!("pill-hub: the threads {caller} sees could not be read, so a branch handoff's answer names none: {why}");
-                BTreeSet::new()
-            })
+    /// Asks `remotes` once for all of `threads` but the caller itself and
+    /// all of `items`, and not at all when there is none. A failed read
+    /// (logged) is nothing seen, never a call's failure: nor is what is no
+    /// thread's or item's id.
+    async fn of<'a>(remotes: &dyn Remotes, caller: &ThreadId, threads: impl IntoIterator<Item = &'a str>, items: impl IntoIterator<Item = &'a str>) -> Seen {
+        Seen { caller: caller.clone(), named: Named::default() }.also(remotes, threads, items).await
+    }
+
+    /// [`Seen::of`], for more of them: asked only of those not known to be
+    /// seen already.
+    async fn also<'a>(mut self, remotes: &dyn Remotes, threads: impl IntoIterator<Item = &'a str>, items: impl IntoIterator<Item = &'a str>) -> Seen {
+        let asked = Named {
+            threads: threads.into_iter().filter(|thread| !self.has(thread)).filter_map(|thread| ThreadId::parse(thread).ok()).collect(),
+            items: items.into_iter().filter(|item| !self.has_item(item)).filter_map(|item| ItemId::parse(item).ok()).collect(),
         };
-        Seen { caller: caller.clone(), others }
+        if !asked.is_empty() {
+            match remotes.named_seen(asked).await {
+                Ok(seen) => {
+                    self.named.threads.extend(seen.threads);
+                    self.named.items.extend(seen.items);
+                }
+                Err(why) => eprintln!("pill-hub: the threads and items {} sees could not be read, so a branch handoff tool's answer, list filter or refusal takes those it asked about for unseen: {why}", self.caller),
+            }
+        }
+        self
     }
 
     fn has(&self, thread: &str) -> bool {
-        thread == self.caller.as_str() || self.others.iter().any(|seen| seen.as_str() == thread)
+        thread == self.caller.as_str() || self.named.threads.iter().any(|seen| seen.as_str() == thread)
+    }
+
+    fn has_item(&self, item: &str) -> bool {
+        self.named.items.iter().any(|seen| seen.as_str() == item)
     }
 
     /// `handoff` as a tool answers with it.
     fn json(&self, handoff: &Handoff) -> Value {
-        handoff.json(self.has(&handoff.source_thread))
+        handoff.json(self.has(&handoff.source_thread), handoff.item.as_deref().is_some_and(|item| self.has_item(item)))
     }
 }
 
 /// Where `item` stands for `caller`, a thread of `project` that does not
 /// hold it. An item of another project is [`ItemStanding::Unknown`], as is
-/// one there is none of: who holds another project's is never told, nor a
-/// holder `caller` does not see ([`sees_thread`]).
+/// one `caller` does not see ([`named_seen`]) and one there is none of: how
+/// it stands and who holds it are never told, nor a holder `caller` does not
+/// see.
 fn item_standing(store: &pill_record::SqliteStore, caller: &ThreadId, project: &ProjectId, item: &str, now: i64) -> Result<ItemStanding, pill_record::StoreError> {
-    let Some(row) = store.find::<pill_proto::Item>(item)? else { return Ok(ItemStanding::Unknown) };
-    if row.project.as_ref() != Some(project) {
+    let Some(row) = store.find::<pill_proto::Item>(item)?.filter(|row| row.project.as_ref() == Some(project)) else { return Ok(ItemStanding::Unknown) };
+    let holder = row.claim.filter(|claim| claim.lease_until > now).map(|claim| claim.thread);
+    let seen = named_seen(store, caller, Named { threads: holder.iter().cloned().collect(), items: BTreeSet::from([row.id.clone()]) })?;
+    if !seen.items.contains(&row.id) {
         return Ok(ItemStanding::Unknown);
     }
     if row.state != pill_proto::ItemState::Open {
         return Ok(ItemStanding::NotOpen(row.state.as_str()));
     }
-    Ok(match row.claim {
-        Some(claim) if claim.lease_until > now => ItemStanding::HeldBy(sees_thread(store, caller, &claim.thread)?.then_some(claim.thread)),
-        _ => ItemStanding::Unclaimed,
+    Ok(match holder {
+        Some(holder) => ItemStanding::HeldBy(seen.threads.contains(&holder).then_some(holder)),
+        None => ItemStanding::Unclaimed,
     })
 }
 
@@ -3152,12 +3200,12 @@ pub(crate) trait Remotes: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// Those of `threads` (none the calling thread itself) it sees, so an
+    /// Those of `asked` (never the calling thread itself) it sees, so an
     /// answer or a refusal may name them ([`Seen`]): in the hub,
-    /// [`threads_seen`]. None unless said so.
-    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
-        let _ = threads;
-        Box::pin(async { Ok(BTreeSet::new()) })
+    /// [`named_seen`]. None unless said so.
+    fn named_seen<'a>(&'a self, asked: Named) -> Pin<Box<dyn Future<Output = Result<Named, String>> + Send + 'a>> {
+        let _ = asked;
+        Box::pin(async { Ok(Named::default()) })
     }
 
     /// Whether a local `origin` (a path, a `file://` address) is one this
@@ -3240,10 +3288,10 @@ impl Remotes for WayRemotes<'_> {
         Box::pin(repo_urls(self.way, &self.project, &self.thread, self.write))
     }
 
-    fn threads_seen<'b>(&'b self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'b>> {
+    fn named_seen<'b>(&'b self, asked: Named) -> Pin<Box<dyn Future<Output = Result<Named, String>> + Send + 'b>> {
         Box::pin(async move {
             let caller = self.thread.clone();
-            self.way.record.read(move |store| threads_seen(store, &caller, threads)).await.map_err(|e| e.to_string())
+            self.way.record.read(move |store| named_seen(store, &caller, asked)).await.map_err(|e| e.to_string())
         })
     }
 }
@@ -3560,8 +3608,9 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     };
     let (store, kept, path) = (flow.store.clone(), handoff.clone(), incoming.0.clone());
     blocking(move || store.insert(&kept, &path)).await?;
-    // Its own.
-    let mut out = handoff.json(true);
+    // Its own; its item may be one the thread that started it holds, which
+    // it does not always see.
+    let mut out = Seen::of(flow.remotes, &flow.thread, [], handoff.item.as_deref()).await.json(&handoff);
     let warnings: Vec<String> = handoff.dirty.then(|| "the working tree has uncommitted changes: they are not in the handoff".to_owned()).into_iter().chain(origin_warning).collect();
     if !warnings.is_empty() {
         out["warning"] = json!(warnings.join("; "));
@@ -4106,7 +4155,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
         format!("the handoff's base {from} is on a branch beside this checkout's history, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined; `git diff {from}..{to}` works; for `git merge-base`, `--remerge-diff` or a rebase onto this checkout, {once}run git_fetch with unshallow: true first (or `git rebase --onto HEAD {from} {target}`)")
     });
     let applied = delivered.applied;
-    let mut out = Seen::of(flow.remotes, &flow.thread, [handoff.source_thread.as_str()]).await.json(&handoff);
+    let mut out = Seen::of(flow.remotes, &flow.thread, [handoff.source_thread.as_str()], handoff.item.as_deref()).await.json(&handoff);
     out["ref"] = json!(applied.target_ref);
     out["checked_out"] = json!(applied.checked_out);
     out["bridged"] = json!(applied.bridged);
@@ -4665,27 +4714,19 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
 }
 
 /// [`LIST`]'s answer to `caller`, a thread of `project`: each handoff's
-/// thread named only when the caller sees it ([`Seen`]). Narrowed to a
-/// `thread` it does not see, the answer is that of one that published
-/// nothing: never whether it is there, nor what it did.
+/// thread and item named only when the caller sees them ([`Seen`]). Narrowed
+/// to a `thread` or an `item` it does not see, the answer is that of one
+/// nothing was published by or for: never whether it is there, nor what was
+/// done.
 async fn list_with(store: Arc<Store>, project: &ProjectId, caller: &ThreadId, remotes: &dyn Remotes, filter: Filter, now: i64) -> Result<Value, String> {
-    let narrowed = match &filter.thread {
-        Some(only) => {
-            let seen = Seen::of(remotes, caller, [only.as_str()]).await;
-            if !seen.has(only) {
-                return Ok(list_page(Vec::new()));
-            }
-            Some(seen)
-        }
-        None => None,
-    };
+    let seen = Seen::of(remotes, caller, filter.thread.as_deref(), filter.item.as_deref()).await;
+    if filter.thread.as_deref().is_some_and(|thread| !seen.has(thread)) || filter.item.as_deref().is_some_and(|item| !seen.has_item(item)) {
+        return Ok(list_page(Vec::new()));
+    }
     let project = project.to_string();
     let found = blocking(move || store.list(&project, &filter, now)).await?;
-    // Narrowed to one thread, every row is its.
-    let seen = match narrowed {
-        Some(seen) => seen,
-        None => Seen::of(remotes, caller, found.iter().map(|handoff| handoff.source_thread.as_str())).await,
-    };
+    // What it was narrowed to is every row's, and known already.
+    let seen = seen.also(remotes, found.iter().map(|handoff| handoff.source_thread.as_str()), found.iter().filter_map(|handoff| handoff.item.as_deref())).await;
     Ok(list_page(found.iter().map(|handoff| seen.json(handoff)).collect()))
 }
 
@@ -4859,7 +4900,7 @@ fn no_line(flow: &Flow<'_>, repo: &str, branch: &str, prior: &PushRecord) -> Str
 /// other work. The direct starter alone, never walked further up. A Hive
 /// that started it never holds it so, being at work always.
 fn at_work(lineage: &Lineage, prior: &PushRecord) -> bool {
-    match prior.item.as_deref().filter(|item| !item.is_empty()) {
+    match prior.for_item() {
         Some(item) => lineage.owed_other_items.iter().any(|owed| owed == item),
         None => lineage.active_other_threads.contains(&prior.thread) || prior.parent.as_ref().is_some_and(|parent| lineage.active_other_workers.contains(parent)),
     }
@@ -4868,7 +4909,9 @@ fn at_work(lineage: &Lineage, prior: &PushRecord) -> bool {
 /// Why `prior`'s branch (`branch` of `repo`) is not the caller's line of
 /// work, and what would make it so, from what ties it to pull requests as
 /// it may see them alone: a tie that covers the branch but is walled off
-/// (its last push not a worker's, or its line still at work), else why none
+/// (its last push not a worker's, or its line still at work, the item that
+/// push was for named only when the caller sees it,
+/// [`PushRecord::item_seen`]), else why none
 /// of its own pull requests of this repository covers it (not read yet, a
 /// fork's, another head branch, or no longer open), else how to tie one,
 /// only where a tie would open it ([`line_of`]).
@@ -4883,7 +4926,8 @@ fn not_its_line(lineage: &Lineage, repo: &str, branch: &str, prior: &PushRecord)
         return format!("its last push was {whose}, which no pull request opens to your item: {WAY_ON}");
     }
     if tied && at_work(lineage, prior) {
-        return match prior.item.as_deref().filter(|item| !item.is_empty()) {
+        return match prior.for_item() {
+            Some(_) if !prior.item_seen => "your item's pull request matches it, but the item its last push was for is still owed: parked, held by another thread, or not waiting on your item. Wait for it to close, have the Hive make it wait on your item (open and unclaimed), or have the Hive push it".to_owned(),
             Some(item) => format!(
                 "your item's pull request matches it, but `{item}`, which its last push was for, is still owed: parked, held by another thread, or not waiting on your item. Close `{item}`, have the Hive make it wait on your item (open and unclaimed), or have the Hive push it"
             ),
@@ -4984,7 +5028,8 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
 /// on, read once each time it is checked, so no two of them see the ledger
 /// apart. None, unread, for any other caller: none of them asks it. Its
 /// pusher is seen only when the caller's own ([`PushRecord::pusher_seen`]):
-/// another's is looked up once a refusal is to say it ([`naming_pusher`]).
+/// another's, and the item it was for ([`PushRecord::item_seen`]), are
+/// looked up once a refusal is to say them ([`naming_pusher`]).
 async fn live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<Option<PushRecord>, String> {
     if flow.policy != PushPolicy::WipOnly {
         return Ok(None);
@@ -4995,22 +5040,35 @@ async fn live_push(flow: &Flow<'_>, repo: &str, target: &PushTarget) -> Result<O
     Ok(Some(prior))
 }
 
-/// `prior`, with whether the caller sees who pushed it looked up
-/// ([`PushRecord::pusher_seen`]).
+/// `prior`, with whether the caller sees who pushed it and the item it was
+/// for looked up, in one read ([`PushRecord::pusher_seen`],
+/// [`PushRecord::item_seen`]).
 async fn sighted(flow: &Flow<'_>, prior: PushRecord) -> PushRecord {
-    let pusher_seen = prior.pusher_seen || Seen::of(flow.remotes, &flow.thread, [prior.thread.as_str()]).await.has(&prior.thread);
-    PushRecord { pusher_seen, ..prior }
+    let (pusher, item) = ((!prior.pusher_seen).then_some(prior.thread.as_str()), prior.for_item().filter(|_| !prior.item_seen));
+    let seen = Seen::of(flow.remotes, &flow.thread, pusher, item).await;
+    let pusher_seen = prior.pusher_seen || seen.has(&prior.thread);
+    let item_seen = prior.item_seen || prior.for_item().is_some_and(|item| seen.has_item(item));
+    PushRecord { pusher_seen, item_seen, ..prior }
 }
 
 /// What `gate` makes of `live` ([`live_push`]), a refusal naming who pushed
-/// it when the caller sees them. Looked up only once it is refused: a push
-/// or a deletion that passes reads nothing more of the record, and none is
-/// refused for a sight that cannot be read.
+/// it and the item that push was for when the caller sees them. Looked up
+/// only once it is refused: a push or a deletion that passes reads nothing
+/// more of the record, and none is refused for a sight that cannot be read.
 async fn naming_pusher<T>(flow: &Flow<'_>, live: Option<&PushRecord>, gate: impl Fn(Option<&PushRecord>) -> Result<T, String>) -> Result<T, String> {
     match (gate(live), live) {
-        (Err(_), Some(prior)) if !prior.pusher_seen => gate(Some(&sighted(flow, prior.clone()).await)),
+        (Err(_), Some(prior)) if prior.unsighted() => gate(Some(&sighted(flow, prior.clone()).await)),
         (passed, _) => passed,
     }
+}
+
+/// Why a push that must be built on `prior`, its branch's last
+/// ([`Continuation::IfBuiltOn`]), is refused, as the hub's cache shows it:
+/// said once that is let go of, and who pushed `prior` looked up
+/// ([`sighted`]).
+struct NotBuiltOn {
+    prior: Box<PushRecord>,
+    why: String,
 }
 
 /// Refused when `target` is a branch another line of work pushed (`live`,
@@ -5143,6 +5201,7 @@ async fn forget_gone(flow: &Flow<'_>, repo: &str, seen: Vec<PushRecord>, id: &st
                 at: flow.now,
                 any_branch: Some(flow.policy == PushPolicy::AnyBranch),
                 pusher_seen: true,
+                item_seen: true,
             };
             (record, prior.id)
         })
@@ -5249,13 +5308,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     // (`git_remote_refs` keeps one without the cache lock) is gone for all
     // that follows, or for none of it.
     let live = live_push(flow, &handoff.repo, &target).await?;
-    // What a push must be built on is judged in the cache, where who made it
-    // cannot be looked up: that is read now. A replace's refusals there
-    // never name them.
-    let built_on = match naming_pusher(flow, live.as_ref(), stands_on).await? {
-        Some(prior) if lease.is_none() => Some(sighted(flow, prior).await),
-        prior => prior,
-    };
+    let built_on = naming_pusher(flow, live.as_ref(), stands_on).await?;
     // Holding no claim, it moves on its own last push of the branch (a
     // relay once its item closed): kept for the item that push was for.
     let relayed = own_last_item(flow, live.as_ref());
@@ -5268,7 +5321,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
     let (h, branch, leased) = (handoff.clone(), target.branch.clone(), lease.clone());
     let (store, now) = (flow.store.clone(), flow.now);
-    let (pushed, stacked) = blocking(move || {
+    let done = blocking(move || {
         let git = hub_git();
         if sha256_file(&bundle)? != h.bundle_sha256 {
             return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
@@ -5298,21 +5351,25 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
         // What it stands on, in the cache or one joined to it: its history
         // origin's default branch's (`push_with_lease` asks that itself),
-        // and its line of work's last push of the branch.
+        // and its line of work's last push of the branch. Not built on that,
+        // who pushed it is said below, never looked up while the cache is
+        // held: kept apart from what else may refuse it.
+        let not_built = std::cell::OnceCell::new();
         let stands = |git: &Git, dir: &Path| match (&leased, &built_on) {
             // A worker replaces only what stands on its own last push.
             (Some(expected), Some(prior)) => lease_on(git, dir, &branch, prior, expected, capped),
             (Some(_), None) => Ok(()),
             (None, prior) => {
                 git.check_shares_history_with_default(dir, default.as_deref(), &h.commit)?;
-                match prior {
-                    // A closed item's follow-up moves its branch on only with
-                    // a commit built on its last push: never a slug it
-                    // collides on.
-                    Some(prior) if check_commit_sha(&prior.new).is_err() => Err(format!("{} (its last push names no commit)", another_line(&branch, prior, capped))),
-                    Some(prior) if !git.is_ancestor(dir, &prior.new, &h.commit) => Err(format!("{} (not built on {})", another_line(&branch, prior, capped), &prior.new[..12])),
-                    _ => Ok(()),
-                }
+                // A closed item's follow-up moves its branch on only with a
+                // commit built on its last push: never a slug it collides on.
+                let (prior, why) = match prior {
+                    Some(prior) if check_commit_sha(&prior.new).is_err() => (prior, "its last push names no commit".to_owned()),
+                    Some(prior) if !git.is_ancestor(dir, &prior.new, &h.commit) => (prior, format!("not built on {}", &prior.new[..12])),
+                    _ => return Ok(()),
+                };
+                let _ = not_built.set(NotBuiltOn { prior: Box::new(prior.clone()), why: why.clone() });
+                Err(why)
             }
         };
         let fits = |git: &Git, dir: &Path| {
@@ -5340,9 +5397,19 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         let pushed = imported.and_then(|stacked| put_up().map(|pushed| (pushed, stacked)));
         // The ref it was taken in under goes, whatever the push came to.
         let _ = git.delete_ref(&cache, &taken);
-        pushed
+        match (pushed, not_built.into_inner()) {
+            (Err(_), Some(not_built)) => Ok(Err(not_built)),
+            (pushed, _) => pushed.map(Ok),
+        }
     })
     .await?;
+    let (pushed, stacked) = match done {
+        Ok(done) => done,
+        Err(NotBuiltOn { prior, why }) => {
+            drop(held);
+            return Err(format!("{} ({why})", another_line(&target.branch, &sighted(flow, *prior).await, capped)));
+        }
+    };
     let mut ledger_id = None;
     if pushed.pushed {
         let record = PushRecord {
@@ -5365,13 +5432,14 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             at: flow.now,
             any_branch: Some(flow.policy == PushPolicy::AnyBranch),
             pusher_seen: true,
+            item_seen: true,
         };
         let (store, kept) = (flow.store.clone(), record.clone());
         blocking(move || store.record_push(&kept)).await?;
         ledger_id = Some(record.id);
     }
     drop(held);
-    let seen = Seen::of(flow.remotes, &flow.thread, std::iter::once(&handoff).chain(&stacked).map(|h| h.source_thread.as_str())).await;
+    let seen = Seen::of(flow.remotes, &flow.thread, std::iter::once(&handoff).chain(&stacked).map(|h| h.source_thread.as_str()), handoff.item.as_deref()).await;
     let mut out = seen.json(&handoff);
     out["remote_branch"] = json!(target.branch);
     out["remote_ref"] = json!(remote_ref);
@@ -5482,6 +5550,7 @@ pub(crate) async fn delete_with(flow: &Flow<'_>, args: &Value, delete_id: String
             at: flow.now,
             any_branch: Some(flow.policy == PushPolicy::AnyBranch),
             pusher_seen: true,
+            item_seen: true,
         };
         // Origin has deleted it: a ledger that cannot keep that (busy,
         // locked) is logged, never a finished deletion said as failed; its
@@ -5917,7 +5986,7 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
         "pushed": true,
     });
     if let Some(handoff) = &handoff {
-        let seen = Seen::of(flow.remotes, &flow.thread, stacked.iter().map(|h| h.source_thread.as_str())).await;
+        let seen = Seen::of(flow.remotes, &flow.thread, stacked.iter().map(|h| h.source_thread.as_str()), []).await;
         say_stacked(GIT_TAG, handoff, &stacked, &seen, &mut out);
     }
     Ok(out)
@@ -5989,6 +6058,7 @@ pub(crate) async fn delete_batch_with(flow: &Flow<'_>, args: &Value, delete_id: 
             at: flow.now,
             any_branch: Some(flow.policy == PushPolicy::AnyBranch),
             pusher_seen: true,
+            item_seen: true,
         };
         records.push(record);
     }
