@@ -12,12 +12,13 @@ import type { Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
+import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { qrSvg } from "../qr";
 import { asked, read, send, status, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { Why, uid, useAct } from "./Form";
-import { Cmd, clock, plural, since, useSecond } from "./Overlay";
+import { Cmd, clock, plural, useSecond } from "./Overlay";
 import { makerOf } from "./pairing";
 import { hubWords } from "./AttachPlugin";
 import { DeviceConnections, connectionWord } from "./DeviceConnections";
@@ -39,7 +40,7 @@ import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
-import { connectionOf, defaultVia, selfDevice } from "./deviceState";
+import { connectionOf, defaultVia, deviceActivityOf, runsOf, selfDevice, sortDevices } from "./deviceState";
 import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
 
@@ -640,7 +641,7 @@ export function DevicesPart(): JSX.Element {
   const now = useSecond();
   const { why, act } = useAct("Not revoked");
   const client = () => shown().some((d) => str(d.client));
-  const seen = (d: Row) => (d.id === self() ? "Now" : d.last_seen ? since(Number(d.last_seen), now()) : "");
+  const active = (d: Row) => deviceActivityOf(d, d.id === self(), now(), activityKept());
   return (
     <div class="stk s10g plc">
       <section class="sec pls" aria-labelledby="dev-h">
@@ -656,7 +657,7 @@ export function DevicesPart(): JSX.Element {
                 <Show when={client()}>
                   <th>Client</th>
                 </Show>
-                <th>Last seen</th>
+                <th>{activityKept() ? "Last active" : "Last seen"}</th>
                 <th>
                   <span class="sr">Actions</span>
                 </th>
@@ -680,7 +681,9 @@ export function DevicesPart(): JSX.Element {
                     <Show when={client()}>
                       <td class="q">{str(d.client)}</td>
                     </Show>
-                    <td class="q num">{seen(d)}</td>
+                    <td class="q num" title={active(d).title || undefined}>
+                      {active(d).text}
+                    </td>
                     <td class="pac">
                       <Show
                         when={d.id !== self()}
@@ -766,8 +769,8 @@ export function waysInUse(c: ReturnType<typeof connectionOf>): string {
 }
 /** A person's first name, from the member row. */
 const first = (name: string) => name.trim().split(/\s+/)[0] ?? "";
-/** What a device runs: "iOS 26, Safari". */
-const runsOf = (d: Row) => [str(d.os), str(d.client)].filter(Boolean).join(", ");
+/** Whether the hub this screen is on says when its devices were last active (`deviceState.ts`, `kept`). */
+const activityKept = (): boolean => hasFeature("device_last_active");
 
 // The devices' names, as the area last read them: the bar's title and the search read them with no hook of their own.
 const [deviceNames, setDeviceNames] = createSignal<Array<{ id: string; name: string; runs: string }>>([], { ownedWrite: true });
@@ -784,7 +787,7 @@ export function devicesTitle(path: string[]): string {
 export function devicesIndex(): Array<{ words: string; name: string; path: string[] }> {
   return [
     { name: "Pair a device", path: ["pair"], words: "pairing link code scan qr add phone tablet sign in tailscale relay pill.link" },
-    { name: "Signed in", path: [], words: "devices sessions screens" },
+    { name: "Signed in", path: [], words: `devices sessions screens${activityKept() ? " last active" : ""}` },
     { name: "Connections", path: ["connections"], words: "ways to reach your hub this device route address pill.link tailscale local network lan pin hub key trust" },
     ...deviceNames().map((d) => ({ name: d.name, path: [d.id], words: `${d.runs} rename` })),
     { name: "Sign out a device", path: [], words: "revoke remove log out" },
@@ -837,11 +840,7 @@ function useDevicesData() {
   const members = useRows("member", () => ({ kind: "member" }));
   const self = createMemo(selfDevice);
   const me = () => status()?.member ?? "";
-  const shown = createMemo(() => {
-    const list = devices().filter((d) => !d.revoked);
-    // This device first, then the others by name.
-    return [...list].sort((a, b) => Number(b.id === self()) - Number(a.id === self()) || str(a.name).localeCompare(str(b.name)));
-  });
+  const shown = createMemo(() => sortDevices(devices().filter((d) => !d.revoked), self(), activityKept()));
   createEffect(shown, (list) => void setDeviceNames(list.map((d) => ({ id: str(d.id), name: str(d.name), runs: runsOf(d) }))));
   /** Whether a device is this member's own. One that names nobody counts as theirs: the hub decides. */
   const mine = (d: Row) => !str(d.member) || !me() || str(d.member) === me();
@@ -917,7 +916,20 @@ function HubSection(props: { go: SettingsGo; c: ReturnType<typeof connectionOf> 
   );
 }
 
-/** A device's row: its name over what it runs and whose it is, when it was last seen at its end, to its page. */
+/** When a device was last active, as a row's value: a dash for one the hub has not seen since it began to keep it. */
+function LastActive(props: { d: Row; here: boolean; now: number }): JSX.Element {
+  const a = () => deviceActivityOf(props.d, props.here, props.now, activityKept());
+  return (
+    <span class={a().active ? "u-set-v is-live" : "u-set-v num"} title={a().title || undefined}>
+      <Show when={!a().text && activityKept()} fallback={a().text}>
+        <span aria-hidden="true">—</span>
+        <span class="sr">Not recorded</span>
+      </Show>
+    </span>
+  );
+}
+
+/** A device's row: its name over what it runs and whose it is, when it was last active at its end, to its page. */
 function DeviceRow(props: { d: Row; here: boolean; who: string; go: SettingsGo; more?: LMoreProps }): JSX.Element {
   const now = useSecond();
   const mark = () => (props.here ? "this device" : props.who ? `paired by ${props.who}` : "");
@@ -925,10 +937,9 @@ function DeviceRow(props: { d: Row; here: boolean; who: string; go: SettingsGo; 
     const runs = runsOf(props.d);
     return runs ? [runs, mark()].filter(Boolean).join(", ") : mark().replace(/^./, (l) => l.toUpperCase());
   };
-  const seen = () => (props.here ? "Now" : props.d.last_seen ? since(Number(props.d.last_seen), now()) : "");
   return (
     <li data-device={str(props.d.id)} class={props.more ? "us-more-r" : undefined}>
-      <LRow name={str(props.d.name)} second={second() || undefined} trail={<span class="u-set-v num">{seen()}</span>} chevron={!props.more} onClick={() => props.go("devices", [str(props.d.id)])} />
+      <LRow name={str(props.d.name)} second={second() || undefined} trail={<LastActive d={props.d} here={props.here} now={now()} />} chevron={!props.more} onClick={() => props.go("devices", [str(props.d.id)])} />
       {/* On the phone, Sign out of one of this member's other devices is behind a quiet More beside the row (#19458). */}
       <Show when={props.more}>{(mo) => <LMore {...mo()} />}</Show>
     </li>
@@ -1020,7 +1031,11 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
   const here = () => props.id === d.self();
   const own = () => !!x() && d.mine(x()!);
   const who = () => (x() && !own() ? d.person(str(x()!.member)) : null);
-  const seen = () => (x()?.last_seen ? since(Number(x()!.last_seen), now()) : "");
+  // The moment in full under the row's name while it is not active: a finger has no tooltip to read it from.
+  const lastAt = () => {
+    const a = x() ? deviceActivityOf(x()!, here(), now(), activityKept()) : null;
+    return a && !a.active && a.title ? a.title : undefined;
+  };
   const rename = useAct("Not renamed");
   const out = useAct("Not revoked");
   const [naming, setNaming] = createSignal(false);
@@ -1078,9 +1093,9 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
                 </li>
               )}
             </Show>
-            <Show when={!here() && seen()}>
+            <Show when={activityKept()}>
               <li>
-                <LRow name="Last seen" trail={<span class="u-set-v num">{seen()}</span>} />
+                <LRow name="Last active" second={lastAt()} trail={<LastActive d={x()!} here={here()} now={now()} />} />
               </li>
             </Show>
           </ul>

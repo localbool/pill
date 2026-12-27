@@ -91,6 +91,9 @@ pub struct Config {
     /// How often the feed asks a quiet client whether it is there, and how
     /// long it may say nothing at all.
     pub ping_every: Duration,
+    /// The least time between two words to the hub that a line's device is in
+    /// use ([`crate::needs::Devices::seen`]), however much the line says.
+    pub seen_every: Duration,
     pub silent_most: Duration,
     /// The largest message taken from a client once its token is a paired
     /// device's, and what it may inflate to.
@@ -171,6 +174,7 @@ impl Default for Config {
             dead: Duration::from_secs(60),
             hello_within: Duration::from_secs(10),
             ping_every: Duration::from_secs(20),
+            seen_every: Duration::from_secs(60),
             silent_most: Duration::from_secs(75),
             // A dictation carries up to 25 MiB of audio, base64.
             inbound_most: 36 << 20,
@@ -2145,6 +2149,8 @@ where
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut heard = Instant::now();
     let mut asked = Instant::now();
+    // Its hello said it is in use: the next word of that is a while off.
+    let mut seen = Instant::now();
     let mut bye: Option<(ByeWhy, String)> = None;
 
     loop {
@@ -2156,6 +2162,10 @@ where
                         let read = read_client(&message, inflate_most, binary);
                         if holds_secrets(&read) {
                             wipe_bytes(&mut message);
+                        }
+                        if let Some(device) = conn.device.as_deref().filter(|_| heard.duration_since(seen) >= config.seen_every) {
+                            seen = heard;
+                            inner.needs.devices.seen(device);
                         }
                         match read {
                             Ok(frame) => {

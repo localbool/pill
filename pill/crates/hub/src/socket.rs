@@ -1297,7 +1297,7 @@ impl Socket {
 
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
-        self.transcripts.current(row)
+        self.way.lines.current(self.transcripts.current(row))
     }
 
     /// The machines `actor` may have asked or read here

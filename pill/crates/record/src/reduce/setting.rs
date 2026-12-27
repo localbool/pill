@@ -1241,6 +1241,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubPairingRequested(_)
         | Command::HubReviewPairing(_)
         | Command::HubPairingEnded(_)
+        | Command::HubDeviceSeen(_)
         | Command::HubConnectionFound(_)
         | Command::HubNodeReported(_)
         | Command::HubNodeVmReported(_)

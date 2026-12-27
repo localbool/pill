@@ -318,6 +318,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // so the app draws and sends them only where this is said, and agents are
     // offered them only there (`tools::Catalog::without_view_badges`).
     redpill("sidebar_view_badges", "Views: status badges on the sidebar, icons that lead their rows, and brand, picture and SVG icons"),
+    // The hub keeps when each device was last seen, and tells its screens
+    // which are connected, whatever is said here. Unsaid, the app reads
+    // neither: a hub from before them never takes back a `connected` an app
+    // still holds from a newer one, nor moves a time on.
+    redpill("device_last_active", "Live Active now and Last active timestamps in Settings > Devices and Notifications"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -654,6 +659,19 @@ mod tests {
         assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some("-sidebar_view_badges")));
         for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some("sidebar_view_badges")), "{public}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build says nothing of
+    /// when devices were last active, unless told to.
+    #[test]
+    fn when_devices_were_last_active_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "device_last_active";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
         }
     }
 

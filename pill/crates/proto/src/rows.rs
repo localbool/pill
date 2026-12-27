@@ -732,8 +732,15 @@ pub struct Device {
     /// What it runs in, such as `Safari` or `pill.dev app`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client: String,
+    /// When it was last connected to the hub: kept as it connects, as it
+    /// leaves, and every few minutes while it is in use. None: never since
+    /// the hub began to keep it.
     #[serde(default)]
     pub last_seen: Option<Millis>,
+    /// Whether it has a line to the hub open now. The hub lays it over the
+    /// row as the row is read: never kept true in the record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
     #[serde(default)]
     pub revoked: bool,
     /// Its push registration, as the record shows it: never its token nor

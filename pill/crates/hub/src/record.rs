@@ -809,6 +809,25 @@ enum Gate {
     Demoted,
 }
 
+/// Each thaw of a record from here on ([`Record::each_thaw`]).
+pub(crate) struct Thaws(watch::Receiver<Gate>);
+
+impl Thaws {
+    /// Waits for the next: `true` once the record takes commands again
+    /// after a freeze, `false` once this copy is demoted or the record
+    /// gone. A freeze let go before this is asked is one all the same.
+    pub(crate) async fn next(&mut self) -> bool {
+        if self.0.changed().await.is_err() {
+            return false;
+        }
+        let open = match self.0.wait_for(|gate| *gate != Gate::Frozen).await {
+            Ok(gate) => *gate == Gate::Open,
+            Err(_) => false,
+        };
+        open
+    }
+}
+
 /// What [`Record::read_within_wait`] gives: the read, or why it was left
 /// unread.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1315,6 +1334,12 @@ impl Record {
             Err(_) => false,
         };
         open
+    }
+
+    /// Every freeze let go from now on, for what has to be said again after
+    /// one; [`Record::thawed`] waits out the one there is.
+    pub(crate) fn each_thaw(&self) -> Thaws {
+        Thaws(self.gate.subscribe())
     }
 
     /// Whether this copy was demoted by a hub move.

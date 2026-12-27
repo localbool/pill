@@ -209,6 +209,11 @@ fn check_in(
             if name.starts_with("outward.") {
                 return invalid(format!("a routine never runs on `{name}`: outward actions are read with `outward_list`"));
             }
+            // Nor by a device's coming and going, written as often as every
+            // few minutes for each one in use.
+            if name == EventKind::DeviceSeen.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only when a device was last connected"));
+            }
             // Nor by a draft kept or let go: that is told to its member's own
             // screens alone.
             if name.starts_with("composer_draft.") {

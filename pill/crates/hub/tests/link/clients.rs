@@ -1372,3 +1372,223 @@ async fn a_recording_streamed_while_the_member_speaks_is_kept_by_its_line_alone_
         }
     }
 }
+
+// ------------------------------------------- which devices are connected
+
+/// `device`'s row among what a client holds: whether it is connected, and
+/// when it was last seen.
+async fn standing(needs: &pill_sync::needs::Needs, device: &str) -> (bool, Option<i64>) {
+    let whole = needs.rows.whole(vec![SyncCollection::Core]).await.unwrap();
+    whole
+        .rows
+        .into_iter()
+        .find_map(|row| match row {
+            AnyRow::Device(row) if row.id.as_str() == device => Some((row.connected, row.last_seen)),
+            _ => None,
+        })
+        .expect("the device's row")
+}
+
+impl FeedClient {
+    /// Dials as a screen that takes notifications does, and waits for its
+    /// welcome.
+    async fn come(address: &str, token: &str) -> FeedClient {
+        FeedClient::come_back(address, token, Revision::ZERO).await
+    }
+
+    /// [`FeedClient::come`] of a screen that holds every row up to `have`,
+    /// and is sent only what changed since.
+    async fn come_back(address: &str, token: &str, have: Revision) -> FeedClient {
+        let (line, _) = tokio_tungstenite::connect_async(format!("ws://{address}")).await.expect("the feed's port");
+        let mut client = FeedClient { line };
+        let have = pill_proto::client::Have::all(have);
+        client.say(json!({ "t": "hello", "token": token, "have": have, "features": [pill_proto::notifications::NOTIFICATIONS_FEATURE] })).await;
+        client.until("the welcome", |frame| matches!(frame, FeedFrame::Welcome(_)).then_some(())).await;
+        client
+    }
+
+    /// Comes back on screen, once the hub has heard it.
+    async fn focus(&mut self, n: u64) {
+        self.say(json!({ "t": "focus", "focused": true })).await;
+        self.say(json!({ "t": "ping", "n": n })).await;
+        self.until("the pong", |frame| matches!(frame, FeedFrame::Pong(pong) if pong.n == n).then_some(())).await;
+    }
+
+    /// Waits until this client is told `device` stands so.
+    async fn told(&mut self, device: &str, connected: bool, last_seen: i64) {
+        self.until(&format!("{device}: connected {connected}, last seen {last_seen}"), |frame| match frame {
+            FeedFrame::Rows(rows) => rows
+                .changes
+                .iter()
+                .any(|change| matches!(change, Change::Put { row: AnyRow::Device(row) } if row.id.as_str() == device && row.connected == connected && row.last_seen == Some(last_seen)))
+                .then_some(()),
+            _ => None,
+        })
+        .await;
+    }
+}
+
+/// Which devices are connected, and when each was last seen, as every
+/// screen, `record.rows` and the hub's own socket are told: at once as one
+/// connects, not as one of its two lines closes, and at once as the last
+/// does. Its time moves on while it is in use, and is written once every
+/// five minutes at most; a hub that starts again has it, nobody connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_screen_is_told_which_devices_are_connected_and_when_each_was_last_seen() {
+    demo_seats(); // It pairs more than one device over the socket.
+    let scratch = Scratch::new("last-seen");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let began = now_ms();
+    let clock = Arc::new(ManualClock::at(began));
+    let mut config = Config::at(&data);
+    config.clients = Some("127.0.0.1:0".into());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let needs = hub.needs();
+    let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let mut pair = |name: &str, token: &str| client.created("device.pair", json!({ "name": name, "public_key": pill_hub::keys::digest(token) }));
+    let (desk, phone) = (pair("Desk", "the-desks-token"), pair("Phone", "the-phones-token"));
+    assert_eq!(standing(&needs, &phone).await, (false, None), "never connected yet");
+    let address = std::fs::read_to_string(data.join("clients.addr")).unwrap();
+
+    // One connects: it is so by its welcome, and another screen is told.
+    let mut at_desk = FeedClient::come(&address, "the-desks-token").await;
+    assert_eq!(standing(&needs, &desk).await, (true, Some(began)));
+    let came = clock.advance(10_000);
+    let mut first = FeedClient::come(&address, "the-phones-token").await;
+    assert_eq!(standing(&needs, &phone).await, (true, Some(came)));
+    at_desk.told(&phone, true, came).await;
+
+    // A second line of it, and the first gone: still connected.
+    let second = FeedClient::come(&address, "the-phones-token").await;
+    let lines = hub.way.lines().count();
+    drop(second);
+    let end = Instant::now() + QUICK;
+    while hub.way.lines().count() >= lines {
+        assert!(Instant::now() < end, "the second line was never let go");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(standing(&needs, &phone).await, (true, Some(came)));
+
+    // In use a minute on: known at once, and not written.
+    let kept = |hub: &Hub| {
+        let (record, id) = (hub.record.clone(), phone.clone());
+        async move { record.read(move |store| store.find::<pill_proto::Device>(&id)).await.unwrap().expect("the device's row") }
+    };
+    let (rev, active) = (kept(&hub).await.rev, clock.advance(60_000));
+    first.focus(1).await;
+    assert_eq!(standing(&needs, &phone).await, (true, Some(active)));
+    assert_eq!((kept(&hub).await.rev, kept(&hub).await.last_seen), (rev, Some(came)), "a minute is not written");
+    // Five minutes from the last write: written, and other screens told. What is written never says it is connected.
+    let active = clock.advance(240_000);
+    first.focus(2).await;
+    at_desk.told(&phone, true, active).await;
+    assert_eq!((kept(&hub).await.last_seen, kept(&hub).await.connected), (Some(active), false));
+
+    // `record.rows` and the hub's own socket say the same.
+    let rows = client.get("read", json!({ "name": "record.rows", "args": { "collection": "devices", "id": phone } }));
+    assert_eq!((&rows["rows"][0]["connected"], &rows["rows"][0]["last_seen"]), (&json!(true), &json!(active)), "{rows}");
+    let row = client.get("row", json!({ "kind": "device", "id": phone })).to_string();
+    assert!(row.contains("\"connected\":true"), "{row}");
+
+    // Its last line gone: left then, and every other screen told.
+    let left = clock.advance(5_000);
+    drop(first);
+    at_desk.told(&phone, false, left).await;
+    assert_eq!(standing(&needs, &phone).await, (false, Some(left)));
+    let rows = client.get("read", json!({ "name": "record.rows", "args": { "collection": "devices", "id": phone } }));
+    assert_eq!((&rows["rows"][0]["connected"], &rows["rows"][0]["last_seen"]), (&Value::Null, &json!(left)), "{rows}");
+
+    // A hub started again: when each was last seen stays, and nobody is
+    // connected until they dial.
+    let config = (*hub.config).clone();
+    drop((client, needs, at_desk));
+    hub.stop().await;
+    clock.advance(60_000);
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let needs = hub.needs();
+    assert_eq!(standing(&needs, &phone).await, (false, Some(left)));
+    assert!(!standing(&needs, &desk).await.0);
+    hub.stop().await;
+}
+
+/// What a hub killed now would leave of its folder.
+fn as_a_kill_leaves_it(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        if kind.is_dir() {
+            as_a_kill_leaves_it(&path, &to.join(entry.file_name()));
+        } else if kind.is_file() {
+            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// A leave the record never took is told all the same. A screen keeps a
+/// device's row as it was last sent it, `connected` too, and coming back is
+/// sent only what changed since: a hub started on what a killed one left,
+/// and one whose record was frozen as a device went, both say again how each
+/// device stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_that_was_never_written_is_told_to_a_screen_that_comes_back() {
+    demo_seats(); // It pairs more than one device over the socket.
+    let scratch = Scratch::new("last-seen-killed");
+    let (data, left) = (scratch.dir.join("hub"), scratch.dir.join("left"));
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let config = |data: &std::path::Path| {
+        let mut config = Config::at(data);
+        config.clients = Some("127.0.0.1:0".into());
+        config
+    };
+    let owner = pill_hub::record::init(&config(&data).record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config(&data), clock.clone()).await.unwrap();
+    let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let mut pair = |name: &str, token: &str| client.created("device.pair", json!({ "name": name, "public_key": pill_hub::keys::digest(token) }));
+    let (_desk, phone, never) = (pair("Desk", "the-desks-token"), pair("Phone", "the-phones-token"), pair("Never", "a-third-token"));
+    let address = std::fs::read_to_string(data.join("clients.addr")).unwrap();
+    let mut at_desk = FeedClient::come(&address, "the-desks-token").await;
+    let came = clock.advance(10_000);
+    let at_phone = FeedClient::come(&address, "the-phones-token").await;
+    at_desk.told(&phone, true, came).await;
+
+    // Killed with both connected: the desk holds every row so far, the
+    // phone's as connected.
+    let have = hub.needs().rows.whole(vec![SyncCollection::Core]).await.unwrap().rev;
+    as_a_kill_leaves_it(&data, &left);
+
+    // The record frozen as the phone goes takes no word of it; let go, the
+    // desk is told.
+    hub.record.freeze(true).await;
+    let gone = clock.advance(5_000);
+    drop(at_phone);
+    let needs = hub.needs();
+    let end = Instant::now() + QUICK;
+    while standing(&needs, &phone).await.0 {
+        assert!(Instant::now() < end, "the phone's line was never let go");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let kept = |hub: &Hub| {
+        let (record, id) = (hub.record.clone(), phone.clone());
+        async move { record.read(move |store| store.find::<pill_proto::Device>(&id)).await.unwrap().expect("the device's row").last_seen }
+    };
+    assert_eq!(kept(&hub).await, Some(came), "frozen, the record has not heard of it");
+    hub.record.freeze(false).await;
+    at_desk.told(&phone, false, gone).await;
+    assert_eq!(kept(&hub).await, Some(gone));
+    drop((client, needs, at_desk));
+    hub.stop().await;
+
+    // The hub started again on what the kill left: only the desk comes back,
+    // with what it held, and is told the phone is not connected, at the time
+    // that was kept of it.
+    let hub = Hub::start(config(&left), clock.clone()).await.unwrap();
+    let address = std::fs::read_to_string(left.join("clients.addr")).unwrap();
+    let mut at_desk = FeedClient::come_back(&address, "the-desks-token", have).await;
+    at_desk.told(&phone, false, came).await;
+    assert_eq!(standing(&hub.needs(), &never).await, (false, None), "one never seen is given no time");
+    hub.stop().await;
+}

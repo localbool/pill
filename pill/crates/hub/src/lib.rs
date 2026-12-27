@@ -872,6 +872,9 @@ impl Hub {
         // one for good once the password is off.
         if !shadow {
             way.vault_lock_noted().await;
+            // When each device was last seen, kept from the first that
+            // connects.
+            way.lines.keep_seen(record.clone());
         }
         // The owner's own integration plugins added, changed or removed (no
         // record event says so): Views' leases on one let go at once (m1).
@@ -1638,6 +1641,10 @@ impl Hub {
         let local_link = Arc::new(front::LocalLink::default());
         let clients = match &config.clients {
             Some(listen) => {
+                // Said before any screen is back: whichever devices this
+                // hub's last run left as connected are not, until they dial.
+                way.lines.say_again().await;
+                tasks.push(tokio::spawn(way.lines.clone().say_again_as_it_thaws()));
                 let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
                 let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()) };
                 // An app of another release than this hub's (an update that

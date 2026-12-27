@@ -1,0 +1,184 @@
+// When each device was last active, on the real app over the demo's hub: Settings' Devices, a device's page in each of
+// its states and Notifications' Devices, on the desktop (1440x900, a mouse), a tablet (834x1194) and a phone (390x844,
+// a finger), Dark and Light. What each page says is checked as it is taken, and that a device which leaves, and one
+// which comes back, is told on the open page at once.
+//   node test/device-last-active-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
+// SHOTS=desktop,tablet,phone picks the frames.
+//
+// The devices are paired with the hub as any is, and the one active beside this page holds a line of its own open.
+// Only what days of use would leave is written straight to the demo's record, before the hub is started again on it:
+// what each said of itself as it paired by a link (`os`, `client`), and when two of them left.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { cmd, openApp, rows } from "./browser.mjs";
+
+const J = JSON.stringify;
+// Lived with on Redpill first (`feat:device_last_active`): the demo's hub is on that track.
+process.env.PILL_DEMO_HUB_ENV ??= J({ PILL_HUB_REDPILL: "1" });
+const out = process.argv[2] ?? "/tmp/device-last-active-shots";
+mkdirSync(out, { recursive: true });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const only = (process.env.SHOTS ?? "desktop,tablet,phone").split(",");
+const FRAMES = { desktop: [1440, 900, false], tablet: [834, 1194, true], phone: [390, 844, true] };
+const FINGER = [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]].map(([name, value]) => ({ name, value }));
+const MIN = 60_000;
+
+/** A line of a device's own to the hub, open until `close`: a hello with its token, as any screen says it. */
+function line(hub, token) {
+  return new Promise((done, no) => {
+    const ws = new WebSocket(`ws://${readFileSync(join(hub, "clients.addr"), "utf8").trim()}`);
+    ws.binaryType = "arraybuffer";
+    ws.onerror = () => no(new Error("the second device's line failed"));
+    ws.onopen = () => ws.send(Buffer.concat([Buffer.from([1, 0]), Buffer.from(J({ t: "hello", token }))]));
+    ws.onmessage = () => done(ws);
+  });
+}
+
+for (const frame of only) {
+  const [width, height, touch] = FRAMES[frame];
+  const app = await openApp({ width, height, hover: !touch, restartable: true, quiet: true });
+  try {
+    if (touch) {
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await app.send("Emulation.setEmulatedMedia", { features: FINGER });
+    }
+    const self = JSON.parse(readFileSync(join(app.hub, "../device.json"), "utf8")).device;
+    const others = {
+      iphone: { name: "iPhone", os: "iOS 26", client: "pill.dev app" },
+      mins: { name: "MacBook Air", os: "macOS 26", client: "Safari", ago: 13.6 * MIN },
+      days: { name: "MacBook Air", os: "macOS 15", client: "Chrome", ago: 3 * 24 * 60 * MIN },
+      never: { name: "Studio iMac", os: "macOS 14", client: "Firefox" },
+    };
+    for (const [key, d] of Object.entries(others)) {
+      d.token = `demo-token-${key}-${frame}`;
+      const made = cmd(app.hub, "device.pair", { name: `${d.name} (pairing)`, public_key: `sha256:${createHash("sha256").update(d.token).digest("hex")}` });
+      d.id = made.result?.output?.id ?? rows(app.hub, "device").find((r) => r.name === `${d.name} (pairing)` && !Object.values(others).some((o) => o.id === r.id))?.id;
+      assert.ok(d.id, `${key} paired: ${J(made).slice(0, 300)}`);
+    }
+    const db = new DatabaseSync(join(app.hub, "record.db"));
+    db.exec("PRAGMA busy_timeout = 5000");
+    const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name).find((t) => /(^|_)devices?$/.test(t));
+    const put = db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`);
+    for (const d of [{ id: self, os: "macOS 26", client: "Chrome" }, ...Object.values(others)]) {
+      const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(d.id).body);
+      put.run(J({ ...row, os: d.os, client: d.client, ...(d.ago ? { last_seen: Date.now() - d.ago } : {}) }), d.id);
+    }
+    db.close();
+    await app.restartHub();
+    // Named last, so the open page is sent every one of them again.
+    cmd(app.hub, "device.rename", { device: self, name: "MacBook Pro" });
+    for (const d of Object.values(others)) cmd(app.hub, "device.rename", { device: d.id, name: d.name });
+    let phone = await line(app.hub, others.iphone.token);
+
+    const go = async (path, ready) => {
+      await app.run(`(location.hash = '#/settings', true)`);
+      await wait(150);
+      await app.run(`(location.hash = ${J(`#/settings/${path}`)}, true)`);
+      await app.until(ready, 20_000);
+      await app.run("(window.__pill.toasts?.dismissAll?.(), true)");
+      await wait(500);
+    };
+    /** Each device's row: its id, and what its end says. */
+    const listed = () => app.run(`[...document.querySelectorAll('[data-device]')].map((li) => [li.dataset.device, li.querySelector('.u-set-v')?.textContent ?? ''])`);
+    const value = `[...document.querySelectorAll('.u-set-dev .u-row')].find((r) => r.querySelector('.u-row-n')?.textContent === 'Last active')`;
+    const wanted = [[self, /^Active now$/], [others.iphone.id, /^Active now$/], [others.mins.id, /^1[45] min ago$/], [others.days.id, /^3 d ago$/], [others.never.id, /^—Not recorded$/]];
+    const LIST = `document.querySelectorAll('[data-device]').length === ${wanted.length} && [...document.querySelectorAll('[data-device]')].filter((li) => li.textContent.includes('Active now')).length === 2`;
+
+    const LIST_ANY = `document.querySelectorAll('[data-device]').length >= ${wanted.length}`;
+
+    for (const theme of ["dark", "light"]) {
+      await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
+      await go("devices", LIST);
+      const said = await listed();
+      assert.deepEqual(said.map(([id]) => id), wanted.map(([id]) => id), `${frame} ${theme}: the order: ${J(said)}`);
+      said.forEach(([, text], i) => assert.match(text, wanted[i][1], `${frame} ${theme}: ${J(said)}`));
+      const wide = await app.run("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+      assert.ok(wide <= 0, `${frame}: the page scrolls sideways by ${wide}`);
+      await app.shot(`${out}/${frame}-${theme}-1-devices.png`);
+      // Every value ends on one edge, by what is seen of it: a range also counts the whole width of words clipped to a pixel (`.sr`).
+      const ends = await app.run(`[...document.querySelectorAll('[data-device]')].map((li) => { const e = li.querySelector('.u-set-v'); const v = document.createRange(); v.selectNodeContents(e.querySelector('[aria-hidden]') ?? e); return Math.round(v.getBoundingClientRect().right * 10) / 10; })`);
+      assert.ok(Math.max(...ends) - Math.min(...ends) <= 0.5, `${frame} ${theme}: the values end at ${J(ends)}`);
+
+      for (const [n, key, text, second] of [[2, "mins", /^1[45] min ago$/, /^\d{1,2} \w{3} \d{4}, \d\d:\d\d$/], [3, "iphone", /^Active now$/, null], [4, "never", /^—Not recorded$/, null], [5, "self", /^Active now$/, null]]) {
+        await go(`devices/${key === "self" ? self : others[key].id}`, `!!${value}`);
+        const row = await app.run(`(() => { const r = ${value}; return { text: r.querySelector('.u-set-v').textContent, second: r.querySelector('.u-row-s')?.textContent ?? null, title: r.querySelector('.u-set-v').title }; })()`);
+        assert.match(row.text, text, `${frame} ${theme} ${key}: ${J(row)}`);
+        second ? (assert.match(row.second, second), assert.equal(row.title, row.second)) : assert.equal(row.second, null, J(row));
+        await app.shot(`${out}/${frame}-${theme}-${n}-device-${key}.png`);
+      }
+
+      const NOTIFY = `[...document.querySelectorAll('.us-row')].filter((r) => r.dataset.detailKey?.startsWith('notify-device:'))`;
+      await go("notifications", `${NOTIFY}.length === ${wanted.length}`);
+      const lines = await app.run(`${NOTIFY}.map((r) => r.textContent)`);
+      const expected = [/^MacBook PromacOS 26, Chrome, this device/, /^iPhoneiOS 26, pill\.dev app, active now/, /^MacBook AirmacOS 26, Safari, last active 1[45] min ago/, /^MacBook AirmacOS 15, Chrome, last active 3 d ago/, /^Studio iMacmacOS 14, Firefox(?!, )/];
+      assert.equal(lines.length, expected.length);
+      expected.forEach((line, i) => assert.match(lines[i], line, `${frame} ${theme}: ${J(lines)}`));
+      await app.run(`(${NOTIFY}[0].closest('section, .us-sec')?.scrollIntoView({ block: 'center' }), true)`);
+      await wait(300);
+      await app.shot(`${out}/${frame}-${theme}-6-notifications.png`);
+    }
+
+    // The other device leaves, and comes back, while the list is open: said at once, with nothing loaded again.
+    await go("devices", LIST);
+    const other = `document.querySelector('[data-device="${others.iphone.id}"] .u-set-v').textContent`;
+    phone.close();
+    await app.until(`${other} === 'Just now'`, 10_000);
+    const left = await listed();
+    assert.deepEqual(left.map(([id]) => id), wanted.map(([id]) => id), "the last to leave stands first of those gone");
+    phone = await line(app.hub, others.iphone.token);
+    await app.until(`${other} === 'Active now'`, 10_000);
+    phone.close();
+
+    // On the phone: a long name and another member's device beside their values, and the list a new link's device joins.
+    if (frame === "phone") {
+      await go("devices", LIST_ANY);
+      cmd(app.hub, "device.rename", { device: others.mins.id, name: "Studio MacBook Pro 16-inch by the window" });
+      // The demo has one member: another, as a second person signed in to the hub would be, whose device this is.
+      const member = "mem_01KDEM0SEC0ND0MEMBER000000";
+      const db = new DatabaseSync(join(app.hub, "record.db"));
+      db.exec("PRAGMA busy_timeout = 5000");
+      const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(others.days.id).body);
+      const mine = db.prepare("SELECT * FROM r_member WHERE id = ?").get(row.member);
+      const theirs = { ...mine, id: member, body: J({ ...JSON.parse(mine.body), id: member, name: "Robin Example", role: "member" }) };
+      const columns = Object.keys(theirs);
+      db.prepare(`INSERT INTO r_member (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...Object.values(theirs));
+      db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...row, member }), others.days.id);
+      db.close();
+      await app.restartHub();
+      cmd(app.hub, "member.rename", { member, name: "Robin Example Smith" });
+      cmd(app.hub, "device.rename", { device: others.days.id, name: "MacBook Air" });
+      for (const theme of ["dark", "light"]) {
+        await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
+        await go("devices", `${LIST_ANY} && document.body.textContent.includes('paired by') && document.body.textContent.includes('by the window')`);
+        const wide = await app.run("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+        assert.ok(wide <= 0, `the long name scrolls the page sideways by ${wide}`);
+        await app.shot(`${out}/${frame}-${theme}-7-wrapping.png`);
+        await go("devices/pair", "document.body.textContent.includes('Pairing link')");
+        const token = `demo-token-new-${theme}`;
+        cmd(app.hub, "device.pair", { name: theme === "dark" ? "iPad" : "Pixel 10", public_key: `sha256:${createHash("sha256").update(token).digest("hex")}` });
+        await app.until("document.querySelectorAll('[data-device]').length === 1", 10_000);
+        const joined = await line(app.hub, token);
+        await app.until("document.querySelector('[data-device] .u-set-v').textContent === 'Active now'", 10_000);
+        await wait(500);
+        await app.shot(`${out}/${frame}-${theme}-8-pair.png`);
+        joined.close();
+      }
+    }
+    // The hub replaced by one that does not say it keeps this (an older one, say) while this page holds the other
+    // device as connected: nothing is said of any but this one, as before.
+    phone = await line(app.hub, others.iphone.token);
+    await go("devices", LIST_ANY);
+    await app.until(`${other} === 'Active now'`, 10_000);
+    await app.restartHub(undefined, { PILL_HUB_FEATURES: "-device_last_active" });
+    await app.until(`${other} === ''`, 20_000);
+    const older = await listed();
+    assert.deepEqual([older[0], ...new Set(older.slice(1).map(([, text]) => text))], [[self, "Now"], ""], J(older));
+    phone.close();
+    console.log(`${frame}: every page says what it should; a device's leave and return were told on the open page`);
+  } finally {
+    await app.close();
+  }
+}

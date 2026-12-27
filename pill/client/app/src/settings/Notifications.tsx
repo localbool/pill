@@ -19,7 +19,8 @@ import { Btn } from "../kit/Button";
 import { LChoice, LSwitch, uid } from "./Form";
 import type { Wrote } from "./Form";
 import { LActs, LEmpty, LPage, LRow, LRows, LSection } from "./DetailParts";
-import { selfDevice } from "./Devices";
+import { deviceLineOf, selfDevice, sortDevices } from "./deviceState";
+import { useSecond } from "./Overlay";
 import { projectCanNotify } from "./projectPage";
 import type { SettingsGo } from "./Devices";
 import {
@@ -179,10 +180,10 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
   const prefs = createMemo(() => prefsOf(me(), deviceZone()));
   const devices = useRows("device", () => ({ kind: "device", order: [{ field: "name" }] }));
   const self = createMemo(selfDevice);
-  const shownDevices = createMemo(() => {
-    const list = ownDevices(devices());
-    return [...list].sort((a, b) => Number(b.id === self()) - Number(a.id === self()) || str(a.name).localeCompare(str(b.name)));
-  });
+  // In the order Devices lists them, and told apart as they are there.
+  const activityKept = () => hasFeature("device_last_active");
+  const shownDevices = createMemo(() => sortDevices(ownDevices(devices()), self(), activityKept()));
+  const now = useSecond();
   const projects = () => m.projects().filter((p) => p.state !== "archived");
   const permission = usePermission();
   const [testing, setTesting] = createSignal(false);
@@ -290,14 +291,14 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
       <LSection name="Devices">
         <Show when={shownDevices().length} fallback={<LEmpty text="No devices yet" />}>
           <LRows>
-            <For each={shownDevices()}>
+            <For each={shownDevices()} keyed={(d) => str(d.id)}>
               {(d) => (
                 <LRow
-                  name={str(d.name) || "Device"}
-                  line={d.id === self() ? "This device" : undefined}
-                  value={overrideSays(prefs().devices[str(d.id)], prefs().categories[UPDATES])}
-                  detailKey={`notify-device:${str(d.id)}`}
-                  onOpen={() => props.go("notifications", ["devices", str(d.id)])}
+                  name={str(d().name) || "Device"}
+                  line={deviceLineOf(d(), d().id === self(), now(), activityKept()) || undefined}
+                  value={overrideSays(prefs().devices[str(d().id)], prefs().categories[UPDATES])}
+                  detailKey={`notify-device:${str(d().id)}`}
+                  onOpen={() => props.go("notifications", ["devices", str(d().id)])}
                 />
               )}
             </For>

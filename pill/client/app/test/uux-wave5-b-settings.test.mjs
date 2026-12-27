@@ -92,7 +92,7 @@ test("each area keeps the shell's contract: XArea({ path, go }), xTitle(path) an
 
 test("the pages say what the spec says: Devices, a device, Pair a device", () => {
   const D = tsx.Devices;
-  for (const words of ["Waiting to sign in", "Signed in", "Pair a device", "No devices yet", "Connection", "Kept on this device", "Appearance", "Snooze intervals", "Paired by", "Last seen", "Pairing link", "Expires in 15 minutes. Works once.", "Couldn't make a pairing link.", "Link expired", "Link replaced", "No address set", "Relay replaced"]) {
+  for (const words of ["Waiting to sign in", "Signed in", "Pair a device", "No devices yet", "Connection", "Kept on this device", "Appearance", "Snooze intervals", "Paired by", "Last active", "Pairing link", "Expires in 15 minutes. Works once.", "Couldn't make a pairing link.", "Link expired", "Link replaced", "No address set", "Relay replaced"]) {
     assert.ok(D.includes(words), `Devices: ${words}`);
   }
   // A device's name is the first row of "Device", a text that sends device.rename.
@@ -308,6 +308,92 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
   assert.deepEqual(V.rowActions(true, [{ act: "cancel_runner" }]), []);
   assert.deepEqual(V.rowActions(false, [{ act: "install" }]), [{ act: "install" }]);
   assert.match(tsx.Dictation, /const setup = \(\) => setupSays\(props\.m, view\(\)\);/, "a runner on its way is said on the held row (setup-wait.test.mjs)");
+});
+
+/** `deviceState.ts`'s own words of when devices were last active, run as they are. */
+const deviceSays = () => {
+  const state = read("settings/deviceState.ts");
+  const body = `${read("settings/since.ts")}\n${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { deviceActivityOf, deviceLineOf, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function(js)();
+};
+
+test("when a device was last active: this one and any connected now, else how long ago with the moment in full, else nothing", () => {
+  const { deviceActivityOf, sortDevices } = deviceSays();
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const MIN = 60_000;
+  const active = { active: true, text: "Active now", title: "" };
+  assert.deepEqual(deviceActivityOf({ id: "a" }, true, now, true), active, "this device, whatever its row says");
+  assert.deepEqual(deviceActivityOf({ id: "a", connected: true, last_seen: now - 60 * MIN }, false, now, true), active);
+  assert.deepEqual(deviceActivityOf({ id: "a", last_seen: now - 14 * MIN }, false, now, true), { active: false, text: "14 min ago", title: "27 Dec 2026, 11:20" });
+  assert.equal(deviceActivityOf({ id: "a", connected: false, last_seen: now - 3 * 24 * 60 * MIN }, false, now, true).text, "3 d ago");
+  // Within a minute it does not count the seconds; a hub's clock may be a little ahead.
+  for (const [ago, text] of [[-5_000, "Just now"], [0, "Just now"], [59_999, "Just now"], [MIN, "1 min ago"]]) assert.equal(deviceActivityOf({ id: "a", last_seen: now - ago }, false, now, true).text, text, String(ago));
+  assert.equal(deviceActivityOf({ id: "a", last_seen: now }, false, now, true).title, "27 Dec 2026, 11:34");
+  // One from before the hub kept it, or a value that is no moment.
+  for (const last_seen of [undefined, null, 0, -1, Number.NaN, "soon", true, "1798378415356"]) assert.deepEqual(deviceActivityOf({ id: "a", last_seen }, false, now, true), { active: false, text: "", title: "" }, String(last_seen));
+
+  // This device, the others active now by name, the last active first, then those never seen, by name.
+  const list = [
+    { id: "old", name: "Old phone" },
+    { id: "days", name: "A tablet", last_seen: now - 4000 * MIN },
+    { id: "ipad", name: "iPad", connected: true, last_seen: now - 90 * MIN },
+    { id: "attic", name: "Attic Mac" },
+    { id: "self", name: "This Mac", connected: true, last_seen: now },
+    { id: "desk", name: "Desk", connected: true, last_seen: now - 100 * MIN },
+    { id: "mins", name: "Pixel", last_seen: now - 14 * MIN },
+  ];
+  const before = list.map((d) => d.id);
+  assert.deepEqual(sortDevices(list, "self", true).map((d) => d.id), ["self", "desk", "ipad", "mins", "days", "attic", "old"]);
+  assert.deepEqual(list.map((d) => d.id), before, "the list given is left as it is");
+
+  // Every list of devices says it by these, and a device's page has its row whatever is known.
+  const D = tsx.Devices;
+  assert.match(D, /sortDevices\(devices\(\)\.filter\(\(d\) => !d\.revoked\), self\(\), activityKept\(\)\)/);
+  assert.match(D, /<li>\s*<LRow name="Last active" second=\{lastAt\(\)\} trail=\{<LastActive d=\{x\(\)!\} here=\{here\(\)\} now=\{now\(\)\} \/>\} \/>\s*<\/li>/);
+  // One never seen is a dash in the list as on its page, and said in words to a screen reader.
+  assert.match(D, /<span aria-hidden="true">—<\/span>\s*<span class="sr">Not recorded<\/span>/);
+});
+
+test("Notifications' devices: in Devices' order, each told by what it runs and when it was last active, and kept by its id", () => {
+  const { deviceLineOf } = deviceSays();
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const line = (d, here = false) => deviceLineOf({ id: "a", name: "MacBook Air", ...d }, here, now, true);
+  assert.equal(line({ os: "macOS 26", client: "Chrome", connected: true }, true), "macOS 26, Chrome, this device");
+  assert.equal(line({ os: "iOS 26", client: "pill.dev app", connected: true }), "iOS 26, pill.dev app, active now");
+  assert.equal(line({ os: "macOS 26", client: "Safari", last_seen: now - 14 * 60_000 }), "macOS 26, Safari, last active 14 min ago");
+  assert.equal(line({ os: "macOS 26", client: "Safari", last_seen: now - 5_000 }), "macOS 26, Safari, last active just now");
+  assert.equal(line({ os: "macOS 14", client: "Firefox" }), "macOS 14, Firefox", "never seen: no dash");
+  // With nothing said of what it runs, its first word is a sentence's.
+  assert.equal(line({}, true), "This device");
+  assert.equal(line({ connected: true }), "Active now");
+  assert.equal(line({ last_seen: now - 14 * 60_000 }), "Last active 14 min ago");
+  assert.equal(line({}), "");
+
+  const N = read("settings/Notifications.tsx");
+  assert.match(N, /sortDevices\(ownDevices\(devices\(\)\), self\(\), activityKept\(\)\)/);
+  assert.match(N, /<For each=\{shownDevices\(\)\} keyed=\{\(d\) => str\(d\.id\)\}>/, "a row keeps the keyboard as its device comes and goes");
+});
+
+test("a hub that does not say it keeps when devices were last active: what this device still holds of it is not read", () => {
+  const { deviceActivityOf, deviceLineOf, sortDevices } = deviceSays();
+  const now = Date.now();
+  // Held from a newer hub this one replaced: connected then, and never taken back.
+  const held = { id: "phone", name: "Phone", os: "iOS 26", client: "Safari", connected: true, last_seen: now - 60_000 };
+  assert.deepEqual(deviceActivityOf(held, false, now, false), { active: false, text: "", title: "" });
+  assert.equal(deviceLineOf(held, false, now, false), "");
+  // This device, as it was said before.
+  assert.deepEqual(deviceActivityOf({ ...held, id: "self" }, true, now, false), { active: false, text: "Now", title: "" });
+  assert.equal(deviceLineOf({ ...held, id: "self" }, true, now, false), "This device");
+  assert.deepEqual(sortDevices([held, { id: "b", name: "Attic" }, { id: "self", name: "Zed" }], "self", false).map((d) => d.id), ["self", "b", "phone"], "by name, connected or not");
+
+  // Every place asks the hub's own word for it, and a device's page has no row of it.
+  const D = tsx.Devices;
+  assert.match(D, /const activityKept = \(\): boolean => hasFeature\("device_last_active"\);/);
+  assert.match(read("settings/Notifications.tsx"), /const activityKept = \(\) => hasFeature\("device_last_active"\);/);
+  assert.match(D, /<Show when=\{activityKept\(\)\}>\s*<li>\s*<LRow name="Last active"/);
+  assert.match(D, /activityKept\(\) \? "Last active" : "Last seen"/);
+  for (const f of ["Devices.tsx", "Notifications.tsx"]) assert.doesNotMatch(read(`settings/${f}`), /\.(last_seen|connected)\b/, `${f} reads neither by itself`);
 });
 
 test("the list of areas: what Models, Voice and Devices say of themselves, and what waits there", () => {

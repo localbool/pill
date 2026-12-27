@@ -1167,7 +1167,7 @@ async fn row_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, ar
         Ok(Some(RowFound::BySight)) => RowBounded::Unread,
         Ok(Some(RowFound::NotByKey)) => RowBounded::NotByKey,
         Ok(Some(RowFound::Told(sight, read))) => RowBounded::Answered(
-            record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), NodeUpdates::new())
+            record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), HeldLive::Nothing)
                 .await
                 .map(|answer| rows_answer_said(answer, inferred.is_some(), of == RowCollection::Jobs)),
         ),
@@ -1550,8 +1550,8 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let updates = if asked.collection == RowCollection::Nodes { node_updates(with.way) } else { NodeUpdates::new() };
-    let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, updates)).await?;
+    let live = HeldLive::of(asked.collection, with.way);
+    let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, live)).await?;
     Ok(rows_answer_said(answer, inferred.is_some(), job_by_id))
 }
 
@@ -1577,6 +1577,53 @@ type NodeUpdates = HashMap<pill_proto::NodeId, Value>;
 /// [`NodeUpdates`] now: none where there is no way in to ask.
 fn node_updates(way: Option<&crate::way_in::WayIn>) -> NodeUpdates {
     way.and_then(|way| way.places.nodes.get()).map(crate::nodes::Nodes::updates_told).unwrap_or_default()
+}
+
+/// What the hub holds live of a collection's rows, beside the record: put
+/// on the rows a caller is told ([`HeldLive::lay_over`]).
+enum HeldLive {
+    Nothing,
+    /// Nodes: how each one's update stands, as its `update`.
+    Updates(NodeUpdates),
+    /// Devices: which are connected now, and when each was last seen, as
+    /// clients are told them ([`crate::clients::Lines::current_device`]).
+    Devices(crate::clients::Lines),
+}
+
+impl HeldLive {
+    /// What is held of `collection`: nothing with no way in to ask.
+    fn of(collection: RowCollection, way: Option<&crate::way_in::WayIn>) -> HeldLive {
+        match (collection, way) {
+            (RowCollection::Nodes, way) => HeldLive::Updates(node_updates(way)),
+            (RowCollection::Devices, Some(way)) => HeldLive::Devices(way.lines.clone()),
+            _ => HeldLive::Nothing,
+        }
+    }
+
+    /// Lays it over one row of its collection.
+    fn lay_over(&self, row: &mut Value) {
+        match self {
+            HeldLive::Nothing => {}
+            HeldLive::Updates(updates) => {
+                // One let go of is updated no more, whatever it last said.
+                let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
+                if let Some(update) = update.filter(|_| row["revoked"] != true) {
+                    row["update"] = update.clone();
+                }
+            }
+            HeldLive::Devices(lines) => {
+                // One signed out is as the record has it.
+                let Some(device) = row["id"].as_str().filter(|_| row["revoked"] != true).and_then(|id| pill_proto::DeviceId::parse(id).ok()) else { return };
+                let (connected, seen) = lines.standing(&device);
+                if connected {
+                    row["connected"] = json!(true);
+                }
+                if let Some(seen) = seen.filter(|seen| row["last_seen"].as_i64().is_none_or(|kept| kept < *seen)) {
+                    row["last_seen"] = json!(seen);
+                }
+            }
+        }
+    }
 }
 
 /// Why a read's arguments could not be read.
@@ -7392,8 +7439,8 @@ fn hide_last_line(me: &Thread, row: &mut Value, said_at: Option<pill_proto::Mill
 /// is told them, not as the record last caught them up. What a caller may
 /// see of it (and, of another thread, its last line as Memory would tell
 /// it) is decided on that.
-async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, true, transcripts, keyed, updates).await
+async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, live: HeldLive) -> Result<Value, String> {
+    record_rows_from(record, sight, asked, now, true, transcripts, keyed, live).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row of the collection
@@ -7401,17 +7448,17 @@ async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: 
 /// ([`point_read`]) and the lists by their keys ([`listed`]) to.
 #[cfg(test)]
 async fn record_rows_by(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried, NodeUpdates::new()).await
+    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried, HeldLive::Nothing).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row whole, and what
 /// looking its one row up by its key came to (`keyed`), where a thread's one
 /// item or job was, with the sight it is told by ([`item_for_thread`],
-/// [`job_for_thread`]). A node's
-/// row is told with what `updates` says of it, as `update`: put on the rows
-/// the caller sees alone, and before brief and `fields`, as any key.
+/// [`job_for_thread`]). A node's or a device's row is told with what the
+/// hub holds `live` of it: put on the rows the caller sees alone, and before
+/// brief and `fields`, as any key.
 #[allow(clippy::too_many_arguments)]
-async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
+async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, live: HeldLive) -> Result<Value, String> {
     use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
     if let Some(project) = &asked.project {
         if !sight.sees_project(project) {
@@ -7491,15 +7538,7 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     if agent {
         page.iter_mut().for_each(strip_nulls);
     }
-    if collection == RowCollection::Nodes && !updates.is_empty() {
-        for row in &mut page {
-            // One let go of is updated no more, whatever it last said.
-            let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
-            if let Some(update) = update.filter(|_| row["revoked"] != true) {
-                row["update"] = update.clone();
-            }
-        }
-    }
+    page.iter_mut().for_each(|row| live.lay_over(row));
     // `fields` held to a row's keys: its type's, and those the page's rows
     // hold (a field its schema leaves out, a flattened map), so a key a row
     // has is never refused and an empty page is still checked.
