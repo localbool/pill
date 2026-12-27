@@ -231,9 +231,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
     // A hub that does not say it runs no `mcp_poll` trigger, names none in
     // `integration_catalog` or on an integration's page, and refuses one to
-    // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Hidden
-    // until one has run against each kind of server it is shipped for.
-    hidden("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
+    // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Lived with
+    // on Redpill first, before every hub says it.
+    redpill("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
@@ -603,6 +603,23 @@ mod tests {
         for public in ["0.1.1", "1.0.0", "1.0.1", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None, "vault_sync_ui") && offers(public, Some("vault_sync_ui"), "vault_sync_ui"), "{public}");
             assert!(!offers(public, Some("vault_sync_ui"), "vault_sync_dashlane"), "{public}");
+        }
+    }
+
+    /// Lived with on Redpill first: a public build runs no trigger that polls
+    /// an MCP server's tool unless told to, by name or with the whole track,
+    /// and every build keeps the triggers that poll none.
+    #[test]
+    fn a_tools_poll_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE;
+        const OTHERS: &str = crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        let without = format!("-{ID}");
+        assert!(offers("1.0.2-redpill.2", None, ID) && !offers("1.0.2-redpill.2", Some(&without), ID) && offers("1.0.2-redpill.2", Some(&without), OTHERS));
+        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None, ID) && !offers(public, Some(OTHERS), ID) && offers(public, None, OTHERS), "{public}");
+            assert!(offers(public, Some(ID), ID) && offers(public, Some("redpill"), ID), "{public}, told to");
         }
     }
 

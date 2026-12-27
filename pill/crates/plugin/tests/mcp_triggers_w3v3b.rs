@@ -480,6 +480,8 @@ fn each_says_what_it_misses_and_what_others_wrote() {
         (GOOGLE, "conversation.new_message", "never who wrote or what"),
         ("shopify", "orders.created", "never who bought or what"),
         ("shopify", "orders.updated", "never what changed or who bought"),
+        ("shopify", "orders.created", "Node.js 22.12 or later"),
+        ("shopify", "orders.updated", "Node.js 22.12 or later"),
         ("shopify", "orders.created", "needs Node.js 22.21 or later, or 24.5 or later"),
         ("shopify", "orders.updated", "needs Node.js 22.21 or later, or 24.5 or later"),
     ] {

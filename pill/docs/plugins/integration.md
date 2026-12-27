@@ -3057,8 +3057,9 @@ server that allows a single session at a time stays the threads'. A
 `remote_mcp` server's runs in the hub, under the profile's own sign-in, renewed
 as a thread's is.
 
-A hub offers this by the product feature `integration_mcp_triggers`, which no hub
-does yet unless told to by name (`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
+A hub offers this by the product feature `integration_mcp_triggers`. A Redpill
+hub does by default; a Stable hub does not yet, unless told to by name
+(`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
 subscription that asks for one is refused. A machine on an older Pill is never
 sent one: the trigger waits, and says to update it.
 
