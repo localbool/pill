@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::transcript::EntryBody;
 use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings};
 use pill_proto::wire::{
-    Applied, EntryFrame, NodeFrame, Steer, TurnMark, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, PROJECT_MENTIONS_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
+    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, PROJECT_MENTIONS_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Envelope, Output, TurnMention};
 use serde_json::json;
@@ -48,6 +48,11 @@ impl World {
 
     /// [`World::start`], its thread on `harness`.
     async fn start_on(name: &str, harness: &str) -> World {
+        World::start_with(name, harness, None).await
+    }
+
+    /// [`World::start_on`], its thread on `model` where one is named.
+    async fn start_with(name: &str, harness: &str, model: Option<&str>) -> World {
         let dir = std::env::temp_dir().join(format!("pill-hub-node-up-race-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -68,7 +73,10 @@ impl World {
         let node = made("node", Command::NodePair(serde_json::from_value(json!({ "name": "Studio", "public_key": crate::keys::digest(KEY) })).unwrap())).await;
         made("harness", Command::HarnessAdd(serde_json::from_value(json!({ "name": harness, "version": "1" })).unwrap())).await;
         let project = made("project", Command::ProjectCreate(serde_json::from_value(json!({ "name": "Website" })).unwrap())).await;
-        let thread = made("thread", Command::ThreadCreate(serde_json::from_value(json!({ "title": "Errands", "harness": harness })).unwrap())).await;
+        if let Some(model) = model {
+            made("model", Command::ModelAdd(serde_json::from_value(json!({ "name": model, "names": { "harnesses": [{ "harness": harness, "name": model }] } })).unwrap())).await;
+        }
+        let thread = made("thread", Command::ThreadCreate(serde_json::from_value(json!({ "title": "Errands", "harness": harness, "model": model })).unwrap())).await;
         crate::mirror(&hub.record, &hub.keys).await.unwrap();
         hub.settle().await;
         World { node: node.parse().unwrap(), thread: thread.parse().unwrap(), project: project.parse().unwrap(), hub, owner, dir }
@@ -786,6 +794,136 @@ async fn a_compaction_lost_with_its_line_is_not_held_on_the_next() {
     let turn = line.turn().await;
     assert!(turn.compact.is_none() && turn.message.text == "And now?", "its message runs: {turn:?}");
     world.end().await;
+}
+
+/// Takes a turn's files, and a steer again after a reconnect.
+const TAKES_FILES: &[&str] = &["durable_steer", STEER_ONLY_RUNNING_FEATURE, ATTACHMENT_NOTES_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE];
+
+fn pdf(name: &str, pages: u32, size: u64) -> pill_proto::AttachmentMeta {
+    pill_proto::AttachmentMeta { class: pill_proto::AttachmentClass::Pdf, pages: Some(pages), ..kept(name, "application/pdf", size, None) }
+}
+
+impl World {
+    /// A world whose thread runs in Claude Code, on a model that takes all
+    /// Claude Code sends: images, and 100 pages and 22 MiB of PDFs in all.
+    /// Up, though no account serves it: Claude Code runs it on its own sign-in.
+    async fn with_files(name: &str) -> World {
+        let world = World::start_with(name, "claude-code", Some("m-files")).await;
+        let input = serde_json::to_string(&crate::attachments::harness_input("claude-code")).unwrap();
+        let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+        record.busy_timeout(SOON).unwrap();
+        let changed = record.execute("UPDATE r_model SET body = json_set(body, '$.input', json(?1), '$.state', json('{\"state\":\"up\"}')) WHERE json_extract(body, '$.name') = 'm-files'", [&input]).unwrap();
+        assert_eq!(changed, 1, "the model says what it takes");
+        world
+    }
+
+    /// The owner's message `text` with `file`, into the running turn
+    /// (`steer`) or as the next.
+    async fn send_file(&self, id: &str, text: &str, file: &pill_proto::AttachmentMeta, steer: bool) {
+        self.command(id, "thread.send_attached", json!({ "thread": self.thread, "text": text, "attachments": [file.id], "stored": [file], "steer": steer })).await;
+    }
+}
+
+/// How many of a message's files go natively, and what is said of them.
+fn native(message: &pill_proto::wire::TurnMessage) -> (usize, String) {
+    (message.attachments.len(), message.attachment_notes.clone().unwrap_or_default())
+}
+
+/// A turn made again as its line is replaced before its node took it
+/// carries its PDF natively again, by its pages and by its bytes: what the
+/// dropped frame held is not held twice. Taken, it counts once: what is
+/// left is exactly the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_made_again_for_a_new_line_counts_its_files_once() {
+    for (name, file, rest) in [("files-pages", pdf("deck.pdf", 60, 1 << 20), pdf("rest.pdf", 40, 1 << 20)), ("files-bytes", pdf("scan.pdf", 3, 12 << 20), pdf("rest.pdf", 3, 10 << 20))] {
+        let world = World::with_files(name).await;
+        let (mut old, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.ran(&mut old).await;
+        world.send_file("deck", "Read this", &file, false).await;
+        let first = old.turn().await;
+        assert_eq!(native(&first.message).0, 1, "{name}: {:?}", first.message);
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        let again = line.turn().await;
+        assert_eq!(again.id, first.id, "{name}: the same frame");
+        assert_eq!(native(&again.message).0, 1, "{name}: natively again: {:?}", again.message);
+        line.begin(&again, 4).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+        world.send_file("rest", "And this", &rest, true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0, 1, "{name}: just what is left: {:?}", steer.message);
+        line.applied(&steer.id).await;
+        world.hub.settle().await;
+        world.send_file("more", "And one more", &pdf("more.pdf", 1, 1 << 10), true).await;
+        let (count, notes) = native(&line.steer().await.message);
+        assert!(count == 0 && notes.contains("together"), "{name}: nothing is left: {notes}");
+        world.end().await;
+    }
+}
+
+/// The same of a steer sent again on its node's next line; and of one its
+/// node hands back, whose file goes natively with the next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_made_again_or_handed_back_counts_its_files_once() {
+    for (name, file, rest) in [("steer-pages", pdf("deck.pdf", 60, 1 << 20), pdf("rest.pdf", 40, 1 << 20)), ("steer-bytes", pdf("scan.pdf", 3, 12 << 20), pdf("rest.pdf", 3, 10 << 20))] {
+        let world = World::with_files(name).await;
+        let (mut old, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.running(&mut old).await;
+        world.send_file("deck", "Read this", &file, true).await;
+        let first = old.steer().await;
+        assert_eq!(native(&first.message).0, 1, "{name}: {:?}", first.message);
+        let (mut line, go) = world.dial_running_into_the_window(TAKES_FILES, std::slice::from_ref(&world.thread)).await;
+        world.up(&go).await;
+        let again = line.steer().await;
+        assert_eq!(again.id, first.id, "{name}: the same frame");
+        assert_eq!(native(&again.message).0, 1, "{name}: natively again: {:?}", again.message);
+        // It missed its turn: nothing of it was held, so it is all there
+        // for the message it goes in next.
+        line.say(NodeFrame::Applied(Applied { id: again.id, ok: false, error: Some("no turn runs".into()), stopped: false, rotated: false })).await;
+        world.hub.settle().await;
+        line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        let next = line.turn().await;
+        assert_eq!(native(&next.message).0, 1, "{name}: natively in the next message: {:?}", next.message);
+        line.begin(&next, 3).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+        world.send_file("rest", "And this", &rest, true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0, 1, "{name}: counted once: {:?}", steer.message);
+        world.end().await;
+    }
+}
+
+/// A photo its node may make a preview of keeps the most that may take of
+/// what the session holds, until its node says what it made: a PDF that
+/// fits only beside what was made goes natively then, and not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_node_made_of_a_file_is_all_it_counts() {
+    // What the photo's preview took, where its node says; whether 19 MiB
+    // more fit within 22.
+    for (name, made, fits) in [("made-untold", None, false), ("made-none", Some(0), true), ("made-small", Some(1 << 20), true), ("made-large", Some(3_900_000), false)] {
+        let world = World::with_files(name).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.ran(&mut line).await;
+        let photo = kept("IMG_0454.heic", "image/heic", 2 << 20, Some((4032, 3024)));
+        world.send_file("photo", "Look", &photo, false).await;
+        let turn = line.turn().await;
+        assert_eq!(turn.message.staged.iter().map(|file| file.native_preview_max_bytes).collect::<Vec<_>>(), [Some(crate::attachments::CLAUDE_IMAGE_RAW_MOST)], "{name}");
+        if let Some(size) = made {
+            line.say(NodeFrame::PreviewsMade(PreviewsMade { id: turn.id.clone(), thread: world.thread.clone(), made: vec![PreviewMade { attachment: photo.id.clone(), size }] })).await;
+        }
+        line.begin(&turn, 4).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+        world.send_file("scan", "And this", &pdf("scan.pdf", 3, 19 << 20), true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0 == 1, fits, "{name}: {:?}", steer.message);
+        world.end().await;
+    }
 }
 
 /// A folder of past sessions on the world's node.

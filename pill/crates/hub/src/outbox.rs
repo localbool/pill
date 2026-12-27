@@ -776,6 +776,9 @@ mod tests {
     #[test]
     fn a_hello_says_what_its_line_reads() {
         assert_eq!(Speaks::of(&["microvm_network", wire::DRAINING_SLOTS_FEATURE, wire::CROSS_HARNESS_HANDOFF_FEATURE]), Speaks::default(), "each alone says nothing");
+        // Each of the two of a turn's files by its own name.
+        assert_eq!(Speaks::of(&[wire::STAGED_BY_PATH_FEATURE]), Speaks { staged_by_path: true, ..Speaks::default() });
+        assert_eq!(Speaks::of(&[wire::NATIVE_PDF_FEATURE]), Speaks { native_pdf: true, ..Speaks::default() });
         let all = Speaks::of(&wire::known_features());
         let every = Speaks {
             microvm: true, microvm_network: true, durable_steer: true, steer_only_running: true, attachment_notes: true, native_pdf: true, staged_by_path: true, computer_use: true, holds_background: true,

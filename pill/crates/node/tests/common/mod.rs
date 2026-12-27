@@ -1309,7 +1309,7 @@ impl Shared {
             NodeFrame::VaultSyncJitFetched(fetched) => {
                 seen.vault_jit_fetches.insert(fetched.id.clone(), fetched);
             }
-            NodeFrame::Unknown => {}
+            NodeFrame::PreviewsMade(_) | NodeFrame::Unknown => {}
         }
         drop(seen);
         self.changed.notify_waiters();
@@ -1459,6 +1459,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::CodexSecurityScan(scan) => format!("codex security scan {} of {}: {}", scan.run_id, scan.thread, scan.status),
         NodeFrame::SlotDrained(drained) => format!("slot {} of {} drained (lost: {}, kept: {})", drained.slot_id, drained.thread, drained.lost, drained.kept),
         NodeFrame::DrainingSlots(said) => format!("{} slots still draining", said.slots.len()),
+        NodeFrame::PreviewsMade(said) => format!("{} smaller copies told of {}", said.made.len(), said.id),
         NodeFrame::PermissionBlocked(alert) => format!("OS permission {} {}", alert.key, if alert.active { "blocked" } else { "resolved" }),
         NodeFrame::VaultCardFilled(filled) => format!("vault card fill {}: {}", filled.id, if filled.ok { "filled" } else { "not filled" }),
         // Never a value: an id, whether it went, a count.

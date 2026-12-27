@@ -3111,8 +3111,14 @@ pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto
     for att in &message.attachments {
         let route = pill_proto::route_attachment_within(att, input, spent);
         let media = matches!(att.class, pill_proto::AttachmentClass::Audio | pill_proto::AttachmentClass::Video);
-        let made = att.derivatives.iter().find(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT);
-        let native_preview = matches!((&route, made), (pill_proto::AttachmentRoute::Native { path, .. }, Some(p)) if *path == p.path && *path != att.path);
+        // The very copy the route goes by, where it goes by one; else the
+        // first there is.
+        let routed = match &route {
+            pill_proto::AttachmentRoute::Native { path, .. } if *path != att.path => att.derivatives.iter().find(|d| d.path == *path),
+            _ => None,
+        };
+        let made = routed.or_else(|| att.derivatives.iter().find(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT));
+        let native_preview = routed.is_some();
         // A clip's or recording's smaller copy rides along only as the
         // native block: never copied for nothing, turn after turn.
         let preview = made.filter(|_| !media || native_preview);

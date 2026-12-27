@@ -898,6 +898,12 @@ impl Runner {
     }
 
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
+        // Its node took the turn it was handed, whatever comes of its answer.
+        if matches!(mark, TurnMark::Started { .. }) {
+            if let Some(held) = self.inline_spent.get_mut(&thread) {
+                held.begun();
+            }
+        }
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
         if self.lost_compaction_mark(&thread, seq, &mark) {

@@ -5334,6 +5334,10 @@ impl Inner {
             NodeFrame::SlotDrained(frame) => {
                 let _ = self.runner.send(Msg::SlotDrained { node: node.clone(), frame });
             }
+            // What came of the smaller copies a frame let it make.
+            NodeFrame::PreviewsMade(frame) => {
+                let _ = self.runner.send(Msg::PreviewsMade { node: node.clone(), frame });
+            }
             // The slots it still has draining (NH-3): their leases put back.
             NodeFrame::DrainingSlots(frame) => {
                 let _ = self.runner.send(Msg::DrainingSlots { node: node.clone(), frame });
@@ -5821,6 +5825,7 @@ fn link_scope(frame: &NodeFrame) -> Option<ThreadId> {
         NodeFrame::McpProxyClose(close) => &close.thread,
         NodeFrame::ReadAttachment(req) => &req.thread,
         NodeFrame::SlotDrained(frame) => &frame.thread,
+        NodeFrame::PreviewsMade(frame) => &frame.thread,
         NodeFrame::Applied(applied) => return applied.id.split(':').nth(1).and_then(|t| ThreadId::parse(t).ok()),
         _ => return None,
     };

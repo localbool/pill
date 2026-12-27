@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::{AttachmentClass, AttachmentMeta, Derivative};
 
-use super::{finished, hold, ingest_file, private_dir, real_dir, run_held, sniff, uploads_root, IngestOptions, HEAD, INCOMING};
+use super::{finished, hold, ingest_file, private_dir, real_dir, run_held, sniff, uploads_root, Cancel, IngestOptions, HEAD, INCOMING};
 
 /// The largest copy kept: under the least any model that hears or watches
 /// takes inline (10 MiB), so it fits wherever any does.
@@ -49,6 +49,8 @@ const PROBE_SAID_MOST: u64 = 4 << 10;
 const PROGRESS_SAID_MOST: u64 = 64 << 10;
 /// The most of FFmpeg's word on one of its encoders read.
 const ENCODER_SAID_MOST: u64 = 64 << 10;
+/// The most of what FFmpeg says of its version read ([`answers`]).
+const VERSION_SAID_MOST: u64 = 64 << 10;
 /// The threads an encoder, and a decoder, runs on.
 const THREADS: &str = "2";
 /// The most pixels a frame decoded may have: 8K (7680 × 4320) and a little.
@@ -287,7 +289,7 @@ pub(super) fn probed(said: &str) -> Probed {
 }
 
 /// FFprobe on `source`, read as `format` only ([`input`]), within `limit`.
-fn probe(program: &Path, source: &Path, format: &str, limit: Duration) -> Option<Probed> {
+fn probe(program: &Path, source: &Path, format: &str, limit: Duration, cancel: &Cancel) -> Option<Probed> {
     if limit.is_zero() {
         return None;
     }
@@ -295,14 +297,14 @@ fn probe(program: &Path, source: &Path, format: &str, limit: Duration) -> Option
     c.args(["-v", "error"]);
     input(&mut c, format, "1", source);
     c.args(["-show_entries", "stream=codec_type:stream_disposition=attached_pic:format=duration", "-of", "default=noprint_wrappers=1"]);
-    said_by(&mut c, limit, PROBE_SAID_MOST).map(|said| probed(&said))
+    said_by(&mut c, limit, PROBE_SAID_MOST, cancel).map(|said| probed(&said))
 }
 
 /// The length of a file whose container does not say it (a WebM a browser
 /// wrote as it recorded, a streamed FLAC, Ogg or AAC), read by demuxing it
 /// whole with nothing decoded,
 /// within `limit`: the last `out_time_us` of FFmpeg's progress.
-fn measured(program: &Path, source: &Path, format: &str, limit: Duration) -> Option<f64> {
+fn measured(program: &Path, source: &Path, format: &str, limit: Duration, cancel: &Cancel) -> Option<f64> {
     if limit.is_zero() {
         return None;
     }
@@ -310,7 +312,7 @@ fn measured(program: &Path, source: &Path, format: &str, limit: Duration) -> Opt
     c.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats"]);
     input(&mut c, format, "1", source);
     c.args(["-map", "0", "-c", "copy", "-f", "null", "-progress", "pipe:1", "-"]);
-    let said = said_by(&mut c, limit, PROGRESS_SAID_MOST)?;
+    let said = said_by(&mut c, limit, PROGRESS_SAID_MOST, cancel)?;
     progress_seconds(&said)
 }
 
@@ -319,19 +321,26 @@ pub(super) fn progress_seconds(said: &str) -> Option<f64> {
     said.lines().rev().filter_map(|line| line.trim().strip_prefix("out_time_us=")).find_map(|us| us.parse::<u64>().ok()).map(|us| us as f64 / 1e6).filter(|s| *s > 0.0)
 }
 
+/// Whether an FFmpeg or FFprobe that was found runs at all: it says its
+/// version. One whose libraries went in an upgrade is found and never
+/// starts, which is nothing about the file it would have read.
+pub(super) fn answers(program: &Path, cancel: &Cancel) -> bool {
+    said_by(Command::new(program).arg("-version"), PROBE_FOR, VERSION_SAID_MOST, cancel).is_some()
+}
+
 /// Whether this FFmpeg has encoder `name`: it says `Encoder <name>` of it
 /// first, or that it knows no such codec.
-fn has_encoder(program: &Path, name: &str, limit: Duration) -> bool {
+fn has_encoder(program: &Path, name: &str, limit: Duration, cancel: &Cancel) -> bool {
     let mut c = Command::new(program);
     c.args(["-hide_banner", "-loglevel", "error", "-h"]).arg(format!("encoder={name}"));
-    said_by(&mut c, limit, ENCODER_SAID_MOST).is_some_and(|said| said.lines().map(str::trim).find(|line| !line.is_empty()).is_some_and(|first| first.starts_with(&format!("Encoder {name} "))))
+    said_by(&mut c, limit, ENCODER_SAID_MOST, cancel).is_some_and(|said| said.lines().map(str::trim).find(|line| !line.is_empty()).is_some_and(|first| first.starts_with(&format!("Encoder {name} "))))
 }
 
 /// Runs `cmd` (never through a shell) held as a probe is, reading what it
 /// writes as it goes (so it never stalls on a full pipe), and kills it
-/// past `limit`: what it wrote, when it finished well within `most` bytes.
+/// past `limit` or once cancelled: what it wrote, when it finished well within `most` bytes.
 /// One that says more is not trusted.
-fn said_by(cmd: &mut Command, limit: Duration, most: u64) -> Option<String> {
+fn said_by(cmd: &mut Command, limit: Duration, most: u64, cancel: &Cancel) -> Option<String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     hold(cmd, PROBE_CPU_SECONDS);
     let mut child = cmd.spawn().ok()?;
@@ -345,7 +354,7 @@ fn said_by(cmd: &mut Command, limit: Duration, most: u64) -> Option<String> {
         let _ = out.take(most + 1).read_to_end(&mut said);
         said
     });
-    let ended = finished(&mut child, limit);
+    let ended = finished(&mut child, limit, cancel);
     let said = reader.join().ok()?;
     if !ended || said.len() as u64 > most {
         return None;
@@ -368,38 +377,42 @@ impl Drop for Slot {
     }
 }
 
-/// A turn to convert, waiting for one until `by`; none once it is past.
-pub(super) fn slot(by: Instant) -> Option<Slot> {
+/// How often a wait for a turn looks whether it was cancelled.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// A turn to convert, waiting for one until `by`; none once it is past, or
+/// cancelled.
+pub(super) fn slot(by: Instant, cancel: &Cancel) -> Option<Slot> {
     let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     while *running >= AT_ONCE {
         let left = by.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if left.is_zero() || cancel.cancelled() {
             return None;
         }
-        running = FREED.wait_timeout(running, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        running = FREED.wait_timeout(running, left.min(LOOK_EVERY)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
     }
     *running += 1;
     Some(Slot(()))
 }
 
 /// Converts `source` into its copy ([`recipe`]) in `work`, every wait,
-/// probe and encoder within `total` together: the copy of a clip with no
+/// probe and encoder within `total` together, and none once cancelled: the copy of a clip with no
 /// picture is its soundtrack's. One is kept only when it is of its type,
 /// within [`MEDIA_PREVIEW_MOST`], and the whole recording
 /// ([`whole_recording`]). Its path and type.
-pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration) -> Option<(PathBuf, &'static str)> {
+pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<(PathBuf, &'static str)> {
     let format = demuxer(mime)?;
     let ffmpeg = find("ffmpeg")?;
     let ffprobe = find("ffprobe")?;
     let by = Instant::now() + total;
-    let left = || by.saturating_duration_since(Instant::now());
-    let _slot = slot(by)?;
-    let found = probe(&ffprobe, source, format, left().min(PROBE_FOR))?;
+    let left = || if cancel.cancelled() { Duration::ZERO } else { by.saturating_duration_since(Instant::now()) };
+    let _slot = slot(by, cancel)?;
+    let found = probe(&ffprobe, source, format, left().min(PROBE_FOR), cancel)?;
     // A file whose container says no length (a browser's WebM, a
     // streamed FLAC, Ogg or AAC): measured, nothing decoded.
     let seconds = match found.seconds {
         Some(seconds) => seconds,
-        None => measured(&ffmpeg, source, format, left().min(PROBE_FOR))?,
+        None => measured(&ffmpeg, source, format, left().min(PROBE_FOR), cancel)?,
     };
     let made = match (kind, found.video, found.audio) {
         (Kind::Video, true, _) => Kind::Video,
@@ -407,8 +420,8 @@ pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path,
         _ => return None,
     };
     let recipe = match made {
-        Kind::Audio => recipe(made, seconds, has_encoder(&ffmpeg, "libmp3lame", left().min(PROBE_FOR)), false)?,
-        Kind::Video => recipe(made, seconds, false, has_encoder(&ffmpeg, "libx264", left().min(PROBE_FOR)))?,
+        Kind::Audio => recipe(made, seconds, has_encoder(&ffmpeg, "libmp3lame", left().min(PROBE_FOR), cancel), false)?,
+        Kind::Video => recipe(made, seconds, false, has_encoder(&ffmpeg, "libx264", left().min(PROBE_FOR), cancel))?,
     };
     let limit = left();
     if limit.is_zero() {
@@ -417,10 +430,10 @@ pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path,
     let out = work.join(format!("preview.{}", recipe.ext()));
     let _ = std::fs::remove_file(&out);
     // One try: an encoder killed is never tried again under another.
-    if !run_held(&mut encoder(&ffmpeg, source, format, &recipe, &out), limit, MEDIA_CPU_SECONDS) || !made_as(&out, recipe.mime()) {
+    if !run_held(&mut encoder(&ffmpeg, source, format, &recipe, &out), limit, MEDIA_CPU_SECONDS, cancel) || !made_as(&out, recipe.mime()) {
         return None;
     }
-    let back = probe(&ffprobe, &out, recipe.format(), left().min(PROBE_FOR)).and_then(|p| p.seconds);
+    let back = probe(&ffprobe, &out, recipe.format(), left().min(PROBE_FOR), cancel).and_then(|p| p.seconds);
     back.is_some_and(|got| whole_recording(got, seconds)).then_some((out, recipe.mime()))
 }
 
@@ -445,13 +458,13 @@ pub(super) fn whole_recording(got: f64, want: f64) -> bool {
 
 /// A smaller copy of a recording or a clip, stored as `meta`'s `preview`
 /// under `uploads` ([`super::make_preview`]).
-pub(super) fn make(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration) -> Option<Derivative> {
+pub(super) fn make(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<Derivative> {
     let kind = wanted(meta)?;
     let root = uploads_root(uploads).ok()?;
     let incoming = root.join(INCOMING);
     real_dir(&incoming).ok()?;
     let work = private_dir(&incoming)?;
-    let result = convert_within(Path::new(&meta.path), &meta.mime, kind, &work, find, total).and_then(|(out, mime)| store(&out, mime, meta, &root));
+    let result = convert_within(Path::new(&meta.path), &meta.mime, kind, &work, find, total, cancel).and_then(|(out, mime)| store(&out, mime, meta, &root));
     let _ = std::fs::remove_dir_all(&work);
     result
 }
@@ -480,12 +493,13 @@ fn store(out: &Path, mime: &'static str, meta: &AttachmentMeta, root: &Path) -> 
 
 /// A smaller copy of a recording or a clip, written straight inside `dir`
 /// ([`super::preview_into`]): its path and size.
-pub(super) fn into(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration) -> Option<(PathBuf, u64)> {
+pub(super) fn into(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<(PathBuf, u64)> {
     let kind = wanted(meta)?;
     real_dir(dir).ok()?;
     let work = private_dir(dir)?;
-    let made = convert_within(Path::new(&meta.path), &meta.mime, kind, &work, find, total);
-    let result = made.and_then(|(out, mime)| {
+    let made = convert_within(Path::new(&meta.path), &meta.mime, kind, &work, find, total, cancel);
+    // Never put in place once whoever asked has stopped waiting.
+    let result = made.filter(|_| !cancel.cancelled()).and_then(|(out, mime)| {
         let named = crate::sniff::safe_name(Some(&named(meta, mime)), mime);
         // Never the original's own name.
         let original = Path::new(&meta.path).file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
@@ -675,20 +689,26 @@ mod tests {
         let soon = || Instant::now() + Duration::from_millis(100);
         // Others in this process may hold turns: take what is left, then one more.
         let mut held = Vec::new();
-        while let Some(turn) = slot(Instant::now() + Duration::from_millis(20)) {
+        while let Some(turn) = slot(Instant::now() + Duration::from_millis(20), &Cancel::default()) {
             held.push(turn);
             assert!(held.len() <= AT_ONCE);
         }
         let start = Instant::now();
-        assert!(slot(soon()).is_none(), "a third waits, then gives up");
+        assert!(slot(soon(), &Cancel::default()).is_none(), "a third waits, then gives up");
         assert!(start.elapsed() >= Duration::from_millis(90));
+        // Cancelled, a wait for a turn ends long before its time.
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let start = Instant::now();
+        assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         held.pop();
-        assert!(slot(soon()).is_some(), "one given back is taken");
+        assert!(slot(soon(), &Cancel::default()).is_some(), "one given back is taken");
     }
 
     /// Stand-ins for FFmpeg and FFprobe: `ffmpeg` has the `encoders` named,
     /// writes `head` to its output after `delay` seconds (noting each run in
-    /// `runs`), and measures any file at 30 s; `ffprobe` says the source is
+    /// `runs`), says its version, and measures any file at 30 s; `ffprobe` says the source is
     /// `source` (its streams and length) and any copy (`preview.*`) runs
     /// `copy_seconds`.
     #[cfg(unix)]
@@ -705,7 +725,7 @@ mod tests {
         write(
             "ffmpeg",
             format!(
-                "#!/bin/sh\nfor a; do last=$a; done\ncase \"$*\" in\n*\" -h \"*) name=${{last#encoder=}}; case \" {encoders} \" in *\" $name \"*) echo \"Encoder $name stand-in:\";; *) echo \"Codec '$name' is not recognized by FFmpeg.\";; esac; exit 0;;\n*\" -progress \"*) echo out_time_us=1000000; echo out_time_us=30000000; echo progress=end; exit 0;;\nesac\necho run >> '{}'\nsleep {delay}\nout=${{last#file:}}\nprintf '{head}' > \"$out\"\n",
+                "#!/bin/sh\nfor a; do last=$a; done\ncase \"$*\" in\n*\" -h \"*) name=${{last#encoder=}}; case \" {encoders} \" in *\" $name \"*) echo \"Encoder $name stand-in:\";; *) echo \"Codec '$name' is not recognized by FFmpeg.\";; esac; exit 0;;\n-version) echo ffmpeg version stand-in; exit 0;;\n*\" -progress \"*) echo out_time_us=1000000; echo out_time_us=30000000; echo progress=end; exit 0;;\nesac\necho run >> '{}'\nsleep {delay}\nout=${{last#file:}}\nprintf '{head}' > \"$out\"\n",
                 runs.display()
             ),
         );
@@ -733,7 +753,7 @@ mod tests {
         let att = meta(&voice, "audio/ogg", AttachmentClass::Audio, "voice.ogg");
 
         let whole = dir.join("whole");
-        let made = make(&att, &uploads, &stand_ins(&whole, "libmp3lame libx264", ID3, 0, A_MINUTE_OF_SOUND, "59.9"), MEDIA_TOTAL).expect("a whole MP3 is kept");
+        let made = make(&att, &uploads, &stand_ins(&whole, "libmp3lame libx264", ID3, 0, A_MINUTE_OF_SOUND, "59.9"), MEDIA_TOTAL, &Cancel::default()).expect("a whole MP3 is kept");
         assert_eq!((made.purpose.as_str(), made.mime.as_str()), ("preview", "audio/mpeg"));
         assert!(made.path.ends_with("voice-preview.mp3"), "{}", made.path);
         assert!(made.size <= MEDIA_PREVIEW_MOST);
@@ -741,27 +761,27 @@ mod tests {
 
         // No MP3 encoder: a WAV, never an MP3 asked of an encoder it lacks.
         let wav = dir.join("wav");
-        assert_eq!(make(&att, &uploads, &stand_ins(&wav, "libx264", "RIFF\\000\\000\\000\\000WAVEfmt ", 0, A_MINUTE_OF_SOUND, "60.0"), MEDIA_TOTAL).map(|d| d.mime), Some("audio/wav".to_owned()));
+        assert_eq!(make(&att, &uploads, &stand_ins(&wav, "libx264", "RIFF\\000\\000\\000\\000WAVEfmt ", 0, A_MINUTE_OF_SOUND, "60.0"), MEDIA_TOTAL, &Cancel::default()).map(|d| d.mime), Some("audio/wav".to_owned()));
 
         let short = dir.join("short");
-        assert_eq!(make(&att, &uploads, &stand_ins(&short, "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "20.0"), MEDIA_TOTAL), None, "a copy cut short is never kept");
+        assert_eq!(make(&att, &uploads, &stand_ins(&short, "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "20.0"), MEDIA_TOTAL, &Cancel::default()), None, "a copy cut short is never kept");
         assert_eq!(runs(&short), 1, "and nothing else is tried in its place");
 
         let wrong = dir.join("wrong");
-        assert_eq!(make(&att, &uploads, &stand_ins(&wrong, "libmp3lame", "not audio", 0, A_MINUTE_OF_SOUND, "60.0"), MEDIA_TOTAL), None, "a copy that is not what was asked for is never kept");
+        assert_eq!(make(&att, &uploads, &stand_ins(&wrong, "libmp3lame", "not audio", 0, A_MINUTE_OF_SOUND, "60.0"), MEDIA_TOTAL, &Cancel::default()), None, "a copy that is not what was asked for is never kept");
 
         // One that hangs is killed within the time it has, and never tried
         // again under another encoder.
         let slow = dir.join("slow");
         let start = Instant::now();
-        assert_eq!(make(&att, &uploads, &stand_ins(&slow, "libmp3lame", ID3, 30, A_MINUTE_OF_SOUND, "60.0"), Duration::from_secs(2)), None);
+        assert_eq!(make(&att, &uploads, &stand_ins(&slow, "libmp3lame", ID3, 30, A_MINUTE_OF_SOUND, "60.0"), Duration::from_secs(2), &Cancel::default()), None);
         assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
         assert_eq!(runs(&slow), 1);
 
         // A length the container does not say: measured (the stand-in
         // says 30 s), then copied whole.
         let unknown = dir.join("unknown");
-        let made = make(&att, &uploads, &stand_ins(&unknown, "libmp3lame", ID3, 0, "codec_type=audio\\nduration=N/A\\n", "29.9"), MEDIA_TOTAL);
+        let made = make(&att, &uploads, &stand_ins(&unknown, "libmp3lame", ID3, 0, "codec_type=audio\\nduration=N/A\\n", "29.9"), MEDIA_TOTAL, &Cancel::default());
         assert_eq!(made.map(|d| d.mime), Some("audio/mpeg".to_owned()));
         assert_eq!(runs(&unknown), 1);
         // Nor measured: none, nothing encoded.
@@ -770,19 +790,84 @@ mod tests {
         let script = unmeasured.join("bin").join("ffmpeg");
         let said = std::fs::read_to_string(&script).unwrap().replace("echo out_time_us=1000000; echo out_time_us=30000000;", "echo out_time_us=N/A;");
         std::fs::write(&script, said).unwrap();
-        assert_eq!(make(&att, &uploads, &tools, MEDIA_TOTAL), None);
+        assert_eq!(make(&att, &uploads, &tools, MEDIA_TOTAL, &Cancel::default()), None);
         assert_eq!(runs(&unmeasured), 0);
 
         // With no FFmpeg at all: none, and nothing left behind.
-        assert_eq!(make(&att, &uploads, &|_| None, MEDIA_TOTAL), None);
+        assert_eq!(make(&att, &uploads, &|_| None, MEDIA_TOTAL, &Cancel::default()), None);
         let left: Vec<_> = std::fs::read_dir(uploads.join(INCOMING)).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
 
         // Written into a folder instead, under its own name.
         let out = dir.join("staged");
-        let (path, size) = into(&att, &out, &stand_ins(&dir.join("into"), "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "59.9"), MEDIA_TOTAL).expect("made beside the copy");
+        let (path, size) = into(&att, &out, &stand_ins(&dir.join("into"), "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "59.9"), MEDIA_TOTAL, &Cancel::default()).expect("made beside the copy");
         assert_eq!(path, out.join("voice-preview.mp3"));
         assert_eq!(size, std::fs::metadata(&path).unwrap().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An FFmpeg that is found but cannot start (its libraries gone in an
+    /// upgrade) is as none at all, either of the two: nothing is said of the
+    /// file. One that starts and makes none of it is a try.
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_that_cannot_start_is_none_and_never_a_try() {
+        use super::super::{make_media_preview_with, MediaPreview};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("broken");
+        let uploads = dir.join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let voice = file(&dir, "voice.ogg", b"OggS", 64 << 10);
+        let att = meta(&voice, "audio/ogg", AttachmentClass::Audio, "voice.ogg");
+        let tools = stand_ins(&dir.join("good"), "libmp3lame", ID3, 0, A_MINUTE_OF_SOUND, "60.0");
+        let broken = dir.join("broken");
+        std::fs::write(&broken, "#!/bin/sh\necho 'Library not loaded: libx265.dylib' >&2\nexit 134\n").unwrap();
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for gone in ["ffmpeg", "ffprobe"] {
+            let find = |name: &str| if name == gone { Some(broken.clone()) } else { tools(name) };
+            assert_eq!(make_media_preview_with(&att, &uploads, &find, &Cancel::default()), MediaPreview::NoConverter, "{gone}");
+        }
+        assert_eq!(runs(&dir.join("good")), 0, "nothing tried with half of it");
+        assert!(matches!(make_media_preview_with(&att, &uploads, &tools, &Cancel::default()), MediaPreview::Made(_)));
+        let useless = stand_ins(&dir.join("useless"), "libmp3lame", "not audio", 0, A_MINUTE_OF_SOUND, "60.0");
+        assert_eq!(make_media_preview_with(&att, &uploads, &useless, &Cancel::default()), MediaPreview::NotMade);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancelled as it encodes: killed at once, long before its time is up,
+    /// nothing kept or left behind, and said apart from a copy that could
+    /// not be made. Cancelled before it began, nothing runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_conversion_cancelled_ends_at_once_and_says_nothing_of_the_file() {
+        use super::super::{make_media_preview_with, MediaPreview};
+        let dir = scratch("cancelled");
+        let uploads = dir.join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let voice = file(&dir, "voice.ogg", b"OggS", 64 << 10);
+        let att = meta(&voice, "audio/ogg", AttachmentClass::Audio, "voice.ogg");
+        let slow = dir.join("slow");
+        let tools = stand_ins(&slow, "libmp3lame", ID3, 30, A_MINUTE_OF_SOUND, "60.0");
+        let cancel = Cancel::default();
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            let making = scope.spawn(|| make_media_preview_with(&att, &uploads, &|name: &str| Some(slow.join("bin").join(name)), &cancel));
+            while runs(&slow) == 0 {
+                assert!(start.elapsed() < Duration::from_secs(20), "it never began to encode");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.cancel();
+            assert_eq!(making.join().unwrap(), MediaPreview::Cancelled);
+        });
+        assert!(start.elapsed() < Duration::from_secs(25), "{:?}", start.elapsed());
+        let left: Vec<_> = std::fs::read_dir(uploads.join(INCOMING)).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(make_media_preview_with(&att, &uploads, &tools, &cancel), MediaPreview::Cancelled);
+        assert_eq!(into(&att, &dir.join("staged"), &tools, MEDIA_TOTAL, &cancel), None);
+        assert_eq!(runs(&slow), 1, "nothing more was run");
+        let dropped = Cancel::default();
+        drop(dropped.on_drop());
+        assert!(dropped.cancelled());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -797,7 +882,7 @@ mod tests {
         let note = file(&dir, "note.webm", b"\x1a\x45\xdf\xa3", 40 << 10);
         let att = meta(&note, "video/webm", AttachmentClass::Video, "note.webm");
         let tools = stand_ins(&dir.join("t"), "libmp3lame libx264", ID3, 0, "codec_type=audio\\nduration=N/A\\n", "29.8");
-        let made = make(&att, &uploads, &tools, MEDIA_TOTAL).expect("a recording's copy");
+        let made = make(&att, &uploads, &tools, MEDIA_TOTAL, &Cancel::default()).expect("a recording's copy");
         assert_eq!(made.mime, "audio/mpeg");
         assert!(made.path.ends_with("note-preview.mp3"), "{}", made.path);
         let _ = std::fs::remove_dir_all(&dir);

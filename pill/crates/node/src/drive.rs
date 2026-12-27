@@ -3252,9 +3252,12 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // keeps the message queued.
     if !order.message.staged.is_empty() {
         let root = crate::staging::staged_root(&node.shared.config.data, &row.thread);
-        if let crate::staging::Staged::Stopped = crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), &mut stopped).await {
-            tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while its turn's files were copied: the turn does not begin");
-            return Err(anyhow::Error::new(crate::staging::StagingStopped));
+        match crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), &mut stopped).await {
+            crate::staging::Staged::Done(_, made) => say_previews_made(node, &order.id, &row.thread, made),
+            crate::staging::Staged::Stopped => {
+                tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while its turn's files were copied: the turn does not begin");
+                return Err(anyhow::Error::new(crate::staging::StagingStopped));
+            }
         }
     }
     // The hub's skills the turn is given, fetched where the node lacks them
@@ -4595,6 +4598,16 @@ fn note_folder_readable(node: &Node, folder: &std::path::Path) {
     }
 }
 
+/// Tells the hub what came of the smaller copies the files of its frame `id`
+/// were to be made here, ahead of the frame's answer: the hub counts what
+/// each took, no longer the most it might. Nothing where it asked for none,
+/// nor to a hub that does not read it.
+fn say_previews_made(node: &Node, id: &str, thread: &ThreadId, made: Vec<pill_proto::wire::PreviewMade>) {
+    if !made.is_empty() && node.link.hub_reads_previews_made() {
+        node.link.send(NodeFrame::PreviewsMade(pill_proto::wire::PreviewsMade { id: id.to_owned(), thread: thread.clone(), made }));
+    }
+}
+
 /// A message into a thread's running turn. `frame`: the frame it came in,
 /// answered later when it is the hub's own and held.
 async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Result<threads::Steered> {
@@ -4610,9 +4623,12 @@ async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Resul
     // it into the thread's next message.
     if let Some(stopped) = stopped.as_mut() {
         let root = crate::staging::staged_root(&node.shared.config.data, &row.thread);
-        if let crate::staging::Staged::Stopped = crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), stopped).await {
-            tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while a steer's files were copied: it is not given");
-            return Err(anyhow::Error::new(crate::staging::StagingStopped));
+        match crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), stopped).await {
+            crate::staging::Staged::Done(_, made) => say_previews_made(node, &order.id, &row.thread, made),
+            crate::staging::Staged::Stopped => {
+                tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while a steer's files were copied: it is not given");
+                return Err(anyhow::Error::new(crate::staging::StagingStopped));
+            }
         }
     }
     let message = MessageRow {

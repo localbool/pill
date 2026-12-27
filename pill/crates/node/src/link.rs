@@ -1030,6 +1030,8 @@ pub struct Link {
     /// ([`pill_proto::wire::SYSTEM_MESSAGE_FEATURE`]), as its last welcome
     /// said: only then is one sent as such.
     hub_system_message: AtomicBool,
+    /// [`Link::hub_reads_previews_made`].
+    hub_previews_made: AtomicBool,
     /// Time from the node first having a piece to the piece leaving, for the
     /// pieces made while connected, since the last heartbeat.
     delays: Mutex<Vec<u32>>,
@@ -1125,6 +1127,7 @@ impl Link {
             connected_at: AtomicI64::new(0),
             hub_restarting: AtomicBool::new(false),
             hub_system_message: AtomicBool::new(false),
+            hub_previews_made: AtomicBool::new(false),
             delays: Mutex::new(Vec::new()),
             pong_pending: AtomicBool::new(false),
             expire_log: Mutex::new(ExpireLog::default()),
@@ -1494,6 +1497,17 @@ impl Link {
     /// What the hub's welcome said of [`Link::hub_speaks_system_message`].
     pub fn set_hub_speaks_system_message(&self, on: bool) {
         self.hub_system_message.store(on, Ordering::Release);
+    }
+
+    /// Whether the hub reads what a frame's smaller copies came to
+    /// ([`NodeFrame::PreviewsMade`]), as its last welcome said.
+    pub fn hub_reads_previews_made(&self) -> bool {
+        self.hub_previews_made.load(Ordering::Acquire)
+    }
+
+    /// What the hub's welcome said of [`Link::hub_reads_previews_made`].
+    pub fn set_hub_reads_previews_made(&self, on: bool) {
+        self.hub_previews_made.store(on, Ordering::Release);
     }
 
     /// Whether the hub has welcomed the node on a connection that stands.
@@ -2419,6 +2433,8 @@ where
     // What the node's folder holds is said only to a hub that hears it: as
     // it last said it, or measured now.
     crate::retention::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::storage::NODE_STORAGE_GC_FEATURE));
+    // What a frame's smaller copies came to is said only to a hub that reads it.
+    node.link.set_hub_reads_previews_made(welcome.features.iter().any(|feature| feature == pill_proto::wire::PREVIEWS_MADE_FEATURE));
     // A message of the system's is sent as one only to a hub that reads it.
     node.link.set_hub_speaks_system_message(welcome.features.iter().any(|feature| feature == pill_proto::wire::SYSTEM_MESSAGE_FEATURE));
     // The node's own skills linked before are taken away only on a hub

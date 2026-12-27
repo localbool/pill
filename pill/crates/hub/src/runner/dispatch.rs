@@ -4690,12 +4690,19 @@ impl Runner {
         if starts_fresh || rotated.is_some() || purge_owed {
             self.inline_spent.remove(thread);
         }
-        let mut spent = self.inline_spent.get(thread).copied().unwrap_or_default().next_turn();
+        // Counted by this turn's frame: one made again (its line replaced
+        // before its node took it) takes the place of what it counted before.
+        let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
+        let held = self.inline_spent.entry(thread.clone()).or_default();
+        let kept = self.kept.get(thread);
+        held.next_turn(&frame_id, |steer| kept.is_some_and(|kept| kept.iter().any(|kept| kept.sent && crate::orders::frame_id(&kept.order) == steer)));
+        let beside = held.beside(&frame_id);
+        let mut spent = beside;
         // In a block of its own: a frame this large kept in scope across the
         // awaits below would sit in `dispatch`'s future (`future_sizes`).
         {
         let mut start = StartTurn {
-            id: turn_frame_id(thread, turn_key.as_deref(), &message.id),
+            id: frame_id.clone(),
             thread: thread.clone(),
             message: {
                 // Each attachment routed by what this turn's model
@@ -4705,7 +4712,7 @@ impl Runner {
                 // the background since it was kept is read now.
                 let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                 let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
-                self.inline_spent.insert(thread.clone(), spent);
+                self.inline_spent.entry(thread.clone()).or_default().sent(&frame_id, beside, spent, &staged);
                 // The node it goes to may copy them onto its machine.
                 self.staged_grants.grant(&node, thread, staged.iter().map(|file| file.id.clone()));
                 // The words as the queue held them, a carry-on's with its
@@ -6685,6 +6692,12 @@ impl Runner {
             if let Some(turn) = turn {
                 let started_seq = self.transcripts.view(&thread).map(|view| view.started_seq).unwrap_or_default();
                 self.later(STOP_SETTLE, Msg::StopCheck { thread: thread.clone(), turn, started_seq });
+            }
+        }
+        // The files it brought are the session's now, or never came into it.
+        if kind == "turn" || kind == "steer" {
+            if let Some(held) = self.inline_spent.get_mut(&thread) {
+                held.answered(&applied.id, applied.ok);
             }
         }
         // A steer or a stop the node answered, either way, is done with.

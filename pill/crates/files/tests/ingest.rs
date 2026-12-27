@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
+use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, Cancel, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
 use pill_proto::{AttachmentClass, AttachmentId, IdGen};
 use sha2::{Digest, Sha256};
 
@@ -1047,7 +1047,7 @@ fn a_large_clip_and_an_unusual_recording_get_smaller_whole_copies_when_ffmpeg_is
     assert!(incoming(&up).is_empty(), "{:?}", incoming(&up));
     // With no FFmpeg found, nothing is tried, and that is said apart from
     // a copy tried and not made.
-    assert_eq!(make_media_preview_with(&memo, &up, &|_| None), MediaPreview::NoConverter);
+    assert_eq!(make_media_preview_with(&memo, &up, &|_| None, &Cancel::default()), MediaPreview::NoConverter);
 
     // An MP4 every model takes, within the ceiling: no copy at all.
     let Some(small) = synthesized(&ffmpeg, &s.0, "small.mp4", &["-f", "lavfi", "-i", "testsrc=s=320x240:d=2", "-c:v", "mpeg4", "-f", "mp4"], false) else { return };

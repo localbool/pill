@@ -425,6 +425,9 @@ fn run(args: &Args) -> Result<ExitCode, String> {
             _ = term.recv() => eprintln!("pill-hub: stopped again while draining; exiting now"),
             _ = hangup.recv() => eprintln!("pill-hub: stopped again while draining; exiting now"),
         }
+        // Dropped, the runtime waits for what still runs on its blocking
+        // threads: never for a clip's smaller copy.
+        pill_hub::attachments::stop_media_previews();
         Ok(if updating.is_some() {
             // Never closed here: closing them would checkpoint the log
             // into the databases the warm copies are of. The system closes

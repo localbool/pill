@@ -272,7 +272,7 @@ impl Hub {
     }
 }
 
-fn no_preview(_: &AttachmentMeta, _: &Path, _: Duration) -> Option<(PathBuf, u64)> {
+fn no_preview(_: &AttachmentMeta, _: &Path, _: Duration, _: &pill_files::ingest::Cancel) -> Option<(PathBuf, u64)> {
     None
 }
 
@@ -326,7 +326,7 @@ fn stage_one(rt: &tokio::runtime::Runtime, root: &Path, thread: &ThreadId, id: A
         staging::stage_message_with(&mut message, thread, root, hub.fetch(), &mut stopped, Duration::from_secs(600), no_preview).await
     });
     match came {
-        Staged::Done(mut done) => done.remove(0).unwrap_or_else(|why| panic!("staging failed: {why}")),
+        Staged::Done(mut done, _) => done.remove(0).unwrap_or_else(|why| panic!("staging failed: {why}")),
         Staged::Stopped => panic!("never stopped"),
     }
 }
@@ -865,7 +865,7 @@ async fn race_trial(seed: u64) {
         hub.open_gate();
     };
     let (came, ()) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(copying, sweeping) }).await.unwrap_or_else(|_| panic!("seed {seed}: the copy never finished"));
-    let Staged::Done(done) = came else { panic!("seed {seed}: stopped") };
+    let Staged::Done(done, _) = came else { panic!("seed {seed}: stopped") };
     assert_eq!(done.len(), count);
     for (i, local) in done.iter().enumerate() {
         let local = local.as_ref().unwrap_or_else(|why| panic!("seed {seed}: file {i} not copied: {why}"));
