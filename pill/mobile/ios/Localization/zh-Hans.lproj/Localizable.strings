@@ -1,0 +1,123 @@
+/* What the app, the share sheet, the widgets and the notification extension say (Say.swift).
+   Simplified Chinese. The words are the glossary's (wiki architecture/i18n-chinese-localization/glossary), held to it and to the
+   English by scripts/native-i18n.test.mjs. No space beside a placeholder: Say.fill adds the one
+   it needs. */
+
+/* Notifications, their actions and what becomes of an answer. */
+"New Pill notification" = "Pill 有新通知";
+"Approve" = "批准";
+"Decline" = "拒绝";
+"Reply" = "回复";
+"Send" = "发送";
+"Message" = "消息";
+"Open Pill to send your answer" = "打开 Pill，发送你的回答";
+"Open Pill to reply" = "打开 Pill 回复";
+"Open Pill to send your reply" = "打开 Pill，发送你的回复";
+"Your reply wasn't sent" = "回复未发送";
+
+/* The app: the menu over selected words, the lock, the QR scanner. */
+"Cite" = "引用";
+"Add to vocabulary" = "加入词汇表";
+"Unlock Pill" = "解锁 Pill";
+"Cancel" = "取消";
+
+/* The shortcuts an iPad lists while Command is held. */
+"Back" = "返回";
+"Forward" = "前进";
+"Home" = "首页";
+"Inbox" = "收件箱";
+"Files" = "文件";
+"Settings" = "设置";
+"Project %@" = "项目%@";
+"Search & Commands" = "搜索与命令";
+"New Thread" = "新建会话";
+"Toggle Sidebar" = "显示或隐藏侧边栏";
+
+/* Shortcuts and Siri (what is said to them: AppShortcuts.strings). */
+"Ask Pill" = "向 Pill 提问";
+"Opens a draft to your Assistant or a project." = "打开一份草稿，发给助手或项目。";
+"Prompt" = "提示词";
+"Destination" = "发送对象";
+"Dictate to Pill" = "对 Pill 语音输入";
+"Opens Pill ready to dictate to your Assistant or a project." = "打开 Pill，直接对助手或项目语音输入。";
+"Open Inbox" = "打开收件箱";
+"Opens Pill's Inbox." = "打开 Pill 的收件箱。";
+
+/* Names: the Assistant until it has one of its own, a project with none, and what stands between two on one line. */
+"Assistant" = "助手";
+"Project" = "项目";
+"name.separator" = "、";
+"sentence.separator" = "。";
+
+/* Share to Pill. */
+"Share to Pill" = "分享到 Pill";
+"%@ items" = "%@项";
+"Close" = "关闭";
+"Pair Pill first" = "请先配对 Pill";
+"Sign in to Pill, then share again." = "登录 Pill 后再分享。";
+"Nothing to share" = "没有可分享的内容";
+"Pill takes photos, files, audio, links and text." = "Pill 可接收照片、文件、音频、链接和文本。";
+"Couldn't save" = "未保存";
+"Share it again." = "请重新分享。";
+"Files unavailable" = "无法使用文件";
+"Share a link or text instead." = "请改为分享链接或文本。";
+"Skipped" = "已跳过";
+"Add a note" = "添加备注";
+"Note" = "备注";
+"Where to save" = "保存位置";
+"All projects" = "所有项目";
+"Search %@ projects" = "搜索%@个项目";
+"Search projects" = "搜索项目";
+"No matches" = "没有匹配的项目";
+"1 project" = "1 个项目";
+"%@ projects" = "%@个项目";
+"Clear" = "清除";
+"Save draft" = "保存草稿";
+"Draft saved" = "草稿已保存";
+" in %@" = "到%@";
+"Photo" = "照片";
+"File" = "文件";
+"Audio" = "音频";
+"Link" = "链接";
+"Text" = "文本";
+
+/* The widgets. */
+"Asks waiting on you, and the one on top." = "等你回复的请求，以及最上面的一个。";
+"Running threads" = "工作中的会话";
+"Threads at work across your projects." = "各个项目中正在工作的会话。";
+"Quick capture" = "快速记录";
+"Speak or type a new thread in a project you choose." = "在你选的项目中，用语音或文字新建会话。";
+"Choose where a new thread starts." = "选择在哪里新建会话。";
+"Open in Pill" = "在 Pill 中打开";
+"Dictate in Pill" = "在 Pill 中语音输入";
+"waiting" = "等待中";
+"running" = "工作中";
+"%@ waiting" = "%@个等待中";
+"%@ running" = "%@个工作中";
+"All clear" = "都处理完了";
+"All quiet" = "全部空闲";
+"Notices" = "通知";
+"Queued" = "排队中";
+"Blocking" = "影响进度";
+"Non-blocking" = "不影响进度";
+"New thread" = "新建会话";
+"New discussion" = "新建讨论";
+"Dictate" = "语音输入";
+"Type" = "文字输入";
+
+/* How long ago an Ask came, or how long a thread has run: 12m. */
+"ago.now" = "刚刚";
+"ago.minutes" = "%@分钟";
+"ago.hours" = "%@小时";
+"ago.days" = "%@天";
+"ago.weeks" = "%@周";
+"ago.months" = "%@个月";
+"ago.years" = "%@年";
+
+/* The page a browser is left on after a sign-in, and its language as HTML names it. */
+"html.lang" = "zh-Hans";
+"Sign-in received" = "已收到登录信息";
+"Sign-in cancelled" = "登录已取消";
+"Sign-in failed" = "登录失败";
+"You can close this tab and return to Pill." = "你可以关闭此标签页，返回 Pill。";
+"You can close this tab and try again in Pill." = "你可以关闭此标签页，在 Pill 中重试。";

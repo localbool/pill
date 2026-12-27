@@ -25,7 +25,7 @@ struct PillDestinationEntity: AppEntity {
     /// Every destination, the Assistant first, as synced; the Assistant alone before the app has synced any.
     static func all() -> [PillDestinationEntity] {
         let targets = ShareTargets.load(from: AppGroupKeychain.shared)
-        let assistant = PillDestinationEntity(id: assistantId, name: targets?.assistantName ?? ShareTargets.defaultAssistantName)
+        let assistant = PillDestinationEntity(id: assistantId, name: Say.assistant(targets?.assistantName ?? ShareTargets.defaultAssistantName))
         let projects = (targets?.projects ?? [])
             .filter { $0.id != assistantId }
             .map { PillDestinationEntity(id: $0.id, name: $0.name) }

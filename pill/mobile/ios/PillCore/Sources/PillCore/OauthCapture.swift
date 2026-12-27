@@ -298,8 +298,11 @@ enum OauthHTTP {
     /// How a sign-in the page can't finish reads, whatever was wrong.
     private static let failed = (title: "Sign-in failed", line: "You can close this tab and try again in Pill.")
 
-    private static func page(_ said: (title: String, line: String)) -> String {
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\(said.title)</title>"
+    /// `said` in the phone's language, by its English: the desktop's page keeps those words too.
+    private static func page(_ english: (title: String, line: String)) -> String {
+        let said = (title: NSLocalizedString(english.title, comment: ""), line: NSLocalizedString(english.line, comment: ""))
+        let lang = NSLocalizedString("html.lang", value: "en", comment: "The language of these words, as HTML names it")
+        return "<!doctype html><html lang=\"\(lang)\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\(said.title)</title>"
             + "<style>\(pageStyle)</style></head><body><main>\(wordmark)<h1>\(said.title)</h1><p>\(said.line)</p></main><script>\(scrubUrlScript)</script></body></html>"
     }
 }

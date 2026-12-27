@@ -72,6 +72,11 @@ object PushPayload {
     /** The longest reply placeholder, and the longest In-app channel name a reply names, in UTF-16 code units. */
     const val MAX_REPLY_PLACEHOLDER = 128
     const val MAX_REPLY_CHANNEL = 64
+    /** The actions' words where a payload has none: the hub's own defaults, put in the phone's language as they are shown. */
+    const val APPROVE = "Approve"
+    const val DECLINE = "Decline"
+    const val REPLY = "Reply"
+    const val MESSAGE = "Message"
 
     fun parse(json: String): PushPayloadV1? {
         val raw = try {
@@ -130,8 +135,8 @@ object PushPayload {
             (x as? String)?.takeIf { it.isNotEmpty() && it.length <= most }?.let { wellFormed(it) } ?: fallback
         return QuickReplyAction(
             channel = wellFormed(channel),
-            replyLabel = words(v["reply_label"], MAX_ACTION_LABEL, "Reply"),
-            placeholder = words(v["placeholder"], MAX_REPLY_PLACEHOLDER, "Message"),
+            replyLabel = words(v["reply_label"], MAX_ACTION_LABEL, REPLY),
+            placeholder = words(v["placeholder"], MAX_REPLY_PLACEHOLDER, MESSAGE),
         )
     }
 
@@ -182,8 +187,8 @@ object PushPayload {
         val decline = value(v["decline_value"], "no") ?: return null
         return QuickApproveAction(
             askId = askId,
-            approveLabel = label(v["approve_label"], "Approve"),
-            declineLabel = label(v["decline_label"], "Decline"),
+            approveLabel = label(v["approve_label"], APPROVE),
+            declineLabel = label(v["decline_label"], DECLINE),
             approveValue = approve,
             declineValue = decline,
         )

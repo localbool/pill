@@ -1191,8 +1191,18 @@ class PillNativePlugin : Plugin() {
     // --------------------------------------------------------------------------------------------- sign-ins
 
     /** A sign-in's return, caught on the loopback: each end is told to the page. */
-    private val oauthCapture = OauthCapture(SystemClock::elapsedRealtime) { event -> main.post { signInEnded(event) } }
+    private val oauthCapture = OauthCapture(SystemClock::elapsedRealtime, ::signInPageWords) { event -> main.post { signInEnded(event) } }
     private val main = Handler(Looper.getMainLooper())
+
+    private fun signInPageWords(): OauthCapture.PageWords {
+        val close = context.getString(R.string.sign_in_return)
+        return OauthCapture.PageWords(
+            lang = context.getString(R.string.html_lang),
+            received = context.getString(R.string.sign_in_received) to close,
+            cancelled = context.getString(R.string.sign_in_cancelled) to close,
+            failed = context.getString(R.string.sign_in_failed) to context.getString(R.string.sign_in_failed_line),
+        )
+    }
 
     /**
      * The sign-in whose page is in the browser: a capture (`id`), or a call waiting for `pill://oauth-callback` or the

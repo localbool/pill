@@ -67,6 +67,8 @@ import dev.pill.app.APPEARANCE_MODE
 import dev.pill.app.APPEARANCE_PREFS
 import dev.pill.app.KeystoreVault
 import dev.pill.app.MainActivity
+import dev.pill.app.R
+import dev.pill.app.Say
 import dev.pill.app.appearanceIsLight
 import dev.pill.app.applyOrientationLock
 import java.util.concurrent.ExecutorService
@@ -132,7 +134,7 @@ class ShareTargetActivity : ComponentActivity() {
 
     private sealed class Shown {
         object Loading : Shown()
-        data class Message(val title: String, val line: String) : Shown()
+        data class Message(val title: Int, val line: Int) : Shown()
         object Sheet : Shown()
         /** Every project, with a search field (#43189 section D). */
         object AllProjects : Shown()
@@ -580,12 +582,12 @@ class ShareTargetActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         }
-        words.addView(label(message.title, 22f, 28f, palette.text, medium = true).apply { ViewCompat.setAccessibilityHeading(this, true) })
-        words.addView(label(message.line, 14f, 20f, palette.second), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        words.addView(label(getString(message.title), 22f, 28f, palette.text, medium = true).apply { ViewCompat.setAccessibilityHeading(this, true) })
+        words.addView(label(getString(message.line), 14f, 20f, palette.second), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         row.addView(words, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(12) })
         row.addView(buddy(full = true, heightDp = 67.8f))
         sheet.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20) })
-        sheet.addView(capsule("Close") { finish() }.apply {
+        sheet.addView(capsule(getString(R.string.share_close)) { finish() }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(24)
         })
     }
@@ -671,18 +673,18 @@ class ShareTargetActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = true
         }
-        words.addView(label("Share to Pill", 16f, 24f, palette.text, medium = true).apply {
+        words.addView(label(getString(R.string.share_title), 16f, 24f, palette.text, medium = true).apply {
             maxLines = 1
             ViewCompat.setAccessibilityHeading(this, true)
         })
         val count = tiles().size
-        if (count >= 2) words.addView(label("$count items", 14f, 20f, palette.second).apply { maxLines = 1 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        if (count >= 2) words.addView(label(Say.fill(getString(R.string.share_items), "$count"), 14f, 20f, palette.second).apply { maxLines = 1 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         header.addView(words, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
         // Close: a 32 circle in the control tone at the trailing inset, its target 48 x 48.
         val close = FrameLayout(this).apply {
             isClickable = true
             isFocusable = true
-            contentDescription = "Close"
+            contentDescription = getString(R.string.share_close)
             setOnClickListener { cancel() }
         }
         val circle = FrameLayout(this).apply {
@@ -761,14 +763,22 @@ class ShareTargetActivity : ComponentActivity() {
     private fun tiles(): List<TileView> {
         val (files, _) = planned()
         val out = ArrayList<TileView>()
+        val words = SharePayloadStore.KindWords(
+            photo = getString(R.string.share_kind_photo),
+            file = getString(R.string.share_kind_file),
+            audio = getString(R.string.share_kind_audio),
+            link = getString(R.string.share_kind_link),
+            text = getString(R.string.share_kind_text),
+            separator = getString(R.string.name_separator),
+        )
         for (c in files) {
-            val tile = SharePayloadStore.fileTile(c.mime, c.name, c.size)
+            val tile = SharePayloadStore.fileTile(c.mime, c.name, c.size, words)
             val photo = tile.kind == SharePayloadStore.Kind.PHOTO
             out.add(TileView(tile, glyphOf(tile.kind), if (photo && c.sample == null) c.uri else null, if (photo) c.sample else null, cutsInMiddle = true))
         }
-        url?.let { out.add(TileView(SharePayloadStore.linkTile(it, title), ShareGlyphs.LINK, null, null, cutsInMiddle = false)) }
-        text?.let { out.add(TileView(SharePayloadStore.textTile(it), ShareGlyphs.WORDS, null, null, cutsInMiddle = false)) }
-        if (url == null && text == null) title?.let { out.add(TileView(SharePayloadStore.textTile(it), ShareGlyphs.WORDS, null, null, cutsInMiddle = false)) }
+        url?.let { out.add(TileView(SharePayloadStore.linkTile(it, title, words), ShareGlyphs.LINK, null, null, cutsInMiddle = false)) }
+        text?.let { out.add(TileView(SharePayloadStore.textTile(it, words), ShareGlyphs.WORDS, null, null, cutsInMiddle = false)) }
+        if (url == null && text == null) title?.let { out.add(TileView(SharePayloadStore.textTile(it, words), ShareGlyphs.WORDS, null, null, cutsInMiddle = false)) }
         return out
     }
 
@@ -887,9 +897,9 @@ class ShareTargetActivity : ComponentActivity() {
         val (_, skipped) = planned()
         val unavailable = offeredFiles > 0 && candidates.isEmpty()
         val tokens = ArrayList<Pair<String, String?>>()
-        if (skipped > 0 && !unavailable) tokens.add("Skipped" to "$skipped")
-        if (unavailable) tokens.add("Files unavailable" to null)
-        if (failed) tokens.add("Couldn't save" to null)
+        if (skipped > 0 && !unavailable) tokens.add(getString(R.string.share_skipped) to "$skipped")
+        if (unavailable) tokens.add(getString(R.string.share_files_unavailable) to null)
+        if (failed) tokens.add(getString(R.string.share_not_saved) to null)
         tokens.forEachIndexed { i, (words, value) ->
             row.addView(token(words, value), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (i > 0) marginStart = dp(8) })
         }
@@ -920,7 +930,7 @@ class ShareTargetActivity : ComponentActivity() {
     // ---------------------------------------------------------------------------------------------------- note
 
     private fun noteView(): EditText = EditText(this).apply {
-        hint = "Add a note"
+        hint = getString(R.string.share_add_note)
         setHintTextColor(palette.second)
         setTextColor(palette.text)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
@@ -934,7 +944,7 @@ class ShareTargetActivity : ComponentActivity() {
         // A pill with no stroke and no underline: the fill replaces the platform's background.
         background = rounded(palette.items, 24f)
         setPadding(dp(18), dp(12), dp(18), dp(12))
-        contentDescription = "Note"
+        contentDescription = getString(R.string.share_note)
         setText(noteDraft)
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -950,7 +960,7 @@ class ShareTargetActivity : ComponentActivity() {
     private fun placesView(cells: List<Pair<SharePayloadStore.Destination, SharePayloadStore.Target?>?>, columns: Int): View {
         val grid = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            contentDescription = "Where to save"
+            contentDescription = getString(R.string.share_where)
         }
         cells.chunked(columns).forEachIndexed { r, pair ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -973,10 +983,10 @@ class ShareTargetActivity : ComponentActivity() {
         background = pressable(rounded(palette.items, 24f), 24f, alpha(palette.text, 0.12f))
         isClickable = true
         isFocusable = true
-        contentDescription = "All projects"
+        contentDescription = getString(R.string.share_all_projects)
         setOnClickListener { if (!saving) openList() }
         addView(glyph(ShareGlyphs.SEARCH, 18, palette.second))
-        addView(label("All projects", 14f, 20f, palette.text, medium = true).apply {
+        addView(label(getString(R.string.share_all_projects), 14f, 20f, palette.text, medium = true).apply {
             maxLines = 1
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
@@ -1058,7 +1068,7 @@ class ShareTargetActivity : ComponentActivity() {
 
         val all = targets?.projects.orEmpty()
         val back = searchLine(all.size)
-        val noneFound = label("No matches", 14f, 20f, palette.second).apply {
+        val noneFound = label(getString(R.string.share_no_matches), 14f, 20f, palette.second).apply {
             visibility = View.GONE
             ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         }
@@ -1104,7 +1114,7 @@ class ShareTargetActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
         }
-        val back = circleButton(ShareGlyphs.BACK, circle = 32, glyph = 16, tint = palette.second, words = "Back") { closeList() }
+        val back = circleButton(ShareGlyphs.BACK, circle = 32, glyph = 16, tint = palette.second, words = getString(R.string.share_back)) { closeList() }
         // The circle at the 20 inset; its 48 target reaches 8 past it (and 2 + 8 = 10 to the field).
         line.addView(back, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = -dp(8) })
         val field = LinearLayout(this).apply {
@@ -1116,7 +1126,7 @@ class ShareTargetActivity : ComponentActivity() {
         }
         field.addView(glyph(ShareGlyphs.SEARCH, 18, palette.second))
         val input = EditText(this).apply {
-            hint = "Search $count projects"
+            hint = Say.fill(getString(R.string.share_search_count), "$count")
             setHintTextColor(palette.second)
             setTextColor(palette.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
@@ -1128,7 +1138,7 @@ class ShareTargetActivity : ComponentActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setPadding(0, dp(12), 0, dp(12))
-            contentDescription = "Search projects"
+            contentDescription = getString(R.string.share_search)
             setText(query)
             setSelection(query.length)
             addTextChangedListener(object : TextWatcher {
@@ -1149,7 +1159,7 @@ class ShareTargetActivity : ComponentActivity() {
         }
         searchField = input
         field.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
-        val clear = circleButton(ShareGlyphs.CLEAR, circle = 28, glyph = 12, tint = palette.second, words = "Clear") {
+        val clear = circleButton(ShareGlyphs.CLEAR, circle = 28, glyph = 12, tint = palette.second, words = getString(R.string.share_clear)) {
             input.setText("")
             input.requestFocus()
         }
@@ -1194,7 +1204,7 @@ class ShareTargetActivity : ComponentActivity() {
             isFocusable = true
             contentDescription = t.name
             isSelected = chosen
-            ViewCompat.setStateDescription(this, if (chosen) "Selected" else null)
+            ViewCompat.setStateDescription(this, if (chosen) getString(R.string.share_selected) else null)
             background = if (chosen) {
                 pressable(rounded(palette.strong, 24f), 24f, alpha(palette.onStrong, 0.12f))
             } else {
@@ -1234,14 +1244,14 @@ class ShareTargetActivity : ComponentActivity() {
         // Read out only when the count changes, not on every keystroke that leaves it as it was.
         if (announce && n != announcedMatches) {
             @Suppress("DEPRECATION")
-            searchField?.announceForAccessibility(if (n == 0) "No matches" else if (n == 1) "1 project" else "$n projects")
+            searchField?.announceForAccessibility(if (n == 0) getString(R.string.share_no_matches) else if (n == 1) getString(R.string.share_one_match) else Say.fill(getString(R.string.share_matches), "$n"))
         }
         announcedMatches = n
     }
 
     private fun destinationName(d: SharePayloadStore.Destination): String = when (d) {
-        SharePayloadStore.Destination.Assistant -> targets?.assistantName ?: SharePayloadStore.Targets.DEFAULT_ASSISTANT
-        is SharePayloadStore.Destination.Project -> d.name ?: "Project"
+        SharePayloadStore.Destination.Assistant -> targets?.assistantName?.takeIf { it != SharePayloadStore.Targets.DEFAULT_ASSISTANT } ?: getString(R.string.assistant)
+        is SharePayloadStore.Destination.Project -> d.name ?: getString(R.string.share_project)
     }
 
     private fun lane(d: SharePayloadStore.Destination, target: SharePayloadStore.Target?): View {
@@ -1313,7 +1323,7 @@ class ShareTargetActivity : ComponentActivity() {
             val on = lane.destination == d
             val wasOn = lane.view.isSelected
             lane.view.isSelected = on
-            ViewCompat.setStateDescription(lane.view, if (on) "Selected" else null)
+            ViewCompat.setStateDescription(lane.view, if (on) getString(R.string.share_selected) else null)
             val from = colors(wasOn)
             val to = colors(on)
             lane.animator?.cancel()
@@ -1355,22 +1365,23 @@ class ShareTargetActivity : ComponentActivity() {
     private fun drawSave() {
         val cta = cta ?: return
         if (saving) {
-            cta.text = "Saving"
+            cta.text = getString(R.string.share_saving)
             cta.setTextColor(palette.second)
             cta.background = rounded(palette.control, 28f)
             cta.isEnabled = false
-            cta.contentDescription = "Saving"
+            cta.contentDescription = getString(R.string.share_saving)
             return
         }
         val place = destinationName(destination)
-        val lead = "Save draft"
-        val words = SpannableString("$lead in $place")
+        val lead = getString(R.string.share_save)
+        val whole = lead + Say.fill(getString(R.string.share_save_place), place)
+        val words = SpannableString(whole)
         words.setSpan(ForegroundColorSpan(palette.onStrongSecond), lead.length, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         cta.text = words
         cta.setTextColor(palette.onStrong)
         cta.background = pressable(rounded(palette.strong, 28f), 28f, alpha(palette.onStrong, 0.12f))
         cta.isEnabled = true
-        cta.contentDescription = "Save draft in $place"
+        cta.contentDescription = whole
     }
 
     /** A small preview, decoded at a fraction of its size, off the main thread. */
@@ -1512,9 +1523,9 @@ class ShareTargetActivity : ComponentActivity() {
         /** Debug builds only: the link `MainActivity` turns into the visual preview (never forwarded to the page). */
         const val DEBUG_PREVIEW_HOST = "debug-share-preview"
 
-        private val MESSAGE_NOT_PAIRED = Shown.Message("Pair Pill first", "Sign in to Pill, then share again.")
-        private val MESSAGE_NOTHING = Shown.Message("Nothing to share", "Pill takes photos, files, audio, links and text.")
-        private val MESSAGE_FILES_UNAVAILABLE = Shown.Message("Files unavailable", "Share a link or text instead.")
+        private val MESSAGE_NOT_PAIRED = Shown.Message(R.string.share_not_paired, R.string.share_not_paired_line)
+        private val MESSAGE_NOTHING = Shown.Message(R.string.share_nothing, R.string.share_nothing_line)
+        private val MESSAGE_FILES_UNAVAILABLE = Shown.Message(R.string.share_files_unavailable, R.string.share_files_unavailable_line)
 
         /** The link Pill opens on to take the share (`getPendingShare`). */
         const val SHARE_LINK = "pill://share"

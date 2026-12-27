@@ -1,9 +1,11 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Pill</string>
-    <string name="title_activity_main">Pill</string>
-    <string name="package_name">dev.pill.app</string>
-    <string name="custom_url_scheme">dev.pill.app</string>
+    <string name="app_name" translatable="false">Pill</string>
+    <string name="title_activity_main" translatable="false">Pill</string>
+    <string name="package_name" translatable="false">dev.pill.app</string>
+    <string name="custom_url_scheme" translatable="false">dev.pill.app</string>
+
+    <!-- In Chinese: `src/chinese/res` (build.gradle.kts). A value put in is `%1$s`, and `Say.fill` puts it there. -->
 
     <!-- What a notification shows when it cannot be opened or read, and on the lock screen. -->
     <string name="notification_fallback">New Pill notification</string>
@@ -14,6 +16,12 @@
     <string name="notification_reply_not_sent">Your reply wasn\'t sent</string>
     <string name="notification_reply_sent">Reply sent</string>
     <string name="notification_unlock_to_reply">Unlock to reply</string>
+
+    <!-- A notification's actions, where the hub sent its own defaults. -->
+    <string name="action_approve">Approve</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_reply">Reply</string>
+    <string name="reply_placeholder">Message</string>
 
     <!-- Notification channels, as listed in system settings. -->
     <string name="channel_asks_blocking">Asks that block work</string>
@@ -33,4 +41,52 @@
 
     <string name="qr_cancel">Cancel</string>
     <string name="qr_preview_description">Camera view for scanning a pairing code</string>
+
+    <!-- What the Assistant is called until it has a name of its own. -->
+    <string name="assistant">Assistant</string>
+    <!-- Between names on one line, as `project, role`. -->
+    <string name="name_separator">", "</string>
+
+    <!-- "Share to Pill" from another app (ShareTargetActivity). -->
+    <string name="share_title">Share to Pill</string>
+    <string name="share_items">%1$s items</string>
+    <string name="share_close">Close</string>
+    <string name="share_not_paired">Pair Pill first</string>
+    <string name="share_not_paired_line">Sign in to Pill, then share again.</string>
+    <string name="share_nothing">Nothing to share</string>
+    <string name="share_nothing_line">Pill takes photos, files, audio, links and text.</string>
+    <string name="share_files_unavailable">Files unavailable</string>
+    <string name="share_files_unavailable_line">Share a link or text instead.</string>
+    <string name="share_skipped">Skipped</string>
+    <string name="share_not_saved">Couldn\'t save</string>
+    <string name="share_add_note">Add a note</string>
+    <string name="share_note">Note</string>
+    <string name="share_where">Where to save</string>
+    <string name="share_project">Project</string>
+    <string name="share_selected">Selected</string>
+    <string name="share_all_projects">All projects</string>
+    <string name="share_search_count">Search %1$s projects</string>
+    <string name="share_search">Search projects</string>
+    <string name="share_no_matches">No matches</string>
+    <string name="share_one_match">1 project</string>
+    <string name="share_matches">%1$s projects</string>
+    <string name="share_back">Back</string>
+    <string name="share_clear">Clear</string>
+    <!-- Save's two halves, drawn in two colors: `Save draft` and ` in Pill`. -->
+    <string name="share_save">Save draft</string>
+    <string name="share_save_place">" in %1$s"</string>
+    <string name="share_saving">Saving</string>
+    <string name="share_kind_photo">Photo</string>
+    <string name="share_kind_file">File</string>
+    <string name="share_kind_audio">Audio</string>
+    <string name="share_kind_link">Link</string>
+    <string name="share_kind_text">Text</string>
+
+    <!-- The page a browser is left on after a sign-in (OauthCapture), and its language. -->
+    <string name="html_lang">en</string>
+    <string name="sign_in_received">Sign-in received</string>
+    <string name="sign_in_cancelled">Sign-in cancelled</string>
+    <string name="sign_in_failed">Sign-in failed</string>
+    <string name="sign_in_return">You can close this tab and return to Pill.</string>
+    <string name="sign_in_failed_line">You can close this tab and try again in Pill.</string>
 </resources>

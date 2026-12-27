@@ -273,6 +273,18 @@ object PillNotifications {
         )
     }
 
+    /**
+     * An action's words as the hub wrote them, or this phone's own for the hub's defaults: it writes `Approve`, `Decline`
+     * and `Reply` in English whatever the phone's language, and only other words are ones somebody chose.
+     */
+    private fun actionWords(context: Context, said: String): String = when (said) {
+        PushPayload.APPROVE -> context.getString(R.string.action_approve)
+        PushPayload.DECLINE -> context.getString(R.string.action_decline)
+        PushPayload.REPLY -> context.getString(R.string.action_reply)
+        PushPayload.MESSAGE -> context.getString(R.string.reply_placeholder)
+        else -> said
+    }
+
     /** The paired hub (`push.hub_id`), or null when none is or it cannot be read. */
     private fun pairedHub(context: Context): String? = try {
         KeystoreVault.get(context).get(KeystoreVault.PUSH_HUB_ID)?.takeIf { PushCrypto.isContextId(it) }
@@ -298,8 +310,8 @@ object PillNotifications {
         link?.let { intent.putExtra(EXTRA_LINK, it) }
         val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val pending = PendingIntent.getBroadcast(context, identity.toString().hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or mutable)
-        val input = RemoteInput.Builder(KEY_REPLY_TEXT).setLabel(reply.placeholder).build()
-        return NotificationCompat.Action.Builder(0, reply.replyLabel, pending)
+        val input = RemoteInput.Builder(KEY_REPLY_TEXT).setLabel(actionWords(context, reply.placeholder)).build()
+        return NotificationCompat.Action.Builder(0, actionWords(context, reply.replyLabel), pending)
             .addRemoteInput(input)
             .setAllowGeneratedReplies(false)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
@@ -345,7 +357,7 @@ object PillNotifications {
                 )
             PendingIntent.getActivity(context, requestCode, intent, flags)
         }
-        return NotificationCompat.Action.Builder(0, label, pending)
+        return NotificationCompat.Action.Builder(0, actionWords(context, label), pending)
             .setAuthenticationRequired(true)
             .setShowsUserInterface(Build.VERSION.SDK_INT < 31)
             .build()

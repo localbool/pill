@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simplified Chinese. The words are the glossary's (wiki `architecture/i18n-chinese-localization/glossary`),
+     held to it and to the English table by `scripts/native-i18n.test.mjs`. No space beside a placeholder: `Say.fill` adds
+     the one it needs. -->
+<resources>
+    <!-- Names and descriptions as the widget picker lists them. -->
+    <string name="widget_inbox_name">收件箱</string>
+    <string name="widget_inbox_description">等你回复的请求，以及最上面的一个。</string>
+    <string name="widget_running_name">工作中的会话</string>
+    <string name="widget_running_description">各个项目中正在工作的会话。</string>
+    <string name="widget_capture_name">快速记录</string>
+    <string name="widget_capture_description">在你选的项目中，用语音或文字新建会话。</string>
+
+    <!-- A widget's settings (WidgetConfigActivity). -->
+    <string name="widget_config_project">项目</string>
+    <string name="widget_config_done">完成</string>
+
+    <!-- What the widgets draw (`WidgetWords`): the word beside a count, a value's label, a group's head, a button. -->
+    <string name="widget_waiting">等待中</string>
+    <string name="widget_running">工作中</string>
+    <string name="widget_notices">通知</string>
+    <string name="widget_queued">排队中</string>
+    <string name="widget_blocking">影响进度</string>
+    <string name="widget_non_blocking">不影响进度</string>
+    <string name="widget_home">首页</string>
+    <string name="widget_project">项目</string>
+    <string name="widget_new_thread">新建会话</string>
+    <string name="widget_new_discussion">新建讨论</string>
+
+    <!-- A thread with no title yet. -->
+    <string name="widget_untitled_thread">新会话</string>
+    <string name="widget_dictate">语音输入</string>
+    <string name="widget_type">文字输入</string>
+
+    <!-- How long ago an Ask came, or how long a thread has run: no 前, since it says both. -->
+    <string name="widget_ago_now">刚刚</string>
+    <string name="widget_ago_minutes">%1$s分钟</string>
+    <string name="widget_ago_hours">%1$s小时</string>
+    <string name="widget_ago_days">%1$s天</string>
+    <string name="widget_ago_weeks">%1$s周</string>
+    <string name="widget_ago_months">%1$s个月</string>
+    <string name="widget_ago_years">%1$s年</string>
+</resources>

@@ -51,7 +51,8 @@ fun InboxContent(input: WidgetInput) {
     val context = LocalContext.current
     val size = LocalSize.current
     val s = input.snapshot
-    val plan = WidgetPlan.plan(WidgetKind.INBOX, size.width.value, size.height.value, s, fontScale())
+    val words = widgetWords(context)
+    val plan = WidgetPlan.plan(WidgetKind.INBOX, size.width.value, size.height.value, s, fontScale(), words)
     val m = plan.metrics
     val colors = widgetColors()
     val locked = s?.redacted == true
@@ -60,7 +61,7 @@ fun InboxContent(input: WidgetInput) {
     WidgetFrame(colors, openLink(context, DeepLink.inboxListLink())) {
         when (plan.sizeClass) {
             WidgetSizeClass.NARROW_BAR, WidgetSizeClass.BAR -> Row(modifier = GlanceModifier.fillMaxSize()) {
-                CountView(waiting, plan.count, "waiting", colors, m)
+                CountView(waiting, plan.count, words.waiting, colors, m)
                 if (plan.sizeClass == WidgetSizeClass.BAR && top != null) {
                     Spacer(GlanceModifier.width(18.dp))
                     val width = plan.availWidth - plan.count.width - 18 - 10 - WidgetPlan.MARK_W
@@ -68,7 +69,7 @@ fun InboxContent(input: WidgetInput) {
                         modifier = GlanceModifier.defaultWeight().fillMaxHeight().clickable(openLink(context, DeepLink.askLink(top.id, top.projectId))),
                         verticalAlignment = Alignment.Bottom,
                     ) {
-                        if (plan.showMeta) MetaLine(top, input.now, width, colors, locked, m)
+                        if (plan.showMeta) MetaLine(top, input.now, width, colors, locked, m, words)
                         if (plan.titleLines > 0) {
                             Spacer(GlanceModifier.height(4.dp))
                             Line(top.title, 14, colors.text, locked, width, colors.lane, m, medium = true, lines = plan.titleLines)
@@ -85,7 +86,7 @@ fun InboxContent(input: WidgetInput) {
                 }
             }
             WidgetSizeClass.SMALL -> Column(modifier = GlanceModifier.fillMaxSize()) {
-                HeadRow(waiting, plan, colors, word = "waiting") { if (plan.showMark) CornerMark() }
+                HeadRow(waiting, plan, colors, word = words.waiting) { if (plan.showMark) CornerMark() }
                 Spacer(GlanceModifier.defaultWeight())
                 if (top == null) {
                     if (plan.buddyHeight > 0) {
@@ -99,9 +100,9 @@ fun InboxContent(input: WidgetInput) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ProjectGlyph(top.projectIcon, top.projectName, 14, colors.second, locked, colors.lane)
                             Spacer(GlanceModifier.width(5.dp))
-                            Line(top.projectName ?: "Home", 12, colors.second, locked, plan.availWidth - 60, colors.lane, m, first = 0.45f, modifier = GlanceModifier.defaultWeight())
+                            Line(top.projectName ?: words.home, 12, colors.second, locked, plan.availWidth - 60, colors.lane, m, first = 0.45f, modifier = GlanceModifier.defaultWeight())
                             Spacer(GlanceModifier.width(6.dp))
-                            Words(WidgetText.shortAgo(top.raisedAt, input.now), 12, colors.second)
+                            Words(WidgetText.shortAgo(top.raisedAt, input.now, words), 12, colors.second)
                         }
                         if (plan.titleLines > 0) {
                             Spacer(GlanceModifier.height(3.dp))
@@ -109,7 +110,7 @@ fun InboxContent(input: WidgetInput) {
                         }
                         if (plan.showChip) {
                             Spacer(GlanceModifier.height(7.dp))
-                            Chip("Blocking", colors)
+                            Chip(words.blocking, colors)
                         }
                     }
                     if (plan.rows > 0) {
@@ -122,7 +123,7 @@ fun InboxContent(input: WidgetInput) {
                                 ) {
                                     Hairline(colors)
                                     Spacer(GlanceModifier.height(10.dp))
-                                    MetaLine(a, input.now, plan.availWidth, colors, locked, m)
+                                    MetaLine(a, input.now, plan.availWidth, colors, locked, m, words)
                                     Spacer(GlanceModifier.height(2.dp))
                                     Line(a.title, 14, colors.text, locked, plan.availWidth, colors.lane, m, medium = true, lines = 2)
                                 }
@@ -133,9 +134,9 @@ fun InboxContent(input: WidgetInput) {
             }
             WidgetSizeClass.MEDIUM -> Row(modifier = GlanceModifier.fillMaxSize()) {
                 Column(modifier = GlanceModifier.width(plan.leadingWidth.dp).fillMaxHeight()) {
-                    CountView(waiting, plan.count, "waiting", colors, m)
+                    CountView(waiting, plan.count, words.waiting, colors, m)
                     Spacer(GlanceModifier.defaultWeight())
-                    if (plan.showToken) Token("Notices", s?.noticesCount ?: 0, colors)
+                    if (plan.showToken) Token(words.notices, s?.noticesCount ?: 0, colors)
                 }
                 Spacer(GlanceModifier.width(18.dp))
                 if (top == null) {
@@ -146,7 +147,7 @@ fun InboxContent(input: WidgetInput) {
                         Column(modifier = GlanceModifier.fillMaxWidth().clickable(openLink(context, DeepLink.askLink(top.id, top.projectId)))) {
                             Row(modifier = GlanceModifier.fillMaxWidth().height(maxOf(WidgetPlan.MARK_H, m.line(12)).dp), verticalAlignment = Alignment.CenterVertically) {
                                 Line(
-                                    WidgetText.projectRole(top.projectName, top.roleName, charsFor(width - 28, 12)), 12, colors.second, locked,
+                                    WidgetText.projectRole(top.projectName, top.roleName, charsFor(width - 28, 12), words.separator), 12, colors.second, locked,
                                     width - 28, colors.lane, m, first = 0.45f, modifier = GlanceModifier.defaultWeight(),
                                 )
                                 Spacer(GlanceModifier.width(10.dp))
@@ -158,7 +159,7 @@ fun InboxContent(input: WidgetInput) {
                             }
                             if (plan.rows > 0) {
                                 Spacer(GlanceModifier.height(10.dp))
-                                ChipRow(top, input.now, colors)
+                                ChipRow(top, input.now, colors, words)
                             }
                         }
                         Spacer(GlanceModifier.defaultWeight())
@@ -167,21 +168,21 @@ fun InboxContent(input: WidgetInput) {
                             Column(modifier = GlanceModifier.fillMaxWidth().clickable(openLink(context, DeepLink.askLink(next.id, next.projectId)))) {
                                 Hairline(colors)
                                 Spacer(GlanceModifier.height(10.dp))
-                                MetaLine(next, input.now, width, colors, locked, m)
+                                MetaLine(next, input.now, width, colors, locked, m, words)
                                 Spacer(GlanceModifier.height(2.dp))
                                 Line(next.title, 14, colors.text, locked, width, colors.lane, m, medium = true)
                             }
                         } else if (plan.showChip) {
-                            ChipRow(top, input.now, colors)
+                            ChipRow(top, input.now, colors, words)
                         }
                     }
                 }
             }
             WidgetSizeClass.LARGE -> Column(modifier = GlanceModifier.fillMaxSize()) {
                 Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    CountView(waiting, plan.count, "waiting", colors, m)
+                    CountView(waiting, plan.count, words.waiting, colors, m)
                     Spacer(GlanceModifier.defaultWeight())
-                    Box(modifier = GlanceModifier.padding(bottom = baselineLift(plan, m).dp)) { Token("Notices", s?.noticesCount ?: 0, colors) }
+                    Box(modifier = GlanceModifier.padding(bottom = baselineLift(plan, m).dp)) { Token(words.notices, s?.noticesCount ?: 0, colors) }
                     if (plan.showMark) {
                         Spacer(GlanceModifier.width(10.dp))
                         Column(modifier = GlanceModifier.height(maxOf(plan.count.height, WidgetPlan.MARK_H).dp)) { CornerMark() }
@@ -196,7 +197,7 @@ fun InboxContent(input: WidgetInput) {
                         }
                     }
                 } else {
-                    LargeList(s!!.asks, plan, input.now, colors, locked)
+                    LargeList(s!!.asks, plan, input.now, colors, locked, words)
                 }
             }
         }
@@ -208,30 +209,30 @@ fun baselineLift(plan: WidgetPlan, m: TextMetrics): Float = maxOf(0f, (plan.coun
 
 /** `project, role` and the age on one line (the age trailing). */
 @Composable
-private fun MetaLine(a: WidgetAsk, now: Long, width: Int, colors: WidgetColors, locked: Boolean, m: TextMetrics) {
+private fun MetaLine(a: WidgetAsk, now: Long, width: Int, colors: WidgetColors, locked: Boolean, m: TextMetrics, words: WidgetWords) {
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Line(
-            WidgetText.projectRole(a.projectName ?: "Home", a.roleName, charsFor(width - 40, 12)), 12, colors.second, locked,
+            WidgetText.projectRole(a.projectName ?: words.home, a.roleName, charsFor(width - 40, 12), words.separator), 12, colors.second, locked,
             width - 40, colors.lane, m, first = 0.45f, modifier = GlanceModifier.defaultWeight(),
         )
         Spacer(GlanceModifier.width(8.dp))
-        Words(WidgetText.shortAgo(a.raisedAt, now), 12, colors.second)
+        Words(WidgetText.shortAgo(a.raisedAt, now, words), 12, colors.second)
     }
 }
 
 /** Medium's bottom row: the Blocking chip leading (when the Ask blocks), the age trailing. */
 @Composable
-private fun ChipRow(a: WidgetAsk, now: Long, colors: WidgetColors) {
+private fun ChipRow(a: WidgetAsk, now: Long, colors: WidgetColors, words: WidgetWords) {
     Row(modifier = GlanceModifier.fillMaxWidth().height(WidgetPlan.CHIP_H.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (a.blocking) Chip("Blocking", colors)
+        if (a.blocking) Chip(words.blocking, colors)
         Spacer(GlanceModifier.defaultWeight())
-        Words(WidgetText.shortAgo(a.raisedAt, now), 12, colors.second)
+        Words(WidgetText.shortAgo(a.raisedAt, now, words), 12, colors.second)
     }
 }
 
 /** Large: Blocking, then Non-blocking, each a head over rows with a hairline between, as many whole rows as fit. */
 @Composable
-private fun LargeList(asks: List<WidgetAsk>, plan: WidgetPlan, now: Long, colors: WidgetColors, locked: Boolean) {
+private fun LargeList(asks: List<WidgetAsk>, plan: WidgetPlan, now: Long, colors: WidgetColors, locked: Boolean, words: WidgetWords) {
     val context = LocalContext.current
     val m = plan.metrics
     val blocking = asks.filter { it.blocking }
@@ -239,7 +240,7 @@ private fun LargeList(asks: List<WidgetAsk>, plan: WidgetPlan, now: Long, colors
     val shownBlocking = blocking.take(minOf(plan.rows, blocking.size))
     val shownOther = other.take(plan.rows - shownBlocking.size)
     Column(modifier = GlanceModifier.fillMaxWidth()) {
-        for ((g, group) in listOf("Blocking" to shownBlocking, "Non-blocking" to shownOther).withIndex()) {
+        for ((g, group) in listOf(words.blocking to shownBlocking, words.nonBlocking to shownOther).withIndex()) {
             val (label, rows) = group
             if (rows.isEmpty()) continue
             val total = if (g == 0) blocking.size else other.size
@@ -254,7 +255,7 @@ private fun LargeList(asks: List<WidgetAsk>, plan: WidgetPlan, now: Long, colors
                     Column(modifier = GlanceModifier.fillMaxWidth().clickable(openLink(context, DeepLink.askLink(a.id, a.projectId)))) {
                         if (i > 0) Hairline(colors)
                         Column(modifier = GlanceModifier.fillMaxWidth().height(plan.rowHeight.dp), verticalAlignment = Alignment.CenterVertically) {
-                            MetaLine(a, now, plan.availWidth, colors, locked, m)
+                            MetaLine(a, now, plan.availWidth, colors, locked, m, words)
                             Spacer(GlanceModifier.height(2.dp))
                             Line(a.title, 14, colors.text, locked, plan.availWidth, colors.lane, m, medium = true)
                         }

@@ -496,7 +496,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func biometricsAuthenticate(_ call: CAPPluginCall) {
-        let reason = call.getString("reason").flatMap { $0.isEmpty ? nil : $0 } ?? "Unlock Pill"
+        let reason = call.getString("reason").flatMap { $0.isEmpty ? nil : $0 } ?? NSLocalizedString("Unlock Pill", comment: "")
         let context = LAContext()
         // Face ID or Touch ID, with the device passcode as the fallback the system offers.
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
@@ -1937,7 +1937,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
         trackRotation()
 
         var style = UIButton.Configuration.filled()
-        style.title = "Cancel"
+        style.title = NSLocalizedString("Cancel", comment: "")
         style.baseForegroundColor = .white
         style.baseBackgroundColor = UIColor.black.withAlphaComponent(0.5)
         style.cornerStyle = .capsule

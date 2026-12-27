@@ -1,3 +1,4 @@
+import PillCore
 import UIKit
 
 /// The iPad app's hardware keyboard shortcuts: what holding ⌘ lists (iPadOS's shortcut overlay), and what each one asks
@@ -53,25 +54,29 @@ enum PillKeyCommand: String, CaseIterable {
     /// What the overlay says, in Pill's own words.
     var title: String {
         switch self {
-        case .back: return "Back"
-        case .forward: return "Forward"
-        case .home: return "Home"
-        case .inbox: return "Inbox"
-        case .files: return "Files"
-        case .settings: return "Settings"
-        case .project1: return "Project 1"
-        case .project2: return "Project 2"
-        case .project3: return "Project 3"
-        case .project4: return "Project 4"
-        case .project5: return "Project 5"
-        case .project6: return "Project 6"
-        case .project7: return "Project 7"
-        case .project8: return "Project 8"
-        case .project9: return "Project 9"
-        case .search: return "Search & Commands"
-        case .newThread: return "New Thread"
-        case .sidebar: return "Toggle Sidebar"
+        case .back: return NSLocalizedString("Back", comment: "")
+        case .forward: return NSLocalizedString("Forward", comment: "")
+        case .home: return NSLocalizedString("Home", comment: "")
+        case .inbox: return NSLocalizedString("Inbox", comment: "")
+        case .files: return NSLocalizedString("Files", comment: "")
+        case .settings: return NSLocalizedString("Settings", comment: "")
+        case .project1: return Self.project("1")
+        case .project2: return Self.project("2")
+        case .project3: return Self.project("3")
+        case .project4: return Self.project("4")
+        case .project5: return Self.project("5")
+        case .project6: return Self.project("6")
+        case .project7: return Self.project("7")
+        case .project8: return Self.project("8")
+        case .project9: return Self.project("9")
+        case .search: return NSLocalizedString("Search & Commands", comment: "")
+        case .newThread: return NSLocalizedString("New Thread", comment: "")
+        case .sidebar: return NSLocalizedString("Toggle Sidebar", comment: "")
         }
+    }
+
+    private static func project(_ number: String) -> String {
+        Say.fill(NSLocalizedString("Project %@", comment: "A project by its place in the sidebar"), number)
     }
 
     /// The event the page is handed: one fixed literal per command, never built from anything at run time.

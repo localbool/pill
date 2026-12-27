@@ -22,10 +22,10 @@ public enum ShareInbox {
         public var message: String {
             switch self {
             case .saved: return ShareInbox.savedLead
-            case .notPaired: return "Pair Pill first"
-            case .empty: return "Nothing to share"
-            case .failed: return "Couldn't save"
-            case .filesUnavailable: return "Files unavailable"
+            case .notPaired: return NSLocalizedString("Pair Pill first", comment: "")
+            case .empty: return NSLocalizedString("Nothing to share", comment: "")
+            case .failed: return NSLocalizedString("Couldn't save", comment: "")
+            case .filesUnavailable: return NSLocalizedString("Files unavailable", comment: "")
             }
         }
 
@@ -33,10 +33,10 @@ public enum ShareInbox {
         public var detail: String? {
             switch self {
             case .saved: return nil
-            case .notPaired: return "Sign in to Pill, then share again."
-            case .empty: return "Pill takes photos, files, audio, links and text."
-            case .failed: return "Share it again."
-            case .filesUnavailable: return "Share a link or text instead."
+            case .notPaired: return NSLocalizedString("Sign in to Pill, then share again.", comment: "")
+            case .empty: return NSLocalizedString("Pill takes photos, files, audio, links and text.", comment: "")
+            case .failed: return NSLocalizedString("Share it again.", comment: "")
+            case .filesUnavailable: return NSLocalizedString("Share a link or text instead.", comment: "")
             }
         }
 
@@ -51,11 +51,11 @@ public enum ShareInbox {
     }
 
     /// Save's first half, and the Saved pill's: `draft` is what tells the person nothing is sent.
-    public static let saveLead = "Save draft"
-    public static let savedLead = "Draft saved"
+    public static var saveLead: String { NSLocalizedString("Save draft", comment: "") }
+    public static var savedLead: String { NSLocalizedString("Draft saved", comment: "") }
 
     /// The half that names the place, ` in <place>`: drawn in the second colour, and the half that shortens.
-    public static func placePart(_ place: String) -> String { " in \(place)" }
+    public static func placePart(_ place: String) -> String { Say.fill(NSLocalizedString(" in %@", comment: "After Save draft or Draft saved: the place"), place) }
 
     /// Save's whole sentence, as read out: `Save draft in <place>`.
     public static func saveTitle(_ place: String) -> String { saveLead + placePart(place) }
@@ -176,11 +176,11 @@ extension ShareInbox {
         /// The kind as read out at the head of a tile (`Photo, IMG_2041.HEIC, 2.4 MB`); never shown.
         public var spoken: String {
             switch self {
-            case .image: return "Photo"
-            case .pdf, .file: return "File"
-            case .audio: return "Audio"
-            case .url: return "Link"
-            case .text: return "Text"
+            case .image: return NSLocalizedString("Photo", comment: "")
+            case .pdf, .file: return NSLocalizedString("File", comment: "")
+            case .audio: return NSLocalizedString("Audio", comment: "")
+            case .url: return NSLocalizedString("Link", comment: "")
+            case .text: return NSLocalizedString("Text", comment: "")
             }
         }
     }
@@ -207,7 +207,7 @@ extension ShareInbox {
         }
 
         /// What VoiceOver reads for the tile, as one element: `Photo, IMG_2041.HEIC, 2.4 MB`.
-        public var spoken: String { [kind.spoken, name, fact].joined(separator: ", ") }
+        public var spoken: String { [kind.spoken, name, fact].joined(separator: Say.separator) }
     }
 
     /// A staged file's tile: its name, then its size (`1.2 MB`).
@@ -221,12 +221,12 @@ extension ShareInbox {
         if let title = nonBlank(title)?.trimmingCharacters(in: .whitespacesAndNewlines) {
             return Tile(kind: .url, name: title, fact: host)
         }
-        return Tile(kind: .url, name: host, fact: "Link")
+        return Tile(kind: .url, name: host, fact: ChipKind.url.spoken)
     }
 
     /// Words' tile: their first line (the sheet cuts it at its end), then `Text`.
     public static func textTile(_ text: String) -> Tile {
-        Tile(kind: .text, name: firstLine(text), fact: "Text")
+        Tile(kind: .text, name: firstLine(text), fact: ChipKind.text.spoken)
     }
 
     /// The first line that is not blank, trimmed and held to 200 characters.

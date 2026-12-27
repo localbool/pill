@@ -1,0 +1,6 @@
+/* Why the app asks for what it asks for: Info.plist's own reasons, in this language. The name stays Pill. */
+"NSCameraUsageDescription" = "Pill 使用相机扫描配对码、添加照片。";
+"NSFaceIDUsageDescription" = "Pill 使用面容 ID 解锁。";
+"NSLocalNetworkUsageDescription" = "Pill 使用本地网络，直接连接同一 Wi-Fi 上的中枢。";
+"NSMicrophoneUsageDescription" = "你向中枢语音输入消息时，Pill 会使用麦克风。";
+"NSPhotoLibraryAddUsageDescription" = "Pill 将你选择的图片保存到照片图库。";

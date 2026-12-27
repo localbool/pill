@@ -121,7 +121,7 @@ final class ShareSheetModel: ObservableObject {
         self.targets = targets
         self.recents = recents
         assistantName = targets.assistantName
-        assistant = Place(id: "assistant", destination: .assistant, name: targets.assistantName, glyph: ShareArt.bubble, isAssistant: true)
+        assistant = Place(id: "assistant", destination: .assistant, name: Say.assistant(targets.assistantName), glyph: ShareArt.bubble, isAssistant: true)
         projects = targets.projects.map(Self.place)
         self.picked = picked.flatMap { id in targets.projects.contains { $0.id == id } ? id : nil }
         self.selected = targets.destinations.contains(selected) ? selected : .assistant
@@ -283,7 +283,7 @@ struct ShareSheetView: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 if model.items.count >= 2 {
-                    Text("\(model.items.count) items")
+                    Text(Say.fill(NSLocalizedString("%@ items", comment: ""), "\(model.items.count)"))
                         .shareType(.count)
                         .foregroundColor(ShareTone.second)
                         .lineLimit(1)
@@ -435,8 +435,8 @@ struct ShareSheetView: View {
 
     private var tokens: some View {
         HStack(spacing: 8) {
-            if model.skipped > 0 { token("Skipped", value: "\(model.skipped)") }
-            if model.filesUnavailable { token("Files unavailable", value: nil) }
+            if model.skipped > 0 { token(NSLocalizedString("Skipped", comment: ""), value: "\(model.skipped)") }
+            if model.filesUnavailable { token(NSLocalizedString("Files unavailable", comment: ""), value: nil) }
         }
         .padding(.horizontal, 20)
     }
@@ -604,7 +604,15 @@ struct ShareSheetView: View {
             let n = model.matches.count
             guard n != announcedMatches else { return }
             announcedMatches = n
-            UIAccessibility.post(notification: .announcement, argument: n == 0 ? "No matches" : n == 1 ? "1 project" : "\(n) projects")
+            UIAccessibility.post(notification: .announcement, argument: Self.matchesSaid(n))
+        }
+    }
+
+    private static func matchesSaid(_ n: Int) -> String {
+        switch n {
+        case 0: return NSLocalizedString("No matches", comment: "")
+        case 1: return NSLocalizedString("1 project", comment: "")
+        default: return Say.fill(NSLocalizedString("%@ projects", comment: ""), "\(n)")
         }
     }
 
@@ -626,7 +634,7 @@ struct ShareSheetView: View {
             .accessibilityFocused($backFocused)
             HStack(spacing: 8) {
                 ShareGlyph(asset: ShareArt.search, size: 18, color: ShareTone.second)
-                TextField("", text: $model.query, prompt: Text("Search \(model.projects.count) projects").foregroundColor(ShareTone.second))
+                TextField("", text: $model.query, prompt: Text(Say.fill(NSLocalizedString("Search %@ projects", comment: ""), "\(model.projects.count)")).foregroundColor(ShareTone.second))
                     .shareType(.note)
                     .foregroundColor(ShareTone.text)
                     .tint(ShareTone.text)

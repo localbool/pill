@@ -375,16 +375,16 @@ public enum CaptureDestination: Equatable {
 
     public var name: String {
         switch self {
-        case .project(let p): return p.name.isEmpty ? "Project" : p.name
-        case .assistant(let name): return name
+        case .project(let p): return p.name.isEmpty ? NSLocalizedString("Project", comment: "") : p.name
+        case .assistant(let name): return Say.assistant(name)
         }
     }
 
     /// The app's word for what starts there: a project's thread is a discussion.
     public var label: String {
         switch self {
-        case .project: return "New discussion"
-        case .assistant: return "New thread"
+        case .project: return NSLocalizedString("New discussion", comment: "")
+        case .assistant: return NSLocalizedString("New thread", comment: "")
         }
     }
 

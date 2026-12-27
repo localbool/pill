@@ -1,0 +1,7 @@
+/* What is said to Siri (PillAppShortcuts). Every phrase names the app. */
+"Ask ${applicationName}" = "Ask ${applicationName}";
+"New ${applicationName} message" = "New ${applicationName} message";
+"Dictate to ${applicationName}" = "Dictate to ${applicationName}";
+"Talk to ${applicationName}" = "Talk to ${applicationName}";
+"Open ${applicationName} Inbox" = "Open ${applicationName} Inbox";
+"Show my ${applicationName} Inbox" = "Show my ${applicationName} Inbox";

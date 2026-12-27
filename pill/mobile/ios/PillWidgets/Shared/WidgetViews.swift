@@ -34,6 +34,29 @@ struct WidgetInput {
     }
 }
 
+/// The widgets' own words, in the phone's language.
+private enum Word {
+    static var waiting: String { NSLocalizedString("waiting", comment: "Beside a count of Asks") }
+    static var running: String { NSLocalizedString("running", comment: "Beside a count of threads") }
+    static var notices: String { NSLocalizedString("Notices", comment: "") }
+    static var queued: String { NSLocalizedString("Queued", comment: "Before a count of threads") }
+    static var blocking: String { NSLocalizedString("Blocking", comment: "An Ask work waits on") }
+    static var nonBlocking: String { NSLocalizedString("Non-blocking", comment: "Asks no work waits on") }
+    static var home: String { NSLocalizedString("Home", comment: "") }
+    static var dictate: String { NSLocalizedString("Dictate", comment: "") }
+    static var type: String { NSLocalizedString("Type", comment: "Starts a thread by typing") }
+
+    /// The Lock Screen's line for Asks: `4 waiting`, or `All clear`.
+    static func asks(_ s: WidgetSnapshot) -> String {
+        s.isQuietInbox ? NSLocalizedString("All clear", comment: "No Asks") : Say.fill(NSLocalizedString("%@ waiting", comment: "Asks"), WidgetCount.text(s.inbox.waitingCount))
+    }
+
+    /// The Lock Screen's line for threads: `7 running`, or `All quiet`.
+    static func threads(_ s: WidgetSnapshot) -> String {
+        s.isQuietRunning ? NSLocalizedString("All quiet", comment: "No threads running") : Say.fill(NSLocalizedString("%@ running", comment: "Threads"), WidgetCount.text(s.running.runningCount))
+    }
+}
+
 private func url(_ link: String?) -> URL {
     URL(string: link ?? WidgetLink.home) ?? URL(string: "pill://home")!
 }
@@ -218,15 +241,18 @@ struct MetaLine: View {
     var body: some View {
         let p = project?.trimmingCharacters(in: .whitespaces) ?? ""
         let r = role?.trimmingCharacters(in: .whitespaces) ?? ""
+        // The mark stays with the project, any space after it with the role.
+        let mark = Say.separator.trimmingCharacters(in: .whitespaces)
+        let space = Say.separator.hasSuffix(" ") ? " " : ""
         if redacted {
             LockedBar(size: size, fraction: 0.45, color: bar)
         } else {
             HStack(spacing: 0) {
                 if !p.isEmpty {
-                    Text(r.isEmpty ? p : p + ",").lineLimit(1).truncationMode(.tail).privacySensitive()
+                    Text(r.isEmpty ? p : p + mark).lineLimit(1).truncationMode(.tail).privacySensitive()
                 }
                 if !r.isEmpty {
-                    Text(p.isEmpty ? r : " " + r).lineLimit(1).fixedSize().layoutPriority(1).privacySensitive()
+                    Text(p.isEmpty ? r : space + r).lineLimit(1).fixedSize().layoutPriority(1).privacySensitive()
                 }
             }
             .pillType(size, weight)
@@ -317,7 +343,7 @@ struct InboxSmall: View {
             HStack(alignment: .top, spacing: PillMetrics.headGap) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     CountText(count: n, size: WidgetCount.size(.small, n), palette: p)
-                    CountWord(text: "waiting", palette: p)
+                    CountWord(text: Word.waiting, palette: p)
                 }
                 Spacer(minLength: 0)
                 if !quiet, smallMarkShown(n) { CornerMark(rendering: input.rendering) }
@@ -329,7 +355,7 @@ struct InboxSmall: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         ProjectGlyph(icon: a.projectIcon, name: a.projectName, size: 14, color: p.second, redacted: input.redacted, bar: p.barOnGround)
-                        SlotText(text: a.projectName ?? "Home", size: 12, weight: 500, line: 16, color: p.second, fraction: 0.6, redacted: input.redacted, bar: p.barOnGround)
+                        SlotText(text: a.projectName ?? Word.home, size: 12, weight: 500, line: 16, color: p.second, fraction: 0.6, redacted: input.redacted, bar: p.barOnGround)
                         Spacer(minLength: 4)
                         Text(input.ago(a.raisedAt)).pillType(12, 500, line: 16).foregroundStyle(p.second).lineLimit(1).fixedSize()
                     }
@@ -357,10 +383,10 @@ struct InboxMedium: View {
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 9) {
                         CountText(count: n, size: WidgetCount.size(.medium, n), palette: p)
-                        CountWord(text: "waiting", palette: p)
+                        CountWord(text: Word.waiting, palette: p)
                     }
                     Spacer(minLength: 0)
-                    Token(label: "Notices", value: s.inbox.noticesCount, palette: p)
+                    Token(label: Word.notices, value: s.inbox.noticesCount, palette: p)
                 }
                 .frame(width: 76, alignment: .leading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -383,7 +409,7 @@ struct InboxMedium: View {
                             .padding(.top, 8)
                         Spacer(minLength: 0)
                         HStack(spacing: PillMetrics.headGap) {
-                            if a.blocking { Chip(text: "Blocking", palette: p) }
+                            if a.blocking { Chip(text: Word.blocking, palette: p) }
                             Spacer(minLength: 0)
                             Text(input.ago(a.raisedAt)).pillType(12, 500, line: 16).foregroundStyle(p.second).lineLimit(1)
                         }
@@ -449,7 +475,7 @@ struct InboxLarge: View {
             let headHeight = CGFloat(WidgetCount.size(.large, n))
             let plan = InboxListPlan(s, height: geo.size.height - 2 * PillMetrics.inset - headHeight - InboxListPlan.underHead)
             VStack(alignment: .leading, spacing: 0) {
-                LargeHead(count: n, word: "waiting", token: "Notices", tokenValue: s.inbox.noticesCount, link: WidgetLink.inboxList, mark: !quiet, input: input)
+                LargeHead(count: n, word: Word.waiting, token: Word.notices, tokenValue: s.inbox.noticesCount, link: WidgetLink.inboxList, mark: !quiet, input: input)
                 Spacer(minLength: InboxListPlan.underHead)
                 if quiet {
                     HStack { Spacer(minLength: 0); FullBuddy(height: 150, rendering: input.rendering) }
@@ -457,7 +483,7 @@ struct InboxLarge: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(plan.groups.enumerated()), id: \.offset) { i, g in
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Text(g.blocking ? "Blocking" : "Non-blocking").pillType(12, 600, line: 16)
+                                Text(g.blocking ? Word.blocking : Word.nonBlocking).pillType(12, 600, line: 16)
                                 Text(WidgetCount.text(g.count)).pillType(12, 500, line: 16)
                             }
                             .foregroundStyle(p.second)
@@ -488,7 +514,7 @@ struct InboxRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     ProjectGlyph(icon: ask.projectIcon, name: ask.projectName, size: 14, color: p.second, redacted: input.redacted, bar: p.barOnGround)
-                    MetaLine(project: ask.projectName ?? "Home", role: ask.roleName, size: 12, weight: 500, color: p.second, redacted: input.redacted, bar: p.barOnGround)
+                    MetaLine(project: ask.projectName ?? Word.home, role: ask.roleName, size: 12, weight: 500, color: p.second, redacted: input.redacted, bar: p.barOnGround)
                     Spacer(minLength: 4)
                     Text(input.ago(ask.raisedAt)).pillType(12, 500, line: 16).foregroundStyle(p.second).lineLimit(1).fixedSize()
                 }
@@ -538,7 +564,7 @@ struct InboxRectangular: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 CapsuleMark(size: 16)
-                Text(quiet ? "All clear" : "\(WidgetCount.text(s.inbox.waitingCount)) waiting")
+                Text(Word.asks(s))
                     .pillType(15, 600, line: 19)
                     .foregroundStyle(quiet ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
                     .lineLimit(1)
@@ -560,7 +586,7 @@ struct InboxInline: View {
     var body: some View {
         let s = input.snapshot
         Label {
-            Text(s.isQuietInbox ? "All clear" : "\(WidgetCount.text(s.inbox.waitingCount)) waiting")
+            Text(Word.asks(s))
         } icon: {
             Image("CapsuleMonoInline").renderingMode(.template)
         }
@@ -628,7 +654,7 @@ struct RunningSmall: View {
                 HStack(alignment: .top, spacing: PillMetrics.headGap) {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         CountText(count: n, size: RunningSmallPlan.countSize(n, height: geo.size.height), palette: p)
-                        CountWord(text: "running", palette: p)
+                        CountWord(text: Word.running, palette: p)
                     }
                     Spacer(minLength: 0)
                     if smallMarkShown(n) { CornerMark(rendering: input.rendering) }
@@ -638,9 +664,11 @@ struct RunningSmall: View {
                     ForEach(0..<3, id: \.self) { i in
                         if i < lanes.count {
                             let l = lanes[i]
+                            // The app names Home's lane in English: its id says which it is.
+                            let name = l.projectId.isEmpty ? Word.home : l.projectName
                             HStack(spacing: 6) {
-                                ProjectGlyph(icon: l.projectIcon, name: l.projectName, size: 13, color: p.text, redacted: input.redacted, bar: p.barOnLane)
-                                SlotText(text: l.projectName, size: 12, weight: 500, tracking: -0.012, line: 16, color: p.text, fraction: 0.6, redacted: input.redacted, bar: p.barOnLane)
+                                ProjectGlyph(icon: l.projectIcon, name: name, size: 13, color: p.text, redacted: input.redacted, bar: p.barOnLane)
+                                SlotText(text: name, size: 12, weight: 500, tracking: -0.012, line: 16, color: p.text, fraction: 0.6, redacted: input.redacted, bar: p.barOnLane)
                                 Spacer(minLength: 4)
                                 Text(WidgetCount.text(l.count)).pillType(12, 500, line: 16).monospacedDigit().foregroundStyle(p.second).fixedSize()
                             }
@@ -678,7 +706,7 @@ struct ThreadLane: View {
                     if large {
                         VStack(alignment: .leading, spacing: 0) {
                             SlotText(text: t.title, size: 13, weight: 600, line: 17, color: p.text, fraction: 0.8, redacted: input.redacted, bar: p.barOnLane)
-                            MetaLine(project: t.projectName ?? "Home", role: t.roleName, size: 12, weight: 500, color: p.second, redacted: input.redacted, bar: p.barOnLane)
+                            MetaLine(project: t.projectName ?? Word.home, role: t.roleName, size: 12, weight: 500, color: p.second, redacted: input.redacted, bar: p.barOnLane)
                         }
                     } else {
                         SlotText(text: t.title, size: 13, weight: 600, line: 16, color: p.text, fraction: 0.8, redacted: input.redacted, bar: p.barOnLane)
@@ -710,14 +738,14 @@ struct RunningMedium: View {
             Link(destination: url(WidgetLink.home)) {
                 VStack(alignment: .leading, spacing: 9) {
                     CountText(count: n, size: WidgetCount.size(.medium, n), palette: p)
-                    CountWord(text: "running", palette: p)
+                    CountWord(text: Word.running, palette: p)
                 }
                 .frame(width: 76, alignment: .leading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: PillMetrics.headGap) {
-                    Token(label: "Queued", value: s.running.queuedCount, palette: p)
+                    Token(label: Word.queued, value: s.running.queuedCount, palette: p)
                     Spacer(minLength: 0)
                     CornerMark(rendering: input.rendering)
                 }
@@ -754,7 +782,7 @@ struct RunningLarge: View {
         GeometryReader { geo in
             let count = RunningLargePlan.lanes(height: geo.size.height, count: n)
             VStack(alignment: .leading, spacing: 0) {
-                LargeHead(count: n, word: "running", token: "Queued", tokenValue: s.running.queuedCount, link: WidgetLink.home, mark: true, input: input)
+                LargeHead(count: n, word: Word.running, token: Word.queued, tokenValue: s.running.queuedCount, link: WidgetLink.home, mark: true, input: input)
                 Spacer(minLength: 0)
                 VStack(spacing: 6) {
                     ForEach(0..<count, id: \.self) { i in
@@ -778,7 +806,7 @@ struct RunningRectangular: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 CapsuleMark(size: 16)
-                Text(quiet ? "All quiet" : "\(WidgetCount.text(s.running.runningCount)) running")
+                Text(Word.threads(s))
                     .pillType(15, 600, line: 19)
                     .foregroundStyle(quiet ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
                     .lineLimit(1)
@@ -873,8 +901,8 @@ struct CaptureCapsule: View {
         let p = input.palette
         let project = input.destination.projectId
         return HStack(spacing: Self.seam(height)) {
-            half(word: "Dictate", glyph: "GlyphMic", fill: p.dictateFill, ink: p.dictateGlyph, nudge: 3, intent: PillWidgetDictateIntent(projectId: project), accent: true)
-            half(word: "Type", glyph: "GlyphCompose", fill: p.typeFill, ink: p.typeGlyph, nudge: -3, intent: PillWidgetOpenIntent(link: WidgetLink.newThread(project: project) ?? WidgetLink.home), accent: false)
+            half(word: Word.dictate, glyph: "GlyphMic", fill: p.dictateFill, ink: p.dictateGlyph, nudge: 3, intent: PillWidgetDictateIntent(projectId: project), accent: true)
+            half(word: Word.type, glyph: "GlyphCompose", fill: p.typeFill, ink: p.typeGlyph, nudge: -3, intent: PillWidgetOpenIntent(link: WidgetLink.newThread(project: project) ?? WidgetLink.home), accent: false)
         }
         .clipShape(Capsule(style: .continuous))
     }

@@ -119,10 +119,11 @@ class WidgetConfigActivity : Activity() {
         if (capture) {
             section(getString(R.string.widget_config_project))
             val chosen = CaptureTarget.resolve(snapshot, project).projectId ?: CaptureTarget.ASSISTANT_SETTING
-            val assistantName = snapshot?.assistantName ?: WidgetSnapshot.ASSISTANT
+            val words = widgetWords(this)
+            val assistantName = words.assistantNamed(snapshot?.assistantName)
             row(assistantName, null, null, chosen == CaptureTarget.ASSISTANT_SETTING) { project = CaptureTarget.ASSISTANT_SETTING; fill() }
             for (p in snapshot?.projects.orEmpty()) {
-                row(p.name.ifEmpty { "Project" }, p.icon, p.name, chosen == p.id) { project = p.id; fill() }
+                row(p.name.ifEmpty { words.project }, p.icon, p.name, chosen == p.id) { project = p.id; fill() }
             }
         }
     }

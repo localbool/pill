@@ -30,6 +30,11 @@ if (otaChannel == "redpill") {
     }
 }
 
+// The native shell's Chinese (`src/chinese/res`: values-zh-rCN and values-zh-rTW). Android picks words by the phone's language
+// alone, so they are in a build only when it asks for them, until `i18n_chinese` is out (wiki
+// `architecture/i18n-chinese-localization` §1): PILL_I18N_CHINESE=1, or the Gradle property pillI18nChinese.
+val chinese: Boolean = setting("PILL_I18N_CHINESE", "pillI18nChinese") == "1"
+
 /** The channel's root (`pill/crates/release/keys`), its JSON on one line. */
 fun otaRoot(): String =
     groovy.json.JsonOutput.toJson(groovy.json.JsonSlurper().parse(rootDir.resolve("../../crates/release/keys/${if (otaChannel == "redpill") "redpill-root" else "root"}.json")))
@@ -105,6 +110,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+    if (chinese) sourceSets.getByName("main").res.directories.add("src/chinese/res")
     // JVM tests live in src/test/kotlin; main code stays in src/main/java, which Kotlin compiles too.
     sourceSets.getByName("test").kotlin.directories.add("src/test/kotlin")
     signingConfigs {

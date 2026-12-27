@@ -105,7 +105,7 @@ test("the first return closes the listener before it is answered, is told after,
   assert.ok(order.every((at, i) => at !== -1 && (i === 0 || at > order[i - 1])), `iOS: ${order}`);
   match(swiftCode(swift), /onTaken = \{[\s\S]{0,300}?if self\.current === capture \{ self\.current = nil \}\s*self\.letGo\(capture\)/);
   const conn = body(kotlin, "connection");
-  const steps = [/take\(capture\.id\)/, /letGo\(taken\)/, /if \(!hasPage\(taken\)\) return answer\(socket, refusal\(400\)\)/, /write\(completion\(query\)\)/, /flush\(\)/, /if \(hasPage\(taken\)\) tell\(Event\(/].map((re) => conn.search(re));
+  const steps = [/take\(capture\.id\)/, /letGo\(taken\)/, /if \(!hasPage\(taken\)\) return answer\(socket, refusal\(400, said\)\)/, /write\(completion\(query, said\)\)/, /flush\(\)/, /if \(hasPage\(taken\)\) tell\(Event\(/].map((re) => conn.search(re));
   assert.ok(steps.every((at, i) => at !== -1 && (i === 0 || at > steps[i - 1])), `Android: ${steps}`);
 });
 
@@ -173,7 +173,7 @@ test("the page the browser is left on is the desktop's, with its headers and lim
   }
   // Refused, a browser is left on that page too; what is no GET gets a bare status.
   match(swift, /static func refusal\(_ status: Int\) -> Data \{\s*if status == 405 \{ return response\(status, type: "text\/plain", extra: "Allow: GET\\r\\n", body: reason\(status\)\) \}\s*return response\(status, type: "text\/html", body: page\(failed\)\)\s*\}/, "iOS: a refusal");
-  match(kotlin, /fun refusal\(status: Int\): ByteArray =\s*if \(status == 405\) response\(status, "text\/plain", "Allow: GET\\r\\n", reason\(status\)\) else response\(status, "text\/html", "", page\(FAILED\)\)/, "Android: a refusal");
+  match(kotlin, /fun refusal\(status: Int, words: PageWords = PageWords\.ENGLISH\): ByteArray =\s*if \(status == 405\) response\(status, "text\/plain", "Allow: GET\\r\\n", reason\(status\)\) else response\(status, "text\/html", "", page\(words\.failed, words\.lang\)\)/, "Android: a refusal");
   match(body(kotlin, "completion"), /return response\(\s*200,/);
   for (const src of [swiftCode(kotlin), swiftCode(swift)]) noMatch(src, /\b30[1-8]\b/);
   for (const src of [swift, kotlin]) noMatch(src, /Location:|Refresh:|Open Pill/);

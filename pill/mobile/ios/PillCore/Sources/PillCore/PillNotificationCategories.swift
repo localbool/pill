@@ -1,4 +1,5 @@
 #if os(iOS)
+import Foundation
 import UserNotifications
 
 /// The notification categories Pill registers: an ask answered from the lock screen, and the assistant's In-app message
@@ -11,12 +12,12 @@ public enum PillNotificationCategories {
     public static func register(on center: UNUserNotificationCenter = .current()) {
         let approve = UNNotificationAction(
             identifier: PushPresentation.approveAction,
-            title: "Approve",
+            title: NSLocalizedString("Approve", comment: "Answers an Ask from its notification"),
             options: [.authenticationRequired]
         )
         let decline = UNNotificationAction(
             identifier: PushPresentation.declineAction,
-            title: "Decline",
+            title: NSLocalizedString("Decline", comment: "Answers an Ask from its notification"),
             options: [.authenticationRequired, .destructive]
         )
         let ask = UNNotificationCategory(
@@ -29,10 +30,10 @@ public enum PillNotificationCategories {
         // the ask's: the placeholder is the generic "Message", whatever the payload's own.
         let reply = UNTextInputNotificationAction(
             identifier: PushPresentation.replyAction,
-            title: "Reply",
+            title: NSLocalizedString("Reply", comment: "Replies to a message from its notification"),
             options: [.authenticationRequired],
-            textInputButtonTitle: "Send",
-            textInputPlaceholder: "Message"
+            textInputButtonTitle: NSLocalizedString("Send", comment: ""),
+            textInputPlaceholder: NSLocalizedString("Message", comment: "In an empty reply field")
         )
         let inApp = UNNotificationCategory(
             identifier: PushPresentation.inAppCategory,
