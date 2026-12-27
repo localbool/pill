@@ -53,9 +53,9 @@ const PLACE = { kind: "project", project: "prj_atlas" };
 const BRAVE = { id: "prf_brave", integration_id: "your-browser", name: "Brave", capability_tier: "standard" };
 const CHROME = { id: "prf_chrome", integration_id: "your-browser", name: "Chrome", capability_tier: "standard" };
 const DIA_P = { id: "prf_dia", integration_id: "dia", name: "Dia", capability_tier: "standard" };
-const ybBack = { integration: "your-browser", levels: YB.levels, profiles: [BRAVE, CHROME] };
-const diaBack = { integration: "dia", levels: DIA.levels, profiles: [DIA_P] };
-const diaBare = { integration: "dia", levels: DIA.levels, profiles: [] };
+const ybBack = { integration: "your-browser", name: "Your Browser", levels: YB.levels, profiles: [BRAVE, CHROME] };
+const diaBack = { integration: "dia", name: "Dia", levels: DIA.levels, profiles: [DIA_P] };
+const diaBare = { integration: "dia", name: "Dia", levels: DIA.levels, profiles: [] };
 const policies = (o) => (b) => o[b.integration];
 
 /** A `setAccess` that answers each write as `answers` says (by integration, in turn), keeping what it was sent. */
@@ -181,4 +181,7 @@ test("the sheet writes Every profile through writeAcross, and reads each row thr
   assert.match(sheet, /setProfileAccess\(x\(\)\.b\.integration, props\.place\.place, asNamed\(policyOf\(x\(\)\.b\), x\(\)\.b\), x\(\)\.p,/);
   assert.match(sheet, /value=\{bareLevel\(policyOf\(b\(\)\), b\(\)\)\}/);
   assert.match(sheet, /wroteOf\(await setAccess\(bareWrite\(props\.place\.place, b, v\)\)\)/);
+  // Your Browser with none paired yet is the browsers paired later, never itself inside its own sheet; Dia keeps its name.
+  assert.match(sheet, /isUnifiedChild\(b\.integration\) \? \{ name: b\.name \} : \{ name: OTHER_BROWSERS, line: "None paired yet" \}/);
+  assert.match(sheet, /<LChoice name=\{bareSays\(b\(\)\)\.name\} line=\{bareSays\(b\(\)\)\.line\}/);
 });

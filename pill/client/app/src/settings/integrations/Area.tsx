@@ -26,7 +26,7 @@ import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
 import type { CatalogList } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, shownProfiles, unifiedChildrenOf } from "./catalog";
+import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, namedApart, profileMachine, shownProfiles, unifiedChildrenOf } from "./catalog";
 import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
@@ -122,7 +122,8 @@ export function builtInStates(catalog: readonly Entry[], connections: readonly C
     const e = entryOf(catalog, k.integration_id);
     if (!e) return [];
     const ps = shownProfiles(e.id, profilesFor(profiles, k, e));
-    return [{ e, k, ps, state: health(e, k, ps, machines, now, (p) => browserOnline(e.id, p), perLease) }];
+    const named = namedApart(ps, (p) => machineName(machines, profileMachine(k, p)));
+    return [{ e, k, ps, named, state: health(e, k, named, machines, now, (p) => browserOnline(e.id, p), perLease) }];
   });
   return foldBackends(catalog, each);
 }

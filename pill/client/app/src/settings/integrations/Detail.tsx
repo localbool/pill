@@ -37,7 +37,7 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -508,6 +508,10 @@ export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }
       <Show when={guided(e())}>
         <LSection name="Setup" id="int-setup">
           <SetupGuide entry={e()} />
+          {/* A browser of its own backend (Dia) asks for more than an extension: what, and its steps, under the entry's. */}
+          <For each={(props.also ?? []).filter((x) => guided(x))} keyed={(x) => x.id}>
+            {(x) => <SetupGuide entry={x()} />}
+          </For>
         </LSection>
       </Show>
       <Show when={triggersHere(e()).length}>
@@ -1064,7 +1068,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
         <LSwitch name={props.as} line={gate().open ? "Other machines and sandboxes" : `Other machines and sandboxes. ${othersCannot(e(), blocked(), [])}`} checked={on()} disabled={!gate().open && !on()} onChange={flip} />
         <Confirm
           open={asking()}
-          title={`Let other machines use ${props.as}?`}
+          title={`Let other machines use ${browsersIn(props.as)}?`}
           lead={othersAsk(e(), props.profiles.length).lead}
           ok="Allow"
           busy={askBusy()}

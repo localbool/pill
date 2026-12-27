@@ -460,7 +460,7 @@ test("Design polish: a permission's state is on its row, and a check that failed
   const KINDS = source(`${DIR}/SetupKinds.tsx`);
   const body = KINDS.slice(KINDS.indexOf("export function LocalKind"));
   assert.match(body, /notInstalled\(\) \? "Install first" : allowed\(\)\[id\] \? "Allowed" : unknown\(\) \? AUTH_STATE_WORD\.unchecked : answered\(\) \? "Not allowed yet" : undefined/);
-  assert.match(body, /if \(ready\(\) \|\| unknown\(\)\) return "";/, "the fault's own way on stands alone");
+  assert.match(body, /if \(ready\(\) \|\| unknown\(\) \|\| notInstalled\(\)\) return "";/, "the fault's own way on stands alone, as Install & check does");
   // Review 2 m1: known only where the check passed or macOS refused it (driven in integrations-wave-b-setup.test.mjs).
   assert.match(body, /setAnswered\(a\.ok \|\| isPermissionReason\(a\.reason\)\);/);
   assert.match(body, /const unknown = \(\) => stuck\(\) && !answered\(\);/);

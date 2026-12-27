@@ -1726,6 +1726,21 @@ async fn a_named_machines_checklist_is_the_owners_read_alone() {
         Some(Err(rejected)) => assert!(rejected.to_string().contains("owner"), "{rejected}"),
         other => panic!("a member who is not the owner never sets up an extension on a named machine: {other:?}"),
     }
+    // And by the read, the checklist on a machine named outright: refused as
+    // the owner's alone, before the machine is looked for. The owner's own
+    // read of it goes on to say there is no such machine.
+    for named in [json!({ "node": node }), json!({ "node_id": node })] {
+        let mut args = json!({ "integration": "your-browser", "step": "poll" });
+        args.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+        let read = |member: pill_proto::MemberId| {
+            let (way, args) = (hub.way.clone(), args.clone());
+            async move { pill_hub::integrations::client_extension_pair(&way, &pill_proto::Actor::Member { member }, &args).await.unwrap_err() }
+        };
+        let refused = read(pill_proto::IdGen::new().id(7)).await;
+        assert!(refused.contains("owner's alone"), "{args}: {refused}");
+        let asked = read(owner.parse().expect("the owner's id")).await;
+        assert!(asked.contains("no machine"), "{args}: {asked}");
+    }
 }
 
 /// Review 1 P2-6: a thread's own `integration_extension_pair` never names

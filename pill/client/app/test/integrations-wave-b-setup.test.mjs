@@ -212,9 +212,9 @@ test("#25712: what LocalKind draws while the tool is missing, and that only its 
   assert.doesNotMatch(effect, /installAndCheck|x\.install\(/, "never installed on open or on a switch of machine");
   assert.equal((body.match(/installAndCheck\(\)/g) ?? []).length, 1, "installAndCheck runs from the button alone");
   // Truthful structured values while it is missing, never "Not allowed yet" or the System Settings words.
-  for (const w of ['value="Not installed"', '"Install first"', "`Tool on ${x.hostName()}`", "`Install ${name} on ${x.hostName()} to check its permissions.`", '<Wait label="Installing">', "`Installing ${name} on ${x.hostName()}.`", '"its check did not pass"'])
+  for (const w of ['value="Not installed"', '"Install first"', "name={`Tool for ${name}`} line={`On ${x.hostName()}`}", '<Wait label="Installing">', "`Installing the tool for ${name} on ${x.hostName()}.`", '"its check did not pass"'])
     assert.ok(body.includes(w), w);
-  assert.ok(body.indexOf("if (notInstalled())") < body.indexOf("Allow each one in System Settings."), "no System Settings words while it is missing");
+  assert.ok(body.includes('if (ready() || unknown() || notInstalled()) return "";'), "the rows and the button say it: no sentence under them, nor System Settings words, while it is missing");
 });
 
 // ------------------------------------------------------------------ #25712 Review 1 P1-1: LocalKind on the real runtime
@@ -325,6 +325,7 @@ test("#25712 P1-1 A: a heartbeat while the tool is missing keeps Not installed a
     await missing(r);
     await r.heartbeat();
     assert.equal(r.act()?.label, "Install & check", "still Install & check, never a disabled Connect");
+    assert.equal(r.parts.missing(), true, "said to the sheet, whose foot then keeps the press for a profile last seen well");
     assert.equal(r.alt()?.label, "Check again");
     assert.equal(r.probes.length, 1, "no probe from a heartbeat");
   });
@@ -349,7 +350,7 @@ test("#25712 P1-1 B: a heartbeat mid-install keeps it installing, then its failu
     await r.heartbeat();
     r.installs[0].done("");
     await r.settle();
-    assert.ok(r.said.includes("Dia Browser installed on MacBook. Checking permissions."));
+    assert.ok(r.said.includes("Tool for Dia Browser installed on MacBook. Checking permissions."));
     assert.equal(r.probes.length, 2, "the check after the install runs");
     r.probes[1].done(ALLOWED);
     await r.settle();

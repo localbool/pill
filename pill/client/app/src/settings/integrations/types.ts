@@ -661,8 +661,12 @@ export interface Health {
   why: string;
   /** One short line a page keeps under Status, where the word and the rows leave the member asking why. */
   line?: string;
-  /** What `why` says, as rows ("Affects", "Machine", "Last seen"): a page draws these in the sentence's stead. */
+  /** What `why` says, as rows ("Affects", "Machine" or "Machines", "Last seen"): a page draws these in the sentence's stead. */
   facts?: readonly Fact[];
+  /** The browsers it is about, by name, where they do not answer: read as several backends' states are said together. */
+  about?: readonly string[];
+  /** The machines it is about, by name, where they or their browsers do not answer: said together as `about` is. */
+  hosts?: readonly string[];
   /** "Sign in again", "Pair again", "Approve", "Allow again": what the page's action reads. */
   fix?: string;
   /** The reason in a word or two ("Signed out", "Not paired", "Waiting for approval"): beside the state, never in its place. */

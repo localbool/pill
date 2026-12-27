@@ -15,10 +15,10 @@ import { Confirm, Spin, toast } from "../../kit";
 import { useRows } from "../../sync";
 import { LDanger, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
-import { plainWords } from "../../shell/refusals";
+import { asSentence, plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
-import { AUTH_STATE_WORD, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, authStateOf, checkedAt, checkedSays, combinedHealth, entryOf, health, machineIn, machineName, nameAll, osWord, policyFor, profileMachine, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
-import type { ConnectionRow, Entry, Fact, Health, ProfileRow } from "./types";
+import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, browsersIn, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
+import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, usePlaces } from "./AccessSheet";
@@ -31,6 +31,8 @@ export interface Side {
   e: Entry;
   k: ConnectionRow;
   ps: ProfileRow[];
+  /** `ps` as a sentence names them (`namedApart`): two of one name by their machines. */
+  named: ProfileRow[];
   h: Health;
 }
 
@@ -46,13 +48,16 @@ export function sideRows(sides: readonly Pick<Side, "e" | "k" | "ps">[]): Array<
       ? s.ps.map((p) => ({ key: p.id, integration: s.e.id, name: shownProfileName(s.e.id, p), node: profileMachine(s.k, p), p, slug: p.slug || p.id }))
       : s.e.auth === "extension_pair"
         ? []
-        : [{ key: `${s.e.id}:none`, integration: s.e.id, name: s.e.name.replace(/ Browser$/, ""), node: s.k.default_node_id ?? "" }],
+        : [{ key: `${s.e.id}:none`, integration: s.e.id, name: backendName(s.e), node: s.k.default_node_id ?? "" }],
   );
 }
 
-/** The browsers connected, as Disconnect's confirm names them: "Chrome and Dia", "Chrome, Brave and Dia". */
+/** The browsers of `sides`, each name once: Dia on two Macs is "Dia" (their machines are said beside it). */
+export const browserNames = (sides: readonly Pick<Side, "e" | "k" | "ps">[]): string[] => [...new Set(sideRows(sides).map((r) => r.name))];
+
+/** The browsers connected, as Disconnect's confirm names them, each once: "Chrome and Dia", "Chrome, Brave and Dia". */
 export function browsersSay(sides: readonly Pick<Side, "e" | "k" | "ps">[]): string {
-  const names = sideRows(sides).map((r) => r.name);
+  const names = browserNames(sides);
   return names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
@@ -74,64 +79,46 @@ export function sidesFix(sides: readonly Side[]): { label: string; integration: 
   return null;
 }
 
-/** The states whose words are the names of the profiles in them: each backend's names are said together. */
-const NAMED_STATES: ReadonlyArray<[string, (p: ProfileRow) => boolean]> = [
-  [AUTH_STATE_WORD.unchecked, (p) => authStateOf(p) === "unchecked"],
-  [AUTH_STATE_WORD.unreachable, (p) => authStateOf(p) === "unreachable"],
-  [AUTH_STATE_WORD.missing_binary, (p) => authStateOf(p) === "missing_binary"],
-];
-
-/** The row that says which browsers a state is about; none where it is about no browser yet. */
-const affects = (names: string): Fact[] => (names ? [{ name: "Affects", value: names }] : []);
-
-/**
- * A backend's browsers among `ps`, by name. With no profile of its own, a Dia from before profiles is still "Dia"; a
- * paired browser is its profile, so there is none to name yet (as `sideRows` lists them).
- */
-const browsersOf = (s: Pick<Side, "e">, ps: readonly ProfileRow[]): string[] =>
-  ps.length ? ps.map((p) => shownProfileName(s.e.id, p)) : s.e.auth === "extension_pair" ? [] : [shownName(s.e)];
-
-/**
- * A backend's rows (`Health.facts`) as the page says them. Its one browser is named where the page lists others: the
- * backend alone leaves that out, its own page being about it already. A machine that is away names itself instead.
- */
-function factsOf(s: Pick<Side, "e" | "ps" | "h">, many: boolean): readonly Fact[] {
-  const facts = s.h.facts ?? [];
-  const away = facts.length > 0 && !s.h.line;
-  if (!many || away || !s.h.word || s.h.word === STATUS_WORD.connected || facts.some((f) => f.name === "Affects")) return facts;
-  return [...affects(nameAll(browsersOf(s, s.ps), "browsers")), ...facts];
+/** What disconnecting one backend left behind: its browsers' names, and `leftSays`'s sentence ("" where nothing was). */
+export interface Gone {
+  /** "" for Your Browser with none paired yet: there is no browser to say is gone. */
+  names: string;
+  /** Whether `names` is one browser's: its sentence says "its". */
+  one: boolean;
+  left: string;
 }
 
 /**
- * The page's one state, its line and its rows: the worst (`combinedHealth`), "Affects" naming every browser in that state
- * across both backends ("Brave, Chrome and Dia", never Your Browser's alone while Dia is Unchecked too); a state each
- * backend says its own way keeps each one's rows, said once where they are the same.
+ * What was left on machines once several backends were disconnected in turn, each said once. Beside another browser's
+ * (`named`), "its sign-in" says whose: "Dia's sign-in is still on Mac Studio, which is not connected."
  */
-export function healthAcross(sides: readonly Pick<Side, "e" | "ps" | "h">[]): Health {
-  const worst = combinedHealth(sides.map((s) => s.h));
-  const same = sides.filter((s) => s.h.word && s.h.word === worst.word && s.h.fault === worst.fault && s.h.status === worst.status);
-  const many = sides.reduce((n, s) => n + Math.max(1, s.ps.length), 0) > 1;
-  if (!same.length) return worst;
-  if (same.length < 2) return withFacts(worst, factsOf(same[0]!, many));
-  const named = NAMED_STATES.find(([w]) => w === worst.status)?.[1];
-  if (named) {
-    const names = same.flatMap((s) => browsersOf(s, s.ps.filter(named)));
-    const why = nameAll([...new Set(names)], "browsers");
-    return withFacts({ ...worst, why }, affects(why));
-  }
-  const whys = [...new Set(same.map((s) => s.h.why).filter(Boolean))];
-  const each = same.map((s) => factsOf(s, many));
-  const facts = each.filter((f, i) => each.findIndex((g) => JSON.stringify(g) === JSON.stringify(f)) === i).flat();
-  // The line is one backend's own ("Closed, or its extension is off."): never said of another that did not say it.
-  const { line, ...rest } = worst;
-  return withFacts({ ...rest, ...(line && same.every((s) => s.h.line === line) ? { line } : {}), why: whys.join(" ") }, facts);
+export const leftAcross = (gone: readonly Gone[], named = gone.length > 1): string =>
+  [...new Set(gone.map((g) => (g.one && named ? g.left.replace(/\b[Ii]ts sign-in\b/, () => `${g.names}'s sign-in`) : g.left)))].join("");
+
+/** Disconnect before it is pressed: what goes, where, and what stops with it. `names`: "" where no browser is there yet. */
+export const disconnectSays = (names: string, host: string, extension: boolean): string =>
+  `This disconnects ${names || browsersIn(OTHER_BROWSERS)} on ${host}, and stops any work agents have open there.${extension ? " The extension stays in each browser until you remove it there." : ""}`;
+
+/** Disconnect stopped part way: how things stand (`lead`), why (`why`), and the press that finishes it (`ok`). */
+export interface Stopped {
+  lead: string;
+  why: string;
+  ok: string;
 }
 
-/** A state with its rows, or as it was with none. */
-const withFacts = (h: Health, facts: readonly Fact[]): Health => (facts.length ? { ...h, facts } : h);
-
-/** A backend's name where it is one browser among Your Browser's: "Dia", never "Dia Browser". */
-export const shownName = (e: Pick<Entry, "name">): string => e.name.replace(/ Browser$/, "");
+/**
+ * Where Disconnect stopped with some already disconnected: those by name, `names` still connected, and any sign-in left
+ * behind; then why alone. `reason`: plain words, or "" where the hub gave none.
+ */
+export function stoppedSays(gone: readonly Gone[], names: string, reason: string): Stopped {
+  const are = (n: string) => (n.includes(" and ") ? "are" : "is");
+  const done = gone.flatMap((g) => g.names || []).join(" and ");
+  return {
+    lead: `${done ? `${done} ${are(done)} disconnected. ` : ""}${names} ${are(names)} still connected.${leftAcross(gone, true)}`,
+    why: reason ? asSentence(reason) : `${names} did not disconnect.`,
+    ok: `Disconnect ${names}`,
+  };
+}
 
 // ------------------------------------------------------------------ the page
 
@@ -145,7 +132,8 @@ export function BrowserDetail(props: { entry: Entry; go: GoTo }): JSX.Element {
       const k = connectionOf(rows.connections(), e.id);
       if (!k) return [];
       const ps = shownProfiles(e.id, profilesOf(rows.profiles(), e.id));
-      return [{ e, k, ps, h: health(e, k, ps, machines(), Date.now(), (p) => browserOnline(e.id, p)) }];
+      const named = namedApart(ps, (p) => machineName(machines(), profileMachine(k, p)));
+      return [{ e, k, ps, named, h: health(e, k, named, machines(), Date.now(), (p) => browserOnline(e.id, p)) }];
     }),
   );
   /** What the offer names beside Your Browser's own tool: a child some machine here can run (Dia's, only with a Mac). */
@@ -206,7 +194,8 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       }
     }
     setTesting(false);
-    const name = (p: ProfileRow) => shownProfileName(p.integration_id, p);
+    const names = new Map(props.sides.flatMap((s) => s.named.map((p) => [p.id, p.name] as const)));
+    const name = (p: ProfileRow) => names.get(p.id) ?? shownProfileName(p.integration_id, p);
     if (mute.length > 1 || (mute.length === 1 && tried.length > 1)) toast({ text: `${said(mute.map(name), "browsers")} did not answer`, tone: "fault" });
     else if (mute.length) toast({ text: plainWords(why.trim(), "Not tested") || "Not tested", tone: "fault" });
     else if (tried.length) toast(`${said(tried.map(name), "browsers")} answered`);
@@ -232,7 +221,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const [placeOpen, setPlaceOpen] = createSignal(false);
   let placeRow: (() => HTMLElement | null) | undefined;
   /** A place's access to each backend, read together: its words, and which places have the same. */
-  const accessIn = (pl: PlaceRef) => props.sides.map((s) => ({ policy: policyFor(rows.policies(), pl.place, s.e.id), profiles: s.ps }));
+  const accessIn = (pl: PlaceRef) => props.sides.map((s) => ({ e: s.e, policy: policyFor(rows.policies(), pl.place, s.e.id), profiles: s.ps, on: (p: ProfileRow) => machineName(machines(), profileMachine(s.k, p)) }));
   const first = () => props.sides[0]!;
 
   // ---------------------------------------------------------------- runs on
@@ -242,22 +231,32 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   // ---------------------------------------------------------------- disconnect
   const [asking, setAsking] = createSignal(false);
   const [why, setWhy] = createSignal("");
+  /** It stopped part way: who is gone and who is not, and the press that finishes it. */
+  const [stopped, setStopped] = createSignal<Stopped | null>(null);
+  /** What went before it stopped, kept while the confirm is open: a second refusal, or the end, says it too. */
+  let gone: Gone[] = [];
   const [busy, setBusy] = createSignal(false);
   const host = () => said(names(), "machines") || "this machine";
   const wakes = () => props.sides.flatMap((s) => wokenNames(wakesOf(routines(), s.e, places())));
   const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
   const leave = async () => {
     setBusy(true);
-    let left = "";
     for (const s of props.sides) {
+      const names = browsersSay([s]);
+      const one = s.ps.length === 1;
+      const at = one ? machineIn(machines(), profileMachine(s.k, s.ps[0]!)) : host();
       // Each browser's pairing revoked and each profile's secrets forgotten on its machine, then its connection.
       const a = await disconnectAll(s.e.id, s.k.id, s.ps, { pair: s.e.auth === "extension_pair", node: s.k.default_node_id });
       if (!a.ok) {
         setBusy(false);
-        return void setWhy(plainWords(a.reason, "Not disconnected") || "Not disconnected");
+        const reason = plainWords(a.reason, "");
+        const part = gone.length ? stoppedSays(gone, names, reason) : null;
+        setStopped(part);
+        return void setWhy(part?.why ?? (reason || "Not disconnected"));
       }
-      left ||= a.left ? leftSays(a, host(), s.ps.length === 1) : "";
+      gone.push({ names, one, left: leftSays(a, at, one) });
     }
+    const left = leftAcross(gone);
     setBusy(false);
     setAsking(false);
     toast(left ? `${e().name} disconnected.${left}` : `${e().name} disconnected`);
@@ -331,7 +330,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         <LSection name="Runs on" id="int-host">
           <LRows label="Runs on">
             <For each={[...props.sides]} keyed={(s) => s.e.id}>
-              {(s) => <RunsOn entry={s().e} k={s().k} profiles={s().ps} along={[]} as={browsersSay([s()])} />}
+              {(s) => <RunsOn entry={s().e} k={s().k} profiles={s().ps} along={[]} as={browsersSay([s()]) || OTHER_BROWSERS} />}
             </For>
           </LRows>
         </LSection>
@@ -341,21 +340,26 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         label={`Disconnect ${e().name}`}
         onPress={() => {
           setWhy("");
+          setStopped(null);
+          gone = [];
           setAsking(true);
         }}
       />
       <Confirm
         open={asking()}
         title={`Disconnect ${e().name}?`}
-        lead={`${browsersSay(props.sides)} ${listed().length === 1 ? "is" : "are"} disconnected on ${host()}, and work agents have open there stops.${pair() ? " The extension stays in each browser until you remove it there." : ""}`}
-        ok="Disconnect"
+        lead={stopped()?.lead ?? disconnectSays(browsersSay(props.sides), host(), !!pair())}
+        ok={stopped()?.ok ?? "Disconnect"}
         danger
         busy={busy()}
         why={why()}
         onOk={() => void leave()}
         onCancel={() => setAsking(false)}
       >
-        <StopsRows groups={groups()} />
+        {/* Said before the press: once it stopped part way, what is left and why are the whole of it. */}
+        <Show when={!stopped()}>
+          <StopsRows groups={groups()} />
+        </Show>
       </Confirm>
       <Show when={place()}>
         {(pl) => (
@@ -368,7 +372,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
             profiles={first().ps}
             place={pl()}
             returnTo={() => placeRow?.() ?? null}
-            companions={props.sides.slice(1).map((s) => ({ integration: s.e.id, levels: s.e.levels, profiles: s.ps }))}
+            companions={props.sides.slice(1).map((s) => ({ integration: s.e.id, name: backendName(s.e), levels: s.e.levels, profiles: s.ps }))}
           />
         )}
       </Show>

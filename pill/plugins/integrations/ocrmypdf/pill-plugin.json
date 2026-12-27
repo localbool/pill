@@ -26,7 +26,12 @@
     "deskew"
   ],
   "setup_url": "https://ocrmypdf.readthedocs.io/en/latest/installation.html",
-  "setup_note": "Needs Tesseract and Ghostscript on the machine; the install guide lists the packages.",
+  "setup_note": "Needs Tesseract on the machine. Ghostscript is recommended.",
+  "setup_steps": [
+    { "text": "On a Mac with Homebrew, run:", "copy": "brew install tesseract ghostscript" },
+    { "text": "On Debian or Ubuntu instead, run:", "copy": "sudo apt install tesseract-ocr ghostscript" },
+    { "text": "On another system, or for more languages, follow the install guide.", "url": "https://ocrmypdf.readthedocs.io/en/latest/installation.html" }
+  ],
   "category": "files_documents",
   "subcategory": "pdfs_conversion",
   "tier": "open_source_cli",

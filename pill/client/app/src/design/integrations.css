@@ -2630,6 +2630,10 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
 html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
   margin-top: 0;
 }
+/* A second one (Dia's, under Your Browser's) is a panel of its own there too, never run into the first. */
+html[data-u-at="phone"] .us-sec > .um-int-setup-guide + .um-int-setup-guide {
+  margin-top: 12px;
+}
 /* The line and its steps end on one edge, as wide as they read well. */
 .um-int-setup-guide-n,
 .um-int-setup-guide-x > .um-int-steps {

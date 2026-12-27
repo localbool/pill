@@ -16,6 +16,7 @@
 //   asks nothing again and never drops the answer on its way.
 // - The arrow keys walk all thirteen browsers, through Dia and back, the focus kept on the chips.
 // - Both connected: one Runs on (one `#int-host`), Health naming Dia too, and Dia's tool said by Pill.
+// - Disconnect refused for Dia after Chrome's went through says both, and the same press then finishes it.
 // - The access sheet: Every profile with Dia refused puts Your Browser back as it was and says so (P2-4); Every profile
 //   given before Dia reads Brave and Chrome at Standard and Dia at No access.
 // - Many projects alike fold into one row: one opened from the unfolded rows opens that project's own sheet, and closing
@@ -561,10 +562,8 @@ test("Dia chosen, Runs on moved to a Mac where Dia is connected already: Allow a
     assert.ok(await runsOn(app, second.id), "Runs on: the second Mac");
     await until(async () => /Dia is already connected on Second Mac/.test(await sheetText(app)), 10_000);
     assert.match(await sheetText(app), /Dia is already connected on Second Mac\./);
-    await until(async () => (await sheetPrimary(app)) === "Allow again", 15_000).catch(() => {});
-    const pri = await sheetPrimary(app);
-    assert.ok(pri === "Allow again" || pri === "" || /Check again|Install/.test(pri), `its one press allows it again, never Connect under "already connected": ${pri}`);
-    assert.notEqual(pri, "Connect");
+    await until(async () => (await sheetPrimary(app)) === "Allow again", 15_000);
+    assert.equal(await sheetPrimary(app), "Allow again", `its one press allows it again, never Connect under "already connected"`);
     assert.ok(await app.run(`!!${SHEET}?.querySelector('[data-k="on"] select')`), "Runs on still moves");
     assert.ok(await runsOn(app, studio.id), "Runs on: back to the Studio server");
     await until(async () => !/already connected/.test(await sheetText(app)), 10_000);
@@ -611,6 +610,23 @@ test("Dia connected through the sheet: consent true wherever it is read, the pro
     await until(async () => (await foot()).length === 1, 10_000);
     assert.deepEqual(await foot(), ["Close"]);
     await closeSheet(app);
+    step("its tool gone from the machine since: the sheet installs it, however well Dia was last seen");
+    await app.run(`(globalThis.__wbFail["integration.owner_step"] = "pill-dia-mcp is not installed on this machine", true)`);
+    await openSheet(app);
+    assert.ok(await chip(app, "dia"), "Dia's chip, its tool gone");
+    await until(async () => (await sheetPrimary(app)) === "Install & check", 15_000);
+    assert.deepEqual(await foot(), ["Cancel", "Check again", "Install & check"]);
+    assert.match(await sheetText(app), /Tool for Dia\s+On Studio server\s+Not installed/, "the tool is what is missing, never Dia");
+    assert.doesNotMatch(await sheetText(app), /already connected|to check its permissions/, "nothing over or under the rows says otherwise, or again");
+    await app.run(`(globalThis.__wbHold = { ...globalThis.__wbHold, "integration.install": 1500 }, true)`);
+    await app.run(`(delete globalThis.__wbFail["integration.owner_step"], true)`);
+    assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Install & check$/), "Install & check");
+    // Said at once, and only until the install proves slow (650ms): looked for as it comes, never read twice.
+    await app.until(`/Installing the tool for Dia on Studio server\\./.test(${SHEET}?.innerText ?? '')`, 5_000);
+    // While it installs the foot is Cancel alone.
+    await until(async () => (await foot()).join() === "Close", 15_000);
+    assert.deepEqual(await foot(), ["Close"], "installed and allowed: nothing left to press");
+    await closeSheet(app);
   } finally {
     await app.close();
   }
@@ -647,6 +663,46 @@ test("the arrow keys walk all thirteen browsers, through Dia and back, the focus
 
 // ------------------------------------------------------------------ the page
 
+test("Disconnect refused for Dia after Chrome's went through: who is gone and who is not, then the rest by the same press", { skip: why || false }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
+  const dialog = () => app.run(`[...document.querySelectorAll('[role=dialog], [role=alertdialog]')].filter((d) => d.getClientRects().length).at(-1)?.innerText ?? ''`);
+  const pressIn = (words) => press(app, "[role=dialog], [role=alertdialog]", words);
+  try {
+    const studio = studioOf(app.hub);
+    seedBoth(app.hub, studio, { brave: false });
+    const dia = conns(app.hub, "dia")[0];
+    await stub(app, { poll: poll(["chrome", "dia"]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+    await app.run(`(globalThis.__wbRefuse["integration.disconnect"] = { connection: ${J(dia.id)} }, true)`);
+    await settings(app, "your-browser");
+    await app.until(`!!document.querySelector('section[data-sec-name="Profiles"]')`, 15_000);
+    assert.ok(await until(() => press(app, ".us-page", /^Disconnect Your Browser$/), 10_000), "Disconnect Your Browser");
+    await until(async () => /This disconnects/.test(await dialog()), 10_000);
+    assert.match(await dialog(), /This disconnects Chrome and Dia on Studio server, and stops any work agents have open there\./);
+    assert.ok(await pressIn(/^Disconnect$/), "Disconnect");
+    await until(async () => /still connected/.test(await dialog()), 15_000);
+    const stands = /Chrome is disconnected\. Dia is still connected\./;
+    assert.match(await dialog(), stands, "both said, never the refusal alone");
+    assert.doesNotMatch(await dialog(), /Disconnect again|This disconnects|Nothing uses it now|Dia is disconnected/, "how it stands, why, and the button: nothing else");
+    const gap = await app.run(`(() => { const d = [...document.querySelectorAll('.u-confirm')].at(-1); return Math.round(d.querySelector('.u-note.fault').getBoundingClientRect().top - d.querySelector('.u-sheet-d').getBoundingClientRect().bottom); })()`);
+    assert.equal(gap, 12, "the kit's own gap between how it stands and why");
+    assert.deepEqual([conns(app.hub, "your-browser").length, conns(app.hub, "dia").length], [0, 1]);
+    step("refused again: it still says how things stand, and what finishes it");
+    const from = (await sentList(app)).length;
+    assert.ok(await until(() => pressIn(/^Disconnect Dia$/), 5_000), "Disconnect Dia");
+    await waitSent(app, "integration.disconnect", 10_000, () => true, from);
+    await sleep(500);
+    assert.match(await dialog(), stands);
+    assert.ok(await until(async () => /Disconnect Dia/.test(await dialog()), 5_000), "the same press stands");
+    step("pressed again once the hub takes it: Dia goes too");
+    await app.run(`(globalThis.__wbRefuse = {}, true)`);
+    assert.ok(await until(() => pressIn(/^Disconnect Dia$/), 5_000), "Disconnect Dia, again");
+    await until(() => !conns(app.hub, "dia").length, 15_000);
+    assert.equal(conns(app.hub, "dia").length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
 test("both connected: one Runs on with both, Health naming Dia too, Dia's tool by Pill", { skip: why || false }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
   try {
@@ -669,6 +725,61 @@ test("both connected: one Runs on with both, Health naming Dia too, Dia's tool b
     assert.equal(page.routing, 0, "no Routing on Your Browser's page: integration settings are access only");
     assert.doesNotMatch(page.what, /pill-tech/, "never the repository's owner");
     assert.match(page.profiles, /Chrome[\s\S]*Brave[\s\S]*Dia|Brave[\s\S]*Chrome[\s\S]*Dia/, "every browser in one list");
+  } finally {
+    await app.close();
+  }
+});
+
+/** The hub's `integration.catalog` answer saying `node` can hold a call from elsewhere in its sandbox: the demo's cannot. */
+const SANDBOXED = (node) => `(() => {
+  const asked = new Set();
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener("message", ({ data: d }) => {
+        if (d?.op !== "reply" || !asked.delete(d.req) || !d.value || typeof d.value !== "object") return;
+        const caps = d.value.node_capabilities ?? {};
+        d.value.node_capabilities = { ...caps, [${J(node)}]: { ...caps[${J(node)}], sandboxes_integrations: true, sandboxes_offline_integrations: true, online: true } };
+      });
+    }
+    postMessage(m, ...rest) {
+      if (m?.op === "get" && m.ask?.what === "read" && m.ask.name === "integration.catalog") asked.add(m.req);
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
+
+test("no browser paired yet beside Dia: Other browsers in Runs on, its prompt and the access sheet, never an unnamed switch", { skip: why || false }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
+  try {
+    const studio = studioOf(app.hub);
+    const k = cmd(app.hub, "integration.connect", { integration_id: "your-browser", default_node: studio.id });
+    assert.ok(createdId(k), `Your Browser connected: ${J(k).slice(0, 300)}`);
+    const off = cmd(app.hub, "integration.update", { connection: createdId(k), proxy_allowed: false });
+    assert.notEqual(off?.ok, false, `other machines off: ${J(off).slice(0, 300)}`);
+    seedDia(app.hub, studio);
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: SANDBOXED(studio.id) });
+    await stub(app, { poll: poll(["chrome", "dia"]), here: studio.id, record: recordOf((kind) => rows(app.hub, kind)) });
+    await settings(app, "your-browser");
+    const HOST = 'section[data-sec-name="Runs on"]';
+    await app.until(`document.querySelectorAll(${J(`${HOST} [role=switch]`)}).length === 2`, 15_000);
+    const names = await app.run(`[...document.querySelectorAll(${J(`${HOST} .us-tog`)})].map((r) => r.innerText.split('\\n')[0].trim())`);
+    assert.deepEqual(names, ["Other browsers", "Dia"], "each switch has its name");
+    await app.until(`document.querySelector(${J(`${HOST} [role=switch]`)})?.disabled === false`, 10_000);
+    assert.ok(await pressSwitch(app, HOST, "Other browsers"), "the Other browsers switch");
+    const dialog = () => app.run(`[...document.querySelectorAll('[role=alertdialog]')].filter((d) => d.getClientRects().length).at(-1)?.innerText ?? ''`);
+    await until(async () => /Let other machines use/.test(await dialog()), 10_000);
+    assert.match(await dialog(), /Let other machines use other browsers\?/);
+    assert.ok(await press(app, "[role=alertdialog]", /^Cancel$/), "Cancel");
+    await sleep(500);
+    assert.ok(await press(app, 'section[data-sec-name="Access"]', /Personal & Home/), "the place's row");
+    await app.until(`/Your Browser in/.test(${SHEET}?.innerText ?? '')`, 10_000);
+    await sleep(500);
+    if (await app.run(`${SHEET}.querySelector('[role=switch]')?.getAttribute('aria-checked') === 'true'`)) assert.ok(await pressSwitch(app, ".um-int-sheet", "Every profile"), "Every profile, off");
+    await until(async () => /Other browsers\s+None paired yet/.test(await sheetText(app)), 10_000);
+    assert.match(await sheetText(app), /Other browsers\s+None paired yet/);
+    await closeSheet(app);
   } finally {
     await app.close();
   }

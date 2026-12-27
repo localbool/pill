@@ -2932,7 +2932,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     }
     if (x.stage() === "failed") x.to("idle");
     setNotInstalled(false);
-    x.say(`${name} installed on ${x.hostName()}. Checking permissions.`);
+    x.say(`Tool for ${name} installed on ${x.hostName()}. Checking permissions.`);
     void probe({ afterInstall: true });
   };
   // The sheet checks again by itself while the member changes the settings: it stops with the stage and the sheet,
@@ -3040,12 +3040,13 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     alt: () => (working(x) || installing() || notAsked() || (stuck() && !pane()) ? null : notInstalled() ? checkAgain : ready() ? null : pane() && paneError() ? openIt() : checkAgain),
     // A phone's foot stacks: two buttons there. ×, a swipe and Escape still close.
     replacesCancel: () => phone() && !!pane(),
+    missing: notInstalled,
   });
   /** The check failed and said nothing of a permission: how they stand is not known, and the fault says what went wrong. */
   const unknown = () => stuck() && !answered();
   const where = () => {
-    if (ready() || unknown()) return "";
-    if (notInstalled()) return `Install ${name} on ${x.hostName()} to check its permissions.`;
+    // Its tool missing: the rows and Install & check say all of it.
+    if (ready() || unknown() || notInstalled()) return "";
     if (notAsked()) return asking() || x.here() ? "" : `macOS will ask on ${x.hostName()}.`;
     if (bare()) return `Change this on ${x.hostName()} itself, then check again.`;
     // A phone has a pane of the same name: from elsewhere, whose screen it opens on; and where it is, once it did not.
@@ -3076,7 +3077,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       </Show>
       <LRows label={`What ${name} needs on ${x.hostName()}`}>
         <Show when={notInstalled()}>
-          <LRow name={name} line={`Tool on ${x.hostName()}`} value="Not installed" />
+          <LRow name={`Tool for ${name}`} line={`On ${x.hostName()}`} value="Not installed" />
         </Show>
         <For each={ids}>
           {(id) => {
@@ -3087,7 +3088,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       </LRows>
       <Show when={installing()} fallback={<Show when={where()}><p class="um-int-say">{where()}</p></Show>}>
         <SettingUp x={x} own>
-          <Wait label="Installing">{`Installing ${name} on ${x.hostName()}.`}</Wait>
+          <Wait label="Installing">{`Installing the tool for ${name} on ${x.hostName()}.`}</Wait>
         </SettingUp>
       </Show>
       {/* Said for a press, or before the first answer: a line that came and went at each 5s look moved the sheet. */}

@@ -137,6 +137,8 @@ export interface KindParts {
   replacesCancel?: () => boolean;
   /** Nothing can be begun from this screen: the foot's one button closes the sheet, there is nothing to cancel. */
   onlyCloses?: () => boolean;
+  /** Its tool is gone from the machine: its one press installs it, even where the profile was last seen well. */
+  missing?: () => boolean;
   /** What the step waits on, at the foot's start before its buttons ("Waiting for scan…"), where the kind says it there. */
   status?: () => JSX.Element | null;
   /**
@@ -478,6 +480,21 @@ export function titleOf(o: { name: string; kind: AuthKind; again?: { name: strin
 export function unifiedTitle(o: { parent: string; kind: AuthKind; again?: { name: string }; dia: boolean; more: boolean }): string {
   if (o.again) return o.dia ? `Allow ${DIA.name} again` : titleOf({ name: o.parent, kind: o.kind, again: o.again, more: false });
   return o.more ? "Add a browser" : `Connect ${o.parent}`;
+}
+
+/**
+ * What the member agrees to with Dia: `first`, Your Browser's own first sentence, then how Dia is worked in as Dia's
+ * manifest says it (`about`, its "Debug mode" tip; held to them by your-browser-unified.test.mjs). Not their text: the
+ * windows and tabs are left alone at Read-only alone (Standard may quit and reopen Dia), and the machine is named, never
+ * "this Mac", as the sheet may be read on a phone or on another machine.
+ */
+export function diaConsent(o: { first?: string; machine: string; standard: boolean }): string[] {
+  return [
+    ...(o.first ? [fillWords(o.first, { browser: DIA.name, machine: o.machine })] : []),
+    ...(o.standard
+      ? ["They work in a background window of their own.", `Standard can quit and reopen Dia in debug mode; your tabs come back. While that is on, any program on ${o.machine} can reach your Dia sign-ins.`]
+      : ["They work in a background window of their own, so your windows and tabs stay untouched."]),
+  ];
 }
 
 /** A name not yet taken: the base, then "Chrome 2", "Chrome 3". */
@@ -2083,14 +2100,7 @@ function Frame(props: FrameProps): JSX.Element {
   const diaSays = (): string[] => {
     if (!uni || e.id === uni.parent.id || again) return [];
     const first = uni.parent.setup.extension_pair?.trust_disclosure?.[0];
-    // The windows and tabs are left alone at Read-only alone: Standard may quit and reopen Dia. The machine is named,
-    // never "this Mac": the sheet may be read on a phone or on another machine.
-    return [
-      ...(first ? [fillWords(first, { browser: DIA.name, machine: hostName() })] : []),
-      ...(level() === "standard"
-        ? ["They work in a background window of their own.", `Standard can quit and reopen Dia in debug mode; your tabs come back. While that is on, any program on ${hostName()} can reach your Dia sign-ins.`]
-        : ["They work in a background window of their own, so your windows and tabs stay untouched."]),
-    ];
+    return diaConsent({ first, machine: hostName(), standard: level() === "standard" });
   };
   /** The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. */
   const diaAgree = () => {
@@ -2410,8 +2420,8 @@ function Frame(props: FrameProps): JSX.Element {
   const diaAgain = () => !!uni && e.id !== uni.parent.id && !!again;
   // Dia's alone reads the label here: read as the foot is drawn, one renamed in place draws the foot anew, its focus lost.
   const renamed = (a: Act | null | undefined) => (a && diaAgain() && a.label === "Connect" ? { ...a, label: "Allow again" } : a);
-  /** Dia there already and well: nothing to press, so the foot closes (and checks again while macOS says no). */
-  const diaWell = () => !!diaThereSays() && authStateOf(again!) === "ok" && idle();
+  /** Dia there already and well, its tool too: nothing to press, so the foot closes (and checks again while macOS says no). */
+  const diaWell = () => !!diaThereSays() && authStateOf(again!) === "ok" && idle() && !parts.missing?.();
   const foot = () => {
     ver();
     if (wayGone) {
@@ -2579,7 +2589,8 @@ function Frame(props: FrameProps): JSX.Element {
                   </div>
                 )}
               </Show>
-              <Show when={idle() && !gone() && diaThereSays()}>
+              {/* Not while its tool is gone from the machine: "already connected" over "Not installed" says two things. */}
+              <Show when={(ver(), idle()) && !gone() && !parts.missing?.() && diaThereSays()}>
                 <Note>{diaThereSays()}</Note>
               </Show>
               {diaAgree()}

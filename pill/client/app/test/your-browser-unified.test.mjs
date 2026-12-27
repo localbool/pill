@@ -52,7 +52,7 @@ const YB = CAT.find((e) => e.id === "your-browser");
 const DIA = CAT.find((e) => e.id === "dia");
 const A = await loadTsx(`${DIR}/Area`, { "./catalog": C });
 const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C });
-const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D });
+const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D, "../../shell/refusals": await load("shell/refusals") });
 
 const MAC = { id: "nod_mac", name: "Mac Studio", os: "macOS", connected: true, heard: true, hub: true, screen: true, sandboxes: true };
 const LINUX = { id: "nod_lin", name: "Linux box", os: "Linux", connected: true, heard: true, hub: false, screen: true, sandboxes: true };
@@ -349,11 +349,11 @@ test("Health's fix opens the backend that is broken, never the healthy one besid
 test("Health's line names every browser in the state it says, Dia too (Brave, Chrome and Dia)", () => {
   const [yb, dia] = sidesOf();
   const unchecked = (s) => healthOf({ ...s, ps: s.ps.map((p) => ({ ...p, auth_state: "unchecked" })) });
-  const h = BD.healthAcross([unchecked(yb), unchecked(dia)]);
+  const h = C.healthAcross([unchecked(yb), unchecked(dia)]);
   assert.equal(h.status, "Unchecked");
   assert.equal(h.why, "Chrome, Brave and Dia");
-  assert.equal(BD.healthAcross([unchecked(yb), healthOf(dia)]).why, "Chrome and Brave", "Dia connected and well: not named");
-  assert.equal(BD.healthAcross([healthOf(yb), healthOf(dia)]).word, "Connected");
+  assert.equal(C.healthAcross([unchecked(yb), healthOf(dia)]).why, "Chrome and Brave", "Dia connected and well: not named");
+  assert.equal(C.healthAcross([healthOf(yb), healthOf(dia)]).word, "Connected");
   assert.equal(C.nameAll(["A", "B", "C", "D", "E"], "browsers"), "5 browsers");
   assert.equal(C.nameAll(["A"], "browsers"), "A");
 });
@@ -363,7 +363,7 @@ test("Health's rows say which browser and which machine, as every other integrat
   const one = { ...yb, ps: [yb.ps[0]] };
   const all = (s, more) => ({ ...s, ps: s.ps.map((p) => ({ ...p, ...more })) });
   const says = (sides) => {
-    const h = BD.healthAcross(sides);
+    const h = C.healthAcross(sides);
     return [D.healthDetailLine(h, sides.flatMap((s) => s.ps).length), (h.facts ?? []).map((f) => [f.name, f.value])];
   };
   const unchecked = (s) => healthOf(all(s, { auth_state: "unchecked" }));
@@ -389,18 +389,192 @@ test("Health's rows say which browser and which machine, as every other integrat
   assert.equal(says([heard(one), off(dia)])[0], "Not answering");
 });
 
+test("a browser closed and another on a machine that is away: both are named, over both machines (#71315 M2)", () => {
+  const [yb, dia] = sidesOf();
+  const one = { ...yb, k: conn("your-browser", "nod_lin"), ps: [prof("your-browser", "p1", "Chrome", "nod_lin")] };
+  const m = [{ ...MAC, connected: false }, LINUX];
+  const at = (s, online) => ({ ...s, h: C.health(s.e, s.k, s.ps, m, Date.now(), online) });
+  const h = C.healthAcross([at(one, () => false), at(dia)]);
+  assert.equal(h.status, "Not answering");
+  assert.equal(h.line, undefined, "Chrome's own line is never said of Dia");
+  assert.deepEqual(h.facts.map((f) => [f.name, f.value]), [["Affects", "Chrome and Dia"], ["Machines", "Linux box and Mac Studio"]]);
+  // When the one away was last seen names it: the other is there.
+  const seen = Date.now() - 180_000;
+  const gone = C.healthAcross([at(one, () => false), { ...dia, h: C.health(dia.e, dia.k, dia.ps, [{ ...m[0], seen }, LINUX], Date.now()) }]);
+  assert.deepEqual(gone.facts.at(-1), { name: "Last seen", value: "3 minutes ago", line: "Mac Studio" });
+  // A Dia from before profiles is named as well.
+  assert.equal(C.healthAcross([at(one, () => false), at({ ...dia, ps: [] })]).facts[0].value, "Chrome and Dia");
+});
+
+test("browsers closed on two machines and Dia's Mac away: three machines, listed once and flat", () => {
+  const [, dia] = sidesOf();
+  const m = [{ ...MAC, connected: false }, LINUX, { ...LINUX, id: "nod_win", name: "Windows PC" }];
+  const yb = { e: YB, k: conn("your-browser", "nod_lin"), ps: [prof("your-browser", "p1", "Chrome", "nod_lin"), prof("your-browser", "p2", "Edge", "nod_win")] };
+  const at = (s) => ({ ...s, h: C.health(s.e, s.k, s.ps, m, Date.now(), () => false) });
+  // Closed alone: one row for both of its machines, and one machine's stays "Machine".
+  assert.deepEqual(at(yb).h.facts, [{ name: "Affects", value: "Chrome and Edge" }, { name: "Machines", value: "Linux box and Windows PC" }]);
+  assert.equal(at({ ...yb, ps: [yb.ps[0]] }).h.facts.at(-1).name, "Machine");
+  const h = C.healthAcross([at(yb), at(dia)]);
+  assert.deepEqual(h.facts.slice(0, 2), [{ name: "Affects", value: "Chrome, Edge and Dia" }, { name: "Machines", value: "Linux box, Windows PC and Mac Studio" }]);
+  assert.ok(!("hosts" in h) && !("about" in h), "what it was made from stays behind");
+});
+
+test("three browsers no longer paired are named, never counted, up to four (#71315 M3)", () => {
+  const ps = ["Chrome", "Brave", "Edge", "Arc", "Vivaldi"].map((n, i) => prof("your-browser", `p${i}`, n, "nod_mac", { auth_state: "expired" }));
+  const h = (n) => C.health(YB, conn("your-browser", "nod_mac"), ps.slice(0, n), [MAC], Date.now());
+  assert.deepEqual(h(3).facts, [{ name: "Affects", value: "Chrome, Brave and Edge" }]);
+  assert.equal(h(3).why, "Chrome, Brave and Edge are no longer paired.");
+  assert.equal(h(5).facts[0].value, "5 browsers");
+  // Every other integration's profiles are still counted past two.
+  const gh = ["A", "B", "C"].map((n) => prof("github", n, n, "nod_mac", { auth_state: "expired" }));
+  assert.equal(C.health(C.entryOf(CAT, "github"), conn("github", "nod_mac"), gh, [MAC], Date.now()).facts[0].value, "3 profiles");
+});
+
+test("Dia on two Macs is never \"Dia and Dia\": once in a list, by its machine where a state is one's", () => {
+  const MAC2 = { ...MAC, id: "nod_mac2", name: "MacBook", hub: false };
+  const m = [MAC, MAC2];
+  const rows = [prof("dia", "d1", "Dia", "nod_mac"), prof("dia", "d2", "MacBook", "nod_mac2", { account_label: "Dia on MacBook", auth_state: "permission_revoked" })];
+  const ps = C.shownProfiles("dia", rows);
+  assert.deepEqual(ps.map((p) => p.name), ["Dia", "Dia"]);
+  const side = { e: DIA, k: conn("dia", "nod_mac"), ps };
+  assert.equal(BD.browsersSay([side]), "Dia");
+  assert.equal(BD.sideRows([side]).length, 2, "a row each, their machines under them");
+  const named = C.namedApart(ps, (p) => C.machineName(m, p.node_id));
+  assert.deepEqual(named.map((p) => p.name), ["Dia on Mac Studio", "Dia on MacBook"]);
+  assert.deepEqual(C.namedApart([ps[0], prof("dia", "d3", "Work", "nod_mac")], () => "Mac Studio").map((p) => p.name), ["Dia", "Work"], "alone in its name: its name");
+  const both = A.builtInStates(CAT, [conn("dia", "nod_mac")], rows, m, 0);
+  assert.equal(C.backendsProfilesSay(both[0].members), "Dia");
+  assert.deepEqual(both[0].state.facts, [{ name: "Affects", value: "Dia on MacBook" }]);
+  // Both Unchecked: the page's Affects and the Added list's hover name each by its machine.
+  const unchecked = A.builtInStates(CAT, [conn("dia", "nod_mac")], rows.map((p) => ({ ...p, auth_state: "unchecked" })), m, 0);
+  assert.equal(C.statusHint(unchecked[0].state), "Unchecked: Dia on Mac Studio and Dia on MacBook");
+});
+
+test("the Added list's hover names every browser in the state it says, as the page does (#69306)", () => {
+  const off = { auth_state: "unchecked" };
+  const [row] = A.builtInStates(CAT, [conn("your-browser", "nod_mac"), conn("dia", "nod_mac")], [prof("your-browser", "p1", "Chrome", "nod_mac", off), prof("dia", "d1", "Default", "nod_mac", off)], [MAC], 0);
+  assert.equal(C.statusHint(row.state), "Unchecked: Chrome and Dia");
+});
+
+test("the Added list's hover names up to four of Your Browser's own browsers in a state, as Affects does", () => {
+  const ps = (n, state) => ["Chrome", "Brave", "Edge", "Arc", "Vivaldi"].slice(0, n).map((name, i) => prof("your-browser", `p${i}`, name, "nod_mac", { auth_state: state }));
+  const hover = (n, state) => C.statusHint(A.builtInStates(CAT, [conn("your-browser", "nod_mac")], ps(n, state), [MAC], 0)[0].state);
+  for (const [state, word] of [["unchecked", "Unchecked"], ["missing_binary", C.AUTH_STATE_WORD.missing_binary], ["unreachable", "Unreachable"]]) {
+    assert.equal(hover(3, state), `${word}: Chrome, Brave and Edge`);
+    assert.equal(hover(5, state), `${word}: 5 browsers`);
+  }
+  // Every other integration's are still counted past two.
+  const gh = ["A", "B", "C"].map((n) => prof("github", n, n, "nod_mac", { auth_state: "unchecked" }));
+  assert.equal(C.health(C.entryOf(CAT, "github"), conn("github", "nod_mac"), gh, [MAC], 0).why, "3 profiles");
+});
+
+test("Disconnect says what every browser left behind, and who is still connected where it stopped part way", () => {
+  const away = (names) => ({ names, one: true, left: " Its sign-in is still on Mac Studio, which is not connected." });
+  const unsure = (names) => ({ names, one: true, left: ` Pill could not confirm its sign-in was removed from Mac Studio.` });
+  const clean = (names) => ({ names, one: true, left: "" });
+  assert.equal(BD.leftAcross([clean("Chrome"), clean("Dia")]), "");
+  assert.equal(BD.leftAcross([away("Dia")]), away("Dia").left, "alone, its own sentence");
+  assert.equal(BD.leftAcross([away("Chrome"), unsure("Dia")]), " Chrome's sign-in is still on Mac Studio, which is not connected. Pill could not confirm Dia's sign-in was removed from Mac Studio.");
+  const many = { names: "Chrome and Brave", one: false, left: " A sign-in is still on a machine that is not connected." };
+  assert.equal(BD.leftAcross([many, { ...many, names: "Dia" }]), many.left, "the same sentence once");
+  // How things stand, then why alone, and the press that finishes it.
+  assert.deepEqual(BD.stoppedSays([clean("Chrome")], "Dia", ""), { lead: "Chrome is disconnected. Dia is still connected.", why: "Dia did not disconnect.", ok: "Disconnect Dia" });
+  assert.deepEqual(BD.stoppedSays([away("Chrome")], "Dia", "Mac Studio is away"), { lead: "Chrome is disconnected. Dia is still connected. Chrome's sign-in is still on Mac Studio, which is not connected.", why: "Mac Studio is away.", ok: "Disconnect Dia" });
+  assert.equal(BD.stoppedSays([{ ...clean("Chrome and Brave"), one: false }], "Dia", "").lead, "Chrome and Brave are disconnected. Dia is still connected.");
+  // Your Browser with none paired yet went first: there is no browser to say is gone.
+  assert.equal(BD.stoppedSays([{ names: "", one: false, left: "" }], "Dia", "").lead, "Dia is still connected.");
+});
+
+test("a browser's name is said as it is, whatever is in it", () => {
+  for (const name of ["Cash$", "$&", "$'", "$1"]) {
+    const gone = { names: name, one: true, left: " Its sign-in is still on Mac Studio, which is not connected." };
+    assert.equal(BD.leftAcross([gone], true), ` ${name}'s sign-in is still on Mac Studio, which is not connected.`);
+  }
+});
+
+test("Disconnect before the press says what it will do, and always names something", () => {
+  assert.equal(BD.disconnectSays("Dia", "Mac Studio and MacBook", false), "This disconnects Dia on Mac Studio and MacBook, and stops any work agents have open there.");
+  assert.equal(BD.disconnectSays("Chrome and Dia", "Mac Studio", true), "This disconnects Chrome and Dia on Mac Studio, and stops any work agents have open there. The extension stays in each browser until you remove it there.");
+  assert.match(BD.disconnectSays("", "this machine", true), /^This disconnects other browsers on this machine, /, "nothing paired and no Dia");
+});
+
+test("Your Browser with none paired yet is \"Other browsers\" on its Runs on, small inside a sentence", () => {
+  assert.match(source(`${DIR}/BrowserDetail.tsx`), /as=\{browsersSay\(\[s\(\)\]\) \|\| OTHER_BROWSERS\}/);
+  assert.match(source(`${DIR}/Detail.tsx`), /title=\{`Let other machines use \$\{browsersIn\(props\.as\)\}\?`\}/);
+  assert.deepEqual([C.OTHER_BROWSERS, C.browsersIn(C.OTHER_BROWSERS), C.browsersIn("Chrome and Brave")], ["Other browsers", "other browsers", "Chrome and Brave"]);
+});
+
+test("Dia's consent says what its manifest does: change one, and the other is read again", async () => {
+  const X = await loadTsx(`${DIR}/ExtensionPairSetup`, { "./catalog": C, "./browserPick": B });
+  const S = await loadTsx(`${DIR}/SetupSheet`, { "./catalog": C, "./browserPick": B, "./ExtensionPairSetup": X });
+  const m = BUNDLED_MANIFESTS.find((x) => x.id === "dev.pill.dia");
+  const debug = m.tips.find((t) => t.title === "Debug mode").text;
+  const levels = m.tips.find((t) => t.title === "What each level can do").text;
+  const first = YB.setup.extension_pair.trust_disclosure[0];
+  const std = S.diaConsent({ first, machine: "Mac Studio", standard: true });
+  const ro = S.diaConsent({ first, machine: "Mac Studio", standard: false });
+  assert.match(std[0], /^Agents work in your own Dia on Mac Studio, signed in as you\./);
+  // Each claim, in the manifest's words and in the sheet's.
+  assert.match(m.about, /work in a background Dia window of their own/);
+  assert.match(m.about, /your own windows and tabs stay untouched/);
+  assert.match(debug, /Standard action then quits and reopens Dia in debug mode/);
+  assert.match(debug, /your tabs come back/);
+  assert.match(debug, /any program on this Mac can reach your signed-in profiles/);
+  assert.match(levels, /Read-only [^.]*never opens, quits or restarts Dia/);
+  assert.deepEqual(std.slice(1), ["They work in a background window of their own.", "Standard can quit and reopen Dia in debug mode; your tabs come back. While that is on, any program on Mac Studio can reach your Dia sign-ins."]);
+  assert.deepEqual(ro.slice(1), ["They work in a background window of their own, so your windows and tabs stay untouched."]);
+  assert.doesNotMatch([...std, ...ro].join(" "), /this Mac/);
+});
+
+test("Dia's profile page says Dia by one name, however its row was named", () => {
+  const page = source(`${DIR}/Profile.tsx`);
+  assert.match(page, /const name = p \? shownProfileName\(entry\(\)!\.id, p\) : "";\s*return p && name !== p\.name \? \{ \.\.\.p, name \} : p;/);
+});
+
 test("access across both: one level said once; at two levels, which browser has which; Dia before profiles counts as Dia (M3)", () => {
   const [yb, dia] = sidesOf();
   const home = { kind: "home" };
   const pol = (integration, o) => ({ place: home, integration_id: integration, ...o });
   const every = pol("your-browser", { all_profiles: true, max_capability_tier: "standard" });
-  assert.equal(C.accessAcross([{ policy: every, profiles: yb.ps }, { policy: pol("dia", { all_profiles: true, max_capability_tier: "standard" }), profiles: dia.ps }]), "Every profile, standard");
-  assert.equal(C.accessAcross([{ policy: every, profiles: yb.ps }, { policy: undefined, profiles: dia.ps }]), "Chrome and Brave, standard", "Dia, added after, has none");
+  assert.equal(C.accessAcross([{ e: YB, policy: every, profiles: yb.ps }, { e: DIA, policy: pol("dia", { all_profiles: true, max_capability_tier: "standard" }), profiles: dia.ps }]), "Every profile, standard");
+  assert.equal(C.accessAcross([{ e: YB, policy: every, profiles: yb.ps }, { e: DIA, policy: undefined, profiles: dia.ps }]), "Chrome and Brave, standard", "Dia, added after, has none");
   const diaRo = pol("dia", { all_profiles: false, max_capability_tier: "read_only", profiles: [{ profile: "d1", max_capability_tier: "read_only" }] });
-  assert.equal(C.accessAcross([{ policy: every, profiles: yb.ps }, { policy: diaRo, profiles: dia.ps }]), "Chrome and Brave, standard; Dia, read-only");
-  assert.doesNotMatch(C.accessAcross([{ policy: every, profiles: yb.ps }, { policy: diaRo, profiles: dia.ps }]), /·/, "no mid-dot");
-  assert.equal(C.accessAcross([{ policy: undefined, profiles: yb.ps }, { policy: undefined, profiles: dia.ps }]), "No access");
-  assert.equal(C.accessAcross([{ policy: undefined, profiles: yb.ps }, { policy: pol("dia", { all_profiles: true, max_capability_tier: "read_only" }), profiles: [] }]), "Dia, read-only", "a Dia with no profile row");
+  assert.equal(C.accessAcross([{ e: YB, policy: every, profiles: yb.ps }, { e: DIA, policy: diaRo, profiles: dia.ps }]), "Chrome and Brave, standard; Dia, read-only");
+  assert.doesNotMatch(C.accessAcross([{ e: YB, policy: every, profiles: yb.ps }, { e: DIA, policy: diaRo, profiles: dia.ps }]), /·/, "no mid-dot");
+  assert.equal(C.accessAcross([{ e: YB, policy: undefined, profiles: yb.ps }, { e: DIA, policy: undefined, profiles: dia.ps }]), "No access");
+  assert.equal(C.accessAcross([{ e: YB, policy: undefined, profiles: yb.ps }, { e: DIA, policy: pol("dia", { all_profiles: true, max_capability_tier: "read_only" }), profiles: [] }]), "Dia, read-only", "a Dia with no profile row");
+  // Your Browser connected with no browser paired yet is the browsers paired later: a capital only where it starts.
+  const bare = { e: YB, policy: every, profiles: [] };
+  assert.equal(C.accessAcross([bare, { e: DIA, policy: undefined, profiles: dia.ps }]), "Other browsers, standard");
+  const diaStd = pol("dia", { all_profiles: false, profiles: [{ profile: "d1", max_capability_tier: "standard" }] });
+  assert.equal(C.accessAcross([bare, { e: DIA, policy: diaStd, profiles: dia.ps }]), "Other browsers and Dia, standard");
+  assert.equal(C.accessAcross([{ e: DIA, policy: diaStd, profiles: dia.ps }, bare]), "Dia and other browsers, standard");
+  assert.equal(C.accessAcross([bare, { e: DIA, policy: diaRo, profiles: dia.ps }]), "Other browsers, standard; Dia, read-only");
+  // Dia on two Macs: said once at one level; at two, how many, as its name alone would not say which has which.
+  const two = [prof("dia", "d1", "Dia", "nod_mac"), prof("dia", "d2", "Dia", "nod_mac2")];
+  assert.equal(C.accessAcross([{ e: YB, policy: undefined, profiles: yb.ps }, { e: DIA, policy: pol("dia", { all_profiles: true, max_capability_tier: "standard" }), profiles: two }]), "Dia, standard");
+  const split = pol("dia", { all_profiles: false, profiles: [{ profile: "d1", max_capability_tier: "standard" }, { profile: "d2", max_capability_tier: "read_only" }] });
+  assert.equal(C.accessAcross([{ e: YB, policy: undefined, profiles: yb.ps }, { e: DIA, policy: split, profiles: two }]), "2 profiles");
+});
+
+test("access to Dia on one of two Macs says which; on both, Dia once: on its page and in a project's row", () => {
+  const MACS = { nod_mac: "Mac Studio", nod_mac2: "MacBook" };
+  const on = (p) => MACS[p.node_id];
+  const profiles = [prof("dia", "d1", "Dia", "nod_mac"), prof("dia", "d2", "Dia", "nod_mac2")];
+  const named = (...of) => ({ place: { kind: "home" }, integration_id: "dia", all_profiles: false, profiles: of.map(([profile, max_capability_tier = "standard"]) => ({ profile, max_capability_tier })) });
+  const page = (policy) => C.accessAcross([{ e: YB, policy: undefined, profiles: sidesOf()[0].ps, on }, { e: DIA, policy, profiles, on }]);
+  const row = (policy) => C.accessSays(policy, profiles, on);
+  for (const says of [page, row]) {
+    assert.equal(says(named(["d1"], ["d2"])), "Dia, standard", "never Dia and Dia");
+    assert.equal(says(named(["d2"])), "Dia on MacBook, standard");
+    assert.equal(says(named()), "No access");
+  }
+  // At two levels each says its own.
+  assert.equal(page(named(["d1"], ["d2", "read_only"])), "Dia on Mac Studio, standard; Dia on MacBook, read-only");
+  // With a browser of Your Browser's beside it, and on the only Mac there is, as before.
+  const chrome = { place: { kind: "home" }, integration_id: "your-browser", all_profiles: false, profiles: [{ profile: "p1", max_capability_tier: "standard" }] };
+  assert.equal(C.accessAcross([{ e: YB, policy: chrome, profiles: sidesOf()[0].ps, on }, { e: DIA, policy: named(["d2"]), profiles, on }]), "Chrome and Dia on MacBook, standard");
+  assert.equal(C.accessSays(named(["d1"]), [profiles[0]], on), "Dia, standard");
 });
 
 test("Access folds as every other integration's does, a place alike only where it is on both backends", async () => {
@@ -409,7 +583,7 @@ test("Access folds as every other integration's does, a place alike only where i
   const every = (max_capability_tier) => ({ all_profiles: true, max_capability_tier });
   const named = (...ids) => ({ all_profiles: false, profiles: ids.map((profile) => ({ profile, max_capability_tier: "standard" })) });
   const at = (i, y, d) => {
-    const parts = [{ policy: y, profiles: yb.ps }, { policy: d, profiles: dia.ps }];
+    const parts = [{ e: YB, policy: y, profiles: yb.ps }, { e: DIA, policy: d, profiles: dia.ps }];
     return { pl: { key: `prj_${i}`, name: `Project ${i}`, place: { kind: "project", project: `prj_${i}` } }, says: C.accessAcross(parts), alike: C.accessKeyAcross(parts) };
   };
   const split = (list) => { const g = accessGroups(list); return [g.apart.map((x) => x.pl.key), g.same.map((x) => x.pl.key), g.says]; };
@@ -425,7 +599,7 @@ test("Access folds as every other integration's does, a place alike only where i
   // Six places: a row each, as before.
   assert.deepEqual(split([0, 1, 2, 3, 4, 5].map((i) => at(i)))[1], []);
   // One backend alone reads as its own page would.
-  for (const p of [undefined, every("read_only"), named("p1")]) assert.equal(C.accessKeyAcross([{ policy: p, profiles: yb.ps }]), C.accessKey(p, yb.ps));
+  for (const p of [undefined, every("read_only"), named("p1")]) assert.equal(C.accessKeyAcross([{ e: YB, policy: p, profiles: yb.ps }]), C.accessKey(p, yb.ps));
 });
 
 test("What runs: Dia's tool is Pill's, its repository's owner never said", () => {
@@ -434,7 +608,7 @@ test("What runs: Dia's tool is Pill's, its repository's owner never said", () =>
   assert.equal(C.byOf({ upstream_repo: "https://github.com/Tencent/BrowserSkill" }), "Tencent");
   assert.equal(C.byOf({ upstream_repo: "https://github.com/constructor/x" }), "constructor", "never a prototype's key");
   assert.equal(C.byOf({}), "");
-  assert.equal(BD.shownName(DIA), "Dia");
+  assert.deepEqual([C.backendName(DIA), C.backendName(YB)], ["Dia", "Your Browser"], "never \"Dia Browser\", never \"Your\"");
 });
 
 test("a machine is named only to a hub whose welcome said `extension_pair_node`, and only once it has said so", () => {
