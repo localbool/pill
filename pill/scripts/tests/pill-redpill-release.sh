@@ -1012,9 +1012,11 @@ done
 windist "$tmp/windist"; winsums "$tmp/windist" http://127.0.0.1:8899
 exits "an app built to look elsewhere for updates is taken for a test" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... and said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899"
-# What a publish would do, were Windows ever let through to one.
+# What a publish would do, were Windows ever let through to one. The sums are
+# out of the folder by then, as a run moves them.
 check_dist_of() { # dry
-  (cd "$tmp" && bash -c '. "$1"; check_windows_dist "$2" 0.1.1-redpill.2 "$2/pill-v0.1.1-redpill.2-windows-x86_64.sums" "$3"' _ "$script" "$tmp/winonly" "$1")
+  mv "$tmp/winonly/pill-v0.1.1-redpill.2-windows-x86_64.sums" "$tmp/winonly.sums" 2>/dev/null
+  (cd "$tmp" && bash -c '. "$1"; check_windows_dist "$2" 0.1.1-redpill.2 "$2.sums" "$3"' _ "$script" "$tmp/winonly" "$1")
 }
 rm -rf "$tmp/winonly"; mkdir "$tmp/winonly"
 cp "$tmp/windist/"*-windows-x86_64.tar.gz "$tmp/windist/"*-windows-x86_64.exe "$tmp/winonly/"
