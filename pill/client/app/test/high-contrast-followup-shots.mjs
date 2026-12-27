@@ -8,7 +8,9 @@
 //   CHROME=… node test/high-contrast-followup-shots.mjs <folder> [<an older build's dist>]
 //
 // With an older build each scene is also taken `-before`, in the same page with that build's stylesheets in place of its
-// own, and with no forced colors the two must be the same picture byte for byte: a difference is a failure (exit 1).
+// own, and with no forced colors the two must be the same picture byte for byte: a difference is a failure (exit 1). One
+// pixel by one step of 255 is said and let by: Chrome rounds one of the sidebar's either way each time a sheet is put in
+// force, one with the same words too.
 
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -196,7 +198,7 @@ export async function accent(app, value) {
 }
 
 /** The app's own build beside an older one's stylesheets: one folder to serve, and which sheet stands for which. */
-function beside(older) {
+export function beside(older) {
   const dist = join(mkdtempSync(join(tmpdir(), "pill-hc-")), "dist");
   cpSync(resolve(dirname(fileURLToPath(import.meta.url)), "../dist"), dist, { recursive: true });
   const css = (d) => readdirSync(join(d, "assets")).filter((n) => n.endsWith(".css"));
@@ -206,24 +208,47 @@ function beside(older) {
   for (const n of now.filter((x) => !was.includes(x))) {
     const from = was.filter((x) => !now.includes(x) && stem(x) === stem(n));
     if (from.length !== 1) throw new Error(`${n}: ${from.length} older sheets of its name`);
-    cpSync(join(older, "assets", from[0]), join(dist, "assets", `was-${from[0]}`));
-    swap[n] = `was-${from[0]}`;
+    cpSync(join(older, "assets", from[0]), join(dist, "assets", from[0]));
+    swap[n] = from[0];
   }
   return { dist, swap };
 }
-/** The page drawn by the older sheets (`true`) or its own again; how many were changed. */
-const dress = (app, swap, old) => app.run(`(async () => {
-  const swap = ${J(swap)}, back = Object.fromEntries(Object.entries(swap).map(([a, b]) => [b, a])), by = ${old} ? swap : back;
-  let n = 0;
-  for (const l of [...document.querySelectorAll('link[rel=stylesheet]')]) {
-    const name = l.href.split('/').pop(), to = by[name];
-    if (!to) continue;
-    const next = l.cloneNode(); next.href = l.href.replace(name, to); next.removeAttribute('integrity');
-    await new Promise((ok, no) => { next.onload = ok; next.onerror = () => no(new Error(to)); l.after(next); });
-    l.remove(); n++;
-  }
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+/**
+ * The page drawn by the older sheets (`true`) or its own again. Both stand on the page side by side, one of the two in
+ * force: a sheet taken away is put back by the loader of the next script that needs it (Vite's), and one that comes late
+ * (chunks.ts) is held to the same. Throws unless every sheet that differs is as asked; answers how many do.
+ */
+export async function dress(app, swap, old) {
+  const n = await app.run(`(async () => {
+    const swap = ${J(swap)}, name = (l) => l.href.split('/').pop(), links = () => [...document.querySelectorAll('link[rel=stylesheet]')];
+    const pair = (l) => {
+      if (l.hcOlder || !swap[name(l)]) return null;
+      const was = l.hcOlder = l.cloneNode(); was.href = l.href.replace(name(l), swap[name(l)]); was.removeAttribute('integrity'); was.media = 'not all';
+      return new Promise((ok, no) => { was.onload = ok; was.onerror = () => no(new Error(swap[name(l)])); l.after(was); });
+    };
+    const wear = () => { for (const l of links()) if (l.hcOlder) { l.media = globalThis.hcOld ? 'not all' : 'all'; l.hcOlder.media = globalThis.hcOld ? 'all' : 'not all'; } };
+    globalThis.hcOld = ${!!old};
+    globalThis.hcSeen ??= new MutationObserver(() => { for (const l of links()) pair(l); wear(); });
+    globalThis.hcSeen.observe(document.head, { childList: true });
+    await Promise.all(links().map(pair));
+    wear();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return links().filter((l) => l.hcOlder).length;
+  })()`);
+  await wait(500);
+  const wrong = await app.run(`(() => { const swap = ${J(swap)}, now = Object.keys(swap), was = Object.values(swap); return [...document.styleSheets].filter((s) => s.href).map((s) => [s.href.split('/').pop(), s.media.mediaText !== 'not all']).filter(([n, on]) => (now.includes(n) && on === ${!!old}) || (was.includes(n) && on !== ${!!old})).map(([n]) => n); })()`);
+  if (!n || wrong.length) throw new Error(`the ${old ? "older" : "newer"} sheets are not the ones in force: ${n} differ, wrong: ${J(wrong)}`);
   return n;
+}
+
+/** How two pictures differ: how many pixels, by how many steps at most, and the first of them. */
+const apart = (app, a, b) => app.run(`(async () => {
+  const read = async (d) => { const img = await createImageBitmap(new Blob([Uint8Array.from(atob(d), (c) => c.charCodeAt(0))], { type: 'image/png' })), c = new OffscreenCanvas(img.width, img.height).getContext('2d'); c.drawImage(img, 0, 0); return c.getImageData(0, 0, img.width, img.height); };
+  const [x, y] = await Promise.all([read(${J(a.toString("base64"))}), read(${J(b.toString("base64"))})]);
+  if (x.width !== y.width || x.height !== y.height) return { pixels: Infinity, steps: 255, at: null };
+  const out = { pixels: 0, steps: 0, at: null };
+  for (let i = 0; i < x.data.length; i += 4) { const d = Math.max(...[0, 1, 2].map((k) => Math.abs(x.data[i + k] - y.data[i + k]))); if (d) { out.pixels++; out.steps = Math.max(out.steps, d); out.at ??= [(i / 4) % x.width, Math.floor(i / 4 / x.width)]; } }
+  return out;
 })()`);
 
 async function main() {
@@ -232,7 +257,7 @@ async function main() {
   const { dist, swap } = process.argv[3] ? beside(resolve(process.argv[3])) : { dist: "", swap: null };
   if (swap) console.log(`older sheets: ${J(swap)}`);
   const failed = [];
-  let taken = 0, same = 0;
+  let taken = 0, same = 0, rounded = 0;
   await Promise.all(VIEWS.filter((v) => (process.env.VIEWS ?? v.view).split(",").includes(v.view)).map(async (v) => {
     const app = await openFollowup({ width: v.width, height: v.height, hover: !v.finger, dist });
     const phone = v.view === "phone";
@@ -240,6 +265,7 @@ async function main() {
       await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       const mine = followups(app), older = { ...scenes(app.ids), ...places(app.ids) };
       const list = [mine.find(), mine.small(), mine.wiki(), mine.jump(), mine.outcome(), mine.task(), mine.taskFind(), mine.screenshots(), mine.enlarged(), ...["tabs", "access", "senders", "search", "role"].map((k) => older[k](phone, v.finger))];
+      const MINE = 9;
       const png = async () => Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64");
       for (const mode of MODES)
         for (const forced of [true, false])
@@ -253,31 +279,33 @@ async function main() {
               else await app.run(`(document.activeElement?.blur(), true)`);
               await wait(400);
               if (forced) {
+                let before = null;
                 // The older one first, so both are drawn afresh by sheets just put in.
                 if (swap) {
-                  if (!(await dress(app, swap, true))) throw new Error("no older sheet took");
-                  await wait(500);
-                  writeFileSync(join(out, `${name}-before.png`), await png());
+                  await dress(app, swap, true);
+                  before = await png();
+                  writeFileSync(join(out, `${name}-before.png`), before);
                   await dress(app, swap, false);
-                  await wait(500);
                 }
-                writeFileSync(join(out, `${name}.png`), await png());
+                const after = await png();
+                writeFileSync(join(out, `${name}.png`), after);
                 taken++;
+                // What this wave changed looks changed: else the two are one build's.
+                if (before?.equals(after) && list.indexOf(scene) < MINE && (v.view === "tablet" || !/^(?:outcome|task)$/.test(scene.name))) throw new Error("before and after are the same picture");
               } else if (swap) {
                 // Three pairs at most: a clock or a working thread's mark may move between two pictures.
-                let equal = false, tries = 0;
+                let equal = false, tries = 0, by = null;
                 for (; tries < 6 && !equal; tries++) {
                   const now = await png();
-                  if (!(await dress(app, swap, true))) throw new Error("no older sheet took");
-                  await wait(500);
+                  await dress(app, swap, true);
                   const was = await png();
                   await dress(app, swap, false);
-                  await wait(500);
                   equal = now.equals(was);
+                  if (!equal && tries === 5) equal = (by = await apart(app, now, was)).pixels === 1 && by.steps === 1;
                   if (tries === 0 || equal) (writeFileSync(join(out, `${name}.png`), now), equal || writeFileSync(join(out, `${name}-was.png`), was));
                 }
-                console.log(`${equal ? "same" : "DIFFERS"} ${name} (pair ${tries})`);
-                if (equal) same++;
+                console.log(`${!equal ? "DIFFERS" : by ? "ROUNDED" : "same"} ${name} (pair ${tries})${by ? ` ${J(by)}` : ""}`);
+                if (equal) (same++, by && rounded++);
                 else failed.push(`${name}: not the same picture with no forced colors`);
               }
             } catch (e) {
@@ -289,7 +317,7 @@ async function main() {
       await app.close();
     }
   }));
-  console.log(`high contrast follow-up shots: ${taken} in ${out}, ${same} normal ones the same byte for byte, ${failed.length} failed`);
+  console.log(`high contrast follow-up shots: ${taken} in ${out}, ${same - rounded} normal ones the same byte for byte, ${rounded} but for one pixel by one step, ${failed.length} failed`);
   for (const m of failed) console.log(`FAIL ${m}`);
   writeFileSync(join(out, "result.json"), J({ taken, same, failed }));
   process.exit(failed.length ? 1 : 0);
