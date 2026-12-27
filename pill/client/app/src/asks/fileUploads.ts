@@ -8,7 +8,7 @@
 // (they land in `Held.noteFiles`, counted in `Held.noteUploading`), so neither ever takes the other's place.
 
 import { createSignal } from "solid-js";
-import { lineTakesBytes, mayCrossRelay, send } from "../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { plainReason } from "../attach/format";
 import { UploadStopped, inTurn, uploadFile } from "../attach/transfer";
@@ -120,6 +120,7 @@ function run(key: number, several: boolean): void {
       direct: directUpload(),
       pipelined: hubPipelinesUploads,
       fragment: relayFragment,
+      slow: isSlowRelay,
       onProgress: (sent) => {
         if (!stop.signal.aborted) change(key, { loaded: sent });
       },

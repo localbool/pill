@@ -8,7 +8,7 @@
 
 import { UploadStopped, inTurn, uploadFile } from "../attach/transfer";
 import type { Answer, DirectUpload, Send } from "../attach/transfer";
-import { lineTakesBytes, mayCrossRelay, send } from "../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { altFrom, cleanFilename, imageProblem, uploadRefusal, uploadedAsset } from "./editing";
 import { wikiOfKey } from "../md/imageRef";
@@ -39,6 +39,8 @@ export interface Via {
   pipelined: () => boolean;
   /** The fragment the line's relay agreed (0: not known), so a 512 KiB pill.link keeps more pieces on their way. */
   fragment: () => number;
+  /** Whether it is a slow line through a relay: small pieces, two at a time. */
+  slow: () => boolean;
   direct: () => DirectUpload | undefined;
   run: <T>(task: () => Promise<T>) => Promise<T>;
 }
@@ -49,6 +51,7 @@ const live: Via = {
   binary: lineTakesBytes,
   pipelined: hubPipelinesUploads,
   fragment: relayFragment,
+  slow: isSlowRelay,
   direct: directUpload,
   run: inTurn,
 };
@@ -82,6 +85,7 @@ export async function uploadWikiImage(wiki: string, file: File, filename = file.
           binary: via.binary,
           pipelined: via.pipelined,
           fragment: via.fragment,
+          slow: via.slow,
           direct: via.direct(),
         }),
       )

@@ -50,7 +50,7 @@ function fakeUploads() {
 }
 
 const STUBS = {
-  "../sync": "const lineTakesBytes = () => false, mayCrossRelay = () => false, send = () => ({ answer: Promise.resolve({ ok: true }) });",
+  "../sync": "const lineTakesBytes = () => false, mayCrossRelay = () => false, isSlowRelay = () => false, send = () => ({ answer: Promise.resolve({ ok: true }) });",
   "../files/stream": "const directUpload = () => ({ origin: null, ticket: async () => null }), hubPipelinesUploads = () => false, relayFragment = () => 0;",
   "../attach/format": "const plainReason = (r, f) => (typeof r === 'string' && r ? r : f);",
   "../attach/transfer":

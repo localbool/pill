@@ -7,7 +7,7 @@
 // (a thread can run on any paired machine), else wherever the hub finds it.
 
 import type { Row } from "@pill/sync";
-import { lineTakesBytes, lineTakesFileBytes, pairedRelay, read, the } from "../sync";
+import { isSlowRelay, lineTakesBytes, lineTakesFileBytes, pairedRelay, read, the } from "../sync";
 import { threadOrFetched } from "../paging";
 import { go, onLeave, place } from "../route";
 import { dismissToast, toast } from "../kit/Toast";
@@ -27,8 +27,10 @@ import {
   RELAY_READS_AHEAD_BINARY,
   RELAY_READ_BYTES,
   RELAY_READ_BYTES_BINARY,
+  RELAY_SLOW_CONCURRENCY,
   ReadStopped,
   bytesOfBase64,
+  pieceBytes,
   readKeptPieces,
 } from "../attach/transfer";
 import { WIDEST_FRAGMENT } from "../../../sync/src/pace.js";
@@ -90,6 +92,15 @@ function takesFileBytes(): boolean {
   }
 }
 
+/** Whether it is a slow line through a relay (`isSlowRelay`): small pieces, two at a time; false before the app has a line. */
+function slowLine(): boolean {
+  try {
+    return isSlowRelay();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * One piece of a machine's file read through a pill.link relay on a line that carries its pieces as they are (`binary_files`):
  * 510 KiB, one whole answer in the relay's sealed fragments (`attach/transfer.ts` `RELAY_READ_BYTES_BINARY`,
@@ -100,10 +111,12 @@ export const RELAY_PIECE_BYTES = RELAY_READ_BYTES_BINARY;
 /**
  * One piece of a machine's file read over the line: `PIECE` straight to the hub; through a relay `RELAY_PIECE_BYTES`
  * on a `binary_files` line through a wide relay (`relayWide`, or one that agreed 512 KiB fragments), else `RELAY_READ_BYTES`
- * (a piece in base64 is a third larger, and an older relay's 16 KiB fragments carry a large answer slowly to a phone).
+ * (a piece in base64 is a third larger, and an older relay's 16 KiB fragments carry a large answer slowly to a phone);
+ * on a slow line `RELAY_SLOW_CHUNK_BYTES`.
  */
 function pieceNow(): number {
   if (!viaRelay()) return PIECE;
+  if (slowLine()) return pieceBytes(true, takesFileBytes(), true);
   return takesFileBytes() && (relayWide() || relayFragmentNow() >= WIDEST_FRAGMENT) ? RELAY_PIECE_BYTES : Math.min(PIECE, RELAY_READ_BYTES);
 }
 
@@ -111,10 +124,11 @@ function pieceNow(): number {
  * How many pieces of a machine's file are on their way at once once its size is known, as `readKeptPieces` reads a
  * kept one: through a relay that agreed 512 KiB fragments on a binary line `RELAY_READS_AHEAD_512`, one more as each
  * is taken up to `RELAY_READS_AHEAD_512_MOST`; through another wide one `RELAY_READS_AHEAD_BINARY`; a narrow one
- * `NARROW_RELAY_READS_AHEAD`; straight to the hub `READS_AHEAD`. `taken`: pieces in so far.
+ * `NARROW_RELAY_READS_AHEAD`, a slow line `RELAY_SLOW_CONCURRENCY`; straight to the hub `READS_AHEAD`. `taken`: pieces in so far.
  */
 function piecesAhead(taken: number): number {
   if (!viaRelay()) return READS_AHEAD;
+  if (slowLine()) return RELAY_SLOW_CONCURRENCY;
   if (takesFileBytes() && relayFragmentNow() >= WIDEST_FRAGMENT) return Math.min(RELAY_READS_AHEAD_512_MOST, RELAY_READS_AHEAD_512 + taken);
   if (!relayWide()) return NARROW_RELAY_READS_AHEAD;
   return RELAY_READS_AHEAD_BINARY;
@@ -703,7 +717,7 @@ function relayWide(): boolean {
  * `readKeptPieces` takes them.
  */
 export function readKept(thread: string | null, id: string, opts: { more?: (head: KeptHead) => boolean; stopped?: () => boolean; probeLength?: number; onProgress?: OnProgress } = {}): Promise<KeptRead> {
-  return readKeptPieces((args) => read("attachment.file", args), { attachment: id, ...(thread ? { thread } : {}) }, { ...opts, relay: viaRelay, wide: relayWide, binary: takesBytes, fragment: relayFragment });
+  return readKeptPieces((args) => read("attachment.file", args), { attachment: id, ...(thread ? { thread } : {}) }, { ...opts, relay: viaRelay, wide: relayWide, binary: takesBytes, fragment: relayFragment, slow: slowLine });
 }
 
 /**

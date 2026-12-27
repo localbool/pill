@@ -438,7 +438,7 @@ test("P2-R1: loopback origin matches pageOrigin, and a LAN line with a tailnet r
   assert.equal(N.isStageStreamUrl(`http://127.0.0.1:9999/files/stream/${t}`, "http://127.0.0.1:7420"), false, "another loopback port is refused");
   // Load hubBridge's streamOrigin + stagesForDrag directly against a LAN route + tailnet route.
   const hb = await load("deliverables/hubBridge", {
-    "../sync": "const lineTakesBytes = () => false, link = () => 1, mayCrossRelay = () => true, read = async () => ({}), send = () => ({ answer: Promise.reject(new Error('no line')) }), status = () => ({}), the = () => ({});",
+    "../sync": "const lineTakesBytes = () => false, link = () => 1, mayCrossRelay = () => true, isSlowRelay = () => false, read = async () => ({}), send = () => ({ answer: Promise.reject(new Error('no line')) }), status = () => ({}), the = () => ({});",
     "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload')); class ReadStopped extends Error {}",
     "../files/threadFile": "const readKept = async () => ({ blob: new Blob(['kept']) }), readWholeBlob = async () => ({ blob: new Blob(['node']) });",
     "../md/imageRef": "const SVG_MOST = 4 << 20;",

@@ -118,7 +118,7 @@ test("files held: an edit, kept through a rewrite, and every preview revoked onc
 // the part holds as last written, never a value the signal has not settled yet.
 test("an upload landing after a rewrite keeps the rewrite said and expect_rev at the revision read before", async () => {
   const [H, U, E] = await loadMany(["asks/held", "asks/fileUploads", "asks/expect"], {
-    "../sync": 'const the = () => { throw new Error("no engine in a unit test"); }; const mayCrossRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };',
+    "../sync": 'const the = () => { throw new Error("no engine in a unit test"); }; const mayCrossRelay = () => false; const isSlowRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };',
     "../attach/format": "const plainReason = (_r, fallback) => fallback;",
     "../attach/transfer":
       'class UploadStopped extends Error {} const inTurn = (f) => f(); const uploadFile = (_send, _file, name, mime) => new Promise((ok, no) => { globalThis.__ups.push({ name, ok: () => ok({ id: `att_${name}`, name, mime }), no }); });',
@@ -179,7 +179,7 @@ test("an upload landing after a rewrite keeps the rewrite said and expect_rev at
 // The 24-file cap, said in words that count: one left out, several, and none room for any.
 test("a part that takes several says how many files of a pick weren't added", async () => {
   const [U, H] = await loadMany(["asks/fileUploads", "asks/held"], {
-    "../sync": 'const the = () => { throw new Error("no engine in a unit test"); }; const mayCrossRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };',
+    "../sync": 'const the = () => { throw new Error("no engine in a unit test"); }; const mayCrossRelay = () => false; const isSlowRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };',
     "../attach/format": "const plainReason = (_r, fallback) => fallback;",
     "../attach/transfer": "class UploadStopped extends Error {} const inTurn = (f) => f(); const uploadFile = () => new Promise(() => {});",
   });
@@ -264,7 +264,7 @@ test("a rewrite while the part is drawn nowhere: the row loses its tick and a se
 
 test("a file part rewritten while drawn nowhere and its upload going: landed, the row has no tick and a send is refused", async () => {
   const [H, U, E, R] = await loadMany(["asks/held", "asks/fileUploads", "asks/expect", "asks/rowAnswer"], {
-    "../sync": copyStub(' const mayCrossRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };'),
+    "../sync": copyStub(' const mayCrossRelay = () => false; const isSlowRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };'),
     "../attach/format": "const plainReason = (_r, fallback) => fallback;",
     "../attach/transfer":
       'class UploadStopped extends Error {} const inTurn = (f) => f(); const uploadFile = (_send, _file, name, mime) => new Promise((ok, no) => { globalThis.__ups.push({ name, ok: () => ok({ id: `att_${name}`, name, mime }), no }); });',

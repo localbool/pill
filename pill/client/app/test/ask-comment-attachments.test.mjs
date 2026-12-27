@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { load, loadMany } from "./ts.mjs";
 
 const STUBS = {
-  "../sync": 'const the = () => { throw new Error("no engine in a unit test"); }; const mayCrossRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };',
+  "../sync": 'const the = () => { throw new Error("no engine in a unit test"); }; const mayCrossRelay = () => false; const isSlowRelay = () => false; const lineTakesBytes = () => false; const send = () => { throw new Error("no hub"); };',
   "../attach/format": "const plainReason = (_r, fallback) => fallback;",
   "../attach/transfer":
     'class UploadStopped extends Error {} const inTurn = (f) => f(); const uploadFile = (_send, _file, name, mime, o) => new Promise((ok, no) => { globalThis.__ups.push({ name, o, ok: () => ok({ id: `att_${name}`, name, mime }), no }); });',

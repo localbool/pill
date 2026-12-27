@@ -38,7 +38,7 @@ const C = await load("thread/DeliverableCard", {
   "../deliverables/DeliverableSignatureBadge": "const SignatureToken = () => null, useSignature = () => () => null;",
 });
 const B = await load("deliverables/hubBridge", {
-  "../sync": "const read = (...a) => globalThis.__dlp.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({}); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const the = () => null;",
+  "../sync": "const read = (...a) => globalThis.__dlp.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({}); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const isSlowRelay = () => false; const the = () => null;",
   "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload')); class ReadStopped extends Error {}",
   "../md/imageRef": "const SVG_MOST = 4 << 20;",
   "../files/threadFile": "const readKept = async () => { throw new Error('none'); }; const readWholeBlob = async () => { throw new Error('none'); };",

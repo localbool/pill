@@ -118,6 +118,12 @@ test("the ways go to the sync client in the person's order, those on; one moved,
   assert.equal(hc.racesWays(c), false);
 });
 
+test("how a slow line is spared is kept as `on` or `off` alone; anything else is as if never set", () => {
+  const base = { url: "wss://hub.example.com/", token: "pd_t" };
+  for (const v of ["on", "off"]) assert.equal(hc.migrate({ ...base, lowBandwidth: v }).lowBandwidth, v);
+  for (const v of [undefined, "auto", "ON", true, null, 1]) assert.equal("lowBandwidth" in hc.migrate({ ...base, lowBandwidth: v }), false, String(v));
+});
+
 test("racesWays: a plain way to another machine goes through /e2e once the hub's key is kept and the page can do the handshake", () => {
   const tailnet = hc.migrate({ url: "ws://100.64.0.10:7420/", token: "pd_t" });
   const keyed = { ...tailnet, keys: { e2e: E2E } };
@@ -278,6 +284,29 @@ test("the engine starts with the ways in order, the pin, the keys and the copy's
   assert.equal(relayed.sync.pairedRelay(), true);
   assert.deepEqual(relayed.e.opts.relay, { relayUrl: "https://pill.link", hubKey: E2E });
   assert.equal(relayed.sync.mayCrossRelay(), true);
+  // What this device set of a slow line is told to the engine: as it starts, unless `auto`, and as it is set.
+  assert.deepEqual(relayed.e.calls, []);
+  // It is kept with the ways, so another tab takes it too; a change to anything else tells the engine nothing of it.
+  const on = { ...twoWays(), lowBandwidth: "on" };
+  const store2 = storage({ "pill.hub": JSON.stringify(on) });
+  const spared = await syncOver(store2);
+  spared.e.pill.setLowBandwidth = (m) => spared.e.calls.push(["setLowBandwidth", m]);
+  await spared.sync.start(on, null);
+  assert.deepEqual([spared.sync.lowBandwidthMode(), spared.sync.isSlowRelay()], ["on", true]);
+  const set = (mode) => {
+    const out = spared.sync.setLowBandwidthMode(mode);
+    flush();
+    return ["c" in out, JSON.parse(store2.getItem("pill.hub")).lowBandwidth, spared.sync.lowBandwidthMode(), spared.sync.isSlowRelay()];
+  };
+  assert.deepEqual(set("off"), [true, "off", "off", false]);
+  assert.deepEqual(set("off"), [true, "off", "off", false]);
+  assert.deepEqual(set("auto"), [true, undefined, "auto", false]);
+  spared.otherTab({ ...twoWays(), lowBandwidth: "on" });
+  assert.equal(spared.sync.isSlowRelay(), true, "set in another tab");
+  assert.deepEqual(spared.e.calls.map((c) => c[1]), ["on", "off", "auto", "on"]);
+  assert.ok(spared.e.calls.every((c) => c[0] === "setLowBandwidth"));
+  spared.otherTab(null);
+  assert.ok("why" in spared.sync.setLowBandwidthMode("off"), "signed out in another tab: refused");
   const older = await syncOver(storage());
   await older.sync.start("wss://hub.test/", "token", null, { relayUrl: "https://pill.link", hubKey: E2E });
   assert.equal(older.sync.pairedRelay(), true);

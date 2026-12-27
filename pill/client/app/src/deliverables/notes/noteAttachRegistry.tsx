@@ -6,7 +6,7 @@
 
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { lineTakesBytes, mayCrossRelay, send, useRow } from "../../sync";
+import { isSlowRelay, lineTakesBytes, mayCrossRelay, send, useRow } from "../../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../../files/stream";
 import { plainReason } from "../../attach/format";
 import { inTurn, uploadFile } from "../../attach/transfer";
@@ -29,6 +29,7 @@ export const hubUpload: NoteUploader = (file, o) =>
       direct: directUpload(),
       pipelined: hubPipelinesUploads,
       fragment: relayFragment,
+      slow: isSlowRelay,
       onProgress: o.onProgress,
     }),
   );

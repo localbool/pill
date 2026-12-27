@@ -262,6 +262,8 @@ const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export interface PieceOptions {
   /** What it is, where it goes as the browser recorded it. */
   recorded?: Recorded;
+  /** The most one piece carries (`PIECE_MOST`, and never more). */
+  pieceMost?: number;
   /** Whether it was called off: asked before anything more goes. */
   stopped?: () => boolean;
   /** Called off once aborted: as `stopped`, and a hub writing it down already is told to stop. */
@@ -271,12 +273,13 @@ export interface PieceOptions {
 }
 
 /**
- * `size` bytes of audio, read a piece at a time by `read`, sent as recording `id` in pieces of at most `PIECE_MOST`,
+ * `size` bytes of audio, read a piece at a time by `read`, sent as recording `id` in pieces of at most `pieceMost`,
  * each once the last is taken, and written down. A piece that fails calls the recording off on the hub and throws. Once
  * it is called off, nothing more goes and nothing is heard. In turn with the others sent so (`goingUp`).
  */
 export async function sendInPieces(hub: PieceHub, id: string, size: number, read: (from: number, to: number) => Uint8Array | Promise<Uint8Array>, opts: PieceOptions = {}): Promise<Heard> {
   const none: Heard = { ok: true, text: "" };
+  const most = Math.min(PIECE_MOST, Math.max(1, Math.floor(opts.pieceMost ?? PIECE_MOST)));
   const stopped = () => opts.signal?.aborted === true || opts.stopped?.() === true;
   const written = await notWritten.enter();
   try {
@@ -285,10 +288,10 @@ export async function sendInPieces(hub: PieceHub, id: string, size: number, read
       if (stopped()) return none;
       if (!(await beginOnce(hub, id, opts, stopped))) return none;
       try {
-        for (let seq = 0, at = 0; at < size; seq++, at += PIECE_MOST) {
+        for (let seq = 0, at = 0; at < size; seq++, at += most) {
           // Before it is read, as what is read may be gone; and after, as reading takes a while.
           if (stopped()) break;
-          const piece = await read(at, Math.min(size, at + PIECE_MOST));
+          const piece = await read(at, Math.min(size, at + most));
           if (stopped()) break;
           await hub.chunk(id, seq, toBase64(piece));
         }
@@ -711,6 +714,12 @@ export function streamId(random: () => string = () => globalThis.crypto.randomUU
 export function hubTakesStreams(status: unknown): boolean {
   const s = status as { streaming_pcm?: unknown; status?: { streaming_pcm?: unknown } } | null | undefined;
   return (s?.status ?? s)?.streaming_pcm === true;
+}
+
+/** Whether the hub's dictation status says it has `ffmpeg`, which makes a WAV of what a browser records: unsaid, it does not. */
+export function hubConverts(status: unknown): boolean {
+  const s = status as { ffmpeg?: unknown; status?: { ffmpeg?: unknown } } | null | undefined;
+  return (s?.status ?? s)?.ffmpeg === true;
 }
 
 /**

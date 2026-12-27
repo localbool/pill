@@ -9,7 +9,7 @@
 // (`attachment.file` for a file the hub keeps, the node's file read for one on a machine) and held on this device
 // (`localBytes.ts`), so a preview shows wherever the app runs.
 
-import { lineTakesBytes, link, mayCrossRelay, read, send, status, the } from "../sync";
+import { isSlowRelay, lineTakesBytes, link, mayCrossRelay, read, send, status, the } from "../sync";
 import { ReadStopped, uploadFile } from "../attach/transfer";
 import { droppedHere } from "../thread/pending";
 import { readKept, readWholeBlob } from "../files/threadFile";
@@ -20,7 +20,7 @@ import { commandDeliverable, notifyDeliverableChanged } from "./deliverableBus";
 export { deliverableSeen, notifyDeliverableChanged, onDeliverableChanged } from "./deliverableBus";
 import { sha256OfBlob } from "./sha256Stream";
 import { holdLocalFile, holdLocalRange, holdLocalStream } from "./localBytes";
-import { RelayRangeSource, keptBackend, nodeBackend } from "../files/relayRange";
+import { RelayRangeSource, SLOW_RANGE, keptBackend, nodeBackend } from "../files/relayRange";
 import { openRelayStream } from "../files/relayStream";
 import { machineAway } from "./viewGuards";
 import { deliverableRefusalWords } from "./hubWords";
@@ -868,13 +868,13 @@ export function rangeKindOf(mediaType: string | null | undefined, file: ArchiveS
   return null;
 }
 
-/** A file over the line as a range source (`files/relayRange.ts`): read a 510 KiB block at a time, kept a while. */
+/** A file over the line as a range source (`files/relayRange.ts`): read a 510 KiB block at a time (126 KiB on a slow line through a relay, as it is when opened), kept a while. */
 export function rangeSourceOf(src: OverLineSource, mediaType?: string | null): RelayRangeSource {
   const backend =
     src.kind === "kept"
       ? keptBackend((args) => read("attachment.file", args), { attachment: src.attachment, thread: src.thread })
       : nodeBackend((ask) => the().files(ask as never) as Promise<{ piece?: unknown }>, { path: src.path, node: src.node, thread: src.thread });
-  return new RelayRangeSource(backend, { mime: mediaType ?? null });
+  return new RelayRangeSource(backend, { mime: mediaType ?? null, ...(isSlowRelay() && mayCrossRelay() ? SLOW_RANGE : {}) });
 }
 
 /**
@@ -1163,6 +1163,7 @@ export function deliverableSaveSink(
         pipelined: hubPipelinesUploads,
         direct: directUpload(),
         fragment: relayFragment,
+        slow: isSlowRelay,
       });
       // Hashed by the caller already (an editor's save): not read again.
       const sha256 = info.sha256 ?? (await sha256OfBlob(bytes, (done) => info.onProgress?.(0.9 + 0.1 * done)));
