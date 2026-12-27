@@ -466,7 +466,16 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // Colours stay on for tools that check, and nothing waits for a
     // person to type.
-    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env("PILL_JOB", job.as_str()).envs(env);
+    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env("PILL_JOB", job.as_str());
+    // The shell's own libraries are looked for before the command's first
+    // word: never in the folder, whose writer may have put some there.
+    for (var, kept) in pill_git_confine::loader_vars() {
+        match kept {
+            Some(kept) => cmd.env(var, kept),
+            None => cmd.env_remove(var),
+        };
+    }
+    cmd.envs(env);
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = match cmd.spawn() {
@@ -1160,6 +1169,51 @@ mod tests {
         assert_eq!(text(&got, JobStream::Stderr), "oops\n");
         assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(3), stopped: false });
         assert!(!running_ids().contains(&id(1)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whatever the node's own loader variables have of the folder a job is
+    /// in, `sh` loads nothing from it; their absolute entries it is given. The
+    /// test is run again for each, in a process of its own that has them; each
+    /// is first shown to have a plain `sh` there load the planted library.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[tokio::test]
+    async fn a_job_loads_no_library_planted_in_its_folder() {
+        const AGAIN: &str = "PILL_TEST_PLANTED_LIBRARY";
+        const NAME: &str = "jobs::tests::a_job_loads_no_library_planted_in_its_folder";
+        if let Some(dir) = std::env::var_os(AGAIN).map(std::path::PathBuf::from) {
+            let line = "echo \"[${LD_LIBRARY_PATH-none}] [${LD_PRELOAD-none}]\"";
+            let plain = std::process::Command::new("/bin/sh").args(["-c", line]).current_dir(&dir).output().unwrap();
+            assert!(String::from_utf8_lossy(&plain.stderr).contains("libc.so.6"), "the planted library is not looked at as it is: {plain:?}");
+            let seen = Seen::default();
+            spawn(seen.clone(), id(40), line.into(), dir);
+            let got = seen.until_ended().await;
+            assert_eq!(text(&got, JobStream::Stderr), "");
+            assert_eq!(text(&got, JobStream::Stdout), format!("{}\n", std::env::var("PILL_TEST_LEFT").unwrap()));
+            assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(0), stopped: false });
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-job-planted-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for at in ["libc.so.6", "lib/libc.so.6"] {
+            std::fs::write(dir.join(at), "junk").unwrap();
+        }
+        for (var, value, left) in [
+            ("LD_LIBRARY_PATH", "/none:", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", ":/none", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", "/none::/other", "[/none:/other] [none]"),
+            ("LD_LIBRARY_PATH", "/none;", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", "lib:/none", "[/none] [none]"),
+            ("LD_LIBRARY_PATH", ".", "[none] [none]"),
+            ("LD_LIBRARY_PATH", ":", "[none] [none]"),
+            ("LD_PRELOAD", "./libc.so.6", "[none] [none]"),
+        ] {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args([NAME, "--exact", "--nocapture"]).env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
+            let out = again.env(AGAIN, &dir).env("PILL_TEST_LEFT", left).env(var, value).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{var}={value:?}: {said}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

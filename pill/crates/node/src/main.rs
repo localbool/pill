@@ -135,6 +135,10 @@ fn main() -> anyhow::Result<()> {
     if let Some(code) = pill_node::vm::exec::launched() {
         std::process::exit(code);
     }
+    // Whatever is started from here on, in a thread's folder most of all (a
+    // harness, a terminal, git), has its libraries looked for in none of it.
+    // SAFETY: first thing in `main`: no other thread exists yet.
+    unsafe { pill_git_confine::clean_loader_vars() };
     // A coalition worker (`pill_node::coalition`): this signed binary, so the
     // agents it starts keep the node's privacy grants. First, before any
     // logging, store, runtime or other thread: the worker forks agents, and

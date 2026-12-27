@@ -208,8 +208,9 @@ pub fn name_a_pack_of(own: &Path, other: &Path, id: &str) {
     std::fs::write(own.join(".git/objects/pack/multi-pack-index"), file).unwrap();
 }
 
-/// Says a process of a test's own was started by [`with_a_planted_git`], or by
-/// [`with_planted_helpers`] in the folder it names.
+/// Says a process of a test's own was started by [`with_a_planted_git`], by
+/// [`with_planted_helpers`] in the folder it names, or by
+/// `with_a_planted_library` with what it says is left.
 const AGAIN: &str = "PILL_TEST_PLANTED_GIT";
 
 /// A repository with a program named `git` in it, that leaves a mark where it
@@ -272,6 +273,27 @@ pub fn with_a_planted_git(module: &str, test: &str, body: impl FnOnce(&Planted))
     }
     for ahead in ["", ".", "./"] {
         again(module, test, &format!("{ahead}:{}", std::env::var("PATH").unwrap()), |command| command.env(AGAIN, "1"));
+    }
+}
+
+/// Runs `body` with an `LD_LIBRARY_PATH` that has the folder a program is
+/// started in, said each way it may be, and a [`Planted`] repository with a
+/// `libz.so.1` in it that is none: a git that looks there does not start, as is
+/// first shown. `body` is told what a git should be given instead (`none`: no
+/// such variable). (The test is run again for each, as by
+/// [`with_a_planted_git`].)
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn with_a_planted_library(module: &str, test: &str, body: impl FnOnce(&Planted, &str)) {
+    if let Some(left) = std::env::var_os(AGAIN) {
+        let planted = Planted::make();
+        std::fs::write(planted.root.join("libz.so.1"), "junk").unwrap();
+        let plain = Command::new(crate::program()).arg("status").current_dir(&planted.root).output().unwrap();
+        assert!(!plain.status.success() && String::from_utf8_lossy(&plain.stderr).contains("libz.so.1"), "the planted library is not looked at as it is: {plain:?}");
+        body(&planted, left.to_str().unwrap());
+        return;
+    }
+    for (value, left) in [("/none:", "/none"), (":/none", "/none"), ("/none;", "/none"), (".", "none"), (":", "none")] {
+        again(module, test, &std::env::var("PATH").unwrap(), |command| command.env(AGAIN, left).env("LD_LIBRARY_PATH", value));
     }
 }
 

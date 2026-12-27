@@ -206,6 +206,21 @@ async fn replayed(hub: &Hub, id: &str, after_seq: Option<u64>, needle: &str) -> 
     }
 }
 
+/// What the node starts is given its loader variables without an empty or
+/// relative entry: a library would be loaded from the folder it is started in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_looks_for_no_library_in_its_folder() {
+    let scratch = Scratch::new("terminals-loader");
+    let hub = Hub::start().await;
+    let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("LD_LIBRARY_PATH", "/none::/other:."), ("LD_PRELOAD", "./none.so")]);
+    hub.hellos(1, SOON).await;
+    remote_commands(&hub, "settings-term-on", true).await;
+    let opened = session(ask(&hub, |req| HubTerminalFrame::Open { req, cwd: Some("~".into()), cols: 200, rows: 24, shell: Some("/bin/sh".into()) }).await);
+    Keys::new("viewer-a").type_in(&hub, &opened.id, "echo \"said-$((40+2)) [$LD_LIBRARY_PATH] [${LD_PRELOAD-none}] end-$((40+2))\"\r");
+    let text = text_of(&replayed(&hub, &opened.id, None, "end-42").await);
+    assert!(text.contains("said-42 [/none:/other] [none] end-42"), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_shell_on_a_pty_from_open_to_close() {
     let scratch = Scratch::new("terminals");
