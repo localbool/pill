@@ -292,6 +292,7 @@ check "cask, verified: renders" cv_run
 [ ! -s "$tmp/out" ] && ok "  ... with nothing of gh's on stdout" || bad "  ... stdout: $(cat "$tmp/out")"
 grep -qF 'version "1.2.3"' "$cv/out/pill.rb" && grep -qF "sha256 \"$cv_sha\"" "$cv/out/pill.rb" && ok "  ... the manifest's version, the disk image's own SHA-256" || bad "  ... $(cat "$cv/out/pill.rb")"
 cv_calls "the signed manifest first, then the provenance, of its commit" "$cv_verify" "$cv_gh"
+# shellcheck disable=SC2010 # one file, by its own name
 [ "$(ls -A "$cv/out")" = pill.rb ] && ls -l "$cv/out/pill.rb" | grep -q '^-rw-r--r--' && ok "  ... one file, readable, nothing left beside it" || bad "  ... $(ls -lA "$cv/out")"
 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$cv_sha" >"$cv/by-hand.rb"
 cmp -s "$cv/by-hand.rb" "$cv/out/pill.rb" && ok "  ... the same cask as by hand" || bad "  ... another cask than by hand"
