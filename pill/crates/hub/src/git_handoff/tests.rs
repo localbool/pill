@@ -1383,10 +1383,15 @@ fn a_repository_name_with_an_underscore_is_listed_as_itself() {
 
 // ------------------------------------------------- the hub's flows, whole
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 /// Runs git as a person would: its output.
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
+        .args(NO_UPKEEP)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1394,6 +1399,13 @@ fn sh(dir: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A bare repository at `at` to push to. Its own config says it does no
+/// upkeep after a push: git hands the other side none of a push's `-c`.
+fn init_bare(at: &Path) {
+    sh(at.parent().unwrap(), &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+    sh(at, &["config", "receive.autogc", "false"]);
 }
 
 fn commit(repo: &Path, name: &str, body: &str, message: &str) -> String {
@@ -1640,7 +1652,7 @@ async fn the_hubs_flows_publish_fetch_bridge_and_push_a_branch_between_shallow_c
     std::fs::create_dir_all(&work).unwrap();
     // origin at B0, a person's clone to move it on, and depth-1 checkouts.
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -1767,7 +1779,7 @@ async fn a_handoff_on_an_older_base_is_bridged_onto_a_checkout_seeded_as_a_sandb
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -1840,7 +1852,7 @@ async fn a_worker_pushes_its_own_wip_branch_and_no_other_line_of_work_moves_it()
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -1966,7 +1978,7 @@ async fn a_repository_that_set_no_ai_attribution_takes_no_ai_commits_and_others_
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -2069,7 +2081,7 @@ async fn a_keyless_push_says_why_it_had_no_key() {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -2116,7 +2128,7 @@ async fn a_keyless_bridge_fetch_that_fails_says_why_it_had_no_key() {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -2196,7 +2208,7 @@ async fn a_bundle_needing_a_commit_older_than_a_held_base_is_bridged_for_new_and
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -2296,7 +2308,7 @@ async fn a_full_checkout_holding_the_base_is_never_bridged_and_origin_never_aske
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -2589,7 +2601,7 @@ async fn a_closed_items_follow_up_moves_its_wip_branch_on_only_with_a_commit_bui
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -2745,7 +2757,7 @@ async fn a_relay_holding_no_claim_keeps_its_branchs_item_so_a_takeover_under_its
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -3291,7 +3303,7 @@ fn lease_world(tmp: &Tmp) -> (PathBuf, PathBuf, PathBuf, String) {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -4637,7 +4649,7 @@ async fn a_checkpoints_list_of_branches_is_held_to_what_the_hub_takes() {
 async fn a_listed_branch_kept_already_asks_nothing_of_the_machine() {
     let tmp = Tmp::new();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let work = tmp.0.join("work");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), work.to_str().unwrap()]);
     sh(&work, &["checkout", "-q", "-b", "main"]);
@@ -4797,7 +4809,7 @@ impl NodeLink for SkipsNode {
 fn a_whole_checkpoint_given_up_leaves_no_handoff_and_a_listed_one_skips_the_working_tree() {
     let tmp = Tmp::new();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let work = tmp.0.join("work");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), work.to_str().unwrap()]);
     sh(&work, &["checkout", "-q", "-b", "main"]);
@@ -4896,7 +4908,7 @@ fn handoff_rows(store: &Store, project: &ProjectId) -> Vec<Handoff> {
 async fn a_sleeps_checkpoint_keeps_committed_work_once_and_says_when_there_is_none() {
     let tmp = Tmp::new();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -5050,7 +5062,7 @@ fn the_engines_own_refusals_read_as_a_checkpoint_expects() {
     let export = |folder: &Path| git.export(&pill_git_handoff::ExportRequest { folder, branch: None, commit: None, base: None, max_bytes: CHECKPOINT_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap_err();
     // A clone with nothing past origin: clean, its branch named.
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -5431,7 +5443,7 @@ async fn away_world(tmp: &Tmp, each: usize, gone: bool) -> AwayWorld {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -5587,7 +5599,7 @@ async fn git_fetch_serves_a_cached_branch_while_origin_is_away_and_never_a_tag()
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -5738,7 +5750,7 @@ async fn with_several_repositories_side_by_side_a_fetch_finds_its_own_checkout()
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let repo = |at: &Path| {
-        sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+        init_bare(at);
         let dev = tmp.0.join(unique_name("dev-"));
         sh(&tmp.0, &["clone", "-q", &file_url(at), dev.to_str().unwrap()]);
         sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -5926,7 +5938,7 @@ async fn a_local_clones_origin_is_refused_resolved_by_repo_or_warned_of_and_brid
     // origin at B0; a depth-1 checkout taken then (it lacks what follows);
     // origin moves on to B1.
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6118,7 +6130,7 @@ async fn an_unregistered_network_origin_is_warned_of_at_publish_and_a_fetch_need
     let net = "https://github.com/org/proj.git";
     let unlinked = "https://github.com/org/unlinked.git";
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6299,7 +6311,7 @@ async fn git_fetch_unshallows_past_the_most_shallow_roots_in_two_fetches() {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6357,7 +6369,7 @@ async fn git_fetch_unshallows_from_the_cache_while_origin_is_away_only_when_it_h
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6438,7 +6450,7 @@ async fn git_fetch_unshallows_a_history_past_one_bridge_a_window_at_a_time() {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6493,7 +6505,7 @@ async fn git_fetch_unshallows_a_history_past_one_bridge_a_window_at_a_time() {
 /// M and O1.
 fn merge_tip_origin(tmp: &Tmp) -> (PathBuf, String, String) {
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6602,7 +6614,7 @@ async fn a_legacy_node_is_unshallowed_after_a_cold_cache_is_synced() {
 fn a_legacy_unshallow_the_warm_cache_cannot_judge_falls_through_to_a_sync() {
     let tmp = Tmp::new();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6644,7 +6656,7 @@ async fn a_window_at_a_time_from_a_stale_cache_says_both() {
     let work = tmp.0.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let bare = tmp.0.join("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -6727,7 +6739,7 @@ impl FarWorld {
     async fn new() -> FarWorld {
         let tmp = Tmp::new();
         let bare = tmp.0.join("origin.git");
-        sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        init_bare(&bare);
         let url = file_url(&bare);
         let dev = tmp.0.join("dev");
         sh(&tmp.0, &["clone", "-q", &url, dev.to_str().unwrap()]);
@@ -7909,7 +7921,7 @@ fn pr_world(tmp: &Tmp) -> (PathBuf, PathBuf, PathBuf, String, String) {
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(tmp.0.join("acme")).unwrap();
     let bare = tmp.0.join("acme").join("site.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.0.join("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);

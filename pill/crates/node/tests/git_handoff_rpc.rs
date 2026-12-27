@@ -26,15 +26,27 @@ use sha2::Digest as _;
 const SOON: Duration = Duration::from_secs(60);
 const STAND_IN: &str = "mock";
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
+        .args(NO_UPKEEP)
         .args(args)
         .current_dir(dir)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A bare repository at `at` to push to. Its own config says it does no
+/// upkeep after a push: git hands the other side none of a push's `-c`.
+fn init_bare(at: &Path) {
+    git(at.parent().unwrap(), &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+    git(at, &["config", "receive.autogc", "false"]);
 }
 
 async fn ask(hub: &Hub, id: &str, order: HubFrame) -> NodeFrame {
@@ -70,7 +82,7 @@ async fn a_branch_travels_between_two_threads_in_pieces_through_the_node() {
     std::fs::create_dir_all(&work).unwrap();
     // origin at B0, and two depth-1 checkouts of it.
     let origin = scratch.dir.join("origin.git");
-    git(&scratch.dir, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    init_bare(&origin);
     let dev = scratch.dir.join("dev");
     let url = format!("file://{}", origin.display());
     git(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
@@ -325,7 +337,7 @@ fn sha_hex(bytes: &[u8]) -> String {
 async fn a_checkpoints_branches_are_listed_and_a_detached_commit_bundled() {
     let scratch = Scratch::new("git-checkpoint-rpc");
     let origin = scratch.dir.join("origin.git");
-    git(&scratch.dir, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    init_bare(&origin);
     let own = scratch.dir.join("own");
     let repo = own.join("repo");
     std::fs::create_dir_all(&own).unwrap();

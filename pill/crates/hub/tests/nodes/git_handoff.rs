@@ -63,9 +63,14 @@ const QUICK: Duration = Duration::from_secs(30);
 const LOCAL_ORIGIN: &str = "is a local path, not a repository URL the hub can reach";
 const MODEL: &str = "test-model-x";
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
+        .args(NO_UPKEEP)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -73,6 +78,13 @@ fn sh(dir: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A bare repository at `at` to push to. Its own config says it does no
+/// upkeep after a push: git hands the other side none of a push's `-c`.
+fn init_bare(at: &Path) {
+    sh(at.parent().unwrap(), &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+    sh(at, &["config", "receive.autogc", "false"]);
 }
 
 fn commit(repo: &Path, name: &str, body: &str, message: &str) -> String {
@@ -336,7 +348,7 @@ async fn a_worker_publishes_the_hive_fetches_and_each_passes_its_own_push_gate()
     let scratch = Scratch::new("git-handoff");
     // origin at B0 and two depth-1 checkouts of it, one per thread.
     let bare = scratch.dir.join("origin.git");
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = scratch.dir.join("dev");
     let url = format!("file://{}", bare.display());
     sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
@@ -604,7 +616,7 @@ async fn a_routine_never_pushes_main_and_its_test_runs_and_own_threads_push_noth
     // worker is.
     assert!(node.orders.is_empty(), "nothing was asked of the node: {:?}", node.orders);
     let bare = scratch.dir.join("origin.git");
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let (url, dev, checkout) = (format!("file://{}", bare.display()), scratch.dir.join("dev"), scratch.dir.join("coordinator"));
     sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -668,7 +680,7 @@ async fn a_routine_never_pushes_main_and_its_test_runs_and_own_threads_push_noth
 async fn a_step_fours_thread_and_a_closed_items_follow_up_pass_the_push_gate_of_its_wip_branch_and_a_sibling_never() {
     let scratch = Scratch::new("git-handoff-lineage");
     let bare = scratch.dir.join("origin.git");
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = scratch.dir.join("dev");
     let url = format!("file://{}", bare.display());
     sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
@@ -814,7 +826,7 @@ async fn with_its_cli_away_a_warm_cache_serves_the_repositorys_own_folder_and_ne
     let bare = scratch.dir.join("site.git");
     let local = format!("file://{}", bare.display());
     let url = "https://forge.invalid/acme/site.git";
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = scratch.dir.join("dev");
     sh(&scratch.dir, &["clone", "-q", &local, dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -937,7 +949,7 @@ async fn a_local_clones_origin_is_warned_of_refused_or_resolved_and_a_fetch_brid
     let net = "https://github.com/acme/site.git";
     // origin at B0; the Hive's depth-1 checkout of it then; origin at B1.
     let bare = scratch.dir.join("origin.git");
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = scratch.dir.join("dev");
     let url = format!("file://{}", bare.display());
     sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
@@ -1024,7 +1036,7 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
     // origin as `.../acme/site.git`, so a handoff of it is of `acme/site`.
     std::fs::create_dir_all(scratch.dir.join("acme")).unwrap();
     let bare = scratch.dir.join("acme").join("site.git");
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = scratch.dir.join("dev");
     let url = format!("file://{}", bare.display());
     sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
@@ -1153,7 +1165,7 @@ async fn a_fix_round_pushes_as_soon_as_it_ties_its_item_while_step_ones_stays_op
     let scratch = Scratch::new("git-handoff-pr-now");
     std::fs::create_dir_all(scratch.dir.join("acme")).unwrap();
     let bare = scratch.dir.join("acme").join("site.git");
-    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = scratch.dir.join("dev");
     let url = format!("file://{}", bare.display());
     sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
