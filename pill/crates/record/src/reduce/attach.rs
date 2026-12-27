@@ -8,7 +8,7 @@
 //! the hub keeps go with the message, to be given to the turn natively or
 //! staged onto its machine.
 
-use pill_proto::attach::{plain_words, render_with, shown_words, AttachedFile, AttachedNodeFile, NoticeSaid, Parts, RefKind, Reference, Resolved, SendAttached};
+use pill_proto::attach::{render_with, shown_words, AttachedFile, AttachedNodeFile, NoticeSaid, Parts, RefKind, Reference, Resolved, SendAttached};
 use pill_proto::command::{AttachmentUpload, ThreadText};
 use pill_proto::*;
 
@@ -654,7 +654,7 @@ pub(crate) fn send_attached(ctx: &mut Ctx, a: &SendAttached) -> R<Output> {
         // title or its name, never by its link.
         match wanted.chips.is_empty() {
             true => title_of(a, &refs),
-            false => Some(super::run::title_from(&plain_words(&shown_words(&a.text, &parts)))).filter(|t| !t.trim().is_empty()),
+            false => Some(super::run::title_from(&shown_words(&a.text, &parts))).filter(|t| !t.trim().is_empty()),
         }
     } else {
         None

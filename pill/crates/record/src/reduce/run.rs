@@ -1440,10 +1440,11 @@ fn named_by(actor: &Actor, title: &str) -> NamedBy {
 }
 
 /// A title from a first message: its first line, cut at a word to at
-/// most sixty characters. A long paste's words are read with no mark around
-/// them.
+/// most sixty characters. An inline chip is read as its title or its name,
+/// never as its link, and a long paste's words with no mark around them
+/// ([`pill_proto::attach::plain_words`]).
 pub(crate) fn title_from(text: &str) -> String {
-    let words = pill_proto::attach::strip_paste_marks(text);
+    let words = pill_proto::attach::plain_words(text);
     let line = words
         .lines()
         .map(str::trim)

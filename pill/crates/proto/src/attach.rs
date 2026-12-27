@@ -1271,8 +1271,13 @@ fn chip_words(chip: &Chip, parts: &Parts<'_>) -> String {
     }
 }
 
+/// The link the composer writes a vault entry's chip as (`vaultLink` in
+/// `client/app/src/thread/composerModel.ts`): what it is called and its
+/// name, never what it holds.
+const VAULT_SCHEME: &str = "(pill-vault://";
+
 /// The schemes of the links an inline chip is shown as.
-const CHIP_SCHEMES: [&str; 3] = ["(pill-ref://", "(pill-att://", "(pill-file://"];
+const CHIP_SCHEMES: [&str; 4] = ["(pill-ref://", "(pill-att://", "(pill-file://", VAULT_SCHEME];
 
 /// Takes back [`link_words`]' escapes.
 fn unescape_link_words(text: &str) -> String {
@@ -1318,12 +1323,13 @@ fn chip_link_open(text: &str, floor: usize, close: usize) -> Option<usize> {
 }
 
 /// What a chip shown as a link reads as in plain words: an entity's
-/// title, a file's name.
+/// title, a file's name, what a vault entry is called (else its name).
 fn chip_plain(inner: &str, scheme: &str) -> String {
     let head = inner.rfind(" (").map_or(inner, |at| &inner[..at]);
     let head = unescape_link_words(head);
     let head = match scheme {
         "(pill-ref://" => head.split_once(": ").map_or(head.as_str(), |(_, title)| title).trim_matches('"').to_owned(),
+        VAULT_SCHEME => head.strip_prefix("vault: ").map(str::to_owned).unwrap_or(head),
         _ => head.strip_prefix("file: ").map(str::to_owned).unwrap_or(head),
     };
     head
@@ -1331,7 +1337,8 @@ fn chip_plain(inner: &str, scheme: &str) -> String {
 
 /// A message's words with every inline chip ([`render_with`]) back in plain
 /// words, as its title or a registry reads them: an entity by its title, a
-/// file by its name; a long paste's words with no mark around them
+/// file by its name, a vault entry by what it is called; a long paste's
+/// words with no mark around them
 /// ([`strip_paste_marks`]). Linear in the length of `text`: each link is found
 /// from its `](pill-…` and read back to its `[` no further than the last
 /// one taken or given up on.
@@ -1356,7 +1363,9 @@ pub fn plain_words(text: &str) -> String {
             floor = close;
             continue;
         };
-        let start = if open > done && text.as_bytes()[open - 1] == b'!' { open - 1 } else { open };
+        // A `!` right before a vault chip is the sentence's own: only a
+        // picture's link takes it.
+        let start = if scheme != VAULT_SCHEME && open > done && text.as_bytes()[open - 1] == b'!' { open - 1 } else { open };
         out.push_str(&text[done..start]);
         out.push_str(&chip_plain(&text[open + 1..close], scheme));
         done = paren + 1;
@@ -2200,6 +2209,26 @@ mod tests {
         assert_eq!(plain_words("no chips at all"), "no chips at all");
     }
 
+    /// A vault chip, as the composer's `vaultLink` writes it, reads as what
+    /// the entry is called, else its name: never as its link.
+    #[test]
+    fn a_vault_chip_reads_back_as_its_label() {
+        for (text, plain) in [
+            ("Renew the plan with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD) today", "Renew the plan with Travel card today"),
+            ("Use [vault: TRAVEL_CARD](pill-vault://TRAVEL_CARD)", "Use TRAVEL_CARD"),
+            // Escapes taken back; the name after the last ` (` alone goes.
+            (r"[vault: Card \(old\) \[EU\] (CARD)](pill-vault://CARD)", "Card (old) [EU]"),
+            (r"[vault: a\(b\)](pill-vault://a%28b%29)", "a(b)"),
+            // The sentence's own `!` stays.
+            ("Now![vault: GitHub (GITHUB)](pill-vault://GITHUB)", "Now!GitHub"),
+            ("[vault: A (A1)](pill-vault://A1) and [vault: B](pill-vault://team/B)", "A and B"),
+            // No link of the composer's: as written.
+            ("[vault: A](https://x.y) [vault: B]", "[vault: A](https://x.y) [vault: B]"),
+        ] {
+            assert_eq!(plain_words(text), plain, "{text}");
+        }
+    }
+
     #[test]
     fn listed_references_stay_in_the_plain_list_beside_inline_ones() {
         let text = format!("About [[pill:ref:outcome:{OUT}]]");
@@ -2220,7 +2249,7 @@ mod tests {
     #[test]
     fn chips_are_found_in_one_pass_whatever_the_text() {
         let most = std::time::Duration::from_secs(5);
-        for unit in ["[[pill:", "[[pill:file::", "[[pill:ref:item:", "[[pill:att:", "](pill-ref://", "[\\]", "[", "]](pill-file://)", "`", "``a", "`[[pill:att:", "```\n", "~~~ x\n"] {
+        for unit in ["[[pill:", "[[pill:file::", "[[pill:ref:item:", "[[pill:att:", "](pill-ref://", "](pill-vault://", "[\\]", "[", "]](pill-file://)", "`", "``a", "`[[pill:att:", "```\n", "~~~ x\n"] {
             let text = unit.repeat(2_000_000 / unit.len());
             let started = std::time::Instant::now();
             assert!(inline_chips(&text).is_empty(), "{unit}");

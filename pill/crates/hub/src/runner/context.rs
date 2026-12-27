@@ -261,8 +261,8 @@ pub(super) fn still_to_name(row: &Thread, quick: &str) -> bool {
 pub(super) fn title_from(text: &str) -> String {
     let mut title = String::new();
     // A dictated message's signature (at its end, or before a brief or an ask's context) and a brief's unseen
-    // context are its agent's, never words of its title.
-    let text = pill_proto::attach::unsigned_member_words(text);
+    // context are its agent's, never words of its title. An inline chip reads as its title or its name, not its link.
+    let text = pill_proto::attach::plain_words(&pill_proto::attach::unsigned_member_words(text));
     for word in text.split_whitespace().take(7) {
         if title.chars().count() + word.chars().count() + 1 > 48 {
             break;
@@ -3880,6 +3880,15 @@ mod tests {
         assert_eq!(title_from(&format!("plan the release notes for the december build\n\n{DICTATION_SIGNATURE}")), "plan the release notes for the december");
         assert_eq!(title_from(DICTATION_SIGNATURE), "Untitled");
         assert_eq!(title_from("plain typed words"), "plain typed words");
+    }
+
+    /// A thread named from a first message with a vault chip in it reads what the entry is called, else its name,
+    /// never the chip's link.
+    #[test]
+    fn a_title_from_a_message_with_a_vault_chip_reads_its_label() {
+        assert_eq!(title_from("Renew the plan with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD)"), "Renew the plan with Travel card");
+        assert_eq!(title_from("Renew the plan with [vault: TRAVEL_CARD](pill-vault://TRAVEL_CARD)"), "Renew the plan with TRAVEL_CARD");
+        assert_eq!(title_from(&format!("Pay with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD)\n\n{DICTATION_SIGNATURE}")), "Pay with Travel card");
     }
 
     /// A dictated first message opened with a brief: its title never takes the signature before the brief, nor
