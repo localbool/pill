@@ -260,7 +260,7 @@ impl Home {
         }
         match only {
             Some(only) => drop(c.put_within(card.left(), y, &format!("Only {only} can approve"), card.right(), text)),
-            None => answering.draw_buttons(app, c, card, y, (18, 16), false, true),
+            None => answering.draw_buttons(app, c, card, y, (18, 16), false),
         }
         card.h
     }
@@ -281,8 +281,8 @@ impl Home {
         }
         if let Some(y) = at[2] {
             c.button(card.left(), y, 25, &Button { label: "Start Pill", key: "Enter", main: true, busy: self.starting, ..Button::default() });
-            let x = c.keycap(card.left() + 28, y + 1, "l", "Log", false);
-            c.keycap(x + 3, y + 1, "a", "Advanced settings", false);
+            let x = c.keycap_on_card(card.left() + 28, y + 1, "l", "Log");
+            c.keycap_on_card(x + 3, y + 1, "a", "Advanced settings");
         }
         c.footer(&[("q", "Quit")]);
     }
@@ -378,7 +378,9 @@ fn draw_lists(app: &App, now: &Now, c: &mut Canvas, at: Card, end: u16) {
             (CLOSE[3], (some(rows - for_machines, devices.len()), some(for_machines, machines.len())))
         }
     };
-    let first = draw_list(c, at, "Devices", if devices.is_empty() { "" } else { "Paired" }, &devices, close, shown.0);
+    // What the times beside them are, where there are any.
+    let paired = if devices.is_empty() || shown.0 == 0 { "" } else { "Paired" };
+    let first = draw_list(c, at, "Devices", paired, &devices, close, shown.0);
     draw_list(c, Card { y: at.y + first, ..at }, "Machines", "", &machines, close, shown.1);
 }
 

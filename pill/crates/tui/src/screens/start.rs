@@ -3,10 +3,11 @@
 
 use super::ask::{will_stop, Question};
 use super::pair::Pair;
-use crate::app::{App, Copied, Done, Event, Job, Screen};
+use crate::app::{App, Copied, Done, Event, Job, Screen, GUARD_MS};
 use crate::hub::{Relay, Way};
 use crate::keys::Key;
-use crate::setup::{Form, Said, Step};
+use crate::setup::{Fix, Form, Said, Step};
+use crate::text::wrap;
 use crate::ui::{Button, Canvas, Card, Mark, LOCKUP, MARGIN};
 
 /// How long `✓ Connected` is shown before the code takes its place.
@@ -14,6 +15,9 @@ pub const HELD_MS: u64 = 600;
 /// How long pill.link is waited for before another way is offered. The hub
 /// goes on trying all the same.
 const PATIENCE_MS: u64 = 20_000;
+/// How long after it was turned off and on the hub may still be heard to say
+/// how it was before that.
+const SETTLES_MS: u64 = 1500;
 const LINE: &str = "A private workspace for AI agents, on your own machine";
 const DEVICES: &str = "Your devices";
 
@@ -26,6 +30,8 @@ pub struct Welcome {
     form: Form,
     /// The button, then the two keys under it.
     at: usize,
+    /// When it was first in sight.
+    seen: Option<u64>,
 }
 
 /// What `Always on` comes to here.
@@ -50,12 +56,24 @@ pub fn background_line(app: &App, background: bool) -> String {
 
 impl Welcome {
     pub fn new(app: &App) -> Welcome {
-        Welcome { form: Form::of(&app.host, app.manager, &app.given), at: 0 }
+        Welcome { form: Form::of(&app.host, app.manager, &app.given), at: 0, seen: None }
+    }
+
+    pub fn drawn(&mut self, tick: u64) {
+        self.seen.get_or_insert(tick);
+    }
+
+    /// Whether Enter counts: it opens this machine to the outside, which is
+    /// said here, so one pressed before that could be read (as the installer
+    /// was still downloading) is not taken for a yes.
+    fn open(&self, tick: u64) -> bool {
+        self.seen.is_some_and(|seen| tick.saturating_sub(seen) >= GUARD_MS)
     }
 
     pub fn on(&mut self, app: &mut App, event: &Event) {
         let Event::Key(key) = event else { return };
         let pressed = match key {
+            Key::Enter if !self.open(app.tick) => return,
             Key::Enter => ['s', 'a', 'j'][self.at],
             Key::Char(c) => *c,
             Key::Tab => return self.at = (self.at + 1) % 3,
@@ -118,6 +136,11 @@ impl Stage {
         // The bar in the logo's place, and with even less room, only what is
         // needed to go on.
         let tall = rows + 2;
+        if h >= rows + 15 {
+            let top = 2 + (h - tall - 12) / 2;
+            let button = top + 3 + tall;
+            return Stage { lockup: None, line: Some(top), card: card(top + 2, tall), airy: false, button, keys: button + 4 };
+        }
         if h >= tall + 10 {
             let top = 2 + (h - tall - 10) / 2;
             return Stage { lockup: None, line: Some(top), card: card(top + 1, tall), airy: false, button: top + 1 + tall, keys: top + 5 + tall };
@@ -184,8 +207,11 @@ pub enum Then {
 /// Starts setting up. `sure`: agents at work here may be stopped by it.
 pub fn begin(app: &mut App, form: Form, via: Way, then: Then, sure: bool) {
     app.first_time |= then == Then::Pair;
+    if then == Then::Pair {
+        app.begun.push(form.folder(&app.host));
+    }
     app.jobs.push(Job::SetUp { form: form.clone(), sure });
-    app.go(Screen::Starting(Starting { form, via, then, up: false, runs: false, admin: false, passed: false, looked: 0, turned: None, connected: None, offline: None, pair: None, failed: None, stops: None, copied: None }));
+    app.go(Screen::Starting(Starting { form, via, then, up: false, runs: false, admin: false, passed: false, looked: 0, turned: None, again: None, connected: None, offline: None, pair: None, failed: None, stops: None, copied: None }));
 }
 
 /// What keeps pill.link from being used, once that is worth a word.
@@ -197,6 +223,22 @@ enum Offline {
     Replaced,
     /// The hub would not turn it on.
     Refused(String),
+}
+
+/// pill.link turned off and on by a person: until that is done and heard of,
+/// what the hub says of it is how it was before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    Asked,
+    /// It was done at this tick.
+    Done(u64),
+}
+
+/// Why it didn't start, what to change for it, and the end of its log.
+struct Failed {
+    why: String,
+    fix: Option<Fix>,
+    log: Vec<String>,
 }
 
 pub struct Starting {
@@ -216,10 +258,11 @@ pub struct Starting {
     /// When pill.link was asked for, and since when it is there.
     turned: Option<u64>,
     connected: Option<u64>,
+    again: Option<Again>,
     offline: Option<Offline>,
     /// The next screen, until it has a code to show.
     pair: Option<Box<Pair>>,
-    failed: Option<(String, Vec<String>)>,
+    failed: Option<Failed>,
     /// It stops what runs here, which is asked first.
     stops: Option<(Question, String)>,
     copied: Option<(u64, bool)>,
@@ -260,7 +303,12 @@ impl Starting {
         match event {
             Event::Done(Done::SetUp(said)) => self.said(app, said),
             Event::Done(Done::Lingers(true)) if self.admin => self.runs = true,
-            Event::Done(Done::Turned(Err(why))) => self.offline = Some(Offline::Refused(why.clone())),
+            Event::Done(Done::Turned(done)) => {
+                self.again = self.again.filter(|_| done.is_ok()).map(|_| Again::Done(app.tick));
+                if let Err(why) = done {
+                    self.offline = Some(Offline::Refused(why.clone()));
+                }
+            }
             Event::Done(Done::Copied(to)) => self.copied = Some((app.tick + 2000, *to == Copied::Here)),
             Event::Tick => self.tick(app),
             Event::Key(key) => self.key(app, key),
@@ -273,7 +321,7 @@ impl Starting {
             Said::Began(_) => {}
             Said::Done(Step::Hub, _) => app.blinked = Some(app.tick),
             Said::Done(..) => {}
-            Said::Failed { why, log, .. } => self.failed = Some((why.clone(), log.clone())),
+            Said::Failed { why, fix, log, .. } => self.failed = Some(Failed { why: why.clone(), fix: *fix, log: log.clone() }),
             Said::Stops(agents) => self.stops = will_stop(*agents).map(|stops| (Question::default(), stops)),
             Said::NeedsAdmin => (self.up, self.admin) = (true, true),
             Said::Finished => (self.up, self.runs) = (true, true),
@@ -289,7 +337,11 @@ impl Starting {
             return;
         }
         if self.then == Then::Home {
-            return app.go_home();
+            // One in a folder just named is there once it is heard of.
+            if app.has_hub() {
+                app.go_home();
+            }
+            return;
         }
         if self.admin && !self.runs && app.tick.saturating_sub(self.looked) >= 2000 {
             self.looked = app.tick;
@@ -319,6 +371,11 @@ impl Starting {
                 app.tick
             }
         };
+        match self.again {
+            Some(Again::Asked) => return,
+            Some(Again::Done(at)) if matches!(relay, Relay::Error | Relay::Replaced) && app.tick.saturating_sub(at) < SETTLES_MS => return,
+            _ => self.again = None,
+        }
         if ready {
             self.offline = None;
             let at = *self.connected.get_or_insert(app.tick);
@@ -342,6 +399,7 @@ impl Starting {
     fn try_now(&mut self, app: &mut App) {
         self.offline = None;
         self.turned = Some(app.tick);
+        self.again = Some(Again::Asked);
         app.jobs.push(Job::Turn { way: Way::Relay, on: true, again: true });
     }
 
@@ -354,10 +412,10 @@ impl Starting {
             }
             return;
         }
-        if self.failed.is_some() {
+        if let Some(Failed { log, .. }) = &self.failed {
             match key {
                 Key::Enter | Key::Char('r') => begin(app, self.form.clone(), self.via, self.then, false),
-                Key::Char('l') => {
+                Key::Char('l') if !log.is_empty() => {
                     app.given.data = Some(self.form.folder(&app.host));
                     let log = super::service::View::log(app);
                     app.go(Screen::Service(log));
@@ -381,7 +439,7 @@ impl Starting {
     }
 
     fn advanced(&self, app: &mut App) {
-        let screen = super::advanced::Advanced::again(self.form.clone(), self.via, self.then, app);
+        let screen = super::advanced::Advanced::again(self.form.clone(), self.via, self.then, self.failed.as_ref().and_then(|failed| failed.fix), app);
         app.go(Screen::Advanced(screen));
     }
 
@@ -391,8 +449,8 @@ impl Starting {
         if let Some((question, stops)) = &self.stops {
             return question.draw(app, c, "Restart Pill?", std::slice::from_ref(stops), "Restart");
         }
-        if let Some((why, log)) = &self.failed {
-            return draw_failed(app, c, why, log);
+        if let Some(failed) = &self.failed {
+            return draw_failed(app, c, failed);
         }
         let logs_out = self.admin && !self.runs;
         let stage = Stage::of(c, 3 + u16::from(logs_out));
@@ -402,7 +460,7 @@ impl Starting {
         if logs_out {
             stage.row_at(c, y, Mark::Fault, name, true, "Stops when you log out. To keep it running:", true);
             y += 1;
-            c.put_within(stage.card.x + 23, y, &app.host.linger_command(), stage.card.right(), c.theme.text2());
+            c.put_within(stage.card.x + 23, y, &app.host.linger_command(), stage.card.right(), c.theme.text());
         } else {
             let (mark, value) = if self.runs { (Mark::Ok, "Running") } else { (Mark::Busy, "Starting") };
             stage.row_at(c, y, mark, name, true, value, true);
@@ -444,7 +502,7 @@ impl Starting {
     /// How the hub is reached, once it is up.
     fn reach(&self) -> (Mark, String) {
         match (self.via, &self.offline) {
-            _ if !self.up => (Mark::None, String::new()),
+            _ if !self.up || self.then == Then::Home => (Mark::None, String::new()),
             (Way::Relay, Some(Offline::Trying)) => (Mark::Fault, "Can't reach pill.link. Trying again".into()),
             (Way::Relay, Some(Offline::Replaced)) => (Mark::Fault, "Another hub with this key took over".into()),
             (Way::Relay, Some(Offline::Refused(why))) => (Mark::Fault, why.clone()),
@@ -456,31 +514,41 @@ impl Starting {
     }
 }
 
-/// It didn't start: why, whole, and the end of its log.
-fn draw_failed(app: &App, c: &mut Canvas, why: &str, log: &[String]) {
+/// It didn't start: why, whole, what to do about it, and the end of its log.
+fn draw_failed(app: &App, c: &mut Canvas, Failed { why, fix, log }: &Failed) {
     app.bar(c);
     let wide = c.wide();
     let room = usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(9));
     let most = if c.h() >= 30 { 8 } else { 4 };
     let log = &log[log.len().saturating_sub(most)..];
-    let rows = crate::text::wrap(why, room).len() as u16;
-    // The button's own half row is all that is between it and the log.
-    let pieces = [(false, 1), (true, rows), (!log.is_empty(), log.len() as u16), (log.is_empty(), 3)];
+    let under = match fix {
+        Some(Fix::Address) => "Choose another one in Advanced settings, under Listen address.",
+        Some(Fix::Folder) => "Choose another one in Advanced settings, under Data folder.",
+        None => "",
+    };
+    let under = if under.is_empty() { Vec::new() } else { wrap(under, room) };
+    let rows = (wrap(why, room).len() + under.len()) as u16;
+    let pieces = [(false, 1), (true, rows), (!log.is_empty(), log.len() as u16), (true, 3)];
     let (card, at) = c.panel(wide, &pieces, 3);
     let strong = c.theme.strong();
     if let Some(y) = at[0] {
         c.put_within(card.left(), y, "Pill didn't start", card.right(), strong);
     }
     if let Some(y) = at[1] {
-        c.why(card.left(), y, card.right(), why);
+        let y = c.why(card.left(), y, card.right(), why);
+        c.quiet_lines(card.left() + 3, y, card.right(), &under);
     }
     if let Some(y) = at[2] {
         c.quiet_lines(card.left(), y, card.right(), log);
     }
     if let Some(y) = at[3] {
         c.button(card.left(), y, 24, &Button { label: "Try again", key: "Enter", main: true, ..Button::default() });
-        let x = c.keycap(card.left() + 27, y + 1, "l", "Full log", false);
-        c.keycap(x + 3, y + 1, "a", "Advanced settings", false);
+        let mut x = card.left() + 27;
+        // With nothing written there is no log to open.
+        if !log.is_empty() {
+            x = c.keycap_on_card(x, y + 1, "l", "Full log") + 3;
+        }
+        c.keycap_on_card(x, y + 1, "a", "Advanced settings");
     }
     c.footer(&[("q", "Quit")]);
 }

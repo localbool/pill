@@ -25,8 +25,9 @@ type Window = Arc<Mutex<Vec<Child>>>;
 struct Busy {
     count: Mutex<usize>,
     done: Condvar,
-    /// Held by what starts the hub again, so two never do at once.
-    restarts: Mutex<()>,
+    /// Held by what starts the hub again, or turns a way off and on, so two
+    /// never do at once: the second begins where the first has ended.
+    one: Mutex<()>,
     /// The person has left: a join not yet let in is called off.
     leaving: AtomicBool,
 }
@@ -188,8 +189,8 @@ impl Worker {
     fn run(self, job: Job) {
         let done = |done: Done| drop(self.to.send(Event::Done(done)));
         let keep = |child: Child| self.window.lock().unwrap_or_else(|e| e.into_inner()).push(child);
-        let one = matches!(job, Job::SetUp { .. } | Job::Machines | Job::Mode { .. } | Job::Act(What::Hub, _));
-        let _one = one.then(|| self.busy.restarts.lock().unwrap_or_else(|e| e.into_inner()));
+        let one = matches!(job, Job::SetUp { .. } | Job::Machines | Job::Mode { .. } | Job::Act(What::Hub, _) | Job::Turn { .. });
+        let _one = one.then(|| self.busy.one.lock().unwrap_or_else(|e| e.into_inner()));
         let port = || self.hub().status().ok().and_then(|status| status["clients_address"].as_str()?.rsplit_once(':')?.1.parse().ok()).unwrap_or(7420);
         match job {
             Job::SetUp { form, sure } => {

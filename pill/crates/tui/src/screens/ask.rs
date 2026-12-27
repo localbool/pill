@@ -42,8 +42,8 @@ impl Question {
             }
         }
         if let Some(y) = at[2] {
-            let cancel = Button { label: "Cancel", key: if self.yes { "Esc" } else { "Enter" }, main: !self.yes, ..Button::default() };
-            c.buttons(card, y, (22, 20), &cancel, &Button { label: yes, key: "y", main: self.yes, ..Button::default() });
+            let cancel = Button { label: "Cancel", key: if self.yes { "Esc" } else { "Enter" }, main: !self.yes, high: true, ..Button::default() };
+            c.buttons(card, y, (22, 20), &cancel, &Button { label: yes, key: if self.yes { "Enter" } else { "y" }, main: self.yes, high: true, ..Button::default() });
         }
         c.footer(&[("←→", "Move"), ("Esc", "Back")]);
     }

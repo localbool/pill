@@ -7,7 +7,7 @@ use crate::app::{App, Done, Event, Job, Screen};
 use crate::aside::keeper;
 use crate::hub::Way;
 use crate::keys::Key;
-use crate::setup::{check_clients, check_folder, check_https, check_name, check_user, Form, RELAY};
+use crate::setup::{check_clients, check_folder, check_https, check_name, check_user, Fix, Form, RELAY};
 use crate::text::{width, wrap};
 use crate::ui::{step, Button, Canvas, Field, Piece};
 
@@ -41,6 +41,8 @@ pub struct Advanced {
     via: Way,
     /// Setting up for the first time: a device is paired after it.
     then: Then,
+    /// Opened for that: whether it still is goes with the folder named.
+    anew: bool,
     /// A workspace is here already: its name and owner are its own.
     made: bool,
     at: Item,
@@ -69,9 +71,15 @@ impl Advanced {
         Advanced::of(form, Way::Relay, if app.has_hub() { Then::Home } else { Then::Pair }, app)
     }
 
-    /// As it was, after setting up stopped part way.
-    pub fn again(form: Form, via: Way, then: Then, app: &App) -> Advanced {
+    /// As it was, after setting up stopped part way, at what is to be
+    /// changed for it to go on.
+    pub fn again(form: Form, via: Way, then: Then, fix: Option<Fix>, app: &App) -> Advanced {
         let mut screen = Advanced::of(form, via, then, app);
+        screen.at = match fix {
+            Some(Fix::Address) => Item::Clients,
+            Some(Fix::Folder) => Item::Data,
+            None => Item::Mode,
+        };
         if then == Then::Home {
             // The hub is as it was, and not as it was to be.
             screen.was = Advanced::new(app).was;
@@ -93,7 +101,7 @@ impl Advanced {
         if app.now().is_some() {
             was.only = app.hub_only();
         }
-        Advanced { made: made(&form, app), was, form, via, then, at: Item::Mode, field: None, before: None, before_kept: None, agents: None, counting: false, asks: None, switching: false, failed: None }
+        Advanced { made: made(&form, app), was, form, via, then, anew: then == Then::Pair, at: Item::Mode, field: None, before: None, before_kept: None, agents: None, counting: false, asks: None, switching: false, failed: None }
     }
 
     pub fn face(&self) -> u8 {
@@ -287,6 +295,12 @@ impl Advanced {
                     }
                 }
                 self.made = made(&self.form, app);
+                if self.at == Item::Data && self.anew {
+                    // A workspace that is there has its ways on or off as
+                    // its owner left them: nothing is turned on for it.
+                    let begun = app.begun.contains(&self.form.folder(&app.host));
+                    self.then = if self.made && !begun { Then::Home } else { Then::Pair };
+                }
             }
             key => {
                 if field.key(key) {
@@ -331,7 +345,8 @@ impl Advanced {
 
     /// Does it. `sure`: agents at work here may be stopped by it.
     fn apply(&mut self, app: &mut App, sure: bool) {
-        if self.mode_alone() {
+        // The first time there is more to do than that: a way on, and a device.
+        if self.mode_alone() && !self.first() {
             self.switching = true;
             app.jobs.push(Job::Mode { only: self.form.only });
         } else {
@@ -347,7 +362,7 @@ impl Advanced {
             return (vec![(*wrong).to_owned()], true);
         }
         if let Some(why) = &self.failed {
-            return (wrap(why, room - 3), true);
+            return (wrap(why, room.saturating_sub(3)), true);
         }
         let stops = self.agents.filter(|_| self.changed() && app.now().is_some()).and_then(will_stop);
         let mut lines: Vec<String> = match self.at {
@@ -393,11 +408,11 @@ impl Advanced {
         let room = usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(6));
         let (lines, wrong) = self.detail(app, room);
         // The title, each row, the detail lines (two rows, whatever they
-        // say), and the button, right under them.
+        // say), and the button.
         let mut pieces: Vec<Piece> = vec![(false, 1)];
         for (at, item) in items.iter().enumerate() {
             match item {
-                Item::Start => pieces.extend([(true, lines.len().max(2) as u16), (false, 3)]),
+                Item::Start => pieces.extend([(true, lines.len().max(2) as u16), (true, 3)]),
                 Item::Mode | Item::Join => pieces.push((true, 1)),
                 _ => pieces.push((at > 0 && items[at - 1] == Item::Background, 1)),
             }
@@ -430,7 +445,13 @@ impl Advanced {
                 Item::Join => "Join another hub",
                 Item::Start => "",
             };
-            c.put_within(card.left(), y, name, card.x + VALUE + 12, if selected { strong } else { text });
+            // A label is quiet beside its value; what Join does has none.
+            let label = match item {
+                _ if selected => strong,
+                Item::Join => text,
+                _ => text2,
+            };
+            c.put_within(card.left(), y, name, card.x + VALUE + 12, label);
             let (x, limit) = (card.x + VALUE, card.right());
             if let Some((field, _)) = self.field.as_ref().filter(|_| selected) {
                 c.field(x, y, limit, field, true);
@@ -470,7 +491,7 @@ impl Advanced {
         let (start, ready) = (if self.first() || app.now().is_none() { "Start Pill" } else { "Restart Pill" }, self.ready(app));
         let busy = self.counting || self.switching;
         if let Some(y) = button {
-            c.button(card.left(), y, 24, &Button { label: start, key: "s", main: self.at == Item::Start, quiet: !ready, busy, ..Button::default() });
+            c.button(card.left(), y, 24, &Button { label: start, key: "s", main: self.at == Item::Start, high: true, quiet: !ready, busy, ..Button::default() });
         }
         if self.field.is_some() {
             return c.footer(&[("Enter", "Keep"), ("Esc", "Put back")]);

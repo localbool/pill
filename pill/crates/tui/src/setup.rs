@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::aside;
-use crate::host::{is_here, user_named, Act, Host, HubService, User, What, Written, CLIENTS};
+use crate::host::{is_here, user_named, Act, Host, HubService, User, What, Written, CANT_WRITE, CLIENTS};
 use crate::hub::{health, Error, Health, Hub, Link, Now, Way};
 use crate::tailscale::{self, run_command, Tailscale};
 use crate::text::tilde;
@@ -170,12 +170,31 @@ pub enum Step {
     AfterLogout,
 }
 
+/// The setting another choice of which has it start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    Address,
+    Folder,
+}
+
+/// Why something failed, and what to change where that is known.
+struct Why {
+    said: String,
+    fix: Option<Fix>,
+}
+
+impl From<String> for Why {
+    fn from(said: String) -> Why {
+        Why { said, fix: None }
+    }
+}
+
 /// What setting up says as it goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
     Began(Step),
     Done(Step, String),
-    Failed { step: Step, why: String, log: Vec<String> },
+    Failed { step: Step, why: String, fix: Option<Fix>, log: Vec<String> },
     /// Only an administrator can have it run on after a logout.
     NeedsAdmin,
     /// Nothing is done: so many agents at work here would be stopped, or an
@@ -199,16 +218,16 @@ fn patience() -> Duration {
 }
 
 /// Why the hub did not come up as `clients` says, out of what it wrote.
-fn why_not(host: &Host, form: &Form) -> String {
+fn why_not(host: &Host, form: &Form) -> Why {
     let log = host.log(What::Hub, &form.folder(host), 60).join("\n").to_ascii_lowercase();
     if log.contains("address already in use") {
         port_taken(&form.clients)
     } else if log.contains("permission denied") || log.contains("read-only file system") {
-        format!("Can't write to {}", form.data)
+        Why { said: format!("{CANT_WRITE} {}", form.data), fix: Some(Fix::Folder) }
     } else if host.service(What::Hub, 0).running || !form.background {
-        format!("No answer after {} seconds", patience().as_secs())
+        format!("No answer after {} seconds", patience().as_secs()).into()
     } else {
-        "Didn't start".into()
+        "Didn't start".to_owned().into()
     }
 }
 
@@ -217,31 +236,33 @@ fn why_not(host: &Host, form: &Form) -> String {
 /// up changed is put back as it was. `stops` is asked before one with agents
 /// at work is stopped at all.
 pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Option<usize>) -> bool, window: &dyn Fn(Child)) {
-    let failed = |step: Step, why: String| {
+    let failed = |step: Step, why: Why| {
         let log = host.log(What::Hub, &form.folder(host), 8);
         // Only what a hub wrote of its own start says more.
         let log = if matches!(step, Step::Workspace | Step::Service) { Vec::new() } else { log };
-        say(Said::Failed { step, why, log });
+        say(Said::Failed { step, why: why.said, fix: why.fix, log });
     };
     let data = form.folder(host);
     let user = form.service_user(host);
     let owner = match user.as_deref().map(|name| user_named(name).ok_or_else(|| format!("There's no user {name} here"))) {
         None => None,
         Some(Ok(owner)) => Some(owner),
-        Some(Err(why)) => return failed(Step::Workspace, why),
+        Some(Err(why)) => return failed(Step::Workspace, why.into()),
     };
 
     say(Said::Began(Step::Workspace));
     for program in ["pill-hub", "pill-watchdog"] {
         if !host.bin.join(program).is_file() {
-            return failed(Step::Workspace, format!("{program} isn't beside pill in {}", host.bin.display()));
+            return failed(Step::Workspace, format!("{program} isn't beside pill in {}", host.bin.display()).into());
         }
     }
     if let Err(why) = check_folder(&data.display().to_string()) {
-        return failed(Step::Workspace, why.into());
+        return failed(Step::Workspace, why.to_owned().into());
     }
-    if let Err(why) = host.make_data(&data, owner.as_ref()) {
-        return failed(Step::Workspace, why);
+    if let Err(said) = host.make_data(&data, owner.as_ref()) {
+        // Its other faults say themselves what to choose.
+        let fix = said.starts_with(CANT_WRITE).then_some(Fix::Folder);
+        return failed(Step::Workspace, Why { said, fix });
     }
     let made = std::fs::symlink_metadata(data.join("record.db")).is_ok();
     if !made {
@@ -249,7 +270,7 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         init.arg("init").arg(format!("--workspace={}", form.workspace)).arg(format!("--owner={}", form.owner)).env("PILL_HUB_DATA", &data);
         match run_command(&mut init, Duration::from_secs(60), |_| false) {
             Some(ran) if ran.ok => {}
-            ran => return failed(Step::Workspace, ran.map(|ran| crate::text::clean(&ran.all)).filter(|why| !why.is_empty()).unwrap_or_else(|| "The workspace wasn't made".into())),
+            ran => return failed(Step::Workspace, ran.map(|ran| crate::text::clean(&ran.all)).filter(|why| !why.is_empty()).unwrap_or_else(|| "The workspace wasn't made".into()).into()),
         }
     }
     say(Said::Done(Step::Workspace, if made { "Kept as it is".into() } else { form.workspace.clone() }));
@@ -260,7 +281,7 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
     // Asked first of all: nothing is stopped, or written over, that a person
     // changed by hand.
     if let Err(why) = host.hub_is_ours() {
-        return failed(Step::Service, why);
+        return failed(Step::Service, why.into());
     }
     let address = probe(&form.clients);
     // What answers there may be this very hub, about to be started again.
@@ -280,14 +301,14 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         }
     }
     // Back as it was, and whether it is, said after why.
-    let undo = |why: String| match &was {
-        Some(was) => put_back(host, was, &why),
+    let undo = |why: Why| match &was {
+        Some(was) => Why { said: put_back(host, was, &why.said), ..why },
         None => why,
     };
     if form.background {
         if !same {
             if let Err(why) = host.write_hub(&service) {
-                return failed(Step::Service, why);
+                return failed(Step::Service, why.into());
             }
         }
         say(Said::Done(Step::Service, host.manager_name().into()));
@@ -295,7 +316,7 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         // As it was already, and well: nothing is gained by stopping it.
         if !same {
             if let Err(why) = host.act(What::Hub, Act::Restart) {
-                return failed(Step::Hub, undo(why));
+                return failed(Step::Hub, undo(why.into()));
             }
         }
     } else {
@@ -304,12 +325,12 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         keep(&service, owner.as_ref());
         if was.is_some() {
             if let Err(why) = host.act(What::Hub, Act::Remove) {
-                return failed(Step::Service, why);
+                return failed(Step::Service, why.into());
             }
         }
         match in_window(host, &service, &kept, owner.as_ref()) {
             Ok(child) => window(child),
-            Err(why) => return failed(Step::Service, undo(why)),
+            Err(why) => return failed(Step::Service, undo(why.into())),
         }
         say(Said::Done(Step::Service, "This window".into()));
         say(Said::Began(Step::Hub));
@@ -330,14 +351,14 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
     if let Some(relay) = &form.relay {
         let relay = relay.trim_end_matches('/');
         if let Err(why) = hub.set_connection(json!({ "relay_url": if relay == RELAY { "" } else { relay } })) {
-            return failed(Step::Hub, why.said());
+            return failed(Step::Hub, why.said().into());
         }
     }
     if !form.only {
         say(Said::Began(Step::Node));
         let _ = hub.local_node(true);
         if wait_healthy(&address, |health| health.node_connected).is_none() {
-            return failed(Step::Node, "Didn't connect".into());
+            return failed(Step::Node, "Didn't connect".to_owned().into());
         }
         say(Said::Done(Step::Node, "Running".into()));
     }
@@ -351,8 +372,8 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
     say(Said::Finished);
 }
 
-fn port_taken(clients: &str) -> String {
-    format!("Port {} is already in use", clients.rsplit(':').next().unwrap_or_default())
+fn port_taken(clients: &str) -> Why {
+    Why { said: format!("Port {} is already in use", clients.rsplit(':').next().unwrap_or_default()), fix: Some(Fix::Address) }
 }
 
 /// Whether something else listens at `address` already.

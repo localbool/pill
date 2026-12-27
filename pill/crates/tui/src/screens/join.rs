@@ -269,7 +269,7 @@ impl Form {
             }
         }
         if let Some(y) = at[rows.len() + 2] {
-            c.button(card.left(), y, 22, &Button { label: "Join", key: if self.at == Item::Join { "Enter" } else { "" }, main: self.at == Item::Join, ..Button::default() });
+            c.button(card.left(), y, 22, &Button { label: "Join", key: if self.at == Item::Join { "Enter" } else { "" }, main: self.at == Item::Join, high: true, ..Button::default() });
         }
         if self.field.is_some() {
             return c.footer(&[("Enter", "Keep"), ("Esc", "Put back")]);
@@ -288,7 +288,7 @@ impl Form {
         let wide = c.wide();
         let room = usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(6));
         let ask = wrap("Paste the join command from Settings › Places › Add machine", room);
-        let why = self.wrong.map(|why| wrap(why, room - 3)).unwrap_or_default();
+        let why = self.wrong.map(|why| wrap(why, room.saturating_sub(3))).unwrap_or_default();
         let (card, at) = c.panel(wide, &[(false, 1), (true, ask.len() as u16), (true, 1), (!why.is_empty(), why.len() as u16)], 2);
         let (strong, text) = (c.theme.strong(), c.theme.text());
         if let Some(y) = at[0] {
@@ -456,7 +456,7 @@ impl Joining {
             c.put_within(x, y, value, card.right(), text);
             row += 1;
             if stops {
-                c.put_within(x, y + 1, &command, card.right(), text2);
+                c.put_within(x, y + 1, &command, card.right(), text);
                 row += 1;
             }
         }
@@ -469,7 +469,7 @@ impl Joining {
         if let Some(y) = at[rows + 2] {
             c.button(card.left(), y, 28.min(card.room() as u16), &Button { label: button, key: "Enter", main: true, ..Button::default() });
             if admin {
-                c.keycap(card.left() + 31, y + 1, "c", if matches!(self.copied, Some((_, true))) { "Copied" } else { "Copy command" }, false);
+                c.keycap_on_card(card.left() + 31, y + 1, "c", if matches!(self.copied, Some((_, true))) { "Copied" } else { "Copy command" });
             }
         }
         c.footer(&[("q", "Quit")]);

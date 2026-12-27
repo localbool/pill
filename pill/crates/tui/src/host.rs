@@ -21,6 +21,8 @@ use crate::text::clean;
 /// The port machines on the tailnet join at.
 pub const NODES_PORT: u16 = 7421;
 pub const CLIENTS: &str = "127.0.0.1:7420";
+/// How the word of a data folder that can't be used begins.
+pub const CANT_WRITE: &str = "Can't write to";
 const QUICK: Duration = Duration::from_secs(10);
 /// A tailnet address the hub takes nodes at is there once Tailscale is up:
 /// asked for in this order, and waited for by the hub all the same.
@@ -721,7 +723,7 @@ impl Host {
     pub fn make_data(&self, data: &Path, owner: Option<&User>) -> Result<(), String> {
         let data = &aside::itself(data);
         let shown = self.shown(data);
-        let failed = || format!("Can't write to {shown}");
+        let failed = || format!("{CANT_WRITE} {shown}");
         let there = match std::fs::symlink_metadata(data) {
             Ok(meta) if (owner.is_some() || self.root()) && meta.is_symlink() => return Err(format!("{shown} is a link. Choose a folder")),
             Ok(_) => true,
@@ -751,9 +753,10 @@ impl Host {
         if aside::folder_ready(owner, data, self.mac) { Ok(()) } else { Err(failed()) }
     }
 
-    /// No folder from `parent` up is another user's, by its name or behind a
-    /// link on the way: what root made in one would be theirs to swap for
-    /// something else.
+    /// No folder from `parent` up is another user's or open to others to
+    /// write in, by its name or behind a link on the way: what root made in
+    /// one would be theirs to swap for something else. One like `/tmp`
+    /// (sticky) will do, where only its owner moves what is root's.
     fn no_one_elses(&self, parent: &Path) -> Result<(), String> {
         let there = parent.ancestors().find(|folder| folder.exists());
         let itself = there.and_then(|folder| std::fs::canonicalize(folder).ok()).unwrap_or_default();
@@ -762,6 +765,11 @@ impl Host {
             if meta.uid() != 0 {
                 let whose = user_of(meta.uid()).map_or_else(|| "another user".into(), |user| user.name);
                 return Err(format!("{} belongs to {whose}. Choose a folder outside it", self.shown(folder)));
+            }
+            // A link's own mode says nothing (a Mac's `/var` is one, and
+            // root's): what it leads to is looked at by its real name.
+            if !meta.is_symlink() && meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0 {
+                return Err(format!("{} isn't safe to make a folder in. Choose another", self.shown(folder)));
             }
         }
         Ok(())
@@ -1205,6 +1213,23 @@ pub(crate) mod tests {
             assert!(host.make_data(&link.join("hub"), None).unwrap_err().contains("belongs to"));
             assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0);
             assert_eq!(host.make_data(&own.join("new/hub"), None), Ok(()));
+            // Root's own, and anyone's or a group's to write in: not that,
+            // by its name or behind root's own link; a sticky one is.
+            let (open, to_open, to_own) = (root.join("open"), root.join("to-open"), root.join("to-own"));
+            std::fs::create_dir(&open).unwrap();
+            std::os::unix::fs::symlink(&open, &to_open).unwrap();
+            std::os::unix::fs::symlink(&own, &to_own).unwrap();
+            for mode in [0o777, 0o775, 0o757] {
+                std::fs::set_permissions(&open, std::fs::Permissions::from_mode(mode)).unwrap();
+                for new in [open.join("hub"), open.join("deeper/hub"), to_open.join("hub")] {
+                    let why = host.make_data(&new, None).unwrap_err();
+                    assert!(why.ends_with("/open isn't safe to make a folder in. Choose another"), "{mode:o} {}: {why}", new.display());
+                }
+            }
+            assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0);
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o1777)).unwrap();
+            assert_eq!(host.make_data(&open.join("hub"), None), Ok(()));
+            assert_eq!(host.make_data(&to_own.join("by-link"), None), Ok(()), "root's own link, as a Mac's /var is");
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

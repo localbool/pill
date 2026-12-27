@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::text::{fit, width, wrap};
-use crate::theme::{Theme, Tone};
+use crate::theme::{Depth, Theme, Tone};
 
 /// What is left free at the window's sides.
 pub const MARGIN: u16 = 3;
@@ -81,7 +81,8 @@ pub struct Button<'a> {
     /// The key that presses it, written on it.
     pub key: &'a str,
     pub main: bool,
-    /// A second one on a `Control` card, or one that waits there: `High`.
+    /// On a card, where one that is not the main one, or not filled yet, is
+    /// `High`: `Control` is hardly told from the card, and looks turned off.
     pub high: bool,
     /// Pressed, and not done yet: the spinner takes the key's place.
     pub busy: bool,
@@ -109,6 +110,9 @@ pub struct Canvas<'a> {
     pub beside: Beside,
     /// The code: it never fades, or a camera could not read it.
     pub still: Option<Rect>,
+    /// The window's own size, of which `buf` may leave a row free at the top
+    /// and bottom.
+    pub window: (u16, u16),
 }
 
 /// A piece of what is in a card: how many rows it takes, and whether a blank
@@ -324,7 +328,7 @@ impl Canvas<'_> {
     /// Draws `button`, `w` wide, its middle row at `y + 1`.
     pub fn button(&mut self, x: u16, y: u16, w: u16, button: &Button) {
         let painted = self.theme.painted();
-        let second = if button.high { Tone::High } else { Tone::Control };
+        let second = if button.high && !button.quiet { Tone::High } else { Tone::Control };
         let filled = |at: u16| button.main && button.filled.is_none_or(|how| (f64::from(at) + 0.5) / f64::from(w.max(1)) < how);
         for at in 0..w {
             let tone = if filled(at) { Tone::Button } else { second };
@@ -361,11 +365,21 @@ impl Canvas<'_> {
                 (true, true) => on,
                 (true, false) => on2,
                 (false, true) if button.quiet => text2,
-                (false, false) if !button.high => text2,
+                (false, false) if button.quiet || !button.high => text2,
                 (false, _) => text,
             };
             if let Some(cell) = self.buf.cell_mut((at, y + 1)) {
                 cell.set_style(style);
+            }
+        }
+        if painted || w < 2 {
+            return;
+        }
+        // With no tone to fill it, its two ends say it is a button.
+        for (at, end) in [(0, "["), (w - 1, "]")] {
+            if let Some(cell) = self.buf.cell_mut((x + at, y + 1)).filter(|cell| !filled(at) && cell.symbol() == " ") {
+                cell.modifier = Modifier::empty();
+                cell.set_symbol(end).set_style(if button.quiet { text2 } else { text });
             }
         }
     }
@@ -384,33 +398,52 @@ impl Canvas<'_> {
 
     /// ` key ` on a tone, then what it does; where that ended.
     pub fn keycap(&mut self, x: u16, y: u16, key: &str, verb: &str, chosen: bool) -> u16 {
-        self.keycap_of(x, y, &format!(" {key} "), verb, chosen)
+        let style = if chosen && !self.theme.painted() { Style::new().add_modifier(Modifier::REVERSED) } else { self.cap(if chosen { Tone::High } else { Tone::Control }) };
+        self.keycap_of(x, y, &format!(" {key} "), verb, style)
+    }
+
+    /// The same inside a card.
+    pub fn keycap_on_card(&mut self, x: u16, y: u16, key: &str, verb: &str) -> u16 {
+        let style = self.cap(Tone::High);
+        self.keycap_of(x, y, &format!(" {key} "), verb, style)
     }
 
     /// The same five columns for any key, so a column of them lines up.
     pub fn keycap_row(&mut self, x: u16, y: u16, key: &str, verb: &str) {
-        self.keycap_of(x, y, &format!("{key:^5}"), verb, false);
+        let style = self.cap(Tone::Control);
+        self.keycap_of(x, y, &format!("{key:^5}"), verb, style);
     }
 
-    fn keycap_of(&mut self, x: u16, y: u16, cap: &str, verb: &str, chosen: bool) -> u16 {
-        let style = match (chosen, self.theme.painted()) {
-            (true, false) => Style::new().add_modifier(Modifier::REVERSED),
-            (chosen, _) => self.theme.text().bg(self.theme.tone(if chosen { Tone::High } else { Tone::Control })),
-        };
+    fn cap(&self, tone: Tone) -> Style {
+        self.theme.text().bg(self.theme.tone(tone))
+    }
+
+    fn keycap_of(&mut self, x: u16, y: u16, cap: &str, verb: &str, style: Style) -> u16 {
+        // With no colour at all its verb is as plain as it is.
+        let style = if self.theme.depth == Depth::None { style.add_modifier(Modifier::BOLD) } else { style };
         let edge = self.w();
         let end = self.put_within(x, y, cap, edge, style);
         let text2 = self.theme.text2();
         self.put_within(end + 1, y, verb, edge, text2)
     }
 
-    /// Keycaps in the middle of a row, `chosen` the one Enter presses. Too
-    /// many for the window lose the arrows first, then the last.
+    /// Keycaps in the middle of a row, `chosen` the one Enter presses. The
+    /// arrows go where the window's margins would; what else a key does is
+    /// left out only where the window itself has no room for it, the last
+    /// first.
     pub fn keycaps(&mut self, y: u16, pairs: &[(&str, &str)], chosen: Option<usize>) {
         let long = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, verb)| width(key) + width(verb) + 3).sum::<usize>() + pairs.len().saturating_sub(1) * 3;
         let mut pairs = pairs.to_vec();
-        while long(&pairs) > usize::from(self.w()) && pairs.len() > 1 {
-            let arrows = pairs.iter().position(|(key, _)| matches!(*key, "↑↓" | "←→"));
-            pairs.remove(arrows.unwrap_or(pairs.len() - 1));
+        while long(&pairs) > usize::from(self.w().saturating_sub(2 * MARGIN)) && pairs.len() > 1 {
+            match pairs.iter().position(|(key, _)| matches!(*key, "↑↓" | "←→")) {
+                Some(arrows) => {
+                    pairs.remove(arrows);
+                }
+                None if long(&pairs) > usize::from(self.w()) => {
+                    pairs.pop();
+                }
+                None => break,
+            }
         }
         let mut x = self.w().saturating_sub(long(&pairs) as u16) / 2;
         for (at, (key, verb)) in pairs.iter().enumerate() {
@@ -426,8 +459,10 @@ impl Canvas<'_> {
     pub fn bar(&mut self, host: &str, right: &str) {
         let (strong, text2, end) = (self.theme.strong(), self.theme.text2(), self.w().saturating_sub(MARGIN));
         self.small_mark(MARGIN, 0);
-        self.put(MARGIN + 2, 0, "pill.dev", strong);
-        self.put_within(MARGIN + 12, 0, host, end.saturating_sub(width(right) as u16 + 2), text2);
+        // Where no mark is drawn, no room is left for one.
+        let x = MARGIN + if self.theme.painted() { 2 } else { 0 };
+        self.put(x, 0, "pill.dev", strong);
+        self.put_within(x + 10, 0, host, end.saturating_sub(width(right) as u16 + 2), text2);
         self.right(end, 0, right, text2);
     }
 
@@ -466,24 +501,31 @@ impl Canvas<'_> {
         }
     }
 
-    /// The capsule and `pill.dev`, in the middle, from row `y`.
+    /// The capsule and `pill.dev`, in the middle, from row `y`: the word by
+    /// itself where no capsule is drawn.
     pub fn lockup(&mut self, y: u16) {
         if !self.theme.utf8 {
             let strong = self.theme.strong();
             return self.centred(y + 3, "pill.dev", strong);
         }
-        let x = self.w().saturating_sub(LOCKUP) / 2;
-        self.capsule(x, y);
+        const WORD_WIDE: u16 = 46;
+        let word = if self.theme.painted() {
+            let x = self.w().saturating_sub(LOCKUP) / 2;
+            self.capsule(x, y);
+            x + LOCKUP - WORD_WIDE
+        } else {
+            self.w().saturating_sub(WORD_WIDE) / 2
+        };
         for row in 0..6 {
-            for column in 0..46 {
-                self.pixels(x + 12 + column as u16, y + row as u16, WORD[row * 2][column], WORD[row * 2 + 1][column]);
+            for column in 0..usize::from(WORD_WIDE) {
+                self.pixels(word + column as u16, y + row as u16, WORD[row * 2][column], WORD[row * 2 + 1][column]);
             }
         }
     }
 
     /// The sides of a choice, one space round each: the chosen one is bold,
     /// and on the selected row has a tone of its own. Where they do not all
-    /// fit it is shown alone: none is ever cut.
+    /// fit it is shown alone, and how many more there are: none is ever cut.
     pub fn choice(&mut self, x: u16, y: u16, limit: u16, sides: &[&str], chosen: usize, selected: bool) {
         let all = sides.iter().map(|side| width(side) + 3).sum::<usize>().saturating_sub(3);
         let fits = all <= usize::from(limit.saturating_sub(x));
@@ -497,6 +539,11 @@ impl Canvas<'_> {
                 (false, false) => self.theme.text2(),
             };
             x = self.put_within(x, y, &format!(" {side} "), limit + 1, style) + 1;
+        }
+        let more = format!("+{}", sides.len().saturating_sub(1));
+        if !fits && x + width(&more) as u16 <= limit {
+            let text2 = self.theme.text2();
+            self.put_within(x, y, &more, limit, text2);
         }
     }
 
@@ -622,7 +669,7 @@ pub fn step(at: usize, count: usize, down: bool) -> usize {
 mod tests {
     use super::*;
     use crate::keys::Key;
-    use crate::theme::{tests::theme, Depth, Ground};
+    use crate::theme::{tests::theme, Ground};
 
     #[test]
     fn a_field_takes_letters_in_the_middle_and_a_paste_as_one_line() {
@@ -653,7 +700,7 @@ mod tests {
     fn drawn(depth: Depth, w: u16, h: u16, draw: impl FnOnce(&mut Canvas)) -> Buffer {
         let theme = theme(depth, Ground::Dark);
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
-        let mut canvas = Canvas { buf: &mut buf, theme: &theme, tick: 0, blinks: false, beside: Beside::default(), still: None };
+        let mut canvas = Canvas { buf: &mut buf, theme: &theme, tick: 0, blinks: false, beside: Beside::default(), still: None, window: (w, h) };
         canvas.ground();
         draw(&mut canvas);
         buf
@@ -680,9 +727,11 @@ mod tests {
                 assert_eq!(shown, theme.pixel(letter).unwrap_or(ground), "{column}, {row}");
             }
         }
-        // With sixteen colours the word alone, in the terminal's own.
-        let buf = drawn(Depth::Sixteen, LOCKUP, 6, |c| c.lockup(0));
-        assert!((0..6).all(|y| (0..12).all(|x| buf[(x, y)].symbol() == " " && buf[(x, y)].modifier.is_empty())));
+        // With sixteen colours the word alone, in the middle by itself, in
+        // the terminal's own.
+        let buf = drawn(Depth::Sixteen, 80, 6, |c| c.lockup(0));
+        let drawn_in = |x: u16| (0..6).any(|y| buf[(x, y)].symbol() != " " || !buf[(x, y)].modifier.is_empty());
+        assert_eq!(((0..80).find(|x| drawn_in(*x)), (0..80).rfind(|x| drawn_in(*x))), (Some(17), Some(62)));
         assert!(buf.content.iter().all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset));
         assert!(buf.content.iter().any(|cell| cell.modifier.contains(Modifier::REVERSED)));
     }
@@ -698,6 +747,54 @@ mod tests {
         let whole = Button { filled: None, ..button };
         let buf = drawn(Depth::None, 20, 3, |c| c.button(0, 0, 20, &whole));
         assert!((0..20).all(|x| buf[(x, 1)].modifier.contains(Modifier::REVERSED)) && buf[(1, 0)].symbol() == "▄");
+        // One that is not filled has its two ends said, and so has what is
+        // not filled yet; quiet ones where there is nothing to do.
+        let ends = |button: &Button, depth: Depth| {
+            let buf = drawn(depth, 20, 3, |c| c.button(0, 0, 20, button));
+            [0, 19].map(|x| (buf[(x, 1)].symbol().to_owned(), buf[(x, 1)].modifier))
+        };
+        let said = |by: Modifier| [("[".to_owned(), by), ("]".to_owned(), by)];
+        let second = Button { label: "Deny", key: "d", ..Button::default() };
+        assert_eq!(ends(&second, Depth::Sixteen), said(Modifier::empty()));
+        assert_eq!(ends(&second, Depth::None), said(Modifier::empty()));
+        assert_eq!(ends(&Button { quiet: true, ..second }, Depth::Sixteen), said(Modifier::DIM));
+        assert_eq!(ends(&button, Depth::Sixteen).map(|(end, by)| (end, by.contains(Modifier::REVERSED))), [(" ".to_owned(), true), ("]".to_owned(), false)]);
+        assert_eq!(ends(&second, Depth::True).map(|(end, _)| end), [" ", " "]);
+    }
+
+    /// On a card, what can be pressed stands out of it; what has nothing to
+    /// do yet does not.
+    #[test]
+    fn a_second_button_on_a_card_is_high_and_its_key_is_read() {
+        let theme = theme(Depth::True, Ground::Dark);
+        let second = Button { label: "Deny", key: "d", high: true, ..Button::default() };
+        let look = |button: &Button| {
+            let buf = drawn(Depth::True, 20, 3, |c| c.button(0, 0, 20, button));
+            let key = (0..20).rfind(|x| buf[(*x, 1)].symbol() == "d").unwrap();
+            (buf[(1, 1)].bg, Some(buf[(key, 1)].fg))
+        };
+        assert_eq!(look(&second), (theme.tone(Tone::High), theme.text().fg));
+        assert_eq!(look(&Button { quiet: true, ..second }), (theme.tone(Tone::Control), theme.text2().fg));
+        let buf = drawn(Depth::True, 20, 1, |c| {
+            c.keycap_on_card(0, 0, "l", "Log");
+        });
+        assert_eq!((buf[(1, 0)].bg, Some(buf[(1, 0)].fg)), (theme.tone(Tone::High), theme.text().fg));
+        // With no colour at all a key is told from its verb by its weight.
+        let buf = drawn(Depth::None, 20, 1, |c| {
+            c.keycap(0, 0, "l", "Log", false);
+        });
+        assert!(buf[(1, 0)].modifier.contains(Modifier::BOLD) && !buf[(4, 0)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_choice_with_no_room_for_all_says_how_many_more() {
+        let row = |limit: u16| {
+            let buf = drawn(Depth::True, 60, 1, |c| c.choice(1, 0, limit, &["pill.link", "Tailscale", "Your address", "This machine"], 0, true));
+            (0..60).map(|x| buf[(x, 0)].symbol().to_owned()).collect::<String>().trim_end().to_owned()
+        };
+        assert_eq!(row(58), " pill.link   Tailscale   Your address   This machine");
+        assert_eq!(row(40), " pill.link  +3");
+        assert_eq!(row(12), " pill.link", "nothing is cut to say it");
     }
 
     #[test]
@@ -708,7 +805,11 @@ mod tests {
             (0..w).map(|x| buf[(x, 0)].symbol().to_owned()).collect::<String>()
         };
         assert!(row(80).contains("↑↓  Move") && row(80).contains("q  Quit"));
+        // The arrows go before its margins do: 69 columns of it.
+        assert!(row(75).contains("↑↓  Move") && row(75).starts_with("   ") && !row(74).contains("↑↓"), "{}", row(74));
         assert!(!row(68).contains("↑↓") && row(68).contains("q  Quit"), "{}", row(68));
+        // The margins, before what a key does.
+        assert!(row(58).contains("q  Quit") && !row(56).contains("q  Quit"), "{}", row(58));
         assert!(row(30).contains("a  Approve") && row(30).contains("d  Deny"), "{}", row(30));
     }
 }

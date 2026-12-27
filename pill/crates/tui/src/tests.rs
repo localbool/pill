@@ -9,14 +9,14 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
 
-use crate::app::{App, Copied, Done, Event, Job, Screen, Watched};
+use crate::app::{App, Copied, Done, Event, Job, Screen, Watched, GUARD_MS};
 use crate::host::tests::host;
 use crate::host::{Act, Service, What, Written};
 use crate::hub::{tests::now, Error, Link, Now, Way};
 use crate::keys::Key;
 use crate::qr::tests::{read as read_code, LINK};
 use crate::screens::ask::will_stop;
-use crate::setup::{Answers, Machines, Said, Step};
+use crate::setup::{Answers, Fix, Machines, Said, Step};
 use crate::tailscale::Tailscale;
 use crate::theme::tests::theme;
 use crate::theme::{Depth, Ground, Theme, Tone};
@@ -86,6 +86,13 @@ fn app(asked: Asked, hub: Result<Now, Error>) -> App {
 
 fn down() -> Result<Now, Error> {
     Err(Error::Down("no".into()))
+}
+
+/// Welcome, in sight for as long as it takes Enter to count.
+fn welcome() -> App {
+    let mut app = app(Asked::Home, down());
+    app.after(GUARD_MS);
+    app
 }
 
 impl App {
@@ -231,7 +238,7 @@ const WELCOME_END: &str = "   v1.0.3                                            
 
 #[test]
 fn welcome_is_one_enter_and_turns_into_its_own_steps() {
-    let mut app = app(Asked::Home, down());
+    let mut app = welcome();
     app.shows(&[
         (8, LINE),
         (11, "           Always on        Keeps running after you log out"),
@@ -271,6 +278,31 @@ fn welcome_is_one_enter_and_turns_into_its_own_steps() {
     assert_eq!(app.asked(), [Job::Revoke("enr_1".into())]);
 }
 
+/// An Enter pressed as the installer was still downloading is no yes to what
+/// Welcome says, which nobody has read by then.
+#[test]
+fn welcome_takes_no_enter_until_it_has_been_in_sight() {
+    let mut app = app(Asked::Setup, down());
+    // Heard of before the first frame, and as it comes out of the ground.
+    app.press("\n\n");
+    app.drawn();
+    app.tick += GUARD_MS - 1;
+    app.press("\n\t\n\t\n\t");
+    assert!(app.asked().is_empty() && matches!(app.screen, Screen::Welcome(_)));
+    app.tick += 1;
+    app.press("\n");
+    assert!(matches!(app.asked()[..], [Job::SetUp { .. }]));
+    // The half second is this screen's own, each time it comes; its other
+    // keys are named on it and turn nothing on.
+    app.go_setup();
+    app.press("\n");
+    app.after(GUARD_MS - 1);
+    app.press("\n");
+    assert!(app.asked().is_empty());
+    app.press("a");
+    assert!(matches!(app.screen, Screen::Advanced(_)));
+}
+
 #[test]
 fn welcome_has_the_same_places_at_every_size() {
     let app = app(Asked::Home, down());
@@ -279,6 +311,14 @@ fn welcome_has_the_same_places_at_every_size() {
         let row = |words: &str| text.lines().position(|row| row.contains(words)).unwrap_or_else(|| panic!("no {words:?} in\n{text}"));
         assert_eq!((row("A private"), row("Always on"), row("From anywhere"), row("Your devices"), row("Start Pill"), row("Advanced")), (line, first, first + step, first + 2 * step, button, keys), "{text}");
     }
+    // With the bar in the logo's place, a blank row either side of the card
+    // while there is room for one.
+    let text = app.text(70, 20);
+    let row = |words: &str| text.lines().position(|row| row.contains(words)).unwrap_or_else(|| panic!("no {words:?} in\n{text}"));
+    assert_eq!((row("A private"), row("Always on"), row("Your devices"), row("Start Pill"), row("Advanced")), (3, 6, 8, 12, 15), "{text}");
+    let text = app.text(70, 17);
+    let row = |words: &str| text.lines().position(|row| row.contains(words)).unwrap();
+    assert_eq!(row("Always on") - row("A private"), 2, "{text}");
     // Too small for the logo, it goes; what is needed does not.
     for (w, h) in [(70, 20), (60, 24), (50, 12), (40, 11)] {
         let text = app.text(w, h);
@@ -290,7 +330,7 @@ fn welcome_has_the_same_places_at_every_size() {
 
 #[test]
 fn the_keys_under_start_are_reached_with_the_arrows_too() {
-    let mut app = app(Asked::Home, down());
+    let mut app = welcome();
     let tone = |app: &App| {
         let theme = theme(Depth::True, Ground::Dark);
         let (buf, _) = app.cells(80, 24);
@@ -305,6 +345,7 @@ fn the_keys_under_start_are_reached_with_the_arrows_too() {
     app.press("\n");
     assert!(matches!(app.screen, Screen::Join(_)));
     app.go_setup();
+    app.after(GUARD_MS);
     app.press("\t\n");
     assert!(matches!(app.screen, Screen::Advanced(_)));
     app.press("\x1b");
@@ -314,7 +355,7 @@ fn the_keys_under_start_are_reached_with_the_arrows_too() {
 #[test]
 fn a_pill_link_that_does_not_answer_offers_another_way_and_is_still_waited_for() {
     let up = || {
-        let mut app = app(Asked::Home, down());
+        let mut app = welcome();
         app.press("\n");
         app.done(Done::SetUp(Said::Finished));
         app.sees(hub("connecting", &[]));
@@ -344,7 +385,25 @@ fn a_pill_link_that_does_not_answer_offers_another_way_and_is_still_waited_for()
     app.press("r");
     assert_eq!(app.asked(), [Job::Turn { way: Way::Relay, on: true, again: true }]);
     app.says("Connecting to pill.link");
+    // Pressed again and again it is one try, and what the hub still says of
+    // the one before is not taken for this one's.
     app.sees(hub("error", &[]));
+    app.press("rr\nr");
+    assert!(app.asked().is_empty() && matches!(app.screen, Screen::Starting(_)));
+    app.says("Connecting to pill.link");
+    app.done(Done::Turned(Ok(())));
+    app.sees(hub("error", &[]));
+    app.after(1_499);
+    app.says("Connecting to pill.link");
+    app.after(1);
+    app.says("Can't reach pill.link. Trying again");
+    // Heard to try since, an error is this try's own, and said at once.
+    app.press("r");
+    app.done(Done::Turned(Ok(())));
+    app.sees(hub("connecting", &[]));
+    app.sees(hub("error", &[]));
+    app.says("Can't reach pill.link. Trying again");
+    app.asked();
     // It connects by itself after all: on as if nothing had happened.
     app.sees(hub("connected", &[]));
     app.never_says("another way");
@@ -369,6 +428,22 @@ fn a_pill_link_that_does_not_answer_offers_another_way_and_is_still_waited_for()
     app.says("Take it back  Enter");
     app.press("\n");
     assert_eq!(app.asked(), [Job::Turn { way: Way::Relay, on: true, again: true }]);
+    // Never back to that while it is taken back.
+    for state in ["replaced", "off", "replaced"] {
+        app.sees(hub(state, &[]));
+        app.says("Connecting to pill.link");
+    }
+    app.done(Done::Turned(Ok(())));
+    app.sees(hub("replaced", &[]));
+    app.says("Connecting to pill.link");
+    app.sees(hub("connected", &[]));
+    app.says("        ✓  From anywhere    Connected\n");
+    // The hub would not: said, and not waited on.
+    let mut app = up();
+    app.sees(hub("replaced", &[]));
+    app.press("\n");
+    app.done(Done::Turned(Err("The hub isn't running".into())));
+    app.says("!  From anywhere    The hub isn't running");
     // The hub's own no, in its words.
     let mut app = up();
     app.done(Done::Turned(Err("This hub was built without a relay".into())));
@@ -377,7 +452,7 @@ fn a_pill_link_that_does_not_answer_offers_another_way_and_is_still_waited_for()
 
 #[test]
 fn a_logout_that_needs_an_administrator_does_not_hold_pill_link_up() {
-    let mut app = app(Asked::Home, down());
+    let mut app = welcome();
     app.press("\n");
     app.asked();
     app.done(Done::SetUp(Said::NeedsAdmin));
@@ -396,6 +471,8 @@ fn a_logout_that_needs_an_administrator_does_not_hold_pill_link_up() {
     ]);
     app.after(2_000);
     assert_eq!(app.asked(), [Job::Linger], "looked at, and nothing gone on from");
+    app.arrived_long_ago();
+    assert_eq!(Some(app.cells(80, 24).0[(28, 12)].fg), theme(Depth::True, Ground::Dark).text().fg, "what to type is not the quietest thing there");
     app.press("c");
     assert_eq!(app.asked(), [Job::Copy("sudo loginctl enable-linger sam".into())]);
     app.done(Done::Copied(Copied::Here));
@@ -406,7 +483,7 @@ fn a_logout_that_needs_an_administrator_does_not_hold_pill_link_up() {
     assert_eq!(app.asked(), [asks(1, Way::Relay, None)]);
 
     // Or without it, on a person's word, as soon as pill.link is there.
-    let mut app = self::app(Asked::Home, down());
+    let mut app = welcome();
     app.press("\n");
     app.done(Done::SetUp(Said::NeedsAdmin));
     app.sees(hub("connecting", &[]));
@@ -435,10 +512,23 @@ fn advanced_has_all_the_rest_and_says_what_each_is() {
         (13, "      Relay           https://pill.link"),
         (15, "      Agents run on your other machines or in cloud sandboxes,"),
         (16, "      not on this one. You can add the node later."),
-        (18, "           Start Pill  s"),
+        (19, "           Start Pill  s"),
         (23, "              ←→  Change    ↑↓  Move    s  Start Pill    Esc  Back"),
     ];
     app.shows(&row("   ▌  Mode            Hub + Node   Hub only"));
+    // Its labels are quiet beside their values, but for the row chosen.
+    app.arrived_long_ago();
+    let look = theme(Depth::True, Ground::Dark);
+    let (buf, _) = app.cells(80, 24);
+    let ink = |x: u16, y: u16| Some(buf[(x, y)].fg);
+    assert_eq!([ink(6, 5), ink(6, 6), ink(6, 12), ink(22, 12)], [look.text().fg, look.text2().fg, look.text2().fg, look.text().fg]);
+    // The card, and the button on it, told from it.
+    let tone = |x: u16, y: u16| buf[(x, y)].bg;
+    assert_eq!([tone(4, 1), tone(4, 3), tone(4, 20), tone(4, 22), tone(8, 19)], [Tone::Ground, Tone::Panel, Tone::Panel, Tone::Ground, Tone::High].map(|tone| look.tone(tone)));
+    for (w, h, start) in [(100, 32, 22), (120, 36, 23)] {
+        let text = app.text(w, h);
+        assert_eq!(text.lines().position(|row| row.contains("   Start Pill  s") && !row.contains("Esc")), Some(start), "{text}");
+    }
     for (keys, says) in [
         ("←", "The hub keeps your projects and connects your devices.\n      The node runs agents on this machine."),
         ("↓", "From anywhere, encrypted. Nothing else to set up."),
@@ -517,36 +607,98 @@ fn always_on_is_said_as_it_is_on_each_machine() {
 
 #[test]
 fn a_start_that_fails_says_why_whole_and_what_to_do() {
-    let mut app = app(Asked::Setup, down());
+    let mut app = welcome();
     app.press("\n");
     let set = |app: &mut App, said| app.done(Done::SetUp(said));
     let log = vec!["pill-hub: bind 127.0.0.1:7420: Address already in use (os error 98)".into(), "pill-hub.service: Main process exited, code=exited, status=1".into()];
-    set(&mut app, Said::Failed { step: Step::Hub, why: "Port 7420 is already in use".into(), log });
+    set(&mut app, Said::Failed { step: Step::Hub, why: "Port 7420 is already in use".into(), fix: Some(Fix::Address), log });
     app.shows(&[
         (0, BAR),
-        (6, "      Pill didn't start"),
-        (8, "      !  Port 7420 is already in use"),
+        (5, "      Pill didn't start"),
+        (7, "      !  Port 7420 is already in use"),
+        (8, "         Choose another one in Advanced settings, under Listen address."),
         (10, "      pill-hub: bind 127.0.0.1:7420: Address already in use (os error 98)"),
         (11, "      pill-hub.service: Main process exited, code=exited, status=1"),
-        (13, "          Try again  Enter        l  Full log    a  Advanced settings"),
+        (14, "          Try again  Enter        l  Full log    a  Advanced settings"),
         (23, QUIT),
     ]);
     app.asked();
     app.press("r");
     assert!(matches!(app.asked()[..], [Job::SetUp { .. }]));
     let hand = "~/.config/systemd/user/pill-hub.service was changed by hand. Change it there";
-    set(&mut app, Said::Failed { step: Step::Service, why: hand.into(), log: Vec::new() });
+    set(&mut app, Said::Failed { step: Step::Service, why: hand.into(), fix: None, log: Vec::new() });
     app.says("      !  ~/.config/systemd/user/pill-hub.service was changed by hand.\n         Change it there\n");
+    // With nothing written there is no log to offer, or to open.
+    app.never_says("Full log");
+    app.press("l");
+    app.says("Pill didn't start");
     // Its settings are as they were chosen, and it is still the first time.
     app.press("a");
     app.says("      Connection      pill.link");
+    app.says("   ▌  Mode ");
     // As much of a log as there is room for, its end.
     let long = (0..20).map(|n| format!("line {n}")).collect();
     app.press("s");
-    set(&mut app, Said::Failed { step: Step::Hub, why: "Didn't start".into(), log: long });
+    set(&mut app, Said::Failed { step: Step::Hub, why: "Didn't start".into(), fix: None, log: long });
     let count = |app: &App, w, h| app.text(w, h).matches("line ").count();
     assert_eq!((count(&app, 80, 24), count(&app, 100, 32)), (4, 8));
     app.says("line 19");
+}
+
+/// A reason with a way out says which, and `a` goes straight to it.
+#[test]
+fn a_start_that_fails_names_the_setting_to_change_and_opens_it() {
+    let failed = |why: &str, fix| {
+        let mut app = welcome();
+        app.press("\n");
+        app.asked();
+        app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: why.into(), fix, log: Vec::new() }));
+        app
+    };
+    let mut app = failed("Port 7420 is already in use", Some(Fix::Address));
+    app.shows(&[
+        (0, BAR),
+        (6, "      Pill didn't start"),
+        (8, "      !  Port 7420 is already in use"),
+        (9, "         Choose another one in Advanced settings, under Listen address."),
+        (12, "          Try again  Enter        a  Advanced settings"),
+        (23, QUIT),
+    ]);
+    app.arrived_long_ago();
+    let look = theme(Depth::True, Ground::Dark);
+    let (buf, _) = app.cells(80, 24);
+    assert_eq!((Some(buf[(9, 8)].fg), Some(buf[(9, 9)].fg)), (look.text().fg, look.text2().fg));
+    assert_eq!((buf[(4, 14)].symbol(), buf[(34, 12)].bg), ("▀", look.tone(Tone::High)), "its keycap is told from the card");
+    app.press("a");
+    app.says("   ▌  Listen address  127.0.0.1:7420");
+    let mut app = failed("Can't write to ~/.local/share/pill-hub", Some(Fix::Folder));
+    app.says("         Choose another one in Advanced settings, under Data folder.\n");
+    app.press("\x1b");
+    app.says("   ▌  Data folder     ~/.local/share/pill-hub");
+    // In a narrow window that is whole too.
+    let text = failed("Port 7420 is already in use", Some(Fix::Address)).text(50, 20);
+    assert!(text.contains("under Listen") && text.contains("address."), "{text}");
+}
+
+/// The node did not connect: Hub only, chosen then, is still the first time
+/// through, with its way on and its code.
+#[test]
+fn a_first_start_gone_on_from_as_hub_only_still_ends_at_a_code() {
+    let mut app = welcome();
+    app.press("\n");
+    app.asked();
+    app.sees(hub("off", &[]));
+    app.done(Done::SetUp(Said::Failed { step: Step::Node, why: "Didn't connect".into(), fix: None, log: Vec::new() }));
+    app.press("a→");
+    app.asked();
+    app.press("s");
+    app.done(Done::Agents(Some(0)));
+    assert!(matches!(&app.asked()[..], [Job::Agents, Job::SetUp { form, sure: false }] if form.only));
+    app.done(Done::SetUp(Said::Finished));
+    assert_eq!(app.asked(), [Job::Turn { way: Way::Relay, on: true, again: false }]);
+    app.sees(hub("connected", &[]));
+    app.after(600);
+    assert_eq!(app.asked(), [asks(1, Way::Relay, None)]);
 }
 
 #[test]
@@ -571,7 +723,7 @@ fn changing_mode_alone_restarts_a_hub_only_once_its_agents_were_asked_about() {
         (12, "      Join another hub                                                   j"),
         (14, "      Agents run on your other machines or in cloud sandboxes,"),
         (15, "      not on this one. 2 agents running here will stop."),
-        (17, "          Restart Pill  s"),
+        (18, "          Restart Pill  s"),
         (23, "             ←→  Change    ↑↓  Move    s  Restart Pill    Esc  Back"),
     ]);
     app.press("s");
@@ -592,6 +744,11 @@ fn changing_mode_alone_restarts_a_hub_only_once_its_agents_were_asked_about() {
     app.done(Done::Agents(None));
     app.says("Any agents running here will stop.");
     app.asked();
+    // The button Enter presses is the one that says so.
+    app.press("→");
+    app.says("Cancel  Esc           Restart  Enter");
+    app.press("←");
+    app.says("Cancel  Enter            Restart  y");
     app.press("y");
     assert_eq!(app.asked(), [Job::Mode { only: true }]);
     app.press("ssy\n");
@@ -896,7 +1053,7 @@ fn the_code_and_the_link_fit_both_sizes_and_give_way_when_they_do_not() {
         let beside = |y: u16| text.lines().nth(usize::from(at.1 + y)).unwrap().chars().skip(usize::from(at.0 + 54)).collect::<String>();
         assert_eq!([2, 4, 5, 7].map(beside), ["Pair a device", "1  Scan with your phone, or open", "   the link below on another device", "2  Approve it here"], "{text}");
         assert!(beside(19).ends_with("  Waiting for your device") && beside(21) == "   Connection   pill.link" && beside(22) == "   Expires      in 15:00", "{text}");
-        assert!(text.ends_with("c  Copy link    r  New link    v  Connection    Esc  Dashboard"), "{text}");
+        assert!(text.trim_end().ends_with("c  Copy link    r  New link    v  Connection    Esc  Dashboard"), "{text}");
     }
     let (buf, beside) = app.cells(80, 24);
     assert_eq!((read_code(&buf, white).as_deref(), beside.link), (Some(LINK), None));
@@ -973,7 +1130,7 @@ fn approval(name: &str, more: &'static str) -> Vec<(usize, String)> {
         (9, "           Opened with    This code".into()),
         (10, format!("           Expires        in 2:41{more}")),
         (13, "                  Approve  a              Deny  d".into()),
-        (23, "                                    Esc  Back".into()),
+        (23, "                              ←→  Move    Esc  Back".into()),
     ]
 }
 
@@ -1179,7 +1336,25 @@ fn a_screen_comes_out_of_the_ground_and_a_key_ends_it_and_counts() {
     app.says("▌  Log");
     assert!(!blank(&app));
     assert_eq!(app.next_frame_ms(&painted), 100);
-    // A device that waits is in sight from its first moment.
+    // A device that waits is in sight from its first moment: on Home too, as
+    // it is come back to, and as one turns up while it still arrives.
+    let waits = hub("connected", &[request("prq_1", "enr_1", "iPhone", 100_000)]);
+    let whole = |app: &App| {
+        let (buf, _) = app.cells(80, 24);
+        buf[(38, 6)].bg == painted.tone(Tone::Control) && buf[(38, 3)].fg == painted.text().fg.unwrap()
+    };
+    let mut app = self::app(Asked::Service, Ok(waits.clone()));
+    app.after(1_000);
+    app.press("\x1b");
+    app.on(Event::Tick);
+    assert!(matches!(app.screen, Screen::Home(_)) && whole(&app));
+    let mut app = self::app(Asked::Service, Ok(hub("connected", &[])));
+    app.after(1_000);
+    app.press("\x1b");
+    app.after(30);
+    assert!(app.cells(80, 24).0[(38, 5)].fg != painted.text().fg.unwrap(), "with none it fades in");
+    app.sees(waits);
+    assert!(whole(&app));
     let mut app = pairing(&[]);
     app.after(1_000);
     app.sees(hub("connected", &[request("prq_1", "enr_1", "iPhone", 100_000)]));
@@ -1188,6 +1363,11 @@ fn a_screen_comes_out_of_the_ground_and_a_key_ends_it_and_counts() {
     let mut app = self::app(Asked::Pair, Ok(hub("connected", &[])));
     app.made(a_link("enr_1", Way::Relay));
     assert_eq!(read_code(&app.cells(100, 32).0, Color::Rgb(255, 255, 255)).as_deref(), Some(LINK));
+    // All of it, in a tall window too, where it is a row further down.
+    let (buf, _) = app.cells(120, 36);
+    for at in Rect::new(13, 4, 49, 25).positions() {
+        assert!([buf[at].fg, buf[at].bg].iter().all(|c| matches!(c, Color::Rgb(0, 0, 0) | Color::Rgb(255, 255, 255))), "{at:?}: {:?}", buf[at]);
+    }
     // With sixteen colours nothing fades.
     assert_eq!(app.next_frame_ms(&theme(Depth::Sixteen, Ground::Dark)), 100);
 }
@@ -1196,6 +1376,7 @@ fn a_screen_comes_out_of_the_ground_and_a_key_ends_it_and_counts() {
 fn the_capsule_blinks_now_and_then_and_once_as_pill_first_runs() {
     let mut app = app(Asked::Home, down());
     app.tick = 1_000;
+    app.drawn();
     let eyes = |app: &App| {
         let theme = theme(Depth::True, Ground::Dark);
         let (buf, _) = app.cells(80, 24);
@@ -1335,7 +1516,7 @@ fn a_folder_typed_comes_with_how_its_hub_ran_and_whom_as() {
     };
     assert_eq!(taken(&mut app), (true, "192.168.1.2:9000".into(), Some("100.101.102.103".into())));
     // Another folder that has nothing to say: as it was before that one.
-    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "no".into(), log: Vec::new() }));
+    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "no".into(), fix: None, log: Vec::new() }));
     let mut app = self::app(Asked::Home, down());
     app.press("a");
     folder(&mut app, &root.display().to_string());
@@ -1343,6 +1524,59 @@ fn a_folder_typed_comes_with_how_its_hub_ran_and_whom_as() {
     app.says("Listen address  127.0.0.1:7420");
     app.press("s");
     assert_eq!(taken(&mut app), (false, "127.0.0.1:7420".into(), None));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A folder that has a workspace is no first time: its pill.link is left on
+/// or off as its owner had it, and its own screen comes after it.
+#[test]
+fn a_folder_typed_that_has_a_hub_has_nothing_turned_on_for_it() {
+    let root = std::env::temp_dir().join(format!("pill-tui-there-{}", std::process::id()));
+    let (there, new) = (root.join("there"), root.join("new"));
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join("record.db"), "").unwrap();
+    let folder = |app: &mut App, to: &Path| {
+        while !app.text(80, 24).contains("▌  Data folder") {
+            app.press("\t");
+        }
+        app.press("\n");
+        app.on(Event::Key(Key::CtrlU));
+        app.press(&format!("{}\n", to.display()));
+    };
+    let mut app = app(Asked::Home, down());
+    app.press("a");
+    app.says("Connection      pill.link");
+    folder(&mut app, &there);
+    app.never_says("Connection ");
+    app.never_says("Workspace ");
+    // Another that has none: the first time again, and back.
+    folder(&mut app, &new);
+    app.says("Connection      pill.link");
+    folder(&mut app, &there);
+    app.press("s");
+    assert!(matches!(&app.asked()[..], [Job::SetUp { form, .. }] if form.folder(&app.host) == there));
+    app.done(Done::SetUp(Said::Finished));
+    assert!(matches!(app.screen, Screen::Starting(_)), "until the hub there is heard of");
+    app.never_says("pill.link");
+    app.sees(hub("off", &[]));
+    assert!(matches!(app.screen, Screen::Home(_)));
+    app.after(5_000);
+    assert!(!app.asked().iter().any(|job| matches!(job, Job::Turn { .. } | Job::Link { .. })) && !app.first_time);
+
+    // One made by a start that failed, a moment ago, is still the first time.
+    let mut app = self::app(Asked::Home, down());
+    app.press("a");
+    folder(&mut app, &new);
+    app.press("s");
+    app.asked();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("record.db"), "").unwrap();
+    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "Port 7420 is already in use".into(), fix: Some(Fix::Address), log: Vec::new() }));
+    app.press("a");
+    folder(&mut app, &there);
+    app.never_says("Connection ");
+    folder(&mut app, &new);
+    app.says("Connection      pill.link");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1437,6 +1671,7 @@ fn someone_elses_link_has_no_keys_and_a_refusal_keeps_them() {
     app.after(600);
     app.says("Only Alex can approve");
     app.never_says("Deny");
+    app.never_says("Move");
     app.press("\nad");
     assert!(app.asked().is_empty());
 
@@ -1875,6 +2110,10 @@ fn a_joined_node_ticks_off_and_says_who_can_keep_it_past_a_logout() {
         (13, "         Open dashboard  Enter        c  Copy command"),
         (23, QUIT),
     ]);
+    app.arrived_long_ago();
+    let (buf, _) = app.cells(80, 24);
+    let look = theme(Depth::True, Ground::Dark);
+    assert_eq!((Some(buf[(23, 9)].fg), buf[(37, 13)].bg), (look.text().fg, look.tone(Tone::High)));
     app.press("c");
     assert_eq!(app.asked(), [Job::Copy("sudo loginctl enable-linger sam".into())]);
     // Looked at until it is so.
@@ -1932,18 +2171,93 @@ fn a_window_under_the_usual_size_cuts_no_words_in_two() {
     assert!(app.text(70, 20).contains("Scan a QR code to add your phone or browser"));
     app.press("a↓→→→");
     let text = app.text(70, 20);
-    assert!(text.contains("▌  Connection      This machine\n") && !text.contains('…'), "{text}");
+    assert!(text.contains("▌  Connection      This machine  +3\n") && !text.contains('…'), "{text}");
     let mut app = self::app(Asked::Home, Ok(hub("connected", &[request("prq_1", "enr_1", "iPad", 161_000)])));
     app.after(0);
     app.after(1_000);
     let text = app.text(70, 20);
-    assert!(text.contains("Devices 3") && text.contains("Machines 2") && !text.contains(" more"), "{text}");
+    assert!(text.contains("Devices 3") && text.contains("Machines 2") && !text.contains(" more") && !text.contains("Paired"), "{text}");
     let (buf, _) = app.cells(70, 20);
     let button = theme(Depth::True, Ground::Dark).tone(Tone::Button);
     let y = text.lines().position(|row| row.contains("Approve  a")).unwrap() as u16;
     let lit: Vec<u16> = (0..70).filter(|x| buf[(*x, y)].bg == button).collect();
     let words: Vec<u16> = lit.iter().copied().filter(|x| buf[(*x, y)].symbol() != " ").collect();
     assert!(lit[0] + 2 <= words[0] && words[words.len() - 1] + 2 <= lit[lit.len() - 1], "room either side of its words: {text}");
+}
+
+/// Down to a single column nothing is drawn outside the window, or counted
+/// under nothing.
+#[test]
+fn no_window_is_too_narrow_to_be_drawn_in() {
+    let failed = || {
+        let mut app = app(Asked::Home, Ok(hub("connected", &[])));
+        app.press("m→s");
+        app.done(Done::Agents(Some(0)));
+        app.done(Done::Mode(Err("The hub didn't start that way. It runs as before".into())));
+        app
+    };
+    let wrong = || {
+        let mut app = app(Asked::Join, down());
+        app.press("what\n");
+        app
+    };
+    let not_started = || {
+        let mut app = welcome();
+        app.press("\n");
+        app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "Port 7420 is already in use".into(), fix: Some(Fix::Address), log: vec!["line".into(); 9] }));
+        app
+    };
+    for app in [failed(), wrong(), not_started(), welcome(), pairing(&[request("prq_1", "enr_1", "iPhone", 100_000)])] {
+        for depth in [Depth::True, Depth::Sixteen] {
+            for (w, h) in (1..=14).flat_map(|w| [1, 2, 12, 24, 34, 36].map(|h| (w, h))) {
+                app.drawn_in(&theme(depth, Ground::Dark), w, h);
+            }
+        }
+    }
+}
+
+/// From 34 rows a row is free over the bar and under the footer, the ground
+/// going on over both; under that nothing is any different.
+#[test]
+fn a_tall_window_has_a_row_free_at_its_top_and_bottom() {
+    let mut app = app(Asked::Home, Ok(hub("connected", &[])));
+    app.after(1_000);
+    let ground = theme(Depth::True, Ground::Dark).tone(Tone::Ground);
+    let bar = |h: u16| app.text(120, h).lines().position(|row| row.contains("pill.dev")).unwrap();
+    assert_eq!([24, 33, 34, 36].map(bar), [0, 0, 1, 1]);
+    let text = app.text(120, 36);
+    let row = |words: &str| text.lines().position(|row| row.contains(words)).unwrap();
+    assert_eq!((row("Pair a device  p"), row("q  Quit")), (4, 34), "{text}");
+    let (buf, _) = app.cells(120, 36);
+    assert!((0..120).all(|x| [0, 35].iter().all(|y| buf[(x, *y)].symbol() == " " && buf[(x, *y)].bg == ground)));
+    // What a window is said to be is the window's own size.
+    let text = pairing(&[]).text(70, 40);
+    assert!(text.contains("Needs 80 x 24, this window is 70 x 40"), "{text}");
+}
+
+/// With few colours no room is kept for a capsule that is not drawn.
+#[test]
+fn with_few_colours_nothing_is_centred_beside_a_hole() {
+    let rows = |app: &App, depth: Depth| {
+        let (buf, _) = app.drawn_in(&theme(depth, Ground::Dark), 80, 24);
+        (0..24).map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_owned()).collect::<Vec<_>>()
+    };
+    let mut app = pairing(&[request("prq_1", "enr_1", "iPhone", 100_000)]);
+    app.after(600);
+    app.press("a");
+    app.done(Done::Answered { request: "prq_1".into(), approve: true, result: Ok(()) });
+    for depth in [Depth::Sixteen, Depth::None] {
+        let paired = rows(&app, depth);
+        assert_eq!(paired.iter().position(|row| row.contains("iPhone is paired")), Some(7), "{paired:#?}");
+        assert!(paired[14].contains("p  Pair another"), "{paired:#?}");
+        let home = rows(&self::app(Asked::Home, Ok(hub("connected", &[]))), depth);
+        assert!(home[0].starts_with("   pill.dev  atlas "), "{}", home[0]);
+    }
+    // Buttons that are not filled have their ends said.
+    let mut app = pairing(&[request("prq_1", "enr_1", "iPhone", 100_000)]);
+    app.after(600);
+    let approve = rows(&app, Depth::Sixteen);
+    assert!(approve.iter().any(|row| row.contains("Approve  a") && row.contains("[    Deny  d     ]")), "{approve:#?}");
 }
 
 #[test]

@@ -88,7 +88,7 @@ const LIGHT: Palette = Palette {
     on2: Shade((0x9f, 0xa1, 0x97), 247),
     ok: Shade((0x17, 0x70, 0x3a), 22),
     fault: Shade((0xc0, 0x18, 0x2a), 124),
-    cream: [Shade((0xcf, 0xc9, 0xba), 253), Shade((0xff, 0xff, 0xff), 231), Shade((0xa8, 0xa2, 0x92), 249)],
+    cream: [Shade((0xcf, 0xc9, 0xba), 253), Shade((0xe3, 0xde, 0xd1), 254), Shade((0xa8, 0xa2, 0x92), 249)],
 };
 
 /// The capsule's upper half and the tail of the `p`: the only orange.
@@ -385,6 +385,20 @@ pub(crate) mod tests {
                 }
                 for (upper, lower) in [(palette.panel, palette.ground), (palette.control, palette.panel), (palette.high, palette.control)] {
                     assert!(contrast(upper, lower, depth) > 1.07, "{upper:?} on {lower:?}, {name} {depth:?}");
+                }
+            }
+        }
+    }
+
+    /// Each pixel of the capsule is told from the ground it is on, or its
+    /// outline has a bite out of it.
+    #[test]
+    fn the_capsule_is_whole_on_either_ground() {
+        for (palette, name) in [(&DARK, "dark"), (&LIGHT, "light")] {
+            for depth in [Depth::True, Depth::Indexed] {
+                for shade in palette.cream.iter().chain(&ORANGE) {
+                    let told = contrast(*shade, palette.ground, depth);
+                    assert!(told >= 1.2, "{told:.2} for {shade:?}, {name} {depth:?}");
                 }
             }
         }

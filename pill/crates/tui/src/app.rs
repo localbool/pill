@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 
 use crate::host::{Act, Host, Service, What};
 use crate::hub::{Error, Hub, Link, Now, Way};
@@ -21,6 +22,9 @@ use crate::ui::{Beside, Canvas};
 pub const GUARD_MS: u64 = 500;
 /// How long a new screen takes to come out of the ground.
 const ARRIVES_MS: u64 = 180;
+/// From how many rows a window has one free at its top and bottom: nearly
+/// empty, it is no place for a bar and a footer on its very edges.
+const TALL: u16 = 34;
 /// How often the capsule blinks, and for how long.
 const BLINKS_EVERY_MS: u64 = 7000;
 const BLINKS_MS: u64 = 120;
@@ -156,6 +160,9 @@ pub struct App {
     pub opening: bool,
     /// Set up for the first time in this run: quitting says how to be back.
     pub first_time: bool,
+    /// The folders a hub was set up in for the first time, in this run: a
+    /// workspace in one is this run's own, from a start that failed.
+    pub begun: Vec<PathBuf>,
     /// When the screen shown came, while it is still arriving.
     arrived: Option<u64>,
     scene: Scene,
@@ -169,7 +176,7 @@ pub type Scene = (u8, u8);
 
 impl App {
     pub fn new(host: Host, given: crate::Given, manager: bool, watched: Watched, wall: i64) -> App {
-        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, arrived: None, scene: (0, 0), blinked: None }
+        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, begun: Vec::new(), arrived: None, scene: (0, 0), blinked: None }
     }
 
     /// The hub as it is, while it answers.
@@ -237,6 +244,7 @@ impl App {
         match &mut self.screen {
             Screen::Pair(pair) => pair.drawn(tick),
             Screen::Home(home) => home.drawn(tick),
+            Screen::Welcome(welcome) => welcome.drawn(tick),
             _ => {}
         }
     }
@@ -299,12 +307,16 @@ impl App {
     }
 
     /// Notes a screen that was not there before. A device that waits is in
-    /// sight at once: the half second in which no key answers it starts with
-    /// it, and not in the dark.
+    /// sight at once, on Home too: the half second in which no key answers it
+    /// starts with it, and not in the dark.
     fn arrives(&mut self) {
         let now = self.scene_now();
         if now != std::mem::replace(&mut self.scene, now) {
-            self.arrived = (now != pair::ANSWERING).then_some(self.tick);
+            self.arrived = Some(self.tick);
+        }
+        let waits = now == pair::ANSWERING || (matches!(self.screen, Screen::Home(_)) && self.now().is_some_and(|now| !now.waiting.is_empty()));
+        if waits {
+            self.arrived = None;
         }
     }
 
@@ -456,8 +468,29 @@ impl App {
         }
     }
 
+    /// The screen as it is now, over all of `buf`: a tall window's is laid
+    /// out for two rows fewer, one of them left free over it and one under.
     pub fn draw(&self, buf: &mut Buffer, theme: &Theme) -> Beside {
-        let mut canvas = Canvas { buf, theme, tick: self.tick, blinks: self.blinking().0, beside: Beside::default(), still: None };
+        let (w, h) = (buf.area.width, buf.area.height);
+        if h < TALL {
+            return self.draw_in(buf, theme, (w, h));
+        }
+        let mut inner = Buffer::empty(Rect::new(0, 0, w, h - 2));
+        let mut beside = self.draw_in(&mut inner, theme, (w, h));
+        buf.set_style(buf.area, theme.text().bg(theme.tone(Tone::Ground)));
+        for at in inner.area.positions() {
+            buf[(at.x, at.y + 1)] = inner[at].clone();
+        }
+        // Written beside the cells, so it is moved by itself.
+        if let Some((row, _)) = &mut beside.link {
+            *row += 1;
+        }
+        beside
+    }
+
+    /// The same, as large as `buf`, in a window of `window`'s size.
+    fn draw_in(&self, buf: &mut Buffer, theme: &Theme, window: (u16, u16)) -> Beside {
+        let mut canvas = Canvas { buf, theme, tick: self.tick, blinks: self.blinking().0, beside: Beside::default(), still: None, window };
         let c = &mut canvas;
         c.ground();
         match &self.screen {

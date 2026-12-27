@@ -110,11 +110,10 @@ impl Answering {
     }
 
     /// Approve and Deny, `wide` each. `deny`: that one is chosen.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_buttons(&self, app: &App, c: &mut Canvas, card: Card, y: u16, wide: (u16, u16), deny: bool, high: bool) {
+    pub fn draw_buttons(&self, app: &App, c: &mut Canvas, card: Card, y: u16, wide: (u16, u16), deny: bool) {
         let guard = self.guard(app.tick).filter(|_| !self.sent);
-        let approve = Button { label: "Approve", key: "a", main: !deny, busy: self.sent && self.approves, high, filled: guard, ..Button::default() };
-        c.buttons(card, y, wide, &approve, &Button { label: "Deny", key: "d", main: deny, busy: self.sent && !self.approves, high, filled: guard, ..Button::default() });
+        let approve = Button { label: "Approve", key: "a", main: !deny, busy: self.sent && self.approves, high: true, filled: guard, ..Button::default() };
+        c.buttons(card, y, wide, &approve, &Button { label: "Deny", key: "d", main: deny, busy: self.sent && !self.approves, high: true, filled: guard, ..Button::default() });
     }
 
     pub fn left(&self, app: &App) -> String {
@@ -549,7 +548,7 @@ impl Pair {
         y = self.draw_stands(app, c, MARGIN, y, limit, 13, true);
         if let Some((w, h)) = self.code.as_ref().filter(|_| c.theme.utf8).map(Code::needs) {
             c.put(MARGIN + 3, y, "QR code", text2);
-            c.put(MARGIN + 16, y, &format!("Needs {w} x {h}, this window is {} x {}", c.w(), c.h()), text);
+            c.put(MARGIN + 16, y, &format!("Needs {w} x {h}, this window is {} x {}", c.window.0, c.window.1), text);
         }
         c.footer(&self.keys());
     }
@@ -621,17 +620,20 @@ impl Pair {
         if let Some(y) = at[3] {
             match &device.only {
                 Some(only) => drop(c.put_within(card.left(), y, &format!("Only {only} can approve"), card.right(), text)),
-                None => answering.draw_buttons(app, c, card, y, (24, 18), self.second, false),
+                None => answering.draw_buttons(app, c, card, y, (24, 18), self.second),
             }
         }
-        c.footer(&[("Esc", "Back")]);
+        let keys = [("←→", "Move"), ("Esc", "Back")];
+        // With no buttons there is nothing to move between.
+        c.footer(if device.only.is_some() { &keys[1..] } else { &keys });
     }
 
     fn draw_paired(&self, app: &App, c: &mut Canvas, name: &str, about: &str) {
         let (strong, text2) = (c.theme.strong(), c.theme.text2());
         let h = c.h();
-        // The capsule goes first where there is no room for all of it.
-        let (capsule, top) = if h >= 18 { (true, (h - 17) / 2) } else { (false, h.saturating_sub(10) / 2) };
+        // The capsule goes first where there is no room for all of it, and
+        // leaves no hole where it cannot be drawn.
+        let (capsule, top) = if h >= 18 && c.theme.painted() { (true, (h - 17) / 2) } else { (false, h.saturating_sub(10) / 2) };
         let mut y = top;
         if capsule {
             c.capsule(c.w().saturating_sub(8) / 2, y);
