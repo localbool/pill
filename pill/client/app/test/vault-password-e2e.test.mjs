@@ -9,7 +9,7 @@
 // - a grant that waits is filled inside its track on a tablet, a phone and a desktop, and in High Contrast;
 // - where the keyboard is shows as a tone on the field and every answer beside it, Dark and Light;
 // - an ask's item unlocked, a purchase approved with its card unlocked, each in one press; one denied;
-// - a link's unlock through a wrong password, an answer lost and too many tries with others, and a link's first setup;
+// - a link's unlock through a wrong password, an answer lost and many tries with others, and a link's first setup;
 // - no error in the console, none uncaught, on the app's page or a link's;
 // - nothing typed, no key and no token is left in the page, its storage or the outbox.
 //
@@ -529,11 +529,11 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.until("!!document.querySelector('[data-vault=gate]')", 20_000);
     });
 
-    await t.test("a link's answer lost, and too many tries with other links: it is as good as it was", async () => {
+    await t.test("a link's answer lost, and many tries with other links: it is as good as it was", async () => {
       const ask = askUnlock(app, thread, "On a poor line");
       const url = linkFor(app, { mode: "vault_unlock", ask, part: "u" }, thread);
       const page = await app.page(url, { width: 390, height: 844 });
-      // Ten links that never were, from the same address: the hub hears no more from it for a minute.
+      // Ten links that never were, from the same address: they are told to wait, this one never is.
       const bad = await app.page(`http://127.0.0.1:${app.port}/secret`, { width: 390, height: 844 });
       try {
         await page.until("!!document.querySelector('.vf-card[data-mode=vault_unlock] .vpf-in')", 20_000);
@@ -553,10 +553,6 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
           await bad.run(`(location.href = ${J(url.replace(/sit_[0-9a-f]{64}/, `sit_${"0".repeat(63)}${i}`))}, true)`).catch(() => {});
           await bad.until("document.querySelector('.vf-card')?.dataset.state === 'fault'", 20_000);
         }
-        await press_();
-        await page.until("/Too many tries\\. Try again in a minute/.test(document.querySelector('.vf-card .vpf-why')?.innerText ?? '')", 20_000);
-        assert.equal(await page.run("document.querySelector('.vf-card').dataset.state"), "form", "the link stays usable");
-        await sleep(61_000);
         await press_();
         await page.until("document.querySelector('.vf-card')?.dataset.state === 'done'", 20_000);
       } finally {

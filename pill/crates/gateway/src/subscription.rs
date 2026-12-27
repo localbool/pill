@@ -45,15 +45,18 @@ impl Via {
     }
 
     /// Whether `uri` may be sent this way: a key goes wherever its
-    /// provider's base URL says (the hub checked it when it was given); a
-    /// sign-in goes nowhere.
+    /// provider's base URL says (the hub checked it when it was given), but
+    /// never to a cloud's metadata or a link-local address
+    /// ([`crate::guard`]: one a name leads to is refused as the connection is
+    /// made); a sign-in goes nowhere.
     pub fn may_reach(self, uri: &hyper::Uri) -> Result<(), String> {
         self.may_reach_for(uri, None)
     }
 
     /// The same, with the account.
-    pub fn may_reach_for(self, _uri: &hyper::Uri, _account: Option<&AccountView>) -> Result<(), String> {
+    pub fn may_reach_for(self, uri: &hyper::Uri, _account: Option<&AccountView>) -> Result<(), String> {
         match self {
+            Via::Key if crate::guard::names_off_limits(uri) => Err(format!("{}: nothing was sent", crate::guard::OFF_LIMITS)),
             Via::Key => Ok(()),
             Via::Unfit => Err("a sign-in is never reached through the gateway: its harness runs on it directly; nothing was sent".into()),
         }
@@ -141,6 +144,9 @@ mod tests {
         assert_eq!(headers.get(AUTHORIZATION).unwrap(), "Bearer tok");
         let uri: hyper::Uri = "http://127.0.0.1:18080/v1/messages".parse().unwrap();
         assert!(Via::Key.may_reach(&uri).is_ok(), "a router of the member's own");
+        for uri in ["http://169.254.169.254/v1/messages", "http://[fd00:ec2::254]/v1/messages", "http://[fe80::1]/v1/messages"] {
+            assert!(Via::Key.may_reach(&uri.parse().unwrap()).is_err(), "{uri}");
+        }
     }
 
     #[test]

@@ -737,7 +737,10 @@ async fn link_through(record: &crate::record::Record, with: &crate::registry::Re
         _ => {}
     }
     // Then the machine it names, where the caller reads on the hub's alone.
-    let machines = with.machines(record, actor).await?;
+    let mut machines = with.machines(record, actor).await?;
+    if asked.path.is_some() {
+        machines = machines.owners(record, actor).await?;
+    }
     if let (Some(_), Some(files)) = (&asked.path, way.files.get()) {
         files.names_one_of(record, actor, &machines, asked.node.as_deref(), asked.place.as_ref()).await?;
     }

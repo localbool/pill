@@ -271,7 +271,9 @@ impl Trier {
         *request.headers_mut() = headers;
 
         let answer = self.client.request(request).await.map_err(|error| {
-            if error.is_connect() {
+            if crate::guard::is_off_limits(&error) {
+                Refused::gateway(format!("{}; nothing was sent", crate::guard::OFF_LIMITS), false)
+            } else if error.is_connect() {
                 match upstream::tls_failure(&error) {
                     // The key goes only to an address that has shown a
                     // certificate the gateway accepts.

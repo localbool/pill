@@ -107,6 +107,7 @@ pub mod sign_in_tools;
 pub mod helper;
 pub mod integrations;
 pub mod keys;
+pub mod knocks;
 pub mod limit;
 #[cfg(test)]
 mod local_key;
@@ -126,6 +127,7 @@ pub mod oauth_capture;
 pub mod ops;
 pub mod phase;
 pub mod orders;
+pub mod origins;
 pub mod outbox;
 pub mod outward_draft;
 pub mod placement;
@@ -202,6 +204,7 @@ pub mod stale_work;
 pub mod stock_views;
 pub mod signed_in;
 mod socket;
+pub mod tailnet;
 pub mod targets;
 pub mod terminals;
 pub mod tokens;
@@ -1643,7 +1646,7 @@ impl Hub {
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
-                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone())).await?;
+                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone()))).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
                 Some(Arc::new(serving))
             }

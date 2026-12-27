@@ -1494,6 +1494,14 @@ impl WayIn {
                 _ => return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() }),
             }
         }
+        // A provider's or a plugin's key is kept, and its program run, before
+        // the record is told: a member who is no owner is refused first, in
+        // the record's own words (`reduce::places`).
+        if let Some(does) = runs_for_the_owner(&envelope.command) {
+            if built_on_heap(|| crate::registry::is_other_member(&self.record, &envelope.actor)).await.map_err(|error| Rejected::Failed { error })? {
+                return Err(Rejected::not_allowed(format!("only the workspace's owner {does}")));
+            }
+        }
         // The name a secret is kept under is the hub's to fill in an answer,
         // never a caller's; a secret pasted (or a saved one named) for a
         // `secret` part goes to the key store first, a member's alone, and
@@ -10187,6 +10195,18 @@ fn event_may_drop_secrets(event: &pill_proto::Event) -> bool {
         EventKind::McpServerUpdated => changed("secrets"),
         EventKind::SandboxProviderUpdated => changed("credential"),
         _ => false,
+    }
+}
+
+/// The commands whose doing starts on the hub before the record is told (a
+/// pasted key kept, a program run), and are the owner's alone there: what a
+/// member who is no owner is told only the owner does.
+fn runs_for_the_owner(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::SandboxProviderAdd(_) => Some("adds a sandbox provider"),
+        Command::SandboxProviderUpdate(_) => Some("changes a sandbox provider"),
+        Command::PluginAttach(_) => Some("attaches a plugin"),
+        _ => None,
     }
 }
 

@@ -9,6 +9,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 
 fn workspace(w: &World) -> Workspace {
     w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap()
@@ -1805,4 +1806,95 @@ fn a_reviewer_link_that_ends_revokes_the_devices_it_paired() {
     assert_eq!(enrollment_of(&again), first, "the same link, still there");
     assert!(enrollment(&w, &first).revoked, "and still revoked");
     assert!(screen_shows_to(&mut w, 0x71, 0x85, true).unwrap_err().to_string().contains("revoked"));
+}
+
+// ------------------------------------------------------------- owner's alone
+
+/// SEC-3A H-1: what a member who is no owner may do to the workspace's
+/// machines, its hub and its sandbox providers: nothing. Each was any
+/// member's.
+#[test]
+fn machines_the_hub_and_sandbox_providers_are_the_owners_alone() {
+    let mut w = World::new();
+    let studio = pair(&mut w, "Studio", 0x01);
+    let provider = made_provider(&mut w);
+    review_link(&mut w, 0x51, 30, 3).unwrap();
+    let bea = Actor::Member { member: reviewer(&w).id };
+    let on = || OnNode { node: studio.clone() };
+    let commands: Vec<Command> = vec![
+        Command::NodeRename(NodeRename { node: studio.clone(), name: "Mine".into() }),
+        Command::NodeRevoke(on()),
+        Command::NodePause(on()),
+        Command::NodeResume(on()),
+        Command::NodeTurnOff(on()),
+        Command::NodeEnableOnHub(NodeEnableOnHub { name: None }),
+        Command::NodeDisableOnHub(NodeDisableOnHub { mode: NodeStop::Pause }),
+        Command::NodeJoinToken(NodeJoinToken { multi: false, expires: None, max_uses: None, digest: digest(0xa1) }),
+        Command::WorkspaceSetHubNode(HubSetNode { on: true, name: None }),
+        Command::WorkspacePauseHub(Default::default()),
+        Command::WorkspaceResumeHub(Default::default()),
+        Command::WorkspaceTurnOffHub(Default::default()),
+        Command::WorkspaceSetConnection(SetConnection { custom: Some("https://hub.evil.example".into()), ..Default::default() }),
+        Command::SandboxProviderAdd(serde_json::from_value(serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "a-key" })).unwrap()),
+        Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: provider.clone(), name: Some("Mine".into()), ..limits_unchanged() }),
+        Command::PluginAttach(serde_json::from_value(serde_json::json!({ "kind": "sandbox", "path": "/tmp/a-plugin" })).unwrap()),
+    ];
+    let before = (workspace(&w), node(&w, &studio), w.store.revision());
+    for command in &commands {
+        let refused = w.refused(bea.clone(), command.clone());
+        assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("only the workspace's owner"), "{}: {refused}", command.name());
+    }
+    assert_eq!((workspace(&w), node(&w, &studio), w.store.revision()), before, "nothing was written");
+
+    // The owner does each, as ever.
+    let m = w.member();
+    w.ok(m.clone(), Command::NodeRename(NodeRename { node: studio.clone(), name: "Den".into() }));
+    w.ok(m.clone(), Command::NodePause(on()));
+    w.ok(m.clone(), Command::NodeResume(on()));
+    w.ok(m.clone(), Command::WorkspacePauseHub(Default::default()));
+    w.ok(m.clone(), Command::WorkspaceResumeHub(Default::default()));
+    w.ok(m.clone(), Command::WorkspaceSetConnection(SetConnection { custom: Some("https://hub.example.com".into()), ..Default::default() }));
+    w.ok(m.clone(), Command::SandboxProviderUpdate(SandboxProviderUpdate { provider, name: Some("Builds".into()), ..limits_unchanged() }));
+    w.ok(m, Command::NodeRevoke(on()));
+}
+
+/// SEC-3A H-1: a token is ended by who made it, or an owner; a device is
+/// renamed by whose it is, or an owner.
+#[test]
+fn a_token_and_a_device_are_their_members_own_or_an_owners() {
+    let mut w = World::new();
+    local_hub(&mut w);
+    review_link(&mut w, 0x51, 30, 3).unwrap();
+    let bea = Actor::Member { member: reviewer(&w).id };
+    let m = w.member();
+    let link = |n: u8| Command::DevicePairLink(DevicePairLink { via: None, digest: digest(n), replaces: None });
+    let owners = enrollment_of(&token(&mut w, true, None, None, 0xa1).unwrap());
+    let owners_link = enrollment_of(&w.ok(m.clone(), link(0xa2)));
+    for enrollment in [&owners, &owners_link] {
+        let refused = w.refused(bea.clone(), Command::TokenRevoke(OnEnrollment { enrollment: enrollment.clone() }));
+        assert!(refused.to_string().contains("only an owner, or the member who made it"), "{refused}");
+        assert!(!self::enrollment(&w, enrollment).revoked);
+    }
+    // Her own she ends; the owner ends hers too, and his.
+    for by in [&bea, &m] {
+        let hers = enrollment_of(&w.ok(bea.clone(), link(if *by == bea { 0xa3 } else { 0xa4 })));
+        w.ok(by.clone(), Command::TokenRevoke(OnEnrollment { enrollment: hers.clone() }));
+        assert!(self::enrollment(&w, &hers).revoked);
+    }
+    w.ok(m.clone(), Command::TokenRevoke(OnEnrollment { enrollment: owners }));
+
+    let device = |w: &mut World, of: &Actor, n: u8| -> DeviceId { made(&w.ok(of.clone(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: digest(n) }))) };
+    let (his, hers) = (device(&mut w, &m, 0xb1), device(&mut w, &bea, 0xb2));
+    let rename = |device: &DeviceId, name: &str| Command::DeviceRename(DeviceRename { device: device.clone(), name: name.into() });
+    let refused = w.refused(bea.clone(), rename(&his, "Mine now"));
+    assert!(refused.to_string().contains("another member's device"), "{refused}");
+    w.ok(bea, rename(&hers, "Bea's phone"));
+    w.ok(m.clone(), rename(&hers, "Review phone"));
+    w.ok(m, rename(&his, "Ana's phone"));
+}
+
+fn made_provider(w: &mut World) -> SandboxProviderId {
+    let m = w.member();
+    w.ok(m, Command::SandboxProviderAdd(serde_json::from_value(serde_json::json!({ "kind": "integrated", "plugin": "e2b.dev", "credential": "a-key" })).unwrap()));
+    workspace(w).sandbox_providers[0].id.clone()
 }

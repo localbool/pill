@@ -115,10 +115,11 @@ pub trait Rows: Send + Sync + 'static {
     }
 
     /// A folder's page or a file's piece on a place ([`Wanted::Folder`],
-    /// [`Wanted::File`]), read by the place's node. A hub that serves no
+    /// [`Wanted::File`]), read by the place's node, for `member`: whose
+    /// machines' files are read is the hub's to weigh. A hub that serves no
     /// files says so.
-    fn files(&self, wanted: Wanted) -> Fut<'_, Result<Read, String>> {
-        let _ = wanted;
+    fn files(&self, member: MemberId, wanted: Wanted) -> Fut<'_, Result<Read, String>> {
+        let _ = (member, wanted);
         Box::pin(async { Err("this hub does not read files".to_owned()) })
     }
 

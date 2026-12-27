@@ -27,6 +27,7 @@
 //! - [`warm`]: which threads are kept warm for a client without its asking.
 //! - [`feed`]: the feed itself: the pump that follows the record, a
 //!   client's hello and catch-up, its commands.
+//! - [`gate`]: how much is read of a connection before it is known.
 //! - [`codec`]: a frame as bytes.
 //! - [`raw`]: a read's file bytes, sent as they are to a line that takes them.
 //!
@@ -35,6 +36,7 @@
 pub mod codec;
 mod conn;
 mod feed;
+pub mod gate;
 mod mirror;
 pub mod needs;
 pub mod raw;
@@ -43,7 +45,7 @@ mod warm;
 
 pub use codec::Packing;
 pub use conn::{TERMINAL_BYTES_MOST, TERMINAL_FRAMES_MOST};
-pub use feed::{Config, Feed, LinePush, Stats, BOARD_FRAME_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
+pub use feed::{Config, Feed, Held, LinePush, Stats, BOARD_FRAME_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
 pub use mirror::notice_listed;
 pub use needs::{BoardChangedRead, Commands, DeviceNotice, Devices, Fut, Listening, Needs, PageText, PairWaits, PictureData, Pieces, Read, Rows, Since, Who, Whole};
 pub use warm::Warmth;

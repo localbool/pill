@@ -97,16 +97,20 @@ pub struct RecordRows {
 /// shell on a machine is the owner's alone.
 pub const TERMINAL_OWNER_ONLY: &str = "Only the workspace's owner opens a terminal on a machine";
 
+/// Why another member is refused a harness's own sign-in on a machine.
+pub const HARNESS_SIGN_IN_OWNER_ONLY: &str = "only the workspace's owner signs a harness in on a machine";
+
+/// Why another member is refused a metered integration session's live view.
+pub const SESSION_FRAMES_OWNER_ONLY: &str = "only the workspace's owner watches an integration's live session";
+
 impl RecordRows {
-    /// Refused unless `member` is the workspace's owner, not revoked.
-    async fn owner_only(&self, member: &pill_proto::MemberId) -> Result<(), String> {
-        let id = member.clone();
-        let row = self.record.read(move |store| store.find::<pill_proto::Member>(id.as_str())).await.map_err(|err| err.to_string())?;
-        if row.is_some_and(|row| row.role == pill_proto::MemberRole::Owner && !row.revoked) {
-            Ok(())
-        } else {
-            Err(TERMINAL_OWNER_ONLY.into())
+    /// Refused with `why` unless `member` is the workspace's owner, not
+    /// revoked.
+    async fn owner_only(&self, member: &pill_proto::MemberId, why: &str) -> Result<(), String> {
+        if crate::registry::is_other_member(&self.record, &pill_proto::Actor::Member { member: member.clone() }).await? {
+            return Err(why.into());
         }
+        Ok(())
     }
 }
 
@@ -227,15 +231,18 @@ impl Rows for RecordRows {
         })
     }
 
-    fn files(&self, wanted: pill_proto::client::Wanted) -> Fut<'_, Result<pill_sync::Read, String>> {
-        Box::pin(async move { self.files.read(&self.record, wanted).await })
+    fn files(&self, member: pill_proto::MemberId, wanted: pill_proto::client::Wanted) -> Fut<'_, Result<pill_sync::Read, String>> {
+        Box::pin(async move { self.files.read_as(&self.record, &member, wanted).await })
     }
 
     fn ask(&self, member: pill_proto::MemberId, req: u64, wanted: pill_proto::client::Wanted) -> Fut<'_, Result<pill_proto::client::FeedFrame, String>> {
         use pill_proto::client::{ChangesGot, ChannelSentGot, FeedFrame, FoundGot, SentOnChannel, SinceSeenGot, Wanted};
         Box::pin(async move {
             match wanted {
+                // What is on a machine (its harnesses, the accounts its
+                // tools are signed in as, its repositories): the owner's.
                 Wanted::Found { node, folders, fresh } => {
+                    self.owner_only(&member, crate::registry::MACHINES_OWNER_ONLY).await?;
                     let fresh = fresh || folders.is_some();
                     let found = match (fresh, self.setup.last(&node)) {
                         (false, Some(found)) => found,
@@ -434,10 +441,11 @@ impl Rows for RecordRows {
                     let status = self.places.dictation.status().await?;
                     Ok(FeedFrame::DictationStatus(pill_proto::client::DictationStatusGot { req, status }))
                 }
-                // A harness's own account on the member's machines: the
-                // member's alone (a client's line is always a member's),
+                // A harness's own account on the owner's machines: the
+                // owner's alone, how it stands too (it names the account),
                 // passed through and kept nowhere.
                 Wanted::HarnessSignIn { node, harness, action } => {
+                    self.owner_only(&member, HARNESS_SIGN_IN_OWNER_ONLY).await?;
                     // Refused on a machine while the hub holds the account.
                     let id = pill_proto::api::harness_id(&harness);
                     let hub_holds = match self.record.read(|store| store.all::<pill_proto::Account>()).await {
@@ -469,7 +477,11 @@ impl Rows for RecordRows {
                 }
                 // A metered integration session's last frames (NI-P4): held
                 // in the hub's memory alone, of a session the record keeps.
+                // A browser or a simulator signed in as the owner, whose live
+                // view drives it: the owner's alone, as its live frames are
+                // sent to no other member (`pill_sync`'s `integration_pip`).
                 Wanted::IntegrationSessionFrames { session_id, limit, refresh_live_url } => {
+                    self.owner_only(&member, SESSION_FRAMES_OWNER_ONLY).await?;
                     let sessions = self.way.sessions().ok_or("the hub is still starting: retry")?;
                     let read = |id: pill_proto::IntegrationSessionId| self.record.read(move |store| store.find::<pill_proto::IntegrationSessionRow>(id.as_str()));
                     let mut kept = read(session_id.clone()).await.map_err(|err| err.to_string())?;
@@ -532,7 +544,7 @@ impl Rows for RecordRows {
             // sandboxes ([`crate::terminals`]): a shell there is the
             // owner's alone.
             Wanted::TerminalOpen { node, cwd, cols, rows, shell } => Box::pin(async move {
-                self.owner_only(&member).await?;
+                self.owner_only(&member, TERMINAL_OWNER_ONLY).await?;
                 // A sandbox asleep, or going to sleep with its link still
                 // up, takes none; one that runs is used from now.
                 if let Some(links) = self.places.sandbox_links.get() {
@@ -541,22 +553,22 @@ impl Rows for RecordRows {
                 self.files.terminals().open(req, pill_proto::terminal::TerminalOpenReq { node, cwd, cols, rows, shell }).await
             }),
             Wanted::TerminalList { node } => Box::pin(async move {
-                self.owner_only(&member).await?;
+                self.owner_only(&member, TERMINAL_OWNER_ONLY).await?;
                 self.files.terminals().list(req, node).await
             }),
             Wanted::TerminalSubscribe { node, terminal_id, after_seq } => Box::pin(async move {
-                if let Err(why) = self.owner_only(&member).await {
+                if let Err(why) = self.owner_only(&member, TERMINAL_OWNER_ONLY).await {
                     self.files.terminals().arrival_refused(line, req);
                     return Err(why);
                 }
                 self.files.terminals().subscribe(line, req, node, terminal_id, after_seq).await
             }),
             Wanted::TerminalStatus { node, terminal_id } => Box::pin(async move {
-                self.owner_only(&member).await?;
+                self.owner_only(&member, TERMINAL_OWNER_ONLY).await?;
                 self.files.terminals().status(req, node, terminal_id).await
             }),
             Wanted::TerminalClose { node, terminal_id } => Box::pin(async move {
-                self.owner_only(&member).await?;
+                self.owner_only(&member, TERMINAL_OWNER_ONLY).await?;
                 self.files.terminals().close(req, node, terminal_id).await
             }),
             // Typing, a resize, an unsubscribe: from a line that subscribed
@@ -748,10 +760,11 @@ tokio::task_local! {
 /// forgotten early so its bound could be got round. Those already counted
 /// go on being counted, and refused past their bounds, as before. The
 /// trade-off left: hundreds of addresses at once (or a relay of the
-/// owner's own that lets streams open without limit) can fill it, and
-/// until the window passes no new screen can pair, though every paired
-/// device still connects as it always does. The hub says so in its log, at
-/// most once a window.
+/// owner's own that lets streams open without limit) can fill it. Only
+/// made-up and spent links are told to wait then: one that lets a screen in
+/// is counted apart ([`PairedDevices::live_tries`]), and every paired device
+/// connects as it always does. The hub says so in its log, at most once a
+/// window.
 struct Tries {
     window: Duration,
     per_token: u32,
@@ -808,7 +821,7 @@ impl Tries {
         if new > 0 && counts.len().saturating_add(new) > self.max_entries {
             if full_said.is_none_or(|said| now.saturating_duration_since(said) >= self.window) {
                 *full_said = Some(now);
-                eprintln!("pill-hub: pairing tries are counted for {} addresses and tokens, the most kept at once; new pairing tries are refused until older ones are a minute old (said at most once a minute)", counts.len());
+                eprintln!("pill-hub: pairing tries are counted for {} addresses and tokens, the most kept at once; new pairing tries with links that let nobody in are refused until older ones are a minute old (said at most once a minute)", counts.len());
             }
             return false;
         }
@@ -1033,6 +1046,10 @@ pub struct PairedDevices {
     record: Record,
     /// Pairing tries, counted before the record is written.
     tries: Tries,
+    /// Those of links that let a screen in now, counted apart by the link
+    /// alone: made-up ones, however many and from wherever, never take a real
+    /// link's room.
+    live_tries: Tries,
     /// `secrets.pill.link` forms' frames (VC-1), answered apart from
     /// every device's line.
     intake: Arc<crate::secret_intake::Intake>,
@@ -1091,6 +1108,19 @@ impl Drop for Abandoned {
 }
 
 impl PairedDevices {
+    /// Whether the pairing link of this token's digest lets a screen in now.
+    /// A look, with nothing written; one that fails says no, and the try is
+    /// counted as any other.
+    async fn lets_in(&self, digest: &str) -> bool {
+        let digest = digest.to_owned();
+        let now = self.record.now();
+        let live = self.record.read_fast(move |store| {
+            let ws = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?;
+            Ok(ws.is_some_and(|ws| ws.enrollments.iter().any(|e| e.kind == pill_proto::EnrollKind::Device && e.digest.eq_ignore_ascii_case(&digest) && e.usable(now).is_ok())))
+        });
+        live.await.unwrap_or(false)
+    }
+
     /// The request's state now, and the device an approval made.
     async fn request(&self, id: &pill_proto::PairingId) -> Result<Option<pill_proto::PairingRequest>, String> {
         let id = id.clone();
@@ -1168,7 +1198,12 @@ impl Devices for PairedDevices {
                 Some(_) => None,
                 None => REMOTE.try_with(|r| *r).ok(),
             };
-            if !self.tries.allow(remote.map(|r| r.ip().to_string()), &crate::keys::digest(&token)) {
+            let shown = crate::keys::digest(&token);
+            let allowed = match self.lets_in(&shown).await {
+                true => self.live_tries.allow(None, &shown),
+                false => self.tries.allow(remote.map(|r| r.ip().to_string()), &shown),
+            };
+            if !allowed {
                 return Err("too many pairing tries: wait a minute and try again".into());
             }
             if !token.starts_with("pd_") {
@@ -1364,7 +1399,7 @@ pub fn needs(
             way: way.clone(),
         }),
         pieces: Arc::new(ThreadPieces { transcripts, record: record.clone(), room }),
-        devices: Arc::new(PairedDevices { keys, record, tries: Tries::new(), intake: Arc::new(crate::secret_intake::Intake::new(way.clone())), way: way.clone() }),
+        devices: Arc::new(PairedDevices { keys, record, tries: Tries::new(), live_tries: Tries::new(), intake: Arc::new(crate::secret_intake::Intake::new(way.clone())), way: way.clone() }),
         commands: Arc::new(MemberCommands { way }),
     }
 }
@@ -1485,15 +1520,22 @@ impl Drop for Answered {
 /// Serves one client's line on the feed: the same for a socket the hub
 /// accepted and a stream through the relay. `remote` is where it comes
 /// from, when the hub can tell (a stream through the relay has none: its
-/// pairing tries are counted together).
-fn serve_line<S>(feed: Feed, lines: Lines, io: S, remote: Option<SocketAddr>)
+/// pairing tries are counted together). `knock` is its place among those not
+/// known yet, and how long it may keep it ([`crate::knocks`]).
+fn serve_line<S>(feed: Feed, lines: Lines, io: S, remote: Option<SocketAddr>, knock: Option<(crate::knocks::Place, crate::knocks::Turn)>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let line = lines.open();
     let closing = lines.clone();
     let serving = LINE.scope(line, async move {
-        feed.serve(io).await;
+        match knock {
+            Some((place, mut turn)) => tokio::select! {
+                () = turn.is_over() => {}
+                () = feed.serve_held(io, Some(Box::new(place))) => {}
+            },
+            None => feed.serve(io).await,
+        }
         closing.closed(line);
     });
     let task = match remote {
@@ -1576,9 +1618,11 @@ impl Clients {
     /// the hub ([`crate::e2e`]); without, it is refused. `streams` answers
     /// `/files/stream/<ticket>` ([`crate::file_stream`]); `remote_mcp_oauth`
     /// takes a hosted MCP server's sign-in's return at
-    /// `/oauth/remote-mcp/callback` ([`crate::remote_mcp_oauth`]).
+    /// `/oauth/remote-mcp/callback` ([`crate::remote_mcp_oauth`]). `origins`
+    /// says which pages may open a line ([`crate::origins`]). Connections
+    /// not known yet are bounded ([`crate::knocks`]).
     #[allow(clippy::too_many_arguments)]
-    pub async fn start(listen: &str, needs: Needs, lines: Lines, app_version: &str, advertised_features: Vec<String>, fleet: Option<Arc<crate::fleet::Fleet>>, ids: crate::front::HubIds, direct: Option<Arc<crate::e2e::Direct>>, streams: Option<Arc<crate::file_stream::FileStream>>, remote_mcp_oauth: Option<Arc<crate::remote_mcp_oauth::RemoteMcpOauthRegistry>>) -> Result<Clients, String> {
+    pub async fn start(listen: &str, needs: Needs, lines: Lines, app_version: &str, advertised_features: Vec<String>, fleet: Option<Arc<crate::fleet::Fleet>>, ids: crate::front::HubIds, direct: Option<Arc<crate::e2e::Direct>>, streams: Option<Arc<crate::file_stream::FileStream>>, remote_mcp_oauth: Option<Arc<crate::remote_mcp_oauth::RemoteMcpOauthRegistry>>, origins: crate::origins::Origins) -> Result<Clients, String> {
         let config = pill_sync::Config { app_version: Some(app_version.to_owned()), hub_key: ids.hub_key.clone(), hub_e2e_key: ids.e2e_key.clone(), advertised_features, ..pill_sync::Config::default() };
         let feed = Feed::start(config, needs).await?;
         lines.feed(feed.clone());
@@ -1589,10 +1633,15 @@ impl Clients {
         let front = Arc::new(crate::front::Front { app: crate::front::app_dir(), version: app_version.to_owned(), fleet, ids, streams: streams.clone(), gzipped: crate::front::GzipCache::default(), remote_mcp_oauth });
         let answering = Answering::default();
         let answers = answering.clone();
+        let screens = crate::knocks::Knocks::new("screens not signed in yet", crate::knocks::SCREENS);
+        let requests = crate::knocks::Knocks::new("connections for the app's files", crate::knocks::REQUESTS);
         let accepting = tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, remote)) => {
+                        // Before anything is spent on it: closed at once
+                        // while too many are open whose sender is not known.
+                        let Some((place, mut turn)) = screens.enter(remote.ip()) else { continue };
                         let _ = stream.set_nodelay(true);
                         // A screen gone without a word is found, even
                         // straight to the hub and quiet (`/e2e`).
@@ -1601,20 +1650,47 @@ impl Clients {
                         // answered beside the feed; a WebSocket handshake
                         // goes to the feed untouched.
                         let (front, feed, lines, direct, answers) = (front.clone(), serving.clone(), lines.clone(), direct.clone(), answers.clone());
+                        let (requests, origins) = (requests.clone(), origins.clone());
                         tokio::spawn(async move {
-                            let Some(head) = crate::front::peek_head(&stream).await else { return };
+                            let head = tokio::select! {
+                                () = turn.is_over() => return,
+                                head = crate::front::peek_head(&stream) => head,
+                            };
+                            let Some(head) = head else { return };
                             // A plain request on a task a stop ends: a
                             // file's bytes are never sent on after it.
+                            // Kept open between requests, it is counted
+                            // apart from the screens signing in.
                             if !head.is_upgrade() {
-                                return answers.spawn(async move { front.serve(stream).await });
+                                let kept = match requests.enter(remote.ip()) {
+                                    Some((kept, _)) => {
+                                        drop(place);
+                                        kept
+                                    }
+                                    // Whoever keeps the hub up asks this, and
+                                    // is answered however many files are read.
+                                    None if head.path == "/healthz" => place,
+                                    None => return,
+                                };
+                                return answers.spawn(async move {
+                                    front.serve(stream).await;
+                                    drop(kept);
+                                });
                             }
+                            // Another site's page opens no line here.
+                            if !origins.allow(&head).await {
+                                let mut stream = stream;
+                                let _ = crate::front::take_head(&mut stream).await;
+                                return crate::front::respond(&mut stream, 403, "text/plain", &[], crate::origins::REFUSED.as_bytes(), false).await;
+                            }
+                            let knock = Some((place, turn));
                             // A screen's end-to-end stream straight to the
                             // hub: the handshake first, then the feed.
                             if head.path == crate::e2e::PATH {
                                 return match direct {
                                     Some(direct) => {
                                         give_up_unacknowledged(&stream);
-                                        direct.serve(stream, move |io| serve_line(feed, lines, io, Some(remote))).await
+                                        direct.serve(stream, move |io| serve_line(feed, lines, io, Some(remote), knock)).await
                                     }
                                     None => {
                                         let mut stream = stream;
@@ -1623,7 +1699,7 @@ impl Clients {
                                     }
                                 };
                             }
-                            serve_line(feed, lines, stream, Some(remote));
+                            serve_line(feed, lines, stream, Some(remote), knock);
                         });
                     }
                     Err(err) => {
@@ -1644,7 +1720,7 @@ impl Clients {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        serve_line(self.feed.clone(), self.lines.clone(), io, remote);
+        serve_line(self.feed.clone(), self.lines.clone(), io, remote, None);
     }
 
     /// Where clients dial in.
@@ -2231,7 +2307,7 @@ mod pairing_id_tests {
             Output::Enrollment { token: Some(token), hub_key: Some(hub_key), .. } => (token.clone(), hub_key.clone()),
             other => panic!("a pairing link: {other:?}"),
         };
-        let devices = Arc::new(PairedDevices { keys: hub.keys.clone(), record: hub.record.clone(), tries: Tries::new(), intake: Arc::new(crate::secret_intake::Intake::new(hub.way.clone())), way: hub.way.clone() });
+        let devices = Arc::new(PairedDevices { keys: hub.keys.clone(), record: hub.record.clone(), tries: Tries::new(), live_tries: Tries::new(), intake: Arc::new(crate::secret_intake::Intake::new(hub.way.clone())), way: hub.way.clone() });
 
         let before = clock.now();
         let a = hub.way.fresh_ulid();

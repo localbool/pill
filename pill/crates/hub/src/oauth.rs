@@ -219,13 +219,13 @@ pub(crate) fn may_exchange(descriptor: &Descriptor) -> Result<(), String> {
 /// `state` is not the flow's, when it carries both a code and an error or
 /// neither, or when it names an issuer that is not Google's.
 pub fn code_of(pasted: &str, flow: &Flow) -> Result<String, String> {
-    code_of_from(pasted, flow, Some(GOOGLE_ISSUER))
+    code_of_from(pasted, flow, Some(GOOGLE_ISSUER), true)
 }
 
 /// [`code_of`] for a provider: a return that names an issuer must name
 /// `issuer`, where the provider has one.
 pub fn code_of_for(pasted: &str, flow: &Flow, descriptor: &Descriptor) -> Result<String, String> {
-    code_of_from(pasted, flow, issuer_of(descriptor).as_deref())
+    code_of_from(pasted, flow, issuer_of(descriptor).as_deref(), descriptor.oauth.as_ref().is_some_and(|oauth| oauth.pkce))
 }
 
 /// Whether what was pasted is an address on this machine, with its
@@ -249,7 +249,10 @@ pub(crate) fn names_this_machine(pasted: &str) -> bool {
     loopback && port.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>) -> Result<String, String> {
+/// `pkce`: the sign-in was started with a challenge, so a code from another
+/// one is refused by the provider. A bare code says nothing of the sign-in it
+/// is from, so only then is one taken.
+fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>, pkce: bool) -> Result<String, String> {
     let pasted = pasted.trim().trim_matches(['"', '\'', '<', '>']);
     if pasted.is_empty() {
         return Err("nothing was pasted".into());
@@ -278,6 +281,9 @@ fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>) -> Result<Strin
         // address itself, cut off before what it brings back.
         if names_this_machine(pasted) || pasted.chars().any(|c| c.is_whitespace() || c == '&' || c == '=') {
             return Err("that is not a sign-in code: paste the whole address the browser landed on".into());
+        }
+        if !pkce {
+            return Err("a code alone does not say which sign-in it is from: paste the whole address the browser landed on".into());
         }
         return Ok(pasted.to_owned());
     };
@@ -979,6 +985,25 @@ mod tests {
         assert!(code_of_for("abc#another-state", &flow, &d).unwrap_err().contains("state"));
         assert!(code_of_for(&format!("#{}", flow.state), &flow, &d).is_err());
         assert!(code_of_for(&format!("a b#{}", flow.state), &flow, &d).is_err());
+    }
+
+    /// SEC-3A L-2: with no challenge, nothing ties a bare code to the sign-in
+    /// it is pasted into: another's would sign the member in as them.
+    #[test]
+    fn a_bare_code_is_taken_only_where_the_sign_in_has_a_challenge() {
+        let with = named("codex");
+        let (flow, _) = start(&with, "codex-1", 99).unwrap();
+        assert_eq!(code_of_for("ac_bare", &flow, &with).unwrap(), "ac_bare");
+        let mut without = with.clone();
+        without.oauth.as_mut().unwrap().pkce = false;
+        assert!(code_of_for("ac_bare", &flow, &without).unwrap_err().contains("paste the whole address"));
+        // What says the sign-in it is from is taken all the same.
+        let landed = format!("http://localhost:1455/auth/callback?code=ac_1&state={}", flow.state);
+        assert_eq!(code_of_for(&landed, &flow, &without).unwrap(), "ac_1");
+        assert_eq!(code_of_for(&format!("ac_1#{}", flow.state), &flow, &without).unwrap(), "ac_1");
+        // A provider with no OAuth client of its own said has no challenge.
+        without.oauth = None;
+        assert!(code_of_for("ac_bare", &flow, &without).is_err());
     }
 
     #[test]

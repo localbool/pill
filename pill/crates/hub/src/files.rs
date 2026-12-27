@@ -2037,6 +2037,16 @@ impl Files {
         read
     }
 
+    /// [`Files::read`] as `member` may: an owner reads any path on any
+    /// machine. Another member reads only what the hub keeps for a thread
+    /// (a file sent in it, by the path the thread names it by:
+    /// [`Files::kept_piece`]), and no machine is asked for anything else.
+    pub async fn read_as(&self, record: &Record, member: &pill_proto::MemberId, wanted: Wanted) -> Result<Read, String> {
+        let actor = Actor::Member { member: member.clone() };
+        let machines = Machines::Any.owners(record, &actor).await?;
+        self.read_on_any_of(record, wanted, &machines).await
+    }
+
     async fn read_any(&self, record: &Record, wanted: Wanted, machines: &Machines) -> Result<Read, String> {
         if let Wanted::File { thread: Some(thread), path, offset, length, .. } = &wanted {
             if let Some(read) = self.kept_piece(thread, path, *offset, *length).await {
@@ -2109,8 +2119,11 @@ impl Files {
             }
             // Only a machine away or a file gone, however it was said (a
             // refusal, a machine with one connected whose file is gone);
-            // never a read refused for where it is or who asks.
+            // never a read refused for where it is or who asks, but a member's
+            // who is no owner: the thread is theirs to read, and so is what
+            // was kept of its replies, though its machine is not.
             let gone = match &read {
+                Err(_) if *machines == Machines::OwnersAlone => true,
                 Err(why) => fallback_eligible_error(why),
                 Ok(Read::Piece(piece)) => piece.error.as_deref().is_some_and(fallback_eligible_error),
                 Ok(Read::Page(_)) => false,
@@ -2253,6 +2266,7 @@ impl Files {
             (Route::One(node), _) => machines.allow(node)?,
             // Looked for on several: never on the hub's own alone.
             (Route::AskAll(_) | Route::PlaceThenAll(..), Machines::HubsOwn(_)) => return Err(pill_record::DEVICE_ONLY.into()),
+            (_, Machines::OwnersAlone) => return Err(crate::registry::MACHINES_OWNER_ONLY.into()),
         }
         // The folders a restricted read is held to: only a machine from
         // before `unrestricted` reads inside them (`files_v2` is newer), so

@@ -977,6 +977,15 @@ impl Drop for TokenWaiter {
     }
 }
 
+/// Why a forge's API was not reached: where its address leads to a cloud's
+/// metadata or a link-local one ([`pill_gateway::guard`]), so said.
+fn not_reached(url: &str, err: &(dyn std::error::Error + 'static)) -> String {
+    match pill_gateway::guard::is_off_limits(err) {
+        true => format!("{url}: {}", pill_gateway::guard::OFF_LIMITS),
+        false => format!("{url}: {err}"),
+    }
+}
+
 impl Forges {
     pub fn new(files: Arc<Files>, setup: Arc<Setup>, keys: Arc<Keys>, clis: Vec<ForgeCli>, trusted: Vec<PathBuf>) -> Arc<Forges> {
         Arc::new(Forges { files, setup, keys, clis, trusted, client: tokio::sync::OnceCell::new(), token_asks: Arc::default() })
@@ -1083,7 +1092,7 @@ impl Forges {
             .map_err(|err| err.to_string())?;
         let client = self.client().await?;
         tokio::time::timeout(API_WAIT, async {
-            let response = client.request(request).await.map_err(|err| format!("{url}: {err}"))?;
+            let response = client.request(request).await.map_err(|err| not_reached(url, &err))?;
             let status = response.status();
             let body = Limited::new(response.into_body(), API_MOST).collect().await.map_err(|err| format!("{url}: {err}"))?.to_bytes();
             let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -1118,7 +1127,7 @@ impl Forges {
         let request = builder.body(Full::new(bytes)).map_err(|_| format!("{url} cannot be asked"))?;
         let client = self.client().await?;
         tokio::time::timeout(API_WAIT, async {
-            let response = client.request(request).await.map_err(|err| scrub_forge_tokens(&format!("{url}: {err}")))?;
+            let response = client.request(request).await.map_err(|err| scrub_forge_tokens(&not_reached(url, &err)))?;
             let status = response.status().as_u16();
             let body = Limited::new(response.into_body(), API_MOST).collect().await.map_err(|err| scrub_forge_tokens(&format!("{url}: {err}")))?.to_bytes();
             Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
@@ -1376,6 +1385,23 @@ mod tests {
         T::Err: std::fmt::Debug,
     {
         format!("{prefix}01ARZ3NDEKTSV4RRFFQ69G5FAV").parse().unwrap()
+    }
+
+    /// SEC-3A M-19: a forge's address leads nowhere near the hub's machine's
+    /// own credentials, and the reason says so. One on the local network, or
+    /// on this machine, is asked as ever (here: nobody listens).
+    #[tokio::test]
+    async fn a_forge_at_a_metadata_address_is_never_asked() {
+        let client = crate::decisions::https(&[]).unwrap();
+        let ask = |url: &'static str| {
+            let asked = client.request(hyper::Request::get(url).body(Full::new(Bytes::new())).unwrap());
+            async move { not_reached(url, &asked.await.expect_err("not reached")) }
+        };
+        for url in ["http://169.254.169.254/latest/meta-data", "https://169.254.169.254/api/v4/user", "http://[fd00:ec2::254]/", "http://[fe80::1]/"] {
+            assert!(ask(url).await.contains(pill_gateway::guard::OFF_LIMITS), "{url}");
+        }
+        let here = ask("http://127.0.0.1:1/api/v4/user").await;
+        assert!(!here.contains(pill_gateway::guard::OFF_LIMITS), "{here}");
     }
 
     fn item(value: Value) -> Item {

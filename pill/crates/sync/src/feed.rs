@@ -30,6 +30,7 @@ use tokio_tungstenite::WebSocketStream;
 
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
 use crate::conn::{BoardSub, Conn, Counts, Cursor, Entry, Kind, Limits};
+use crate::gate::{Gate, Metered};
 use crate::mirror::{
     change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
@@ -428,6 +429,19 @@ pub enum LinePush {
     Withdrawn,
 }
 
+/// What a connection holds until the hub knows who it is from
+/// ([`Feed::serve_held`]): dropped where it ends before that.
+pub trait Held: Send {
+    /// It is known: held no more. False where it was taken back meanwhile:
+    /// the connection is on its way out, and is let in no further.
+    fn let_in(self: Box<Self>) -> bool;
+}
+
+/// Lets go of what a connection holds, now it is known. False: it ends here.
+fn let_in(held: &mut Option<Box<dyn Held>>) -> bool {
+    held.take().is_none_or(|held| held.let_in())
+}
+
 /// The feed to clients. Cheap to clone.
 #[derive(Clone)]
 pub struct Feed {
@@ -489,6 +503,18 @@ impl Feed {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        self.serve_held(io, None).await
+    }
+
+    /// As [`Feed::serve`], with what the connection holds while the hub does
+    /// not know who it is from (`held`: its place among those,
+    /// `pill-hub`'s `knocks`): let go once its token is a paired device's, its
+    /// pairing link is found good or it is one of the secret forms served
+    /// ([`SECRET_INTAKE_LINES`]), or as the connection ends.
+    pub async fn serve_held<S>(&self, io: S, held: Option<Box<dyn Held>>)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let mut config = WebSocketConfig::default();
         config.max_message_size = Some(self.inner.config.inbound_most);
         config.max_frame_size = Some(self.inner.config.inbound_most);
@@ -497,9 +523,9 @@ impl Feed {
         // further than its handshake and a hello: nobody unknown has the
         // hub hold a dictation's worth of bytes.
         let gate = Arc::new(Gate::new(self.inner.config.hello_most.saturating_add(HANDSHAKE_MOST)));
-        let io = Metered { io, gate: gate.clone() };
+        let io = Metered::new(io, gate.clone());
         match tokio::time::timeout(hello, tokio_tungstenite::accept_async_with_config(io, Some(config))).await {
-            Ok(Ok(socket)) => serve(self.inner.clone(), socket, Some(gate)).await,
+            Ok(Ok(socket)) => serve(self.inner.clone(), socket, Some(gate), held).await,
             _ => Counts::add(&self.inner.counts.refused, 1),
         }
     }
@@ -509,7 +535,7 @@ impl Feed {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        serve(self.inner.clone(), socket, None).await;
+        serve(self.inner.clone(), socket, None, None).await;
     }
 
     /// The workspace's health row, whole, as the hub works it out. Every
@@ -587,8 +613,20 @@ impl Feed {
         conns.iter().filter(|conn| conn.push_pip(&frame.thread_id, bytes.clone())).count()
     }
 
+    /// Those of `conns` that are an owner's: a metered integration session
+    /// is a browser or a simulator signed in as the owner, and its live view
+    /// drives it, so no other member's line is sent either (as none reads
+    /// them, [`Wanted::IntegrationSessionFrames`]).
+    fn owners_of(&self, mut conns: Vec<Arc<Conn>>) -> Vec<Arc<Conn>> {
+        if !conns.is_empty() {
+            let mirror = locked(&self.inner.mirror);
+            conns.retain(|conn| mirror.owners.contains(&conn.member));
+        }
+        conns
+    }
+
     /// One live frame of a metered integration session (NI-P4), for the
-    /// lines that have its thread on screen and no other, as
+    /// owner's lines that have its thread on screen and no other, as
     /// [`Feed::cua_pip`]: kept nowhere, passed over by a line with no room.
     /// A session of no thread goes to none. Returns how many lines it went
     /// to.
@@ -599,7 +637,7 @@ impl Feed {
         let Some(tail) = self.inner.tails.get(thread) else {
             return 0;
         };
-        let conns = tail.open_conns();
+        let conns = self.owners_of(tail.open_conns());
         if conns.is_empty() {
             return 0;
         }
@@ -609,7 +647,7 @@ impl Feed {
     }
 
     /// A running cloud browser's whole live view, as it arrives or changes
-    /// (NI-P4), for the lines that have its thread on screen and no other,
+    /// (NI-P4), for the owner's lines that have its thread on screen and no other,
     /// as [`Feed::integration_pip`]: kept nowhere, the newest of a session's
     /// in place of one still waiting (its own slot, never a frame's). A line
     /// that missed it reads it with the session's frames. A session of no
@@ -621,7 +659,7 @@ impl Feed {
         let Some(tail) = self.inner.tails.get(thread) else {
             return 0;
         };
-        let conns = tail.open_conns();
+        let conns = self.owners_of(tail.open_conns());
         if conns.is_empty() {
             return 0;
         }
@@ -1887,7 +1925,7 @@ const PAIR_PING: Duration = Duration::from_secs(20);
 /// A screen with a pairing link: the hub pairs it, or says why not. While a
 /// member is asked to approve it, the screen is told (`pair_waiting`) and
 /// the line is kept alive. A screen that goes away drops the pairing.
-async fn pair_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, pair: pill_proto::client::Pair)
+async fn pair_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, pair: pill_proto::client::Pair, mut held: Option<Box<dyn Held>>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -1899,6 +1937,11 @@ where
         tokio::select! {
             answered = &mut answer => break Some(answered),
             Some(waiting) = told.recv() => {
+                // Its link is a good one: it waits for a member's yes, minutes
+                // maybe, and is no stranger meanwhile.
+                if !let_in(&mut held) {
+                    break None;
+                }
                 let frame = inner.frame(&FeedFrame::PairWaiting(waiting));
                 if socket.send(Message::Binary(frame.to_vec())).await.is_err() {
                     break None;
@@ -1949,7 +1992,7 @@ fn read_once(message: &mut [u8], most: usize) -> Result<ClientFrame, CodecError>
 /// closes it at once, as a submit's answer does. It is never a device's:
 /// nothing of the record, the feed or a command is reached from it, and
 /// the hub ([`crate::needs::Devices::secret_intake`]) never says a value.
-async fn secret_intake_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, first: pill_proto::vault::SecretIntake, inflate_most: usize)
+async fn secret_intake_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, first: pill_proto::vault::SecretIntake, inflate_most: usize, mut held: Option<Box<dyn Held>>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -1958,6 +2001,12 @@ where
         drop(WipedIntake(first));
         return refuse(inner, &mut socket, ByeWhy::Other, "too many secret forms at once: try again in a moment").await;
     };
+    // Counted among the forms from now on, never among those not known: what
+    // it does with its link (spent, and the secret kept) is never cut between.
+    if !let_in(&mut held) {
+        drop(WipedIntake(first));
+        return;
+    }
     let mut frame = first;
     let mut spec_sent = false;
     loop {
@@ -2003,7 +2052,7 @@ where
     }
 }
 
-async fn serve<S>(inner: Arc<Inner>, mut socket: WebSocketStream<S>, gate: Option<Arc<Gate>>)
+async fn serve<S>(inner: Arc<Inner>, mut socket: WebSocketStream<S>, gate: Option<Arc<Gate>>, mut held: Option<Box<dyn Held>>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -2035,14 +2084,14 @@ where
             Ok(ClientFrame::Hello(hello)) => hello,
             // A screen with a pairing link: paired, given its token, and
             // the line closes. It says hello again with the token.
-            Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, socket, pair).await,
+            Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, socket, pair, held).await,
             // A secret form (`secrets.pill.link`): its spec, or the secret
             // typed in, on a line of its own that is never a device's.
             Ok(ClientFrame::SecretIntake(intake)) if message.len() > SECRET_INTAKE_FRAME_MOST => {
                 drop(WipedIntake(intake));
                 return refuse(&inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
             }
-            Ok(ClientFrame::SecretIntake(intake)) => return secret_intake_line(&inner, socket, intake, hello_inflate.min(SECRET_INTAKE_FRAME_MOST * 2)).await,
+            Ok(ClientFrame::SecretIntake(intake)) => return secret_intake_line(&inner, socket, intake, hello_inflate.min(SECRET_INTAKE_FRAME_MOST * 2), held).await,
             Ok(_) => return refuse(&inner, &mut socket, ByeWhy::Hello, "the first frame is a hello").await,
             Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &why.to_string()).await,
         },
@@ -2069,6 +2118,10 @@ where
     if inner.stopped() {
         let (why, reason) = goodbye(&inner);
         return refuse(&inner, &mut socket, why, &reason).await;
+    }
+    // Nor does it take a place among those not known yet.
+    if !let_in(&mut held) {
+        return;
     }
     // A paired device's: its frames may now be as large as a dictation.
     if let Some(gate) = &gate {
@@ -2862,7 +2915,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
             let mut list = pill_proto::settings_json();
             FeedFrame::Settings(SettingsGot { req: get.req, settings: list["settings"].take(), not_commands: list["not_commands"].take() })
         }
-        wanted @ (Wanted::Folder { .. } | Wanted::File { .. }) => match files_read(inner, wanted, binary.files).await {
+        wanted @ (Wanted::Folder { .. } | Wanted::File { .. }) => match files_read(inner, member, wanted, binary.files).await {
             // A piece whose bytes the read offered ([`crate::raw::offer`]: a
             // line that takes them as they are, `binary`): sent after its
             // frame as they are, its `base64` left out, never deflated.
@@ -2954,11 +3007,11 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
 /// [`Binary::files`]) runs where
 /// they are taken ([`crate::raw::scope`]); a piece whose bytes were offered
 /// leaves its `base64` out. A failed piece offers none.
-async fn files_read(inner: &Inner, wanted: Wanted, binary: bool) -> (Result<Read, String>, Option<Vec<u8>>) {
+async fn files_read(inner: &Inner, member: &MemberId, wanted: Wanted, binary: bool) -> (Result<Read, String>, Option<Vec<u8>>) {
     if !(binary && matches!(wanted, Wanted::File { .. })) {
-        return (inner.needs.rows.files(wanted).await, None);
+        return (inner.needs.rows.files(member.clone(), wanted).await, None);
     }
-    match crate::raw::scope(inner.needs.rows.files(wanted)).await {
+    match crate::raw::scope(inner.needs.rows.files(member.clone(), wanted)).await {
         (Ok(Read::Piece(mut piece)), Some(raw)) if piece.error.is_none() => {
             piece.base64 = None;
             (Ok(Read::Piece(piece)), Some(raw))
@@ -3521,70 +3574,6 @@ async fn canonical_upload(frame: &mut CommandFrame) -> Option<Vec<u8>> {
 /// What a connection's handshake may take beside its hello.
 const HANDSHAKE_MOST: usize = 64 << 10;
 
-/// How much of a connection is read before its hello is a paired device's.
-struct Gate {
-    budget: usize,
-    read: AtomicU64,
-    open: std::sync::atomic::AtomicBool,
-}
-
-impl Gate {
-    fn new(budget: usize) -> Gate {
-        Gate { budget, read: AtomicU64::new(0), open: std::sync::atomic::AtomicBool::new(false) }
-    }
-
-    fn open(&self) {
-        self.open.store(true, Ordering::Release);
-    }
-
-    /// Whether `more` bytes read keep the connection within its budget.
-    fn took(&self, more: usize) -> bool {
-        if self.open.load(Ordering::Acquire) {
-            return true;
-        }
-        let read = self.read.fetch_add(more as u64, Ordering::AcqRel) + more as u64;
-        read <= self.budget as u64
-    }
-}
-
-/// A connection's bytes, counted against its [`Gate`] until it opens: past
-/// the budget, the read fails and the connection ends.
-struct Metered<S> {
-    io: S,
-    gate: Arc<Gate>,
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for Metered<S> {
-    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
-        let before = buf.filled().len();
-        let polled = std::pin::Pin::new(&mut self.io).poll_read(cx, buf);
-        if let std::task::Poll::Ready(Ok(())) = &polled {
-            if !self.gate.took(buf.filled().len() - before) {
-                return std::task::Poll::Ready(Err(std::io::Error::other("more came before a hello than a hello is")));
-            }
-        }
-        polled
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
-    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
-    }
-    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.io).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
-    }
-    fn poll_write_vectored(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, bufs: &[std::io::IoSlice<'_>]) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
-    }
-    fn is_write_vectored(&self) -> bool {
-        self.io.is_write_vectored()
-    }
-}
-
 #[cfg(test)]
 mod held_aside_tests {
     use super::*;
@@ -3871,7 +3860,7 @@ mod picture_tests {
         /// A folder's page; a file's piece, in base64 for `.bin`, as text
         /// otherwise: each holding the picture's data, large enough that the
         /// usual packing would deflate it.
-        fn files(&self, wanted: Wanted) -> crate::needs::Fut<'_, Result<Read, String>> {
+        fn files(&self, _member: MemberId, wanted: Wanted) -> crate::needs::Fut<'_, Result<Read, String>> {
             let data = self.data.clone();
             Box::pin(async move {
                 match wanted {

@@ -946,7 +946,10 @@ impl Front {
     /// one after another while it is kept open (HTTP/1.1 keep-alive),
     /// from the peer the connection came from.
     pub async fn serve(&self, mut stream: TcpStream) {
-        let peer = stream.peer_addr().ok().map(|addr| addr.ip());
+        // A file's bytes go in the clear to the tailnet alone, so a peer with
+        // an address of its is one only where it came in over it.
+        let local = stream.local_addr().ok().map(|addr| addr.ip());
+        let peer = stream.peer_addr().ok().and_then(|addr| crate::file_stream::peer_taken_on(addr.ip(), local));
         self.answer_from(&mut stream, peer).await
     }
 

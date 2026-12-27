@@ -31,7 +31,9 @@
 //!
 //! Only a peer on this machine (a screen here, or a TLS proxy here such as
 //! `tailscale serve`) or on the tailnet (WireGuard, so encrypted on the way)
-//! is answered ([`allowed_peer`]). On the local network a screen talks to
+//! is answered ([`allowed_peer`]), the tailnet told by the interface the
+//! connection came in on, not by the peer's address alone
+//! ([`peer_taken_on`]). On the local network a screen talks to
 //! the hub only end to end encrypted (`/e2e`), so a ticket and a file's
 //! bytes are never sent there in the clear: any other peer is told the
 //! path is not found, with nothing looked up and no CORS.
@@ -134,19 +136,22 @@ const FILE_CSP: &str = "default-src 'none'; sandbox; frame-ancestors 'self'";
 /// What every answer of the address says of itself, whoever asked.
 const EVERY: [(&str, &str); 3] = [("cache-control", "private, no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", FILE_CSP)];
 
-/// Whether a peer may be answered at all: this machine (loopback, an
-/// IPv4-mapped one too) or the tailnet (Tailscale's `100.64.0.0/10` and
+/// Whether a peer (one [`peer_taken_on`] gives) may be answered at all: this
+/// machine (loopback, an IPv4-mapped one too) or the tailnet (Tailscale's `100.64.0.0/10` and
 /// `fd7a:115c:a1e0::/48`, over WireGuard). Never the plain local network,
 /// where a screen talks to the hub end to end encrypted alone, nor
 /// anywhere else.
 pub fn allowed_peer(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            v4.is_loopback() || (a == 100 && (b & 0xc0) == 64)
-        }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
+    ip.to_canonical().is_loopback() || crate::tailnet::in_its_ranges(ip)
+}
+
+/// The peer of a connection taken in on `local`, as [`allowed_peer`] is to
+/// weigh it: none for one with an address of the tailnet's that did not come
+/// in over it ([`crate::tailnet`]). A carrier's network gives its customers the
+/// same addresses, in the clear.
+pub fn peer_taken_on(peer: IpAddr, local: Option<IpAddr>) -> Option<IpAddr> {
+    let came_over_it = || local.is_some_and(crate::tailnet::over_it);
+    (!crate::tailnet::in_its_ranges(peer) || came_over_it()).then_some(peer)
 }
 
 /// What the app asks a ticket for.
@@ -449,6 +454,7 @@ impl FileStream {
             }
             Target::Node { node, place, project, thread, path } => {
                 let files = with.way.and_then(|way| way.files.get()).ok_or("this hub reads no files yet")?.clone();
+                let machines = machines.owners(record, actor).await?;
                 let (source, size, media_type, name) = node_source(NodePieces { files, record: record.clone(), machines, node, place, project, thread, path }).await?;
                 (source, size, media_type, name, None, false)
             }
@@ -1918,6 +1924,20 @@ mod tests {
         assert_eq!(has(head, "access-control-allow-origin: *"), cors, "{head}");
         assert_eq!(head.contains("access-control-expose-headers: content-length, content-range, accept-ranges, content-disposition, content-type, etag"), cors, "{head}");
         assert!(!head.contains("access-control-allow-credentials"), "{head}");
+    }
+
+    /// SEC-3A L-1: `100.64.0.0/10` is carrier-grade NAT's as well.
+    #[test]
+    fn an_address_of_the_tailnets_that_came_in_elsewhere_is_nobody_known() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        for peer in ["100.64.0.9", "fd7a:115c:a1e0::9", "::ffff:100.64.0.9"] {
+            for local in [Some("192.168.1.4"), Some("127.0.0.1"), None] {
+                assert_eq!(peer_taken_on(ip(peer), local.map(ip)), None, "{peer} on {local:?}");
+            }
+        }
+        for peer in ["127.0.0.1", "::1", "192.168.1.9"] {
+            assert_eq!(peer_taken_on(ip(peer), Some(ip("192.168.1.4"))), Some(ip(peer)), "weighed by its address, as ever");
+        }
     }
 
     #[test]

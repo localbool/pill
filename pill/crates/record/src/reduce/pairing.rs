@@ -309,7 +309,7 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
 }
 
 pub(crate) fn node_rename(ctx: &mut Ctx, a: &NodeRename) -> R<Output> {
-    ctx.member("node.rename")?;
+    ctx.owner("node.rename", "renames a machine")?;
     named(&a.name, "a node's name")?;
     let mut row: Node = ctx.need(a.node.as_str())?;
     if row.name == a.name.trim() {
@@ -335,7 +335,7 @@ pub(crate) fn node_rename(ctx: &mut Ctx, a: &NodeRename) -> R<Output> {
 }
 
 pub(crate) fn node_revoke(ctx: &mut Ctx, a: &OnNode) -> R<Output> {
-    ctx.member("node.revoke")?;
+    ctx.owner("node.revoke", "removes a machine's access")?;
     let row: Node = ctx.need(a.node.as_str())?;
     if row.revoked {
         return Ok(Output::Skipped {
@@ -412,9 +412,14 @@ pub(crate) fn device_pair(ctx: &mut Ctx, a: &DevicePair) -> R<Output> {
 }
 
 pub(crate) fn device_rename(ctx: &mut Ctx, a: &DeviceRename) -> R<Output> {
-    ctx.member("device.rename")?;
+    let member = ctx.member("device.rename")?;
     named(&a.name, "a device's name")?;
     let mut row: Device = ctx.need(a.device.as_str())?;
+    // Their own, an owner's any; one that names no member (from before
+    // devices were a member's), any member's, as [`device_revoke`] has it.
+    if row.member.as_ref().is_some_and(|of| of != &member) && ctx.owner("device.rename", "renames another member's device").is_err() {
+        return not_allowed(format!("{} is another member's device: only they, or an owner, rename it", row.name));
+    }
     if row.name == a.name.trim() {
         return Ok(Output::Skipped {
             reason: "it is already so".into(),

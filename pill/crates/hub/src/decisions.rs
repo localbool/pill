@@ -118,7 +118,19 @@ pub struct ChatFallback {
     pub key_ref: String,
 }
 
-pub type Https = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+pub type Https = Client<HttpsConnector<Reaching>, Full<Bytes>>;
+
+/// What the hub's own clients reach an address with: never a cloud's metadata
+/// or a link-local one, whoever named it ([`pill_gateway::guard`]).
+pub type Reaching = pill_gateway::guard::Guarded<HttpConnector<pill_gateway::guard::Names>>;
+
+/// [`Reaching`], giving up on an address after `within`.
+pub(crate) fn reaching(within: Duration) -> Reaching {
+    let mut http = HttpConnector::new_with_resolver(pill_gateway::guard::Names::default());
+    http.enforce_http(false);
+    http.set_connect_timeout(Some(within));
+    pill_gateway::guard::Guarded::new(http)
+}
 
 /// What asks the questions.
 pub struct Decider {
@@ -175,10 +187,7 @@ pub fn https(trusted: &[PathBuf]) -> Result<Https, String> {
     // file that cannot be read, holds no certificate, or holds one that
     // cannot be read.
     let tls = pill_gateway::tls::client_config(trusted)?;
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
-    http.set_connect_timeout(Some(WITHIN));
-    Ok(Client::builder(TokioExecutor::new()).build(HttpsConnector::from((http, tls))))
+    Ok(Client::builder(TokioExecutor::new()).build(HttpsConnector::from((reaching(WITHIN), tls))))
 }
 
 /// The decision model and its provider, as the record has them now.

@@ -29,7 +29,7 @@ use bytes::Bytes;
 use pill_proto::client::{slim_thread, Have, ThreadPageBucket};
 use pill_proto::reads::ThreadSearchKind;
 use pill_proto::{
-    seen_key, Actor, AnyRow, AskId, Change, IntegrationRequestId, IntegrationRequestState, ItemId, Job, JobId, MemberId, Millis, NoticeId, OutcomeId,
+    seen_key, Actor, AnyRow, AskId, Change, IntegrationRequestId, IntegrationRequestState, ItemId, Job, JobId, MemberId, MemberRole, Millis, NoticeId, OutcomeId,
     ProjectId, ProjectRole, ProjectState, Rank, ReactionScope, Revision, Role, RowKind, RowRef, Scope, SeenList, SyncCollection, ParentAs, Thread,
     ThreadId, ThreadOrigin, ThreadState, WakeId, WakeState, WakeTarget,
 };
@@ -535,6 +535,8 @@ pub(crate) struct Mirror {
     pub outcomes: HashMap<OutcomeId, Option<OutcomeId>>,
     /// What a page's `search_kind` needs of each role.
     pub roles: HashMap<RoleId, RoleFacts>,
+    /// The members who own the workspace, none of them removed.
+    pub owners: HashSet<MemberId>,
     pub asks: HashMap<AskId, AskFacts>,
     pub projects: HashMap<ProjectId, ProjectFacts>,
     /// For each member, the threads they have a `seen` row for, with the
@@ -644,6 +646,7 @@ impl Mirror {
             threads: HashMap::new(),
             outcomes: HashMap::new(),
             roles: HashMap::new(),
+            owners: HashSet::new(),
             asks: HashMap::new(),
             projects: HashMap::new(),
             seen: HashMap::new(),
@@ -665,6 +668,7 @@ impl Mirror {
         self.threads.clear();
         self.outcomes.clear();
         self.roles.clear();
+        self.owners.clear();
         self.asks.clear();
         self.projects.clear();
         self.seen.clear();
@@ -767,6 +771,9 @@ impl Mirror {
         if let Some(fact) = &old.fact {
             self.forget(fact);
         }
+        if key.kind == RowKind::Member {
+            self.owners.retain(|member| member.as_str() != key.id);
+        }
         Some(self.bury(n, key, rev))
     }
 
@@ -783,6 +790,14 @@ impl Mirror {
             AnyRow::Role(role) => {
                 self.roles.insert(role.id.clone(), role_facts(role));
                 Some(Fact::Role(role.id.clone()))
+            }
+            AnyRow::Member(member) => {
+                if member.role == MemberRole::Owner && !member.revoked {
+                    self.owners.insert(member.id.clone());
+                } else {
+                    self.owners.remove(&member.id);
+                }
+                None
             }
             AnyRow::Ask(ask) => {
                 self.asks.insert(

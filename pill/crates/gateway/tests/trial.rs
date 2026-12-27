@@ -418,3 +418,14 @@ fn over_tls_the_key_goes_only_to_a_certificate_that_is_trusted() {
     assert_eq!(provider.seen().len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SEC-3A M-19: a key is never tried at a cloud's metadata or a link-local
+/// address, and the refusal says so and is final: nothing was sent.
+#[tokio::test]
+async fn a_key_is_never_tried_at_a_metadata_address() {
+    for address in ["http://169.254.169.254", "https://169.254.169.254/v1", "http://[fd00:ec2::254]/v1", "http://[::ffff:169.254.169.254]", "http://[fe80::1]:8080/v1"] {
+        let refused = trier().try_key(&trial("messages", address.to_owned(), &["m"])).await.unwrap_err();
+        assert!(refused.reason.contains(pill_gateway::guard::OFF_LIMITS) && refused.reason.contains("nothing was sent"), "{address}: {refused:?}");
+        assert!(!refused.later && refused.status.is_none(), "{address}: {refused:?}");
+    }
+}

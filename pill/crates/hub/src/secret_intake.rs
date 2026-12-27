@@ -13,9 +13,12 @@
 //!   anywhere or withdrawn;
 //! - the feed (`pill_sync`): at most 8 such lines at once, one `get_spec`
 //!   and one `submit` each, closed at once on a refusal;
-//! - here: at most 10 unknown, lapsed or spent tokens a minute, from
-//!   anywhere, before every try is refused until the minute passes, so a
-//!   token is never guessed by trying.
+//! - here: a token is looked up first, and one that is good is answered
+//!   whatever was tried before it, so nobody trying made-up ones keeps a real
+//!   form out. One that is not (never made, lapsed, spent) is counted, and
+//!   past 10 a minute from one address (through the relay, which has none, of
+//!   one token), or 100 from everywhere, is told to wait, not why. What keeps
+//!   a token from being guessed is its 256 bits, never this.
 //!
 //! A value goes from the frame to the key store in buffers wiped when
 //! dropped; it is never logged, written to the record, or told back.
@@ -36,10 +39,13 @@ use crate::vault::Ticket;
 use crate::vault_unlock::NotOpened;
 use crate::way_in::WayIn;
 
-/// The most unknown, lapsed or spent tokens taken a minute from one peer
-/// (a screen's address; every relay stream is one peer, "relay").
+/// The most unknown, lapsed or spent tokens taken a minute from one peer: a
+/// screen's address, or, for a stream through the relay (which has none), the
+/// token it shows. Never one count for every stream through the relay, which
+/// anyone could fill for all the others.
 pub const FAILED_MOST: usize = 10;
-/// And from everyone together: a safety cap over every peer.
+/// And from everyone together: a cap over every peer, on what is kept of
+/// them too. It is told to tokens that are not good alone.
 pub const FAILED_MOST_ALL: usize = 100;
 /// The window both are counted in.
 pub const FAILED_WINDOW: Duration = Duration::from_secs(60);
@@ -52,7 +58,7 @@ pub(crate) const IN_THE_APP_ALONE: &str = "the owner unlocks the vault in the ap
 /// What a card share's form is told once its ask waits no more: answered
 /// here or in the app, withdrawn, or its approval spent.
 pub const HANDLED: &str = "This approval request has already been handled or expired.";
-/// What every try is told while too many failed.
+/// What a try with a token that is not good is told while too many failed.
 pub const TOO_MANY: &str = "too many tries with links that are no longer good: wait a minute and try again";
 
 /// Failed tries, by peer and in all, each a list of when.
@@ -86,8 +92,8 @@ impl Intake {
         self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Whether `peer`'s tries are refused now (its own ten, or everyone's
-    /// hundred), the old ones forgotten first.
+    /// Whether `peer`'s tries with tokens that are not good are told to wait
+    /// now (its own ten, or everyone's hundred), the old ones forgotten first.
     fn shut(&self, peer: &str, now: Instant) -> bool {
         let mut failed = self.failed();
         Failed::forget(&mut failed.all, now);
@@ -119,10 +125,6 @@ impl Intake {
         let mut typed = pill_proto::vault::WipedIntake(frame);
         let frame = &mut typed.0;
         let now = Instant::now();
-        let peer = peer.unwrap_or_else(|| "relay".to_owned());
-        if self.shut(&peer, now) {
-            return SecretIntakeReply::refused(TOO_MANY);
-        }
         // A link made by another hub is refused before its token is
         // looked up (or counted against this one's tries).
         if let Some(key) = frame.hub_key().map(str::trim).filter(|key| !key.is_empty()) {
@@ -137,6 +139,10 @@ impl Intake {
         let at = self.way.clock.now();
         let kept = if shaped { self.way.keys.intake_spec(&digest, at) } else { None };
         let Some((spec, expires_at)) = kept else {
+            let peer = peer.unwrap_or_else(|| format!("relay:{digest}"));
+            if self.shut(&peer, now) {
+                return SecretIntakeReply::refused(TOO_MANY);
+            }
             self.count_failed(&peer, now);
             return SecretIntakeReply::refused(EXPIRED);
         };

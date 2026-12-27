@@ -416,7 +416,7 @@ async fn a_typed_part_takes_a_saved_secret_only_of_its_own_kind() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bad_tokens_are_tried_ten_times_a_minute_per_peer() {
+async fn bad_tokens_are_tried_ten_times_a_minute_per_peer_and_never_keep_a_good_one_out() {
     let h = start_hub("vault-intake-tries").await;
     let link = h.send("secret.intake_link", json!({ "name": "AN_API_KEY", "secret_kind": "api_key" })).await.expect("a link");
     let pill_proto::Output::SecretIntakeLink { url, .. } = link.output else { unreachable!() };
@@ -428,13 +428,45 @@ async fn bad_tokens_are_tried_ten_times_a_minute_per_peer() {
         let refused = intake.answer(SecretIntake::GetSpec { token: made_up, hub_key: None }, noisy()).await;
         assert_eq!(refused.error.as_deref(), Some(pill_hub::secret_intake::EXPIRED), "{n}");
     }
-    // Shut for the minute for that peer: even a good token is turned away
-    // unread...
-    let shut = intake.answer(SecretIntake::GetSpec { token: good.clone(), hub_key: None }, noisy()).await;
+    // Told to wait for the minute, that peer's next made-up one...
+    let made_up = |n: usize| SecretIntake::GetSpec { token: format!("sit_{n:064x}"), hub_key: None };
+    let shut = intake.answer(made_up(10), noisy()).await;
     assert_eq!(shut.error.as_deref(), Some(pill_hub::secret_intake::TOO_MANY));
-    // ...while the owner's own screen, elsewhere, still opens his link.
-    let own = intake.answer(SecretIntake::GetSpec { token: good, hub_key: None }, Some("198.51.100.7".to_owned())).await;
-    assert!(own.ok, "{own:?}");
+    // ...while a good link opens, from there (one address may be many screens,
+    // behind a proxy) as from anywhere else.
+    for from in [noisy(), Some("198.51.100.7".to_owned()), None] {
+        let own = intake.answer(SecretIntake::GetSpec { token: good.clone(), hub_key: None }, from).await;
+        assert!(own.ok, "{own:?}");
+    }
+    h.hub.stop().await;
+}
+
+/// SEC-3A M-1: every form through the relay was one peer, so ten made-up
+/// tokens a minute kept every real form and vault unlock out; and a hundred
+/// from anywhere did the same to every address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_made_up_tokens_never_locks_a_real_form_out() {
+    let h = start_hub("vault-intake-flood").await;
+    let link = h.send("secret.intake_link", json!({ "name": "AN_API_KEY", "secret_kind": "api_key" })).await.expect("a link");
+    let pill_proto::Output::SecretIntakeLink { url, .. } = link.output else { unreachable!() };
+    let good = token_of(&url);
+    let intake = h.intake();
+    let spec = |token: String| SecretIntake::GetSpec { token, hub_key: None };
+    let mut told_to_wait = 0;
+    for n in 0..250 {
+        let refused = intake.answer(spec(format!("sit_{n:064x}")), None).await;
+        told_to_wait += usize::from(refused.error.as_deref() == Some(pill_hub::secret_intake::TOO_MANY));
+        assert!(!refused.ok);
+        if n == 50 {
+            let own = intake.answer(spec(good.clone()), None).await;
+            assert!(own.ok, "past ten through the relay: {own:?}");
+        }
+    }
+    assert_eq!(told_to_wait, 150, "past a hundred in all, the made-up ones alone wait");
+    let own = intake.answer(spec(good.clone()), None).await;
+    assert!(own.ok, "past everyone's hundred: {own:?}");
+    let kept = intake.answer(SecretIntake::Submit { token: good, hub_key: None, label: None, payload: json!("sk-flooded-0123456789"), deny: false, use_recovery_key: false }, None).await;
+    assert!(kept.ok, "{kept:?}");
     h.hub.stop().await;
 }
 

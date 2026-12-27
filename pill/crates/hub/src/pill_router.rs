@@ -37,7 +37,6 @@ use std::time::Duration;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use pill_proto::api::{gateway_unreachable, harness_id, PillRouterModel, PillRouterSound, PillRouterStatus, PillRouterWire, PILL_ROUTER_LIST_MOST, PILL_ROUTER_MODELS_MOST};
@@ -118,10 +117,7 @@ impl Answer {
 /// redirect: an answer of 3xx is read as it is.
 pub(crate) fn client() -> Result<Https, String> {
     let tls = pill_gateway::tls::client_config(&[])?;
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
-    http.set_connect_timeout(Some(CONNECT_WITHIN));
-    Ok(Client::builder(TokioExecutor::new()).build(HttpsConnector::from((http, tls))))
+    Ok(Client::builder(TokioExecutor::new()).build(HttpsConnector::from((crate::decisions::reaching(CONNECT_WITHIN), tls))))
 }
 
 /// `GET url`, with `key` as a bearer where one is given, within
