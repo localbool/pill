@@ -1800,7 +1800,10 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/hub/src/config.rs", ["pill/crates/watchdog"]],
   // The desktop shell's page server holds its content types to the hub's.
   ["pill/crates/hub/src/front.rs", ["pill/crates/watchdog", "pill/desktop"]],
+  // pill-tui's tests hold what it asks a hub, and what it reads back, to the hub's own words.
+  ["pill/crates/hub/src/places.rs", ["pill/crates/tui"]],
   ["pill/crates/hub/src/release.rs", ["pill/crates/release"]],
+  ["pill/crates/hub/src/socket.rs", ["pill/crates/tui"]],
   ["pill/crates/hub/src/tools.rs", ["pill/crates/node"]],
   ["pill/crates/hub/tests/common/ports.rs", ["pill/crates/node"]],
   ["pill/crates/node/src/cua/discover.rs", ["pill/crates/watchdog"]],
@@ -1915,7 +1918,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
-  ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs"]],
+  ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs", "pill/crates/plugin/tests/tui/shots.rs", "pill/crates/tui/src/host.rs"]],
   ["pill/scripts/maintainers_allowed_signers", ["pill/crates/release/tests/openssh.rs"]],
   ["pill/scripts/wip-common.sh", ["pill/crates/git-handoff/tests/wip_parity.rs"]],
 ]);
