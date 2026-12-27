@@ -753,6 +753,25 @@ fn canva_miro_and_calendly_register_on_the_fly_and_hold_read_only_by_annotations
     }
 }
 
+/// Attio's tokens name the root of its server's own origin, not the server's
+/// whole address: listed, on a host the manifest reaches, and taken because
+/// Pill ships the manifest.
+#[test]
+fn attio_lists_the_root_of_its_servers_origin_as_a_built_ins_alone() {
+    let attio = shipped("attio");
+    assert_eq!(attio.runtime.remote_mcp_url.as_deref(), Some("https://mcp.attio.com/mcp"));
+    assert!(attio.permissions.allows("mcp.attio.com") && attio.permissions.allows("app.attio.com"));
+    let resolve = |manifest: &IntegrationManifest| manifest.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    let client = resolve(&attio);
+    assert_eq!((client.token_audiences.as_slice(), client.allow_resource_origin_audiences), (&["https://mcp.attio.com".to_owned()][..], true));
+    assert!(format!("{client:?}").contains("allow_resource_origin_audiences: true"));
+    let mut own = serde_json::to_value(&attio).unwrap();
+    own["built_in"] = json!(false);
+    let own: IntegrationManifest = serde_json::from_value(own).unwrap();
+    let client = resolve(&own);
+    assert_eq!((client.token_audiences.len(), client.allow_resource_origin_audiences), (1, false), "never a plugin of the owner's");
+}
+
 /// Zoom takes a loopback redirect from an app's public client alone: the
 /// member's own public client ID, PKCE and no secret. Its tokens name
 /// `https://oauth.zoom.us`, which counts because Pill ships the manifest.

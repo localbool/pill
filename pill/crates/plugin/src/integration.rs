@@ -2964,6 +2964,10 @@ pub struct RemoteMcpOauthSpec {
     /// A built-in's alone may also be a name that is no address
     /// ([`is_named_token_audience`]; ElevenLabs: `elevenlabs-api`). The hub
     /// takes one only in a token whose `iss` is the discovered issuer.
+    ///
+    /// A built-in's alone may also be the root of the server's own origin
+    /// (Attio: `https://mcp.attio.com` for `https://mcp.attio.com/mcp`),
+    /// taken only in a token whose `iss` is the discovered issuer too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
     /// A Read-only grant held by scopes (`oauth_scopes` or `both`) is
@@ -3013,6 +3017,9 @@ pub struct RemoteMcpOauthClient {
     /// Whether one of them may be a name that is no address
     /// ([`is_named_token_audience`]): a built-in's alone, as above.
     pub allow_named_audiences: bool,
+    /// Whether one of them may be the root of the server's own origin, not
+    /// its whole address: a built-in's alone, as above.
+    pub allow_resource_origin_audiences: bool,
     /// The manifest's `require_granted_scope`: a Read-only grant held by
     /// scopes needs the server to have said what it granted.
     pub require_granted_scope: bool,
@@ -3033,6 +3040,7 @@ impl fmt::Debug for RemoteMcpOauthClient {
             .field("token_audiences", &self.token_audiences)
             .field("allow_issuer_subdomain_audiences", &self.allow_issuer_subdomain_audiences)
             .field("allow_named_audiences", &self.allow_named_audiences)
+            .field("allow_resource_origin_audiences", &self.allow_resource_origin_audiences)
             .field("require_granted_scope", &self.require_granted_scope)
             .field("extra_params", &self.extra_params)
             .finish()
@@ -7611,6 +7619,7 @@ impl IntegrationManifest {
             token_audiences: spec.token_audiences.clone(),
             allow_issuer_subdomain_audiences: self.built_in,
             allow_named_audiences: self.built_in,
+            allow_resource_origin_audiences: self.built_in,
             require_granted_scope: spec.require_granted_scope,
             extra_params: spec.extra_params.clone(),
         })

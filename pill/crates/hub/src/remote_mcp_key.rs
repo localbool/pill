@@ -91,6 +91,7 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
         token_audiences: Vec::new(),
         allow_issuer_subdomain_audiences: false,
         allow_named_audiences: false,
+        allow_resource_origin_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),

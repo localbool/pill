@@ -1,6 +1,6 @@
 # Attio: audit
 
-Audited 2026-12-18. Every address below was read live from a clean cloud sandbox, without signing in.
+Audited 2026-12-18. Every address below was read live from a clean cloud sandbox, without signing in. Of a signed-in token, only its audience (`aud`) has been read, on 2026-12-26, from Pill's refusal of it (The token's audience, below).
 
 | | |
 |---|---|
@@ -22,6 +22,20 @@ Attio's documentation (https://docs.attio.com/mcp/overview) names this address: 
 - `GET https://mcp.attio.com/.well-known/oauth-protected-resource`: HTTP 200, `resource` `https://mcp.attio.com/mcp`, `authorization_servers` `["https://app.attio.com"]`, `scopes_supported` `["openid", "offline_access", "mcp"]`, `bearer_methods_supported` `["header"]`.
 - `GET https://app.attio.com/.well-known/oauth-authorization-server`: HTTP 200, `issuer` `https://app.attio.com`, `authorization_endpoint` `/oidc/authorize`, `token_endpoint` `/oidc/token`, `registration_endpoint` `/oauth/register`, `revocation_endpoint` `/oidc/revoke`, `code_challenge_methods_supported` `["S256"]`, `response_types_supported` `["code"]`, `token_endpoint_auth_methods_supported` includes `none`.
 
+## The token's audience
+
+A sign-in made on 2026-12-26, with consent given in a test workspace, was granted a JWT access token that does not name the server's whole address. Pill's refusal said the token's `aud` and nothing else of it; the token was not kept:
+
+| what | value |
+|---|---|
+| `resource` (RFC 9728), sent as the RFC 8707 `resource` | `https://mcp.attio.com/mcp` |
+| the discovered issuer, from Attio's metadata (OAuth, above); not read from the token | `https://app.attio.com` |
+| the token's `aud` | `https://mcp.attio.com`: the root of the server's own origin, without `/mcp` |
+
+Pill refused that token ("for another audience"), so no sign-in could finish. The manifest now lists `token_audiences` `["https://mcp.attio.com"]`. The hub takes it because Pill ships this manifest, because it is exactly the root of the server's own origin, and only in a token whose `iss` is `https://app.attio.com`. Any other `aud`, or that one from another issuer or from none, is still refused.
+
+**Not verified** live yet: the token's own `iss`, a sign-in finished with the fix, its renewal and a tool call. If the token names another issuer than `https://app.attio.com`, or none, the sign-in is still refused.
+
 ## Access levels
 
 `capability_tiers` is `["read_only", "standard"]`. Attio's one `mcp` scope grants the whole server, so Read-only is held by tool annotations (`read_only_enforcement: tool_annotations`): only tools marked `readOnlyHint: true` and never `destructiveHint: true` are listed or called. Attio's docs group its read tools (`list-records`, `get-records-by-ids`, `get-note-body`, `get-call-recording`, `list-tasks` and others) apart from writes such as `create-record`, `create-note`, `update-data-model` and `delete-task`. Standard sees every tool; the agent hints ask for confirmation before writes, and for each data-model change or delete.
@@ -35,7 +49,7 @@ Attio's documentation (https://docs.attio.com/mcp/overview) names this address: 
 
 ## Accounts for a live sign-in
 
-Any Attio workspace member account; Attio's free plan is enough to sign in. No sign-in was made during the audit and no client was registered, so nothing was left behind.
+Any Attio workspace member account; Attio's free plan is enough to sign in. The audit of 2026-12-18 made no sign-in and registered no client. The sign-in of 2026-12-26 was made in a test workspace: its Attio session was ended afterwards, and whether Attio revoked the token was not confirmed. That is to be confirmed at the next live sign-in.
 
 ## Triggers
 

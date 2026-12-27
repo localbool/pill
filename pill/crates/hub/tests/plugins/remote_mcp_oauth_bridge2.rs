@@ -379,6 +379,7 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
         token_audiences: Vec::new(),
         allow_issuer_subdomain_audiences: false,
         allow_named_audiences: false,
+        allow_resource_origin_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -721,6 +722,7 @@ async fn a_byo_reconnect_with_another_client_id_asks_for_its_secret_again() {
         token_audiences: Vec::new(),
         allow_issuer_subdomain_audiences: false,
         allow_named_audiences: false,
+        allow_resource_origin_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -1612,6 +1614,150 @@ async fn elevenlabs_named_audience_is_taken_from_start_to_renewal() {
     *vendor.says.lock().unwrap() = (ELEVEN_ISSUER.into(), json!("elevenlabs-api"));
     assert!(mcp.fresh_sign_in(&key, &[ELEVEN_MCP], "elevenlabs", None).await.is_ok());
     assert!(vendor.traded().last().unwrap().contains(&format!("refresh_token={last}")));
+}
+
+const ATTIO_MCP: &str = "https://mcp.attio.com/mcp";
+const ATTIO_ISSUER: &str = "https://app.attio.com";
+const ATTIO_AUDIENCE: &str = "https://mcp.attio.com";
+
+/// Attio's server as its live metadata and tokens say (its `AUDIT.md`): the
+/// server and its issuer on two sibling hosts, a public client registered,
+/// and JWT access tokens whose `aud` is the root of the server's origin,
+/// without `/mcp`. Their `iss` is assumed to be the discovered issuer: no
+/// live token's has been read yet. What its token endpoint was sent is kept.
+struct Attio {
+    traded: Mutex<Vec<String>>,
+    /// The `iss` and `aud` of the next tokens.
+    says: Mutex<(String, Value)>,
+}
+
+impl Default for Attio {
+    fn default() -> Attio {
+        Attio { traded: Mutex::default(), says: Mutex::new((ATTIO_ISSUER.into(), json!(ATTIO_AUDIENCE))) }
+    }
+}
+
+impl Transport for Attio {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        use base64::Engine as _;
+        let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        Ok(match (request.method, request.url.as_str()) {
+            ("POST", ATTIO_MCP) if request.header("authorization").is_none() => HttpResponse {
+                status: 401,
+                headers: vec![("www-authenticate".into(), "Bearer resource_metadata=\"https://mcp.attio.com/.well-known/oauth-protected-resource\", scope=\"openid offline_access mcp\"".into())],
+                body: Vec::new(),
+            },
+            ("POST", ATTIO_MCP) => match said["method"].as_str() {
+                Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "attio" } } }), &[]),
+                Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "list-records", "annotations": { "readOnlyHint": true } }] } }), &[]),
+                _ => HttpResponse { status: 202, ..HttpResponse::default() },
+            },
+            ("GET", "https://mcp.attio.com/.well-known/oauth-protected-resource") => {
+                Vendor::json(200, json!({ "resource": ATTIO_MCP, "authorization_servers": [ATTIO_ISSUER], "scopes_supported": ["openid", "offline_access", "mcp"], "bearer_methods_supported": ["header"] }), &[])
+            }
+            ("GET", "https://app.attio.com/.well-known/oauth-authorization-server") => Vendor::json(
+                200,
+                json!({
+                    "issuer": ATTIO_ISSUER,
+                    "authorization_endpoint": format!("{ATTIO_ISSUER}/oidc/authorize"),
+                    "token_endpoint": format!("{ATTIO_ISSUER}/oidc/token"),
+                    "registration_endpoint": format!("{ATTIO_ISSUER}/oauth/register"),
+                    "revocation_endpoint": format!("{ATTIO_ISSUER}/oidc/revoke"),
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "token_endpoint_auth_methods_supported": ["none"]
+                }),
+                &[],
+            ),
+            ("POST", "https://app.attio.com/oauth/register") => Vendor::json(201, json!({ "client_id": "attio-dyn-1", "redirect_uris": said["redirect_uris"], "token_endpoint_auth_method": "none" }), &[]),
+            ("POST", "https://app.attio.com/oidc/token") => {
+                let n = {
+                    let mut traded = self.traded.lock().unwrap();
+                    traded.push(String::from_utf8(request.body.clone()).unwrap());
+                    traded.len()
+                };
+                let (iss, aud) = self.says.lock().unwrap().clone();
+                let part = |value: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+                let token = format!("{}.{}.c2ln", part(json!({ "alg": "ES256", "typ": "JWT" })), part(json!({ "iss": iss, "aud": aud, "jti": format!("j-{n}") })));
+                Vendor::json(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 3600, "refresh_token": format!("rt-attio-{n}") }), &[])
+            }
+            _ => HttpResponse { status: 404, ..HttpResponse::default() },
+        })
+    }
+}
+
+/// `allow_resource_origin_audiences` carried whole, from the shipped
+/// manifest through start, finish, what is kept and each renewal: Attio's
+/// tokens name the root of its server's origin. It counts from its own
+/// issuer alone, at both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attio_resource_origin_audience_is_taken_from_start_to_renewal() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge2-attio");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Attio::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+    let mcp = hub.way.mcp().expect("the hub's MCP servers").clone();
+    mcp.set_remote_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.created("integration.connect", json!({ "integration_id": "attio" }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": "attio", "name": "Work", "slug": "work", "capability_tier": "read_only" }));
+    let key = token_key("attio", Some(&work));
+    let ask = json!({ "integration_id": "attio", "profile_id": work, "tier": "read_only" });
+    let begin = |member: &mut Client| {
+        let started = member.done("integration.remote_mcp_oauth_start", ask.clone())["output"].clone();
+        let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+        assert!(authorize.starts_with("https://app.attio.com/oidc/authorize?"), "{authorize}");
+        assert_eq!((param(&authorize, "resource").as_str(), param(&authorize, "client_id").as_str()), (ATTIO_MCP, "attio-dyn-1"), "{authorize}");
+        json!({ "flow_id": started["flow_id"], "returned_url": format!("{}?code=code-attio&state={}", param(&authorize, "redirect_uri"), param(&authorize, "state")) })
+    };
+
+    // Another issuer's token of that audience, or the issuer's own for a
+    // sibling path or host: never kept.
+    for (iss, aud) in [("https://evil.example.com", ATTIO_AUDIENCE), (ATTIO_AUDIENCE, ATTIO_AUDIENCE), (ATTIO_ISSUER, "https://mcp.attio.com/other"), (ATTIO_ISSUER, "https://other.attio.com")] {
+        *vendor.says.lock().unwrap() = (iss.into(), json!(aud));
+        let returned = begin(&mut member);
+        let refused = member.cmd("integration.remote_mcp_oauth_finish", returned).unwrap_err().to_string();
+        assert!(refused.contains("another audience") && refused.contains(aud), "{iss} {aud}: {refused}");
+        assert_eq!(kept(&hub, &key), None);
+    }
+
+    // Attio's own: signed in, the flag kept with it.
+    *vendor.says.lock().unwrap() = (ATTIO_ISSUER.into(), json!(ATTIO_AUDIENCE));
+    let returned = begin(&mut member);
+    let done = member.done("integration.remote_mcp_oauth_finish", returned)["output"].clone();
+    assert_eq!((done["state"].as_str(), done["tool_count"].as_u64()), (Some("done"), Some(1)), "{done}");
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let first = store.load(&key).unwrap().0;
+    assert!(first.allow_resource_origin_audiences && first.token_audiences == [ATTIO_AUDIENCE], "{first:?}");
+
+    // Renewed twice over, each from what the one before kept.
+    let run_out = || {
+        let (mut tokens, _) = store.load(&key).unwrap();
+        tokens.expires_at_ms = Some(now_ms() - 1);
+        store.save(&key, &tokens, now_ms()).unwrap();
+    };
+    let mut before = first.access_token;
+    for _ in 0..2 {
+        run_out();
+        let renewed = mcp.fresh_sign_in(&key, &[ATTIO_MCP], "attio", None).await.expect("renewed").access_token;
+        assert!(renewed != before && kept(&hub, &key).as_deref() == Some(renewed.as_str()), "kept renewed");
+        before = renewed;
+    }
+    let last = vendor.traded.lock().unwrap().last().unwrap().clone();
+    assert!(last.contains("grant_type=refresh_token") && last.contains("resource=https%3A%2F%2Fmcp.attio.com%2Fmcp"), "{last}");
+
+    // Another issuer's at a renewal: refused, never kept.
+    *vendor.says.lock().unwrap() = ("https://evil.example.com".into(), json!(ATTIO_AUDIENCE));
+    run_out();
+    assert_eq!(mcp.fresh_sign_in(&key, &[ATTIO_MCP], "attio", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
+    assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()));
 }
 
 /// One company's subdomain is one sign-in, end to end through the hub's own

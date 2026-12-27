@@ -78,7 +78,10 @@
   "auth": {
     "flow": "remote_mcp_oauth",
     "remote_mcp_oauth": {
-      "read_only_enforcement": "tool_annotations"
+      "read_only_enforcement": "tool_annotations",
+      "token_audiences": [
+        "https://mcp.attio.com"
+      ]
     }
   },
   "agent_hints": {
