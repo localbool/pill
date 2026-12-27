@@ -171,14 +171,15 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     // A sandbox job that sends no folder and brings nothing back touches no
     // machine of the member's; one that does reads or writes the thread's
     // folder on its machine, which a thread in an Isolated VM never has
-    // done there. The wall is the caller's as much as the thread's: a
+    // done there, nor one whose running turn is in one, whatever it is set
+    // to since. The wall is the caller's as much as the thread's: a
     // caller in an Isolated VM starts nothing on a machine, not even for a
     // thread outside it that it answers for (its Hive's worker, a helper
     // it started before it was moved in), on the thread's own machine or
     // another's alike.
     let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
     let target = super::targets::effective_target(ctx, &thread)?;
-    if on_machine && (super::targets::placed_in_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
+    if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
         return not_allowed(ISOLATED);
     }
     if let Some(place) = &a.place {

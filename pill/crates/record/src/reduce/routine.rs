@@ -6226,15 +6226,15 @@ fn to_task(
 fn maker(ctx: &Ctx, command: &str) -> R<Option<ThreadId>> {
     // A connection is checked on a machine: a program looked for there, an
     // MCP server started, a health probe run, and what they said kept on
-    // its row. None of it for a thread inside an Isolated VM. A calling
-    // thread the record does not have is left to what is looked up for it
+    // its row. None of it for a thread inside an Isolated VM, its running
+    // turn there whatever it is set to since. A calling thread the record does not have is left to what is looked up for it
     // next (`connection_seen`, `thread_project`), which refuses it before
     // anything is written, in words that tell it nothing.
     let caller = match &ctx.actor {
         Actor::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
         _ => None,
     };
-    if caller.map(|row| super::targets::placed_in_vm(ctx, &row)).transpose()?.unwrap_or(false) {
+    if caller.map(|row| super::targets::in_isolated_vm(ctx, &row)).transpose()?.unwrap_or(false) {
         return not_allowed(format!("a thread inside an Isolated VM never sends `{command}`: a connection is checked on a machine outside the VM. Ask your project's Hive (or the member)"));
     }
     match &ctx.actor {

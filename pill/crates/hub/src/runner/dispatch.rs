@@ -3716,10 +3716,13 @@ impl Runner {
             }
             if let Err(Rejected::Invalid { reason }) = started {
                 if let Some(why) = placement_refusal(&reason) {
-                    self.refuse_placing(thread, &message.id, why).await;
+                    if why != pill_record::MOVED_OFF_SANDBOX || !Box::pin(self.place_moved_off(thread, &message.id, why)).await {
+                        self.refuse_placing(thread, &message.id, why).await;
+                    }
                     return None;
                 }
             }
+            self.moved_off_retried.remove(thread);
             self.chunked.preps.hop(thread, Hop::Placed);
             // Why it woke, so usage measures what each kind of wake costs
             // (Token Efficiency Fix 1 and 5.1b): its first message decides
@@ -4815,10 +4818,10 @@ impl Runner {
         // to say again, if it comes (Review 2 P2-9).
         self.drain_cap_refused.remove(thread);
         self.host_sent.insert(thread.clone(), (message.id.clone(), host.clone()));
-        match start.isolated.is_some() {
-            true => self.sent_to_vm.insert(thread.clone(), node.clone()),
-            false => self.sent_to_vm.remove(thread),
-        };
+        // On disk before the frame goes, as a rotation's is (below): a hub
+        // that restarts still knows a turn that VM's harness begins by itself
+        // for one in the VM.
+        self.note_sent_to_vm(thread, start.isolated.is_some().then_some(&node));
         // What the frame tells of a rotation is on disk before the frame
         // goes: a hub that restarts, or lets go of what it handed, says it
         // again for that very frame (P2-1).
@@ -5201,13 +5204,13 @@ impl Runner {
     /// and the thread was moved to the machine since. Told that machine, so
     /// its turn is never taken to run in the sandbox it left. And save one
     /// not placed itself yet that began in that machine's Isolated VM, where
-    /// the hub last sent it a turn (`sent_to_vm`): told so, or a thread set
+    /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
         let on_sandbox = self.outbox.is_sandbox_link(&link);
         let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
-        let in_vm = self.sent_to_vm.get(thread) == Some(&link);
+        let in_vm = self.sent_to_vm_of(thread, &link);
         if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
             return Ok(());
         }
@@ -5487,6 +5490,45 @@ impl Runner {
         self.lease_wait_said.remove(thread);
         self.openings.remove(message);
         self.fail_turn(thread, message, why).await;
+    }
+
+    /// A turn placed in a cloud sandbox its thread was moved off meanwhile
+    /// ([`pill_record::MOVED_OFF_SANDBOX`]), nothing of it sent: it ends
+    /// Interrupted, with no notice and its message not refused
+    /// ([`Refusal::Quiet`]), so the thread asks for a turn again as that end
+    /// is heard and is let in where it runs now. Once for a message: `false`,
+    /// with nothing done, where that was tried for it already, and for a held
+    /// turn's run again, whose message has left the queue and has tries of its
+    /// own. The caller then refuses it, so none is placed again without end.
+    pub(super) async fn place_moved_off(&mut self, thread: &ThreadId, message: &str, why: &str) -> bool {
+        let held = self.in_flight.get(thread).is_some_and(|flight| flight.held && message.starts_with(AGAIN));
+        if held || self.moved_off_retried.get(thread).is_some_and(|tried| tried == message) {
+            return false;
+        }
+        self.moved_off_retried.insert(thread.clone(), message.to_owned());
+        self.no_longer_waits(thread);
+        self.sandbox_said.remove(thread);
+        self.lease_wait_said.remove(thread);
+        self.openings.remove(message);
+        self.fail_turn_as(thread, message, why, Refusal::Quiet).await;
+        true
+    }
+
+    /// Notes the node whose Isolated VM `thread`'s turn is sent to, or that
+    /// it is sent to none ([`ThreadView::sent_to_vm`]); written only as it
+    /// changes.
+    fn note_sent_to_vm(&self, thread: &ThreadId, node: Option<&NodeId>) {
+        let known = self.transcripts.view(thread).and_then(|view| view.sent_to_vm);
+        if known.as_deref() != node {
+            self.transcripts.set(thread, Meta::SentToVm(node.cloned()));
+        }
+    }
+
+    /// Whether the hub last sent `thread` a turn in `node`'s Isolated VM
+    /// ([`ThreadView::sent_to_vm`]), so one that node begins by itself runs
+    /// there too.
+    pub(super) fn sent_to_vm_of(&self, thread: &ThreadId, node: &NodeId) -> bool {
+        self.transcripts.view(thread).and_then(|view| view.sent_to_vm).as_deref() == Some(node)
     }
 
     /// Says a handoff's `entry` into `thread`'s transcript under `key`, on
@@ -6171,6 +6213,7 @@ impl Runner {
         self.pending_lost_drains.remove(thread);
         self.drain_cap_refused.remove(thread);
         self.host_sent.remove(thread);
+        self.moved_off_retried.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
@@ -6279,7 +6322,8 @@ impl Runner {
         self.pending_lost_drains.remove(thread);
         self.drain_cap_refused.remove(thread);
         self.host_sent.remove(thread);
-        self.sent_to_vm.remove(thread);
+        self.note_sent_to_vm(thread, None);
+        self.moved_off_retried.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked

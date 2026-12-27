@@ -1201,8 +1201,9 @@ fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<NodeId>, L::E
 /// read as that node itself); else the node it is on (a sandbox's node is that
 /// sandbox, [`known_runtime`]); else the sandbox provider its target names,
 /// or the node. A turn the hub said runs on no machine
-/// (`containment::runs_off_machines`) is never on a machine or in a VM, only
-/// in the sandbox its target names. A thread on none of these (a sandbox not
+/// (`containment::runs_off_machines`) is only ever in the provider's sandbox it
+/// was placed in: with none kept, no target it is set to since says where it
+/// runs. A thread on none of these (a sandbox not
 /// chosen yet among several, or no turn running in one) has no runtime: a no.
 /// The one copy:
 /// the hub's `access_policy::runtime_of` is this.
@@ -1235,14 +1236,15 @@ fn runtime_by<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<EffectiveR
     // Nor is one the hub said runs on no machine, in a sandbox nothing it is
     // set to allows now (a sandbox's own turn, its thread set to run on a
     // machine since), ever on the machine, or in the VM, its row or its target
-    // names: only a sandbox its target names, else a place not known.
+    // names; nor in the sandbox its target names now, which may be another
+    // provider's: which it runs in is not known, so it has no runtime.
     let off_machines = !thread.turn_in_vm && super::containment::runs_off_machines(thread);
     let (vm, node) = if off_machines { (None, None) } else { (vm, thread.node.as_ref()) };
     let said = match (turn_sandbox, vm, node, &thread.target) {
         (Some(provider), _, _, _) => EffectiveRuntime::Sandbox { provider: provider.clone() },
         (None, Some(host_node), _, _) => EffectiveRuntime::Vm { host_node },
         (None, None, Some(node), _) => EffectiveRuntime::Node { node: node.clone() },
-        (None, None, None, Some(ExecTarget::Sandbox { provider })) => EffectiveRuntime::Sandbox { provider: provider.clone() },
+        (None, None, None, Some(ExecTarget::Sandbox { provider })) if !off_machines => EffectiveRuntime::Sandbox { provider: provider.clone() },
         (None, None, None, Some(ExecTarget::Node { node })) if !off_machines => EffectiveRuntime::Node { node: node.clone() },
         _ => return Ok(None),
     };

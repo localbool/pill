@@ -240,6 +240,16 @@ pub struct ThreadView {
     /// (or forgot what it handed) still says that frame's brief and stamp.
     /// Kept on disk; one that cannot be read is none.
     pub rotation_sent: Option<crate::session_rotation::FreshSent>,
+    /// The node whose Isolated VM the last turn sent ran in, when it ran in
+    /// one: a turn that node then begins by itself runs there too, though the
+    /// thread was set to run elsewhere since (`TurnBegun::in_vm`); one another
+    /// node begins does not. Kept until a turn is sent elsewhere or the thread
+    /// is removed: one archived or parked may go on in its VM. Written before
+    /// the turn's frame goes, and kept on disk, so a hub that restarts still
+    /// knows it. None in a store from before it was kept, where the record's
+    /// own word stands (`Thread::turn_in_vm`). Boxed, as `user_stopped_turn`
+    /// is.
+    pub sent_to_vm: Option<Box<NodeId>>,
 }
 
 /// Where a thread's turn ran: on a machine, or in a cloud sandbox of its
@@ -481,6 +491,8 @@ pub enum Meta {
     LastHost(Host),
     /// [`ThreadView::rotation_sent`].
     RotationSent(Option<crate::session_rotation::FreshSent>),
+    /// [`ThreadView::sent_to_vm`]; `None` for a turn sent anywhere else.
+    SentToVm(Option<NodeId>),
     /// It lives on no machine now: it moved to a cloud sandbox of its own,
     /// and no piece of it is a machine's any more.
     NoNode,
@@ -1462,6 +1474,7 @@ CREATE TABLE IF NOT EXISTS thread (\
     last_host TEXT NOT NULL DEFAULT '',\
     fork_carry INTEGER NOT NULL DEFAULT 0,\
     rotation_sent TEXT NOT NULL DEFAULT '',\
+    sent_to_vm TEXT NOT NULL DEFAULT '',\
     last_line_at INTEGER);\
 CREATE TABLE IF NOT EXISTS piece (\
     t INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,\
@@ -2359,7 +2372,7 @@ fn make_schema(conn: &Connection) -> Result<(), String> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 12] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 13] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2372,6 +2385,7 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 12] = [
     ("last_host", "TEXT NOT NULL DEFAULT ''"),
     ("fork_carry", "INTEGER NOT NULL DEFAULT 0"),
     ("rotation_sent", "TEXT NOT NULL DEFAULT ''"),
+    ("sent_to_vm", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -2611,7 +2625,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -2674,6 +2688,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     last_host: Host::from_text(&row.get::<_, String>(28)?),
                     fork_carry: row.get::<_, i64>(29)? != 0,
                     rotation_sent: serde_json::from_str(&row.get::<_, String>(30)?).ok(),
+                    sent_to_vm: NodeId::parse(&row.get::<_, String>(32)?).ok().map(Box::new),
                     nudge_at: 0,
                     reply_block: 0,
                     moved: false,
@@ -3299,6 +3314,7 @@ impl Transcripts {
             Meta::HandoffOwed(owed) => view.handoff_owed = *owed,
             Meta::LastHost(host) => view.last_host = Some(host.clone()),
             Meta::RotationSent(sent) => view.rotation_sent = sent.clone(),
+            Meta::SentToVm(node) => view.sent_to_vm = node.clone().map(Box::new),
             Meta::NoNode => view.node = None,
         }
     }
@@ -5832,6 +5848,7 @@ impl Writer {
                             let sent = sent.as_ref().and_then(|sent| serde_json::to_string(sent).ok()).unwrap_or_default();
                             ("UPDATE thread SET rotation_sent = ?1 WHERE id = ?2", sent.into())
                         }
+                        Meta::SentToVm(node) => ("UPDATE thread SET sent_to_vm = ?1 WHERE id = ?2", node.as_ref().map(ToString::to_string).unwrap_or_default().into()),
                         Meta::NoNode => {
                             self.conn.prepare_cached("UPDATE thread SET node = NULL WHERE id = ?1")?.execute([id])?;
                             if let Some(derived) = wrote.derived.get_mut(thread) {
@@ -12020,6 +12037,44 @@ mod tests {
             let view = store.view(thread).unwrap();
             assert_eq!((view.last_line.as_str(), view.last_line_at), ("Total: 1241", at), "{thread}");
         }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The node whose Isolated VM a thread's last turn was sent to is kept
+    /// across a restart, let go of as a turn is sent elsewhere, and none in a
+    /// store from before it was kept, the rest of its row as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn where_a_turn_was_sent_to_a_vm_is_kept_across_a_restart() {
+        let dir = scratch("sent-to-vm");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (inside, outside): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        for thread in [&inside, &outside] {
+            hand(&store, &node, vec![mark(thread, 1, started()), text(thread, 2, 1, false, "Total: 1241")]).await;
+            store.set_durable(thread, Meta::SentToVm(Some(node.clone()))).await;
+        }
+        store.set_durable(&outside, Meta::SentToVm(None)).await;
+        drop(store);
+        let sent = |store: &Transcripts, thread: &ThreadId| store.view(thread).unwrap().sent_to_vm.map(|node| *node);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!((sent(&store, &inside), sent(&store, &outside)), (Some(node.clone()), None));
+        store.flush().await;
+        drop(store);
+        // As an older hub left it, opened twice: the column is added once.
+        Connection::open(dir.join("transcripts.db")).unwrap().execute_batch("ALTER TABLE thread DROP COLUMN sent_to_vm").unwrap();
+        for _ in 0..2 {
+            let (store, _out, _marks) = self::store(&dir, &node);
+            assert_eq!(sent(&store, &inside), None);
+            assert_eq!((store.view(&inside).unwrap().last_line.as_str(), store.view(&inside).unwrap().last_seq), ("Total: 1241", 2));
+            store.flush().await;
+        }
+        let (store, _out, _marks) = self::store(&dir, &node);
+        store.set_durable(&inside, Meta::SentToVm(Some(node.clone()))).await;
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!(sent(&store, &inside), Some(node.clone()), "kept in an upgraded store too");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

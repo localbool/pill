@@ -6137,9 +6137,13 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// its contact is pinned). A sandbox's link is its provider's sandbox (the
 /// one its node row names, else the one the target names); a node's link
 /// is that node's Isolated VM when the target is a VM (its kind applies on
-/// the machine the thread lives on), else the node itself. Fails closed: a
+/// the machine the thread lives on), else the node itself. The turn running
+/// now comes before a target changed since: one placed in a VM
+/// (`Thread::turn_in_vm`) is in the VM of the node calling. Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
-/// whose target is a sandbox, has no runtime, and so is given nothing.
+/// whose target is a sandbox or whose turn runs on no machine
+/// ([`pill_record::runs_off_machines`]), has no runtime, and so is given
+/// nothing.
 ///
 /// `sandbox_link`: none for a node's link; for a sandbox's, the provider
 /// the hub's bindings name for it, if they do.
@@ -6163,6 +6167,10 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
             _ => return Ok(None),
         };
         EffectiveRuntime::Sandbox { provider }
+    } else if row.turn_in_vm {
+        EffectiveRuntime::Vm { host_node: caller.clone() }
+    } else if pill_record::runs_off_machines(row) {
+        return Ok(None);
     } else {
         match target.as_ref().map(ExecTarget::kind) {
             Some(TargetKind::Vm) => EffectiveRuntime::Vm { host_node: caller.clone() },
@@ -7941,6 +7949,37 @@ mod tests {
             living.node = Some(studio.clone());
             assert_eq!(caller_runtime(&w.store, &living, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }));
             assert_eq!(access_policy::runtime_of(&w.store, &living).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }));
+        }
+
+        /// A turn's place comes before a target its thread was given since:
+        /// after a restart, a turn in a VM is worked out to run in its
+        /// caller's VM, set to the machine or a sandbox meanwhile; and one a
+        /// sandbox began is given nothing over a node's link, set to that
+        /// machine or its VM. Its sandbox's own link says that sandbox still.
+        #[test]
+        fn after_a_restart_a_turn_is_where_it_was_placed_whatever_its_target_is_since() {
+            use pill_proto::targets::ExecTarget;
+            let mut w = World::new();
+            let studio = w.node("Studio", "1a");
+            let provider = provider_added(&mut w);
+            let nodes_only = w.server("nodes-only", &studio, runtime(NodeScope::All, false, false));
+            let thread = w.thread(None);
+            let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(7);
+            let running = Thread { state: ThreadState::Running, turn: Some(turn.clone()), node: Some(studio.clone()), ..thread.clone() };
+            let targets = [None, Some(ExecTarget::Node { node: studio.clone() }), Some(ExecTarget::Vm { node: studio.clone() }), Some(ExecTarget::Sandbox { provider: provider.clone() }), Some(ExecTarget::SandboxAuto)];
+            for target in &targets {
+                let in_vm = Thread { turn_in_vm: true, target: target.clone(), ..running.clone() };
+                assert_eq!(caller_runtime(&w.store, &in_vm, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }), "in a VM, set to {target:?}");
+                let off = Thread { turn_off_machines: Some(turn.clone()), target: target.clone(), ..running.clone() };
+                assert_eq!(caller_runtime(&w.store, &off, &studio, None).unwrap(), None, "in a sandbox, set to {target:?}");
+                let link: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F77".parse().unwrap();
+                assert_eq!(caller_runtime(&w.store, &off, &link, Some(Some(&provider))).unwrap(), Some(EffectiveRuntime::Sandbox { provider: provider.clone() }), "over its own link, set to {target:?}");
+            }
+            // The next turn, placed on the machine: the machine.
+            let next = Thread { turn: Some(pill_proto::IdGen::new().id(8)), turn_off_machines: Some(turn), ..running };
+            assert_eq!(caller_runtime(&w.store, &next, &studio, None).unwrap(), Some(EffectiveRuntime::Node { node: studio.clone() }));
+            let at = calling(&studio, false, None);
+            assert_eq!(regiven_runtime(admit(&w.store, None, None, &thread.id, &nodes_only, &at, None).unwrap().0), Some(EffectiveRuntime::Node { node: studio }), "the premise: given to it on the machine");
         }
 
         /// P2-C, a sandbox by an inherited target: after a restart, a thread

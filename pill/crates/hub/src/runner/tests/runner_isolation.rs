@@ -1533,6 +1533,102 @@ esac
     (format!("sandbox:{provider}"), here.join("refuse"))
 }
 
+/// `thread`, set to run in `target`'s cloud sandbox, that sandbox up: what
+/// it is sent.
+#[cfg(unix)]
+async fn in_its_sandbox(hub: &crate::Hub, owner: &Actor, thread: &ThreadId, target: &str) -> StandIn {
+    use crate::sandbox_links::{Binding, BindingState};
+    owner_does(hub, owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    let link: NodeId = pill_proto::IdGen::new().id(70);
+    hub.sandbox_links.put_live_for_tests(&Binding {
+        thread: thread.clone(),
+        provider: target.trim_start_matches("sandbox:").parse().unwrap(),
+        sandbox_id: "sb-1".into(),
+        link: link.clone(),
+        state: BindingState::Running,
+        isolated: true,
+        closed: false,
+        fresh: false,
+        workspace: "/home/pill/work/thread".into(),
+        inbound: "private".into(),
+        last_active_at: 1,
+        created_at: 1,
+        secret_key: format!("sandbox_thread:{thread}"),
+    });
+    StandIn::attach(hub, link, 9)
+}
+
+/// A turn placed in its thread's cloud sandbox as the thread is set to run on
+/// a machine: refused by the record, it is placed again by itself and runs on
+/// that machine, never said to have failed, nothing of it sent to the sandbox.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_moved_off_its_sandbox_as_it_is_placed_runs_where_it_moved() {
+    let (hub, owner, dir) = hub_that_runs("moved-off-sandbox").await;
+    let desk = StandIn::connect(&hub, &owner, 1).await;
+    let (target, _) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let thread = resting_thread(&hub, &owner, "Moved").await;
+    let boxed = in_its_sandbox(&hub, &owner, &thread, &target).await;
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    say(&hub, &owner, &thread, "go").await;
+    tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+    let refused = turn_of(&row_of(&hub, &thread).await);
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    go.notify_one();
+
+    desk.started(&thread, 1).await;
+    desk.caught_up(&hub).await;
+    assert_eq!(desk.told(&thread), ["start go"]);
+    assert!(boxed.told(&thread).is_empty(), "{:?}", boxed.told(&thread));
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, row.node.as_ref(), row.turn_in_sandbox), (ThreadState::Running, Some(&desk.node), false));
+    let last = row.last_turn.as_ref().expect("the turn refused is over");
+    assert_eq!((last.turn.to_string(), last.how, last.reason.as_deref()), (refused, HowEnded::Interrupted, Some(pill_record::MOVED_OFF_SANDBOX)));
+    stopped(hub, dir).await;
+}
+
+/// Refused so a second time for the same message (set back to its sandbox,
+/// and off it again as it was placed there), the turn fails, saying why: it
+/// is not placed again by itself without end. The member's move then lets it
+/// go, as any refusal's, and it runs once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_moved_off_its_sandbox_twice_is_refused() {
+    let (hub, owner, dir) = hub_that_runs("moved-off-sandbox-twice").await;
+    let desk = StandIn::connect(&hub, &owner, 1).await;
+    let (target, _) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let thread = resting_thread(&hub, &owner, "Moved twice").await;
+    let boxed = in_its_sandbox(&hub, &owner, &thread, &target).await;
+    let to = |target: String| owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target }));
+    let on_desk = format!("node:{}", desk.node);
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    say(&hub, &owner, &thread, "go").await;
+    tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+    to(on_desk.clone()).await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    go.notify_one();
+
+    // Tried again by itself: back in its sandbox by then, and moved off.
+    reading(&gate, 1).await;
+    let again = turn_of(&row_of(&hub, &thread).await);
+    to(target).await;
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    gate.release();
+    tokio::time::timeout(SOON, reached.notified()).await.expect("it is placed again");
+    assert_eq!(turn_of(&row_of(&hub, &thread).await), again, "the premise: the same try");
+    to(on_desk).await;
+    go.notify_one();
+
+    desk.started(&thread, 1).await;
+    desk.caught_up(&hub).await;
+    assert_eq!(desk.told(&thread), ["start go"]);
+    assert!(boxed.told(&thread).is_empty(), "{:?}", boxed.told(&thread));
+    let row = row_of(&hub, &thread).await;
+    let last = row.last_turn.as_ref().expect("the turn refused is over");
+    assert_eq!((last.turn.to_string(), last.how, last.reason.as_deref()), (again, HowEnded::Failed, Some(pill_record::MOVED_OFF_SANDBOX)));
+    stopped(hub, dir).await;
+}
+
 /// `thread`'s turn waits for its cloud sandbox to be made.
 #[cfg(unix)]
 async fn waits_for_its_sandbox(hub: &crate::Hub, thread: &ThreadId) {

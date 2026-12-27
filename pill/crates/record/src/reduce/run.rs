@@ -4077,8 +4077,9 @@ pub(crate) fn queued_sent(ctx: &mut Ctx, a: &QueuedOne) -> R<Output> {
 pub const TURN_PLACEMENT_REFUSED: &str = "this turn may not run where the hub placed it";
 
 /// Why a turn is not started in a cloud sandbox its thread was moved off as
-/// the turn was being placed there.
-const MOVED_OFF_SANDBOX: &str = "the thread was set to run elsewhere as its turn was starting in a cloud sandbox: tried again, it runs there";
+/// the turn was being placed there. The runner tries that turn again by
+/// itself, once, where its thread runs now.
+pub const MOVED_OFF_SANDBOX: &str = "the thread was set to run elsewhere as its turn was starting in a cloud sandbox: tried again, it runs there";
 
 /// How the id of a message folded back into a thread's queue starts.
 pub const FOLDED: &str = "folded-";
@@ -6406,14 +6407,15 @@ pub(crate) fn begun_refused(node: &str) -> String {
 /// In its node's Isolated VM when the hub says it began in one, or when the
 /// work its harness holds there (`Thread::holds_work`, which alone keeps
 /// `turn_in_vm` past a turn) is on the node that began it: that same harness
-/// began it, wherever the thread was set to run since.
+/// began it, wherever the thread was set to run since. A paired node named is
+/// where it began, whatever sandbox is named with it.
 fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub::Runs, begun: Begun<'_>) -> R<()> {
     row.state = ThreadState::Running;
     runs.write(row, ctx.now);
     row.running_since = Some(ctx.now);
     row.sandbox_status = None;
     row.lease_wait = None;
-    let works_there = row.turn_in_vm && begun.sandbox_provider.is_none() && (begun.node.is_none() || begun.node == row.node.as_ref());
+    let works_there = row.turn_in_vm && (begun.node.is_some() || begun.sandbox_provider.is_none()) && (begun.node.is_none() || begun.node == row.node.as_ref());
     row.turn_in_vm = begun.in_vm || works_there;
     // Begun over a sandbox's link, which is no node the record knows, and the
     // hub names its provider: it runs there whatever machine or place the row

@@ -1031,7 +1031,7 @@ impl Runner {
                 };
                 // Beside the turn the hub last sent there: in the machine's
                 // Isolated VM if that one was.
-                let in_vm = node.as_ref().is_some_and(|node| self.sent_to_vm.get(&thread) == Some(node));
+                let in_vm = node.as_ref().is_some_and(|node| self.sent_to_vm_of(&thread, node));
                 let begun = Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting, node, sandbox_provider, sandbox_workspace, in_vm });
                 let running = match self.record.hub(id, begun).await {
                     Ok(applied) if !applied.replayed => matches!(applied.output, Output::Started | Output::Skipped { .. }),

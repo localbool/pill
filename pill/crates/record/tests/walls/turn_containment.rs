@@ -121,6 +121,14 @@ impl Lab {
     }
 }
 
+/// A second sandbox provider of the workspace's.
+fn other_cloud(lab: &mut Lab) -> SandboxProviderId {
+    let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false };
+    lab.w.ok(lab.w.member(), Command::SandboxProviderAdd(add));
+    let providers = lab.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+    providers.into_iter().map(|p| p.id).find(|id| *id != lab.provider).expect("the other provider")
+}
+
 /// A turn in an Isolated VM whose thread the member sets to run on the bare
 /// machine is held in the VM to its end; its next turn, on the machine, is
 /// held by nothing.
@@ -387,11 +395,13 @@ fn a_turn_a_sandbox_begins_is_held_there_whatever_machine_its_row_names() {
         lab.in_sandbox(&t);
         assert!(lab.row(&t).place.is_some(), "the premise: its place kept");
         in_a_sandbox(&lab, &t, &format!("works on {works_on}: as the hub says so"));
-        // Set to that machine's VM, or its own sandbox, while it runs.
+        // Set to that machine's VM, or a provider's sandbox, while it runs.
         lab.set(&t, Some(lab.vm()));
         assert_eq!(pill_record::runtime_of(&lab.w.store, &lab.row(&t)).unwrap(), None, "never the VM it is only set to");
-        lab.set(&t, Some(ExecTarget::Sandbox { provider: lab.provider.clone() }));
-        assert_eq!(pill_record::runtime_of(&lab.w.store, &lab.row(&t)).unwrap(), Some(EffectiveRuntime::Sandbox { provider: lab.provider.clone() }), "the sandbox its target names");
+        for provider in [lab.provider.clone(), other_cloud(&mut lab)] {
+            lab.set(&t, Some(ExecTarget::Sandbox { provider: provider.clone() }));
+            in_a_sandbox(&lab, &t, "never the sandbox it is only set to, which may be another provider's");
+        }
         lab.set(&t, Some(lab.on()));
 
         lab.ends(&t);
@@ -577,5 +587,69 @@ fn a_turn_its_node_began_is_placed_nowhere_though_the_hub_names_the_machine() {
             };
             assert_eq!(lab.with_helped(&helps), kept, "begun by its node: {node_begun}, in a VM: {in_vm}");
         }
+    }
+}
+
+/// Set to run on the machine while its turn is in the VM there, a thread still
+/// does nothing on that machine: it registers no file of it, makes no
+/// connection checked on it, and no job runs on it for the thread, whoever
+/// starts it. Once a turn of it runs on the machine, none is held from it.
+#[test]
+fn a_vm_turn_set_to_the_machine_since_reaches_nothing_on_it() {
+    let mut lab = lab();
+    let t = lab.thread(Some(lab.vm()));
+    lab.wanted(&t);
+    lab.on_mac(&t, true);
+    lab.set(&t, Some(lab.on()));
+    let me = World::agent(&t);
+    let register = Command::DeliverableRegister(DeliverableRegister {
+        name: Some("Notes".into()),
+        media_type: Some("text/markdown".into()),
+        source: Some(DeliverableSource::Node { node: lab.mac.clone(), place: None, path: "/srv/site/notes.md".into() }),
+        ..Default::default()
+    });
+    let connect: Command = serde_json::from_value(serde_json::json!({ "name": "connection.make", "args": { "name": "tracker", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "mcp", "server": "tracker" }, "summary": "" } })).unwrap();
+    let job = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let held = [
+        (me.clone(), register, "registers no file on a machine"),
+        (me.clone(), connect, "inside an Isolated VM never sends"),
+        (me, job.clone(), "run only in its Isolated VM"),
+        (lab.w.member(), job, "run only in its Isolated VM"),
+    ];
+    for (by, command, why) in &held {
+        let refused = lab.w.refused(by.clone(), command.clone());
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(why)), "`{}`: {refused:?}", command.name());
+    }
+
+    lab.ends(&t);
+    lab.wanted(&t);
+    lab.on_mac(&t, false);
+    for (by, command, why) in held {
+        let name = command.name();
+        if let Err(refused) = lab.w.send(by, command) {
+            assert!(!refused.to_string().contains(why), "`{name}`, on the machine: {refused}");
+        }
+    }
+}
+
+/// A turn a paired node begins is on that node, whatever sandbox is named
+/// with it: beside work held in its VM there, it is in the VM too. One begun
+/// over a sandbox's link, no node named, is not.
+#[test]
+fn a_turn_begun_beside_a_vms_work_is_in_the_vm_whatever_sandbox_is_named_with_it() {
+    for on_its_node in [true, false] {
+        let mut lab = lab();
+        let t = lab.thread(Some(lab.vm()));
+        lab.wanted(&t);
+        lab.on_mac(&t, true);
+        lab.works(&t, true, None);
+        lab.set(&t, Some(lab.on()));
+        lab.ends(&t);
+        assert!(lab.row(&t).holds_work && lab.row(&t).turn_in_vm, "the premise: its work goes on in the VM");
+        let begun = TurnBegun { thread: t.clone(), person_waiting: false, node: on_its_node.then(|| lab.mac.clone()), sandbox_provider: Some(lab.provider.clone()), sandbox_workspace: None, in_vm: false };
+        lab.w.hub(Command::HubTurnBegun(begun)).unwrap();
+        let row = lab.row(&t);
+        assert_eq!((row.state, row.turn_in_vm, row.turn_off_machines.is_some()), (ThreadState::Running, on_its_node, !on_its_node), "{row:?}");
+        assert_eq!(lab.kept(&t), Some(if on_its_node { Kept::Vm } else { Kept::Sandbox }));
     }
 }

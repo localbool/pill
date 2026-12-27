@@ -93,8 +93,9 @@ pub(crate) fn kept(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
 /// row names or its target became since. Only what the hub said: a turn it
 /// has said nothing of (its message handed on already, or a helper's its
 /// harness runs beside its parent) names no node either, and may be on a
-/// machine.
-pub(crate) fn runs_off_machines(row: &Thread) -> bool {
+/// machine. The hub's reads and writes of files, and what it gives a turn
+/// after a restart, are held to it too.
+pub fn runs_off_machines(row: &Thread) -> bool {
     row.turn_off_machines.as_ref().is_some_and(|said| at_work(row, said))
 }
 

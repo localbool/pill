@@ -1353,7 +1353,7 @@ impl Hub {
             drain_cap_refused: Default::default(),
             refused_begun: HashMap::new(),
             host_sent: Default::default(),
-            sent_to_vm: Default::default(),
+            moved_off_retried: Default::default(),
             remade: Default::default(),
             again_steered: HashMap::new(),
             busy: HashMap::new(),
