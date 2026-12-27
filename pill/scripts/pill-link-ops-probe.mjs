@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 // Checks the live hosted surfaces (pill.link, dl.pillusercontent.com, app.pill.link, secrets.pill.link) from outside, and
 // optionally what Cloudflare says of them: the runbook is wiki `ops/pill-link-ops`. Read-only: GET and HEAD, `cf … list`,
-// and one GraphQL query.
+// and one GraphQL query or two `cf sql query`.
 //
 //   node pill/scripts/pill-link-ops-probe.mjs [--json] [--cf] [--no-check-release]
 //        [--timeout-ms 10000] [--deadline-ms 25000] [--cf-profile main] [--origin <surface>=<url>]...
 //   node pill/scripts/pill-link-ops-probe.mjs --gate --state-file <path> [--cooldown-minutes 360] [the above]
 //
 //   --check-release  reads the stable release's version and commit from releases.pill.dev (on unless --no-check-release)
-//   --cf             also checks the Pages deployments, the relay Worker's logging and its usage. Usage needs
-//                    CLOUDFLARE_API_TOKEN (Account Analytics: Read) and CLOUDFLARE_ACCOUNT_ID; without them it is listed under
-//                    `skipped`. The rest asks Cloudflare's API with that token, and the `cf` CLI for whatever the API does
-//                    not list (or with no token): so a host needs `cf` signed in, or a token that may also read Pages and
-//                    Workers Scripts
+//   --cf             also checks the Pages deployments, the relay Worker's logging and its usage: with CLOUDFLARE_API_TOKEN
+//                    and CLOUDFLARE_ACCOUNT_ID over Cloudflare's API, else by the `cf` CLI. `cf` is asked too for what the
+//                    API does not list, but not for usage. So a host needs `cf` signed in, or a token that may read Account
+//                    Analytics, Pages and Workers Scripts. Usage that may not be read is listed under `skipped`
 //   --origin         where a surface is reached instead: relay, downloads, app, secrets, releases or cloudflare (the tests).
 //                    What it must answer stays production's
 //
@@ -406,6 +405,7 @@ function cloudflare(ctx) {
     }
   };
   return {
+    byCli,
     deployments: (project) =>
       list(`/pages/projects/${project}/deployments?env=production&per_page=25`, ["pages", "deployments", "list", "--project-name", project, "--env", "production", "--per-page", "25"]),
     workers: (page) =>
@@ -475,7 +475,7 @@ async function cloudflareChecks(ctx, released) {
       }
       logging(c, worker);
     }),
-    usageCheck(ctx),
+    usageCheck(ctx, from),
   ]);
   const access = new Check("cloudflare", "access");
   if (refused.length) access.fail("P2", "unavailable", refused.join("; "));
@@ -511,9 +511,60 @@ const USAGE_QUERY = `query PillLinkOps($account: string, $from: string, $to: str
   } }
 }`;
 
-async function usageCheck(ctx) {
+// The same by `cf sql query`, which counts by outcome: a client that hangs up is one too, and no error.
+const USAGE_SQL = {
+  worker: "SELECT scriptName, status, sum(sampleInterval) AS requests FROM events.workersInvocations GROUP BY scriptName, status ORDER BY requests DESC LIMIT 100 FORMAT JSON",
+  do: "SELECT scriptName, status, sum(sampleInterval) AS requests, sum(wallTimeUs * sampleInterval) / 1000000.0 AS wall_s FROM events.durableObjectsInvocations GROUP BY scriptName, status ORDER BY requests DESC LIMIT 100 FORMAT JSON",
+};
+// Cloudflare's pages do not agree on what going over a limit is called here, so each name they give counts.
+const FAILED = {
+  worker: ["scriptThrewException", "exceededResources", "exceededCpu", "exceededMemory", "internalError", "scriptNotFound"],
+  do: ["scriptThrewException", "exceededResources", "exceededCpu", "exceededMemory", "internalError"],
+};
+/** What a Durable Object is billed for, whatever it uses: 128 MB. Its wall time by this is about its GB-s. */
+const DO_GB = 0.125;
+
+async function usageCheck(ctx, from) {
   const check = new Check("cloudflare", "usage");
-  if (!ctx.token || !ctx.account) return check.skip("usage needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID");
+  await (ctx.token && ctx.account ? usageByApi(ctx, check) : usageByCli(ctx, check, from));
+  if (check.usage) judge(check);
+  return check;
+}
+
+async function usageByCli(ctx, check, from) {
+  const between = ["--time-since", new Date(ctx.now - DAY_MS).toISOString(), "--time-until", new Date(ctx.now).toISOString()];
+  const started = performance.now();
+  const query = async (kind) => {
+    const answer = await from.byCli(["sql", "query", USAGE_SQL[kind], ...between]);
+    // This probe asks the relay itself, so a day with nothing in it was not read.
+    if (!Array.isArray(answer?.data) || !answer.data.length) throw new Error("cf sql query answered no rows");
+    return answer;
+  };
+  try {
+    const answers = await Promise.all([query("worker"), query("do")]);
+    // Cut off at the limit: what is missing is not known to be well.
+    check.partial = answers.some((answer) => Number(answer.rows_before_limit_at_least) > answer.data.length);
+    const [workers, objects] = answers.map((answer) => answer.data);
+    // A 64-bit count comes as a string.
+    const sum = (rows, field) => rows.reduce((total, row) => total + (Number(row?.[field]) || 0), 0);
+    const relay = (rows) => rows.filter((row) => row?.scriptName === WORKER);
+    const failed = (rows, kind) => relay(rows).filter((row) => FAILED[kind].includes(row.status));
+    check.usage = {
+      worker_requests: sum(workers, "requests"),
+      do_requests: sum(objects, "requests"),
+      do_gb_seconds: Math.round(sum(objects, "wall_s") * DO_GB),
+      relay_worker_requests: sum(relay(workers), "requests"),
+      relay_worker_errors: sum(failed(workers, "worker"), "requests"),
+      relay_do_requests: sum(relay(objects), "requests"),
+      relay_do_errors: sum(failed(objects, "do"), "requests"),
+    };
+  } catch (e) {
+    check.skip(`usage could not be read: ${e instanceof SyntaxError ? "cf's answer is not JSON" : e.message}`);
+  }
+  check.latency_ms = Math.round(performance.now() - started);
+}
+
+async function usageByApi(ctx, check) {
   const variables = { account: ctx.account, from: new Date(ctx.now - DAY_MS).toISOString(), to: new Date(ctx.now).toISOString(), script: WORKER };
   const answer = await ask(ctx, `${ctx.origins.cloudflare}/client/v4/graphql`, {
     method: "POST",
@@ -530,13 +581,14 @@ async function usageCheck(ctx) {
   const errors = Array.isArray(body?.errors) ? body.errors : [];
   // A token that may deploy but not read analytics is a choice, not a fault.
   if ([401, 403].includes(answer.status) || errors.some((e) => e?.extensions?.code === "authz" || /not authorized|authentication/i.test(e?.message))) {
-    return check.skip("the token may not read analytics");
+    check.skip("the token may not read analytics");
+    return;
   }
   const account = body?.data?.viewer?.accounts?.[0];
   if (errors.length || !account) {
     check.partial = true;
     check.fail("P2", "query", `usage could not be read: ${errors[0]?.message ?? answer.error ?? `HTTP ${answer.status}`}`);
-    return check;
+    return;
   }
   const sum = (groups, field) => (groups ?? []).reduce((total, g) => total + (Number(g?.sum?.[field]) || 0), 0);
   check.usage = {
@@ -548,6 +600,10 @@ async function usageCheck(ctx) {
     relay_do_requests: sum(account.relayObjects, "requests"),
     relay_do_errors: sum(account.relayObjects, "errors"),
   };
+}
+
+/** The account's usage against its budgets, and the relay's own errors. */
+function judge(check) {
   for (const [name, budget] of Object.entries(BUDGETS)) {
     const share = (check.usage[name] * 30) / budget;
     if (share >= BUDGET_SHARE) check.fail("P1", `budget:${name}`, `${name} is headed for ${Math.round(share * 100)}% of its monthly alert`);
@@ -558,7 +614,6 @@ async function usageCheck(ctx) {
     if (failed >= ERRORS_LEAST && share >= ERROR_SHARE) check.fail("P1", `errors:${kind}`, `${failed} relay ${kind} errors in a day (${(share * 100).toFixed(1)}%)`);
   }
   check.detail = `${check.usage.worker_requests} worker, ${check.usage.do_requests} DO requests, ${check.usage.do_gb_seconds} GB-s in a day`;
-  return check;
 }
 
 // ---------------------------------------------------------------- report

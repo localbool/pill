@@ -371,6 +371,128 @@ test("usage without a token that may read it is skipped; a query that fails othe
   assert.deepEqual(found(await probeCf()), ["P2 cloudflare.usage:query"]);
 });
 
+// --------------------------------------------------- usage by the cf CLI
+
+const row = (scriptName, status, requests, wall_s) => ({ scriptName, status, requests: `${requests}`, ...(wall_s !== undefined && { wall_s }) });
+const SQL_WELL = {
+  workersInvocations: [row("other", "success", 5000), row("pill-link", "success", 1300), row("pill-link", "clientDisconnected", 370), row("pill-link", "scriptThrewException", 1)],
+  durableObjectsInvocations: [row("pill-link", "success", 500_000, 9000.5), row("other", "success", 19_000, 500_000), row("pill-link", "responseStreamDisconnected", 140, 100_000), row("pill-link", "internalError", 4, 0.06)],
+};
+/** A `cf` that lists all well and answers `sql query` with these rows, or by a function of its arguments. */
+const cfWith = (sql = {}, calls = []) => async (args, bounds) => {
+  if (!args.includes("sql")) return JSON.stringify(args.includes("workers") ? [relayWorker()] : [deployment(COMMIT)]);
+  calls.push({ args, bounds });
+  if (typeof sql === "function") return sql(args);
+  const data = Object.entries({ ...SQL_WELL, ...sql }).find(([dataset]) => args.some((a) => a.includes(`events.${dataset} `)))[1];
+  return JSON.stringify({ meta: [], data, rows: data.length, rows_before_limit_at_least: data.length });
+};
+const probeSql = (sql, more = {}) => probe({ cf: true, runCf: cfWith(sql), ...more });
+const usageOf = (r) => r.checks.find((c) => c.id === "cloudflare.usage");
+
+test("usage with no token is read by cf sql query, over the last day, as the profile named", async () => {
+  const calls = [];
+  const r = await probe({ cf: true, cfProfile: "ops", timeoutMs: 4321, runCf: cfWith({}, calls) });
+  assert.deepEqual([found(r), r.skipped], [[], []]);
+  assert.deepEqual(usageOf(r).usage, {
+    worker_requests: 6671, do_requests: 519_144, do_gb_seconds: 76_125, relay_worker_requests: 1671, relay_worker_errors: 1, relay_do_requests: 500_144, relay_do_errors: 4,
+  });
+  assert.equal(usageOf(r).partial, undefined);
+  assert.equal(calls.length, 2);
+  for (const { args, bounds } of calls) {
+    assert.deepEqual(args.slice(0, 4), ["--profile", "ops", "sql", "query"]);
+    assert.match(args[4], /^SELECT .* LIMIT 100 FORMAT JSON$/);
+    assert.deepEqual(args.slice(5), ["--time-since", "2026-12-26T15:00:00.000Z", "--time-until", "2026-12-27T15:00:00.000Z"]);
+    assert.equal(bounds.timeout, 4321);
+    assert.ok(bounds.signal instanceof AbortSignal);
+  }
+  assert.ok(asked.every((a) => a.host !== "cloudflare"));
+});
+
+test("usage is asked of cf only without both a token and an account", async () => {
+  const calls = [];
+  await probeCf({ runCf: cfWith({}, calls) });
+  assert.equal(calls.length, 0);
+  for (const env of [{ CLOUDFLARE_API_TOKEN: TOKEN }, { CLOUDFLARE_ACCOUNT_ID: "acct" }]) {
+    calls.length = 0;
+    assert.ok(usageOf(await probe({ cf: true, env, runCf: cfWith({}, calls) })).usage);
+    assert.equal(calls.length, 2);
+  }
+});
+
+test("usage by cf: each budget headed past 70% of its alert is P1", async () => {
+  const day = (budget, share) => Math.round((budget * share) / 30);
+  const r = await probeSql({
+    workersInvocations: [row("other", "success", day(BUDGETS.worker_requests, 0.4)), row("pill-link", "success", day(BUDGETS.worker_requests, 0.31))],
+    durableObjectsInvocations: [row("other", "success", day(BUDGETS.do_requests, 0.69), day(BUDGETS.do_gb_seconds, 0.71) * 8)],
+  });
+  assert.deepEqual(found(r), ["P1 cloudflare.usage:budget:do_gb_seconds", "P1 cloudflare.usage:budget:worker_requests"]);
+});
+
+test("usage by cf: the relay's failures are told by kind, from 1% and 100 on", async () => {
+  const well = [row("pill-link", "success", 9_900, 1)];
+  for (const status of ["scriptThrewException", "exceededResources", "exceededCpu", "exceededMemory", "internalError"]) {
+    const failing = [...well, row("pill-link", status, 100, 1)];
+    assert.deepEqual(found(await probeSql({ workersInvocations: failing })), ["P1 cloudflare.usage:errors:worker"], status);
+    assert.deepEqual(found(await probeSql({ durableObjectsInvocations: failing })), ["P1 cloudflare.usage:errors:do"], status);
+  }
+  const split = [row("pill-link", "success", 9_900), row("pill-link", "exceededCpu", 60), row("pill-link", "scriptNotFound", 40)];
+  assert.deepEqual(found(await probeSql({ workersInvocations: split })), ["P1 cloudflare.usage:errors:worker"]);
+  for (const few of [[row("pill-link", "success", 10), row("pill-link", "internalError", 99, 1)], [row("pill-link", "success", 99_000), row("pill-link", "internalError", 100, 1)]]) {
+    assert.deepEqual(found(await probeSql({ workersInvocations: few, durableObjectsInvocations: few })), []);
+  }
+});
+
+test("usage by cf: a client that hangs up is no error, nor is another Worker's failure the relay's", async () => {
+  const rows = [row("pill-link", "success", 1000, 1), row("pill-link", "clientDisconnected", 5000, 1), row("pill-link", "responseStreamDisconnected", 5000, 1), row("other", "scriptThrewException", 5000, 1)];
+  const r = await probeSql({ workersInvocations: rows, durableObjectsInvocations: rows });
+  assert.deepEqual(found(r), []);
+  assert.deepEqual([usageOf(r).usage.relay_worker_errors, usageOf(r).usage.relay_do_errors], [0, 0]);
+});
+
+test("usage by cf: rows cut off at the limit are not all of them, so nothing told before is over", async () => {
+  const r = await probeSql((args) => JSON.stringify({ data: args[4].includes("workersInvocations") ? SQL_WELL.workersInvocations : SQL_WELL.durableObjectsInvocations, rows_before_limit_at_least: 101 }));
+  assert.equal(usageOf(r).partial, true);
+  assert.ok(usageOf(r).usage);
+});
+
+test("usage by cf that cannot be read is skipped with why, beside the checks that can", async () => {
+  const refuse = (message) => () => Promise.reject(new Error(message));
+  for (const [sql, reason] of [
+    [refuse('cf exited 1: {"error":{"kind":"api","message":"not authorized for someone@example.com","status":403}}'), /^usage could not be read: cf exited 1: .*not authorized for \[email\]/],
+    [refuse("cf timed out"), /^usage could not be read: cf timed out$/],
+    [() => "not json", /^usage could not be read: cf's answer is not JSON$/],
+    [() => "null", /answered no rows$/],
+    [() => '{"success":false,"errors":[]}', /answered no rows$/],
+    // One of the two alone is not usage read.
+    [(args) => (args[4].includes("durableObjects") ? Promise.reject(new Error("cf exited 1: no")) : JSON.stringify({ data: SQL_WELL.workersInvocations, rows_before_limit_at_least: 101 })), /cf exited 1: no$/],
+  ]) {
+    const r = await probeSql(sql);
+    assert.deepEqual(found(r), []);
+    assert.deepEqual(r.skipped.map((s) => s.check), ["cloudflare.usage"]);
+    assert.match(r.skipped[0].reason, reason);
+    assert.deepEqual([usageOf(r).status, usageOf(r).usage, usageOf(r).partial], ["skip", undefined, undefined]);
+  }
+});
+
+test("usage by cf: an answer with no rows is not usage read, so it neither alerts nor ends what was told", async () => {
+  const failing = [row("pill-link", "success", 1000, 1), row("pill-link", "internalError", 1000, 1)];
+  let state = { version: 1, findings: {} };
+  const step = async (sql) => {
+    const r = await probeSql(sql);
+    const said = gate(state, r, { now: NOW, cooldownMs: 6 * HOUR });
+    state = said.state;
+    return { r, alert: said.alert };
+  };
+  await step({ durableObjectsInvocations: failing });
+  assert.equal((await step({ durableObjectsInvocations: failing })).alert.kind, "alert");
+  for (const sql of [{ durableObjectsInvocations: [] }, { workersInvocations: [] }, { workersInvocations: [], durableObjectsInvocations: [] }]) {
+    const { r, alert } = await step(sql);
+    assert.deepEqual([found(r), alert], [[], null]);
+    assert.deepEqual(r.skipped, [{ check: "cloudflare.usage", reason: "usage could not be read: cf sql query answered no rows" }]);
+  }
+  assert.equal((await step({})).alert.kind, "recovered");
+});
+
 test("Cloudflare not answering is one P2 and the checks skipped, never a crash", async () => {
   const r = await probe({ cf: true, runCf: async () => { throw new Error("cf exited 1: not signed in as someone@example.com"); } });
   assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
@@ -643,6 +765,30 @@ console.log(JSON.stringify(list));
     assert.equal(calls.length, 3);
     assert.ok(calls.every((c) => c[0] === "--profile" && c[1] === profile && c.includes("list")));
     assert.ok(!existsSync("pwned"));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("CLI --cf with no token: usage comes from cf sql query, the query one whole argument", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-link-ops-"));
+  try {
+    const log = join(dir, "argv");
+    writeFileSync(join(dir, "cf"), `#!${process.execPath}
+const args = process.argv.slice(2);
+require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+const list = args.includes("workers") ? ${JSON.stringify([relayWorker()])} : ${JSON.stringify([deployment(COMMIT)])};
+console.log(JSON.stringify(args.includes("sql") ? { data: ${JSON.stringify([row("pill-link", "success", 8, 2)])} } : list));
+`);
+    chmodSync(join(dir, "cf"), 0o755);
+    const r = await cli(["--cf", "--json"], { PATH: `${dir}${delimiter}${process.env.PATH}` });
+    assert.equal(r.code, 0, r.stdout);
+    const report = JSON.parse(r.stdout);
+    assert.deepEqual(report.skipped, []);
+    assert.equal(usageOf(report).detail, "8 worker, 8 DO requests, 0 GB-s in a day");
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.includes("sql"));
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((c) => c.length === 9 && c[4].startsWith("SELECT ") && c[4].endsWith(" FORMAT JSON")));
   } finally {
     rmSync(dir, { recursive: true });
   }
