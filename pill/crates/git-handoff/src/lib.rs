@@ -207,6 +207,12 @@ const OWN_SETTINGS: [&str; 12] = [
     "log.showSignature=false",
 ];
 
+/// No upkeep begun by a command that is not asked for it: git leaves it
+/// running behind (2.54 after nearly any fetch, however small the
+/// repository), packing loose objects and removing their folders under
+/// whatever reads them next.
+const NO_AUTO_UPKEEP: [&str; 2] = ["gc.auto=0", "maintenance.auto=false"];
+
 /// Where the hub's cache keeps a commit a branch of origin's was at and none
 /// has any more, as `<prefix><unix seconds>-<commit>`: the cache holding it
 /// is how it is known for dropped ([`Git::none_dropped`]). Never read as
@@ -3187,7 +3193,7 @@ impl Git {
         // No clean-up by a fetch itself: it may move the last ref off a
         // commit that is to be kept first ([`Git::clean_up`] is run after).
         if args.first() == Some(&"fetch") {
-            for setting in ["gc.auto=0", "maintenance.auto=false"] {
+            for setting in NO_AUTO_UPKEEP {
                 full.push("-c".into());
                 full.push(setting.into());
             }
@@ -3695,7 +3701,8 @@ impl Git {
     }
 
     /// Runs git in the hub's cache as its remote runs are: none of anyone's
-    /// settings, hooks or credential helpers.
+    /// settings, hooks or credential helpers, and no upkeep of git's own but
+    /// when it is what is asked for ([`Git::clean_up`]).
     fn hub_git(&self, cache: &Path, args: &[&str]) -> Result<Ran, String> {
         self.hub_git_with(cache, args, Input::Null)
     }
@@ -3706,6 +3713,13 @@ impl Git {
         for setting in ["credential.helper=", NO_HOOKS, "protocol.allow=never", "protocol.file.allow=always"] {
             full.push("-c".into());
             full.push(setting.into());
+        }
+        // (`gc.auto=0` would have `gc --auto` itself do nothing.)
+        if args.first() != Some(&"gc") {
+            for setting in NO_AUTO_UPKEEP {
+                full.push("-c".into());
+                full.push(setting.into());
+            }
         }
         full.extend(args.iter().map(OsString::from));
         let env: Vec<(OsString, OsString)> = vec![
@@ -6120,7 +6134,7 @@ mod tests {
     /// Runs git as a person would in `dir`, its output trimmed.
     fn sh(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
-            .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
