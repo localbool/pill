@@ -34,7 +34,7 @@ const KEEP: &str = "hub-keep";
 
 pub const WINDOW_LOG: &str = "pill-hub.window.log";
 const KEPT: &str = "service.disabled.json";
-const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+pub const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// The end of a log that is read: far more than is shown.
 const TAIL: u64 = 256 * 1024;
 

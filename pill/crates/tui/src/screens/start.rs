@@ -1,0 +1,485 @@
+//! Welcome, where one key is the whole setup, and what that key does: its
+//! three promises tick off in place, and the code to scan follows.
+
+use super::ask::{will_stop, Question};
+use super::pair::Pair;
+use crate::app::{App, Copied, Done, Event, Job, Screen};
+use crate::hub::{Relay, Way};
+use crate::keys::Key;
+use crate::setup::{Form, Said, Step};
+use crate::ui::{Button, Canvas, Card, Mark, LOCKUP, MARGIN};
+
+/// How long `✓ Connected` is shown before the code takes its place.
+pub const HELD_MS: u64 = 600;
+/// How long pill.link is waited for before another way is offered. The hub
+/// goes on trying all the same.
+const PATIENCE_MS: u64 = 20_000;
+const LINE: &str = "A private workspace for AI agents, on your own machine";
+const DEVICES: &str = "Your devices";
+
+/// The faces of [`Starting`].
+pub const STAGE: u8 = 0;
+const FAILED: u8 = 1;
+const ASKS: u8 = 2;
+
+pub struct Welcome {
+    form: Form,
+    /// The button, then the two keys under it.
+    at: usize,
+}
+
+/// What `Always on` comes to here.
+fn always(app: &App, background: bool) -> (&'static str, &'static str) {
+    let value = match (background && app.manager, app.host.root(), app.host.mac) {
+        (false, ..) => return ("Running here", "Runs until you close this window"),
+        (_, true, _) => "Starts with the machine",
+        (_, _, true) => "Starts when you log in",
+        _ => "Keeps running after you log out",
+    };
+    ("Always on", value)
+}
+
+/// The same as a sentence, for where the background is turned on and off.
+pub fn background_line(app: &App, background: bool) -> String {
+    match (app.manager, app.host.mac) {
+        (false, true) => "No launchd here. Runs until you close this window.".into(),
+        (false, false) => "No systemd here. Runs until you close this window.".into(),
+        _ => format!("{}.", always(app, background).1),
+    }
+}
+
+impl Welcome {
+    pub fn new(app: &App) -> Welcome {
+        Welcome { form: Form::of(&app.host, app.manager, &app.given), at: 0 }
+    }
+
+    pub fn on(&mut self, app: &mut App, event: &Event) {
+        let Event::Key(key) = event else { return };
+        let pressed = match key {
+            Key::Enter => ['s', 'a', 'j'][self.at],
+            Key::Char(c) => *c,
+            Key::Tab => return self.at = (self.at + 1) % 3,
+            Key::Down => return self.at = self.at.max(1),
+            Key::Up => return self.at = 0,
+            Key::Right if self.at > 0 => return self.at = 2,
+            Key::Left if self.at > 0 => return self.at = 1,
+            Key::Esc if app.has_node() => return app.go_home(),
+            _ => return,
+        };
+        match pressed {
+            's' if *key == Key::Enter => begin(app, self.form.clone(), Way::Relay, Then::Pair, false),
+            'a' => app.go_advanced(),
+            'j' => app.go(Screen::Join(super::join::Form::new(app))),
+            _ => {}
+        }
+    }
+
+    pub fn draw(&self, app: &App, c: &mut Canvas) {
+        let stage = Stage::of(c, 3);
+        stage.draw(app, c);
+        let (name, value) = always(app, self.form.background);
+        let rows = [(name, value), ("From anywhere", "Reach it through pill.link, encrypted"), (DEVICES, "Scan a QR code to add your phone or browser")];
+        for (at, (name, value)) in rows.into_iter().enumerate() {
+            stage.row(c, at as u16, Mark::None, name, true, value, false);
+        }
+        stage.button(c, &Button { label: "Start Pill", key: "Enter", main: self.at == 0, ..Button::default() });
+        c.keycaps(stage.keys, &[("a", "Advanced settings"), ("j", "Join an existing hub")], self.at.checked_sub(1));
+    }
+}
+
+/// Where everything on a stage is: centred both ways, a card in the middle.
+struct Stage {
+    /// The logo's first row, where there is room for it.
+    lockup: Option<u16>,
+    line: Option<u16>,
+    card: Card,
+    /// A blank row between the card's rows.
+    airy: bool,
+    button: u16,
+    keys: u16,
+}
+
+impl Stage {
+    /// For a card of `rows` rows, three or a few more: those push down what
+    /// is under them, and nothing over them moves.
+    fn of(c: &Canvas, rows: u16) -> Stage {
+        let (w, h) = (c.w(), c.h());
+        let more = rows.saturating_sub(3);
+        let wide = 70.min(w.saturating_sub(2));
+        let card = |y: u16, h: u16| Card { x: (w - wide.min(w)) / 2, y, w: wide, h };
+        if w >= LOCKUP + 8 && h >= 22 + more {
+            let airy = h >= 29 + more;
+            let (tall, below) = if airy { (9 + more, 10) } else { (5 + more, 9) };
+            let top = (h - 1 - (if airy { 26 } else { 20 })) / 2;
+            let after = top + below + tall;
+            let button = after + if airy { 2 } else { 1 };
+            return Stage { lockup: Some(top), line: Some(top + 7), card: card(top + below, tall), airy, button, keys: button + 4 };
+        }
+        // The bar in the logo's place, and with even less room, only what is
+        // needed to go on.
+        let tall = rows + 2;
+        if h >= tall + 10 {
+            let top = 2 + (h - tall - 10) / 2;
+            return Stage { lockup: None, line: Some(top), card: card(top + 1, tall), airy: false, button: top + 1 + tall, keys: top + 5 + tall };
+        }
+        let button = (1 + tall).min(h.saturating_sub(5));
+        Stage { lockup: None, line: None, card: card(1, tall), airy: false, button, keys: button + 3 }
+    }
+
+    fn draw(&self, app: &App, c: &mut Canvas) {
+        let text2 = c.theme.text2();
+        match self.lockup {
+            Some(y) => {
+                c.lockup(y);
+                let last = c.h().saturating_sub(1);
+                c.quiet(MARGIN, last, &app.version());
+                c.keycap(c.w().saturating_sub(MARGIN + 8), last, "q", "Quit", false);
+            }
+            None => {
+                app.bar(c);
+                c.footer(&[("q", "Quit")]);
+            }
+        }
+        if let Some(y) = self.line {
+            c.centred(y, LINE, text2);
+        }
+        c.card(self.card, crate::theme::Tone::Panel);
+    }
+
+    /// The row of the card's `at`th line.
+    fn y(&self, at: u16) -> u16 {
+        if self.airy { self.card.y + 2 + at * 2 } else { self.card.y + 1 + at }
+    }
+
+    /// `now`: the value says how it is, not what it will be.
+    #[allow(clippy::too_many_arguments)]
+    fn row_at(&self, c: &mut Canvas, y: u16, mark: Mark, name: &str, begun: bool, value: &str, now: bool) {
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        c.mark(self.card.x + 3, y, mark);
+        c.put_within(self.card.x + 6, y, name, self.card.x + 22, if begun { strong } else { text2 });
+        c.put_within(self.card.x + 23, y, value, self.card.right(), if now { text } else { text2 });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row(&self, c: &mut Canvas, at: u16, mark: Mark, name: &str, begun: bool, value: &str, now: bool) {
+        self.row_at(c, self.y(at), mark, name, begun, value, now);
+    }
+
+    fn button(&self, c: &mut Canvas, button: &Button) {
+        let wide = 28.min(c.w());
+        c.button((c.w() - wide) / 2, self.button, wide, button);
+    }
+}
+
+/// Where setting up leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// The first time: a device is paired next.
+    Pair,
+    /// A hub that was here, changed or started.
+    Home,
+}
+
+/// Starts setting up. `sure`: agents at work here may be stopped by it.
+pub fn begin(app: &mut App, form: Form, via: Way, then: Then, sure: bool) {
+    app.first_time |= then == Then::Pair;
+    app.jobs.push(Job::SetUp { form: form.clone(), sure });
+    app.go(Screen::Starting(Starting { form, via, then, up: false, runs: false, admin: false, passed: false, looked: 0, turned: None, connected: None, offline: None, pair: None, failed: None, stops: None, copied: None }));
+}
+
+/// What keeps pill.link from being used, once that is worth a word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Offline {
+    /// It does not answer, or not yet: the hub goes on trying.
+    Trying,
+    /// Another hub has this one's place there.
+    Replaced,
+    /// The hub would not turn it on.
+    Refused(String),
+}
+
+pub struct Starting {
+    form: Form,
+    via: Way,
+    then: Then,
+    /// The hub is set up and answers.
+    up: bool,
+    /// All of `Always on` is so.
+    runs: bool,
+    /// It would stop with a logout, and only an administrator can have it
+    /// otherwise.
+    admin: bool,
+    /// Gone on from all the same.
+    passed: bool,
+    looked: u64,
+    /// When pill.link was asked for, and since when it is there.
+    turned: Option<u64>,
+    connected: Option<u64>,
+    offline: Option<Offline>,
+    /// The next screen, until it has a code to show.
+    pair: Option<Box<Pair>>,
+    failed: Option<(String, Vec<String>)>,
+    /// It stops what runs here, which is asked first.
+    stops: Option<(Question, String)>,
+    copied: Option<(u64, bool)>,
+}
+
+impl Starting {
+    pub fn face(&self) -> u8 {
+        match (&self.failed, &self.stops) {
+            (Some(_), _) => FAILED,
+            (_, Some(_)) => ASKS,
+            _ => STAGE,
+        }
+    }
+
+    pub fn waits_for(&self, ask: u64) -> bool {
+        self.pair.as_ref().is_some_and(|pair| pair.waits_for(ask))
+    }
+
+    pub fn unused(&self) -> Option<String> {
+        self.pair.as_ref()?.unused()
+    }
+
+    /// Whether the logout is still to be answered.
+    fn held(&self) -> bool {
+        self.admin && !self.runs && !self.passed
+    }
+
+    pub fn on(&mut self, app: &mut App, event: &Event) {
+        if let Some(pair) = &mut self.pair {
+            pair.on(app, event);
+            if pair.has_begun() {
+                if let Some(pair) = self.pair.take() {
+                    app.go(Screen::Pair(*pair));
+                }
+            }
+            return;
+        }
+        match event {
+            Event::Done(Done::SetUp(said)) => self.said(app, said),
+            Event::Done(Done::Lingers(true)) if self.admin => self.runs = true,
+            Event::Done(Done::Turned(Err(why))) => self.offline = Some(Offline::Refused(why.clone())),
+            Event::Done(Done::Copied(to)) => self.copied = Some((app.tick + 2000, *to == Copied::Here)),
+            Event::Tick => self.tick(app),
+            Event::Key(key) => self.key(app, key),
+            _ => {}
+        }
+    }
+
+    fn said(&mut self, app: &mut App, said: &Said) {
+        match said {
+            Said::Began(_) => {}
+            Said::Done(Step::Hub, _) => app.blinked = Some(app.tick),
+            Said::Done(..) => {}
+            Said::Failed { why, log, .. } => self.failed = Some((why.clone(), log.clone())),
+            Said::Stops(agents) => self.stops = will_stop(*agents).map(|stops| (Question::default(), stops)),
+            Said::NeedsAdmin => (self.up, self.admin) = (true, true),
+            Said::Finished => (self.up, self.runs) = (true, true),
+        }
+        self.tick(app);
+    }
+
+    fn tick(&mut self, app: &mut App) {
+        if self.copied.is_some_and(|(until, _)| until <= app.tick) {
+            self.copied = None;
+        }
+        if !self.up {
+            return;
+        }
+        if self.then == Then::Home {
+            return app.go_home();
+        }
+        if self.admin && !self.runs && app.tick.saturating_sub(self.looked) >= 2000 {
+            self.looked = app.tick;
+            app.jobs.push(Job::Linger);
+        }
+        match self.via {
+            Way::Relay => self.relay(app),
+            // Connection asks for what these still need.
+            Way::Tailscale | Way::Custom if !self.held() => app.go_connection(Some(self.via)),
+            Way::Local if !self.held() && app.now().is_some() => self.pair = Some(Box::new(Pair::new(app, Way::Local))),
+            _ => {}
+        }
+    }
+
+    /// Turns pill.link on, waits for it, and goes on once it is there, as
+    /// soon as it is, whatever was said meanwhile.
+    fn relay(&mut self, app: &mut App) {
+        let Some(now) = app.now() else { return };
+        let (on, relay, ready) = (now.relay_on, now.relay, now.ready(Way::Relay));
+        let since = match self.turned {
+            Some(since) => since,
+            None => {
+                if !on {
+                    app.jobs.push(Job::Turn { way: Way::Relay, on: true, again: false });
+                }
+                self.turned = Some(app.tick);
+                app.tick
+            }
+        };
+        if ready {
+            self.offline = None;
+            let at = *self.connected.get_or_insert(app.tick);
+            if app.tick.saturating_sub(at) >= HELD_MS && !self.held() {
+                self.pair = Some(Box::new(Pair::new(app, Way::Relay)));
+            }
+            return;
+        }
+        self.connected = None;
+        match relay {
+            Relay::Replaced => self.offline = Some(Offline::Replaced),
+            Relay::Error if self.offline.is_none() => self.offline = Some(Offline::Trying),
+            _ if self.offline == Some(Offline::Replaced) => self.offline = None,
+            _ if self.offline.is_none() && app.tick.saturating_sub(since) >= PATIENCE_MS => self.offline = Some(Offline::Trying),
+            _ => {}
+        }
+    }
+
+    /// Has the hub try pill.link now: turned off and on, it dials at once,
+    /// where by itself it waits up to half a minute between two tries.
+    fn try_now(&mut self, app: &mut App) {
+        self.offline = None;
+        self.turned = Some(app.tick);
+        app.jobs.push(Job::Turn { way: Way::Relay, on: true, again: true });
+    }
+
+    fn key(&mut self, app: &mut App, key: &Key) {
+        if let Some((question, _)) = &mut self.stops {
+            match question.key(key) {
+                Some(true) => begin(app, self.form.clone(), self.via, self.then, true),
+                Some(false) => self.advanced(app),
+                None => {}
+            }
+            return;
+        }
+        if self.failed.is_some() {
+            match key {
+                Key::Enter | Key::Char('r') => begin(app, self.form.clone(), self.via, self.then, false),
+                Key::Char('l') => {
+                    app.given.data = Some(self.form.folder(&app.host));
+                    let log = super::service::View::log(app);
+                    app.go(Screen::Service(log));
+                }
+                Key::Char('a') | Key::Esc => self.advanced(app),
+                _ => {}
+            }
+            return;
+        }
+        match (&self.offline, key) {
+            (_, Key::Char('c')) if self.held() => app.jobs.push(Job::Copy(app.host.linger_command())),
+            (Some(Offline::Replaced), Key::Enter) | (Some(_), Key::Char('r')) => self.try_now(app),
+            (Some(_), Key::Enter | Key::Char('v')) => app.go_connection(Some(Way::Tailscale)),
+            (Some(_), Key::Esc) => app.go_home(),
+            (None, Key::Enter) if self.held() => {
+                self.passed = true;
+                self.tick(app);
+            }
+            _ => {}
+        }
+    }
+
+    fn advanced(&self, app: &mut App) {
+        let screen = super::advanced::Advanced::again(self.form.clone(), self.via, self.then, app);
+        app.go(Screen::Advanced(screen));
+    }
+
+    // -------------------------------------------------------------- drawing
+
+    pub fn draw(&self, app: &App, c: &mut Canvas) {
+        if let Some((question, stops)) = &self.stops {
+            return question.draw(app, c, "Restart Pill?", std::slice::from_ref(stops), "Restart");
+        }
+        if let Some((why, log)) = &self.failed {
+            return draw_failed(app, c, why, log);
+        }
+        let logs_out = self.admin && !self.runs;
+        let stage = Stage::of(c, 3 + u16::from(logs_out));
+        stage.draw(app, c);
+        let name = always(app, self.form.background).0;
+        let mut y = stage.y(0);
+        if logs_out {
+            stage.row_at(c, y, Mark::Fault, name, true, "Stops when you log out. To keep it running:", true);
+            y += 1;
+            c.put_within(stage.card.x + 23, y, &app.host.linger_command(), stage.card.right(), c.theme.text2());
+        } else {
+            let (mark, value) = if self.runs { (Mark::Ok, "Running") } else { (Mark::Busy, "Starting") };
+            stage.row_at(c, y, mark, name, true, value, true);
+        }
+        let step = if stage.airy { 2 } else { 1 };
+        y += step;
+        let way = match self.via {
+            Way::Relay => "From anywhere",
+            Way::Tailscale => "Your tailnet",
+            Way::Custom => "Your address",
+            Way::Local => "This machine",
+        };
+        let (mark, value) = self.reach();
+        stage.row_at(c, y, mark, way, mark != Mark::None, &value, true);
+        y += step;
+        let (mark, value) = if self.pair.is_some() { (Mark::Busy, "Making a code") } else { (Mark::None, "") };
+        stage.row_at(c, y, mark, DEVICES, mark != Mark::None, value, true);
+
+        let copy = ("c", if matches!(self.copied, Some((_, true))) { "Copied" } else { "Copy command" });
+        let button = match &self.offline {
+            Some(Offline::Replaced) => ("Take it back", "Enter"),
+            Some(_) => ("Connect another way", "v"),
+            None if self.held() => ("Continue", "Enter"),
+            None => return,
+        };
+        stage.button(c, &Button { label: button.0, key: button.1, main: true, ..Button::default() });
+        let mut keys = Vec::new();
+        match &self.offline {
+            Some(Offline::Replaced) => keys.extend([("v", "Connect another way"), ("Esc", "Open dashboard")]),
+            Some(_) => keys.extend([("r", "Try now"), ("Esc", "Open dashboard")]),
+            None => {}
+        }
+        if self.held() {
+            keys.push(copy);
+        }
+        c.keycaps(stage.keys, &keys, None);
+    }
+
+    /// How the hub is reached, once it is up.
+    fn reach(&self) -> (Mark, String) {
+        match (self.via, &self.offline) {
+            _ if !self.up => (Mark::None, String::new()),
+            (Way::Relay, Some(Offline::Trying)) => (Mark::Fault, "Can't reach pill.link. Trying again".into()),
+            (Way::Relay, Some(Offline::Replaced)) => (Mark::Fault, "Another hub with this key took over".into()),
+            (Way::Relay, Some(Offline::Refused(why))) => (Mark::Fault, why.clone()),
+            (Way::Relay, None) if self.connected.is_some() || self.pair.is_some() => (Mark::Ok, if self.held() { "Connected to pill.link" } else { "Connected" }.into()),
+            (Way::Relay, None) => (Mark::Busy, "Connecting to pill.link".into()),
+            (Way::Local, _) => (Mark::Ok, "Ready".into()),
+            _ => (Mark::None, String::new()),
+        }
+    }
+}
+
+/// It didn't start: why, whole, and the end of its log.
+fn draw_failed(app: &App, c: &mut Canvas, why: &str, log: &[String]) {
+    app.bar(c);
+    let wide = c.wide();
+    let room = usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(9));
+    let most = if c.h() >= 30 { 8 } else { 4 };
+    let log = &log[log.len().saturating_sub(most)..];
+    let rows = crate::text::wrap(why, room).len() as u16;
+    // The button's own half row is all that is between it and the log.
+    let pieces = [(false, 1), (true, rows), (!log.is_empty(), log.len() as u16), (log.is_empty(), 3)];
+    let (card, at) = c.panel(wide, &pieces, 3);
+    let strong = c.theme.strong();
+    if let Some(y) = at[0] {
+        c.put_within(card.left(), y, "Pill didn't start", card.right(), strong);
+    }
+    if let Some(y) = at[1] {
+        c.why(card.left(), y, card.right(), why);
+    }
+    if let Some(y) = at[2] {
+        c.quiet_lines(card.left(), y, card.right(), log);
+    }
+    if let Some(y) = at[3] {
+        c.button(card.left(), y, 24, &Button { label: "Try again", key: "Enter", main: true, ..Button::default() });
+        let x = c.keycap(card.left() + 27, y + 1, "l", "Full log", false);
+        c.keycap(x + 3, y + 1, "a", "Advanced settings", false);
+    }
+    c.footer(&[("q", "Quit")]);
+}

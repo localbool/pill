@@ -114,7 +114,7 @@ fn inks(theme: &Theme) -> (Color, Color) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::theme::tests::theme;
+    use crate::theme::{tests::theme, Ground};
     use ratatui::layout::Rect;
 
     /// A made-up link as long as a real one through pill.link: 143 bytes.
@@ -161,9 +161,9 @@ pub(crate) mod tests {
     fn the_drawn_code_reads_back_as_the_link_on_every_theme() {
         let code = Code::of(LINK).unwrap();
         for (depth, white) in [(Depth::True, Color::Rgb(255, 255, 255)), (Depth::Indexed, Color::Indexed(231)), (Depth::Sixteen, Color::White), (Depth::None, Color::White)] {
-            for back in [(0, 0, 0), (0x28, 0x2c, 0x34), (255, 255, 255)] {
+            for ground in [Ground::Dark, Ground::Light] {
                 for quiet in [COMFORTABLE, COMPACT] {
-                    let theme = theme(depth, back, (128, 128, 128));
+                    let theme = theme(depth, ground);
                     let (w, h) = code.cells(quiet);
                     let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
                     code.draw(&mut buf, 0, 0, quiet, &theme);

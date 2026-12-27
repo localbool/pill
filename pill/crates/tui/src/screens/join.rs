@@ -2,15 +2,17 @@
 
 use std::path::PathBuf;
 
-use ratatui::style::Style;
-
 use super::home::hub_name;
-use crate::app::{App, Done, Event, Job, Screen};
+use super::start::background_line;
+use crate::app::{App, Copied, Done, Event, Job, Screen};
 use crate::join::{address, host_of, loopback, read, Failed, Join, Pasted, Step};
 use crate::keys::Key;
 use crate::setup::{check_folder, check_user};
 use crate::text::{tilde, wrap};
-use crate::ui::{step, Canvas, Field, Mark, Row, Said, NAME, VALUE, VALUES};
+use crate::ui::{step, Button, Canvas, Card, Field, Mark, Piece};
+
+/// Where values are, in from the card's edge.
+const VALUE: u16 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
@@ -21,7 +23,6 @@ enum Item {
     Data,
     User,
     Join,
-    Advanced,
 }
 
 pub struct Form {
@@ -73,9 +74,7 @@ impl Form {
             return vec![Item::Command];
         }
         let mut items = vec![Item::Hub, Item::Token];
-        if app.manager {
-            items.push(Item::Background);
-        }
+        items.push(Item::Background);
         if self.advanced {
             items.push(Item::Data);
             if app.host.root() {
@@ -83,9 +82,6 @@ impl Form {
             }
         }
         items.push(Item::Join);
-        if !self.advanced {
-            items.push(Item::Advanced);
-        }
         items
     }
 
@@ -145,9 +141,10 @@ impl Form {
         let here = items.iter().position(|item| *item == self.at).unwrap_or(0);
         match key {
             Key::Paste(text) => self.paste(text),
-            Key::Up | Key::Char('k') => self.at = items[step(here, items.len(), false)],
-            Key::Down | Key::Char('j') => self.at = items[step(here, items.len(), true)],
-            Key::Left | Key::Right | Key::Char(' ') if self.at == Item::Background => self.background = !self.background,
+            Key::Up => self.at = items[step(here, items.len(), false)],
+            Key::Down => self.at = items[step(here, items.len(), true)],
+            Key::Tab => self.at = items[(here + 1) % items.len()],
+            Key::Left | Key::Right | Key::Char(' ') if self.at == Item::Background => self.change(app, *key == Key::Right, *key == Key::Char(' ')),
             Key::Char('a') => self.toggle(),
             Key::Enter => match self.at {
                 Item::Join if self.hub.is_empty() => self.edit(Item::Hub, ""),
@@ -157,8 +154,7 @@ impl Form {
                     app.jobs.push(Job::Join(join));
                     app.go(Screen::Joining(Joining::new(self, app)));
                 }
-                Item::Advanced => self.toggle(),
-                Item::Background => self.background = !self.background,
+                Item::Background => self.change(app, true, true),
                 Item::Hub => self.edit(Item::Hub, &self.hub.clone()),
                 Item::Token => self.edit(Item::Token, ""),
                 Item::Data => self.edit(Item::Data, &self.data.clone()),
@@ -180,9 +176,17 @@ impl Form {
         self.field = Some(Field::of(text));
     }
 
+    /// Off, or on; with nothing here to run it there is no other side.
+    fn change(&mut self, app: &App, off: bool, round: bool) {
+        if app.manager {
+            self.background = if round { !self.background } else { !off };
+        }
+    }
+
     fn toggle(&mut self) {
         self.advanced = !self.advanced;
         self.at = if self.advanced { Item::Data } else { Item::Join };
+        self.wrong = None;
     }
 
     fn keep(&mut self, text: &str) {
@@ -219,93 +223,118 @@ impl Form {
     }
 
     pub fn draw(&self, app: &App, c: &mut Canvas) {
-        c.header("Join a hub", "");
-        let wrong = |c: &mut Canvas, y: u16| {
-            if let Some(why) = self.wrong {
-                let style = c.theme.fault();
-                c.put(if width_fits(why) { VALUE } else { NAME }, y, why, style);
-            }
-        };
+        app.bar(c);
         if !self.filled() {
-            c.put(NAME, 2, "Paste the join command from Settings › Places › Add machine", Style::new());
-            c.row(4, &Row { name: "Join command", selected: true, own_value: true, ..Row::default() });
-            if let Some(field) = &self.field {
-                // It may hold a token: shown by its length alone.
-                c.field(VALUE, 4, &dots(field));
-            }
-            wrong(c, 5);
-            c.footer(&[("Enter", "Read"), ("Esc", "Back")]);
-            return;
+            return self.draw_empty(c);
         }
-        let mut y = 2;
+        let items: Vec<Item> = self.items(app).into_iter().filter(|item| *item != Item::Join).collect();
+        // Rows as they are read: the machine's own name has no field.
+        let mut rows: Vec<Option<Item>> = items.iter().map(|item| Some(*item)).collect();
+        rows.insert(2, None);
+        let said = match (self.wrong, self.at) {
+            (Some(why), _) => why.to_owned(),
+            (_, Item::Background) => background_line(app, self.background),
+            // Not a choice here, so said without being asked.
+            _ if !app.manager => background_line(app, false),
+            _ => String::new(),
+        };
+        let chosen = rows.iter().position(|row| *row == Some(self.at));
+        let (card, at) = panel(c, rows.len(), &said, self.wrong.is_some(), chosen.map_or(rows.len() + 2, |at| at + 1));
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
         let start = self.token.split('_').next().unwrap_or_default();
         let token = if self.token.is_empty() { String::new() } else { format!("{start}_{}", "•".repeat(12)) };
-        let mut rows = vec![(Item::Hub, "Hub", self.hub.as_str()), (Item::Token, "Token", token.as_str())];
-        if self.advanced {
-            rows.push((Item::Data, "Data folder", self.data.as_str()));
-            if app.host.root() {
-                rows.push((Item::User, "Run as", self.user.as_str()));
+        for (row, item) in rows.iter().enumerate() {
+            let Some(y) = at[row + 1] else { continue };
+            let selected = *item == Some(self.at);
+            if selected {
+                c.band(card.x, card.w, y, 1);
+            }
+            let (name, value) = match item {
+                None => ("Name", app.host.name.as_str()),
+                Some(Item::Hub) => ("Hub", self.hub.as_str()),
+                Some(Item::Token) => ("Token", token.as_str()),
+                Some(Item::Data) => ("Data folder", self.data.as_str()),
+                Some(Item::User) => ("Run as", self.user.as_str()),
+                Some(_) => ("Background", "Off"),
+            };
+            c.put_within(card.left(), y, name, card.x + VALUE - 1, if selected { strong } else { text2 });
+            let (x, limit) = (card.x + VALUE, card.right());
+            if let Some(field) = self.field.as_ref().filter(|_| selected) {
+                // It may hold a token: shown by its length alone.
+                c.field(x, y, limit, &if *item == Some(Item::Token) { dots(field) } else { field.clone() }, true);
+            } else if *item == Some(Item::Background) && app.manager {
+                c.choice(x, y, limit, &["On", "Off"], usize::from(!self.background), selected);
+            } else {
+                c.put_within(x, y, value, limit, text);
             }
         }
-        for (at, (item, name, value)) in rows.into_iter().enumerate() {
-            // The machine's own name, which the node says itself.
-            if at == 2 {
-                y = self.draw_machine(app, c, y);
-            }
-            let selected = self.at == item;
-            let field = self.field.as_ref().filter(|_| selected);
-            c.row(y, &Row { name, value, selected, own_value: field.is_some(), ..Row::default() });
-            if let Some(field) = field {
-                c.field(VALUE, y, &if item == Item::Token { dots(field) } else { field.clone() });
-                if self.wrong.is_some() {
-                    y += 1;
-                    wrong(c, y);
-                }
-            }
-            y += 1;
-        }
-        if !self.advanced {
-            y = self.draw_machine(app, c, y);
-        }
-        y += 1;
-        c.row(y, &Row { name: "Join", selected: self.at == Item::Join, primary: true, ..Row::default() });
-        if !self.advanced {
-            c.row(y + 1, &Row { mark: Mark::Key("a"), name: "Advanced", selected: self.at == Item::Advanced, ..Row::default() });
+        if let Some(y) = at[rows.len() + 2] {
+            c.button(card.left(), y, 22, &Button { label: "Join", key: if self.at == Item::Join { "Enter" } else { "" }, main: self.at == Item::Join, ..Button::default() });
         }
         if self.field.is_some() {
             return c.footer(&[("Enter", "Keep"), ("Esc", "Put back")]);
         }
-        let enter = match self.at {
-            Item::Join => ("Enter", "Join"),
-            Item::Background => ("←→", "Change"),
-            Item::Advanced => ("Enter", "Advanced"),
-            _ => ("Enter", "Edit"),
-        };
-        c.footer(&[enter, ("↑↓", "Move"), ("a", if self.advanced { "Close advanced" } else { "Advanced" }), ("Esc", "Back")]);
+        let mut keys = vec![("↑↓", "Move"), ("a", if self.advanced { "Close advanced" } else { "Advanced settings" }), ("Esc", "Back")];
+        match self.at {
+            Item::Join => {}
+            Item::Background if app.manager => keys.insert(0, ("←→", "Change")),
+            Item::Background => {}
+            _ => keys.insert(0, ("Enter", "Edit")),
+        }
+        c.footer(&keys);
     }
 
-    fn draw_machine(&self, app: &App, c: &mut Canvas, y: u16) -> u16 {
-        c.row(y, &Row { name: "Name", value: &app.host.name, ..Row::default() });
-        let selected = self.at == Item::Background;
-        let sides = ["On", "Off"];
-        let off = usize::from(!self.background);
-        c.row(y + 1, &Row { name: "Background", value: sides[off], selected, own_value: selected, ..Row::default() });
-        if selected {
-            c.choice(y + 1, &sides, off);
+    fn draw_empty(&self, c: &mut Canvas) {
+        let wide = c.wide();
+        let room = usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(6));
+        let ask = wrap("Paste the join command from Settings › Places › Add machine", room);
+        let why = self.wrong.map(|why| wrap(why, room - 3)).unwrap_or_default();
+        let (card, at) = c.panel(wide, &[(false, 1), (true, ask.len() as u16), (true, 1), (!why.is_empty(), why.len() as u16)], 2);
+        let (strong, text) = (c.theme.strong(), c.theme.text());
+        if let Some(y) = at[0] {
+            c.put_within(card.left(), y, TITLE, card.right(), strong);
         }
-        let line = match (self.background, app.manager) {
-            (_, false) if !app.host.mac => "No systemd here. Runs until you close this window.",
-            (false, _) | (_, false) => "Runs until you close this window.",
-            _ if app.host.mac && !app.host.root() => "Starts when you log in.",
-            _ if app.host.root() => "Starts with the machine.",
-            _ => "Starts with the machine. Stays on after you log out.",
-        };
-        c.under(VALUE, y + 2, &wrap(line, VALUES))
+        if let Some(y) = at[1] {
+            for (row, line) in ask.iter().enumerate() {
+                c.put_within(card.left(), y + row as u16, line, card.right(), text);
+            }
+        }
+        if let (Some(y), Some(field)) = (at[2], &self.field) {
+            // It may hold a token: shown by its length alone.
+            c.field(card.left() + 1, y, card.right(), &dots(field), false);
+        }
+        if let (Some(y), Some(why)) = (at[3], self.wrong) {
+            c.why(card.left(), y, card.right(), why);
+        }
+        c.footer(&[("Enter", "Continue"), ("Esc", "Back")]);
     }
 }
 
-fn width_fits(text: &str) -> bool {
-    crate::text::width(text) <= 56
+const TITLE: &str = "Join an existing hub";
+
+/// The card of a join, filled in and then ticked off: its title, `rows`
+/// rows, a line said under them, and its button.
+fn panel(c: &mut Canvas, rows: usize, said: &str, fault: bool, focus: usize) -> (Card, Vec<Option<u16>>) {
+    let wide = c.wide();
+    let room = usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(if fault { 9 } else { 6 }));
+    let lines = wrap(said, room);
+    let mut pieces: Vec<Piece> = vec![(false, 1)];
+    pieces.extend((0..rows).map(|at| (at == 0, 1)));
+    // One line takes the blank row's place, so nothing moves for it.
+    pieces.extend([(false, lines.len() as u16), (false, 3)]);
+    let (card, at) = c.panel(wide, &pieces, focus);
+    let strong = c.theme.strong();
+    if let Some(y) = at[0] {
+        c.put_within(card.left(), y, TITLE, card.right(), strong);
+    }
+    if let (Some(y), false) = (at[rows + 1], said.is_empty()) {
+        if fault {
+            c.why(card.left(), y, card.right(), said);
+        } else {
+            c.quiet_lines(card.left(), y, card.right(), &lines);
+        }
+    }
+    (card, at)
 }
 
 fn dots(field: &Field) -> Field {
@@ -319,20 +348,19 @@ pub struct Joining {
     done: Vec<Step>,
     failed: Option<(Step, String, bool)>,
     finished: bool,
-    /// Whether it is asked to go on after a logout; and, once only an
-    /// administrator can have it so, when that was last looked at.
-    lingers: bool,
+    /// It would stop with a logout, and only an administrator can have it
+    /// otherwise; and when that was last looked at.
     admin: bool,
     looked: u64,
-    copied: Option<u64>,
-    selected: usize,
+    copied: Option<(u64, bool)>,
+    /// How many rows the form's card had: this one is as tall.
+    rows: usize,
 }
 
 impl Joining {
     fn new(form: &Form, app: &App) -> Joining {
         let manager = if form.background { app.host.manager_name() } else { "This window" };
-        let lingers = form.background && app.host.lingering();
-        Joining { hub: form.hub.clone(), background: form.background, manager, done: Vec::new(), failed: None, finished: false, lingers, admin: false, looked: 0, copied: None, selected: 0 }
+        Joining { hub: form.hub.clone(), background: form.background, manager, done: Vec::new(), failed: None, finished: false, admin: false, looked: 0, copied: None, rows: form.items(app).len() }
     }
 
     /// Joined, and it would stop with a logout as things are.
@@ -349,11 +377,10 @@ impl Joining {
             }
             Event::Done(Done::Lingers(true)) if self.needs_admin() => {
                 self.done.push(Step::AfterLogout);
-                self.selected = 0;
             }
-            Event::Done(Done::Copied(_)) => self.copied = Some(app.tick + 2000),
+            Event::Done(Done::Copied(to)) => self.copied = Some((app.tick + 2000, *to == Copied::Here)),
             Event::Tick => {
-                if self.copied.is_some_and(|until| until <= app.tick) {
+                if self.copied.is_some_and(|(until, _)| until <= app.tick) {
                     self.copied = None;
                 }
                 if self.needs_admin() && app.tick.saturating_sub(self.looked) >= 2000 {
@@ -370,64 +397,81 @@ impl Joining {
                 self.failed = Some((*step, said, token));
             }
             Event::Key(Key::Enter | Key::Esc) if self.failed.is_some() => app.go(Screen::Join(Form::new(app))),
-            Event::Key(Key::Up | Key::Down | Key::Char('k' | 'j')) if self.needs_admin() => self.selected = 1 - self.selected,
             Event::Key(Key::Char('c')) if self.needs_admin() => app.jobs.push(Job::Copy(app.host.linger_command())),
-            Event::Key(Key::Enter) if self.selected == 1 => app.jobs.push(Job::Copy(app.host.linger_command())),
             Event::Key(Key::Enter | Key::Esc) if self.finished => app.go_home(),
             _ => {}
         }
     }
 
     pub fn draw(&self, app: &App, c: &mut Canvas) {
-        c.header("Join a hub", "");
-        let mut steps = vec![(Step::Hub, "Hub"), (Step::Service, "Service"), (Step::Node, "Node"), (Step::AfterLogout, "After logout")];
-        steps.retain(|(step, _)| match step {
-            Step::Service => self.background,
-            Step::AfterLogout => self.lingers,
-            _ => true,
-        });
+        app.bar(c);
+        let mut steps = vec![(Step::Hub, "Hub"), (Step::Service, "Service"), (Step::Node, "This machine")];
+        if !self.background {
+            steps.remove(1);
+        }
+        let admin = self.needs_admin();
+        // What failed is said whole, under the rows; so is a logout's end.
+        let failed = self.failed.as_ref();
+        let command = app.host.linger_command();
+        let extra = usize::from(admin);
+        let rows = self.rows.max(steps.len() + extra);
+        let (card, at) = panel(c, rows, "", false, rows + 2);
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
         let hub = hub_name(&self.hub);
-        let mut y = 2;
-        let mut busy = true;
+        // Joined, and still so as far as its service says.
+        let lost = self.background && app.watched.node_service.running && !app.watched.node_connected && app.has_node();
+        let node = format!("{} · {}", app.host.name, if lost { "Reconnecting" } else { "Connected" });
+        let (mut row, mut busy) = (1, true);
         for (step, name) in &steps {
-            let refused = *step == Step::AfterLogout && self.needs_admin();
-            let failed = self.failed.as_ref().filter(|(at, ..)| at == step);
+            let why = failed.filter(|(at, ..)| at == step).map(|(_, why, _)| why.as_str());
             let done = self.done.contains(step);
-            let mark = match (failed.is_some() || refused, done) {
+            let stops = *step == Step::Service && admin;
+            let mark = match (why.is_some() || stops, done) {
                 (true, _) => Mark::Fault,
+                (_, true) if *step == Step::Node && lost => Mark::Busy,
                 (_, true) => Mark::Ok,
-                _ if busy && self.failed.is_none() => Mark::Busy,
+                _ if busy && failed.is_none() => Mark::Busy,
                 _ => Mark::None,
             };
             busy = busy && done;
-            let value = match (failed, step) {
-                (Some((_, why, _)), _) => why.as_str(),
-                (None, Step::Hub) => hub.as_str(),
-                (None, Step::Service) if done => self.manager,
-                (None, Step::Node) if done => app.host.name.as_str(),
-                (None, Step::AfterLogout) if done => "Keeps running",
-                (None, Step::AfterLogout) if refused => "Needs an administrator",
+            let value = match step {
+                _ if why.is_some() => why.unwrap_or_default(),
+                Step::Hub => hub.as_str(),
+                Step::Service if stops => "Stops when you log out. To keep it running:",
+                Step::Service if done => self.manager,
+                Step::Node if done => node.as_str(),
                 _ => "",
             };
-            // Joined, and still so as far as its service says.
-            let lost = self.background && app.watched.node_service.running && !app.watched.node_connected && app.has_node();
-            let said = (*step == Step::Node && done).then(|| if lost { Said::Busy("Reconnecting".into()) } else { Said::Plain("Connected".into()) });
-            c.row(y, &Row { mark, name, value, said, own_value: failed.is_some() || refused, ..Row::default() });
-            y = if failed.is_some() || refused { c.why(VALUE, y, value) } else { y + 1 };
+            let Some(y) = at[row] else { break };
+            c.mark(card.left(), y, mark);
+            c.put_within(card.left() + 3, y, name, card.x + VALUE - 1, if mark == Mark::None { text2 } else { strong });
+            let x = card.x + VALUE;
+            if why.is_some() {
+                for (at, line) in wrap(value, usize::from(card.right().saturating_sub(x))).iter().enumerate() {
+                    c.put_within(x, y + at as u16, line, card.right(), text);
+                }
+                // Nothing after what stopped it is worth a row.
+                break;
+            }
+            c.put_within(x, y, value, card.right(), text);
+            row += 1;
+            if stops {
+                c.put_within(x, y + 1, &command, card.right(), text2);
+                row += 1;
+            }
         }
-        if let Some((_, _, token)) = &self.failed {
-            let name = if *token { "Paste a new one" } else { "Try again" };
-            c.row(y + 1, &Row { name, selected: true, ..Row::default() });
-            c.footer(&[("Enter", name), ("q", "Quit")]);
-        } else if self.needs_admin() {
-            c.quiet(VALUE, y, &app.host.linger_command());
-            c.row(y + 2, &Row { name: "Done", selected: self.selected == 0, primary: true, ..Row::default() });
-            c.row(y + 3, &Row { mark: Mark::Key("c"), name: if self.copied.is_some() { "Copied" } else { "Copy command" }, selected: self.selected == 1, ..Row::default() });
-            c.footer(&[("Enter", ["Done", "Copy command"][self.selected]), ("↑↓", "Move"), ("q", "Quit")]);
-        } else if self.finished {
-            c.row(y + 1, &Row { name: "Done", selected: true, primary: true, ..Row::default() });
-            c.footer(&[("Enter", "Done"), ("q", "Quit")]);
+        let button = match failed {
+            Some((_, _, true)) => "Paste a new one",
+            Some(_) => "Try again",
+            None if self.finished => "Open dashboard",
+            None => return c.footer(&[("q", "Quit")]),
+        };
+        if let Some(y) = at[rows + 2] {
+            c.button(card.left(), y, 28.min(card.room() as u16), &Button { label: button, key: "Enter", main: true, ..Button::default() });
+            if admin {
+                c.keycap(card.left() + 31, y + 1, "c", if matches!(self.copied, Some((_, true))) { "Copied" } else { "Copy command" }, false);
+            }
         }
+        c.footer(&[("q", "Quit")]);
     }
 }
-

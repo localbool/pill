@@ -114,6 +114,9 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
     if !there && word != "enable" {
         return Err(format!("the {name} has no service here"));
     }
+    // Where its data is, said once its service is gone: a folder of the
+    // person's own is named again for it to come back.
+    let data = host.written(what).filter(|_| word == "disable" && what == What::Hub).map(|written| setup::current(&written, host).data).filter(|data| *data != host.hub_data());
     match word {
         "logs" => {
             let data = host.written(What::Node).and_then(|w| w.env.get("PILL_NODE_DATA").cloned()).map_or_else(|| host.node_data(), Into::into);
@@ -168,6 +171,11 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
         "disable" => "removed. Its data stays",
         _ => "running",
     };
+    if let Some(data) = data {
+        let data = crate::text::clean(&data.display().to_string());
+        say(&format!("The {name}'s service is {now} in {data}\nTo run it again: pill service enable --data {}", crate::text::shell_word(&data)));
+        return Ok(());
+    }
     let how = host.written(what).filter(|_| word == "enable" && what == What::Hub).map(|written| setup::current(&written, host));
     let how = how.map(|hub| format!(": {}, at {}", if hub.only { "Hub only" } else { "Hub + Node" }, crate::text::clean(&hub.clients))).unwrap_or_default();
     say(&format!("The {name}'s service is {now}{how}."));
@@ -246,8 +254,20 @@ fn wait_and_answer(hub: &crate::hub::Hub, link: &crate::hub::Link) -> (bool, Res
     }
 }
 
+/// Why root's `pill join --plain` leaves the node's folder alone: it is a
+/// service user's, and here there is no `Run as` to name them in.
+fn node_is_theirs(host: &Host) -> Result<(), String> {
+    let data = host.node_data();
+    match crate::aside::keeper(host.root(), &data, None)? {
+        Some(theirs) => Err(format!("{} belongs to {name}, and --plain joins as root alone. Run sudo pill join and set Run as to {name}, or use install.sh --node --service-user {name}", data.display(), name = theirs.name)),
+        None => Ok(()),
+    }
+}
+
 /// `pill join --plain`.
 pub fn join(host: &Host, _given: &Given) -> Result<(), String> {
+    // Before a token is asked for that could not be used.
+    node_is_theirs(host)?;
     say("Paste the join command from Settings, Places, Add machine. It isn't shown.");
     let (mut hub, mut token) = (None, None);
     while hub.is_none() || token.is_none() {
@@ -295,4 +315,19 @@ pub fn join(host: &Host, _given: &Given) -> Result<(), String> {
         say(&format!("To keep it running after you log out: {}", host.linger_command()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_users_node_is_refused_in_words_that_plain_has() {
+        let root = std::env::temp_dir().join(format!("pill-tui-plain-{}", std::process::id()));
+        let mut host = crate::host::tests::host(true, &root);
+        assert_eq!(node_is_theirs(&host), Ok(()), "a person's own is theirs");
+        // Root's is the machine's own folder: named here, it is not there.
+        host.me.uid = 0;
+        assert_eq!(node_is_theirs(&host), Ok(()));
+    }
 }

@@ -10,6 +10,7 @@
 pub enum Key {
     Char(char),
     Enter,
+    Tab,
     Esc,
     Backspace,
     Delete,
@@ -134,6 +135,7 @@ fn one(bytes: &[u8], settled: bool) -> Option<(Option<Key>, usize)> {
             Some(_) => Some((None, 2)),
         },
         b'\r' | b'\n' => key(Key::Enter, 1),
+        b'\t' => key(Key::Tab, 1),
         0x7f | 0x08 => key(Key::Backspace, 1),
         0x03 => key(Key::CtrlC, 1),
         0x15 => key(Key::CtrlU, 1),

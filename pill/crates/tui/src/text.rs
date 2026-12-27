@@ -186,9 +186,24 @@ pub fn tilde(path: &str, home: &str) -> String {
     }
 }
 
+/// `text` as one word of a shell's: it is copied, and pasted into one.
+pub fn shell_word(text: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"@.:_-%+/".contains(&b);
+    if !text.is_empty() && text.bytes().all(plain) { text.to_owned() } else { format!("'{}'", text.replace('\'', "'\\''")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_one_word_of_the_shells() {
+        assert_eq!(shell_word("sam@atlas.lan"), "sam@atlas.lan");
+        assert_eq!(shell_word("sam@fe80::1%eth0"), "sam@fe80::1%eth0");
+        assert_eq!(shell_word("/srv/pill"), "/srv/pill");
+        assert_eq!(shell_word("sam@a; rm -rf ~"), "'sam@a; rm -rf ~'");
+        assert_eq!(shell_word("sam@it's"), "'sam@it'\\''s'");
+    }
 
     #[test]
     fn what_a_waiting_screen_says_of_itself_cannot_draw() {

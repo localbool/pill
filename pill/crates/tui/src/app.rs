@@ -10,15 +10,23 @@ use crate::host::{Act, Host, Service, What};
 use crate::hub::{Error, Hub, Link, Now, Way};
 use crate::join;
 use crate::keys::Key;
-use crate::screens::{connection, home, join as joining, mode, pair, service, setup as setting};
+use crate::screens::{advanced, connection, home, join as joining, pair, service, start};
 use crate::setup::{self, Answers, Form, Machines};
 use crate::tailscale::Tailscale;
-use crate::theme::Theme;
+use crate::theme::{Theme, Tone};
 use crate::ui::{Beside, Canvas};
 
 /// How long an answer to a waiting device is not taken after it appears or
 /// comes first: a key on its way to something else must not let it in.
 pub const GUARD_MS: u64 = 500;
+/// How long a new screen takes to come out of the ground.
+const ARRIVES_MS: u64 = 180;
+/// How often the capsule blinks, and for how long.
+const BLINKS_EVERY_MS: u64 = 7000;
+const BLINKS_MS: u64 = 120;
+/// How often what moves is drawn, and what does not.
+const FRAME_MS: u64 = 33;
+const IDLE_MS: u64 = 100;
 
 /// Work to be done off the screen's thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,12 +117,12 @@ pub enum Event {
 pub enum Screen {
     /// Taken out while it is being told something.
     None,
-    Setup(setting::Setup),
-    SettingUp(setting::SettingUp),
+    Welcome(start::Welcome),
+    Starting(start::Starting),
+    Advanced(advanced::Advanced),
     Connection(connection::Connection),
     Pair(pair::Pair),
     Home(home::Home),
-    Mode(mode::Mode),
     Service(service::View),
     Join(joining::Form),
     Joining(joining::Joining),
@@ -148,11 +156,20 @@ pub struct App {
     pub opening: bool,
     /// Set up for the first time in this run: quitting says how to be back.
     pub first_time: bool,
+    /// When the screen shown came, while it is still arriving.
+    arrived: Option<u64>,
+    scene: Scene,
+    /// When the capsule last had a reason of its own to blink.
+    pub blinked: Option<u64>,
 }
+
+/// What is on the screen, as a person tells one from another: a screen's
+/// number, and which of its faces. One that only changes stays the same.
+pub type Scene = (u8, u8);
 
 impl App {
     pub fn new(host: Host, given: crate::Given, manager: bool, watched: Watched, wall: i64) -> App {
-        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false }
+        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, arrived: None, scene: (0, 0), blinked: None }
     }
 
     /// The hub as it is, while it answers.
@@ -192,17 +209,18 @@ impl App {
         self.screen = screen;
     }
 
-    /// Home, or Set up where there is nothing to be home to.
+    /// Home, or Welcome where there is nothing to be home to.
     pub fn go_home(&mut self) {
-        if self.has_hub() || self.has_node() || self.in_window {
-            self.screen = Screen::Home(home::Home::default());
-        } else {
-            self.go_setup();
-        }
+        self.screen = if self.has_hub() || self.has_node() || self.in_window { Screen::Home(home::Home::default()) } else { Screen::Welcome(start::Welcome::new(self)) };
     }
 
+    /// Setting up a hub: one key, where there is none yet.
     pub fn go_setup(&mut self) {
-        self.screen = Screen::Setup(setting::Setup::new(self));
+        if self.has_hub() { self.go_advanced() } else { self.screen = Screen::Welcome(start::Welcome::new(self)) }
+    }
+
+    pub fn go_advanced(&mut self) {
+        self.screen = Screen::Advanced(advanced::Advanced::new(self));
     }
 
     /// Asks for a pairing link: which one it is.
@@ -226,7 +244,7 @@ impl App {
     /// Pairs a device through `via` (or the way in use): Connection first
     /// where that way is not ready, so a code is never shown that would not
     /// work.
-    pub fn go_pair(&mut self, via: Option<Way>, setup: bool) {
+    pub fn go_pair(&mut self, via: Option<Way>) {
         let ready = self.now().and_then(|now| match via {
             Some(way) => now.ready(way).then_some(way),
             // This machine alone is a choice to make, not to fall into.
@@ -234,15 +252,15 @@ impl App {
         });
         match ready {
             Some(way) => {
-                let pair = pair::Pair::new(self, way, setup);
+                let pair = pair::Pair::new(self, way);
                 self.screen = Screen::Pair(pair);
             }
-            None => self.go_connection(setup, via),
+            None => self.go_connection(via),
         }
     }
 
-    pub fn go_connection(&mut self, setup: bool, at: Option<Way>) {
-        let mut screen = connection::Connection::new(setup, at);
+    pub fn go_connection(&mut self, at: Option<Way>) {
+        let mut screen = connection::Connection::new(at);
         screen.look(self);
         self.screen = Screen::Connection(screen);
     }
@@ -251,11 +269,86 @@ impl App {
     pub fn begin(&mut self) {
         use crate::Asked;
         match self.given.asked {
+            // What was said with it is shown, to be looked over.
+            Asked::Setup if self.has_hub() || self.given.hub_only || self.given.data.is_some() => self.go_advanced(),
             Asked::Setup => self.go_setup(),
             Asked::Join => self.screen = Screen::Join(joining::Form::new(self)),
-            Asked::Pair if self.now().is_some() => self.go_pair(self.given.via, false),
+            Asked::Pair if self.now().is_some() => self.go_pair(self.given.via),
             Asked::Service if self.has_hub() || self.has_node() => self.screen = Screen::Service(service::View::new(self)),
             _ => self.go_home(),
+        }
+        self.arrives();
+    }
+
+    // ------------------------------------------------------------ what moves
+
+    fn scene_now(&self) -> Scene {
+        match &self.screen {
+            Screen::None => (0, 0),
+            // Welcome turns into the steps in place.
+            Screen::Welcome(_) => (1, 0),
+            Screen::Starting(s) => (1, s.face()),
+            Screen::Advanced(s) => (2, s.face()),
+            Screen::Connection(s) => (3, s.face()),
+            Screen::Pair(s) => (4, s.face()),
+            Screen::Home(s) => (5, s.face(self)),
+            Screen::Service(s) => (6, s.face()),
+            // Joining ticks off in the form's own card.
+            Screen::Join(_) | Screen::Joining(_) => (7, 0),
+        }
+    }
+
+    /// Notes a screen that was not there before. A device that waits is in
+    /// sight at once: the half second in which no key answers it starts with
+    /// it, and not in the dark.
+    fn arrives(&mut self) {
+        let now = self.scene_now();
+        if now != std::mem::replace(&mut self.scene, now) {
+            self.arrived = (now != pair::ANSWERING).then_some(self.tick);
+        }
+    }
+
+    /// How much of the screen has come out of the ground; none once it is
+    /// all there.
+    fn arriving(&self) -> Option<f64> {
+        let gone = self.tick.saturating_sub(self.arrived?);
+        (gone < ARRIVES_MS).then(|| 1.0 - (1.0 - gone as f64 / ARRIVES_MS as f64).powi(3))
+    }
+
+    /// Whether the capsule is on the screen.
+    fn has_capsule(&self) -> bool {
+        match &self.screen {
+            Screen::Welcome(_) => true,
+            Screen::Starting(s) => s.face() == start::STAGE,
+            Screen::Pair(s) => s.face() == pair::PAIRED.1,
+            _ => false,
+        }
+    }
+
+    /// Whether its eyes are closed now, and in how long that changes.
+    fn blinking(&self) -> (bool, u64) {
+        let since = self.tick.saturating_sub(self.blinked.unwrap_or(0)) % BLINKS_EVERY_MS;
+        // The first is a while after the start, and at once after a reason.
+        if self.blinked.is_some() || self.tick >= BLINKS_EVERY_MS {
+            if since < BLINKS_MS { (true, BLINKS_MS - since) } else { (false, BLINKS_EVERY_MS - since) }
+        } else {
+            (false, BLINKS_EVERY_MS - self.tick)
+        }
+    }
+
+    /// In how long the screen is to be drawn again, with nothing new to show.
+    pub fn next_frame_ms(&self, theme: &Theme) -> u64 {
+        let guarding = match &self.screen {
+            Screen::Pair(pair) => pair.guarding(self.tick),
+            Screen::Home(home) => home.guarding(self.tick),
+            _ => false,
+        };
+        if guarding || (theme.painted() && self.arriving().is_some()) {
+            FRAME_MS
+        } else if theme.painted() && self.has_capsule() {
+            self.blinking().1.clamp(1, IDLE_MS)
+        } else {
+            IDLE_MS
         }
     }
 
@@ -272,6 +365,10 @@ impl App {
             self.tell(&Event::Tick);
             return;
         }
+        if matches!(event, Event::Key(_)) {
+            // Pressed while a screen arrives, it counts, and the screen is there.
+            self.arrived = None;
+        }
         let quits = matches!(event, Event::Key(Key::Char('q'))) && !self.typing();
         if quits {
             self.quit = true;
@@ -285,7 +382,12 @@ impl App {
         }
         if let Event::Done(Done::Link { ask, made: Ok(link) }) = &event {
             // Made for a screen that was left, or for a link before the last.
-            if !matches!(&self.screen, Screen::Pair(pair) if pair.waits_for(*ask)) {
+            let waited = match &self.screen {
+                Screen::Pair(pair) => pair.waits_for(*ask),
+                Screen::Starting(starting) => starting.waits_for(*ask),
+                _ => false,
+            };
+            if !waited {
                 self.jobs.push(Job::Revoke(link.enrollment.clone()));
                 return;
             }
@@ -308,12 +410,12 @@ impl App {
         let mut screen = std::mem::replace(&mut self.screen, Screen::None);
         match &mut screen {
             Screen::None => {}
-            Screen::Setup(s) => s.on(self, event),
-            Screen::SettingUp(s) => s.on(self, event),
+            Screen::Welcome(s) => s.on(self, event),
+            Screen::Starting(s) => s.on(self, event),
+            Screen::Advanced(s) => s.on(self, event),
             Screen::Connection(s) => s.on(self, event),
             Screen::Pair(s) => s.on(self, event),
             Screen::Home(s) => s.on(self, event),
-            Screen::Mode(s) => s.on(self, event),
             Screen::Service(s) => s.on(self, event),
             Screen::Join(s) => s.on(self, event),
             Screen::Joining(s) => s.on(self, event),
@@ -324,12 +426,13 @@ impl App {
         } else if let Screen::Pair(left) = screen {
             self.jobs.extend(left.unused().map(Job::Revoke));
         }
+        self.arrives();
     }
 
     /// Whether letters go into a field.
     fn typing(&self) -> bool {
         match &self.screen {
-            Screen::Setup(s) => s.typing(),
+            Screen::Advanced(s) => s.typing(),
             Screen::Connection(s) => s.typing(),
             Screen::Join(s) => s.typing(),
             _ => false,
@@ -339,7 +442,7 @@ impl App {
     /// How often the hub is looked at: often while someone may be waiting.
     pub fn watch_every_ms(&self) -> u64 {
         match self.screen {
-            Screen::Pair(_) | Screen::Home(_) | Screen::Connection(_) => 750,
+            Screen::Pair(_) | Screen::Home(_) | Screen::Connection(_) | Screen::Starting(_) => 750,
             _ => 2000,
         }
     }
@@ -348,26 +451,46 @@ impl App {
     pub fn unused_link(&self) -> Option<String> {
         match &self.screen {
             Screen::Pair(pair) => pair.unused(),
+            Screen::Starting(starting) => starting.unused(),
             _ => None,
         }
     }
 
     pub fn draw(&self, buf: &mut Buffer, theme: &Theme) -> Beside {
-        let mut canvas = Canvas { buf, theme, tick: self.tick, beside: Beside::default() };
+        let mut canvas = Canvas { buf, theme, tick: self.tick, blinks: self.blinking().0, beside: Beside::default(), still: None };
         let c = &mut canvas;
+        c.ground();
         match &self.screen {
             Screen::None => {}
-            Screen::Setup(s) => s.draw(self, c),
-            Screen::SettingUp(s) => s.draw(self, c),
+            Screen::Welcome(s) => s.draw(self, c),
+            Screen::Starting(s) => s.draw(self, c),
+            Screen::Advanced(s) => s.draw(self, c),
             Screen::Connection(s) => s.draw(self, c),
             Screen::Pair(s) => s.draw(self, c),
             Screen::Home(s) => s.draw(self, c),
-            Screen::Mode(s) => s.draw(self, c),
             Screen::Service(s) => s.draw(self, c),
             Screen::Join(s) => s.draw(self, c),
             Screen::Joining(s) => s.draw(self, c),
         }
+        if let Some(how) = self.arriving().filter(|_| theme.painted()) {
+            let (area, still, ground) = (c.buf.area, c.still, theme.tone(Tone::Ground));
+            for at in area.positions().filter(|at| !still.is_some_and(|still| still.contains(*at))) {
+                let cell = &mut c.buf[at];
+                let (ink, paper) = (theme.arriving(cell.fg, how), if cell.bg == ground { ground } else { theme.arriving(cell.bg, how) });
+                cell.set_fg(ink).set_bg(paper);
+            }
+        }
         canvas.beside
+    }
+
+    /// The bar over every screen but the first: this machine, and the hub's
+    /// version, which an update may have moved on from this program's.
+    pub fn bar(&self, c: &mut Canvas) {
+        c.bar(&self.host.name, &self.version());
+    }
+
+    pub fn version(&self) -> String {
+        format!("v{}", self.now().map(|now| now.version.as_str()).filter(|version| !version.is_empty()).unwrap_or(self.given.version))
     }
 }
 

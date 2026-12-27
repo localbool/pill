@@ -9,6 +9,7 @@ use ratatui::crossterm::{cursor, execute, queue, style, terminal};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 
+use crate::theme::{Theme, Tone};
 use crate::ui::Beside;
 
 /// Set by `SIGTERM` and `SIGHUP`: quit.
@@ -113,21 +114,25 @@ impl Screen {
     /// Draws a frame: only the cells that changed, in one update the
     /// terminal shows whole. What is written beside the cells (a link) is
     /// written again only when it moved or changed, over a cleared screen.
-    pub fn draw(&mut self, draw: impl FnOnce(&mut Buffer) -> Beside) -> io::Result<()> {
+    pub fn draw(&mut self, theme: &Theme, draw: impl FnOnce(&mut Buffer) -> Beside) -> io::Result<()> {
         let (w, h) = terminal::size()?;
         let mut next = Buffer::empty(Rect::new(0, 0, w, h));
         let beside = if w > 0 && h > 0 { draw(&mut next) } else { Beside::default() };
         let afresh = next.area != self.shown.area || beside != self.beside;
         let mut out = io::stdout();
         out.write_all(b"\x1b[?2026h")?;
+        // Our ground, and our ink on it, or the terminal's own.
+        let ours = format!("\x1b[0{}{}m", sgr(theme.text().fg.unwrap_or_default(), 30), sgr(theme.tone(Tone::Ground), 40));
         if afresh {
-            queue!(out, style::ResetColor, style::SetAttribute(style::Attribute::Reset), terminal::Clear(terminal::ClearType::All))?;
+            // Cleared with the ground set, the cells a link is over have it
+            // too: they are never written.
+            out.write_all(format!("{ours}\x1b[2J").as_bytes())?;
             self.shown = Buffer::empty(next.area);
         }
         out.write_all(painted(&self.shown.diff(&next)).as_bytes())?;
         if let (true, Some((y, link))) = (afresh, &beside.link) {
-            queue!(out, cursor::MoveTo(0, *y), style::ResetColor, style::SetAttribute(style::Attribute::Reset))?;
-            out.write_all(link.as_bytes())?;
+            queue!(out, cursor::MoveTo(0, *y))?;
+            out.write_all(written(link, w, &ours).as_bytes())?;
         }
         self.shown = next;
         self.beside = beside;
@@ -163,6 +168,15 @@ impl Drop for Screen {
     fn drop(&mut self) {
         leave();
     }
+}
+
+/// A link as it is written, in the style `ours`: one string, and after it
+/// the rest of its last row cleared. One that ends with the row leaves
+/// nothing to clear, and the cursor on its last letter, which that would
+/// take away.
+fn written(link: &str, w: u16, ours: &str) -> String {
+    let ends = crate::text::width(link).is_multiple_of(usize::from(w.max(1)));
+    format!("{ours}{link}{}\x1b[0m", if ends { "" } else { "\x1b[K" })
 }
 
 /// What writes `cells` where they are, each in its own style.
@@ -294,6 +308,14 @@ mod tests {
         let was = Buffer::empty(buf.area);
         assert_eq!(painted(&was.diff(&buf)), "\x1b[1;1H\x1b[0mab\x1b[0;30;107m▄\x1b[2;2H\x1b[0;1;38;5;78m\u{6c99}\x1b[0;38;2;1;2;3;47mx\x1b[0m");
         assert_eq!(painted(&buf.diff(&buf)), "");
+    }
+
+    #[test]
+    fn a_link_is_one_string_and_loses_no_letter_at_the_edge() {
+        assert_eq!(written("https://a", 80, "\x1b[0m"), "\x1b[0mhttps://a\x1b[K\x1b[0m");
+        assert_eq!(written("https://a", 9, "\x1b[0m"), "\x1b[0mhttps://a\x1b[0m");
+        assert_eq!(written("https://a", 3, "\x1b[0m"), "\x1b[0mhttps://a\x1b[0m");
+        assert_eq!(written("https://a", 4, "\x1b[0m"), "\x1b[0mhttps://a\x1b[K\x1b[0m");
     }
 
     #[test]

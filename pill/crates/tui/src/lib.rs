@@ -2,16 +2,16 @@
 //! device, and see how it all stands.
 //!
 //! ```text
-//! pill                    Home, or Set up where there is nothing yet
-//! pill setup              Set up, filled with today's values
+//! pill                    Home, or Welcome where there is nothing yet
+//! pill setup              Welcome; Advanced settings with an option, or a hub here
 //! pill pair [--via ...]   a link and its code, and the device let in
 //! pill join               this machine as a node of a hub elsewhere
 //! pill status [--json]    the same in a few printed lines
 //! pill service [...]      the hub's service, or the node's
 //! ```
 //!
-//! Drawn in one row grammar (`ui`), in the terminal's own colours
-//! (`theme`). The hub is spoken to over its local socket (`hub`); systemd
+//! Drawn in Pill's own tones (`theme`), as cards and capsules made of half
+//! cells (`ui`). The hub is spoken to over its local socket (`hub`); systemd
 //! and launchd are written as `scripts/install.sh` writes them (`host`).
 //! What the screens do is in `app` and `screens`, which touch nothing: the
 //! work is a `Job`, done in `run`.

@@ -51,8 +51,10 @@ impl Kept {
         }
     }
 
-    fn of(host: &Host, data: &Path) -> Kept {
-        aside::keeper(host.root(), data, None).map(|user| Kept::read(&aside::kept(user.as_ref(), data))).unwrap_or_default()
+    /// None where nothing was kept.
+    fn of(host: &Host, data: &Path) -> Option<Kept> {
+        let user = aside::keeper(host.root(), data, None).ok()?;
+        Some(aside::kept(user.as_ref(), data)).filter(|text| !text.is_empty()).map(|text| Kept::read(&text))
     }
 }
 
@@ -72,7 +74,7 @@ impl Form {
         let written = host.written(What::Hub);
         let said = |name: &str| written.as_ref().and_then(|w| w.env.get(name)).cloned();
         let shown = |path: &Path| tilde(&path.display().to_string(), &host.home.display().to_string());
-        let kept = if written.is_some() { Kept::default() } else { Kept::of(host, &given.data.clone().unwrap_or_else(|| host.hub_data())) };
+        let kept = if written.is_some() { Kept::default() } else { Kept::of(host, &given.data.clone().unwrap_or_else(|| host.hub_data())).unwrap_or_default() };
         Form {
             only: given.hub_only || kept.only || said("PILL_HUB_LOCAL_NODE").is_some_and(|node| node == "off"),
             background: manager,
@@ -97,6 +99,18 @@ impl Form {
                 aside::keeper(host.root(), &data, None).ok().flatten().map(|user| user.name)
             }
         }
+    }
+
+    /// Takes up how the hub in the folder now named ran before its service
+    /// was removed, all of it: whether anything was kept there to say so.
+    /// Where nodes are taken goes with the folder either way.
+    pub fn comes_back(&mut self, host: &Host) -> bool {
+        let kept = Kept::of(host, &self.folder(host));
+        self.nodes = kept.as_ref().and_then(|kept| kept.nodes);
+        let Some(kept) = kept else { return false };
+        self.only = kept.only;
+        self.clients = kept.clients.unwrap_or_else(|| CLIENTS.into());
+        true
     }
 
     pub fn folder(&self, host: &Host) -> PathBuf {

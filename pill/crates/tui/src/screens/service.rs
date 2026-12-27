@@ -1,14 +1,12 @@
 //! Service: the hub or the node this machine keeps running, and its log.
 
-use ratatui::style::Style;
-
+use super::ask::{will_stop, Question};
 use super::home::service_value;
-use super::mode::will_stop;
 use crate::app::{App, Done, Event, Job, Screen};
 use crate::host::{Act, What};
 use crate::keys::Key;
 use crate::text::{fit, tilde};
-use crate::ui::{step, Canvas, Mark, Row, Said, KEY, NAME};
+use crate::ui::{step, Canvas, Piece};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
@@ -43,8 +41,8 @@ struct Log {
 pub struct View {
     what: What,
     selected: usize,
-    /// Asked before it is done, `Cancel` first.
-    sure: Option<(Act, bool)>,
+    /// Asked before it is done.
+    sure: Option<(Act, Question)>,
     /// Restart waits to be told how many agents run here: with none it is
     /// done, else it is asked first.
     counting: bool,
@@ -59,6 +57,10 @@ impl View {
     pub fn new(app: &App) -> View {
         let what = if app.has_hub() { What::Hub } else { What::Node };
         View { what, selected: 0, sure: None, counting: false, stops: None, doing: None, failed: None, log: None }
+    }
+
+    pub fn face(&self) -> u8 {
+        if self.log.is_some() { 1 } else { 2 * u8::from(self.sure.is_some()) }
     }
 
     /// Its log at once.
@@ -108,7 +110,7 @@ impl View {
                 }
                 if std::mem::take(&mut self.counting) {
                     if self.stops.is_some() {
-                        self.sure = Some((Act::Restart, false));
+                        self.sure = Some((Act::Restart, Question::default()));
                     } else {
                         self.act(app, Act::Restart);
                     }
@@ -134,32 +136,31 @@ impl View {
     fn key(&mut self, app: &mut App, key: &Key) {
         if let Some(log) = &mut self.log {
             match key {
-                Key::Up | Key::Char('k') => log.up = Some((log.up.unwrap_or(0) + 1).min(log.lines.len())),
-                Key::Down | Key::Char('j') => log.up = log.up.map(|up| up.saturating_sub(1)).filter(|up| *up > 0),
+                Key::Up => log.up = Some((log.up.unwrap_or(0) + 1).min(log.lines.len())),
+                Key::Down => log.up = log.up.map(|up| up.saturating_sub(1)).filter(|up| *up > 0),
                 Key::End => log.up = None,
                 Key::Esc => self.log = None,
                 _ => {}
             }
             return;
         }
-        if let Some((act, yes)) = self.sure {
-            match key {
-                Key::Up | Key::Char('k') => self.sure = Some((act, false)),
-                Key::Down | Key::Char('j') => self.sure = Some((act, true)),
-                Key::Char('y') => self.act(app, act),
-                Key::Enter if yes => self.act(app, act),
-                Key::Enter | Key::Esc => self.sure = None,
-                _ => {}
+        if let Some((act, question)) = &mut self.sure {
+            let act = *act;
+            match question.key(key) {
+                Some(true) => self.act(app, act),
+                Some(false) => self.sure = None,
+                None => {}
             }
             return;
         }
         let items = self.items(app);
         match key {
-            Key::Up | Key::Char('k') => self.selected = step(self.selected, items.len(), false),
-            Key::Down | Key::Char('j') => self.selected = step(self.selected, items.len(), true),
+            Key::Up => self.selected = step(self.selected, items.len(), false),
+            Key::Down => self.selected = step(self.selected, items.len(), true),
+            Key::Tab => self.selected = (self.selected + 1) % items.len(),
             Key::Enter => self.open(app, items[self.selected]),
             Key::Char(c) => {
-                if let Some(at) = items.iter().position(|item| item.words().0.starts_with(*c)) {
+                if let Some(at) = items.iter().position(|item| item.words().0.chars().eq([*c])) {
                     self.selected = at;
                     self.open(app, items[at]);
                 }
@@ -184,9 +185,11 @@ impl View {
             }
             Item::Start => self.act(app, Act::Start),
             Item::Background => {
-                app.first_time = false;
                 match self.what {
-                    What::Hub => app.go_setup(),
+                    What::Hub => {
+                        let screen = super::advanced::Advanced::in_background(app);
+                        app.go(Screen::Advanced(screen));
+                    }
                     What::Node => app.go(Screen::Join(super::join::Form::new(app))),
                 }
             }
@@ -195,7 +198,7 @@ impl View {
 
     /// Asks first, and says what is stopped with it as soon as that is told.
     fn ask(&mut self, app: &mut App, act: Act) {
-        self.sure = Some((act, false));
+        self.sure = Some((act, Question::default()));
         self.stops = None;
         if self.runs(app) {
             app.jobs.push(Job::Agents);
@@ -211,97 +214,95 @@ impl View {
 
     pub fn draw(&self, app: &App, c: &mut Canvas) {
         if let Some(log) = &self.log {
-            return self.draw_log(c, log);
+            return draw_log(app, c, log);
         }
         let hub = self.what == What::Hub;
-        if let Some((act, yes)) = self.sure {
-            let (title, name) = match act {
-                Act::Restart => ("Service", "Restart"),
-                Act::Stop => ("Service", "Stop"),
-                _ => ("Remove service", "Remove service"),
-            };
-            c.header(title, "");
-            let said = match (act, hub) {
-                (Act::Restart, _) => String::new(),
-                (Act::Stop, true) => "Your devices lose access until it starts again.".to_owned(),
-                (Act::Stop, false) => "Agents can't run here until it starts again.".into(),
+        if let Some((act, question)) = self.sure {
+            let (title, yes, said) = match (act, hub) {
+                (Act::Restart, true) => ("Restart Pill?", "Restart", String::new()),
+                (Act::Restart, false) => ("Restart this node?", "Restart", String::new()),
+                (Act::Stop, true) => ("Stop Pill?", "Stop", "Your devices lose access until it starts again.".to_owned()),
+                (Act::Stop, false) => ("Stop this node?", "Stop", "Agents can't run here until it starts again.".into()),
                 _ => {
                     let written = app.watched.node_service.written.as_ref().and_then(|w| w.env.get("PILL_NODE_DATA")).cloned();
                     let data = if hub { app.data().display().to_string() } else { written.unwrap_or_default() };
-                    format!("Pill stops on {}. Your data stays in {}.", app.host.name, tilde(&data, &app.host.home.display().to_string()))
+                    ("Remove the service?", "Remove", format!("Pill stops on {}. Your data stays in {}.", app.host.name, tilde(&data, &app.host.home.display().to_string())))
                 }
             };
-            let mut y = 2;
-            for line in [Some(&said), self.stops.as_ref()].into_iter().flatten().filter(|line| !line.is_empty()) {
-                c.put(NAME, y, line, Style::new());
-                y += 1;
-            }
-            c.row(y + 1, &Row { name: "Cancel", selected: !yes, ..Row::default() });
-            c.row(y + 2, &Row { mark: Mark::Key("y"), name, selected: yes, ..Row::default() });
-            c.footer(&[("Enter", if yes { name } else { "Cancel" }), ("↑↓", "Move"), ("Esc", "Back")]);
-            return;
+            return question.draw(app, c, title, &[said, self.stops.clone().unwrap_or_default()], yes);
         }
-        c.header("Service", "");
+        app.bar(c);
         let service = if hub { &app.watched.hub_service } else { &app.watched.node_service };
-        let mut y = 2;
+        let mut rows: Vec<(&str, String)> = Vec::new();
         if service.written.is_none() {
-            c.row(y, &Row { name: "Service", value: "Off", ..Row::default() });
-            y += 1;
+            rows.push(("Service", "Off".into()));
         } else {
-            let doing = |running: String| match self.doing {
+            let running = match self.doing {
                 Some(Act::Restart) => "Restarting".into(),
                 Some(Act::Start) => "Starting".into(),
                 Some(Act::Stop | Act::Remove) => "Stopping".into(),
                 None if self.counting => "Checking".into(),
-                None => running,
+                None => service_value(app, self.what),
             };
-            let manager = Some(Said::Quiet(app.host.manager_name().into()));
-            if hub {
-                let value = doing(service_value(app, What::Hub));
-                c.row(y, &Row { name: "Hub", value: &value, said: manager, ..Row::default() });
-                if !app.hub_only() {
-                    y += 1;
-                    c.row(y, &Row { name: "Node", value: &value, said: Some(Said::Quiet("With the hub".into())), ..Row::default() });
-                }
-            } else {
-                c.row(y, &Row { name: "Node", value: &doing(service_value(app, What::Node)), said: manager, ..Row::default() });
+            rows.push((if hub { "Hub" } else { "Node" }, running));
+            if hub && !app.hub_only() {
+                rows.push(("Node", if self.runs(app) { "Running with the hub" } else { "Stopped with the hub" }.into()));
             }
-            y += 1;
-            c.row(y, &Row { name: "Starts", value: if app.host.mac && !app.host.root() { "When you log in" } else { "With the machine" }, ..Row::default() });
-            y += 1;
+            rows.push(("Starts", if app.host.mac && !app.host.root() { "When you log in" } else { "With the machine" }.into()));
             if let Some(lingers) = service.lingers {
-                c.row(y, &Row { name: "After logout", value: if lingers { "Keeps running" } else { "Stops when you log out" }, ..Row::default() });
-                y += 1;
+                rows.push(("After logout", if lingers { "Keeps running" } else { "Stops when you log out" }.into()));
             }
         }
-        if let Some(why) = &self.failed {
-            c.mark(KEY, y + 1, Mark::Fault);
-            y = c.why(NAME, y + 1, why);
+        let items = self.items(app);
+        let chosen = self.selected.min(items.len() - 1);
+        let wide = c.wide();
+        let why = self.failed.as_deref().map(|why| crate::text::wrap(why, usize::from(wide.min(c.w().saturating_sub(2)).saturating_sub(9)))).unwrap_or_default();
+        let mut pieces: Vec<Piece> = vec![(false, 1)];
+        pieces.extend((0..rows.len()).map(|at| (at == 0, 1)));
+        pieces.push((!why.is_empty(), why.len() as u16));
+        pieces.extend((0..items.len()).map(|at| (at == 0, 1)));
+        let first = rows.len() + 2;
+        let (card, at) = c.panel(wide, &pieces, first + chosen);
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        if let Some(y) = at[0] {
+            c.put_within(card.left(), y, "Service", card.right(), strong);
+            if service.written.is_some() {
+                c.right(card.right(), y, app.host.manager_name(), text2);
+            }
         }
-        y += 1;
-        for (at, item) in self.items(app).iter().enumerate() {
-            let (key, name) = item.words();
-            let mark = if key.is_empty() { Mark::None } else { Mark::Key(key) };
-            c.row(y, &Row { mark, name, selected: at == self.selected, ..Row::default() });
-            y += 1;
+        for (row, (name, value)) in rows.iter().enumerate() {
+            let Some(y) = at[row + 1] else { continue };
+            c.put_within(card.left(), y, name, card.right(), text2);
+            c.put_within(card.x + 20, y, value, card.right(), text);
         }
-        let name = self.items(app)[self.selected.min(self.items(app).len() - 1)].words().1;
-        c.footer(&[("Enter", name), ("↑↓", "Move"), ("Esc", "Back")]);
+        if let (Some(y), Some(why)) = (at[first - 1], &self.failed) {
+            c.why(card.left(), y, card.right(), why);
+        }
+        for (row, item) in items.iter().enumerate() {
+            let Some(y) = at[first + row] else { continue };
+            let ((key, name), selected) = (item.words(), row == chosen);
+            if selected {
+                c.band(card.x, card.w, y, 1);
+            }
+            c.put_within(card.left(), y, name, card.right(), if selected { strong } else { text });
+            c.right(card.right(), y, key, if selected { text } else { text2 });
+        }
+        c.footer(&[("Enter", items[chosen].words().1), ("↑↓", "Move"), ("Esc", "Back")]);
     }
+}
 
-    /// The end of the log at the window's full width.
-    fn draw_log(&self, c: &mut Canvas, log: &Log) {
-        c.header("Log", if log.up.is_some() { "Paused" } else { "" });
-        let rows = usize::from(c.h().saturating_sub(4));
-        let end = log.lines.len().saturating_sub(log.up.unwrap_or(0)).max(rows.min(log.lines.len()));
-        let from = end.saturating_sub(rows);
-        let w = c.w();
-        for (at, line) in log.lines[from..end].iter().enumerate() {
-            c.put_within(0, 2 + at as u16, &fit(line, usize::from(w)), w, Style::new());
-        }
-        if log.lines.is_empty() {
-            c.quiet(NAME, 2, "Nothing yet");
-        }
-        c.footer(&[("↑", "Pause"), ("End", "Follow"), ("Esc", "Back")]);
+/// The end of the log at the window's full width.
+fn draw_log(app: &App, c: &mut Canvas, log: &Log) {
+    c.bar(&app.host.name, if log.up.is_some() { "Paused" } else { "Log" });
+    let rows = usize::from(c.h().saturating_sub(4));
+    let end = log.lines.len().saturating_sub(log.up.unwrap_or(0)).max(rows.min(log.lines.len()));
+    let from = end.saturating_sub(rows);
+    let (w, text) = (c.w(), c.theme.text());
+    for (at, line) in log.lines[from..end].iter().enumerate() {
+        c.put_within(0, 2 + at as u16, &fit(line, usize::from(w)), w, text);
     }
+    if log.lines.is_empty() {
+        c.quiet(crate::ui::MARGIN, 2, "Nothing yet");
+    }
+    c.footer(&[("↑", "Pause"), ("End", "Follow"), ("Esc", "Back")]);
 }

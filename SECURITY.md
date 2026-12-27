@@ -170,8 +170,10 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   of your own and nothing is downloaded: sandboxes then always get that program, whatever release
   your machines run. A Linux `pill-node` beside the hub avoids the download only while sandboxes
   take the hub's own release.
-- **Remote relay (`pill.link`).** Off by default. If you turn on the `pill.link` relay for remote
-  web or mobile access, your hub keeps one outbound WebSocket connection open to `pill.link`, or to
+- **Remote relay (`pill.link`).** Off until you turn it on: in the app, or in the terminal. There,
+  setting up for the first time with `Start Pill` turns it on, which that screen says before you press
+  it ("Reach it through pill.link, encrypted"); its Advanced settings have the ways that do not use it.
+  If you turn on the `pill.link` relay for remote web or mobile access, your hub keeps one outbound WebSocket connection open to `pill.link`, or to
   a relay address of your own. That connection, and each push notification below, sends the same
   release-only `User-Agent` as update checks (`pill-hub/<version>`: no commit hash or hub ID).
   Everything between your screens and your hub is encrypted end to end

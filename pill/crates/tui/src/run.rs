@@ -282,6 +282,7 @@ fn copy_here(text: &str) -> bool {
         return false;
     };
     programs.iter().any(|(program, args)| {
+        let Some(program) = tailscale::found(program) else { return false };
         let Ok(mut child) = Command::new(program).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
         let wrote = child.stdin.take().is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok());
         wrote && tailscale::ended(&mut child, Instant::now() + Duration::from_secs(2))
@@ -380,12 +381,13 @@ fn show(app: &mut App, screen: &mut Screen, theme: &Theme, events: &Receiver<Eve
         app.wall = now_ms();
     };
     loop {
-        screen.draw(|buf| app.draw(buf, theme))?;
+        screen.draw(theme, |buf| app.draw(buf, theme))?;
         // Written, and so in sight, however long the terminal took over it.
         clock(app);
         app.drawn();
-        // Woken by a key or by news, and ten times a second for the clock.
-        let first = events.recv_timeout(Duration::from_millis(100));
+        // Woken by a key or by news, ten times a second for the clock, and
+        // oftener for the little that moves.
+        let first = events.recv_timeout(Duration::from_millis(app.next_frame_ms(theme)));
         clock(app);
         app.in_window = !window.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
         for event in first.into_iter().chain(events.try_iter()) {

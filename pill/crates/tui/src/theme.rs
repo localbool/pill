@@ -1,8 +1,10 @@
-//! The terminal's own colours, and Pill's few on top of them.
+//! Pill's own colours, painted: its ink or its paper fills the window, and
+//! everything else is a tone on it (`design/unified.css`).
 //!
-//! The background is never painted. It is asked for once, at the start
-//! (`OSC 11`), because the tone of the selected row is mixed from it: a
-//! fixed one would vanish on half the themes people use.
+//! The terminal is asked for its background once, at the start (`OSC 11`),
+//! only to choose between the two. Where it has too few colours for the
+//! tones nothing is painted, and what they told apart is told by bold and
+//! reversed text at the same places.
 
 use std::time::{Duration, Instant};
 
@@ -24,16 +26,80 @@ pub enum Depth {
 pub enum Ground {
     Dark,
     Light,
-    Unknown,
 }
+
+/// What a surface is painted in, from the window up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Ground,
+    /// A card.
+    Panel,
+    /// On a card: the selected row, a keycap, a field, a second button.
+    Control,
+    /// On `Control`: what is chosen, and the buttons. All text on it is
+    /// `text`: the quiet one is not read well there.
+    High,
+    /// The one main button of a screen.
+    Button,
+}
+
+/// A colour as each kind of terminal is given it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shade(Rgb, u8);
+
+struct Palette {
+    ground: Shade,
+    panel: Shade,
+    control: Shade,
+    high: Shade,
+    text: Shade,
+    text2: Shade,
+    /// On `Tone::Button`, which is `text` turned round: its label, its key.
+    on: Shade,
+    on2: Shade,
+    ok: Shade,
+    fault: Shade,
+    /// The capsule's lower half, its light and its shade.
+    cream: [Shade; 3],
+}
+
+const DARK: Palette = Palette {
+    ground: Shade((0x12, 0x13, 0x11), 233),
+    panel: Shade((0x1d, 0x1e, 0x1b), 234),
+    control: Shade((0x2a, 0x2b, 0x27), 235),
+    high: Shade((0x3b, 0x3d, 0x37), 237),
+    text: Shade((0xf4, 0xf4, 0xf1), 255),
+    text2: Shade((0x9f, 0xa1, 0x97), 247),
+    on: Shade((0x12, 0x13, 0x11), 233),
+    on2: Shade((0x5a, 0x5c, 0x54), 240),
+    ok: Shade((0x5b, 0xc9, 0x8a), 78),
+    fault: Shade((0xff, 0x5c, 0x6c), 203),
+    cream: [Shade((0xda, 0xd5, 0xc8), 253), Shade((0xf7, 0xf6, 0xf1), 231), Shade((0xb4, 0xae, 0x9f), 249)],
+};
+
+const LIGHT: Palette = Palette {
+    ground: Shade((0xf4, 0xf4, 0xf1), 231),
+    panel: Shade((0xe7, 0xe7, 0xe2), 255),
+    control: Shade((0xd8, 0xd8, 0xd2), 253),
+    high: Shade((0xc6, 0xc6, 0xbf), 251),
+    text: Shade((0x12, 0x13, 0x11), 233),
+    text2: Shade((0x5a, 0x5c, 0x54), 240),
+    on: Shade((0xf4, 0xf4, 0xf1), 231),
+    on2: Shade((0x9f, 0xa1, 0x97), 247),
+    ok: Shade((0x17, 0x70, 0x3a), 22),
+    fault: Shade((0xc0, 0x18, 0x2a), 124),
+    cream: [Shade((0xcf, 0xc9, 0xba), 253), Shade((0xff, 0xff, 0xff), 231), Shade((0xa8, 0xa2, 0x92), 249)],
+};
+
+/// The capsule's upper half and the tail of the `p`: the only orange.
+const ORANGE: [Shade; 3] = [Shade((0xff, 0x40, 0x19), 202), Shade((0xff, 0x7a, 0x55), 209), Shade((0xd2, 0x30, 0x0b), 166)];
+const EYES: Shade = Shade((0x1a, 0x16, 0x13), 234);
 
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub depth: Depth,
     pub ground: Ground,
-    pub background: Option<Rgb>,
-    pub text: Option<Rgb>,
-    /// The locale writes UTF-8: `›`, `✓`, the spinner and the code.
+    /// The locale writes UTF-8: half blocks, `✓`, the spinner and the code.
     pub utf8: bool,
     /// `TERM=linux`: a console whose 107 is no white.
     pub console: bool,
@@ -58,113 +124,141 @@ impl Theme {
         let locale = var("LC_ALL").or_else(|| var("LC_CTYPE")).or_else(|| var("LANG")).unwrap_or_default().to_ascii_lowercase();
         // A Mac's terminal says nothing over SSH and writes UTF-8 all the same.
         let utf8 = locale.contains("utf-8") || locale.contains("utf8") || (cfg!(target_os = "macos") && locale.is_empty());
-        let ground = match var("COLORFGBG").and_then(|c| c.rsplit(';').next().and_then(|last| last.parse::<u8>().ok())) {
-            Some(7 | 15) => Ground::Light,
-            Some(0..=6 | 8) => Ground::Dark,
-            _ => Ground::Unknown,
-        };
-        Theme { depth, ground, background: None, text: None, utf8, console: term == "linux" }
+        // Not known, it is Dark: every cell is painted, so either is read.
+        let light = var("COLORFGBG").and_then(|c| c.rsplit(';').next().and_then(|last| last.parse::<u8>().ok())).is_some_and(|back| matches!(back, 7 | 15));
+        Theme { depth, ground: if light { Ground::Light } else { Ground::Dark }, utf8, console: term == "linux" }
     }
 
     /// Takes up what the terminal answered.
     pub fn told(&mut self, answer: &[u8]) {
-        self.text = colour(answer, b"\x1b]10;").or(self.text);
         if let Some(background) = colour(answer, b"\x1b]11;") {
-            self.background = Some(background);
             self.ground = if luminance(background) < 0.5 { Ground::Dark } else { Ground::Light };
         }
     }
 
-    fn pick(&self, dark: (Rgb, u8), light: (Rgb, u8), sixteen: Style) -> Style {
-        let (rgb, index) = match self.ground {
-            Ground::Dark => dark,
-            Ground::Light => light,
-            Ground::Unknown if self.depth == Depth::None => return Style::new(),
-            Ground::Unknown => return Style::new().add_modifier(sixteen.add_modifier),
-        };
+    /// Whether the tones are painted. With too few colours for them, or no
+    /// half block to shape them with, they are not.
+    pub fn painted(&self) -> bool {
+        self.utf8 && matches!(self.depth, Depth::True | Depth::Indexed)
+    }
+
+    fn palette(&self) -> &'static Palette {
+        if self.ground == Ground::Dark { &DARK } else { &LIGHT }
+    }
+
+    fn shown(&self, shade: Shade) -> Color {
         match self.depth {
-            Depth::True => Style::new().fg(Color::Rgb(rgb.0, rgb.1, rgb.2)),
-            Depth::Indexed => Style::new().fg(Color::Indexed(index)),
-            Depth::Sixteen => sixteen,
-            Depth::None => Style::new(),
+            _ if !self.painted() => Color::Reset,
+            Depth::True => Color::Rgb(shade.0.0, shade.0.1, shade.0.2),
+            _ => Color::Indexed(shade.1),
         }
+    }
+
+    /// A tone's colour, for ink or for paper: half a cell of it is ink.
+    pub fn tone(&self, tone: Tone) -> Color {
+        let palette = self.palette();
+        self.shown(match tone {
+            Tone::Ground => palette.ground,
+            Tone::Panel => palette.panel,
+            Tone::Control => palette.control,
+            Tone::High => palette.high,
+            // The main button is the text's own colour, turned round.
+            Tone::Button => palette.text,
+        })
+    }
+
+    /// Names and values.
+    pub fn text(&self) -> Style {
+        Style::new().fg(self.shown(self.palette().text))
     }
 
     pub fn strong(&self) -> Style {
-        Style::new().add_modifier(Modifier::BOLD)
+        self.text().add_modifier(Modifier::BOLD)
     }
 
-    /// The quieter text: a value's second line, the footer.
+    /// The quieter text: labels, second lines, what a key does.
     pub fn text2(&self) -> Style {
-        const DARK: (Rgb, u8) = ((0x9f, 0xa1, 0x97), 247);
-        const LIGHT: (Rgb, u8) = ((0x5a, 0x5c, 0x54), 240);
-        // On a theme whose own text is fainter than this, quiet is louder.
-        if let (Some(text), Some(back)) = (self.text, self.background) {
-            let ours = if self.ground == Ground::Dark { DARK.0 } else { LIGHT.0 };
-            if contrast(text, back) < contrast(ours, back) {
-                return Style::new();
-            }
+        match self.depth {
+            _ if self.painted() => Style::new().fg(self.shown(self.palette().text2)),
+            Depth::None => Style::new(),
+            _ => Style::new().add_modifier(Modifier::DIM),
         }
-        self.pick(DARK, LIGHT, Style::new().add_modifier(Modifier::DIM))
     }
 
+    /// The label on the main button, and its key.
+    pub fn on(&self) -> Style {
+        Style::new().fg(self.shown(self.palette().on))
+    }
+
+    pub fn on2(&self) -> Style {
+        Style::new().fg(self.shown(self.palette().on2))
+    }
+
+    fn sign(&self, shade: Shade, sixteen: Color) -> Style {
+        Style::new().fg(match self.depth {
+            _ if self.painted() => self.shown(shade),
+            Depth::None => Color::Reset,
+            _ => sixteen,
+        })
+    }
+
+    /// The `✓` alone.
     pub fn ok(&self) -> Style {
-        self.pick(((0x5b, 0xc9, 0x8a), 78), ((0x17, 0x70, 0x3a), 22), Style::new().fg(Color::Green))
+        self.sign(self.palette().ok, Color::Green)
     }
 
+    /// The `!` alone.
     pub fn fault(&self) -> Style {
-        self.pick(((0xff, 0x5c, 0x6c), 203), ((0xc0, 0x18, 0x2a), 124), Style::new().fg(Color::Red))
+        self.sign(self.palette().fault, Color::Red)
     }
 
-    /// The selected row's band and a text field: the background, an eighth
-    /// of the way to the text. None where the background is not known.
-    pub fn step(&self) -> Style {
-        self.toned(0.12, 2)
+    /// A pixel of the logo, by its letter in `ui`'s drawing.
+    pub fn pixel(&self, letter: u8) -> Option<Color> {
+        let palette = self.palette();
+        Some(self.shown(match letter {
+            b'#' => palette.text,
+            b'o' => ORANGE[0],
+            b'O' => ORANGE[1],
+            b'q' => ORANGE[2],
+            b'c' => palette.cream[0],
+            b'C' => palette.cream[1],
+            b'k' => palette.cream[2],
+            b'e' => EYES,
+            _ => return None,
+        }))
     }
 
-    /// One tone further: what is chosen or typed in on the band.
-    pub fn step2(&self) -> Style {
-        self.toned(0.28, 4)
+    /// `colour` on its way from the ground: `how` far, 0 to 1. As it is where
+    /// nothing is painted.
+    pub fn arriving(&self, colour: Color, how: f64) -> Color {
+        let (Some(to), Some(from)) = (seen(colour), seen(self.tone(Tone::Ground))) else { return colour };
+        let part = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * how.clamp(0.0, 1.0)).round() as u8;
+        let at = (part(from.0, to.0), part(from.1, to.1), part(from.2, to.2));
+        if self.depth == Depth::True { Color::Rgb(at.0, at.1, at.2) } else { Color::Indexed(nearest(at)) }
     }
+}
 
-    fn toned(&self, how: f64, least: i16) -> Style {
-        let Some(back) = self.background else { return Style::new() };
-        let text = self.text.unwrap_or(if self.ground == Ground::Dark { (255, 255, 255) } else { (0, 0, 0) });
-        let mix = |b: u8, t: u8| (f64::from(b) + (f64::from(t) - f64::from(b)) * how).round() as u8;
-        let mixed = (mix(back.0, text.0), mix(back.1, text.1), mix(back.2, text.2));
-        match self.depth {
-            Depth::True => Style::new().bg(Color::Rgb(mixed.0, mixed.1, mixed.2)),
-            Depth::Indexed => {
-                let grey = |c: Rgb| ((level(c) - 8.0) / 10.0).round().clamp(0.0, 23.0) as i16;
-                let (own, wanted) = (grey(back), grey(mixed));
-                // Two steps away at least, or it cannot be told from it.
-                let at = if self.ground == Ground::Dark { wanted.max(own + least) } else { wanted.min(own - least) };
-                Style::new().bg(Color::Indexed(232 + at.clamp(0, 23) as u8))
-            }
-            _ => Style::new(),
+/// What a colour of ours looks like; none for the terminal's own.
+fn seen(colour: Color) -> Option<Rgb> {
+    match colour {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        Color::Indexed(n @ 16..=231) => {
+            let level = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
+            Some((level((n - 16) / 36), level((n - 16) / 6 % 6), level((n - 16) % 6)))
         }
+        Color::Indexed(n @ 232..) => Some((8 + 10 * (n - 232), 8 + 10 * (n - 232), 8 + 10 * (n - 232))),
+        _ => None,
     }
+}
 
-    /// The chosen side of a choice: `step2`, or reversed where there is none.
-    pub fn chosen(&self) -> Style {
-        let step = self.step2();
-        if step.bg.is_some() { step.add_modifier(Modifier::BOLD) } else { self.primary() }
-    }
-
-    pub fn primary(&self) -> Style {
-        Style::new().add_modifier(Modifier::REVERSED)
-    }
-
-    /// The capsule: orange over cream in one cell, and the only orange.
-    /// None at sixteen colours, which have neither.
-    pub fn mark(&self) -> Option<Style> {
-        match self.depth {
-            Depth::True => Some(Style::new().fg(Color::Rgb(0xff, 0x40, 0x19)).bg(Color::Rgb(0xda, 0xd5, 0xc8))),
-            Depth::Indexed => Some(Style::new().fg(Color::Indexed(202)).bg(Color::Indexed(253))),
-            _ => None,
-        }
-        .filter(|_| self.utf8)
-    }
+/// The one of the 240 fixed colours that is nearest.
+fn nearest(to: Rgb) -> u8 {
+    let far = |n: u8| {
+        let (r, g, b) = seen(Color::Indexed(n)).unwrap_or_default();
+        let part = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+        part(r, to.0) + part(g, to.1) + part(b, to.2)
+    };
+    (16..=255).min_by_key(|n| far(*n)).unwrap_or(16)
 }
 
 /// The colour an `OSC` answer gives: `rgb:` and one to four hex digits each.
@@ -180,10 +274,6 @@ fn colour(answer: &[u8], start: &[u8]) -> Option<Rgb> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-fn level((r, g, b): Rgb) -> f64 {
-    0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
-}
-
 /// WCAG's relative luminance.
 fn luminance((r, g, b): Rgb) -> f64 {
     let part = |c: u8| {
@@ -191,11 +281,6 @@ fn luminance((r, g, b): Rgb) -> f64 {
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
     0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
-}
-
-fn contrast(a: Rgb, b: Rgb) -> f64 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Asks the terminal its colours, in raw mode and before anything else reads
@@ -230,14 +315,18 @@ fn answered(answer: &[u8]) -> bool {
 pub(crate) mod tests {
     use super::*;
 
-    pub fn theme(depth: Depth, back: Rgb, text: Rgb) -> Theme {
-        let mut theme = Theme { depth, ground: Ground::Unknown, background: None, text: Some(text), utf8: true, console: false };
-        theme.told(format!("\x1b]11;rgb:{:02x}/{:02x}/{:02x}\x07", back.0, back.1, back.2).as_bytes());
-        theme
+    pub fn theme(depth: Depth, ground: Ground) -> Theme {
+        Theme { depth, ground, utf8: true, console: false }
     }
 
     fn env(vars: &[(&str, &str)]) -> Theme {
         Theme::of_env(&Env(&|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned())))
+    }
+
+    fn contrast(a: Shade, b: Shade, depth: Depth) -> f64 {
+        let look = |shade: Shade| luminance(if depth == Depth::True { shade.0 } else { seen(Color::Indexed(shade.1)).unwrap() });
+        let (a, b) = (look(a), look(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]
@@ -247,58 +336,85 @@ pub(crate) mod tests {
         assert_eq!(env(&[("TERM", "screen")]).depth, Depth::Sixteen);
         assert_eq!(env(&[("TERM", "dumb"), ("COLORTERM", "truecolor")]).depth, Depth::None);
         let none = env(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor"), ("LANG", "en_US.UTF-8")]);
-        assert_eq!((none.depth, none.utf8), (Depth::None, true));
-        assert_eq!((none.text2(), none.fault(), none.mark()), (Style::new(), Style::new(), None));
+        assert_eq!((none.depth, none.utf8, none.painted()), (Depth::None, true, false));
+        assert_eq!((none.text2(), none.fault().fg), (Style::new(), Some(Color::Reset)));
         // Set and empty is not set, as the convention has it.
         assert_eq!(env(&[("NO_COLOR", ""), ("COLORTERM", "24bit")]).depth, Depth::True);
         assert_eq!(env(&[("COLORFGBG", "0;15")]).ground, Ground::Light);
         assert_eq!(env(&[("COLORFGBG", "15;default;0")]).ground, Ground::Dark);
+        assert_eq!(env(&[]).ground, Ground::Dark, "not known is Dark");
         assert!(!env(&[("LC_ALL", "C"), ("LANG", "en_US.UTF-8")]).utf8);
     }
 
     #[test]
     fn the_background_is_read_off_every_way_a_terminal_writes_it() {
-        for answer in ["\x1b]11;rgb:2828/2c2c/3434\x1b\\", "\x1b]11;rgb:28/2c/34\x07", "x\x1b]10;rgb:f/f/f\x07\x1b]11;rgba:2828/2c2c/3434/ffff\x07"] {
+        for answer in ["\x1b]11;rgb:f8f8/f8f8/f2f2\x1b\\", "\x1b]11;rgb:f8/f8/f2\x07", "x\x1b]10;rgb:0/0/0\x07\x1b]11;rgba:f8f8/f8f8/f2f2/ffff\x07"] {
             let mut theme = env(&[]);
             theme.told(answer.as_bytes());
-            assert_eq!((theme.background, theme.ground), (Some((0x28, 0x2c, 0x34)), Ground::Dark), "{answer:?}");
+            assert_eq!(theme.ground, Ground::Light, "{answer:?}");
         }
+        // What it says is over what the environment guessed.
+        let mut theme = env(&[("COLORFGBG", "0;15")]);
+        theme.told(b"\x1b]11;rgb:28/2c/34\x07");
+        assert_eq!(theme.ground, Ground::Dark);
         let mut theme = env(&[]);
         theme.told(b"\x1b]11;rgb:zz/2/3\x07\x1b[?62c");
-        assert_eq!((theme.background, theme.ground), (None, Ground::Unknown));
+        assert_eq!(theme.ground, Ground::Dark);
         assert!(answered(b"\x1b]11;rgb:0/0/0\x07\x1b[?62;4c") && !answered(b"\x1b]11;rgb:0/0/0\x07\x1b[?62;4"));
     }
 
+    /// All text is read on whatever it can be on, and each tone is told from
+    /// the one under it.
     #[test]
-    fn the_selected_row_is_told_from_every_background() {
-        // Ghostty, Dracula, black, Solarized Dark, white, Solarized Light, Gruvbox Light.
-        for (back, text) in [
-            ((0x28, 0x2c, 0x34), (255, 255, 255)),
-            ((0x28, 0x2a, 0x36), (0xf8, 0xf8, 0xf2)),
-            ((0, 0, 0), (0xcc, 0xcc, 0xcc)),
-            ((0x00, 0x2b, 0x36), (0x83, 0x94, 0x96)),
-            ((255, 255, 255), (0, 0, 0)),
-            ((0xfd, 0xf6, 0xe3), (0x65, 0x7b, 0x83)),
-            ((0xfb, 0xf1, 0xc7), (0x3c, 0x38, 0x36)),
-        ] {
-            let Some(Color::Rgb(r, g, b)) = theme(Depth::True, back, text).step().bg else { panic!("no step on {back:?}") };
-            let told = contrast((r, g, b), back);
-            assert!(told > 1.1, "{told:.2} on {back:?}");
-            let Some(Color::Indexed(at)) = theme(Depth::Indexed, back, text).step().bg else { panic!("no step on {back:?}") };
-            let grey = 8 + 10 * (at - 232);
-            assert!((f64::from(grey) - level(back)).abs() >= 9.0, "{at} on {back:?}");
+    fn every_text_is_read_on_every_tone_it_is_on() {
+        for (palette, name) in [(&DARK, "dark"), (&LIGHT, "light")] {
+            for depth in [Depth::True, Depth::Indexed] {
+                for (text, back) in [
+                    (palette.text, palette.ground),
+                    (palette.text, palette.high),
+                    (palette.text2, palette.ground),
+                    (palette.text2, palette.panel),
+                    (palette.text2, palette.control),
+                    (palette.on, palette.text),
+                    (palette.on2, palette.text),
+                    (palette.ok, palette.panel),
+                    (palette.fault, palette.panel),
+                ] {
+                    let told = contrast(text, back, depth);
+                    assert!(told >= 4.5, "{told:.2} for {text:?} on {back:?}, {name} {depth:?}");
+                }
+                for (upper, lower) in [(palette.panel, palette.ground), (palette.control, palette.panel), (palette.high, palette.control)] {
+                    assert!(contrast(upper, lower, depth) > 1.07, "{upper:?} on {lower:?}, {name} {depth:?}");
+                }
+            }
         }
-        // Solarized's own text is fainter than the quiet one: it is used as it is.
-        assert_eq!(theme(Depth::True, (0, 0x2b, 0x36), (0x58, 0x6e, 0x75)).text2(), Style::new());
-        assert_ne!(theme(Depth::True, (0, 0, 0), (255, 255, 255)).text2(), Style::new());
     }
 
     #[test]
-    fn a_background_not_known_is_never_guessed_at() {
-        let theme = Theme { depth: Depth::True, ground: Ground::Unknown, background: None, text: None, utf8: true, console: false };
-        assert_eq!(theme.step(), Style::new());
-        assert_eq!((theme.ok().fg, theme.fault().fg), (None, None));
-        assert!(theme.text2().add_modifier.contains(Modifier::DIM));
-        assert!(theme.chosen().add_modifier.contains(Modifier::REVERSED), "the chosen side is still told");
+    fn a_colour_arrives_from_the_ground_and_ends_as_itself() {
+        for ground in [Ground::Dark, Ground::Light] {
+            for depth in [Depth::True, Depth::Indexed] {
+                let theme = theme(depth, ground);
+                for tone in [Tone::Panel, Tone::Control, Tone::High, Tone::Button] {
+                    let to = theme.tone(tone);
+                    assert_eq!(seen(theme.arriving(to, 0.0)), seen(theme.tone(Tone::Ground)), "{tone:?}");
+                    assert_eq!(seen(theme.arriving(to, 1.0)), seen(to), "{tone:?}");
+                }
+            }
+            // With nothing painted there is nothing to fade.
+            assert_eq!(theme(Depth::Sixteen, ground).arriving(Color::Green, 0.5), Color::Green);
+        }
+    }
+
+    #[test]
+    fn with_no_utf8_or_few_colours_nothing_is_painted() {
+        let mut plain = theme(Depth::True, Ground::Light);
+        plain.utf8 = false;
+        for theme in [plain, theme(Depth::Sixteen, Ground::Dark), theme(Depth::None, Ground::Dark)] {
+            for tone in [Tone::Ground, Tone::Panel, Tone::Control, Tone::High, Tone::Button] {
+                assert_eq!(theme.tone(tone), Color::Reset);
+            }
+            assert_eq!(theme.text().fg, Some(Color::Reset));
+        }
     }
 }

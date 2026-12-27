@@ -15,7 +15,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::aside;
-use crate::tailscale::{is_tailnet, run, run_command, Ran};
+use crate::tailscale::{found, is_tailnet, run, run_command, Ran};
 use crate::text::clean;
 
 /// The port machines on the tailnet join at.
@@ -404,7 +404,7 @@ impl Host {
     }
 
     fn systemctl(&self, args: &[&str], within: Duration) -> Option<Ran> {
-        let mut command = Command::new("systemctl");
+        let mut command = Command::new(found("systemctl")?);
         if !self.root() {
             command.arg("--user");
         }
@@ -716,7 +716,8 @@ impl Host {
     /// user, never through a link, nor under a folder anyone else could swap
     /// it in: the user is then given it, and nothing in it is opened as root
     /// again (`aside`). Root with no such user never takes over a folder
-    /// that is someone else's, nor one behind a link.
+    /// that is someone else's, nor one behind a link, nor makes one inside a
+    /// folder of theirs.
     pub fn make_data(&self, data: &Path, owner: Option<&User>) -> Result<(), String> {
         let data = &aside::itself(data);
         let shown = self.shown(data);
@@ -735,6 +736,8 @@ impl Host {
             let parent = data.parent().ok_or_else(failed)?;
             if owner.is_some() {
                 self.safe_to_make_in(parent)?;
+            } else if self.root() {
+                self.no_one_elses(parent)?;
             }
             // Whatever this one's umask, no one else may write in them.
             std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent).map_err(|_| failed())?;
@@ -746,6 +749,22 @@ impl Host {
             }
         }
         if aside::folder_ready(owner, data, self.mac) { Ok(()) } else { Err(failed()) }
+    }
+
+    /// No folder from `parent` up is another user's, by its name or behind a
+    /// link on the way: what root made in one would be theirs to swap for
+    /// something else.
+    fn no_one_elses(&self, parent: &Path) -> Result<(), String> {
+        let there = parent.ancestors().find(|folder| folder.exists());
+        let itself = there.and_then(|folder| std::fs::canonicalize(folder).ok()).unwrap_or_default();
+        for folder in parent.ancestors().chain(itself.ancestors()) {
+            let Ok(meta) = std::fs::symlink_metadata(folder) else { continue };
+            if meta.uid() != 0 {
+                let whose = user_of(meta.uid()).map_or_else(|| "another user".into(), |user| user.name);
+                return Err(format!("{} belongs to {whose}. Choose a folder outside it", self.shown(folder)));
+            }
+        }
+        Ok(())
     }
 
     /// Every folder from `parent` up is root's own and no one else's to
@@ -1157,6 +1176,36 @@ pub(crate) mod tests {
         }
         let theirs = crate::tests::someone_elses(&hub);
         assert!(host.make_data(&hub, None).unwrap_err().ends_with(&format!("/hub belongs to {theirs}. Set Run as to {theirs}.")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// As root, with no user named: nothing is made inside a folder of
+    /// another's, however deep, nor through their link to one of root's.
+    #[test]
+    fn root_makes_no_folder_inside_someone_elses() {
+        let root = scratch("inside");
+        let mut host = host(false, &root);
+        host.me.uid = 0;
+        let theirs = root.join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        let name = crate::tests::someone_elses(&theirs);
+        for new in ["theirs/hub", "theirs/deeper/still/hub"] {
+            let why = host.make_data(&root.join(new), None).unwrap_err();
+            assert!(why.ends_with(&format!("/theirs belongs to {name}. Choose a folder outside it")), "{why}");
+        }
+        assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0, "nothing was made");
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            // Only as root itself are there folders of root's own here.
+            let own = root.join("own");
+            std::fs::create_dir(&own).unwrap();
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&own, &link).unwrap();
+            std::os::unix::fs::lchown(&link, Some(65534), None).unwrap();
+            assert!(host.make_data(&link.join("hub"), None).unwrap_err().contains("belongs to"));
+            assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0);
+            assert_eq!(host.make_data(&own.join("new/hub"), None), Ok(()));
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

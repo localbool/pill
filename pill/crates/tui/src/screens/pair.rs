@@ -1,13 +1,18 @@
 //! Pair a device: the code and the link, then the device that used it.
 
-use ratatui::style::Style;
+use ratatui::layout::Rect;
 
-use crate::app::{App, Copied, Done, Event, Job, GUARD_MS};
+use crate::app::{App, Copied, Done, Event, Job, Scene, GUARD_MS};
 use crate::hub::{Link, Relay, Waiting, Way};
 use crate::keys::Key;
-use crate::qr::{Code, Layout, COMFORTABLE, COMPACT};
-use crate::text::{countdown, fit, width, wrap};
-use crate::ui::{link_rows, Canvas, Mark, Row, KEY, NAME, VALUE};
+use crate::qr::{Code, Layout, Quiet, COMFORTABLE, COMPACT};
+use crate::text::{countdown, fit, shell_word, width, wrap};
+use crate::theme::Tone;
+use crate::ui::{link_rows, Button, Canvas, Card, Mark, MARGIN};
+
+/// The faces of [`Pair`] another module asks for.
+pub const ANSWERING: Scene = (4, 2);
+pub const PAIRED: Scene = (4, 3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Stage {
@@ -16,7 +21,7 @@ enum Stage {
     Failed(String),
     Expired,
     /// A device turned away or gone, said for a moment.
-    Gone { said: String, until: u64 },
+    Gone { name: String, how: &'static str, until: u64 },
     Paired { name: String, about: String },
 }
 
@@ -28,12 +33,14 @@ pub struct Answering {
     /// When it was first in sight: drawn, and not only heard of.
     seen: Option<u64>,
     pub sent: bool,
+    /// What was sent: yes, not no.
+    approves: bool,
     pub refused: Option<String>,
 }
 
 impl Answering {
     pub fn new(device: Waiting) -> Answering {
-        Answering { device, seen: None, sent: false, refused: None }
+        Answering { device, seen: None, sent: false, approves: false, refused: None }
     }
 
     pub fn drawn(&mut self, tick: u64) {
@@ -48,22 +55,66 @@ impl Answering {
     pub fn answer(&mut self, app: &mut App, approve: bool) {
         if self.open(app.tick) {
             self.sent = true;
+            self.approves = approve;
             self.refused = None;
             app.jobs.push(Job::Answer { request: self.device.id.clone(), approve });
         }
     }
 
-    /// Who asks, in bold, and as whom. A device names itself, at any
-    /// length: its name is cut, never the account it asks for.
-    pub fn draw_wants(&self, app: &App, c: &mut Canvas, y: u16) {
-        const LEAST: usize = 8;
+    /// How much of the guard has passed, while no key answers it yet.
+    fn guard(&self, tick: u64) -> Option<f64> {
+        let passed = self.seen.map_or(0, |seen| tick.saturating_sub(seen));
+        (passed < GUARD_MS).then(|| passed as f64 / GUARD_MS as f64)
+    }
+
+    /// Whether that is on the screen, filling up.
+    pub fn guarding(&self, tick: u64) -> bool {
+        self.device.only.is_none() && self.guard(tick).is_some()
+    }
+
+    /// Who asks, and as whom, in one line or two. A device names itself, at
+    /// any length: its name is cut, never the account it asks for.
+    fn wants(&self, app: &App, room: usize) -> (String, String, bool) {
         let owner = app.now().map(|now| now.owner.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "you".into());
-        let row = usize::from(c.w().min(80).saturating_sub(2 + NAME));
-        let wants = " wants to sign in as ";
-        let rest = format!("{wants}{}", fit(&owner, row.saturating_sub(width(wants) + LEAST)));
-        let strong = c.theme.strong();
-        let x = c.put(NAME, y, &fit(self.device.name(), row.saturating_sub(width(&rest)).min(40)), strong);
-        c.put(x, y, &rest, Style::new());
+        let name = fit(self.device.name(), room.min(40));
+        let rest = format!("wants to sign in as {owner}");
+        let one = width(&name) + 1 + width(&rest) <= room;
+        (name, rest, one)
+    }
+
+    /// How many rows those take.
+    pub fn wants_rows(&self, app: &App, room: usize) -> u16 {
+        if self.wants(app, room).2 { 1 } else { 2 }
+    }
+
+    pub fn draw_wants(&self, app: &App, c: &mut Canvas, card: Card, y: u16) {
+        let (name, rest, one) = self.wants(app, card.room());
+        let (strong, text) = (c.theme.strong(), c.theme.text());
+        let x = c.put_within(card.left(), y, &name, card.right(), strong);
+        let (x, y) = if one { (x + 1, y) } else { (card.left(), y + 1) };
+        c.put_within(x, y, &rest, card.right(), text);
+    }
+
+    /// Why the hub would not, in a card `room` wide.
+    pub fn refusal(&self, room: usize) -> Vec<String> {
+        self.refused.as_deref().map(|why| wrap(why, room.saturating_sub(3))).unwrap_or_default()
+    }
+
+    pub fn draw_refusal(&self, c: &mut Canvas, card: Card, y: u16) {
+        let text = c.theme.text();
+        c.mark(card.left(), y, Mark::Fault);
+        c.put_within(card.left() + 3, y, "Not approved", card.right(), text);
+        for (at, line) in self.refusal(card.room()).iter().enumerate() {
+            c.put_within(card.left() + 3, y + 1 + at as u16, line, card.right(), text);
+        }
+    }
+
+    /// Approve and Deny, `wide` each. `deny`: that one is chosen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_buttons(&self, app: &App, c: &mut Canvas, card: Card, y: u16, wide: (u16, u16), deny: bool, high: bool) {
+        let guard = self.guard(app.tick).filter(|_| !self.sent);
+        let approve = Button { label: "Approve", key: "a", main: !deny, busy: self.sent && self.approves, high, filled: guard, ..Button::default() };
+        c.buttons(card, y, wide, &approve, &Button { label: "Deny", key: "d", main: deny, busy: self.sent && !self.approves, high, filled: guard, ..Button::default() });
     }
 
     pub fn left(&self, app: &App) -> String {
@@ -93,10 +144,12 @@ struct CopySaid {
 
 pub struct Pair {
     via: Way,
-    setup: bool,
     /// The last link asked for: only that one is shown.
     asked: u64,
     link: Option<Link>,
+    /// Every one that was shown here, spent or not: only what came by one of
+    /// these came by this code.
+    mine: Vec<String>,
     /// The one a new link is to replace: still good until the new one is
     /// made, and to be ended if it never is.
     old: Option<String>,
@@ -105,15 +158,16 @@ pub struct Pair {
     link_only: bool,
     answering: Option<Answering>,
     copied: Option<CopySaid>,
-    selected: usize,
+    /// The second of two buttons is chosen.
+    second: bool,
 }
 
 const DAY_MS: i64 = 86_400_000;
 
 impl Pair {
     /// The screen, and a link asked for it.
-    pub fn new(app: &mut App, via: Way, setup: bool) -> Pair {
-        Pair { via, setup, asked: app.ask_link(via, None), link: None, old: None, code: None, stage: Stage::Making, link_only: false, answering: None, copied: None, selected: 0 }
+    pub fn new(app: &mut App, via: Way) -> Pair {
+        Pair { via, asked: app.ask_link(via, None), link: None, mine: Vec::new(), old: None, code: None, stage: Stage::Making, link_only: false, answering: None, copied: None, second: false }
     }
 
     /// Whether this is the link it waits for.
@@ -121,10 +175,27 @@ impl Pair {
         self.asked == ask && self.link.is_none()
     }
 
+    /// Whether there is more to it than a link being made.
+    pub fn has_begun(&self) -> bool {
+        self.stage != Stage::Making || self.answering.is_some()
+    }
+
+    pub fn face(&self) -> u8 {
+        match (&self.answering, &self.stage) {
+            (Some(_), _) => ANSWERING.1,
+            (_, Stage::Paired { .. }) => PAIRED.1,
+            _ => u8::from(self.link_only),
+        }
+    }
+
     pub fn drawn(&mut self, tick: u64) {
         if let Some(answering) = &mut self.answering {
             answering.drawn(tick);
         }
+    }
+
+    pub fn guarding(&self, tick: u64) -> bool {
+        self.answering.as_ref().is_some_and(|answering| answering.guarding(tick))
     }
 
     /// The link shown, or the one before it that still stands, if no device
@@ -152,8 +223,8 @@ impl Pair {
     }
 
     /// The device answered or gone: its word for a moment, then a link.
-    fn gone(&mut self, app: &App, said: String) {
-        self.stage = Stage::Gone { said, until: app.tick + 3000 };
+    fn gone(&mut self, app: &App, device: &Waiting, how: &'static str) {
+        self.stage = Stage::Gone { name: device.name().to_owned(), how, until: app.tick + 3000 };
     }
 
     pub fn on(&mut self, app: &mut App, event: &Event) {
@@ -165,6 +236,7 @@ impl Pair {
                 Ok(link) => {
                     self.code = Code::of(&link.url);
                     self.old = None;
+                    self.mine.push(link.enrollment.clone());
                     self.link = Some(link.clone());
                     self.stage = Stage::Showing;
                 }
@@ -178,11 +250,11 @@ impl Pair {
                 }
                 let device = answering.device;
                 self.spent(&device.enrollment);
-                self.selected = 0;
+                self.second = false;
                 if *approve {
-                    self.stage = Stage::Paired { name: short(&device), about: device.about };
+                    self.stage = Stage::Paired { name: fit(device.name(), 40), about: device.about };
                 } else {
-                    self.gone(app, format!("Denied {}", short(&device)));
+                    self.gone(app, &device, "was denied");
                 }
             }
             Event::Done(Done::Copied(to)) => {
@@ -210,7 +282,7 @@ impl Pair {
                     let device = self.answering.take().map(|a| a.device).unwrap_or_default();
                     self.spent(&device.enrollment);
                     let timed_out = app.wall >= device.expires_at - 1000;
-                    self.gone(app, format!("{} {}", short(&device), if timed_out { "timed out" } else { "isn't waiting any more" }));
+                    self.gone(app, &device, if timed_out { "timed out" } else { "isn't waiting any more" });
                 }
             }
         }
@@ -241,7 +313,7 @@ impl Pair {
         // The person is looking at the phone in their hand.
         app.bell = true;
         self.link_only = false;
-        self.selected = 0;
+        self.second = false;
         if matches!(self.stage, Stage::Gone { .. } | Stage::Paired { .. }) {
             self.stage = if self.link.is_some() { Stage::Showing } else { Stage::Expired };
         }
@@ -251,26 +323,23 @@ impl Pair {
     fn key(&mut self, app: &mut App, key: &Key) {
         if let Some(answering) = &mut self.answering {
             match key {
-                Key::Up | Key::Char('k') => self.selected = 0,
-                Key::Down | Key::Char('j') => self.selected = 1,
-                Key::Enter => answering.answer(app, self.selected == 0),
+                Key::Left | Key::Up => self.second = false,
+                Key::Right | Key::Down => self.second = true,
+                Key::Tab => self.second = !self.second,
+                Key::Enter => answering.answer(app, !self.second),
                 Key::Char('a') => answering.answer(app, true),
                 Key::Char('d') => answering.answer(app, false),
-                Key::Esc => self.leave(app),
+                Key::Esc => app.go_home(),
                 _ => {}
             }
             return;
         }
         if let Stage::Paired { .. } = self.stage {
-            let next = |pair: &mut Pair, app: &mut App| match app.now().and_then(|now| now.waiting.first().cloned()) {
-                Some(device) => pair.take(app, device),
-                None => pair.new_link(app),
-            };
             match key {
-                Key::Up | Key::Char('k') => self.selected = 0,
-                Key::Down | Key::Char('j') => self.selected = 1,
-                Key::Enter if self.selected == 1 => next(self, app),
-                Key::Char('p') => next(self, app),
+                Key::Char('p') => match app.now().and_then(|now| now.waiting.first().cloned()) {
+                    Some(device) => self.take(app, device),
+                    None => self.new_link(app),
+                },
                 Key::Enter | Key::Esc => app.go_home(),
                 _ => {}
             }
@@ -278,19 +347,16 @@ impl Pair {
         }
         match key {
             Key::Esc if self.link_only => self.link_only = false,
-            Key::Esc => self.leave(app),
+            // Pill runs by now, the first time too.
+            Key::Esc => app.go_home(),
             Key::Char('c') => self.copy(app, 'c', self.link.as_ref().map(|link| link.url.clone())),
             Key::Char('s') if self.via == Way::Local => self.copy(app, 's', app.now().and_then(|now| now.port()).map(|port| ssh(app, port))),
             Key::Char('l') if self.link.is_some() && self.via != Way::Local => self.link_only = !self.link_only,
             Key::Char('r') if self.stage != Stage::Making => self.new_link(app),
             Key::Enter if matches!(self.stage, Stage::Expired | Stage::Failed(_)) => self.new_link(app),
-            Key::Char('v') => app.go_connection(self.setup, Some(self.via)),
+            Key::Char('v') => app.go_connection(Some(self.via)),
             _ => {}
         }
-    }
-
-    fn leave(&mut self, app: &mut App) {
-        if self.setup { app.go_connection(true, Some(self.via)) } else { app.go_home() }
     }
 
     fn copy(&mut self, app: &mut App, key: char, text: Option<String>) {
@@ -318,35 +384,14 @@ impl Pair {
         if let Some(answering) = &self.answering {
             return self.draw_answering(app, c, answering);
         }
-        match &self.stage {
-            Stage::Paired { name, about } => {
-                c.header("Pair a device", "");
-                c.mark(KEY, 2, Mark::Ok);
-                let strong = c.theme.strong();
-                let x = c.put(NAME, 2, name, strong);
-                c.put(x, 2, " paired", Style::new());
-                c.quiet(NAME, 3, about);
-                c.row(5, &Row { name: "Done", selected: self.selected == 0, primary: true, ..Row::default() });
-                let more = app.now().map_or(0, |now| now.waiting.len());
-                let next = if more > 0 { format!("{more} more waiting") } else { "Pair another".into() };
-                c.row(6, &Row { mark: Mark::Key("p"), name: &next, selected: self.selected == 1, ..Row::default() });
-                c.footer(&[("Enter", if self.selected == 0 { "Done" } else { "Pair another" }), ("↑↓", "Move"), ("q", "Quit")]);
-                return;
-            }
-            Stage::Gone { said, .. } => {
-                c.header("Pair a device", "");
-                c.put(NAME, 2, said, Style::new());
-                return;
-            }
-            _ => {}
+        if let Stage::Paired { name, about } = &self.stage {
+            return self.draw_paired(app, c, name, about);
         }
-        let place = if self.setup { "3 of 3" } else { "" };
         if self.via == Way::Local {
-            c.header("Pair a device", place);
             return self.draw_local(app, c);
         }
         if let (true, Some(link)) = (self.link_only, &self.link) {
-            c.header("Pair a device", place);
+            app.bar(c);
             c.link(2, &link.url);
             c.footer(&[("c", self.copy_label('c', "Copy link")), ("l", "Show code"), ("Esc", "Back")]);
             return;
@@ -354,223 +399,262 @@ impl Pair {
         // Laid out as for a real link while there is none, so nothing moves
         // when it comes.
         let rows = self.link.as_ref().map_or(2, |link| link_rows(&link.url, c.w()));
-        let layout = match &self.code {
+        let stand_in = || Code::of(&"x".repeat(143));
+        let code = if self.link.is_some() { self.code.clone() } else { stand_in() };
+        match code {
             // Half a block is no ASCII letter.
-            _ if !c.theme.utf8 => Layout::NoCode,
-            Some(code) => code.layout(c.w(), c.h(), rows),
-            None => Code::of(&"x".repeat(143)).map_or(Layout::NoCode, |code| code.layout(c.w(), c.h(), rows)),
-        };
-        match layout {
-            Layout::Comfortable => self.draw_comfortable(app, c, place),
-            Layout::Compact => self.draw_compact(app, c),
-            Layout::NoCode => self.draw_no_code(app, c, place),
+            Some(code) if c.theme.utf8 => match code.layout(c.w(), c.h(), rows) {
+                Layout::Comfortable => self.draw_comfortable(app, c, code.cells(COMFORTABLE), rows),
+                Layout::Compact => self.draw_compact(app, c, code.cells(COMPACT)),
+                Layout::NoCode => self.draw_no_code(app, c),
+            },
+            _ => self.draw_no_code(app, c),
+        }
+    }
+
+    /// The code, or a card in its place while there is none.
+    fn draw_code(&self, c: &mut Canvas, x: u16, y: u16, quiet: Quiet, (w, h): (u16, u16)) {
+        match &self.code {
+            Some(code) => {
+                let theme = c.theme;
+                code.draw(c.buf, x, y, quiet, theme);
+                c.still = Some(Rect::new(x, y, w, h));
+            }
+            None => c.tall_card(Card { x, y, w, h }, Tone::Panel),
         }
     }
 
     /// The connection, and how it stands when that is not as it should be.
-    fn connection(&self, app: &App, narrow: bool) -> String {
+    fn connection(&self, app: &App) -> String {
         let dropped = app.now().map(|now| now.relay).filter(|relay| self.via == Way::Relay && *relay != Relay::Connected);
-        match dropped {
-            Some(relay) if narrow => relay.said().into(),
-            Some(relay) => format!("pill.link · {}", relay.said()),
-            None => self.via.name().into(),
-        }
+        dropped.map_or_else(|| self.via.name().into(), |relay| relay.said().into())
     }
 
     fn expires(&self, app: &App) -> String {
         self.link.as_ref().filter(|link| link.expires_at < i64::MAX - DAY_MS).map(|link| format!("in {}", countdown(link.expires_at - app.wall))).unwrap_or_default()
     }
 
-    /// Where the pairing stands, at `x` and `x + 3`.
-    fn draw_stage(&self, c: &mut Canvas, x: u16, y: u16) {
-        let faint = c.theme.text2();
+    /// Where the pairing stands: a mark, what it is, why, and the button that
+    /// goes on from it.
+    fn stands(&self, room: usize) -> (Mark, String, Vec<String>, Option<&'static str>) {
         match &self.stage {
-            Stage::Making => {
-                c.mark(x, y, Mark::Busy);
-                c.put(x + 3, y, "Making a link", Style::new());
-            }
-            Stage::Showing => {
-                c.mark(x, y, Mark::Busy);
-                c.put(x + 3, y, "Waiting for a device", Style::new());
-            }
-            Stage::Expired | Stage::Failed(_) => {
-                let mut y = y;
-                let key = if let Stage::Failed(why) = &self.stage {
-                    c.mark(x, y, Mark::Fault);
-                    c.put(x + 3, y, "Couldn't make a link", Style::new());
-                    let room = usize::from(c.w().saturating_sub(x + 5));
-                    for line in wrap(why, room) {
-                        y += 1;
-                        c.put(x + 3, y, &line, faint);
-                    }
-                    "Try again"
-                } else {
-                    c.put(x + 3, y, "Link expired", Style::new());
-                    "New link"
-                };
-                let strong = c.theme.strong();
-                c.put(x - 2, y + 2, "›", strong);
-                c.put(x, y + 2, "r", Style::new());
-                c.put(x + 3, y + 2, key, strong);
-            }
-            Stage::Gone { .. } | Stage::Paired { .. } => {}
+            Stage::Making => (Mark::Busy, "Making a code".into(), Vec::new(), None),
+            Stage::Showing if self.via == Way::Local => (Mark::Busy, "Waiting for your browser".into(), Vec::new(), None),
+            Stage::Showing | Stage::Paired { .. } => (Mark::Busy, "Waiting for your device".into(), Vec::new(), None),
+            Stage::Expired => (Mark::None, "Link expired".into(), Vec::new(), Some("New link")),
+            Stage::Failed(why) => (Mark::Fault, "Couldn't make a link".into(), wrap(why, room), Some("Try again")),
+            // How it went is seen, whatever the device calls itself.
+            Stage::Gone { name, how, .. } => (Mark::None, format!("{} {how}", fit(name, room.saturating_sub(width(how) + 1))), Vec::new(), None),
         }
     }
 
-    fn draw_comfortable(&self, app: &App, c: &mut Canvas, place: &str) {
-        c.header("Pair a device", place);
-        let side = self.code.as_ref().map_or(49, |code| code.cells(COMFORTABLE).0);
-        let tall = self.code.as_ref().map_or(25, |code| code.cells(COMFORTABLE).1);
-        let x = KEY + side + 4;
-        if let Some(code) = &self.code {
-            let theme = c.theme;
-            code.draw(c.buf, KEY, 2, COMFORTABLE, theme);
-            c.put(x, 3, "Scan, or open the link on the new device.", Style::new());
-            c.put(x, 5, "Connection", Style::new());
-            c.put(x + 14, 5, &self.connection(app, false), Style::new());
-            c.put(x, 6, "Expires", Style::new());
-            c.put(x + 14, 6, &self.expires(app), Style::new());
+    /// That, from row `y` at `x`, and under it the way and what is left of
+    /// the link, their values `value` in; a blank row between with `gap`. The
+    /// row after it all.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stands(&self, app: &App, c: &mut Canvas, x: u16, y: u16, limit: u16, value: u16, gap: bool) -> u16 {
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        let (mark, said, why, button) = self.stands(usize::from(limit.saturating_sub(x + 3)));
+        c.mark(x, y, mark);
+        c.put_within(x + 3, y, &said, limit, strong);
+        let mut y = c.quiet_lines(x + 3, y + 1, limit, &why);
+        if let Some(label) = button {
+            c.button(x, y + 1, 24.min(limit.saturating_sub(x)), &Button { label, key: "r", main: true, ..Button::default() });
+            return y + 4;
         }
-        self.draw_stage(c, x, 8);
-        if let Some(note) = self.copy_note() {
-            c.quiet(x + 3, 10, note);
+        y += u16::from(gap);
+        if self.link.is_some() {
+            for (name, said) in [("Connection", self.connection(app)), ("Expires", self.expires(app))] {
+                c.put_within(x + 3, y, name, limit, text2);
+                c.put_within(x + 3 + value, y, &said, limit, text);
+                y += 1;
+            }
+            if let Some(note) = self.copy_note() {
+                y = c.quiet_lines(x + 3, y, limit, &wrap(note, usize::from(limit.saturating_sub(x + 3))));
+            }
         }
+        y
+    }
+
+    /// How many rows are kept for that at the foot of a card.
+    fn stands_rows(&self, room: usize) -> u16 {
+        let (_, _, why, button) = self.stands(room);
+        if button.is_some() { 6 + why.len() as u16 } else { 6 }
+    }
+
+    fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        let mut keys = vec![("v", "Connection"), ("Esc", "Dashboard")];
+        if self.link.is_some() {
+            keys.splice(0..0, [("c", self.copy_label('c', "Copy link")), ("r", "New link")]);
+        }
+        keys
+    }
+
+    fn draw_comfortable(&self, app: &App, c: &mut Canvas, (side, tall): (u16, u16), rows: u16) {
+        app.bar(c);
+        const BESIDE: u16 = 43;
+        let whole = side + 2 + BESIDE;
+        // As much above as below, with the link's rows and the two bars.
+        let (x, y) = (c.w().saturating_sub(whole) / 2, 2 + c.h().saturating_sub(tall + 5 + rows) / 2);
+        self.draw_code(c, x, y, COMFORTABLE, (side, tall));
+        let card = Card { x: x + side + 2, y, w: BESIDE, h: tall };
+        c.tall_card(card, Tone::Panel);
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        let (left, right) = (card.left(), card.right());
+        c.put_within(left, y + 2, "Pair a device", right, strong);
+        for (at, number, line) in [(4, "1", "Scan with your phone, or open"), (5, "", "the link below on another device"), (7, "2", "Approve it here")] {
+            c.put_within(left, y + at, number, right, text2);
+            c.put_within(left + 3, y + at, line, right, text);
+        }
+        let kept = self.stands_rows(card.room() - 3);
+        self.draw_stands(app, c, left, y + tall - kept, right, 13, true);
         if let Some(link) = &self.link {
-            c.link(2 + tall + 1, &link.url);
-            c.footer(&[("c", self.copy_label('c', "Copy link")), ("r", "New link"), ("v", "Change connection"), ("Esc", "Back")]);
-        } else {
-            c.footer(&[("v", "Change connection"), ("Esc", "Back")]);
+            c.link(y + tall + 1, &link.url);
+        }
+        c.footer(&self.keys());
+    }
+
+    fn draw_compact(&self, app: &App, c: &mut Canvas, (side, tall): (u16, u16)) {
+        let x = c.w().saturating_sub(side + 29) / 2;
+        self.draw_code(c, x, 0, COMPACT, (side, tall));
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        let (x, limit) = (x + side + 2, c.w());
+        c.small_mark(x, 1);
+        c.put_within(x + 3, 1, "Pair a device", limit, strong);
+        for (at, number, line) in [(3, "1", "Scan with your phone"), (4, "2", "Approve it here")] {
+            c.put_within(x, at, number, limit, text2);
+            c.put_within(x + 3, at, line, limit, text);
+        }
+        self.draw_stands(app, c, x, 7, limit, 12, true);
+        let mut keys = self.keys();
+        if self.link.is_some() {
+            keys.insert(1, ("l", "Show link"));
+        }
+        let first = tall - 1 - keys.len() as u16;
+        for (at, (key, verb)) in keys.iter().enumerate() {
+            c.keycap_row(x, first + at as u16, key, verb);
         }
     }
 
-    fn draw_compact(&self, app: &App, c: &mut Canvas) {
-        let side = self.code.as_ref().map_or(49, |code| code.cells(COMPACT).0);
-        let tall = self.code.as_ref().map_or(24, |code| code.cells(COMPACT).1);
-        let x = side + 2;
-        c.capsule(x, 0);
-        let strong = c.theme.strong();
-        c.put(x + 3, 0, "Pair a device", strong);
-        if self.setup {
-            let faint = c.theme.text2();
-            c.right(0, "3 of 3", faint);
+    fn draw_no_code(&self, app: &App, c: &mut Canvas) {
+        app.bar(c);
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        c.put(MARGIN, 2, "Pair a device", strong);
+        let mut y = 4;
+        if let Some(link) = &self.link {
+            c.put(MARGIN, 4, "Open this link on the new device", text);
+            y = c.link(6, &link.url) + 1;
         }
-        if let Some(code) = &self.code {
-            let theme = c.theme;
-            code.draw(c.buf, 0, 0, COMPACT, theme);
-            c.put(x, 2, "Scan, or open the link on", Style::new());
-            c.put(x, 3, "the new device.", Style::new());
-            c.put(x, 5, "Connection", Style::new());
-            c.put(x + 12, 5, &self.connection(app, true), Style::new());
-            c.put(x, 6, "Expires", Style::new());
-            c.put(x + 12, 6, &self.expires(app), Style::new());
+        let limit = c.w().saturating_sub(MARGIN);
+        y = self.draw_stands(app, c, MARGIN, y, limit, 13, true);
+        if let Some((w, h)) = self.code.as_ref().filter(|_| c.theme.utf8).map(Code::needs) {
+            c.put(MARGIN + 3, y, "QR code", text2);
+            c.put(MARGIN + 16, y, &format!("Needs {w} x {h}, this window is {} x {}", c.w(), c.h()), text);
         }
-        self.draw_stage(c, x, 8);
-        if let Some(note) = self.copy_note() {
-            for (at, line) in wrap(note, usize::from(c.w().saturating_sub(x + 2))).iter().enumerate() {
-                c.quiet(x, 10 + at as u16, line);
-            }
-        }
-        let faint = c.theme.text2();
-        let all = [("c", self.copy_label('c', "Copy link")), ("l", "Show link"), ("r", "New link"), ("v", "Change connection"), ("Esc", "Back")];
-        let from = if self.link.is_some() { 0 } else { 3 };
-        for (at, (key, verb)) in all.iter().enumerate().skip(from) {
-            let y = tall - all.len() as u16 + at as u16;
-            c.put(x, y, key, Style::new());
-            c.put(x + 5, y, verb, faint);
-        }
-    }
-
-    fn draw_no_code(&self, app: &App, c: &mut Canvas, place: &str) {
-        c.header("Pair a device", place);
-        let Some(link) = &self.link else {
-            self.draw_stage(c, KEY, 2);
-            return;
-        };
-        c.put(NAME, 2, "Open the link on the new device.", Style::new());
-        let y = c.link(4, &link.url) + 1;
-        c.row(y, &Row { name: "Connection", value: &self.connection(app, false), ..Row::default() });
-        c.row(y + 1, &Row { name: "Expires", value: &self.expires(app), ..Row::default() });
-        let mut next = y + 2;
-        if let Some(code) = &self.code {
-            let (w, h) = code.needs();
-            c.row(next, &Row { name: "QR code", value: &format!("Needs {w} x {h}. This window is {} x {}.", c.w(), c.h()), ..Row::default() });
-            next += 1;
-        }
-        self.draw_stage(c, KEY, next + 1);
-        if next + 1 < c.h().saturating_sub(1) {
-            c.footer(&[("c", self.copy_label('c', "Copy link")), ("r", "New link"), ("v", "Change connection"), ("Esc", "Back")]);
-        }
+        c.footer(&self.keys());
     }
 
     fn draw_local(&self, app: &App, c: &mut Canvas) {
-        let Some(link) = &self.link else {
-            self.draw_stage(c, KEY, 2);
-            c.footer(&[("v", "Change connection"), ("Esc", "Back")]);
-            return;
-        };
-        c.put(NAME, 2, "Open the link in a browser on this machine.", Style::new());
-        let mut y = c.link(4, &link.url) + 1;
-        if let Some(port) = app.now().and_then(|now| now.port()) {
-            c.put(NAME, y, "From another computer, run this there first", Style::new());
-            c.quiet(NAME, y + 1, &ssh(app, port));
+        app.bar(c);
+        let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
+        let x = (c.w().saturating_sub(74)) / 2;
+        c.put(x + 3, 2, "Pair a device", strong);
+        let mut y = 4;
+        if let Some(link) = &self.link {
+            c.put(x + 3, 4, "Open this link in a browser on this machine", text);
+            y = c.link(6, &link.url) + 1;
+        }
+        let ssh = app.now().and_then(|now| now.port()).filter(|_| self.link.is_some()).map(|port| ssh(app, port));
+        let room = usize::from(74.min(c.w()).saturating_sub(9));
+        let rows = u16::from(ssh.is_some()) * 3
+            + match self.stands(room) {
+                (_, _, why, Some(_)) => 5 + why.len() as u16,
+                _ if self.link.is_none() => 1,
+                _ => 3 + u16::from(self.copy_note().is_some()),
+            };
+        let card = Card { x, y, w: 74.min(c.w()), h: rows + 2 };
+        c.card(card, Tone::Panel);
+        y += 1;
+        if let Some(ssh) = &ssh {
+            c.put_within(card.left(), y, "From another computer, run this there first", card.right(), text2);
+            c.put_within(card.left(), y + 1, ssh, card.right(), text);
             y += 3;
         }
-        c.row(y, &Row { name: "Connection", value: "This machine", ..Row::default() });
-        c.row(y + 1, &Row { name: "Expires", value: &self.expires(app), ..Row::default() });
-        self.draw_stage(c, KEY, y + 3);
-        if let Some(note) = self.copy_note() {
-            c.quiet(VALUE + 4, y + 3, note);
+        self.draw_stands(app, c, card.left(), y, card.right(), 14, false);
+        let mut keys = vec![("v", "Connection"), ("Esc", "Dashboard")];
+        if self.link.is_some() {
+            keys.splice(0..0, [("c", self.copy_label('c', "Copy link")), ("s", self.copy_label('s', "Copy SSH command"))]);
         }
-        c.footer(&[("c", self.copy_label('c', "Copy link")), ("s", self.copy_label('s', "Copy SSH command")), ("v", "Change connection"), ("Esc", "Back")]);
+        c.footer(&keys);
     }
 
     fn draw_answering(&self, app: &App, c: &mut Canvas, answering: &Answering) {
-        c.header("Pair a device", "");
-        answering.draw_wants(app, c, 2);
-        let mut y = c.under(NAME, 3, &[&answering.device.about]);
-        // Known here alone: another screen's link is not this one's code.
-        if self.link.as_ref().is_some_and(|link| link.enrollment != answering.device.enrollment) {
-            y = c.under(NAME, y, &["Used another link"]);
+        app.bar(c);
+        const WIDE: u16 = 64;
+        let room = usize::from(WIDE.min(c.w().saturating_sub(2)).saturating_sub(6));
+        let device = &answering.device;
+        let refusal = answering.refusal(room);
+        let said = answering.refused.as_ref().map_or(0, |_| 1 + refusal.len() as u16);
+        let last = if device.only.is_some() { 1 } else { 3 };
+        let (card, at) = c.panel(WIDE, &[(false, answering.wants_rows(app, room)), (true, 3), (said > 0, said), (true, last)], 3);
+        let (text, text2) = (c.theme.text(), c.theme.text2());
+        if let Some(y) = at[0] {
+            answering.draw_wants(app, c, card, y);
         }
-        y += 1;
-        if let Some(only) = &answering.device.only {
-            c.put(NAME, y, &format!("Only {only} can approve"), Style::new());
-            y += 2;
-        } else {
-            for (at, (key, name)) in [("a", "Approve"), ("d", "Deny")].into_iter().enumerate() {
-                let mark = if answering.sent && at == self.selected { Mark::Busy } else { Mark::Key(key) };
-                c.row(y, &Row { mark, name, selected: self.selected == at, primary: at == 0, ..Row::default() });
-                y += 1;
+        if let Some(y) = at[1] {
+            // Said only of what is known: a link made anywhere else is not
+            // this one's code, whether or not that is still shown.
+            let ours = self.mine.contains(&device.enrollment);
+            let rows = [("Device", device.about.clone()), ("Opened with", if ours { "This code" } else { "Another link" }.into()), ("Expires", answering.left(app))];
+            for (at, (name, value)) in rows.iter().enumerate() {
+                c.put_within(card.left(), y + at as u16, name, card.right(), text2);
+                c.put_within(card.left() + 15, y + at as u16, value, card.right(), text);
             }
-            y += 1;
+            let more = app.now().map_or(0, |now| now.waiting.iter().filter(|w| w.id != device.id).count());
+            if more > 0 {
+                c.right(card.right(), y + 2, &format!("{more} more waiting"), text2);
+            }
         }
-        c.row(y, &Row { name: "Connection", value: &self.connection(app, false), ..Row::default() });
-        c.row(y + 1, &Row { name: "Expires", value: &answering.left(app), ..Row::default() });
-        y += 2;
-        let more = app.now().map_or(0, |now| now.waiting.iter().filter(|w| w.id != answering.device.id).count());
-        if more > 0 {
-            c.row(y, &Row { name: "Waiting", value: &format!("{more} more"), ..Row::default() });
-            y += 1;
+        if let (Some(y), true) = (at[2], said > 0) {
+            answering.draw_refusal(c, card, y);
         }
-        if let Some(why) = &answering.refused {
-            c.mark(KEY, y + 1, Mark::Fault);
-            c.put(NAME, y + 1, "Not approved", Style::new());
-            c.quiet(NAME, y + 2, why);
+        if let Some(y) = at[3] {
+            match &device.only {
+                Some(only) => drop(c.put_within(card.left(), y, &format!("Only {only} can approve"), card.right(), text)),
+                None => answering.draw_buttons(app, c, card, y, (24, 18), self.second, false),
+            }
         }
-        if answering.device.only.is_some() {
-            c.footer(&[("Esc", "Back")]);
-        } else if self.selected == 0 {
-            c.footer(&[("Enter", "Approve"), ("d", "Deny"), ("Esc", "Back")]);
+        c.footer(&[("Esc", "Back")]);
+    }
+
+    fn draw_paired(&self, app: &App, c: &mut Canvas, name: &str, about: &str) {
+        let (strong, text2) = (c.theme.strong(), c.theme.text2());
+        let h = c.h();
+        // The capsule goes first where there is no room for all of it.
+        let (capsule, top) = if h >= 18 { (true, (h - 17) / 2) } else { (false, h.saturating_sub(10) / 2) };
+        let mut y = top;
+        if capsule {
+            c.capsule(c.w().saturating_sub(8) / 2, y);
+            y += 7;
+        }
+        let how = " is paired";
+        c.centred(y, &format!("{}{how}", fit(name, usize::from(c.w()).saturating_sub(how.len()))), strong);
+        c.centred(y + 1, about, text2);
+        let wide = 28.min(c.w());
+        c.button((c.w() - wide) / 2, y + 3, wide, &Button { label: "Open dashboard", key: "Enter", main: true, ..Button::default() });
+        let more = app.now().map_or(0, |now| now.waiting.len());
+        let next = if more > 0 { format!("{more} more waiting") } else { "Pair another".into() };
+        c.keycaps(y + 7, &[("p", &next)], None);
+        if app.first_time {
+            let (before, name, after) = ("Type ", "pill", " on this machine to come back here");
+            let x = c.w().saturating_sub((before.len() + name.len() + after.len()) as u16) / 2;
+            let (x, last, edge) = (c.put_within(x, h.saturating_sub(1), before, c.w(), text2), h.saturating_sub(1), c.w());
+            let x = c.put_within(x, last, name, edge, strong);
+            c.put_within(x, last, after, edge, text2);
         } else {
-            c.footer(&[("Enter", "Deny"), ("a", "Approve"), ("Esc", "Back")]);
+            c.footer(&[("q", "Quit")]);
         }
     }
-}
-
-/// A device's name with room beside it for how it went. It names itself, at
-/// any length.
-fn short(device: &Waiting) -> String {
-    fit(device.name(), 40)
 }
 
 /// What makes this machine's port another's, from where they came in.
@@ -582,21 +666,4 @@ fn ssh(app: &App, port: u16) -> String {
     };
     let on = if on == "22" { String::new() } else { format!("-p {on} ") };
     format!("ssh -N {on}-L {port}:127.0.0.1:{port} {}", shell_word(&format!("{}@{to}", app.host.me.name)))
-}
-
-/// `text` as one word of a shell's: it is copied, and pasted into one.
-fn shell_word(text: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"@.:_-%+".contains(&b);
-    if !text.is_empty() && text.bytes().all(plain) { text.to_owned() } else { format!("'{}'", text.replace('\'', "'\\''")) }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_name_is_one_word_of_the_shells() {
-        assert_eq!(super::shell_word("sam@atlas.lan"), "sam@atlas.lan");
-        assert_eq!(super::shell_word("sam@fe80::1%eth0"), "sam@fe80::1%eth0");
-        assert_eq!(super::shell_word("sam@a; rm -rf ~"), "'sam@a; rm -rf ~'");
-        assert_eq!(super::shell_word("sam@it's"), "'sam@it'\\''s'");
-    }
 }

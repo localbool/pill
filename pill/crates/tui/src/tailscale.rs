@@ -1,7 +1,10 @@
 //! Tailscale on this machine, asked directly: the hub says the same of
 //! "not installed" and "signed out", and the two want different next steps.
 
+use std::ffi::OsStr;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -170,10 +173,25 @@ pub struct Ran {
     pub all: String,
 }
 
+/// Where a program of this machine's is, by its name: in the `PATH`'s
+/// absolute folders alone, as any other would be looked up from the folder
+/// `pill` was started in, where someone may have put one. A path is itself.
+pub fn found(program: &str) -> Option<PathBuf> {
+    found_in(program, &std::env::var_os("PATH").unwrap_or_else(|| crate::aside::PATH.into()))
+}
+
+fn found_in(program: &str, path: &OsStr) -> Option<PathBuf> {
+    let runs = |at: &Path| std::fs::metadata(at).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+    if program.contains('/') {
+        return Some(PathBuf::from(program)).filter(|at| at.is_absolute() && runs(at));
+    }
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(program)).find(|at| runs(at))
+}
+
 /// Runs a program with nothing on its input, at most `within` a time or
 /// until it has said `enough`. None when it is not there.
 pub fn run(program: &str, args: &[&str], within: Duration, enough: impl Fn(&str) -> bool) -> Option<Ran> {
-    run_command(Command::new(program).args(args), within, enough)
+    run_command(Command::new(found(program)?).args(args), within, enough)
 }
 
 pub fn run_command(command: &mut Command, within: Duration, enough: impl Fn(&str) -> bool) -> Option<Ran> {
@@ -240,6 +258,36 @@ pub fn ended(child: &mut Child, until: Instant) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_program_is_never_taken_from_a_relative_path_entry() {
+        // Tests run in the crate's folder: what is planted is under it.
+        let name = format!("pill-tui-planted-{}", std::process::id());
+        let folder = PathBuf::from(format!("{name}-bin"));
+        let good = std::env::temp_dir().join(&folder);
+        let plant = |at: PathBuf| {
+            std::fs::write(&at, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for dir in [&folder, &good] {
+            std::fs::create_dir_all(dir).unwrap();
+            plant(dir.join(&name));
+        }
+        plant(PathBuf::from(&name));
+        let relative = [PathBuf::new(), PathBuf::from("."), folder.clone(), Path::new(".").join(&folder)];
+        let reached = relative.iter().all(|dir| dir.join(&name).is_file());
+        let alone = found_in(&name, &std::env::join_paths(&relative).unwrap());
+        let then_good = found_in(&name, &std::env::join_paths(relative.iter().chain([&good])).unwrap());
+        let by_path = found_in(&format!("./{name}"), OsStr::new("/usr/bin"));
+        // One that cannot be run is passed over.
+        std::fs::set_permissions(good.join(&name), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let no_program = found_in(&name, good.as_os_str());
+        std::fs::remove_file(&name).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&good).unwrap();
+        assert!(reached, "the premise: each entry leads to one");
+        assert_eq!((alone, then_good, by_path, no_program), (None, Some(good.join(&name)), None, None));
+    }
 
     #[test]
     fn signed_out_off_and_ready_are_three_things() {
