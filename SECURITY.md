@@ -1067,7 +1067,47 @@ these from a caller that shows the local key alone, and takes them only from a s
   (`harness.add`), or the version installed (`harness.set_version`). All settings are held, not only the setup
   script, environment, files, tools and home. One exception: a harness Pill ships that is still offered and not
   added yet can be added as it is, at `latest`, with none of its settings changed. The setup prompt in the app
-  has an agent do that;
+  has an agent do that. One that is added already is only said to be there;
+- signing a harness in or out, or updating its CLI, on any machine but the hub's own (`harness.sign_in`,
+  `harness.update`);
+- setting an integration up, which runs its CLI on a machine and keeps a sign-in there, on the hub's own machine
+  too:
+  - connecting one, changing it or a profile of it, and choosing who gets it (`integration.connect`,
+    `integration.update`, `integration.profile_add`, `integration.profile_update`, `integration.set_access`).
+    A profile's fields say where its server is, so a sign-in kept for it could be sent elsewhere;
+  - the same by way of a Git account, which is its forge's integration by another name: adding or changing one
+    (`git_account.add`, `git_account.update`), choosing who uses one (`reach.set` on a Git account), and binding a
+    project's repository to one it did not have (`project.set_repos`). Unbinding a repository is not held;
+  - installing it, signing it in and checking it (`integration.install`, `integration.profile_test`,
+    `integration.owner_step`, `integration.owner_step_start`, `integration.owner_step_poll`,
+    `integration.owner_step_input`, `integration.owner_step_cancel`, `integration.remote_mcp_oauth_start`,
+    `integration.remote_mcp_oauth_poll`, `integration.remote_mcp_oauth_finish`,
+    `integration.remote_mcp_oauth_cancel`, `integration.extension_pair`, both its steps and its checklist, and
+    `integration.open_privacy_pane`);
+  - setting a profile's secrets, bringing one over or clearing them (`integration.profile_secret_set`,
+    `integration.profile_secret_import`, `integration.profile_secret_clear`), whether a value is pasted or a
+    kept one named;
+  - reading, adding or removing a plugin of your own (`integration.plugin_check`, `integration.plugin_add`,
+    `integration.plugin_remove`).
+  A refusal comes before any of it is read, kept or sent to a machine. A thread working from a message the local
+  key sent is refused the setup steps too (installing, signing in, checking, setting or clearing secrets, and a
+  plugin of your own), and is not told which of a profile's secrets are kept. You are asked instead when it would
+  connect or change an integration or a profile, choose who gets it, or add or change a Git account
+  (`integration.connect`, `integration.update`, `integration.profile_add`, `integration.profile_update`,
+  `integration.set_access`, `git_account.add`, `git_account.update`);
+- choosing the skills a machine has (`node.set_skills`), writing or changing a skill agents follow or who gets it
+  (`skill.create`, `skill.update`, `skill.put_files`, `skill.set_access`), and installing a channel's plugin
+  (`plugin.install`). Deleting a skill is not held;
+- pointing model traffic somewhere: adding or changing a provider or an account (`api_provider.add`,
+  `api_provider.update`, `account.add`, `account.update`, `provider.add`) or pill-router (`pill_router.connect`,
+  `pill_router.update`), with a key of the sender's own, a kept one or none, or letting pill-router go
+  (`pill_router.disconnect`). No key is kept or tried and no address asked first. One exception, which the setup
+  prompt in the app has an agent use: while no pill-router is connected, one on the hub's own machine
+  (`127.0.0.1`, `localhost` or `[::1]`) can be, with no key, and the same said again;
+- changing what agents ask you first: a project's gates (`project.set_gates`), the workspace's approvals
+  (`workspace.set_asks_first`), and a role's own (`role.create`, `role.update`, where they set or clear it);
+- putting a thread's files back on any machine but the hub's own (`thread.rewind` with `restore_files`).
+  Rewinding the conversation alone is not held;
 - having the hub run a program: attaching a plugin (`plugin.attach`), checking one (`plugin.validate`), or
   adding a sandbox provider that is a program of your own (`sandbox_provider.add`). It is not run even to be
   checked, and a key pasted with it is never kept. A provider Pill comes with is not held;
@@ -1089,8 +1129,16 @@ these from a caller that shows the local key alone, and takes them only from a s
   (`channel.add`; your In-app channel is exempt), changing a channel's addresses, plugin, sign-in or
   settings or turning your assistant on there (`channel.update`), pairing one (`channel.pair_start`),
   updating the plugin a channel runs on (`plugin.update`), letting SMS in for your number (`assistant.policy.set_unknown`),
-  letting SMS in for a contact who does more than chat (`assistant.contact.update`), approving a held SMS in your or such a contact's name (`assistant.contact.approve`),
+  letting SMS in for a contact who does more than chat (`assistant.contact.update`),
   and undoing a past change to any of them (`assistant.audit.undo`);
+- saying who your assistant answers and what they may do: approving a sender who waits, however they wrote
+  (`assistant.contact.approve`), approving one before they write or changing that
+  (`assistant.contact.preapprove`, `assistant.contact.update_preapproval`), changing a contact's access
+  (`assistant.contact.set_tier`), or undoing a change so that any of it is as it was. Whoever writes from a
+  contact's address is let in as that contact, so giving someone an address is held too, and so is linking their
+  agent or changing where they run (`contact.add` with an address, `contact.update`, `assistant.contact.update`).
+  Blocking a contact is not held (`assistant.contact.block`), nor is giving a blocked one an address, taking an
+  address away, or calling a pre-approval off;
 - leaving a note for a thread's next session (`thread.rotate` or `thread.compact` with a `handoff`),
   which that session would read as yours or its own;
 - answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`), or giving a yes by another way: to a
@@ -1098,8 +1146,11 @@ these from a caller that shows the local key alone, and takes them only from a s
   waits for you or by writing one down as approved (`media_render.approve`, `media_render.upsert`), to a pull
   request, approved or merged as you (`integration.pr_action`), to a vault opened for a secret an agent asked for
   (`integration.secret_lease_unlock`), or to a plugin of your own that agents may then use
-  (`integration.plugin_approve`), or to its new file, put in force in its place
-  (`integration.plugin_update`). So is rolling Production back (`integration.web_deploy_rollback`);
+  (`integration.plugin_approve`), or to its new file, put in force in its place (`integration.plugin_update`). So is
+  signing off a page (`page.sign_off`), releasing a hold that waits for a
+  member's go (`hold.release`) or taking off a wait on one (`wait.remove`, `item.wait` with `replace`; a hold that
+  waits for a time or a task is not held), spending a saved reset
+  (`account.spend_reset`), and rolling Production back (`integration.web_deploy_rollback`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
   what the Vault holds:
   - keeping, replacing or deleting a secret, putting an earlier version back, and saying whose it is or who may
@@ -1116,20 +1167,15 @@ these from a caller that shows the local key alone, and takes them only from a s
   - a password manager's sync (`vault.source_probe`, `vault.source_add`, `vault.source_update`,
     `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`);
 - handing a secret you keep to something else, where its value could be read. That is naming a kept one in any of
-  these, or sending one that is already in use to another address or program:
-  - a model provider or account: `api_provider.add`, `api_provider.update`, `account.add`, `account.update`,
-    `pill_router.connect`, `pill_router.update`, `provider.add` and `dictation.set_transcription`. A new address
-    for a key already kept is held too;
+  these, or sending one that is already in use to another address or program (a model provider, an account, a Git
+  account and an integration's profile are held whatever they say, above):
+  - what writes down your dictation (`dictation.set_transcription`);
   - a channel's check (`channel.check`), for a kept secret or a channel that has its own;
-  - a Git account or a forge profile: `git_account.add`, `git_account.update`, `integration.profile_add`,
-    `integration.profile_update`, and checking a kept token with `git.verify`. Wherever a forge profile's token is
-    kept, on the hub or on its machine, changing or clearing where the profile's forge is (its host, its fields or
-    its Git settings) is held. So is adding a profile or a Git account whose forge is not at that forge's own
-    address, such as `github.com`. A machine keeps the token under the profile's slug, so whatever frees the slug
-    is held as well: changing it, removing the profile (`integration.profile_remove`), disconnecting its forge
-    (`integration.disconnect`), and removing the Git account a profile came from (`git_account.remove`). Its name,
-    its machine and its way in are not, nor is removing or disconnecting an integration that is no forge;
-  - an integration profile's secret (`integration.profile_secret_set` with a `secret_ref`);
+  - checking a Git account's kept token (`git.verify`). A machine keeps a forge
+    profile's token under the profile's slug, so whatever frees the slug is held as well: removing the profile
+    (`integration.profile_remove`), disconnecting its forge (`integration.disconnect`), and removing the Git
+    account a profile came from (`git_account.remove`). Removing or disconnecting an integration that is no forge
+    is not;
   - a cloud sandbox provider (`sandbox_provider.add`, `sandbox_provider.update`);
   - a connection with a credential: making one, or changing what it runs or where (`connection.make`,
     `connection.update`), on the hub's own machine too;
@@ -1151,20 +1197,6 @@ the local key can still do these, some of which reach another machine or somethi
 
 - start or message a thread, on any machine, whose agent then uses its own tools there: it runs commands and
   reads files as any of your threads does. What that message may not do as you is below;
-- set up integrations, which runs an integration's CLI on the machine it is set up on:
-  - connect one, change it, and choose who gets it (`integration.connect`, `integration.set_access` and the
-    others that change a connection or a profile). For a profile that is not a forge's, that includes the
-    address of its server. A sign-in kept on its machine is then sent there, and so is what you next type to
-    unlock it: OpenBao's `address` and Bitwarden's `server` are two such. Check the address before you unlock one;
-  - install it, sign it in and check it (`integration.install`, `integration.profile_test`,
-    `integration.owner_step`, `integration.owner_step_start`, `integration.owner_step_poll`,
-    `integration.owner_step_input`, `integration.owner_step_cancel`, `integration.remote_mcp_oauth_start`,
-    `integration.remote_mcp_oauth_poll`, `integration.remote_mcp_oauth_finish`,
-    `integration.remote_mcp_oauth_cancel`, `integration.extension_pair`, `integration.open_privacy_pane`);
-  - set a profile's secrets to values it sends, or clear them (`integration.profile_secret_set`,
-    `integration.profile_secret_clear`, `integration.profile_secret_import`);
-  - read, add or remove a plugin of your own (`integration.plugin_check`, `integration.plugin_add`,
-    `integration.plugin_remove`). No agent can use one until you approve it;
 - change what an integration keeps for you, short of a yes: rename a wallet's card or make it the default
   (`integration.wallet_update`), have a spend request, a pull request or a render looked at again or called off
   (`integration.spend_check`, `integration.pr_refresh`, `media_render.cancel`), have you asked about a deploy
@@ -1175,14 +1207,13 @@ the local key can still do these, some of which reach another machine or somethi
   `secret.history` tells nothing until Settings' Vault is unlocked. The name of a locked item you set a policy for
   can still be read: the workspace's row lists its policies, and each change of one is an event. It can also see
   whether a password is on (`vault.lock_status`), and lock Settings' Vault again (`vault.settings_lock`);
-- start a harness's sign-in or update on a machine (`harness.sign_in`, `harness.update`), and roll out Pill's
-  own updates (`fleet.update_start`);
-- choose the skills a machine has (`node.set_skills`), write skills agents follow (`skill.create`,
-  `skill.update`), and install a channel's plugin (`plugin.install`);
+- on a hub with no pill-router connected yet, connect one that runs on the hub's own machine, with no key
+  (`pill_router.connect`), and have harnesses use it (`harness.set_auth`). The setup prompt in the app has an agent
+  do that. Whatever answers at that address then sees and answers those harnesses' model calls, in threads you
+  start from a device too. Connecting pill-router yourself closes this;
+- roll out Pill's own updates (`fleet.update_start`);
 - search the past sessions the hub has indexed, whichever machine they came from (the socket's `sessions`
   search and `recall.search`), and read every thread and its transcript, and the rest of the record;
-- point model traffic somewhere else, with a key it sends itself or none (`pill_router.connect`,
-  `pill_router.update`, `api_provider.add`, `api_provider.update`). It cannot send a key you keep there;
 - run or turn on a routine you already have, which is given the secrets you gave it (`routine.run_now`,
   `routine.turn_on`), and have a thread do work that uses the secrets that thread may already use;
 - make or change a routine set off by an integration's trigger, or whose gate makes an integration's call, though
@@ -1190,9 +1221,8 @@ the local key can still do these, some of which reach another machine or somethi
   gate's or a routine's own script there is refused; these are not, for no program is the key's to name. A trigger
   runs only the words its manifest declares, all of which only read, with parameters held to their type and pattern,
   and a gate's call only what the manifest's blocked commands and flags and the routine's own access let run;
-- change how work is placed and checked: a project's gates (`project.set_gates`), how much agents ask first
-  (`workspace.set_asks_first`), roles, compartments and reach, where threads run, and rewinding a thread
-  with its files (`thread.rewind`).
+- change how work is placed: roles (but not what they ask first), compartments and reach, where threads run, and
+  rewinding a thread, with its files where they are on the hub's own machine (`thread.rewind`).
 
 Closing these is tracked work, not a promise that they are safe.
 
@@ -1238,7 +1268,9 @@ unconfined as the hub's user can still stop the hub, change its files, or use th
 is not listed here, such as starting work on a thread. An agent also reads what the local key sends it,
 so treat what is in such a thread as you would any text from outside. That agent still has the tools its
 thread has, reading files on your machines among them, and the local key can read the thread's transcript. To
-hold threads to the folders you name, set folder access to fine-grained.
+hold threads to the folders you name, set folder access to fine-grained. Even then, a thread the local key starts
+can read and write the `folder` that `thread.create` names for it to run in, whichever that is. The `paths` it
+names there give the thread nothing.
 
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app

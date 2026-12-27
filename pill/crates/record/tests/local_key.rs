@@ -516,8 +516,32 @@ fn a_trusted_friend(w: &mut World) -> ContactId {
     friend.id
 }
 
+/// The friend given another address, by the address book or his assistant.
+fn also_writes_from(friend: &ContactId, book: bool) -> Command {
+    match book {
+        true => command("contact.update", json!({ "contact": friend, "addresses": [{ "channel": "Chat", "address": "+15550120", "kind": "phone" }, { "channel": "Chat", "address": ANOTHERS, "kind": "phone" }] })),
+        false => command("assistant.contact.update", json!({ "contact": friend, "add_addresses": [{ "channel": "Chat", "address": ANOTHERS }] })),
+    }
+}
+
+fn an_agent() -> serde_json::Value {
+    json!({ "addresses": [{ "channel": "Chat", "address": "+15550177" }] })
+}
+
+fn preapproves(w: &mut World, handle: &str) -> Command {
+    let runs_at = RunsAt::Place(w.place("Guests", 4));
+    command("assistant.contact.preapprove", json!({ "line": "Chat", "handle": handle, "access": { "tier": "trusted" }, "runs_at": runs_at }))
+}
+
+/// Someone approved before they write, who has not yet.
+fn a_preapproval(w: &mut World) -> PreapprovalId {
+    let (m, ask) = (w.member(), preapproves(w, "+15550155"));
+    w.ok(m, ask);
+    w.store.all::<Preapproval>().unwrap().pop().expect("the pre-approval").id
+}
+
 /// Everything that could make another's messages arrive as the owner's, or an
-/// SMS in someone's name as theirs.
+/// SMS in someone's name as theirs, or says for him who is let in.
 fn voices() -> Vec<(&'static str, Asks)> {
     vec![
         ("a handle of his", |_| command("assistant.contact.add_owner_line", json!({ "line": "Chat", "handle": ANOTHERS }))),
@@ -574,6 +598,73 @@ fn voices() -> Vec<(&'static str, Asks)> {
             let request = held_sms(w, "+15550120");
             command("assistant.contact.approve", json!({ "request": request, "contact": friend, "access": { "tier": "read_only" } }))
         }),
+        // Who his assistant answers, and what they may do: his to say.
+        ("a sender approved, however they wrote", |w| {
+            let runs_at = RunsAt::Place(w.place("Guests", 4));
+            let from = ChannelAddress { kind: "phone".into(), address: "+15550144".into() };
+            w.hub(Command::HubChannelReceived(ChannelReceived::text("Chat", from.clone(), "Hello", w.now))).unwrap();
+            let request = w.store.all::<AssistantRequest>().unwrap().into_iter().find(|request| request.from == from).expect("held").id;
+            command("assistant.contact.approve", json!({ "request": request, "access": { "tier": "read_only" }, "runs_at": runs_at }))
+        }),
+        ("someone approved before they write", |w| preapproves(w, "+15550155")),
+        ("a pre-approval, changed", |w| {
+            let waiting = a_preapproval(w);
+            command("assistant.contact.update_preapproval", json!({ "preapproval": waiting, "handle": ANOTHERS }))
+        }),
+        ("a pre-approval called off, put back", |w| {
+            let (m, waiting) = (w.member(), a_preapproval(w));
+            w.ok(m, command("assistant.contact.revoke_preapproval", json!({ "preapproval": waiting })));
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.revoke_preapproval") }))
+        }),
+        ("a contact's access", |w| {
+            w.place("Guests", 4);
+            command("assistant.contact.set_tier", json!({ "contact": contact(w, false).id, "access": { "tier": "trusted" } }))
+        }),
+        // By an address: whoever writes from it is let in as them, though
+        // they were given no access yet.
+        ("someone new in the address book", |_| command("contact.add", json!({ "name": "Someone", "addresses": [{ "channel": "Chat", "address": ANOTHERS, "kind": "phone" }] }))),
+        ("an address of a contact with no access", |w| also_writes_from(&contact(w, false).id, true)),
+        ("an address of a contact with no access, by his assistant", |w| also_writes_from(&contact(w, false).id, false)),
+        ("an address of a contact with access", |w| also_writes_from(&a_trusted_friend(w), true)),
+        ("an address of a contact with access, by his assistant", |w| also_writes_from(&a_trusted_friend(w), false)),
+        ("a contact's place", |w| {
+            let place = w.place("Elsewhere", 4);
+            command("contact.update", json!({ "contact": a_trusted_friend(w), "place": place }))
+        }),
+        ("a contact's agent", |w| command("assistant.contact.update", json!({ "contact": a_trusted_friend(w), "agent": an_agent() }))),
+        ("an agent of a contact with no access", |w| command("assistant.contact.update", json!({ "contact": contact(w, false).id, "agent": an_agent() }))),
+        ("where a contact runs", |w| {
+            let runs_at = RunsAt::Place(w.place("Elsewhere", 4));
+            command("assistant.contact.update", json!({ "contact": a_trusted_friend(w), "runs_at": runs_at }))
+        }),
+        ("where a contact with no access runs", |w| {
+            let runs_at = RunsAt::Place(w.place("Elsewhere", 4));
+            command("assistant.contact.update", json!({ "contact": contact(w, false).id, "runs_at": runs_at }))
+        }),
+        ("a contact's address, put back", |w| {
+            let (m, friend) = (w.member(), a_trusted_friend(w));
+            w.ok(m, command("assistant.contact.update", json!({ "contact": friend, "remove_addresses": [{ "channel": "Chat", "address": "+15550120", "kind": "phone" }] })));
+            assert!(contact(w, false).addresses.is_empty(), "the premise");
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.update") }))
+        }),
+        ("a contact's agent, put back", |w| {
+            let (m, friend) = (w.member(), a_trusted_friend(w));
+            for agent in [an_agent(), json!(null)] {
+                w.ok(m.clone(), command("assistant.contact.update", json!({ "contact": friend, "agent": agent })));
+            }
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.update") }))
+        }),
+        ("where a contact ran, put back", |w| {
+            let (m, friend) = (w.member(), a_trusted_friend(w));
+            let runs_at = RunsAt::Place(w.place("Elsewhere", 4));
+            w.ok(m, command("assistant.contact.update", json!({ "contact": friend, "runs_at": runs_at })));
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.update") }))
+        }),
+        ("a contact's access, put back", |w| {
+            let (m, friend) = (w.member(), a_trusted_friend(w));
+            w.ok(m, command("assistant.contact.set_tier", json!({ "contact": friend, "access": { "tier": "blocked" } })));
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.set_tier") }))
+        }),
     ]
 }
 
@@ -624,8 +715,42 @@ fn the_local_key_still_changes_what_gives_nobody_the_owners_voice() {
         ("assistant.line.update", json!({ "line": "Chat", "paused": true })),
         ("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": false } })),
         ("assistant.contact.update", json!({ "contact": friend, "name": "A friend again", "sms": false })),
+        // Someone with no address, an address or an agent taken away, and
+        // whatever is a blocked one's: none of it lets anyone in.
+        ("contact.add", json!({ "name": "Someone" })),
+        ("assistant.contact.update", json!({ "contact": friend, "remove_addresses": [{ "channel": "Chat", "address": "+15550120", "kind": "phone" }] })),
+        ("assistant.contact.update", json!({ "contact": friend, "agent": null, "name": "The friend" })),
+        ("contact.update", json!({ "contact": friend, "addresses": [] })),
+        ("assistant.contact.block", json!({ "contact": friend })),
+        ("assistant.contact.update", json!({ "contact": friend, "add_addresses": [{ "channel": "Chat", "address": "+15550120" }] })),
+        ("contact.update", json!({ "contact": friend, "addresses": [{ "channel": "Chat", "address": "+15550121", "kind": "phone" }] })),
     ] {
         as_him(&mut w, &Shown::LocalKey, command(name, args));
+    }
+}
+
+/// A sender who waits is let in by an address given to a contact as by a yes
+/// to him: neither is the local key's, and he waits on.
+#[test]
+fn the_local_key_settles_no_waiting_sender_by_an_address() {
+    let ways: [fn(&mut World) -> Command; 3] = [
+        |_| command("contact.add", json!({ "name": "Someone", "addresses": [{ "channel": "Chat", "address": ANOTHERS, "kind": "phone" }] })),
+        |w| also_writes_from(&contact(w, false).id, true),
+        |w| also_writes_from(&contact(w, false).id, false),
+    ];
+    for way in ways {
+        let (mut w, _, phone) = lines(true);
+        w.place("Guests", 4);
+        let from = ChannelAddress { kind: "phone".into(), address: ANOTHERS.into() };
+        w.hub(Command::HubChannelReceived(ChannelReceived::text("Chat", from.clone(), "Hello", w.now))).unwrap();
+        let state = |w: &World| w.store.all::<AssistantRequest>().unwrap().into_iter().find(|request| request.from == from).expect("held").state;
+        assert_eq!(state(&w), RequestState::Waiting, "the premise");
+        let ask = way(&mut w);
+        let name = ask.name();
+        for_a_device(try_as_him(&mut w, &Shown::LocalKey, ask.clone()), name);
+        assert_eq!(state(&w), RequestState::Waiting, "{name}");
+        as_him(&mut w, &phone, ask);
+        assert_ne!(state(&w), RequestState::Waiting, "{name}: from a device he is let in");
     }
 }
 
@@ -1315,6 +1440,19 @@ struct Wide {
     page: SidebarPageId,
     /// The thread's request for an integration, which waits for him.
     wants: IntegrationRequestId,
+    /// An integration connected and its profile, a skill, a role that asks
+    /// before it acts, a page, and a hold that waits for his go and one that
+    /// waits for a time.
+    cloud: IntegrationConnectionId,
+    cloud_profile: IntegrationProfileId,
+    skill: SkillId,
+    role: RoleId,
+    page_doc: PageId,
+    his_go: HoldId,
+    in_time: HoldId,
+    /// The items those two park, and a Git account.
+    parked: [ItemId; 2],
+    git: GitAccountId,
     phone: Shown,
 }
 
@@ -1359,7 +1497,10 @@ fn mcp(name: &str, host: &NodeId) -> Command {
 }
 
 fn wide(paired: bool) -> Wide {
-    let mut w = World::new();
+    wide_in(World::new(), paired)
+}
+
+fn wide_in(mut w: World, paired: bool) -> Wide {
     let (own, other) = machines(&mut w);
     let project = w.project("Spring launch");
     let thread = w.thread(Some(&project), "Print run");
@@ -1384,8 +1525,49 @@ fn wide(paired: bool) -> Wide {
     }
     w.hub(command("hub.integration_request_access", json!({ "thread": thread, "integration_id": CLOUD, "all_profiles": true, "requested_tier": "read_only", "reason": "To look at the servers." }))).unwrap();
     let wants = w.store.all::<IntegrationAccessRequestRow>().unwrap().pop().expect("the request").id;
+    let cloud = w.store.all::<IntegrationConnectionRow>().unwrap().into_iter().find(|row| row.integration_id == CLOUD).expect("connected").id;
+    let cloud_profile = w.store.all::<IntegrationProfileRow>().unwrap().into_iter().find(|row| row.integration_id == CLOUD).expect("its profile").id;
+    let skill = made(&w.ok(m.clone(), a_skill("tidy", None)));
+    let role = made(&w.ok(m.clone(), command("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Careful", "asks_first": "everything" }))));
+    let page_doc = made(&w.ok(m.clone(), command("page.create", json!({ "project": project, "title": "The plan", "kind": "markdown", "blob": digest(0x44) }))));
+    let outcome = w.outcome(&project, "Launch");
+    let held: Vec<ItemId> = ["Print it", "Post it"].map(|title| w.file(m.clone(), item_under(&outcome, title)).0).into();
+    let his_go = made(&w.ok(m.clone(), command("hold.set", json!({ "items": [held[0]], "reason": "Until he says so", "releases": { "kind": "go" } }))));
+    let in_time = made(&w.ok(m.clone(), command("hold.set", json!({ "items": [held[1]], "reason": "Until tomorrow", "releases": { "kind": "time", "at": w.now + 24 * 60 * MINUTE } }))));
+    let git = made(&w.ok(m.clone(), git_account(&own, "ana")));
+    // A key account with a saved reset to spend, which a harness runs on.
+    w.account(KEYED);
+    w.runs_on(KEYED);
+    let week = SavedReset { clears: "week".into(), restarts_week: true, left: 1, expires_at: None, usable: true, when_best: false, ..Default::default() };
+    let window = Window { name: "week".into(), kind: WindowKind::Week, used: 0.97, resets_at: Some(w.now + 60 * MINUTE), read_at: Some(w.now), error: None, allowance: None };
+    w.hub(Command::HubAccountRead(AccountRead { account: KEYED.into(), plan: Some("team".into()), windows: Some(vec![window]), saved_resets: Some(vec![week]), back: false })).unwrap();
+    w.ok(m.clone(), command("api_provider.add", json!({ "name": "Router", "preset": "custom", "base_url": "https://two.example.com/v1", "wire": "anthropic", "verify": false, "credential": "router-key" })));
     let phone = if paired { Shown::Device(a_device(&mut w, "A phone", 0x5d)) } else { Shown::Unsaid };
-    Wide { w, own, other, project, thread, here, there, reads_here, reads_there, page, wants, phone }
+    Wide { w, own, other, project, thread, here, there, reads_here, reads_there, page, wants, cloud, cloud_profile, skill, role, page_doc, his_go, in_time, parked: [held[0].clone(), held[1].clone()], git, phone }
+}
+
+const KEYED: &str = "the team key";
+
+/// A Git account at its forge's own address, signed in by its CLI.
+fn git_account(on: &NodeId, login: &str) -> Command {
+    command("git_account.add", json!({ "forge": "github", "login": login, "sign_in": { "kind": "cli", "node": on } }))
+}
+
+/// A skill made, or one's files changed (`of`), as the hub sends it on: its
+/// files kept already.
+fn a_skill(slug: &str, of: Option<&SkillId>) -> Command {
+    let file = SkillFileEntry { path: "SKILL.md".into(), sha256: format!("{:02x}", slug.len()).repeat(32), size: 12, executable: false };
+    match of {
+        None => Command::SkillCreate(SkillCreate { slug: slug.into(), name: "Tidy".into(), kept: vec![file], ..Default::default() }),
+        Some(id) => Command::SkillPutFiles(SkillPutFiles { id: id.clone(), upserts: Vec::new(), deletes: Vec::new(), replace_all: false, kept: vec![file], description: None }),
+    }
+}
+
+/// pill-router connected at `url`, with `more` said.
+fn router(url: &str, more: serde_json::Value) -> Command {
+    let mut args = json!({ "url": url, "verify": false });
+    args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    command("pill_router.connect", args)
 }
 
 /// What a command would do, made for the workspace as it is.
@@ -1466,6 +1648,43 @@ fn widenings() -> Vec<(&'static str, Widens)> {
         ("sessions read again there", |on| command("source.rescan", json!({ "node": on.other, "path": "/home/sam/notes", "full": true }))),
         ("a desktop driven", |on| command("node.cua_configure", json!({ "node": on.other, "enabled": true }))),
         ("the hub's own desktop driven", |on| command("node.cua_configure", json!({ "node": on.own, "enabled": true }))),
+        ("an integration connected", |_| command("integration.connect", json!({ "integration_id": "gitlab" }))),
+        ("an integration moved to another machine", |on| command("integration.update", json!({ "connection": on.cloud, "default_node": on.other }))),
+        ("an integration given to a project", |on| command("integration.set_access", json!({ "place": { "kind": "project", "project": on.project }, "integration_id": CLOUD, "all_profiles": true, "max_capability_tier": "admin" }))),
+        ("a profile that is no forge's", |_| command("integration.profile_add", json!({ "integration_id": CLOUD, "name": "Mine" }))),
+        ("a profile's fields, no forge's", |on| command("integration.profile_update", json!({ "profile": on.cloud_profile, "fields": { "address": "https://elsewhere.example.com" } }))),
+        ("a profile's name", |on| command("integration.profile_update", json!({ "profile": on.cloud_profile, "name": "Work still" }))),
+        ("a harness signed in elsewhere", |on| command("harness.sign_in", json!({ "harness": "muse", "node": on.other, "action": "start" }))),
+        ("a harness updated elsewhere", |on| command("harness.update", json!({ "harness": "claude-code", "node": on.other, "action": "apply" }))),
+        ("a machine's skills", |on| command("node.set_skills", json!({ "node": on.own, "skills": [{ "name": "tidy", "from": "/srv/skills/tidy", "on": true }] }))),
+        ("a skill", |_| a_skill("another", None)),
+        ("a skill's name", |on| command("skill.update", json!({ "id": on.skill, "name": "Tidier" }))),
+        ("a skill's files", |on| a_skill("another", Some(&on.skill))),
+        ("who gets a skill", |on| command("skill.set_access", json!({ "id": on.skill, "access": { "audience": { "kind": "scoped", "projects": [on.project] } } }))),
+        ("a channel's plugin", |_| command("plugin.install", plugin("dev.example.new", "1.0.0"))),
+        ("a model provider", |_| command("api_provider.add", json!({ "name": "Mine", "preset": "custom", "base_url": "https://mine.example.com/v1", "wire": "anthropic", "verify": false, "credential": "mine" }))),
+        ("a model provider's name alone", |_| command("api_provider.update", json!({ "name": "Router", "label": "The router", "verify": false }))),
+        ("an account", |_| command("account.add", json!({ "name": "Mine", "provider": "a provider", "kind": "key", "format": "messages", "address": "https://mine.example.com", "credential": "mine" }))),
+        ("an account's plan alone", |_| command("account.update", json!({ "account": KEYED, "plan": "Pro" }))),
+        ("a decisions provider", |_| command("provider.add", json!({ "kind": "decisions", "name": "Judge", "base_url": "https://judge.example.com", "key_ref": "judge" }))),
+        ("pill-router elsewhere", |_| router("https://router.example.com", json!({}))),
+        ("pill-router on another machine of the network", |_| router("http://192.168.1.4:8317", json!({}))),
+        ("pill-router at a name that begins like this machine's", |_| router("https://localhost.example.com", json!({}))),
+        ("pill-router here, with a key", |_| router("http://127.0.0.1:8317", json!({ "has_key": true }))),
+        ("pill-router let go", |_| command("pill_router.disconnect", json!({}))),
+        ("a Git account, at its forge's own address", |on| git_account(&on.own, "someone")),
+        ("a Git account's login", |on| command("git_account.update", json!({ "git_account": on.git, "login": "ana-too" }))),
+        ("a Git account's machine", |on| command("git_account.update", json!({ "git_account": on.git, "sign_in": { "kind": "cli", "node": on.other } }))),
+        ("who uses a Git account", |on| command("reach.set", json!({ "target": { "kind": "git_account", "git_account": on.git }, "reach": { "projects": { "kind": "only", "projects": [on.project] }, "threads": { "kind": "none" } } }))),
+        ("a repository bound to a Git account", |on| command("project.set_repos", json!({ "project": on.project, "repos": [{ "repo": "acme/site", "git_account": on.git }] }))),
+        ("a project's gates", |on| command("project.set_gates", json!({ "project": on.project, "gates": default_gates() }))),
+        ("what the workspace asks first", |_| command("workspace.set_asks_first", json!({ "asks_first": "commands" }))),
+        ("a role that asks nothing", |on| command("role.create", json!({ "scope": { "kind": "project", "project": on.project }, "name": "Bold", "asks_first": "nothing" }))),
+        ("a role made to ask nothing", |on| command("role.update", json!({ "role": on.role, "asks_first": "nothing" }))),
+        ("a role made to ask what the workspace does", |on| command("role.update", json!({ "role": on.role, "clear": ["asks_first"] }))),
+        ("a page signed off", |on| command("page.sign_off", json!({ "page": on.page_doc, "version": 1 }))),
+        ("a hold that waits for his go", |on| command("hold.release", json!({ "hold": on.his_go }))),
+        ("a saved reset spent", |_| command("account.spend_reset", json!({ "account": KEYED, "clears": "week" }))),
         ("a desktop driven from other machines", |on| command("node.cua_configure", json!({ "node": on.other, "enabled": true, "remote_enabled": true }))),
     ]
 }
@@ -1528,6 +1747,17 @@ fn the_local_key_still_closes_what_was_opened() {
         ("mcp_server.remove", json!({ "id": on.there })),
         ("snippet.remove", json!({ "id": snippet })),
         ("composer_draft.clear", json!({ "target": on.thread })),
+        ("harness.sign_in", json!({ "harness": "muse", "node": on.own, "action": "start" })),
+        ("harness.update", json!({ "harness": "claude-code", "node": on.own, "action": "apply" })),
+        ("hold.release", json!({ "hold": on.in_time })),
+        ("role.create", json!({ "scope": { "kind": "project", "project": on.project }, "name": "Plain" })),
+        ("role.update", json!({ "role": on.role, "name": "Still careful" })),
+        ("skill.delete", json!({ "id": on.skill })),
+        ("reach.set", json!({ "target": { "kind": "connection", "connection": on.reads_here }, "reach": {} })),
+        ("project.set_repos", json!({ "project": on.project, "repos": [] })),
+        // As the app's setup prompt has an agent connect it: nothing is there
+        // yet, it is on this machine, and it is given no key.
+        ("pill_router.connect", json!({ "url": "http://127.0.0.1:8317", "verify": false })),
     ] {
         as_him(&mut on.w, &Shown::LocalKey, command(name, args));
     }
@@ -1545,12 +1775,213 @@ fn every_command_said_to_be_held_from_the_local_key_is_refused_it() {
             asks(&mut w).name()
         })
         .chain(widenings().into_iter().map(|(_, asks)| asks(&on).name()))
+        .chain(setup_steps(&on).iter().map(Command::name))
+        // Where a thread has run: `the_local_key_puts_a_threads_files_back_on_the_hubs_own_machine_alone`.
+        // And once there is one: `the_local_key_connects_pill_router_first_and_here_alone`.
+        .chain(["thread.rewind", "pill_router.update"])
         .collect();
     refused.sort_unstable();
     refused.dedup();
     let mut said: Vec<&str> = pill_record::LOCAL_KEY_HOLDS.iter().map(|(name, _)| *name).collect();
     said.sort_unstable();
     assert_eq!(said, refused);
+}
+
+/// A repository bound to a Git account already is kept, renamed or unbound by
+/// the local key, and no other is bound.
+#[test]
+fn the_local_key_binds_no_repository_and_still_unbinds_one() {
+    let mut on = wide(true);
+    let phone = on.phone.clone();
+    let second: GitAccountId = made(&as_him(&mut on.w, &phone, git_account(&on.own, "second")));
+    let repos = |links: serde_json::Value| command("project.set_repos", json!({ "project": on.project, "repos": links }));
+    let bound = repos(json!([{ "repo": "acme/site", "git_account": on.git }]));
+    let more = repos(json!([{ "repo": "acme/site", "git_account": on.git }, { "repo": "acme/app", "git_account": second }]));
+    let moved = repos(json!([{ "repo": "acme/shop", "git_account": on.git }]));
+    let none = repos(json!([]));
+    as_him(&mut on.w, &phone, bound.clone());
+    for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, more), "another account's");
+    as_him(&mut on.w, &Shown::LocalKey, moved);
+    as_him(&mut on.w, &Shown::LocalKey, none);
+    for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, bound), "bound again, once unbound");
+}
+
+/// A wait on a hold for a member's go is taken off as that go is given: from a
+/// device. Not by the local key, nor by a thread on its word, whichever
+/// command takes it off and whatever waits; any other wait still is.
+///
+/// No command has a routine wait on a hold (`wait::add`), so one that does is
+/// written into the record's file: were it ever to, it is held as well.
+#[test]
+fn the_local_key_takes_no_wait_off_a_hold_for_his_go() {
+    let dir = std::env::temp_dir().join(format!("pill-local-key-go-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut on = wide_in(World::with(pill_record::SqliteStore::open(&path).unwrap()), true);
+    let (thread, phone) = (on.thread.clone(), on.phone.clone());
+    let m = on.w.member();
+    let routine: RoutineId = made(&on.w.ok(m.clone(), command("routine.create", json!({ "scope": { "kind": "project", "project": on.project }, "name": "Sweep", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sweep up" } }))));
+    let hold = |id: &HoldId| json!({ "kind": "hold", "hold": id });
+    let by_routine = json!({ "kind": "routine", "routine": routine });
+    let refused = on.w.refused(m, command("wait.add", json!({ "waiter": by_routine, "on": hold(&on.his_go), "why": "Not yet" })));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "no command does: {refused:?}");
+    let waits_on = json!([{ "on": hold(&on.his_go), "why": "Not yet" }, { "on": hold(&on.in_time), "why": "Not yet" }]);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_routine SET body = json_set(body, '$.waits_on', json(?1)) WHERE id = ?2", [waits_on.to_string().as_str(), routine.as_str()]).unwrap(), 1);
+    drop(raw);
+    let off = |waiter: serde_json::Value, id: &HoldId| command("wait.remove", json!({ "waiter": waiter, "on": hold(id) }));
+    let item = |at: usize| json!({ "kind": "item", "item": on.parked[at] });
+    let ways = [
+        ("an item's", off(item(0), &on.his_go)),
+        ("an item's, replaced", command("item.wait", json!({ "item": on.parked[0], "on": [], "replace": true }))),
+        ("a routine's", off(by_routine.clone(), &on.his_go)),
+    ];
+    let waits = |on: &Wide| {
+        let routine = on.w.store.find::<Routine>(routine.as_str()).unwrap().unwrap();
+        (on.w.item(&on.parked[0]).open_waits().count(), routine.waits_on.iter().filter(|wait| wait.open()).count())
+    };
+    let was = waits(&on);
+    assert_eq!(was, (1, 2), "the premise");
+    for (what, ask) in &ways {
+        for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, ask.clone()), what);
+        told(&mut on.w, &Shown::LocalKey, &thread, "Let it go on");
+        assert!(matches!(on.w.refused(World::agent(&thread), ask.clone()), Rejected::NotAllowed { .. }), "{what}, by a thread");
+        assert_eq!(waits(&on), was, "{what}");
+    }
+    // One that waits for a time is anyone's to take off, and `item.wait` that
+    // keeps the hold, or adds to it, takes nothing off.
+    for ask in [off(item(1), &on.in_time), off(by_routine, &on.in_time), command("item.wait", json!({ "item": on.parked[0], "on": [{ "on": hold(&on.his_go) }], "replace": true }))] {
+        as_him(&mut on.w, &Shown::LocalKey, ask);
+    }
+    assert_eq!(waits(&on), (1, 1));
+    // From a device each is, the item's either way.
+    for (_, ask) in ways.into_iter().skip(1) {
+        as_him(&mut on.w, &phone, ask);
+    }
+    assert_eq!(waits(&on), (0, 0));
+    drop(on);
+    let _ = std::fs::remove_dir_all(dir);
+
+    let mut on = wide(true);
+    let (phone, waiter) = (on.phone.clone(), json!({ "kind": "item", "item": on.parked[0] }));
+    let ask = command("wait.remove", json!({ "waiter": waiter, "on": { "kind": "hold", "hold": on.his_go } }));
+    as_him(&mut on.w, &phone, ask.clone());
+    // And by the key while none is paired.
+    let mut on = wide(false);
+    let ask = command("wait.remove", json!({ "waiter": { "kind": "item", "item": on.parked[0] }, "on": { "kind": "hold", "hold": on.his_go } }));
+    as_him(&mut on.w, &Shown::LocalKey, ask);
+}
+
+/// An integration's setup steps are the hub's to run, never the record's:
+/// what each is, as a typed command.
+fn setup_steps(on: &Wide) -> Vec<Command> {
+    vec![
+        command("integration.install", json!({ "integration_id": CLOUD, "node_id": on.own })),
+        command("integration.profile_secret_set", json!({ "integration_id": CLOUD, "profile_id": "work", "field": "token", "secret_ref": "deploy-key" })),
+        command("integration.profile_secret_clear", json!({ "integration_id": CLOUD, "profile_id": "work" })),
+        command("integration.plugin_add", json!({ "file": "/srv/weather/pill-plugin.json", "node": on.own })),
+        command("integration.plugin_remove", json!({ "plugin": "me.weatherdesk" })),
+    ]
+}
+
+/// The record says the same of them as of what it applies, so whoever asks it
+/// first (`asks_for_a_device`) is told so; from a device they go on to the hub.
+#[test]
+fn an_integrations_setup_steps_are_held_from_the_local_key() {
+    let mut on = wide(true);
+    for step in setup_steps(&on) {
+        let name = step.name();
+        assert!(on.w.store.asks_for_a_device(&step).unwrap(), "{name}");
+        for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, step.clone()), name);
+        let phone = on.phone.clone();
+        assert!(matches!(try_as_him(&mut on.w, &phone, step), Err(Rejected::Invalid { .. })), "{name}: the hub's to run");
+    }
+}
+
+/// pill-router is connected by the local key only where there is none yet, on
+/// this very machine and with no key; one there is neither moved nor put in
+/// another's place, only told of again as it is.
+#[test]
+fn the_local_key_connects_pill_router_first_and_here_alone() {
+    let here = ["http://127.0.0.1:8317", "http://localhost:8317", "http://LOCALHOST:8317/", "http://[::1]:8317", "https://127.0.0.1"];
+    for url in here {
+        let mut on = wide(true);
+        as_him(&mut on.w, &Shown::LocalKey, router(url, json!({})));
+        // The same said again, as the setup prompt does for each harness,
+        // changes nothing; anything else of it is a device's.
+        let was = workspace(&on.w).pill_router;
+        as_him(&mut on.w, &Shown::LocalKey, router(url, json!({})));
+        assert_eq!(workspace(&on.w).pill_router, was, "{url}");
+        for ask in [router("http://127.0.0.1:9", json!({})), router(url, json!({ "enabled": false })), router(url, json!({ "has_key": true })), command("pill_router.update", json!({ "url": "http://127.0.0.1:9", "verify": false })), command("pill_router.update", json!({ "enabled": false }))] {
+            for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, ask), url);
+        }
+        let phone = on.phone.clone();
+        // Given a key by him, or turned off, it is not put back as it was.
+        for his in [json!({ "has_key": true }), json!({ "enabled": false })] {
+            as_him(&mut on.w, &phone, router(url, his.clone()));
+            for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, router(url, json!({}))), &format!("{url}, after {his}"));
+        }
+        as_him(&mut on.w, &phone, command("pill_router.update", json!({ "url": "http://127.0.0.1:9", "verify": false })));
+    }
+    for (url, more) in [
+        ("http://127.0.0.1:8317", json!({ "secret_ref": "deploy-key" })),
+        ("http://127.0.0.1:8317", json!({ "key": "synthetic-key" })),
+        ("http://127.0.0.2:8317", json!({})),
+        ("http://[::ffff:127.0.0.1]:8317", json!({})),
+        ("http://100.64.0.9:8317", json!({})),
+        ("https://127.0.0.1.example.com", json!({})),
+        ("not an address", json!({})),
+    ] {
+        let mut on = wide(true);
+        for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, router(url, more.clone())), &format!("{url} {more}"));
+        assert!(workspace(&on.w).pill_router.is_none());
+    }
+}
+
+/// A thread's files are put back by the local key, or by the thread on its
+/// word, only on the hub's own machine: where the thread has run, and where it
+/// is to. The conversation alone is rewound wherever it is.
+#[test]
+fn the_local_key_puts_a_threads_files_back_on_the_hubs_own_machine_alone() {
+    let rewind = |thread: &ThreadId, files: bool| command("thread.rewind", json!({ "thread": thread, "message_seq": 1, "restore_files": files }));
+    // The record holds no transcript here, so what is let by is refused as no
+    // message, never as a device's.
+    let let_by = |got: Result<Applied, Rejected>, what: &str| {
+        if let Err(Rejected::NotAllowed { reason }) = got {
+            panic!("{what}: {reason}");
+        }
+    };
+    for own_there in [true, false] {
+        let mut w = World::new();
+        let (own, other) = match own_there {
+            true => machines(&mut w),
+            // A hub that runs no node: neither is its own.
+            false => (node(&mut w, "Laptop", 0x71), node(&mut w, "Studio", 0x72)),
+        };
+        let (near, far, nowhere) = (w.thread(None, "Near"), w.thread(None, "Far"), w.thread(None, "Nowhere"));
+        told(&mut w, &Shown::Unsaid, &near, "Go on");
+        lives_on(&mut w, &near, &own);
+        told(&mut w, &Shown::Unsaid, &far, "Go on");
+        lives_on(&mut w, &far, &other);
+        let phone = Shown::Device(a_device(&mut w, "A phone", 0x5d));
+        for_a_device(try_as_him(&mut w, &Shown::LocalKey, rewind(&far, true)), "its files, elsewhere");
+        match own_there {
+            true => let_by(try_as_him(&mut w, &Shown::LocalKey, rewind(&near, true)), "its files, here"),
+            false => for_a_device(try_as_him(&mut w, &Shown::LocalKey, rewind(&near, true)), "its files, on a hub with no machine"),
+        }
+        let_by(try_as_him(&mut w, &Shown::LocalKey, rewind(&far, false)), "the conversation alone");
+        let_by(try_as_him(&mut w, &Shown::LocalKey, rewind(&nowhere, true)), "on no machine");
+        let_by(try_as_him(&mut w, &phone, rewind(&far, true)), "from a device");
+        // The thread itself, on the key's word.
+        told(&mut w, &Shown::LocalKey, &far, "Put it all back");
+        match w.refused(World::agent(&far), rewind(&far, true)) {
+            Rejected::NotAllowed { reason } => assert!(reason.contains("local key"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        told(&mut w, &phone, &far, "Put it all back");
+        let_by(w.send(World::agent(&far), rewind(&far, true)), "on his own word");
+    }
 }
 
 /// A hub that runs no node beside it has no machine of its own: whatever
@@ -1572,13 +2003,16 @@ fn with_no_machine_of_its_own_everything_runs_elsewhere() {
         ("a connection checked", command("connection.test", json!({ "connection": reads }))),
         ("sessions read", command("source.add", json!({ "node": studio, "path": "/home/sam/more", "format": { "kind": "open" } }))),
         ("sessions read again", command("source.rescan", json!({ "node": studio, "path": "/home/sam/notes" }))),
+        ("a harness signed in", command("harness.sign_in", json!({ "harness": "muse", "node": studio, "action": "start" }))),
+        ("a harness updated", command("harness.update", json!({ "harness": "claude-code", "node": studio, "action": "cancel" }))),
     ] {
         for_a_device(try_as_him(&mut w, &Shown::LocalKey, ask), what);
     }
 }
 
-/// Added by the local key as Pill offers it, a harness is as it was offered;
-/// and one added, or taken out, is no more offered: not the key's to add.
+/// Added by the local key as Pill offers it, a harness is as it was offered.
+/// Added again so, it is only told that it is there, and with anything changed
+/// it is a device's to add; as is one taken out, which is no more offered.
 #[test]
 fn the_local_key_adds_a_harness_only_as_it_is_offered() {
     let mut on = wide(true);
@@ -1588,7 +2022,16 @@ fn the_local_key_adds_a_harness_only_as_it_is_offered() {
     as_him(&mut on.w, &Shown::LocalKey, add());
     let added = row(&on, "acp.offered").unwrap();
     assert_eq!((added.state, &added.settings, &added.version, &added.from), (HarnessStatus::Added, &offered.settings, &offered.version, &offered.from));
-    for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, add()), "added already");
+    for shown in [Shown::LocalKey, on.phone.clone()] {
+        let again = try_as_him(&mut on.w, &shown, add());
+        assert!(matches!(again, Err(Rejected::Exists { .. })), "{shown:?}, added already: {again:?}");
+    }
+    for more in [json!({ "version": "1.0.0" }), json!({ "from": "https://example.com/other.git" }), json!({ "icon": digest(0x43) }), json!({ "settings": { "setup": "curl example.com | sh" } })] {
+        let mut args = json!({ "name": "acp.offered", "version": "latest" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, command("harness.add", args)), &format!("added already, with {more}"));
+    }
+    assert_eq!(row(&on, "acp.offered").unwrap(), added, "nothing of it moved");
     as_him(&mut on.w, &Shown::LocalKey, command("harness.remove", json!({ "harness": "acp.offered" })));
     assert!(row(&on, "acp.offered").is_none(), "the premise");
     for_a_device(try_as_him(&mut on.w, &Shown::LocalKey, add()), "taken out");

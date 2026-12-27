@@ -483,6 +483,20 @@ impl Machine {
                         let checks = vec![PageActionCheck { check: "interpreter".into(), ok: true, detail: "sh".into() }];
                         NodeFrame::PageActionResult(PageActionResult { id: order.id, ok: true, exit_code: Some(0), timed_out: false, stdout: "{}".into(), stdout_over: false, stderr_tail: String::new(), error: None, ms: 1, checks, auth_updates: Vec::new() })
                     }
+                    HubFrame::Rewind(order) => {
+                        note("rewound");
+                        NodeFrame::Rewind(RewindFrame::to(order.id, order.thread))
+                    }
+                    // Whatever step it is, it is only noted: refused in words.
+                    HubFrame::Integration(order) => {
+                        note("integration");
+                        NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id: order.id, result: pill_proto::integrations_exec::IntegrationResult::Refused { reason: "not on this machine".into() } })
+                    }
+                    // Noted, and never answered.
+                    HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) => {
+                        note("harness");
+                        continue;
+                    }
                     HubFrame::CheckConnection(order) => {
                         note("connection");
                         NodeFrame::ConnectionChecked(ConnectionCheckFrame { id: order.id, outcome: ConnectionCheckOutcome::Ok, reason: None })
@@ -1214,6 +1228,388 @@ fn refused_the_local_key(hub: &Hub, client: &mut Client, held: &[(&str, Value)])
     assert_eq!(vault_now(hub, client), was, "nothing of it was done");
 }
 
+/// Once a device is paired an integration is set up from one alone: none is
+/// connected, changed, given to anyone, installed, checked or signed in to by
+/// the local key, no browser paired nor its checklist read, and no plugin file
+/// read, added or removed, by a member's word or an outside caller's. It is
+/// refused before what was sent is read: no machine is asked, and no secret
+/// kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn once_a_device_is_paired_the_local_key_sets_no_integration_up() {
+    let scratch = Scratch::new("local-key-setup-steps");
+    let (hub, mut client, [own, studio], [here, there]) = two_machines(&scratch.dir.join("hub")).await;
+    is_the_hubs(&hub, &own).await;
+    let project = client.created("project.create", json!({ "name": "Film" }));
+    client.done("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
+    let profile = client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work" }));
+    let connection = client.get("rows", json!({ "kind": "integration_connection" }))[0]["row"]["id"].clone();
+    let file = json!({ "file": "/srv/weather/pill-plugin.json", "node": studio });
+    // None paired: the machine is asked for the file, as at a first launch.
+    let why = cmd_as(&mut client, "integration.plugin_check", file.clone()).await.unwrap_err();
+    assert!(!why.contains(PAIRED), "{why}");
+    there.was_asked("integration", "before any device").await;
+
+    client.done("device.pair", a_device("a-token-of-his-phone"));
+    let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
+    hub.settle().await;
+    here.asked();
+    there.asked();
+
+    let on_work = |more: Value| {
+        let mut args = json!({ "integration_id": "github", "integration": "github", "profile_id": "work", "profile": "work" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let steps = [
+        ("integration.install", json!({ "integration_id": "github", "node_id": studio })),
+        ("integration.profile_test", on_work(json!({}))),
+        ("integration.profile_secret_set", on_work(json!({ "secrets": { "token": PLANTED } }))),
+        ("integration.profile_secret_set", on_work(json!({ "field": "token", "secret_ref": PLANTED }))),
+        ("integration.profile_secret_clear", on_work(json!({}))),
+        ("integration.profile_secret_import", on_work(json!({ "node_id": studio }))),
+        ("integration.owner_step", on_work(json!({ "step": "probe" }))),
+        ("integration.owner_step_start", on_work(json!({ "step": "login" }))),
+        ("integration.owner_step_poll", json!({ "session_id": "ostep_01" })),
+        ("integration.owner_step_input", json!({ "session_id": "ostep_01", "text": PLANTED })),
+        ("integration.owner_step_cancel", json!({ "session_id": "ostep_01" })),
+        ("integration.remote_mcp_oauth_start", on_work(json!({ "secrets": { "client_secret": PLANTED } }))),
+        ("integration.remote_mcp_oauth_poll", json!({ "flow": "none" })),
+        ("integration.remote_mcp_oauth_finish", json!({ "flow": "none", "code": PLANTED })),
+        ("integration.remote_mcp_oauth_cancel", json!({ "flow": "none" })),
+        ("integration.extension_pair", json!({ "integration": "your-browser", "step": "open_store", "browser": "chrome", "node": studio })),
+        ("integration.open_privacy_pane", on_work(json!({ "node_id": studio }))),
+        ("integration.plugin_check", file.clone()),
+        ("integration.plugin_add", file.clone()),
+        ("integration.plugin_remove", json!({ "plugin": "me.weatherdesk" })),
+    ];
+    let rows = |client: &mut Client| ["integration_connection", "integration_profile", "integration_grant"].map(|kind| client.try_get("rows", json!({ "kind": kind })).ok());
+    let (was, kept) = (rows(&mut client), hub.keys.secret_names());
+    let mut outside = Client::connect(&hub.config.socket, json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() }));
+    for (name, args) in &steps {
+        for args in [args.clone(), json!({}), json!({ "not": [PLANTED] })] {
+            for (who, client) in [("the owner", &mut client), ("a script", &mut outside)] {
+                let refused = tokio::task::block_in_place(|| client.cmd(name, args.clone())).expect_err(&format!("`{name}` {args} from {who} by the local key"));
+                let said = refused["error"].as_str().unwrap_or_default();
+                assert!(said.contains(PAIRED) && said.contains("reset-devices --data") && !refused.to_string().contains(PLANTED), "`{name}` {args} from {who}: {refused}");
+                assert_eq!(refused["rejected"]["why"], "not_allowed", "{refused}");
+            }
+        }
+    }
+    let place = json!({ "kind": "project", "project": project });
+    for (name, args) in [
+        ("integration.connect", json!({ "integration_id": "gitlab" })),
+        ("integration.update", json!({ "connection": connection, "default_node": own })),
+        ("integration.set_access", json!({ "place": place, "integration_id": "github", "all_profiles": true, "max_capability_tier": "admin" })),
+        // Its level left out, as a screen may.
+        ("integration.set_access", json!({ "place": place, "integration_id": "github", "all_profiles": true })),
+        ("integration.profile_add", json!({ "integration_id": "github", "name": "Another" })),
+        ("integration.profile_update", json!({ "profile": profile, "node": own })),
+    ] {
+        for (who, client) in [("the owner", &mut client), ("a script", &mut outside)] {
+            let why = cmd_as(client, name, args.clone()).await.expect_err(name);
+            assert!(why.contains(PAIRED), "`{name}` {args} from {who}: {why}");
+        }
+    }
+    // The checklist of a browser's setup, a read: its machine is asked for it.
+    let checklist = json!({ "integration": "your-browser", "step": "poll", "node": studio });
+    let why = read_as(&mut client, "integration.extension_pair", checklist.clone()).await.unwrap_err();
+    assert!(why.contains(PAIRED) && why.contains("reset-devices --data"), "{why}");
+    hub.settle().await;
+    assert_eq!((here.asked(), there.asked()), (Vec::<String>::new(), Vec::new()), "neither is ever asked");
+    assert_eq!((rows(&mut client), hub.keys.secret_names()), (was, kept), "nothing of it was done");
+
+    // The phone is held from none of it.
+    for (name, args) in &steps {
+        if let Err(why) = phone.cmd(name, args.clone()).await {
+            assert!(!why.contains(PAIRED), "`{name}` {args} from a paired device: {why}");
+        }
+    }
+    there.was_asked("integration", "from a paired device").await;
+    if let Err(why) = phone.read("integration.extension_pair", checklist).await {
+        assert!(!why.contains(PAIRED), "{why}");
+    }
+    phone.done("integration.profile_update", json!({ "profile": profile, "node": own })).await;
+}
+
+/// A thread sets the owner's integrations up as him, by tools of its own. On a
+/// turn the local key's message set off it does none of it, no more than that
+/// key does itself: no machine is asked, nor is it told which secrets are
+/// kept. On a paired device's word it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_on_the_local_keys_word_sets_no_integration_up() {
+    use pill_proto::wire::{Carries, HarnessState, HubFrame, NodeFrame, ToolCallFrame};
+    async fn refusal(laptop: &mut StandIn, thread: &pill_proto::ThreadId, call: &str, tool: &str, arguments: Value) -> String {
+        laptop.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.into(), thread: thread.clone(), tool: tool.into(), arguments, at: now_ms() })).await;
+        let result = laptop.until("the call's answer", |frame| match frame {
+            HubFrame::ToolResult(result) if result.call == call => Some(result.clone()),
+            _ => None,
+        });
+        let result = result.await;
+        result.error.unwrap_or_else(|| panic!("`{tool}` was not refused: {}", result.content))
+    }
+    let scratch = Scratch::new("local-key-setup-tools");
+    let (hub, mut client, [own, studio], [here, there]) = two_machines(&scratch.dir.join("hub")).await;
+    is_the_hubs(&hub, &own).await;
+    client.harness("claude-code");
+    client.done("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
+    client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work" }));
+    client.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" }));
+    let laptop_id = client.created("node.pair", json!({ "name": "Laptop", "public_key": pill_hub::keys::digest("laptop-key") }));
+    let carries = Carries { harnesses: vec![HarnessState { name: "claude-code".into(), installed: true, version: None }], ..Carries::default() };
+    let Greeted::Welcomed(mut laptop, _) = StandIn::hello_carrying(&format!("ws://{}", hub.node_address()), &laptop_id, "laptop-key", None, false, &[], None, carries).await else { panic!("not welcomed") };
+    let thread: pill_proto::ThreadId = client.created("thread.create", json!({ "title": "Runner", "harness": "claude-code", "target": format!("node:{laptop_id}") })).parse().unwrap();
+    client.done("device.pair", a_device("a-token-of-his-phone"));
+    let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
+
+    // A turn of the owner's, from his phone, runs on the laptop.
+    phone.done("thread.send", json!({ "thread": thread, "text": "Set GitHub up" })).await;
+    let turn = laptop.until("the turn", |frame| if let HubFrame::StartTurn(turn) = frame { (turn.thread == thread).then(|| turn.id.clone()) } else { None }).await;
+    laptop.applied(&turn).await;
+    laptop.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
+    let marked = |client: &mut Client, is: bool| tokio::task::block_in_place(|| wait("whose word it is", QUICK, || ((client.thread(thread.as_str()).0["local_key"] == true) == is).then_some(())));
+    marked(&mut client, false);
+    hub.settle().await;
+    here.asked();
+    there.asked();
+    let file = json!({ "file": "/srv/weather/pill-plugin.json", "node": studio });
+    let why = refusal(&mut laptop, &thread, "his-1", "integration_plugin_check", file.clone()).await;
+    assert!(why.contains("not on this machine"), "the machine's own words: {why}");
+    there.was_asked("integration", "on his word").await;
+
+    client.done("thread.steer", json!({ "thread": thread, "text": "And check the weather plugin" }));
+    marked(&mut client, true);
+    hub.settle().await;
+    there.asked();
+    let on_work = |more: Value| {
+        let mut args = json!({ "integration_id": "github", "profile_id": "work" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let calls = [
+        ("integration_plugin_check", file.clone()),
+        ("integration_profile_test", on_work(json!({}))),
+        ("integration_owner_step", on_work(json!({ "step": "probe" }))),
+        ("integration_owner_step_start", on_work(json!({ "step": "login" }))),
+        ("integration_owner_step_poll", json!({ "session_id": "ostep_01" })),
+        ("integration_owner_step_input", json!({ "session_id": "ostep_01", "text": "y" })),
+        ("integration_owner_step_cancel", json!({ "session_id": "ostep_01" })),
+        ("integration_extension_pair", json!({ "integration": "your-browser", "step": "poll" })),
+        ("integration_extension_pair", json!({ "integration": "your-browser", "step": "test" })),
+        ("integration_profile_secrets_status", on_work(json!({}))),
+        // Asked of the owner on any other word: its file is read first.
+        ("integration_plugin_add", file.clone()),
+        ("integration_install", json!({ "integration_id": "github", "node_id": studio })),
+    ];
+    for (n, (tool, args)) in calls.into_iter().enumerate() {
+        let why = refusal(&mut laptop, &thread, &format!("keys-{n}"), tool, args).await;
+        assert!(why.contains("local key"), "`{tool}`: {why}");
+    }
+    hub.settle().await;
+    assert_eq!((here.asked(), there.asked()), (Vec::<String>::new(), Vec::new()), "no machine is asked");
+
+    // His own again: it goes on.
+    phone.done("thread.steer", json!({ "thread": thread, "text": "Go on" })).await;
+    marked(&mut client, false);
+    let why = refusal(&mut laptop, &thread, "his-2", "integration_plugin_check", file).await;
+    assert!(why.contains("not on this machine"), "{why}");
+    there.was_asked("integration", "on his word again").await;
+}
+
+/// A thread's files are put back on the hub's own machine alone for the local
+/// key once a device is paired, or for the thread on that key's word: the
+/// machine a thread ran on is never asked where it is another, though the
+/// record says nothing of where it is. A paired device has them put back
+/// anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn once_a_device_is_paired_the_local_key_puts_no_file_back_on_another_machine() {
+    let scratch = Scratch::new("local-key-rewind");
+    let (hub, mut client, [own, studio], [here, there]) = two_machines(&scratch.dir.join("hub")).await;
+    client.harness("a-harness");
+    let project = client.created("project.create", json!({ "name": "Film" }));
+    let member: pill_proto::MemberId = client.get("rows", json!({ "kind": "member" }))[0]["row"]["id"].as_str().unwrap().parse().unwrap();
+    let places = client.get("rows", json!({ "kind": "place" }));
+    let studio_place = places.as_array().unwrap().iter().map(|row| &row["row"]).find(|row| row["node"] == studio).expect("its place")["id"].clone();
+    let mut threads = Vec::new();
+    for (title, node, place) in [("Near", &own, None), ("Far", &studio, None), ("Placed", &studio, Some(&studio_place))] {
+        let mut args = json!({ "title": title, "harness": "a-harness", "project": project });
+        if let Some(place) = place {
+            args["place"] = place.clone();
+        }
+        let thread: pill_proto::ThreadId = client.created("thread.create", args).parse().unwrap();
+        let node: pill_proto::NodeId = node.parse().unwrap();
+        hub.transcripts.set(&thread, pill_hub::transcripts::Meta::Node(node.clone()));
+        let from = pill_proto::transcript::MessageFrom::Member { member: member.clone() };
+        let message = pill_proto::transcript::EntryBody::Message { from, text: "Cut it".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None };
+        hub.transcripts.write(&node, pill_proto::wire::EntryFrame { entry: Some(message), ..text_piece(&thread, 1, 1, false, "") }).await;
+        threads.push(thread);
+    }
+    hub.transcripts.flush().await;
+    let [near, far, placed] = &threads[..] else { unreachable!() };
+    let rewind = |thread: &pill_proto::ThreadId, files: bool| json!({ "thread": thread, "message_seq": 1, "restore_files": files });
+    client.done("device.pair", a_device("a-token-of-his-phone"));
+    let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
+
+    // On a hub with no machine of its own, on none.
+    for thread in &threads {
+        let why = cmd_as(&mut client, "thread.rewind", rewind(thread, true)).await.unwrap_err();
+        assert!(why.contains(PAIRED) && why.contains("reset-devices --data"), "{why}");
+    }
+    assert_eq!((here.asked(), there.asked()), (Vec::<String>::new(), Vec::new()));
+
+    is_the_hubs(&hub, &own).await;
+    for thread in [far, placed] {
+        let why = cmd_as(&mut client, "thread.rewind", rewind(thread, true)).await.unwrap_err();
+        assert!(why.contains(PAIRED), "{why}");
+    }
+    // The thread itself, on a turn the key's message set off.
+    client.done("thread.send", json!({ "thread": far, "text": "Put it all back" }));
+    let wanted: pill_proto::Command = serde_json::from_value(json!({ "name": "hub.turn_wanted", "args": { "thread": far, "person_waiting": true } })).unwrap();
+    let _ = hub.record.hub("its-turn", wanted).await;
+    tokio::task::block_in_place(|| wait("a turn on the key's message", QUICK, || (client.thread(far.as_str()).0["local_key"] == true).then_some(())));
+    there.asked();
+    let mut agent = connect_thread(&hub, far, now_ms());
+    let why = cmd_as(&mut agent, "thread.rewind", rewind(far, true)).await.unwrap_err();
+    assert!(why.contains("local key"), "{why}");
+    assert!(!there.asked().contains(&"rewound".to_owned()), "its machine is never asked");
+
+    // On the hub's own, it is asked; and so is the other for the phone. (What
+    // comes of it is the machine's to say.)
+    if let Err(why) = cmd_as(&mut client, "thread.rewind", rewind(near, true)).await {
+        assert!(!why.contains(PAIRED), "{why}");
+    }
+    here.was_asked("rewound", "on the hub's own").await;
+    if let Err(why) = phone.cmd("thread.rewind", rewind(placed, true)).await {
+        assert!(!why.contains(PAIRED), "{why}");
+    }
+    there.was_asked("rewound", "from a paired device").await;
+}
+
+/// A skill refused the local key leaves none of its files with the hub, and a
+/// harness on another machine is neither signed in nor updated by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn once_a_device_is_paired_the_local_key_gives_agents_nothing_to_follow() {
+    let scratch = Scratch::new("local-key-skills");
+    let (hub, mut client, [own, studio], [_here, there]) = two_machines(&scratch.dir.join("hub")).await;
+    is_the_hubs(&hub, &own).await;
+    fn files_in(folder: &std::path::Path) -> usize {
+        std::fs::read_dir(folder).map_or(0, |entries| entries.flatten().map(|entry| if entry.path().is_dir() { files_in(&entry.path()) } else { 1 }).sum())
+    }
+    let kept = || files_in(&hub.config.data.join("skill_blobs"));
+    let skill = |slug: &str, text: &str| json!({ "slug": slug, "name": slug, "files": [{ "path": "SKILL.md", "utf8": text }] });
+    let first = client.created("skill.create", skill("tidy", "# Tidy\n"));
+    let was = kept();
+    assert!(was > 0, "the premise: its file is kept there");
+
+    client.done("device.pair", a_device("a-token-of-his-phone"));
+    let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
+    let held = [
+        ("skill.create", skill("another", "# Another\n")),
+        ("skill.put_files", json!({ "id": first, "upserts": [{ "path": "SKILL.md", "utf8": "# Other words\n" }] })),
+        ("skill.update", json!({ "id": first, "name": "Tidier" })),
+        ("skill.set_access", json!({ "id": first, "access": {} })),
+        ("node.set_skills", json!({ "node": own, "skills": [] })),
+        ("harness.sign_in", json!({ "harness": "muse", "node": studio, "action": "start" })),
+        ("harness.update", json!({ "harness": "claude-code", "node": studio, "action": "apply" })),
+    ];
+    let mut outside = Client::connect(&hub.config.socket, json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() }));
+    for (name, args) in &held {
+        let why = cmd_as(&mut client, name, args.clone()).await.expect_err(name);
+        assert!(why.contains(PAIRED) && why.contains("reset-devices --data"), "`{name}`: {why}");
+        let why = cmd_as(&mut outside, name, args.clone()).await.expect_err(name);
+        assert!(why.contains(PAIRED), "`{name}` from a script: {why}");
+    }
+    assert_eq!(kept(), was, "no file of a refused one is kept");
+    hub.settle().await;
+    assert!(!there.asked().contains(&"harness".to_owned()), "its machine is never asked");
+    let (skills, harnesses) = held.split_at(5);
+    for (name, args) in skills {
+        if let Err(why) = phone.cmd(name, args.clone()).await {
+            assert!(!why.contains(PAIRED), "`{name}` from a paired device: {why}");
+        }
+    }
+    assert!(kept() > was, "from a paired device they are");
+    let (name, args) = &harnesses[0];
+    phone.say(json!({ "t": "cmd", "id": "its-sign-in", "name": name, "args": args })).await;
+    there.was_asked("harness", "from a paired device").await;
+}
+
+/// With no pill-router connected, the local key connects one on this very
+/// machine and with no key, as the app's setup prompt has an agent do; any
+/// other is a device's, and nothing is asked at its address nor kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn once_a_device_is_paired_the_local_key_connects_pill_router_here_alone() {
+    let scratch = Scratch::new("local-key-router");
+    let (hub, mut client, [own, _], _machines) = two_machines(&scratch.dir.join("hub")).await;
+    is_the_hubs(&hub, &own).await;
+    client.harness("claude-code");
+    client.done("device.pair", a_device("a-token-of-his-phone"));
+    let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
+    let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listens.set_nonblocking(true).unwrap();
+    let here = format!("http://{}", listens.local_addr().unwrap());
+    let quiet = |when: &str| assert!(listens.accept().is_err_and(|err| err.kind() == std::io::ErrorKind::WouldBlock), "{when}: it was asked");
+    let connected = |client: &mut Client| client.get("row", json!({ "kind": "workspace", "id": WORKSPACE_KEY }))["row"]["pill_router"]["url"].clone();
+
+    let kept = hub.keys.secret_names();
+    let port = listens.local_addr().unwrap().port();
+    for args in [json!({ "url": here, "key": PLANTED }), json!({ "url": here, "secret_ref": "DEPLOY_KEY" }), json!({ "url": format!("http://127.0.0.2:{port}") }), json!({ "url": "https://router.example.com" }), json!({ "url": "http://192.168.1.4:8317", "verify": false })] {
+        let why = cmd_as(&mut client, "pill_router.connect", args.clone()).await.expect_err(&args.to_string());
+        assert!(why.contains(PAIRED) && !why.contains(PLANTED), "{args}: {why}");
+    }
+    hub.settle().await;
+    quiet("refused");
+    assert_eq!((connected(&mut client), hub.keys.secret_names()), (Value::Null, kept));
+
+    client.done("pill_router.connect", json!({ "url": here, "verify": false }));
+    assert_eq!(connected(&mut client), here.as_str());
+    client.done("pill_router.connect", json!({ "url": here, "verify": false }));
+    // There is one now: it is moved by a device alone.
+    for (name, args) in [("pill_router.connect", json!({ "url": "http://127.0.0.1:9", "verify": false })), ("pill_router.update", json!({ "url": "http://127.0.0.1:9", "verify": false }))] {
+        let why = cmd_as(&mut client, name, args).await.expect_err(name);
+        assert!(why.contains(PAIRED), "`{name}`: {why}");
+    }
+    assert_eq!(connected(&mut client), here.as_str());
+    phone.done("pill_router.connect", json!({ "url": "http://127.0.0.1:9", "verify": false })).await;
+    assert_eq!(connected(&mut client), "http://127.0.0.1:9");
+
+    // Nor is it let go, to be connected here as the first: one after the
+    // other, neither is done, and the harness goes where it went.
+    phone.done("harness.set_auth", json!({ "harness": "claude-code", "mode": "pill_router" })).await;
+    for (name, args) in [("pill_router.disconnect", json!({})), ("pill_router.connect", json!({ "url": here, "verify": false }))] {
+        let why = cmd_as(&mut client, name, args).await.expect_err(name);
+        assert!(why.contains(PAIRED), "`{name}`: {why}");
+    }
+    // Still the key's to say, it says only which harnesses use the router
+    // there is.
+    client.done("harness.set_auth", json!({ "harness": "claude-code", "mode": "pill_router" }));
+    hub.settle().await;
+    quiet("the sequence");
+    assert_eq!(connected(&mut client), "http://127.0.0.1:9");
+    phone.done("pill_router.disconnect", json!({})).await;
+    assert_eq!(connected(&mut client), Value::Null);
+}
+
+/// On a hub that runs no node, `memory.detect` has no machine to tell the
+/// local key of once a device is paired, though others are connected; before
+/// then, and from a device, it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_with_no_machine_of_its_own_detects_no_memory_for_the_local_key() {
+    let scratch = Scratch::new("local-key-memory");
+    let (_hub, mut client, _, [here, there]) = two_machines(&scratch.dir.join("hub")).await;
+    assert!(client.get("row", json!({ "kind": "workspace", "id": WORKSPACE_KEY }))["row"]["local_node"].is_null(), "the premise");
+    let machines = |found: Value| found["machines"].as_array().unwrap().len();
+    let ask = json!({ "fresh": true });
+    assert_eq!(machines(read_as(&mut client, "memory.detect", ask.clone()).await.unwrap()), 2, "before any device");
+    client.done("device.pair", a_device("a-token-of-his-phone"));
+    let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
+    here.asked();
+    there.asked();
+    let why = read_as(&mut client, "memory.detect", ask.clone()).await.unwrap_err();
+    assert!(why.contains(PAIRED) && why.contains("reset-devices --data"), "{why}");
+    assert_eq!((here.asked(), there.asked()), (Vec::<String>::new(), Vec::new()));
+    assert_eq!(machines(phone.read("memory.detect", ask).await.unwrap()), 2, "from a paired device");
+}
+
 /// Once a device is paired the Vault is changed, unlocked, synced and used
 /// as the owner only from a paired device: the local key keeps, deletes and
 /// reads nothing there, says neither yes nor no to an unlock, and is told no
@@ -1514,6 +1910,17 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
         ("account.update", json!({ "account": "Team", "address": there })),
         // An API provider is an account too.
         ("account.update", json!({ "account": "Router", "address": there })),
+        // A key of its own, or none, is no better: no address is asked with it,
+        // and it is not kept.
+        ("account.update", json!({ "account": "Team", "plan": "Pro" })),
+        ("account.add", json!({ "name": "Mine", "provider": "a-provider", "kind": "key", "format": "messages", "address": there, "models": { "m": "m" }, "key": PLANTED })),
+        ("api_provider.add", provider(json!({ "key": PLANTED }))),
+        ("api_provider.update", json!({ "name": "Router", "label": "The router", "verify": false })),
+        ("api_provider.update", json!({ "name": "Router", "base_url": format!("{there}/v1"), "key": PLANTED })),
+        ("pill_router.connect", json!({ "url": there })),
+        ("pill_router.connect", json!({ "url": there, "key": PLANTED })),
+        ("pill_router.update", json!({ "url": there, "key": PLANTED })),
+        ("pill_router.update", json!({ "clear_key": true })),
         ("provider.add", json!({ "kind": "decisions", "name": "Judge", "base_url": there, "key_ref": "DEPLOY_KEY" })),
         ("dictation.set_transcription", json!({ "base_url": there, "key_ref": "dictation:custom" })),
         ("channel.check", json!({ "plugin": "none", "secrets": [{ "name": "api_key", "secret_ref": "DEPLOY_KEY" }] })),
@@ -1525,8 +1932,10 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
         ("integration.profile_update", json!({ "profile": profile, "host": "git.example.com" })),
         ("integration.profile_update", json!({ "profile": profile, "fields": { "server": "https://git.example.com" } })),
         ("integration.profile_secret_set", json!({ "integration_id": "github", "profile_id": "bot", "field": "token", "secret_ref": "DEPLOY_KEY" })),
-        // Not the command's shape, and held for the name in it all the same.
+        // Pasted, or in no shape of the command's: held all the same.
+        ("integration.profile_secret_set", json!({ "integration_id": "github", "profile_id": "bot", "secrets": { "token": PLANTED } })),
         ("integration.profile_secret_set", json!({ "integration_id": "github", "secret_ref": "DEPLOY_KEY", "secrets": { "token": PLANTED } })),
+        ("integration.profile_update", json!({ "profile": profile, "name": "The bot" })),
         ("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "no-such-provider", "credential": "DEPLOY_KEY" })),
         ("sandbox_provider.update", json!({ "provider": sandboxes, "credential": "DEPLOY_KEY" })),
         ("connection.make", json!({ "name": "Mine", "reader": "blob:reader-2", "runs_on": { "on": "node", "node": own }, "credential": "DEPLOY_KEY" })),
@@ -1578,11 +1987,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
     drop(elsewhere);
 
     // Naming none, or giving a key of its own, the local key goes on.
-    client.done("account.update", json!({ "account": "Team", "plan": "Pro", "address": "https://one.example.com" }));
-    client.done("api_provider.update", json!({ "name": "Router", "label": "The router", "verify": false }));
-    client.done("api_provider.update", json!({ "name": "Router", "base_url": "https://four.example.com/v1", "key": "synthetic-own-0123", "verify": false }));
     client.done("dictation.set_transcription", json!({ "language": "en" }));
-    client.done("integration.profile_update", json!({ "profile": profile, "name": "The bot" }));
     client.done("connection.update", json!({ "connection": reader, "summary": "The mail" }));
     client.done("routine.update", json!({ "routine": given, "name": "Given one still", "note": "Every week" }));
     client.done("routine.update", json!({ "routine": plain, "does": does("date", false) }));
@@ -1590,9 +1995,7 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
     for (name, args) in [
         ("job.start", job(json!({ "node": own }))),
         ("job.start", job(json!({ "sandbox": { "upload": false } }))),
-        ("pill_router.update", json!({ "url": "http://127.0.0.1:9/", "verify": false })),
         ("channel.check", json!({ "plugin": "none", "secrets": [{ "name": "api_key", "value": "synthetic-own-0123" }] })),
-        ("integration.profile_secret_set", json!({ "integration_id": "github", "profile_id": "bot", "secrets": { "token": "synthetic-own-0123" } })),
     ] {
         if let Err(why) = cmd_as(&mut client, name, args.clone()).await {
             assert!(!why.contains(PAIRED), "`{name}` {args}: {why}");
@@ -1639,6 +2042,8 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
     let other = client.created("integration.profile_add", json!({ "integration_id": "vercel", "name": "Site" }));
     // Its profile is made for it, at an address of one's own.
     let account = client.created("git_account.add", json!({ "forge": "forgejo", "host": "git.example.org", "login": "old", "sign_in": cli }));
+    let mine = client.created("git_account.add", json!({ "forge": "github", "login": "mine", "sign_in": cli }));
+    let project = client.created("project.create", json!({ "name": "Film" }));
     let connected = |client: &mut Client, id: &str| {
         let rows = client.get("rows", json!({ "kind": "integration_connection" }));
         rows.as_array().unwrap().iter().find(|row| row["row"]["integration_id"] == id).map(|row| row["row"]["id"].clone())
@@ -1664,14 +2069,31 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
         ("integration.profile_add", json!({ "integration_id": "github", "name": "By Git", "git": { "forge": "github", "base_url": there } })),
         ("integration.profile_add", json!({ "integration_id": "gitlab", "name": "By field", "provider": "token", "fields": { "host": elsewhere } })),
         ("integration.profile_add", json!({ "integration_id": "forgejo", "name": "By server", "fields": { "server": there } })),
+        // Nor is any other change of one, a forge's or not, or one added at
+        // its forge's own address.
+        ("integration.profile_update", json!({ "profile": work, "name": "The work one", "account_label": "me" })),
+        ("integration.profile_update", json!({ "profile": work, "node": studio })),
+        ("integration.profile_update", json!({ "profile": other, "slug": "the-site" })),
+        ("integration.profile_add", json!({ "integration_id": "github", "name": "Bare" })),
+        ("integration.profile_add", json!({ "integration_id": "vercel", "name": "Another site" })),
         ("git_account.add", json!({ "forge": "github", "host": elsewhere, "login": "me", "sign_in": cli })),
         ("git_account.add", json!({ "forge": "gitlab", "base_url": there, "login": "me", "sign_in": { "kind": "app" }, "token": PLANTED })),
+        // Nor is a Git account, which is its forge's integration by another
+        // name: one added at the forge's own address, changed, or given to a
+        // project by its reach or by a repository.
+        ("git_account.add", json!({ "forge": "github", "login": "somebody", "sign_in": cli })),
+        ("git_account.update", json!({ "git_account": mine, "login": "somebody-else" })),
+        ("git_account.update", json!({ "git_account": mine, "sign_in": { "kind": "app" }, "token": PLANTED })),
+        ("reach.set", json!({ "target": { "kind": "git_account", "git_account": mine }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } })),
+        ("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": mine }] })),
         // Removed, each frees a slug its machine may still keep a token under.
         ("integration.profile_remove", json!({ "profile": lab })),
         ("integration.disconnect", json!({ "connection": labs })),
         ("git_account.remove", json!({ "git_account": account })),
     ];
-    let now = |client: &mut Client| ["integration_profile", "integration_connection", "git_account"].map(|kind| client.get("rows", json!({ "kind": kind })));
+    let given = |client: &mut Client| client.get("rows", json!({ "kind": "integration_access" })).to_string().contains(&project);
+    assert!(!given(&mut client), "the premise: the project is given none");
+    let now = |client: &mut Client| ["integration_profile", "integration_connection", "integration_access", "git_account"].map(|kind| client.get("rows", json!({ "kind": kind })));
     let (was, kept) = (now(&mut client), hub.keys.secret_names());
     for (name, args) in &held {
         let refused = client.cmd(name, args.clone()).expect_err(&format!("`{name}` {args} by the local key"));
@@ -1680,18 +2102,9 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
     assert_eq!((now(&mut client), hub.keys.secret_names()), (was, kept), "nothing of it was done");
 
     // What sends a token nowhere new goes on.
-    client.done("integration.profile_update", json!({ "profile": work, "name": "The work one", "account_label": "me" }));
-    client.done("integration.profile_update", json!({ "profile": work, "node": studio }));
-    client.done("integration.profile_update", json!({ "profile": work, "clear": ["node"] }));
-    client.done("integration.profile_update", json!({ "profile": other, "slug": "the-site" }));
     client.done("integration.profile_remove", json!({ "profile": other }));
     client.done("integration.disconnect", json!({ "connection": vercel }));
     assert!(connected(&mut client, "vercel").is_none(), "one that is no forge is the local key's to end");
-    client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Bare" }));
-    client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Its own", "host": "GitHub.com", "git": { "forge": "github", "base_url": "https://github.com/" } }));
-    client.created("integration.profile_add", json!({ "integration_id": "gitlab", "name": "Its own", "provider": "token", "fields": { "host": "gitlab.com" } }));
-    client.created("integration.profile_add", json!({ "integration_id": "forgejo", "name": "Its own", "fields": { "server": "https://codeberg.org" } }));
-    client.created("git_account.add", json!({ "forge": "github", "login": "somebody", "sign_in": cli }));
 
     // A paired device is held from none of it.
     for (name, args) in &held {
@@ -1704,4 +2117,5 @@ async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
     assert!(connected(&mut client, "gitlab").is_none(), "disconnected from a paired device");
     let accounts = client.get("rows", json!({ "kind": "git_account" }));
     assert!(!accounts.to_string().contains(&account), "removed from a paired device: {accounts}");
+    assert!(given(&mut client), "a Git account given to a project gives it the integration: from a paired device it is");
 }

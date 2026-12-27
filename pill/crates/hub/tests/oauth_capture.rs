@@ -322,6 +322,8 @@ fn caught(id: &str, query: &str) -> NodeFrame {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the_member() {
     let _alone = alone().await;
+    // With a phone paired, the command line still sets each sign-in up here.
+    demo_seats();
     let (url, bodies, let_go) = token_endpoint().await;
     let scratch = Scratch::new("oauth-capture");
     let data = scratch.dir.join("hub");

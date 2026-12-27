@@ -28,12 +28,9 @@ use LocalKeyHold::{DeviceOnly, HubsMachineOnly};
 /// Commands held beside those of [`LOCAL_KEY_HOLDS`]: by the socket (those
 /// of [`crate::socket::HELD_BY_NAME`] whatever they say), or by
 /// the change itself where it is made (the last device's revoke, a note for
-/// a thread's next session, a job's or a routine's program's machine).
+/// a thread's next session, a job's or a routine's program's machine, a wait
+/// on a hold for a member's go taken off).
 const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
-    ("account.add", DeviceOnly),
-    ("account.update", DeviceOnly),
-    ("api_provider.add", DeviceOnly),
-    ("api_provider.update", DeviceOnly),
     ("ask.answer", DeviceOnly),
     ("ask.answer_many", DeviceOnly),
     ("channel.check", DeviceOnly),
@@ -42,30 +39,37 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("device.pair_link", DeviceOnly),
     ("device.revoke", DeviceOnly),
     ("dictation.set_transcription", DeviceOnly),
-    ("git_account.add", DeviceOnly),
     ("git_account.remove", DeviceOnly),
-    ("git_account.update", DeviceOnly),
     ("integration.disconnect", DeviceOnly),
+    ("integration.extension_pair", DeviceOnly),
     ("integration.local_signin_detect", DeviceOnly),
+    ("integration.open_privacy_pane", DeviceOnly),
+    ("integration.owner_step", DeviceOnly),
+    ("integration.owner_step_cancel", DeviceOnly),
+    ("integration.owner_step_input", DeviceOnly),
+    ("integration.owner_step_poll", DeviceOnly),
+    ("integration.owner_step_start", DeviceOnly),
     ("integration.plugin_approve", DeviceOnly),
+    ("integration.plugin_check", DeviceOnly),
     ("integration.plugin_update", DeviceOnly),
     ("integration.pr_action", DeviceOnly),
-    ("integration.profile_add", DeviceOnly),
     ("integration.profile_import", DeviceOnly),
     ("integration.profile_local_signin_adopt", DeviceOnly),
     ("integration.profile_local_signin_cancel", DeviceOnly),
     ("integration.profile_remove", DeviceOnly),
-    ("integration.profile_secret_set", DeviceOnly),
-    ("integration.profile_update", DeviceOnly),
+    ("integration.profile_secret_import", DeviceOnly),
+    ("integration.profile_test", DeviceOnly),
+    ("integration.remote_mcp_oauth_cancel", DeviceOnly),
+    ("integration.remote_mcp_oauth_finish", DeviceOnly),
+    ("integration.remote_mcp_oauth_poll", DeviceOnly),
+    ("integration.remote_mcp_oauth_start", DeviceOnly),
     ("integration.secret_lease_unlock", DeviceOnly),
     ("integration.web_deploy_rollback", DeviceOnly),
+    ("item.wait", DeviceOnly),
     ("job.start", HubsMachineOnly),
     ("media_render.approve", DeviceOnly),
     ("media_render.upsert", DeviceOnly),
     ("node.remote_commands_configure", DeviceOnly),
-    ("pill_router.connect", DeviceOnly),
-    ("pill_router.update", DeviceOnly),
-    ("provider.add", DeviceOnly),
     ("routine.create", HubsMachineOnly),
     ("routine.update", HubsMachineOnly),
     ("rule.add", DeviceOnly),
@@ -95,6 +99,7 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("vault.source_sync", DeviceOnly),
     ("vault.source_update", DeviceOnly),
     ("vault.unlock_for_ask", DeviceOnly),
+    ("wait.remove", DeviceOnly),
     ("workspace.set_connection", DeviceOnly),
 ];
 
@@ -113,6 +118,7 @@ const READS_HELD: &[(&str, LocalKeyHold)] = &[
     ("files.volumes", HubsMachineOnly),
     ("git.detect", HubsMachineOnly),
     ("git.verify", HubsMachineOnly),
+    ("integration.extension_pair", DeviceOnly),
     ("memory.detect", HubsMachineOnly),
     ("node.detect_local_skills", HubsMachineOnly),
     ("plugin.validate", DeviceOnly),
@@ -125,11 +131,11 @@ const READS_HELD: &[(&str, LocalKeyHold)] = &[
 /// Commands the local key may send, whatever they name.
 #[rustfmt::skip]
 const COMMANDS_OPEN: &[&str] = &[
-    "account.cancel_sign_in", "account.discover_models", "account.finish_sign_in", "account.remove", "account.remove_model", "account.set_model", "account.sign_in", "account.spend_reset", "account.spend_when_best", "account.turn_off", "account.turn_on", "account.warm_up",
+    "account.cancel_sign_in", "account.discover_models", "account.finish_sign_in", "account.remove", "account.remove_model", "account.set_model", "account.sign_in", "account.spend_when_best", "account.turn_off", "account.turn_on", "account.warm_up",
     "agent_node.detach",
     "api_provider.remove", "api_provider.remove_model", "api_provider.set_model", "api_provider.test",
     "ask.combine", "ask.edit", "ask.escalate", "ask.raise", "ask.split", "ask.take_back", "ask.update", "ask.withdraw",
-    "assistant.a2a.reply", "assistant.a2a.send", "assistant.contact.block", "assistant.contact.preapprove", "assistant.contact.remove_owner_line", "assistant.contact.revoke_preapproval", "assistant.contact.set_tier", "assistant.contact.update_preapproval", "assistant.line.update", "assistant.note.resolve", "assistant.note.write", "assistant.request.dismiss_match", "assistant.request.reply_once", "assistant.request.reveal", "assistant.routine.toggle", "assistant.routine.upsert", "assistant.subscription.remove", "assistant.subscription.upsert",
+    "assistant.a2a.reply", "assistant.a2a.send", "assistant.contact.block", "assistant.contact.remove_owner_line", "assistant.contact.revoke_preapproval", "assistant.line.update", "assistant.note.resolve", "assistant.note.write", "assistant.request.dismiss_match", "assistant.request.reply_once", "assistant.request.reveal", "assistant.routine.toggle", "assistant.routine.upsert", "assistant.subscription.remove", "assistant.subscription.upsert",
     "attachment.upload",
     "board.channel_pref", "board.channel_update", "board.create_channel", "board.delete", "board.edit", "board.grant_set", "board.label", "board.mark_read", "board.post", "board.post_many", "board.react", "board.reply", "board.schedule", "board.schedule_cancel", "board.schema_register", "board.task_assign", "board.task_block", "board.task_cancel", "board.task_claim", "board.task_complete", "board.task_create", "board.task_fail", "board.task_move", "board.task_plan", "board.task_release", "board.task_renew", "board.task_reopen", "board.task_unblock", "board.unwatch", "board.watch",
     "channel.edit", "channel.in_app_react", "channel.in_app_send", "channel.location_request", "channel.pair_cancel", "channel.pair_finish", "channel.react", "channel.remove", "channel.rule_set", "channel.send", "channel.style_set", "channel.unsend",
@@ -137,7 +143,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "composer_draft.clear", "composer_draft.transfer",
     "connection.remove", "connection.sign_in",
     "consult.cancel", "consult.pause",
-    "contact.add", "contact.remove",
+    "contact.remove",
     "contact_channel.cards_set", "contact_channel.style_set", "contact_channel.voice_set",
     "decision.record", "decision.retract",
     "deliverable.answer_review", "deliverable.archive", "deliverable.commit_revision", "deliverable.note_add", "deliverable.note_discard", "deliverable.note_send_batch", "deliverable.note_update", "deliverable.pin", "deliverable.promote", "deliverable.register", "deliverable.resolve_proposal",
@@ -145,33 +151,32 @@ const COMMANDS_OPEN: &[&str] = &[
     "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
     "discussion.create",
     "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",
-    "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources", "harness.sign_in", "harness.update",
-    "hold.release", "hold.set",
-    "integration.connect", "integration.install", "integration.plugin_add", "integration.plugin_remove", "integration.profile_secret_clear", "integration.revoke_once", "integration.session_stop", "integration.set_access", "integration.update",
-    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.wait",
+    "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources",
+    "hold.set",
+    "integration.revoke_once", "integration.session_stop",
+    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck",
     "job.stop",
     "mcp_server.remove",
     "member.mark_in_app_read", "member.rename", "member.seen", "member.set_notification_prefs", "member.set_ui_prefs", "member.whats_new_seen",
     "model.add", "model.remove", "model.update",
-    "node.cua_permission_open", "node.cua_permission_request", "node.cua_refresh", "node.cua_release_lease", "node.cua_restart", "node.detach_agent_managed", "node.disable_on_hub", "node.enable_on_hub", "node.gc_run", "node.pause", "node.rename", "node.resume", "node.retention_configure", "node.revoke", "node.set_skills", "node.storage_refresh", "node.turn_off", "node.vm_configure", "node.vm_stop",
+    "node.cua_permission_open", "node.cua_permission_request", "node.cua_refresh", "node.cua_release_lease", "node.cua_restart", "node.detach_agent_managed", "node.disable_on_hub", "node.enable_on_hub", "node.gc_run", "node.pause", "node.rename", "node.resume", "node.retention_configure", "node.revoke", "node.storage_refresh", "node.turn_off", "node.vm_configure", "node.vm_stop",
     "note.add", "note.address",
     "notice.dismiss", "notice.post", "notice.withdraw",
     "notifications.test",
     "outcome.close", "outcome.create", "outcome.hand_over", "outcome.move", "outcome.park", "outcome.propose", "outcome.rank", "outcome.rename", "outcome.reorder", "outcome.resume", "outcome.state",
     "outward.record",
-    "page.add_version", "page.create", "page.sign_off",
+    "page.add_version", "page.create",
     "picture.upload",
-    "pill_router.disconnect", "pill_router.set_model", "pill_router.sync",
+    "pill_router.set_model", "pill_router.sync",
     "place.add", "place.remove", "place.update",
     "playbook.copy", "playbook.create", "playbook.file", "playbook.remove", "playbook.update",
-    "plugin.install", "plugin.remove",
+    "plugin.remove",
     "pr.link", "pr.unlink",
-    "project.archive", "project.create", "project.pause", "project.propose", "project.rank", "project.rename", "project.resume", "project.set_check_in_ledger", "project.set_check_in_policy", "project.set_compartment", "project.set_description", "project.set_discussion_target", "project.set_gates", "project.set_hive_heartbeat", "project.set_icon", "project.set_memory", "project.set_memory_filters", "project.set_notifications", "project.set_places", "project.set_repos", "project.set_rule", "project.set_stuck_if_silent", "project.set_target", "project.set_vm_network", "project.start", "project.stop",
+    "project.archive", "project.create", "project.pause", "project.propose", "project.rank", "project.rename", "project.resume", "project.set_check_in_ledger", "project.set_check_in_policy", "project.set_compartment", "project.set_description", "project.set_discussion_target", "project.set_hive_heartbeat", "project.set_icon", "project.set_memory", "project.set_memory_filters", "project.set_notifications", "project.set_places", "project.set_rule", "project.set_stuck_if_silent", "project.set_target", "project.set_vm_network", "project.start", "project.stop",
     "provider.install", "provider.remove",
     "queue.cancel", "queue.move", "queue.run_next",
-    "reach.set",
     "resource.add", "resource.give_back", "resource.remove", "resource.take", "resource.update",
-    "role.create", "role.remove", "role.update",
+    "role.remove",
     "routine.propose", "routine.remove", "routine.reset_position", "routine.run_now", "routine.test", "routine.turn_off", "routine.turn_on",
     "rule.mark", "rule.remove",
     "sandbox.stop", "sandbox.wake",
@@ -179,29 +184,27 @@ const COMMANDS_OPEN: &[&str] = &[
     "secret.store",
     "settings.propose",
     "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
-    "skill.create", "skill.delete", "skill.put_files", "skill.set_access", "skill.update",
+    "skill.delete",
     "snippet.remove",
     "source.remove",
     "thing.link", "thing.report", "thing.unlink", "thing.upsert",
-    "thread.answer_peer", "thread.archive", "thread.ask_peer", "thread.create", "thread.cua_stop", "thread.edit", "thread.fork", "thread.handoff", "thread.integration_choose", "thread.interrupt", "thread.link", "thread.move", "thread.pin", "thread.pin_place", "thread.queued_cancel", "thread.queued_edit", "thread.queued_move", "thread.register", "thread.remove", "thread.rename", "thread.reorder", "thread.restore", "thread.rewind", "thread.seen", "thread.send", "thread.send_attached", "thread.set_auto_settle", "thread.set_prompt_cache_ttl", "thread.set_target", "thread.set_vm_network", "thread.snooze", "thread.steer", "thread.unarchive", "thread.wait_helpers",
+    "thread.answer_peer", "thread.archive", "thread.ask_peer", "thread.create", "thread.cua_stop", "thread.edit", "thread.fork", "thread.handoff", "thread.integration_choose", "thread.interrupt", "thread.link", "thread.move", "thread.pin", "thread.pin_place", "thread.queued_cancel", "thread.queued_edit", "thread.queued_move", "thread.register", "thread.remove", "thread.rename", "thread.reorder", "thread.restore", "thread.seen", "thread.send", "thread.send_attached", "thread.set_auto_settle", "thread.set_prompt_cache_ttl", "thread.set_target", "thread.set_vm_network", "thread.snooze", "thread.steer", "thread.unarchive", "thread.wait_helpers",
     "threads.settle_idle",
     "token.revoke",
     "usage.set_settings",
     "vault.lock_status", "vault.settings_lock",
-    "wait.add", "wait.remove",
+    "wait.add",
     "wake.cancel", "wake.set",
     "wiki.archive", "wiki.asset_upload", "wiki.check_watch_paths", "wiki.flag_stale", "wiki.move", "wiki.pin", "wiki.review_schedule_set", "wiki.review_start", "wiki.split", "wiki.unarchive", "wiki.verify", "wiki.write",
-    "workspace.name_assistant", "workspace.pause_hub", "workspace.rename", "workspace.resume_hub", "workspace.set_asks_first", "workspace.set_assistant_model", "workspace.set_assistant_picture", "workspace.set_auto_settle", "workspace.set_auto_update", "workspace.set_decision_model", "workspace.set_default_model", "workspace.set_drafts_window", "workspace.set_hub_node", "workspace.set_idle_compact", "workspace.set_read_aloud", "workspace.set_release_channel", "workspace.set_rules_budget", "workspace.set_session_rotation", "workspace.set_target", "workspace.set_timezone", "workspace.turn_off_hub",
+    "workspace.name_assistant", "workspace.pause_hub", "workspace.rename", "workspace.resume_hub", "workspace.set_assistant_model", "workspace.set_assistant_picture", "workspace.set_auto_settle", "workspace.set_auto_update", "workspace.set_decision_model", "workspace.set_default_model", "workspace.set_drafts_window", "workspace.set_hub_node", "workspace.set_idle_compact", "workspace.set_read_aloud", "workspace.set_release_channel", "workspace.set_rules_budget", "workspace.set_session_rotation", "workspace.set_target", "workspace.set_timezone", "workspace.turn_off_hub",
 ];
 
 /// The hub's own commands that no record command's name says, open to the
-/// local key: an integration set up, signed in to or checked on its machine,
-/// what is only refreshed or asked of the owner, and what ends something.
+/// local key: what is only refreshed or asked of the owner, a wallet's card
+/// named or put first, and what ends something.
 #[rustfmt::skip]
 const UNRECORDED_OPEN: &[&str] = &[
-    "integration.extension_pair", "integration.open_privacy_pane", "integration.owner_step", "integration.owner_step_cancel", "integration.owner_step_input", "integration.owner_step_poll", "integration.owner_step_start",
-    "integration.plugin_check", "integration.pr_refresh", "integration.profile_secret_import", "integration.profile_test",
-    "integration.remote_mcp_oauth_cancel", "integration.remote_mcp_oauth_finish", "integration.remote_mcp_oauth_poll", "integration.remote_mcp_oauth_start",
+    "integration.pr_refresh",
     "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.spend_check", "integration.wallet_update", "integration.web_deploy_promote_ask",
     "media_render.cancel",
 ];
@@ -227,7 +230,7 @@ const READS_OPEN: &[&str] = &[
     "harness.versions",
     "hub.move_preflight", "hub.reset_plan", "hub.status",
     "inbox.history",
-    "integration.catalog", "integration.extension_pair", "integration.profile_secrets_status",
+    "integration.catalog", "integration.profile_secrets_status",
     "items.closed",
     "job.find_verified", "job.output",
     "lifecycle.preflight",
@@ -384,8 +387,8 @@ const SHORTENED: &[(&str, WholeSchema)] = &[
 /// [`SECRET_FIELDS`], as its sender typed it: a vault's password
 /// (`integration.secret_lease_unlock`'s `credential`, held by its name) and
 /// an OAuth client's secret (`integration.remote_mcp_oauth_start`'s
-/// `secrets`; left empty, the one that very sign-in kept is used again, for
-/// the same client at the same server alone). One added here is read so too.
+/// `secrets`, held by its name too; left empty, the one that very sign-in kept
+/// is used again, for the same client at the same server alone). One added here is read so too.
 #[rustfmt::skip]
 const NO_SCHEMA: &[&str] = &[
     "cards.action", "cards.approval", "cards.approve", "cards.get", "cards.list", "cards.revoke", "cards.share",

@@ -8817,12 +8817,18 @@ pub const SETUP_VM_REFUSED: &str = "an integration's setup is refused to a threa
 /// thread that writes, outside any sealed compartment and never a
 /// contact's conversation (`tools::kept_from_skills`, fails closed), and
 /// never in an Isolated VM (`file_write::runs_in_vm`, [`SETUP_VM_REFUSED`]),
-/// in a workspace with an owner (the one with the lowest id).
+/// nor on a turn that goes back to the hub's local key
+/// ([`Thread::local_key`], [`pill_record::LOCAL_KEY_REFUSED`]: that key sets
+/// none up itself, `socket::HELD_BY_NAME`), in a workspace with an owner (the
+/// one with the lowest id).
 pub async fn setup_thread_owner(way: &WayIn, thread: &ThreadId) -> Result<Actor, String> {
     let id = thread.clone();
     way.record
         .read(move |store| {
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(Err(SETUP_REFUSED.to_owned())) };
+            if row.local_key {
+                return Ok(Err(pill_record::LOCAL_KEY_REFUSED.to_owned()));
+            }
             if crate::file_write::runs_in_vm(store, &row)? {
                 return Ok(Err(SETUP_VM_REFUSED.to_owned()));
             }
@@ -9020,13 +9026,15 @@ async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Resul
 }
 
 /// Whether `node` is a machine `thread` may set an integration up on, as
-/// [`node_for_thread`] says, connected now or not.
+/// [`node_for_thread`] says, connected now or not. None is, on a turn that
+/// goes back to the hub's local key: it may have come to since
+/// [`setup_thread_owner`] was asked.
 async fn node_visible_to_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<bool, Rejected> {
     let (id, of) = (node.clone(), thread.clone());
     way.record
         .read(move |store| {
             let Some(caller) = store.find::<Thread>(of.as_str())? else { return Ok(false) };
-            if crate::file_write::runs_in_vm(store, &caller)? {
+            if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? {
                 return Ok(false);
             }
             let Some(row) = store.find::<pill_proto::Node>(id.as_str())? else { return Ok(false) };

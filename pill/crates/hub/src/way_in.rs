@@ -739,6 +739,11 @@ impl WayIn {
 
     /// [`WayIn::send_now`], from a sender who showed the hub `shown`.
     pub(crate) async fn send_now_shown(&self, shown: Shown, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+        // Held by its name from the hub's local key: before what was sent is
+        // read. On the heap, as every step here (`future_sizes`).
+        if shown == Shown::LocalKey && crate::socket::HELD_BY_NAME.contains(&name) {
+            built_on_heap(|| self.held_from_the_local_key(&actor, None)).await?;
+        }
         // An account added with its key: the key is not the record's.
         let key = match name {
             "account.add" => match args.as_object_mut().and_then(|map| map.remove("key")) {
@@ -803,6 +808,11 @@ impl WayIn {
         if let (Command::DictationSetTranscription(set), Some(key)) = (&mut command, dictation_key) {
             set.key = Some(pill_proto::dictation::PastedKey(key));
         }
+        // The record refuses it as it makes the change: here it is before a
+        // key is tried or kept, a file kept or put back, or a machine asked.
+        if shown == Shown::LocalKey && pill_record::LOCAL_KEY_HOLDS.iter().any(|(held, _)| *held == name) {
+            built_on_heap(|| self.held_from_the_local_key(&actor, Some(&command))).await?;
+        }
         let id = match id {
             Some(id) if !id.trim().is_empty() => id,
             _ => format!("local-{}", self.fresh_ulid()),
@@ -822,6 +832,59 @@ impl WayIn {
             Some(key) => self.add_with_key_on_heap(envelope, key).await,
             None => self.apply_on_heap(envelope).await,
         }
+    }
+
+    /// Refuses what `actor`, who showed the hub's local key alone, sends once
+    /// a device is paired: `command` where the record holds it to one
+    /// ([`pill_record::SqliteStore::asks_for_a_device`]), or whatever it is
+    /// where none is given. The socket asks the same first
+    /// (`Socket::held_to_a_device`), with more to say to a member: here it
+    /// holds an outside caller too, and any other way in.
+    async fn held_from_the_local_key(&self, actor: &Actor, command: Option<&Command>) -> Result<(), Rejected> {
+        let (member, command) = (actor.member().cloned(), command.cloned());
+        let held = self
+            .record
+            .read(move |store| {
+                if !pill_record::device_holds(&store.all::<pill_proto::Device>()?, &store.all::<pill_proto::Member>()?, member.as_ref()) {
+                    return Ok(false);
+                }
+                command.map_or(Ok(true), |command| store.asks_for_a_device(&command))
+            })
+            .await
+            .map_err(failed)?;
+        if held {
+            return Err(Rejected::not_allowed(pill_record::DEVICE_ONLY));
+        }
+        Ok(())
+    }
+
+    /// The machines a rewind (`asked`) may put files back on: the hub's own
+    /// alone where it goes back to the hub's local key, sent with it
+    /// (`shown`) while a device is paired or by a thread on a turn that does
+    /// ([`pill_proto::Thread::local_key`]). Such a thread is refused here
+    /// where the record would refuse it, which weighs it only once its files
+    /// are back.
+    async fn rewind_machines(&self, shown: &Shown, actor: &Actor, asked: &Command) -> Result<crate::registry::Machines, Rejected> {
+        use crate::registry::Machines;
+        let Actor::Thread { thread } = actor else {
+            return Machines::of(&self.record, shown, actor).await.map_err(|error| Rejected::Failed { error });
+        };
+        let (thread, asked) = (thread.clone(), asked.clone());
+        let (machines, held) = self
+            .record
+            .read(move |store| {
+                if !store.find::<pill_proto::Thread>(thread.as_str())?.is_some_and(|row| row.local_key) {
+                    return Ok((Machines::Any, false));
+                }
+                let own = store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|workspace| workspace.local_node);
+                Ok((Machines::HubsOwn(own), store.asks_for_a_device(&asked)?))
+            })
+            .await
+            .map_err(failed)?;
+        if held {
+            return Err(Rejected::not_allowed(pill_record::LOCAL_KEY_REFUSED));
+        }
+        Ok(machines)
     }
 
     /// A dictation command: what only the hub can check (a model on its
@@ -2785,6 +2848,7 @@ impl WayIn {
             return Ok(None);
         }
         let (actor, asked) = (envelope.actor.clone(), Command::ThreadRewind(rewind.clone()));
+        let told_as = asked.clone();
         let row = self.record.read(move |store| Ok(store.may_rewind(&actor, &asked))).await.map_err(failed)??;
         // Files are put back for the member, the hub and the thread itself
         // alone: said before anything of the thread is held or read.
@@ -2798,6 +2862,17 @@ impl WayIn {
         }
         if row.state == pill_proto::ThreadState::Archived {
             return Err(Rejected::conflict("the thread is archived"));
+        }
+        // Never on another machine than the hub's for the hub's local key:
+        // said before the thread is held or that machine is asked.
+        let machines = match rewind.restore_files {
+            true => built_on_heap(|| self.rewind_machines(&envelope.shown, &envelope.actor, &told_as)).await?,
+            false => crate::registry::Machines::Any,
+        };
+        let refusal = if matches!(envelope.actor, Actor::Thread { .. }) { pill_record::LOCAL_KEY_REFUSED } else { pill_record::DEVICE_ONLY };
+        let may_ask = |node: &pill_proto::NodeId| machines.allow(node).map_err(|_| Rejected::not_allowed(refusal));
+        if let Some(on) = self.transcripts.view(&row.id).and_then(|view| view.runner()) {
+            may_ask(&on)?;
         }
         let hold = crate::rewinds::RewindHold::take(&row.id, Some(self.runner.clone())).ok_or_else(|| Rejected::conflict(BEING_REWOUND))?;
         // What was queued before now is the conversation set aside.
@@ -2830,6 +2905,8 @@ impl WayIn {
             rewind.files = Some(pill_proto::command::RewoundFiles { turns_without_checkpoints: turns_without, ..Default::default() });
             return Ok(Some(Box::new(held)));
         };
+        // Again, now that nothing moves it: it may have run elsewhere since.
+        may_ask(&node)?;
         // Its node, either way: it stops the turn and keeps what it holds
         // for the old version from being given until the record has the
         // rewind; with `restore_files`, it puts the files back too.
@@ -12666,6 +12743,57 @@ mod senders {
         let contact = session(pill_proto::Tier::Trusted);
         assert_eq!(sender_as(false, Some(&contact), Some(&project)), Sender::Contact(contact.contact_id.to_string()));
         assert_eq!(sender_as(true, Some(&contact), None), Sender::Owner);
+    }
+
+    /// The way in holds the hub's local key itself, whoever calls it: with no
+    /// socket before it, what a paired device alone may send is refused before
+    /// a key is tried or kept, and what is no record command before it is
+    /// done. With none paired, or from anyone else, it goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_way_in_holds_the_local_key_with_no_socket_before_it() {
+        let dir = std::env::temp_dir().join(format!("pill-way-in-local-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let member = Actor::Member { member: owner };
+        let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listens.set_nonblocking(true).unwrap();
+        let there = format!("http://{}", listens.local_addr().unwrap());
+        let asks = [
+            ("account.add", json!({ "name": "Mine", "provider": "a-provider", "kind": "key", "format": "messages", "address": there, "models": { "m": "m" }, "key": "synthetic-planted-0123" })),
+            ("api_provider.add", json!({ "name": "Mine", "preset": "custom", "base_url": format!("{there}/v1"), "wire": "anthropic", "key": "synthetic-planted-0123" })),
+            ("pill_router.connect", json!({ "url": there, "key": "synthetic-planted-0123" })),
+            ("skill.create", json!({ "slug": "tidy", "name": "Tidy", "files": [{ "path": "SKILL.md", "utf8": "# Tidy" }] })),
+            ("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true })),
+            ("integration.profile_test", json!({ "integration_id": "github", "profile_id": "work" })),
+            ("integration.plugin_check", json!({})),
+            ("integration.install", json!({})),
+            ("secret.save", json!({ "name": "MINE", "kind": "api_key", "value": "synthetic-planted-0123" })),
+        ];
+        let held = |got: &Result<Applied, Rejected>| matches!(got, Err(Rejected::NotAllowed { reason }) if reason == pill_record::DEVICE_ONLY);
+        for name in ["integration.profile_test", "integration.plugin_check"] {
+            let got = hub.way.send_now_shown(Shown::LocalKey, member.clone(), None, name, json!({}), Vec::new()).await;
+            assert!(!held(&got), "none paired, `{name}`: {got:?}");
+        }
+        hub.way.send(member.clone(), None, "device.pair", json!({ "name": "A phone", "public_key": format!("sha256:{}", "5d".repeat(32)) }), Vec::new()).await.unwrap();
+        let kept = hub.keys.secret_names();
+        for (name, args) in &asks {
+            for actor in [member.clone(), Actor::Outside { name: "a script".into() }] {
+                let got = hub.way.send_now_shown(Shown::LocalKey, actor.clone(), None, name, args.clone(), Vec::new()).await;
+                assert!(held(&got), "`{name}` from {actor:?}: {got:?}");
+            }
+        }
+        assert_eq!(hub.keys.secret_names(), kept, "nothing pasted is kept");
+        assert!(listens.accept().is_err_and(|err| err.kind() == std::io::ErrorKind::WouldBlock), "no address is asked");
+        assert!(!dir.join("skill_blobs").exists() || std::fs::read_dir(dir.join("skill_blobs")).unwrap().next().is_none(), "no file is kept");
+        drop(listens);
+        for (name, args) in &asks {
+            let got = hub.way.send_now_shown(Shown::Unsaid, member.clone(), None, name, args.clone(), Vec::new()).await;
+            assert!(!held(&got), "not by the key, `{name}`: {got:?}");
+        }
     }
 
     /// #31933 R3: a sign-in the record took is kept only while it is of
