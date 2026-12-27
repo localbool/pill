@@ -65,6 +65,15 @@ test("the stand-in's clock: every row's time in the past and in the order it rea
   assert.throws(() => c935.today(9, 47), /after its latest/, "a time past LATEST could land after now");
 });
 
+test("a place that is gone is told as the hub tells it: removed, or on a machine that was; never one only switched off", () => {
+  const nodes = [{ id: "n1", name: "Mac", microvm: { available: true } }, { id: "n2", name: "Old", revoked: true }, { id: "n3", name: "Plain" }, { id: "n4", name: "Box", sandbox: "sbx_1" }, { id: "n5", name: "Theirs", agent_managed: { project: "p" } }];
+  const places = [{ id: "p1", kind: "node", node: "n1", state: "off" }, { id: "p2", kind: "node", node: "n2", state: "off" }, { id: "p3", kind: "hub" }, { id: "p4", kind: "node" }, { id: "p5", kind: "node", node: "nx" }, { id: "p6", kind: "node", node: "n5" }];
+  const groups = L.targetGroups([{ id: "sbx_1", name: "E2B" }], nodes);
+  const gone = (v) => L.targetGone(v, groups, places, nodes);
+  for (const v of [null, "", "sandbox:sbx_1", "node:n1", "vm:n1", "node:n3", "vm:n3", "node:n4", "place:p1", "place:p4"]) assert.equal(gone(v), false, String(v));
+  for (const v of ["sandbox:sbx_2", "node:n2", "vm:n2", "node:n5", "vm:n5", "node:nx", "place:p2", "place:p3", "place:p5", "place:p6", "place:px"]) assert.equal(gone(v), true, v);
+});
+
 test("access: two presets, Fine-tune seeded from the one it came from, and what a command takes", () => {
   assert.deepEqual(L.capsOf("read_only"), { auto_reply: true, public_lookups: true, memory: "off", run_tools: false, a2a_enabled: false, wiki: "own", hive_mind: "off", private_from_contacts: false });
   assert.deepEqual(L.capsOf("trusted"), { auto_reply: true, public_lookups: true, memory: "read_store", run_tools: true, a2a_enabled: true, wiki: "all_read_own_write", hive_mind: "trusted_circle", private_from_contacts: false });
@@ -934,6 +943,7 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     const confirm = await lastSent(app);
     assert.equal(confirm.name, "assistant.contact.approve");
     assert.equal(confirm.args.confirm_preapproval, true);
+    assert.equal(confirm.args.preapproval, asId("apv", 1), "the one shown, for the hub to confirm no other");
     assert.deepEqual(confirm.args.access, { tier: "read_only" });
     // The hub gives the pre-approval's own access there, so that is what the page and its toast say.
     const TOLD = `[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].at(-1)?.textContent`;
@@ -1028,10 +1038,66 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     assert.match(await claimSays(), /^Could be Sara\. This came by SMS from their number\. Anyone can send an SMS in their name\. Yes gives them Trusted access and lets in their later SMS\./);
     assert.deepEqual(await factsSaid(), [["From phone number", "+1 555 010 0188"], ["You pre-approved", "+15550100188, kind not given"], runsOn]);
 
-    step("where the pre-approval runs is gone from Places: said, never left out");
-    await fresh(app, { opts: { claim: true, lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+    step("Not them hides that match alone: another found since is shown with the page still open");
+    await fresh(app, { opts: { claim: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
-    assert.deepEqual(await factsSaid(), [["If yes, runs on", "No longer available"]]);
+    assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+    await app.until(`!document.querySelector('.asx .adp .aflag')`);
+    await app.run(`__pill.assistant.fixture({ claim: "second" })`);
+    await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.')`);
+    // The very one, offered again by the hub since it went: shown too.
+    assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+    await app.until(`!document.querySelector('.asx .adp .aflag')`);
+    await app.run(`__pill.assistant.fixture({ claim: "second" })`);
+    await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.')`);
+
+    step("where the pre-approval runs is gone from Places: said, and Yes waits for another place, sent with it in one step");
+    await app.until(`Array.isArray(__pill.the().status.features)`, 30_000);
+    const YES = `[...document.querySelectorAll('.asx .adp .aflag button')].find((b) => b.textContent.trim() === "Yes, it's Sara")`;
+    const PICK = `document.querySelector('.asx .adp .aflag dd select')`;
+    const said = { true: "You pre-approved them by name only.", exact: "You pre-approved this phone number.", username: "You pre-approved @sara_k." };
+    for (const claim of [true, "exact", "username"]) {
+      await fresh(app, { opts: { claim, lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+      await app.until(`!!${PICK}`);
+      assert.equal((await claimSays()).split("\n")[0].trim(), `Could be Sara. ${said[claim]} Yes gives them Trusted access. The place chosen for them is no longer available.`);
+      assert.deepEqual(await app.run(`[${PICK}.selectedOptions[0].textContent.trim(), ${PICK}.closest('.pd-sel').hasAttribute('data-fault')]`), ["Choose another", true]);
+      assert.equal(await app.run(`${YES}.disabled`), true, "never into a place that is gone");
+      for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+      const to = await app.run(`(() => { const s = ${PICK}; const o = [...s.querySelectorAll('option')].find((x) => x.value.startsWith('sandbox:') && !x.disabled); s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return o.value; })()`);
+      await app.until(`${YES}.disabled === false`);
+      assert.doesNotMatch(await claimSays(), /no longer available|Choose another/, "chosen: no more asked for");
+      assert.equal(await app.run(`${PICK}.closest('.pd-sel').hasAttribute('data-fault')`), false);
+      const before = (await sent(app)).length;
+      await app.run(`${YES}.click()`);
+      await app.until(`${TOLD} === 'Sara approved as Trusted'`);
+      const [yes, ...more] = (await sent(app)).slice(before);
+      assert.deepEqual([yes.name, yes.args.request, yes.args.preapproval, yes.args.runs_at, more.length], ["assistant.contact.approve", asId("arq", 4), asId("apv", 1), to, 0]);
+    }
+
+    step("a place gone that is still known by name is named; with nowhere else to choose, the way to add one stands in the picker's place");
+    await fresh(app, { opts: { claim: "exact", lostPlace: "named" }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!${PICK}`);
+    assert.equal((await claimSays()).split("\n")[0].trim(), "Could be Sara. You pre-approved this phone number. Yes gives them Trusted access. The place chosen for them, Studio Mac, is no longer available.");
+    await fresh(app, { opts: { claim: "exact", noPlaces: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag dd button')`);
+    assert.equal((await claimSays()).split("\n")[0].trim(), "Could be Sara. You pre-approved this phone number. Yes gives them Trusted access. The place chosen for them is no longer available.");
+    assert.deepEqual(await factsSaid(), [["If yes, runs on", "Add a place"]]);
+    assert.deepEqual(await app.run(`[!!${PICK}, ${YES}.disabled]`), [false, true]);
+    for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+    assert.ok(await press(app, ".asx .adp .aflag", "Add a place"));
+    await app.until(`location.hash.startsWith('#/settings/places')`);
+
+    step("the machines and places not read yet: loading, and never said to be gone, on a request, a pre-approval and a contact");
+    const GONE = `/no longer available/i.test(document.querySelector('.asx .adp').innerText) || [...document.querySelectorAll('.asx .adp option')].some((o) => o.textContent.includes('No longer available'))`;
+    for (const [tab, sel] of [["requests", asId("arq", 4)], ["requests", asId("apv", 1)], ["approved", asId("ctc", 2)]]) {
+      await fresh(app, { opts: { claim: true, lostPlace: true, placesUnread: true }, tab, sel });
+      await app.until(`!!document.querySelector('.asx .adp h2')`);
+      assert.equal(await app.run(GONE), false, `${tab} ${sel}`);
+      if (sel === asId("arq", 4)) assert.equal(await app.run(`${YES}.disabled`), true);
+      else assert.equal(await app.run(`document.querySelector('.asx .adp [data-sec="place"] .awir').dataset.state`), "loading");
+      await app.run(`__pill.assistant.fixture({ claim: true, lostPlace: true })`);
+      await app.until(GONE);
+    }
 
     step("her pre-approval was given another handle since: a sender with only her name is no match");
     for (const sms of [false, true]) {
@@ -1125,9 +1191,9 @@ test("a line's opaque ids never shown in Requests, and two lines that would read
   }
 });
 
-test("a hub from before SMS from my number: no switch and no word of one, the rest of New senders as ever", async (t) => {
+test("a hub from before SMS from my number and another place sent with Yes: the place is given to the pre-approval first; no switch and no word of one, the rest of New senders as ever", async (t) => {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-owner_sms_policy" });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-owner_sms_policy,-preapproval_new_place" });
   const app = await openApp({ signal: t.signal }).finally(() => {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -1148,6 +1214,17 @@ test("a hub from before SMS from my number: no switch and no word of one, the re
     await app.until(`!!document.querySelector('.asx .adp [data-sec="holder"]')`);
     assert.match(await pane(), /These came by SMS from your number\./);
     assert.equal(await app.run(`document.querySelectorAll('.asx .adp [data-act="add-one"]').length`), 0, "it would release them all");
+    // One pre-approved whose place is gone: that hub drops a place sent with Yes, so the pre-approval is moved first.
+    await fresh(app, { opts: { claim: "exact", lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`Array.isArray(__pill.the().status.features) && !!document.querySelector('.asx .adp .aflag dd select')`, 30_000);
+    const to = await app.run(`(() => { const s = document.querySelector('.asx .adp .aflag dd select'); const o = [...s.querySelectorAll('option')].find((x) => x.value.startsWith('sandbox:') && !x.disabled); s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return o.value; })()`);
+    await app.until(`[...document.querySelectorAll('.asx .adp .aflag button')].some((b) => b.textContent.trim() === "Yes, it's Sara" && !b.disabled)`);
+    const before = (await sent(app)).length;
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.contact.approve'`);
+    const [move, yes] = (await sent(app)).slice(before);
+    assert.deepEqual(move, { name: "assistant.contact.update_preapproval", args: { preapproval: asId("apv", 1), runs_at: to } });
+    assert.equal(yes.name, "assistant.contact.approve");
     await go(app, "approved", asId("ctc", 2));
     await app.until(`!!document.querySelector('.asx .adp [data-sec="access"]')`);
     assert.doesNotMatch(await pane(), /SMS/);

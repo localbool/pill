@@ -960,6 +960,26 @@ fn a_model_served_by_an_account_and_leased_to_antigravity_runs_in_both_and_off_p
     assert_eq!((thread.model.as_deref(), thread.harness.as_deref()), (Some("claude-opus-5-5"), Some("claude-code")));
 }
 
+/// A model switched off at its only account runs nowhere, though pill-router
+/// routes it too: no harness on pill-router is suggested for it, as adding
+/// one would not run it.
+#[test]
+fn a_switched_off_model_suggests_no_harness_on_pill_router() {
+    let mut w = World::new();
+    w.harness("codex");
+    w.account("main");
+    w.ok(w.member(), named_cmd("model.add", serde_json::json!({ "name": "claude-opus-5-5", "names": { "harnesses": [] }, "accounts": ["main"] })));
+    w.ok(w.member(), connect(URL, false));
+    w.ok(w.member(), set_auth("opencode", AuthMode::PillRouter, None));
+    w.hub(synced_with(vec![http_model("claude-opus-5-5", &[PillRouterWire::Anthropic], &[])])).unwrap();
+    let needed = |harnesses: &[&str]| Rejected::HarnessNeeded { model: "claude-opus-5-5".into(), harnesses: harnesses.iter().map(|h| (*h).to_owned()).collect() };
+    assert_eq!(thread_on(&mut w, "claude-opus-5-5", "codex").unwrap_err(), needed(&["opencode"]));
+    w.ok(w.member(), named_cmd("account.turn_off", serde_json::json!({ "account": "main" })));
+    assert_eq!(thread_on(&mut w, "claude-opus-5-5", "codex").unwrap_err(), needed(&[]));
+    w.harness("opencode");
+    assert_eq!(thread_on(&mut w, "claude-opus-5-5", "opencode").unwrap_err(), needed(&[]));
+}
+
 fn member_model(w: &mut World, name: &str, efforts: &[&str]) {
     w.ok(w.member(), Command::ModelAdd(ModelAdd { name: name.into(), names: ModelNames::default(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), accounts: Vec::new() }));
 }

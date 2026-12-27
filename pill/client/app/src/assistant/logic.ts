@@ -702,6 +702,23 @@ export function targetWords(value: string | null | undefined, groups: readonly T
 }
 
 /**
+ * Whether where someone was to run is no longer there: its sandbox provider, machine or place removed since. Told as the
+ * hub tells it (`target_gone`, reduce/assistant.rs), which lets no one in there: a place on a removed machine is gone
+ * too, as is one on a server only its own project's threads run on. One only switched off is not, nor an Isolated VM its
+ * machine cannot run for now.
+ */
+export function targetGone(value: string | null | undefined, groups: readonly TargetGroup[], places: readonly Bag[] = [], nodes: readonly Bag[] = []): boolean {
+  if (!value || groups.some((g) => g.items.some((t) => t.value === value))) return false;
+  const [cls, id] = [value.slice(0, value.indexOf(":")), value.slice(value.indexOf(":") + 1)];
+  const node = (key: string) => nodes.find((n) => s(n.id) === key && !n.revoked && !n.agent_managed);
+  if (cls === "place") {
+    const p = places.find((x) => s(x.id) === id);
+    return !p || s(p.kind) === "hub" || (!!s(p.node) && !node(s(p.node)));
+  }
+  return !((cls === "node" || cls === "vm") && node(id));
+}
+
+/**
  * A saved `RunsAt` the targets no longer offer, as a select's kept option: its place's or node's name where known, else
  * {@link LOST_TARGET}. Undefined for nothing saved or one still offered.
  */

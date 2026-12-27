@@ -11590,6 +11590,7 @@ mod sight_among_parity {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         };
@@ -13702,6 +13703,62 @@ mod tp2_record_rows_walls {
                 RowFound::NotByKey => [&releasing, &crowded].contains(&id),
             };
             assert!(as_said, "{id}");
+        }
+        w.finish();
+    }
+
+    /// A refusal over an item another thread holds names that thread only
+    /// where a read of the item does: not one moved behind a sealed wall
+    /// with its claim, nor the assistant's conversation holding a project's
+    /// item. A peer is named by both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claims_refusal_names_no_holder_a_read_withholds() {
+        let mut w = World::start("rows-claim-refusals");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let secret = w.member("project.create", json!({ "name": "The merger" })).await;
+        let vault = w.member("compartment.create", json!({ "name": "Vault", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": secret, "compartment": vault })).await;
+        // A worker, so no refusal is the Hive's to pass.
+        let of = launch.clone();
+        let roles = w.record.read(move |store| store.all::<pill_proto::Role>()).await.unwrap();
+        let workhorse = roles
+            .into_iter()
+            .find(|role| role.project_role == Some(pill_proto::ProjectRole::Workhorse) && matches!(&role.scope, pill_proto::Scope::Project { project } if project.as_str() == of))
+            .expect("a project starts with its workhorse")
+            .id;
+        let hive = thread_actor(&w.member("thread.create", json!({ "project": launch, "title": "Hive" })).await);
+        let ours = w.as_actor(hive.clone(), "thread.create", json!({ "project": launch, "role": workhorse, "title": "Print run" })).await;
+        let peer = w.as_actor(hive, "thread.create", json!({ "project": launch, "role": workhorse, "title": "Proofs" })).await;
+        // With the Hive: a worker's role would keep it in its project.
+        let moved = w.member("thread.create", json!({ "project": launch, "title": "Numbers" })).await;
+        let his = w.assistant().await;
+        let reader = thread_actor(&ours);
+
+        for (what, holder, seen) in [("a peer", &peer, true), ("moved behind the wall", &moved, false), ("the assistant's", &his, false)] {
+            let item = w.member("item.file", json!({ "project": launch, "title": format!("Held by {what}"), "holder": { "kind": "agent" }, "auto_dispatch": false })).await;
+            w.as_actor(thread_actor(holder), "item.claim", json!({ "item": item, "lease": 3_600_000 })).await;
+            if holder == &moved {
+                w.member("thread.move", json!({ "thread": moved, "project": secret })).await;
+            }
+            let row = w.rows(&reader, json!({ "collection": "items", "id": item, "view": "full" })).await["rows"][0].clone();
+            assert!(row["claim"]["lease_until"].is_i64(), "{what}: the premise, it is claimed and read: {row}");
+            assert_eq!(row["claim"]["thread"] == holder.as_str(), seen, "{what}: {row}");
+            let done = json!({ "kind": "manual", "note": "Done" });
+            for (name, args) in [
+                ("item.claim", json!({ "item": item })),
+                ("item.renew", json!({ "item": item })),
+                ("item.close", json!({ "item": item, "proof": done })),
+                ("item.close", json!({ "item": item, "proof": done, "epoch": 1 })),
+                ("item.drop", json!({ "item": item, "note": "Not needed" })),
+                ("item.hold", json!({ "item": item, "holder": { "kind": "agent" } })),
+            ] {
+                w.made += 1;
+                let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+                let refused = w.record.apply(Envelope::new(format!("walls-{}", w.made), reader.clone(), command)).await.expect_err(name);
+                let told = crate::tools::refusal(&refused);
+                assert_eq!(told.contains(holder.as_str()), seen, "{what}, {name} {args}: {told}");
+                assert!(seen || told.contains("another thread") || told.contains("the thread that holds the claim"), "{what}, {name} {args}: {told}");
+            }
         }
         w.finish();
     }

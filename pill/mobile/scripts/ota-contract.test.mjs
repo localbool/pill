@@ -21,7 +21,7 @@ function refused(t, script, args, env = {}) {
   const root = mkdtempSync(join(tmpdir(), "pill-ota-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "pill/mobile/scripts"), { recursive: true });
-  copyFileSync(join(MOBILE, "scripts", script), join(root, "pill/mobile/scripts", script));
+  for (const name of [script, "native-version.sh"]) copyFileSync(join(MOBILE, "scripts", name), join(root, "pill/mobile/scripts", name));
   const r = spawnSync("bash", [join(root, "pill/mobile/scripts", script), ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, ...env } });
   assert.notEqual(r.status, 0, `${script} ${args.join(" ")}`);
   return r.stderr;
@@ -134,6 +134,24 @@ test("both apps answer the page's five methods, and tell it of a change", () => 
   for (const src of [swift, kotlin]) assert.match(src, /notifyListeners\("otaStateChanged"/);
   const readme = read("README.md");
   for (const name of [...METHODS, "otaStateChanged"]) assert.ok(readme.includes(`\`${name}\``), `README.md says nothing of ${name}`);
+});
+
+test("both apps tell the page of a change on the main thread, the web view's, in the order they came", () => {
+  // The engine tells of a change on whichever thread made it. Always queued: at once when already there, it could pass one
+  // that still waits, and the page would keep the older.
+  const swift = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
+  const at = swift.indexOf("func otaChanged(");
+  const told = swift.slice(at, swift.indexOf("@objc", at));
+  assert.match(told, /DispatchQueue\.main\.async \{ \[weak self\] in self\?\.notifyListeners\(/);
+  assert.equal(told.match(/notifyListeners\(/g).length, 1);
+  assert.equal(read("ios/PillNativePlugin/PillNativePlugin.swift").match(/notifyListeners\("otaStateChanged"/g).length, 1);
+
+  const ota = read("android/app/src/play/java/dev/pill/app/PillOta.kt");
+  assert.match(ota, /private val main = Handler\(Looper\.getMainLooper\(\)\)/);
+  assert.match(ota, /manager\.onChange = \{ state -> main\.post \{ PillNativePlugin\.onOtaChanged\(/);
+  const callers = readdirSync(join(MOBILE, "android/app/src"), { recursive: true }).filter((f) => f.endsWith(".kt")).flatMap((f) => read(`android/app/src/${f}`).match(/PillNativePlugin\.onOtaChanged\(/g) ?? []);
+  assert.equal(callers.length, 1);
+  assert.equal(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt").match(/emitOtaChanged\(/g).length, 2, "said and called once each");
 });
 
 test("an update in use is the first page the web view loads", () => {

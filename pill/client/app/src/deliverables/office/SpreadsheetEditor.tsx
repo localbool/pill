@@ -410,6 +410,23 @@ function showsClear(cell: HTMLElement | null, table: HTMLElement | null | undefi
   const on = sticksAlong(cell);
   return (on.across || (b.right > clear.left && b.left < clear.right)) && (on.down || (b.bottom > clear.top && b.top < clear.bottom));
 }
+/**
+ * The axes a browser's own scroll to `cell` leaves the grid where it stands on: those it sticks along, and, for a `still`
+ * one, those it is larger than its `clearRoom` on while any of it shows there. A browser brings such a cell's far end to the
+ * scroller's edge, its scroll margin past it, or in WebKit 18 its start.
+ */
+function holdsAlong(cell: HTMLElement, table: HTMLElement, frozen: { rows: number; cols: number }, still: boolean): { across: boolean; down: boolean } {
+  const on = sticksAlong(cell);
+  if (!still) return on;
+  const k = boxScale(table);
+  const clear = clearRoom(table, frozen, k);
+  if (!clear) return on;
+  const b = scaledBox(cell.getBoundingClientRect(), k);
+  const stays = (from: number, to: number, lo: number, hi: number) => hi > lo && to - from > hi - lo && to > lo && from < hi;
+  return { across: on.across || stays(b.left, b.right, clear.left, clear.right), down: on.down || stays(b.top, b.bottom, clear.top, clear.bottom) };
+}
+/** How far a cell's list hangs from its button, and stays in from the window's edges, px. */
+const [LIST_GAP, LIST_EDGE] = [4, 8];
 const VALIGNS = [
   { id: "v-top", label: "Top", icon: "i-v-top" },
   { id: "v-center", label: "Middle", icon: "i-v-center" },
@@ -675,7 +692,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (a && (!cd.heldKnown || (!cd.open && cd.text === cd.held))) void loadDraft(a.r, a.c, true);
     if (s) {
       void loadStats(s);
-      void loadList(s);
+      void loadList(s, false);
     }
     // Values may have changed under the filter: what it hides is read again.
     if (untrack(viewFilter).length > 0) void scanFilter();
@@ -997,8 +1014,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     },
   );
 
-  /** The list rule of a single selected cell, for its dropdown; an answer for an older pick is dropped. */
-  async function loadList(s: Sel): Promise<void> {
+  /**
+   * The list rule of a single selected cell, for its dropdown; an answer for an older pick is dropped. `picked`: just now,
+   * not read again as the workbook is redrawn after an edit, which leaves the grid where it is.
+   */
+  async function loadList(s: Sel, picked = true): Promise<void> {
     const cl = proj.client();
     const token = ++latest.list;
     const r = ordered(s);
@@ -1011,7 +1031,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const next = got && got.values.length > 0 ? { r: r.r0, c: r.c0, values: got.values, inputs: got.inputs } : null;
     setRule(next);
     // Its dropdown shows whole: the cell is scrolled clear of the edge.
-    if (next) scrollToCell(next.r, next.c);
+    if (next && picked) scrollToCell(next.r, next.c);
   }
 
   /** What a list rule says of an entry it refuses: its own title and message, else a short summary. */
@@ -1139,7 +1159,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const input = l?.inputs[i];
     if (!l || input === undefined || !typable()) return;
     setRuleOpen(false);
-    void commitAt(l.r, l.c, input, true).then(() => focusGridCell(l.r, l.c));
+    void commitAt(l.r, l.c, input, true).then(() => refocusCell(l.r, l.c));
   }
 
   const commitBar = () => {
@@ -1336,7 +1356,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const f = untrack(frozen);
     return !canWatchReveal() || r < f.rows || c < f.cols;
   };
-  /** `still`: a cell larger than the room stays where it stands, as one pressed does. */
+  /** `still`: along an axis the cell is larger than the room on, the grid stays, as for one pressed. */
   const focusGridCell = (r: number, c: number, still = false) =>
     queueMicrotask(() => {
       const el = cellEl(r, c);
@@ -1345,6 +1365,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       el.focus({ preventScroll: true });
       watchReveal(el, "focus", undefined, still);
     });
+  /** The focus back in the grid after a menu: a cell of which any shows is `still`; one out of sight is revealed as ever. */
+  const refocusCell = (r: number, c: number) => focusGridCell(r, c, showsClear(cellEl(r, c), grid, untrack(frozen)));
   const scrollToCell = (r: number, c: number) =>
     queueMicrotask(() => {
       const el = cellEl(r, c);
@@ -1354,10 +1376,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     });
   /**
    * The cell a pointer pressed last (`r:c`, as `data-cell`), or let a fill go on, until a key is pressed anywhere or
-   * something else takes the grid to a cell (Find, or by `scrollJumpTo` a note, Compare or a zoom). Larger than the room
-   * the heads and panes leave, it stays where it was pressed: a press far along a wide cell never takes the grid from under
-   * the pointer. Any other cell, and an editor's, shows from its start: an arrow onto a wide cell would else leave its
-   * words under the frozen columns.
+   * something else takes the grid to a cell (Find, or by `scrollJumpTo` a note, Compare or a zoom). Along an axis it is
+   * larger than the room the heads and panes leave on, the grid stays where it is while any of it shows there (`holding`,
+   * `clearOfPanes`): a press far along a wide cell never takes the grid from under the pointer. Along the other it is
+   * brought into view as any cell is. Any other cell, and an editor's, shows from its start: an arrow onto a wide cell would
+   * else leave its words under the frozen columns.
    */
   let pressed: string | null = null;
   const press = (r: number, c: number) => (pressed = `${r}:${c}`);
@@ -1412,7 +1435,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The cells asked into view in one task, read from the frame drawn next: where each sits in the grid's scroller, and
    *  how much of it shows through every scroller and the window. `caret`: the cell (`r:c`) of an editor it came under.
    *  `still`: it was the cell pressed as it was asked for (a drag has pressed the next by the time the frame is read), or
-   *  one a menu's command gave the focus back to.
+   *  one a menu gave the focus back to (`refocusCell`).
    *  `before`: where the scrollers were last known to stand before `at`. */
   type RevealItem = { el: HTMLElement; how: RevealHow; still: boolean };
   type RevealBatch = { wrap: Element; ios: IntersectionObserver[]; items: RevealItem[]; port: Map<Element, IntersectionObserverEntry>; view: Map<Element, IntersectionObserverEntry>; left: number; epoch: number; scrolled: boolean; unsure: boolean; before: Stand; at: Stand; caret: string | null };
@@ -1652,7 +1675,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         for (const [e, was] of b.at) e.scrollTo(was.left, was.top);
       }
       for (const { now, how, still } of due) {
-        revealNow(now, how);
+        revealNow(now, how, still);
         clearOfPanes(now, !still);
       }
     });
@@ -1690,12 +1713,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   }
   /**
    * `scroll`, a browser's own to `el` (a cell, or the input in one), run with the grid held along the axes its cell sticks
-   * on: it shows there already, and the browser would go to where it would sit unstuck, its scroll margins past it.
+   * on: it shows there already, and the browser would go to where it would sit unstuck, its scroll margins past it. A
+   * `still` cell's, along those it is larger than the room on too (`holdsAlong`).
    */
-  function holding(el: HTMLElement, scroll: () => void) {
+  function holding(el: HTMLElement, scroll: () => void, still = false) {
     const f = untrack(frozen);
-    const cell = f.rows > 0 || f.cols > 0 ? el.closest("td[data-cell]") : null;
-    const on = cell && sticksAlong(cell);
+    const cell = still || f.rows > 0 || f.cols > 0 ? el.closest<HTMLElement>("td[data-cell]") : null;
+    const on = cell && grid && holdsAlong(cell, grid, f, still);
     const wrap = grid?.parentElement;
     if (!wrap || !on || !(on.across || on.down)) return scroll();
     const [left, top] = [wrap.scrollLeft, wrap.scrollTop];
@@ -1705,14 +1729,15 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   }
   /** The old call for a cell of the grid, `scroll`, run at once: held where it sticks, then clear of what sticks over it. */
   function oldCall(el: HTMLElement, scroll: () => void, still = false) {
-    holding(el, scroll);
-    clearOfPanes(el, !still && el.dataset.cell !== pressed);
+    const stays = still || el.dataset.cell === pressed;
+    holding(el, scroll, stays);
+    clearOfPanes(el, !stays);
   }
   /** The scroll the old call made: `scrollIntoView` to the nearest edge (a focus's too, in Gecko), or a focus's own. */
-  function revealNow(el: HTMLElement, how: RevealHow) {
+  function revealNow(el: HTMLElement, how: RevealHow, still = false) {
     holding(el, () => {
       if (how === "nearest" || !scrollIfNeeded(el)) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
+    }, still);
     markOwnScroll();
   }
   /**
@@ -1749,7 +1774,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     markOwnScroll();
   }
   const onGridKey = (e: KeyboardEvent) => {
-    if (cd.open) return;
+    // A key in a cell's list is the list's alone: it is drawn in the grid, and lets its keys go on to it.
+    if (cd.open || (e.target instanceof Element && e.target.closest(".dlv-list-menu"))) return;
     const mod = e.metaKey || e.ctrlKey;
     // Sheets' shortcuts: Cmd/Ctrl+B, I, U, Shift+X; Z, Shift+Z, Y; F; \ (clear formatting).
     // A key the grid acts on is the grid's alone (Review 1 P1-4): never also the Sidebar's Cmd/Ctrl+\, the surface's
@@ -2210,6 +2236,51 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const head = f ? (cellAt(f.range.r0, col)?.[1] ?? "").trim() : "";
     setFilterDraft({ col, head, values: got.values, keep: new Set(mine ? [...mine.keep] : got.values), query: "", capped: got.capped === true });
   }
+
+  /**
+   * What a column's filter list hangs from in WebKit 18 and before, the grid zoomed: its button's box in the viewport's px,
+   * where the list is drawn (`boxOf`). Told over the zoom, it took the list up to 277px from the button. Undefined for the
+   * button itself, in every other browser and at 100%.
+   */
+  const filterAnchor = () => {
+    if (zoom() === 100 || boxScale(grid) === 1) return undefined;
+    const btn = grid?.querySelector(`thead th[data-col="${filterPop.getPayload()}"] .dlv-filter-btn`);
+    if (!btn) return undefined;
+    return {
+      getBoundingClientRect: () => {
+        const b = boxOf(btn, grid);
+        return { x: b.left, y: b.top, width: b.width, height: b.height };
+      },
+    };
+  };
+  /**
+   * And what a cell's own list hangs from there. Drawn in the grid, the list is placed in the grid's own px, as its button's
+   * box is told; but the window is measured in the viewport's, so above 100% a list at the foot ran on past it unseen. With
+   * no room for it under the button it hangs from as far above as ends it there. From the button's end alone: held in from
+   * that window's side, it would slide along the button below 100%.
+   */
+  const listAnchor = () => {
+    if (zoom() === 100 || boxScale(grid) === 1) return undefined;
+    const btn = grid?.querySelector(".dlv-list-btn");
+    if (!btn) return undefined;
+    return {
+      getBoundingClientRect: () => {
+        const b = btn.getBoundingClientRect();
+        const high = grid?.querySelector<HTMLElement>(".dlv-list-menu")?.offsetHeight ?? 0;
+        const k = boxScale(grid);
+        const above = k > 1 && b.bottom + LIST_GAP + high > window.innerHeight / k - LIST_EDGE;
+        return above ? { x: b.right, y: b.top - 2 * LIST_GAP - high, width: 0, height: 0 } : { x: b.right, y: b.top, width: 0, height: b.height };
+      },
+    };
+  };
+  /** The most of the window that list may take there, in the grid's own px: the room over its button or under it. */
+  const listRoom = () => {
+    const btn = zoom() === 100 ? null : grid?.querySelector(".dlv-list-btn");
+    const k = boxScale(grid);
+    if (!btn || k <= 1) return undefined;
+    const b = btn.getBoundingClientRect();
+    return { "--u-pop-room": `${Math.floor(Math.max(b.top, window.innerHeight / k - b.bottom) - LIST_GAP - LIST_EDGE)}px` };
+  };
 
   const editFilter = (fn: (d: FilterDraft) => FilterDraft) => {
     const d = filterDraft();
@@ -4061,9 +4132,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const a = activeAt();
     if (!a || id === "find" || id === "find-replace" || id === "sheet-rename") return;
     // A zoom has brought its cell into view itself: a scroll made since is someone's, and the focus leaves it. After any
-    // other, a cell larger than the room stays where it was scrolled to, while any of it shows.
+    // other, along an axis the cell is larger than the room on, the grid stays where it is while any of the cell shows.
     if (id.startsWith("zoom-")) requestAnimationFrame(() => cellEl(a.r, a.c)?.focus({ preventScroll: true }));
-    else requestAnimationFrame(() => focusGridCell(a.r, a.c, showsClear(cellEl(a.r, a.c), grid, untrack(frozen))));
+    else requestAnimationFrame(() => refocusCell(a.r, a.c));
   };
 
   // ------------------------------------------------------------------------------------------ the status bar
@@ -5123,7 +5194,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                     <MenuTrigger class="dlv-list-btn" tabindex={-1} aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
                                       <Ic i="i-down" />
                                     </MenuTrigger>
-                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={`Values for ${a1Of(r, c)}`}>
+                                    {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}
+                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={`Values for ${a1Of(r, c)}`}>
                                       <For each={(rule()?.values ?? []).map((v, i) => ({ v, i }))}>
                                         {(x) => (
                                           <MenuItem class={x.v === (cell()?.[1] ?? "") ? "mi is-current" : "mi"} value={String(x.i)} aria-current={x.v === (cell()?.[1] ?? "") ? "true" : undefined}>
@@ -5161,7 +5233,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         </Menu>
         <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : setFilterDraft(null))}>
           {/* On a phone the list is a sheet from the foot (the app's `pksh`), never a box hung from its column's edge. */}
-          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8}>
+          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} anchor={filterAnchor()}>
             <Show when={filterDraft()}>
               {(d) => (
                 <>

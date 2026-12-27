@@ -479,6 +479,15 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 @keyframes me-in{from{opacity:0;transform:translateY(8px)}}
 .th .msgs>article.me-in>:not(.sr){animation:me-in var(--u-move) var(--u-ease) both}
 @media (prefers-reduced-motion:reduce){.th .msgs>article.me-in>:not(.sr){animation:none}}
+/* What a message just sent waits on (thread/pending.ts `sentWait`), in the live line its turn takes over: the same
+   box, the words alone changing. How the hub is reached first, a step brighter. Still and at full strength, as a sandbox
+   being made is (thread-unified.css): the pulse starts with the turn. It fades in, never moving, and only as it comes: a
+   change of its words is no new line. */
+.live>.tk[data-sent] b{font-weight:inherit;color:var(--u-text)}
+.live>.tk[data-sent]>.pls{animation:none;opacity:1}
+.live>.tk[data-sent]{animation:tk-sent var(--u-move) var(--u-ease) both}
+@keyframes tk-sent{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.live>.tk[data-sent]{animation:none}}
 /* The fold: the words fade out just above the Desk (thread-reading.css, `.desk::before`). With Jump to latest offered, a
    band laid over the thread's foot on a ground of its own (thread-unified.css `.over`, one that says something) covers
    that fade, so the band carries the same one at its own top edge: one fade seen, never two. Never on the band that is

@@ -26,6 +26,8 @@ export interface HeldBytes {
 /** A stand-in the tests put in: rows by kind, the threads, and how a command changes them. */
 export interface Fixture {
   rows: Record<string, Row[]>;
+  /** The machines and places not read yet, though the workspace is. */
+  placesUnread?: boolean;
   threads: Record<string, ThreadPage>;
   apply(name: string, args: Record<string, unknown>): { ok: true; output?: Record<string, unknown> } | { ok: false; reason: string };
   /** A held attachment, once revealed; throws for one that is not. */
@@ -55,6 +57,8 @@ export interface AssistantData {
   workspace: Accessor<Row | undefined>;
   nodes: Accessor<Row[]>;
   places: Accessor<Row[]>;
+  /** Whether the machines and places have all been read: until then, one not among them is not yet known to be gone. */
+  placesRead: Accessor<boolean>;
   /** Every Assistant thread held: contacts' conversations, those tagged for a contact, and the owner's own. One may be listed twice. */
   threads: Accessor<Row[]>;
   /** Each contact's last message, from their threads (the owner's own assistant thread among them): what a row shows under the name. */
@@ -73,8 +77,8 @@ export function useAssistantData(): AssistantData {
   const syncRoutines = useRows("routine", () => ({ kind: "routine" }));
   const syncAudit = useRows("audit_entry", () => ({ kind: "audit_entry", order: [{ field: "at", desc: true }], limit: 500 }));
   const syncWs = useRows("workspace", () => ({ kind: "workspace" }));
-  const syncNodes = useRows("node", () => ({ kind: "node", order: [{ field: "name" }] }));
-  const syncPlaces = useRows("place", () => ({ kind: "place", order: [{ field: "name" }] }));
+  const syncNodes = useRowsLoaded("node", () => ({ kind: "node", order: [{ field: "name" }] }));
+  const syncPlaces = useRowsLoaded("place", () => ({ kind: "place", order: [{ field: "name" }] }));
   const syncThreads = useRows("thread", () => ({ kind: "thread", where: { "origin.kind": "channel" } }));
   // On a working set (Wave S3b) Home's threads (the contacts' conversations among them) are read from its pages as the
   // Assistant opens: Home holds only its first listed ones when it is not the place the device opened on.
@@ -124,8 +128,12 @@ export function useAssistantData(): AssistantData {
     routines: createMemo(() => of("routine", syncRoutines)().filter((r) => !!r.assistant)),
     audit: createMemo(() => [...of("audit_entry", syncAudit)()].sort((a, b) => n(b.at) - n(a.at))),
     workspace: () => workspaces()[0],
-    nodes: of("node", syncNodes),
-    places: of("place", syncPlaces),
+    nodes: of("node", syncNodes.rows),
+    places: of("place", syncPlaces.rows),
+    placesRead: () => {
+      const f = fixture();
+      return f ? !f.placesUnread : syncNodes.loaded() && syncPlaces.loaded();
+    },
     threads,
     last: createMemo(() => {
       const out = new Map<string, { text: string; at: number }>();

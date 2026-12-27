@@ -11,6 +11,9 @@ with a store build, or as a signed in-app UI update (below).
 ```
 mobile/
   package.json, capacitor.config.ts   Capacitor 9 (appId dev.pill.app, webDir ../client/app/dist, no server.url)
+  ota-compat.json                      the oldest app a release's web UI is offered to, and the version the apps are at now
+  bridge-contract.json                 every PillNative method and event: which app has it, since when, and whether the web does without it
+  native-shells.json                   the bridge of each app version that is out, as it was built: added to, never edited
   scripts/sync-web.mjs                 check the web build, then `cap sync` it into both apps
   scripts/gen-push-vectors.mjs         write / check test-vectors/push-e2e-vectors.json (node:crypto)
   test-vectors/push-e2e-vectors.json   pill.push.v1 vectors every implementation must match byte for byte
@@ -46,7 +49,8 @@ cd android
 Android for Google Play: `scripts/build-android.sh --bundle` (or `PILL_ANDROID_FORMAT=aab`) builds `build/android/Pill.aab`
 with `bundlePlayRelease` (R8-minified; signed with the `PILL_ANDROID_KEYSTORE*` variables, unsigned without them). Every
 build then runs `scripts/check-elf-alignment.sh`, which fails it unless each 64-bit native library is aligned for 16 KB
-pages. `PILL_ANDROID_VERSION_CODE` and `PILL_ANDROID_VERSION_NAME` set the version (default 1 and 1.0);
+pages. `PILL_ANDROID_VERSION_CODE` and `PILL_ANDROID_VERSION_NAME` set the version (default 1 and 1.0, but for a
+dogfood build, below);
 the name is one to three numbers with an optional semver suffix, as `1.2.0` or `1.2.0-beta.1`. `--tag mobile-v1.2.0`
 (or `--tag HEAD`, the tag on this commit) works both out from a release tag, always the same way
 (`scripts/android-version.sh`); a variable that is set wins over it, and with no `--tag` no tag is read.
@@ -89,9 +93,43 @@ takes that one again. A newer app from the store always starts on its own UI.
   `scripts/check-foss-apk.sh` fails a build that names an updater's class or address.
 - Every built app is read for it: `verify_ota_channel` in `build-ios-ipa.sh` (`--verify-ipa` too), and
   `scripts/check-ota-channel.sh <apk|aab> <stable|redpill>`.
+- **Dogfood versions:** `--ota-channel redpill` builds are `ota-compat.json`'s `current_native_version` unless told another,
+  and refuse one below `min_native_version`, which would never be offered an update (so do store builds). iOS's build
+  number is then the time in UTC and Android's version code the minutes since 1970, so a rebuild is always newer; neither
+  may be 1 or less. `build-ios-ipa.sh` prints the `.ipa`'s own version and build number for the install page's
+  `manifest.plist`.
 - The web build must say its version (`PILL_APP_VERSION` when `pill/client/app` is built): with none the app cannot tell
   what is newer, and takes nothing. The build scripts refuse one that ships (App Store, App Bundle, signed APK, `redpill`)
   and warn for a local one.
+
+### A web UI newer than its app
+
+Every release's web UI runs in apps installed long before it, down to `min_native_version` in `ota-compat.json`: that is
+signed into the manifest (`pill-redpill-release` and `pill-release-sign` take it from the release's commit and refuse a lower
+one), and an older app is offered nothing. `1.0.0` is the first dogfood apps that take updates, which say `1.0`.
+`bridge-contract.json` lists the bridge, and
+`node pill/scripts/check-mobile-ota-compat.mjs` (in `npm test` here, CI and every release) holds both apps and the web
+client to it.
+
+Adding or changing a method or an event of `PillNative`:
+
+1. Add it on both platforms, or on one with `platforms` naming it.
+2. List it in `bridge-contract.json`, with `introduced_in` the version of the app that will first have it: above every one in
+   `native-shells.json`, which the check holds it to. When apps are out at `current_native_version` already, raise that in
+   `ota-compat.json` first. Where one app has had it longer, give each its own: `{"ios": "1.0.3", "android": "1.0.0"}`.
+3. If the web client can do without it, mark it `fallback_safe` and add its case to
+   `pill/client/app/src/platform/otaCompat.test.mjs`, which runs the bridge against an app that lacks it.
+4. If it cannot, raise `min_native_version` to that version. Phones on older apps then keep the UI they have until they
+   update from the store.
+
+When an app version ships, add its bridge to `native-shells.json`, with the commit it was built from. The check reads the web
+client's every use of the plugin, and one it does not understand (the plugin taken apart, kept in a field, handed to a function
+elsewhere) fails it: call the plugin plainly.
+
+An argument or an answer changed under an old name is not seen by the check: give it a new name, or raise the floor.
+
+`node pill/scripts/classify-mobile-release.mjs --base <ref> --head <ref>` says whether what changed between two commits
+needs a new app (`native_required`) or is reached by the web UI update alone (`ota_only`).
 
 ## `pill.push.v1`
 

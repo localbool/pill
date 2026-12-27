@@ -439,7 +439,9 @@ test("FU: targetWords names a saved node Places no longer offers by its name; un
   assert.equal(L.missingTarget(null, groups, [], [sbx]), undefined);
   // Where it runs, changed at once (`live`): the saved place is kept and said; elsewhere it still reads Choose.
   const parts = source("assistant/parts.tsx");
-  assert.match(parts, /const missing = \(\) => \(props\.live && state\(\) === "ready" \? missingTarget\(props\.value, props\.groups, props\.places, props\.nodes, props\.localNode\) : undefined\);/);
+  assert.match(parts, /const lost = \(\) => \(props\.live \? missingTarget\(props\.value, props\.groups, props\.places, props\.nodes, props\.localNode\) : undefined\);/);
+  assert.match(parts, /const missing = \(\) => \(state\(\) === "ready" \? lost\(\) : undefined\);/);
+  assert.match(parts, /props\.loading \|\| \(!!props\.unread && \(!props\.groups\.length \|\| !!lost\(\)\)\)/, "not said to be gone until the machines and places are read");
   assert.match(parts, /value=\{state\(\) === "loading" \|\| \(!known\(\) && !missing\(\)\) \? "" : props\.value!\}/);
   assert.match(parts, /missing=\{missing\(\)\}/);
   assert.match(parts, /missing=\{props\.missing\}/, "Sel hands it to the shared Select");

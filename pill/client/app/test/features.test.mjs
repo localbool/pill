@@ -43,6 +43,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "macos_native_permissions", stage: "Stable" },
     { id: "sandbox_capacity_limits", stage: "Stable" },
     { id: "owner_sms_policy", stage: "Stable" },
+    { id: "preapproval_new_place", stage: "Stable" },
     { id: "folder_access_policy", stage: "Stable" },
     { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },

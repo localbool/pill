@@ -103,6 +103,8 @@ test("R3 Where it runs: loading, failed, none and ready, with their words", () =
   // The locked glossary: Place, Machine, Folder, never Node, in what Where it runs says.
   for (const [k, v] of Object.entries(W.PLACES_WORDS)) assert.doesNotMatch(v, /\bnodes?\b/i, `PLACES_WORDS.${k} never says node`);
   assert.equal(W.PLACES_WORDS.choose, "Choose");
+  assert.equal(W.PLACES_WORDS.another, "Choose another");
+  assert.equal(W.PLACES_WORDS.add, "Add a place");
   assert.equal(W.PLACES_WORDS.manage, "Manage in Places");
   assert.equal(W.PLACES_WORDS.unset, "Choose where it runs.");
 });
@@ -184,7 +186,7 @@ test("R3 Where it runs: a native select in three groups, Manage in Places after 
 
 test("R3 a request: every shipped control, in order, with one filled button", () => {
   const req = fn(REQUESTS, "function Request(");
-  const order = ["Could be {preName(matched()!)}.", "You pre-approved them by name only.", "Yes gives them", "From {kindOf(props.r)}", "kind not given", "If yes, runs on", "Yes, it's", "Not them", "<Held ", "<h3>Access</h3>", "place(false)", "approveButton()", "Reply once", "<DoNow label=\"Block\""];
+  const order = ["Could be {preName(matched()!)}.", "You pre-approved them by name only.", "Yes gives them", "The place chosen for them", "From {kindOf(props.r)}", "kind not given", "If yes, runs on", "Yes, it's", "Not them", "<Held ", "<h3>Access</h3>", "place(false)", "approveButton()", "Reply once", "<DoNow label=\"Block\""];
   let at = 0;
   for (const word of order) {
     const i = req.indexOf(word, at);

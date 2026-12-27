@@ -1415,7 +1415,9 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc private func otaChanged(_ note: Notification) {
         guard let state = note.object as? [String: Any] else { return }
-        notifyListeners("otaStateChanged", data: state)
+        // Posted from whichever thread changed it, and the web view is the main thread's. Always queued, never `onMain`'s
+        // at once: a change made on the main thread would then pass one still waiting for it, and the page keep the older.
+        DispatchQueue.main.async { [weak self] in self?.notifyListeners("otaStateChanged", data: state) }
     }
 
     @objc func otaGetState(_ call: CAPPluginCall) {

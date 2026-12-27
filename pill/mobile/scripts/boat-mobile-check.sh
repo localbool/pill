@@ -7,14 +7,17 @@
 #   bash pill/mobile/scripts/boat-mobile-check.sh web swift  only these (tools, web, swift, android, contract)
 #
 #   tools     only what `android` fetches: the JDK (~/.cache/pill-mobile/jdk21) and the Android SDK (beside it, android-sdk)
-#   web       pill/client/app: npm ci, npm run build, the platform tests (links, the widget snapshot)
+#   web       pill/client/app: npm ci, npm run build, the platform tests (links, the widget snapshot, and the web client in an
+#             app older than it)
 #   swift     pill/mobile/ios/PillCore: swift test (Swift 6.1, Linux)
 #   android   pill/mobile: npm ci, sync:android (needs the web build: `web` first), then both flavors, play and foss: Gradle's JVM
 #             tests on the release build, assembleDebug, assembleRelease (R8-minified, unsigned), each release dex checked
 #             for what is only reached by reflection (scripts/check-release-dex.sh: WorkDatabase_Impl, Startup, Glance's
 #             SessionWorker, the widgets), and foss for Google's code (scripts/check-foss-apk.sh)
 #   contract  the brand icon gate (pill/scripts/check-brand-icons.mjs: the widget and share assets current, and the rest),
-#             pill/mobile: the store-hardening and widgets-contract tests
+#             the native bridge as both apps and the web client have it (pill/scripts/check-mobile-ota-compat.mjs), what of a
+#             change needs a new app (pill/scripts/tests/classify-mobile-release.test.mjs), and pill/mobile: the
+#             store-hardening, widgets-contract, ota-contract and ota-compat-guard tests
 #
 # Each part prints `== <part>: ok` or stops the run with its failure.
 set -euo pipefail
@@ -39,7 +42,7 @@ build_web() {
 if want web; then
   build_web
   step "web: platform tests"
-  (cd "$PILL/client/app" && node --test --test-reporter=spec src/platform/platform.test.mjs test/widget-snapshot.test.mjs)
+  (cd "$PILL/client/app" && node --test --test-reporter=spec src/platform/platform.test.mjs src/platform/otaCompat.test.mjs test/widget-snapshot.test.mjs)
   echo "== web: ok"
 fi
 
@@ -127,8 +130,12 @@ PY
 fi
 
 if want contract; then
-  step "contract: brand icons, store-hardening, widgets-contract"
+  step "contract: brand icons, the native bridge, store-hardening, widgets-contract, ota-contract, ota-compat-guard"
   node "$PILL/scripts/check-brand-icons.mjs"
-  (cd "$PILL/mobile" && node --test --test-reporter=spec scripts/store-hardening.test.mjs scripts/widgets-contract.test.mjs)
+  node "$PILL/scripts/check-mobile-ota-compat.mjs"
+  node --test --test-reporter=spec "$PILL/scripts/tests/classify-mobile-release.test.mjs"
+  # The tests read Capacitor's own sources, which `android` installs too.
+  [[ -d "$PILL/mobile/node_modules/@capacitor/ios" ]] || (cd "$PILL/mobile" && npm ci --no-audit --no-fund --loglevel=error)
+  (cd "$PILL/mobile" && node --test --test-reporter=spec scripts/store-hardening.test.mjs scripts/widgets-contract.test.mjs scripts/ota-contract.test.mjs scripts/ota-compat-guard.test.mjs)
   echo "== contract: ok"
 fi

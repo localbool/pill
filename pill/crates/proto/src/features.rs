@@ -142,6 +142,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // lets them in, whatever is said here; a hub from before it drops the
     // setting unsaid, so the app offers the switch only where this is said.
     stable("owner_sms_policy", "SMS from my number, a switch in the Assistant's New senders, and SMS from their number, one on a contact's page"),
+    // The record takes the place beside the pre-approval it confirms whatever
+    // is said here; a hub from before it drops the place unsaid, so there the
+    // app moves the pre-approval itself first.
+    stable("preapproval_new_place", "Another place chosen as a pre-approved sender is confirmed, where theirs is gone"),
     // The record takes the three settings whatever is said here, and they
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.

@@ -367,6 +367,8 @@ test("T3: the head's one word, by ruling 33's order; Waiting on you only while a
   // A message no turn has taken yet (#56789): what it waits for, ahead of how the last turn ended; one that only rests in
   // the queue says so last, instead of Idle.
   assert.equal(w({ waits: "starting", lastHow: "interrupted" }), "Starting");
+  // One the hub has not said it has: over how the last turn ended, and over Settled, as a message that starts one is.
+  for (const more of [{}, { lastHow: "interrupted" }, { lastHow: "failed" }, { settled: true }]) assert.deepEqual([w({ waits: "sending", ...more }), w({ waits: "unsent", ...more })], ["Sending", "Waiting to send"]);
   assert.equal(w({ waits: "queued", lastHow: "failed" }), "Queued");
   assert.equal(w({ waits: "rests", lastHow: "failed" }), "Failed");
   assert.equal(w({ waits: "rests" }), "Queued");
@@ -975,8 +977,9 @@ test("Tray: the pane says the wait once, by the group, and a thread with no comp
   // What holds the turn is the group's own blocking rows, counted once (P2-1): never the turn's blocks counted apart.
   assert.match(thread, /holding: trayHolding\(trayItems\(\)\),/);
   assert.match(thread, /peer: peerHolding\(\),/);
-  // While it waits on the group, no live strip ("Thinking") either.
-  assert.match(thread, /fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\)\}><Live turn=\{liveAg\(\)\}/);
+  // While it waits on the group, no live strip ("Thinking") either: only what a message just sent waits on, no turn running.
+  assert.match(thread, /const sentSays = \(\) => \(live\(\) \? null : sentStage\(\)\.says\);/);
+  assert.match(thread, /fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\) \|\| sentSays\(\)\}><Live turn=\{liveAg\(\)\}/);
   assert.doesNotMatch(thread, /said\(\)\.kind === "rest"/, "the at-rest line in the flow is gone");
   assert.match(thread, /<Tray thread=\{props\.id\} items=\{trayItems\(\)\} waiting=\{trayWaits\(\)\} stop=\{!messageable\(\) && live\(\) && trayWaits\(\)\}/);
   // The started threads no helper block names: those that hold the turn too, as blocking, in the group's order

@@ -107,7 +107,7 @@ impl World {
     fn approve(&mut self, group: Option<&str>, number: &str, tier: Tier, name: &str) {
         let waiting = |r: &AssistantRequest| r.state == RequestState::Waiting && r.group_key() == group && (group.is_some() || r.from.address == number);
         let request = self.store.all::<AssistantRequest>().unwrap().into_iter().find(waiting).unwrap().id;
-        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
         self.apply(&self.me.clone(), Command::AssistantContactApprove(approve));
     }
 

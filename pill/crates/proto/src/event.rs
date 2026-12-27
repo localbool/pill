@@ -2405,7 +2405,8 @@ pub enum Rejected {
     PinnedPush { reason: String },
     /// A model is run by a harness that has a name for it. More than one
     /// could run this model and none was named, or the one named cannot.
-    #[error("name the harness that runs `{model}`; the harnesses that could: {harnesses:?}")]
+    /// `harnesses` is empty where none could.
+    #[error("{}", harness_needed_words(model, harnesses))]
     HarnessNeeded {
         model: String,
         harnesses: Vec<String>,
@@ -2571,6 +2572,15 @@ fn members_only_words(command: &str) -> String {
     }
 }
 
+/// Which harnesses could run a model refused for want of one; where none
+/// could, naming one would not help, so what to check instead.
+fn harness_needed_words(model: &str, harnesses: &[String]) -> String {
+    if harnesses.is_empty() {
+        return format!("no harness runs `{model}` now (check that its account or provider is on and serves it)");
+    }
+    format!("name the harness that runs `{model}`; the harnesses that could: {harnesses:?}")
+}
+
 impl Rejected {
     pub fn invalid(reason: impl Into<String>) -> Rejected {
         Rejected::Invalid {
@@ -2669,6 +2679,22 @@ mod tests {
         assert_eq!(said, serde_json::json!({ "why": "pinned_push", "reason": "open the ask in Inbox" }));
         assert_eq!(serde_json::from_value::<Rejected>(said).unwrap(), refused);
         assert_eq!(refused.to_string(), "open the ask in Inbox");
+    }
+
+    /// With harnesses to choose from, one is to be named; with none, naming
+    /// one would not help and the words never ask for it. On the wire both
+    /// are the same shape.
+    #[test]
+    fn a_model_no_harness_runs_is_not_refused_by_asking_for_one() {
+        let some = Rejected::HarnessNeeded { model: "GPT-6 Sol".into(), harnesses: vec!["codex".into(), "opencode".into()] };
+        assert_eq!(some.to_string(), r#"name the harness that runs `GPT-6 Sol`; the harnesses that could: ["codex", "opencode"]"#);
+        let none = Rejected::HarnessNeeded { model: "GPT-6 Sol".into(), harnesses: Vec::new() };
+        assert_eq!(none.to_string(), "no harness runs `GPT-6 Sol` now (check that its account or provider is on and serves it)");
+        for (refused, harnesses) in [(some, serde_json::json!(["codex", "opencode"])), (none, serde_json::json!([]))] {
+            let said = serde_json::to_value(&refused).unwrap();
+            assert_eq!(said, serde_json::json!({ "why": "harness_needed", "model": "GPT-6 Sol", "harnesses": harnesses }));
+            assert_eq!(serde_json::from_value::<Rejected>(said).unwrap(), refused);
+        }
     }
 
     #[test]

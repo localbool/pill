@@ -443,7 +443,7 @@ test("Step 4b: filtered stats count shown rows only; Arabic text starts right; r
   assert.equal(M.sumStats([{ count: 1, sum: 2, numericCount: 1 }], true).partial, true);
   const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
   assert.match(src, /visibleRuns\(r\.r0, r\.r1, skipRow\) : \[\[r\.r0, r\.r1\]/);
-  assert.match(src, /if \(next\) scrollToCell\(next\.r, next\.c\);/);
+  assert.match(src, /if \(next && picked\) scrollToCell\(next\.r, next\.c\);/);
   const css = readFileSync(resolve(HERE, "../src/deliverables/office/css/sheet-po2b.css"), "utf8");
   assert.match(css, /\.dlv-cell-v\[dir=auto\]:not\(\.is-aligned\)\{text-align:start\}/);
   assert.match(css, /\.dlv-grid td\{scroll-margin-inline:48px 24px;scroll-margin-block-end:24px\}/);

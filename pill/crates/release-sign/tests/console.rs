@@ -24,6 +24,7 @@ use tower::ServiceExt as _;
 
 const RP: &str = "release-sign.pill.dev";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const ASSETS: &str = "https://api.github.com/repos/pill-tech/pill/releases/assets/";
 const CREDENTIAL: &[u8] = b"credential-of-the-ipad-yubikey";
 const UP_UV: u8 = 0x05;
 
@@ -66,6 +67,11 @@ fn script(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A commit's `pill/mobile/ota-compat.json`.
+fn oldest_app_file(min: &str) -> String {
+    json!({ "schema_version": 1, "min_native_version": min, "current_native_version": "9.9.9", "notes": "" }).to_string()
+}
+
 /// A site whose GitHub holds a draft of v1.2.3 with two files. What its
 /// stand-ins answer is in files of `<dir>/gh`, for a test to change.
 fn site(name: &str) -> Site {
@@ -81,6 +87,7 @@ fn site(name: &str) -> Site {
     std::fs::write(gh.join("compare-release"), "HTTP 404\n").unwrap();
     std::fs::write(gh.join("releases"), "v1.2.4\nv1.2.3\nv1.2.2\n").unwrap();
     std::fs::write(gh.join("wire.rs"), "pub const WIRE_VERSION: u32 = 1;\npub const WIRE_MIN_VERSION: u32 = 1;\n").unwrap();
+    std::fs::write(gh.join("ota-compat.json"), oldest_app_file("1.0.2")).unwrap();
     let feed = json!({ "schema": 1, "channel": "stable", "releases": [{ "version": "1.2.3", "released_at": "2026-12-23", "title": "Smoother updates", "summary": "Updates arrive on their own.",
         "highlights": [{ "id": "auto", "title": "Updates on their own", "description": "No more checking by hand." }], "sections": [] }] });
     std::fs::write(gh.join("stable.json"), feed.to_string()).unwrap();
@@ -94,9 +101,20 @@ fn site(name: &str) -> Site {
             r#"#!/bin/sh
 echo "$*" >>'{d}/calls'
 compared() {{ case "$(cat "$1")" in HTTP*) echo "gh: $(cat "$1")" >&2; exit 1 ;; *) cat "$1" ;; esac; }}
+# The draft's files, each numbered by its place among them.
+listed() {{
+  n=0; sep=; printf '{{"assets":['
+  for f in '{d}/gh/dist/'*; do
+    n=$((n + 1)); printf '%s{{"name":"%s","size":%d,"apiUrl":"{ASSETS}%d","state":"uploaded"}}' "$sep" "$(basename "$f")" "$(wc -c <"$f")" "$n"; sep=,
+  done
+  printf ']}}'
+}}
 case "$1 $2" in
-  "release view") cat '{d}/gh/view' ;;
-  "release download") cp '{d}/gh/dist/'* "$7" ;;
+  "release view") case "$*" in
+    *"--json assets") if [ -e '{d}/gh/assets' ]; then cat '{d}/gh/assets'; else listed; fi ;;
+    *) cat '{d}/gh/view' ;;
+  esac ;;
+  "auth token") echo test-token ;;
   "release upload") cp "$4" "$5" '{d}/up/' ;;
   "release edit") while [ -e '{d}/gh/edit-waits' ]; do sleep 0.05; done; [ ! -e '{d}/gh/edit-fails' ] || {{ echo "HTTP 500" >&2; exit 1; }} ;;
   "attestation verify") [ ! -e '{d}/gh/unattested' ] || {{ echo "no attestation" >&2; exit 1; }} ;;
@@ -109,6 +127,7 @@ case "$1 $2" in
   "api -H") case "$4" in
     *"/contents/pill/changelog/stable.json?ref={COMMIT}") cat '{d}/gh/stable.json' ;;
     *"/contents/pill/crates/proto/src/wire.rs?ref={COMMIT}") cat '{d}/gh/wire.rs' ;;
+    *"/contents/pill/mobile/ota-compat.json?ref={COMMIT}") compared '{d}/gh/ota-compat.json' ;;
     *) echo "unexpected: $*" >&2; exit 9 ;;
   esac ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
@@ -116,8 +135,50 @@ esac
 "#
         ),
     );
-    // curl's -o is its 8th argument, the address its last.
-    script(&dir.join("bin/curl"), &format!("#!/bin/sh\nfor url; do :; done\nf='{d}/gh/'\"$(basename \"$url\" | sed 's/stable/live/')\"\nif [ -e \"$f\" ]; then cp \"$f\" \"$8\"; printf 200; else printf 404; fi\n"));
+    // The live release's address is its last argument. A draft's file is asked
+    // for on stdin, and comes as `<dir>/gh/faults/<file>` says, a line for
+    // each try: `<bytes> <exit> <http>`, that much more of it and no further;
+    // `junk …`, that much of something else; `tells`, a 404 that says the token
+    // too; or `hang`. With no line left, all the rest of it.
+    script(
+        &dir.join("bin/curl"),
+        &format!(
+            r#"#!/bin/sh
+args="$*"; to=; from=0; asked=; last=
+for a; do
+  case "$last" in -o) to=$a ;; -C) from= ;; -K) asked=$(cat) ;; esac
+  last=$a
+done
+if [ -z "$asked" ]; then
+  echo "curl $args" >>'{d}/live-calls'
+  f='{d}/gh/'"$(basename "$last" | sed 's/stable/live/')"
+  if [ -e "$f" ]; then cp "$f" "$to"; printf 200; else printf 404; fi
+  exit
+fi
+echo "curl $args" >>'{d}/calls'
+printf '%s\n' "$asked" >>'{d}/asked'
+id=$(printf '%s\n' "$asked" | sed -n 's|^url = "{ASSETS}\([0-9]*\)"$|\1|p')
+set -- '{d}/gh/dist/'*
+shift $((id - 1))
+faults='{d}/gh/faults/'"$(basename "$1")"
+http=206; [ -z "$from" ] || {{ : >"$to"; http=200; }}
+from=$(($(wc -c <"$to")))
+if [ -s "$faults" ]; then
+  read -r a b c e <"$faults"
+  sed 1d "$faults" >"$faults.next"; mv "$faults.next" "$faults"
+  case "$a" in
+    hang) exec sleep 60 ;;
+    tells) printf '%s\n' "$asked" >&2; printf 404; exit 22 ;;
+    junk) head -c "$b" /dev/zero >>"$to"; a=$b; b=$c; c=$e ;;
+    *) tail -c +$((from + 1)) "$1" | head -c "$a" >>"$to" ;;
+  esac
+  [ "$b" = 0 ] || echo "curl: ($b) connection reset by peer" >&2
+  printf %s "$c"; exit "$b"
+fi
+tail -c +$((from + 1)) "$1" >>"$to"; printf %s "$http"
+"#
+        ),
+    );
     script(&dir.join("bin/aws"), &format!("#!/bin/sh\necho \"aws $*\" >>'{d}/calls'\n"));
     // pill-release finds gh and aws as it does on a server: on PATH.
     script(&dir.join("bin/pill-release"), &format!("#!/bin/sh\nPATH='{d}/bin':\"$PATH\" exec '{}' \"$@\"\n", pill_release()));
@@ -134,6 +195,7 @@ esac
         curl: dir.join("bin/curl"),
         pill_release: dir.join("bin/pill-release"),
         can_publish: true,
+        retry_pause: Duration::from_millis(2),
     };
     Site { app: App::new(config), dir }
 }
@@ -717,6 +779,9 @@ async fn a_draft_that_is_not_right_is_never_offered_to_sign() {
         ("no-status-of-main", lines("", "identical"), "is not on main or release/v1.2.3"),
         ("a-default-branch-that-climbs", Box::new(|gh| default_branch(gh, "a/../main")), "named no default branch"),
         ("a-file-more", write("dist/extra.sh", "x".into()), "extra.sh"),
+        ("no-files", write("assets", json!({ "assets": [] }).to_string()), "holds no files"),
+        ("a-file-that-climbs", write("assets", json!({ "assets": [{ "name": "../evil", "size": 1, "apiUrl": format!("{ASSETS}1"), "state": "uploaded" }] }).to_string()), "not a file's name"),
+        ("a-file-from-elsewhere", write("assets", json!({ "assets": [{ "name": "a", "size": 1, "apiUrl": "https://evil.example/1", "state": "uploaded" }] }).to_string()), "not one of pill-tech/pill's files"),
         ("a-file-changed", write("dist/Pill-v1.2.3-macos-universal.dmg", "x".into()), "SHA-256"),
         ("unattested", write("unattested", String::new()), "attestation"),
         ("no-notes", write("stable.json", r#"{"schema":1,"channel":"stable","releases":[]}"#.into()), "stable.json"),
@@ -743,6 +808,162 @@ async fn a_draft_that_is_not_right_is_never_offered_to_sign() {
     }
 }
 
+const DMG: &str = "Pill-v1.2.3-macos-universal.dmg";
+const TAR: &str = "pill-v1.2.3-linux-x86_64.tar.gz";
+
+/// Has the tries at a draft's file go as `lines` say, one each.
+fn faults(site: &Site, file: &str, lines: &[&str]) {
+    let dir = site.dir.join("gh/faults");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+}
+
+/// Each try at a draft's file: whether it went on from a part, and whether
+/// it kept to HTTP/1.1.
+fn tries(site: &Site, file: &str) -> Vec<(bool, bool)> {
+    let to = format!(" -o parts/{file} ");
+    site.calls().lines().filter(|l| l.starts_with("curl ") && l.contains(&to)).map(|l| (l.contains(" -C - "), l.contains(" --http1.1 "))).collect()
+}
+
+/// That every file came whole is `pill-release`'s to say, by its SHA-256.
+#[tokio::test]
+async fn a_download_cut_short_goes_on_from_what_it_has() {
+    let site = site("resumed");
+    faults(&site, DMG, &["10 56 200", "7 92 206"]);
+    let said = site.prepare(json!({})).await;
+    assert_eq!(said["stage"], "sign_manifest", "{said}");
+    // The second was a stream reset: no HTTP/2 after it.
+    assert_eq!(tries(&site, DMG), [(false, false), (true, false), (true, true)]);
+    assert_eq!(tries(&site, TAR), [(false, false)], "the other is asked for once");
+
+    // Nothing is left of the parts, and no file but the draft's.
+    let work = std::fs::read_dir(site.dir.join("work")).unwrap().next().unwrap().unwrap().path();
+    assert!(!work.join("parts").exists());
+    assert_eq!(std::fs::read_to_string(work.join("dist").join(DMG)).unwrap(), DMG);
+
+    // The token is on curl's stdin: no other program of the machine sees it.
+    let (calls, asked) = (site.calls(), std::fs::read_to_string(site.dir.join("asked")).unwrap());
+    let ran = calls.lines().filter(|l| l.starts_with("curl ")).count();
+    assert_eq!((ran, asked.matches("header = \"Authorization: Bearer ").count()), (5, 5), "three of one file, one each of the other and the sums: {asked}");
+    // Nor does a `.curlrc` say what is done with it: `-q` counts only first.
+    let live = std::fs::read_to_string(site.dir.join("live-calls")).unwrap();
+    assert!(live.starts_with("curl -q "), "{live}");
+    assert!(calls.lines().chain(live.lines()).filter(|l| l.starts_with("curl ")).all(|l| l.starts_with("curl -q ")), "{calls}{live}");
+    assert!(!calls.contains("Bearer") && !calls.contains("test-token") && !calls.contains("--location-trusted"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_download_is_given_up_only_when_it_gets_nowhere() {
+    // Cut short 20 times and never six in a row with nothing to show: it comes.
+    let slow = site("slow");
+    let mut lines = vec!["2 56 206"; 10];
+    lines.extend(["0 56 000"; 5]);
+    lines.push("1 56 206");
+    lines.extend(["0 56 000"; 4]);
+    faults(&slow, DMG, &lines);
+    let said = slow.prepare(json!({})).await;
+    assert_eq!(said["stage"], "sign_manifest", "{said}");
+    assert_eq!(tries(&slow, DMG).len(), 21);
+
+    let stuck = site("stuck");
+    let mut lines = vec!["9 56 200"];
+    lines.extend(["0 56 206"; 20]);
+    faults(&stuck, DMG, &lines);
+    let said = stuck.prepare(json!({})).await;
+    let error = said["error"].as_str().unwrap_or_default();
+    assert!(said["stage"] == "failed" && error.contains(&format!("download {DMG} failed (9/31 bytes after 7 attempts): curl: (56) connection reset by peer")), "{said}");
+    assert!(!error.contains("Bearer"), "{error}");
+    let http1: Vec<bool> = tries(&stuck, DMG).iter().map(|t| t.1).collect();
+    assert_eq!(http1, [false, false, false, true, true, true, true], "HTTP/1.1 from the second with nothing to show");
+    assert_eq!(stuck.works(), 0);
+
+    // A byte at a time is no reason to go on for ever.
+    let crawl = site("crawl");
+    let long = "x".repeat(100);
+    std::fs::write(crawl.dir.join("gh/dist").join(DMG), long).unwrap();
+    faults(&crawl, DMG, &["1 56 206"; 60]);
+    let said = crawl.prepare(json!({})).await;
+    assert!(said["error"].as_str().unwrap_or_default().contains("(40/100 bytes after 40 attempts)"), "{said}");
+}
+
+#[tokio::test]
+async fn a_part_there_is_no_going_on_from_is_begun_again() {
+    for (name, lines, tried) in [
+        // curl makes no error of a 416.
+        ("range", vec!["10 56 200", "0 0 416"], vec![false, true, false]),
+        ("range-error", vec!["10 56 200", "0 22 416"], vec![false, true, false]),
+        ("no-ranges", vec!["10 56 200", "0 33 200"], vec![false, true, false]),
+        ("too-long", vec!["10 56 200", "junk 500 0 206"], vec![false, true, false]),
+        ("too-long-at-once", vec!["junk 500 56 200"], vec![false, false]),
+        // Said to be whole, and is not: it goes on.
+        ("short", vec!["10 0 200"], vec![false, true]),
+        // Cut short with nothing left to come: it is whole.
+        ("whole", vec!["31 56 200"], vec![false]),
+    ] {
+        let site = site(&format!("again-{name}"));
+        faults(&site, DMG, &lines);
+        let said = site.prepare(json!({})).await;
+        assert_eq!(said["stage"], "sign_manifest", "{name}: {said}");
+        assert_eq!(tries(&site, DMG).iter().map(|t| t.0).collect::<Vec<_>>(), tried, "{name}");
+    }
+    // Three times, and no more, however much came in between.
+    let again = ["10 56 200", "0 0 416"].repeat(3);
+    let thrice = site("again-thrice");
+    faults(&thrice, DMG, &again);
+    let said = thrice.prepare(json!({})).await;
+    assert_eq!((&said["stage"], tries(&thrice, DMG).len()), (&json!("sign_manifest"), 7), "{said}");
+    for (name, bad) in [("416", "0 0 416"), ("33", "0 33 200"), ("junk", "junk 500 0 206")] {
+        let site = site(&format!("again-for-ever-{name}"));
+        faults(&site, DMG, &["10 56 200", bad].repeat(20));
+        let said = site.prepare(json!({})).await;
+        let error = said["error"].as_str().unwrap_or_default();
+        assert!(said["stage"] == "failed" && error.contains(&format!("download {DMG} failed (10/31 bytes after 8 attempts): begun again 3 times already: ")), "{name}: {said}");
+        assert_eq!(tries(&site, DMG).len(), 8, "{name}");
+    }
+    // Whole by its size alone is not enough.
+    let site = site("again-other-bytes");
+    faults(&site, DMG, &["junk 31 0 200"]);
+    let said = site.prepare(json!({})).await;
+    assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains("SHA-256"), "{said}");
+}
+
+#[tokio::test]
+async fn an_empty_file_comes_once_github_gives_it() {
+    let site = site("empty");
+    let dist = site.dir.join("gh/dist");
+    std::fs::write(dist.join(DMG), "").unwrap();
+    assert!(Command::new(pill_release()).args(["sums", "--dist"]).arg(&dist).status().unwrap().success());
+    // Nothing of it came, which is not the file.
+    faults(&site, DMG, &["0 22 500"]);
+    let said = site.prepare(json!({})).await;
+    assert_eq!((&said["stage"], tries(&site, DMG).len()), (&json!("sign_manifest"), 2), "{said}");
+    let work = std::fs::read_dir(site.dir.join("work")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(std::fs::metadata(work.join("dist").join(DMG)).unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn what_curl_says_is_shown_without_the_token() {
+    let site = site("tells");
+    faults(&site, DMG, &["tells"]);
+    let said = site.prepare(json!({})).await;
+    let error = said["error"].as_str().unwrap_or_default();
+    assert!(error.contains("GitHub answered 404") && error.contains("Authorization: Bearer [redacted]\"") && !error.contains("test-token"), "{said}");
+}
+
+#[tokio::test]
+async fn a_file_github_refuses_ends_the_download_at_once() {
+    for status in ["401", "403", "404"] {
+        let site = site(&format!("refused-{status}"));
+        faults(&site, DMG, &[&format!("0 22 {status}")]);
+        // The other would hold it up for a minute, more than is waited here.
+        faults(&site, TAR, &["hang"]);
+        let said = site.prepare(json!({})).await;
+        assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains(&format!("download {DMG} failed: GitHub answered {status}")), "{said}");
+        assert_eq!(tries(&site, DMG).len(), 1);
+        assert_eq!(site.works(), 0, "its folder is gone");
+    }
+}
+
 #[tokio::test]
 async fn a_sequence_goes_past_the_live_releases_and_a_tagged_draft_is_of_its_tag() {
     let site = site("seq");
@@ -762,6 +983,7 @@ async fn a_sequence_goes_past_the_live_releases_and_a_tagged_draft_is_of_its_tag
     // Signed and published half-way before: made again, not trusted.
     std::fs::write(gh.join("dist/manifest.json"), "{}").unwrap();
     let said = site.prepare(json!({})).await;
+    assert_eq!(tries(&site, "manifest.json"), [], "nor downloaded");
     assert_eq!((&said["stage"], &said["summary"]["seq"], &said["summary"]["commit"]), (&json!("sign_manifest"), &json!(42), &json!(COMMIT)), "{said}");
     let old = said["session"].clone();
     let said = site.prepare(json!({ "seq": 50, "expires_days": 7 })).await;
@@ -774,22 +996,68 @@ async fn a_sequence_goes_past_the_live_releases_and_a_tagged_draft_is_of_its_tag
     assert_eq!(site.release("prepare", json!({ "manifest": { "channel": "redpill" } })).await.0, 422);
 }
 
-#[tokio::test]
-async fn the_oldest_app_a_release_runs_in_is_shown_and_signed_for() {
-    let site = site("oldest-app");
-    let said = site.prepare(json!({})).await;
-    assert_eq!((&said["stage"], &said["summary"]["min_native_version"]), (&json!("sign_manifest"), &Value::Null), "{said}");
-
-    let said = site.prepare(json!({ "min_native_version": "1.0.2" })).await;
-    assert_eq!((&said["stage"], &said["summary"]["min_native_version"]), (&json!("sign_manifest"), &json!("1.0.2")), "{said}");
-    // In the manifest the YubiKey is asked to sign, not in the page alone.
-    let work = std::fs::read_dir(site.dir.join("work")).unwrap().map(|e| e.unwrap().path().join("dist/manifest.json")).find(|p| p.is_file()).expect("the release's folder");
-    let bytes = std::fs::read(work).unwrap();
-    assert_eq!(pill_release::Manifest::parse(&bytes).unwrap().min_native_version.as_deref(), Some("1.0.2"));
+/// The oldest app in the manifest a YubiKey is asked to sign, which the page's
+/// summary must say too.
+fn signed_for(site: &Site, said: &Value) -> Option<String> {
+    assert_eq!(said["stage"], "sign_manifest", "{said}");
+    let path = std::fs::read_dir(site.dir.join("work")).unwrap().map(|e| e.unwrap().path().join("dist/manifest.json")).find(|p| p.is_file()).expect("the release's folder");
+    let bytes = std::fs::read(path).unwrap();
     assert_eq!(said["ask"]["challenge"], json!(pill_release::webauthn::challenge_text(pill_release::MANIFEST_NAMESPACE, &bytes).unwrap()));
+    let min = pill_release::Manifest::parse(&bytes).unwrap().min_native_version;
+    assert_eq!(said["summary"]["min_native_version"], json!(min), "{said}");
+    min
+}
 
+#[tokio::test]
+async fn the_oldest_app_a_release_runs_in_is_its_commits_or_later() {
+    let site = site("oldest-app");
+    // Nothing said: the commit's own.
+    assert_eq!(signed_for(&site, &site.prepare(json!({})).await).as_deref(), Some("1.0.2"));
+    assert_eq!(site.calls().lines().filter(|l| l.ends_with(&format!("/contents/pill/mobile/ota-compat.json?ref={COMMIT}"))).count(), 1);
+    // The same or a later one is taken, compared as numbers.
+    for later in ["1.0.2", "1.0.10", "2.0.0"] {
+        assert_eq!(signed_for(&site, &site.prepare(json!({ "min_native_version": later })).await).as_deref(), Some(later));
+    }
+    // An earlier one never is.
+    std::fs::write(site.dir.join("gh/ota-compat.json"), oldest_app_file("1.0.10")).unwrap();
+    for earlier in ["1.0.9", "1.0.2", "0.9.99"] {
+        let said = site.prepare(json!({ "min_native_version": earlier })).await;
+        let error = said["error"].as_str().unwrap_or_default();
+        assert!(said["stage"] == "failed" && error.contains(&format!("{earlier}, is below 1.0.10")), "{said}");
+        assert!(said.get("ask").is_none(), "{said}");
+    }
     for bad in ["", "1.0", "v1.0.2", " 1.0.2", "1.0.2-rc.1", "1.0.2+abc", "--unsigned"] {
         assert_eq!(site.release("prepare", json!({ "manifest": { "min_native_version": bad } })).await.0, 400, "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_with_no_oldest_app_is_one_from_before_it_and_no_other_silence_is_taken() {
+    let site = site("no-oldest-app");
+    let file = site.dir.join("gh/ota-compat.json");
+    std::fs::write(&file, "HTTP 404\n").unwrap();
+    assert_eq!(signed_for(&site, &site.prepare(json!({})).await), None);
+    assert_eq!(signed_for(&site, &site.prepare(json!({ "min_native_version": "1.0.2" })).await).as_deref(), Some("1.0.2"));
+    // No answer, or one that says no version, stops it, whatever was asked for.
+    for (text, why) in [
+        ("HTTP 500", "HTTP 500"),
+        ("HTTP 403: rate limit exceeded", "rate limit"),
+        ("", "ota-compat.json"),
+        ("{", "ota-compat.json"),
+        ("[]", "schema"),
+        ("{}", "schema"),
+        (r#"{"schema_version":2,"min_native_version":"1.0.2"}"#, "schema 2"),
+        (r#"{"schema_version":1}"#, "no min_native_version"),
+        (r#"{"schema_version":1,"min_native_version":null}"#, "no min_native_version"),
+        (r#"{"schema_version":1,"min_native_version":"1.0"}"#, "no min_native_version"),
+        (r#"{"schema_version":1,"min_native_version":"v1.0.2"}"#, "no min_native_version"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        for wanted in [json!({}), json!({ "min_native_version": "9.0.0" })] {
+            let said = site.prepare(wanted).await;
+            assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains(why), "{text}: {said}");
+            assert!(said.get("ask").is_none(), "{text}");
+        }
     }
 }
 
@@ -835,6 +1103,7 @@ async fn nothing_is_prepared_with_no_key_nor_published_with_nowhere_to() {
         curl: site.dir.join("bin/curl"),
         pill_release: site.dir.join("bin/pill-release"),
         can_publish,
+        retry_pause: Duration::from_millis(2),
     };
     let key = test::webauthn_primary();
     // A root with no WebAuthn key (OpenSSH only), and one whose WebAuthn key is revoked.

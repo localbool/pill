@@ -358,7 +358,8 @@ fn a_harness_on_one_api_provider_runs_that_providers_models_alone() {
 
 /// A switched-off account serves nothing, a harness whose account or
 /// provider is switched off runs nothing, and a model that is off runs
-/// nowhere: the hub refuses what the picker no longer shows.
+/// nowhere: the hub refuses what the picker no longer shows, and never by
+/// suggesting the harness that is switched off.
 #[test]
 fn what_is_switched_off_runs_nowhere() {
     let mut w = World::new();
@@ -370,23 +371,24 @@ fn what_is_switched_off_runs_nowhere() {
 
     // The provider switched off: OpenCode runs nothing, and its models run nowhere.
     w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "router-one".into() }));
-    assert!(thread_with(&mut w, "kimi", Some("opencode")).is_err());
-    assert!(thread_with(&mut w, "kimi", None).is_err());
+    runs_nowhere(&mut w, "kimi", Some("opencode"));
+    runs_nowhere(&mut w, "kimi", None);
     // Back on: as before.
     w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "router-one".into() }));
     thread_with(&mut w, "kimi", Some("opencode")).unwrap();
 
     // The sign-in switched off: Claude Code has nothing to run on.
     w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "Claude".into() }));
-    assert!(thread_with(&mut w, "claude-sonnet", Some("claude-code")).is_err());
+    runs_nowhere(&mut w, "claude-sonnet", Some("claude-code"));
+    runs_nowhere(&mut w, "claude-sonnet", None);
     w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "Claude".into() }));
     thread_with(&mut w, "claude-sonnet", Some("claude-code")).unwrap();
 
     // A model switched off at its only account: off, and run nowhere.
     w.ok(w.member(), Command::AccountSetModel(AccountSetModel { account: "router-one".into(), model: "glm".into(), id: None, enabled: Some(false), caps: None, display_name: None }));
     assert_eq!(w.store.find::<Model>("glm").unwrap().unwrap().state, ModelState::Off);
-    assert!(thread_with(&mut w, "glm", Some("opencode")).is_err());
-    assert!(thread_with(&mut w, "glm", None).is_err());
+    runs_nowhere(&mut w, "glm", Some("opencode"));
+    runs_nowhere(&mut w, "glm", None);
 
     // A model of a harness that keeps its own sign-in (one a member added)
     // is served by no account, and runs there all the same.
@@ -395,6 +397,74 @@ fn what_is_switched_off_runs_nowhere() {
     assert_eq!(w.store.find::<Model>("mine").unwrap().unwrap().state, ModelState::Off);
     thread_with(&mut w, "mine", Some("my-agent")).unwrap();
     assert!(thread_with(&mut w, "mine", Some("claude-code")).is_err());
+}
+
+/// `model` is refused with no harness to choose, and in words that do not
+/// ask for one.
+fn runs_nowhere(w: &mut World, model: &str, harness: Option<&str>) {
+    let refused = thread_with(w, model, harness).unwrap_err();
+    assert_eq!(refused, Rejected::HarnessNeeded { model: model.into(), harnesses: Vec::new() }, "{model} in {harness:?}");
+    let said = refused.to_string();
+    assert!(said.starts_with(&format!("no harness runs `{model}` now")), "{said}");
+}
+
+/// The demo's workspace (`demo/seed.mjs`): GPT-6 Sol, named for Codex alone,
+/// is served by a key account that is on and by the provider Codex and
+/// OpenCode run on. That provider switched off, Codex has nothing to run on:
+/// the refusal names neither it, which was named already, nor OpenCode, which
+/// the model has no name for.
+#[test]
+fn a_model_whose_harness_is_on_a_switched_off_provider_suggests_no_harness() {
+    let mut w = World::new();
+    w.harness("codex");
+    let sol = "GPT-6 Sol";
+    // Its name is not an id, so the provider says which of its models it is.
+    let serves_sol = |name: &str, harnesses: &[&str]| {
+        let Command::ApiProviderAdd(add) = api_provider(name, pill_proto::api::ApiWire::OpenaiCompatible, Some(harnesses), &[]) else { unreachable!() };
+        Command::ApiProviderAdd(ApiProviderAdd { models: BTreeMap::from([(sol.to_owned(), "openai/gpt-6-sol".to_owned())]), ..add })
+    };
+    w.ok(
+        w.member(),
+        Command::ModelAdd(ModelAdd {
+            name: sol.into(),
+            names: ModelNames { harnesses: vec![HarnessName { harness: "codex".into(), name: sol.into() }], providers: Vec::new() },
+            efforts: Vec::new(),
+            accounts: Vec::new(),
+        }),
+    );
+    w.ok(w.member(), serves_sol("OpenRouter", &["codex", "opencode"]));
+    let Command::AccountAdd(openai) = sign_in("OpenAI", "openai", &[sol]) else { unreachable!() };
+    w.ok(w.member(), Command::AccountAdd(AccountAdd { kind: AccountKind::Key, plan: String::new(), format: "openai".into(), credential: "keys/OpenAI".into(), ..openai }));
+    thread_with(&mut w, sol, Some("codex")).unwrap();
+
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "OpenRouter".into() }));
+    let row = w.store.find::<Model>(sol).unwrap().unwrap();
+    assert_ne!(row.state, ModelState::Off, "OpenAI, still on, serves it");
+    runs_nowhere(&mut w, sol, Some("codex"));
+    runs_nowhere(&mut w, sol, None);
+    // Nor OpenCode once it is on a provider that is on and serves it: the
+    // model's names leave it out, so adding it would not help.
+    w.ok(w.member(), serves_sol("router-on", &["opencode"]));
+    runs_nowhere(&mut w, sol, Some("codex"));
+
+    w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "OpenRouter".into() }));
+    let made = thread_with(&mut w, sol, Some("codex")).unwrap();
+    assert_eq!(harness_of(&w, &made).as_deref(), Some("codex"));
+}
+
+/// A found model on two providers, the one OpenCode runs on switched off and
+/// the other on: the harness to add is the one the live provider serves,
+/// never the one left on the switched-off provider.
+#[test]
+fn a_harness_on_a_switched_off_provider_is_not_suggested_to_add() {
+    let mut w = World::new();
+    w.harness("codex");
+    w.ok(w.member(), api_provider("router-off", pill_proto::api::ApiWire::Anthropic, Some(&["opencode"]), &["kimi"]));
+    w.ok(w.member(), api_provider("router-on", pill_proto::api::ApiWire::Anthropic, Some(&["claude-code"]), &["kimi"]));
+    let needed = |harnesses: &[&str]| Rejected::HarnessNeeded { model: "kimi".into(), harnesses: harnesses.iter().map(|h| (*h).to_owned()).collect() };
+    assert_eq!(thread_with(&mut w, "kimi", Some("codex")).unwrap_err(), needed(&["claude-code", "opencode"]));
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "router-off".into() }));
+    assert_eq!(thread_with(&mut w, "kimi", Some("codex")).unwrap_err(), needed(&["claude-code"]));
 }
 
 fn role_named(name: &str, model: &str) -> RoleCreate {

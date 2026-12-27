@@ -4904,6 +4904,7 @@ fn contact_wiki_world() -> ContactWikiWorld {
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         };
@@ -5198,7 +5199,7 @@ fn routed_conversation(s: &mut ContactWikiWorld, project: &pill_proto::ProjectId
     let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Only { projects: vec![project.clone()] }, ..pill_proto::Reach::nowhere() };
     s.w.send(s.w.me.clone(), Command::ReachSet(ReachSet { inherit: false, target: pill_proto::ReachTarget::Place { place: place.clone() }, reach: Some(reach), force: true })).unwrap();
     let request = s.w.store.all::<pill_proto::AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == at && r.state == pill_proto::RequestState::Waiting).unwrap().id;
-    let approve = pill_proto::ContactApprove { request, access: pill_proto::AccessChoice::preset(pill_proto::Tier::Trusted), runs_at: Some(pill_proto::RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
+    let approve = pill_proto::ContactApprove { request, access: pill_proto::AccessChoice::preset(pill_proto::Tier::Trusted), runs_at: Some(pill_proto::RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
     let contact: pill_proto::ContactId = match s.w.send(s.w.me.clone(), Command::AssistantContactApprove(approve)).expect("approved").output {
         Output::Created { row } | Output::Audited { row: Some(row), .. } => row.id.parse().unwrap(),
         other => panic!("{other:?}"),

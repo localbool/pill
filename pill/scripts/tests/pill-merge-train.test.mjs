@@ -40,6 +40,8 @@ import {
   touchesClientLicenses,
   BRAND_ICONS,
   BRAND_ICONS_OUTSIDE,
+  MOBILE_OTA_COMPAT,
+  MOBILE_OLD_APP,
   touchesBrandIcons,
   ROSTER_GEN,
   ROSTER_PATH,
@@ -692,6 +694,46 @@ test("planVerification: a change to the client's bundled licences or to what the
     assert.ok(!touchesClientLicenses([file]), file);
   }
   assert.ok(!planVerification(["NOTICE"], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
+});
+
+test("planVerification: a change to the web app's side of the mobile bridge is held to the apps", () => {
+  const want = { name: "mobile web UI: the bridge of the apps it is offered to", cwd: ".", cmd: "node pill/scripts/check-mobile-ota-compat.mjs", keys: ["mobile-ota-compat"] };
+  const fs = fakeFs({ [MOBILE_OTA_COMPAT]: "", "pill/mobile/package.json": JSON.stringify({ scripts: { test: "x", "test:vectors": "x" } }) });
+  const planned = (files, tree = fs) => planVerification(files, tree).filter((s) => s.name === want.name);
+  for (const file of ["pill/client/app/src/platform/native.ts", "pill/client/app/src/files/New.tsx", "pill/client/sync/src/plainWay.ts", MOBILE_OTA_COMPAT]) assert.deepEqual(planned([file]), [want], file);
+  for (const file of ["pill/client/app/src/platform/platform.test.mjs", "pill/client/app/src/x.css", "pill/client/app/test/x.mjs", "pill/crates/hub/src/x.rs"]) assert.deepEqual(planned([file]), [], file);
+  assert.deepEqual(planned(["pill/client/app/src/platform/native.ts"], fakeFs({})), [], "a tree without it");
+});
+
+test("planVerification: what the web app does in an older mobile app is run again when either side of the bridge changes", () => {
+  const { pkg, test: path } = MOBILE_OLD_APP;
+  const tree = {
+    [MOBILE_OTA_COMPAT]: "",
+    [`${pkg}/${path}`]: "",
+    [`${pkg}/package.json`]: JSON.stringify({ scripts: { build: "x" } }),
+    "pill/mobile/package.json": JSON.stringify({ scripts: { test: "x", "test:vectors": "x" } }),
+  };
+  const [guard, older] = ["mobile web UI: the bridge of the apps it is offered to", "mobile web UI: in an app older than it"];
+  const planned = (files, fs = fakeFs(tree)) => planVerification(files, fs).filter((s) => s.name === guard || s.name === older);
+  for (const file of [
+    `${pkg}/src/platform/native.ts`, `${pkg}/src/platform/index.ts`, `${pkg}/src/platform/New.ts`, `${pkg}/src/files/relayStream.ts`, `${pkg}/src/shell/mobileOtaBoot.ts`, `${pkg}/src/shell/mobileOtaLogic.ts`,
+    `${pkg}/${path}`, `${pkg}/test/ts.mjs`, `${pkg}/tools/list-unit-tests.mjs`, `${pkg}/tools/run-directly.mjs`,
+    "pill/mobile/bridge-contract.json", "pill/mobile/ota-compat.json", "pill/mobile/native-shells.json", "pill/mobile/scripts/swift-source.mjs", "pill/mobile/scripts/kotlin-source.mjs", MOBILE_OTA_COMPAT,
+  ]) {
+    const steps = planned([file]);
+    assert.deepEqual(steps.map((s) => s.name).sort(), [older, guard].sort(), file);
+    const step = steps.find((s) => s.name === older);
+    assert.deepEqual([step.cwd, step.cmd, step.pkg, step.keys], [pkg, `node --test ${path}`, pkg, [`js:${pkg}`]], file);
+    assert.ok(step.prepPkgs.includes(pkg), file);
+  }
+  for (const file of [`${pkg}/src/platform/platform.test.mjs`, `${pkg}/src/thread/x.tsx`, "pill/mobile/README.md", "pill/mobile/ios/a.swift"]) assert.ok(!planned([file]).some((s) => s.name === older), file);
+  // Every file the guard and the test read these by is one of those above.
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const guardSrc = readFileSync(resolve(root, MOBILE_OTA_COMPAT), "utf8");
+  const imports = [...guardSrc.matchAll(/^import .* from "(\.[^"]+)";$/gm)].map((m) => resolve(root, dirname(MOBILE_OTA_COMPAT), m[1]).slice(root.length + 1));
+  assert.ok(imports.length >= 4, imports.join());
+  for (const file of imports) assert.match(file, MOBILE_OLD_APP.by, file);
+  assert.deepEqual(planned([`${pkg}/src/platform/native.ts`], fakeFs({ [`${pkg}/package.json`]: "{}" })), [], "a tree without either");
 });
 
 /** The icon audit's own detector: what it calls a drawing, and where it looks. */

@@ -416,6 +416,16 @@ test("iOS declares its standard encryption and the relay's anonymous analytics",
   }
 });
 
+/** What both build scripts read the apps' versions from, in the copy at `root`. */
+function nativeVersions(root) {
+  mkdirSync(join(root, "pill/mobile/scripts"), { recursive: true });
+  copyFileSync(join(MOBILE, "scripts/native-version.sh"), join(root, "pill/mobile/scripts/native-version.sh"));
+  copyFileSync(join(MOBILE, "ota-compat.json"), join(root, "pill/mobile/ota-compat.json"));
+}
+const COMPAT = JSON.parse(read("ota-compat.json"));
+/** One whose oldest app is newer than a build that says no version. */
+const RAISED = '{"schema_version":1,"min_native_version":"1.0.2","current_native_version":"1.0.2"}';
+
 /** A stand-in for the brand icon gate in the copy at `root`: says it ran, and fails when `STUB_ICONS` is `off`. */
 function brandIconGate(root) {
   mkdirSync(join(root, "pill/scripts"), { recursive: true });
@@ -463,6 +473,7 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   writeFileSync(join(root, "key.p8"), "KEY-CONTENTS");
   copyFileSync(join(MOBILE, "scripts/build-ios-ipa.sh"), join(mobile, "scripts/build-ios-ipa.sh"));
   brandIconGate(root);
+  nativeVersions(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(join(root, rel, ".."), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -471,8 +482,9 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   tool("uname", "echo Darwin");
   // The app and its extensions, as folders in $1, with the update channel xcodebuild was given and the root npm's sync put there.
   tool("bundles", `mkdir -p "$1/App.app/PlugIns/"{PillNotificationService,PillShareExtension,PillWidgets}.appex
+version="$(cat "$HOME/said-version" 2>/dev/null || echo 1.0)" build="$(cat "$HOME/said-build" 2>/dev/null || echo 1)"
 said="$(cat "$HOME/said-channel" 2>/dev/null || echo stable)" root="$(cat "$HOME/synced-channel" 2>/dev/null || true)"
-printf '<plist version="1.0"><dict><key>PillOtaEnabled</key><%s/><key>PillOtaReleasesBase</key><string>%s</string><key>PillOtaChannel</key><string>%s</string></dict></plist>' "\${STUB_OTA_ENABLED:-true}" "\${STUB_OTA_BASE:-https://releases.pill.dev}" "\${STUB_SAID_CHANNEL:-$said}" >"$1/App.app/Info.plist"
+printf '<plist version="1.0"><dict><key>PillOtaEnabled</key><%s/><key>PillOtaReleasesBase</key><string>%s</string><key>PillOtaChannel</key><string>%s</string><key>CFBundleShortVersionString</key><string>%s</string><key>CFBundleVersion</key><string>%s</string></dict></plist>' "\${STUB_OTA_ENABLED:-true}" "\${STUB_OTA_BASE:-https://releases.pill.dev}" "\${STUB_SAID_CHANNEL:-$said}" "$version" "$build" >"$1/App.app/Info.plist"
 [[ "\${STUB_ROOT:-$root}" == redpill ]] && root=redpill-root || root=root
 cp "$HOME/pill/crates/release/keys/$root.json" "$1/App.app/pill-ota-root.json"
 [[ -z "\${STUB_MISSING:-}" ]] || find "$1" -depth -name "$STUB_MISSING" -exec rm -r {} \\;`);
@@ -500,7 +512,13 @@ bundles "$4/Payload"`);
     // Records its arguments, then does as an archive does, or an export: writes App.ipa, or nothing for an upload.
     tool("xcodebuild", `printf '%s\\0' "$@" >"$STUB_CALLS/$(ls "$STUB_CALLS" | wc -l | tr -d ' ')"
 if [[ "$1" == archive ]]; then
-  for arg in "$@"; do [[ "$arg" != PILL_OTA_CHANNEL=* ]] || printf %s "\${arg#*=}" >"$HOME/said-channel"; done
+  for arg in "$@"; do
+    case "$arg" in
+      PILL_OTA_CHANNEL=*) printf %s "\${arg#*=}" >"$HOME/said-channel" ;;
+      MARKETING_VERSION=*) printf %s "\${arg#*=}" >"$HOME/said-version" ;;
+      CURRENT_PROJECT_VERSION=*) printf %s "\${arg#*=}" >"$HOME/said-build" ;;
+    esac
+  done
   while [[ "$1" != -archivePath ]]; do shift; done
   exec bundles "$2/Products/Applications"
 fi
@@ -689,6 +707,112 @@ test("the iOS version and build number reach the archive when set", (t) => {
   assert.equal(b.status, 0, b.output);
   assert.ok(b.calls[0].includes("MARKETING_VERSION=1.2.0"));
   assert.ok(b.calls[0].includes("CURRENT_PROJECT_VERSION=42"));
+});
+
+test("a dogfood iOS build is of a version updates are offered to, each with a build number above the last", (t) => {
+  const redpill = (env = {}) => iosBuild(t, { args: ["--ota-channel", "redpill"], env });
+  const setting = (b, name) => b.calls[0].filter((a) => a.startsWith(`${name}=`)).map((a) => a.slice(name.length + 1));
+  const stamp = () => Number(new Date().toISOString().replace(/\D/g, "").slice(0, 12));
+  const from = stamp();
+  const b = redpill();
+  assert.equal(b.status, 0, b.output);
+  assert.deepEqual(setting(b, "MARKETING_VERSION"), [COMPAT.current_native_version]);
+  const [number, ...more] = setting(b, "CURRENT_PROJECT_VERSION");
+  assert.deepEqual(more, []);
+  assert.match(number, /^\d{12}$/);
+  assert.ok(from <= Number(number) && Number(number) <= stamp(), `${number} is the time in UTC`);
+  // Read back from the .ipa, for the install page.
+  assert.ok(b.output.includes(`==> Version ${COMPAT.current_native_version} (${number})\n`), b.output);
+  assert.ok(b.output.includes(`manifest.plist bundle-version: ${number}\n`));
+
+  const given = redpill({ PILL_IOS_MARKETING_VERSION: "9.1", PILL_IOS_BUILD_NUMBER: "42" });
+  assert.deepEqual([setting(given, "MARKETING_VERSION"), setting(given, "CURRENT_PROJECT_VERSION")], [["9.1"], ["42"]]);
+  assert.match(given.output, /==> Version 9\.1 \(42\)/);
+
+  for (const [env, why] of [
+    // As iOS reads one: each of these is 1, or less.
+    ...["0", "01", "1", "1.0", "1.0.0", "0.9", "0.0.5"].map((n) => [{ PILL_IOS_BUILD_NUMBER: n }, new RegExp(`needs a build number above the last one's, not ${n.replaceAll(".", "\\.")}:`)]),
+    [{ PILL_IOS_MARKETING_VERSION: "0.9" }, /version 0\.9 is below \d+\.\d+\.\d+, the oldest app an in-app UI update is offered to/],
+    [{ PILL_IOS_MARKETING_VERSION: "0" }, /version 0 is below/],
+  ]) {
+    const no = redpill(env);
+    assert.deepEqual([no.status, no.calls.length], [1, 0], JSON.stringify(env));
+    assert.match(no.output, why);
+  }
+  for (const n of ["2", "1.1", "1.0.1"]) assert.equal(redpill({ PILL_IOS_BUILD_NUMBER: n }).status, 0, n);
+  // A store build keeps its own version.
+  const store = iosBuild(t, { args: ["--app-store"] });
+  assert.equal(store.status, 0, store.output);
+  assert.deepEqual([setting(store, "MARKETING_VERSION"), setting(store, "CURRENT_PROJECT_VERSION")], [[], []]);
+  assert.match(store.output, /==> Version 1\.0 \(1\)/);
+  assert.doesNotMatch(store.output, /is below/);
+  // One no update would reach is not made for a store; an ad hoc one says so.
+  const files = { "pill/mobile/ota-compat.json": RAISED };
+  for (const args of [["--app-store"], ["--app-store", "--upload"]]) {
+    const no = iosBuild(t, { args, files, env: { PILL_IOS_BUILD_NUMBER: "42" } });
+    assert.deepEqual([no.status, no.calls.length], [1, 0], args.join(" "));
+    assert.match(no.output, /version 1\.0 is below 1\.0\.2, the oldest app/);
+    assert.equal(iosBuild(t, { args, files, env: { PILL_IOS_BUILD_NUMBER: "42", PILL_IOS_MARKETING_VERSION: "1.0.2" } }).status, 0, args.join(" "));
+  }
+  const adHoc = iosBuild(t, { files });
+  assert.equal(adHoc.status, 0, adHoc.output);
+  assert.match(adHoc.output, /warning: version 1\.0 is below 1\.0\.2/);
+  for (const compat of ["{}", '{"min_native_version":"1.0","current_native_version":"1.0.2"}']) {
+    const no = iosBuild(t, { files: { "pill/mobile/ota-compat.json": compat } });
+    assert.deepEqual([no.status, no.calls.length], [1, 0]);
+    assert.match(no.output, /ota-compat\.json does not say min_native_version and current_native_version/);
+  }
+});
+
+test("a dogfood Android build is of a version updates are offered to", (t) => {
+  const redpill = (args = [], env = {}, compat = undefined) => androidBuild(t, ["--ota-channel", "redpill", ...args], env, realZip({ "classes.dex": otaRoot("redpill") }), compat);
+  const version = (b) => b.gradle?.split(" ").slice(-2);
+  // The code is the time, whichever way the version is said: a rebuild of one version is newer than the last.
+  const minutes = () => Math.floor(Date.now() / 60_000);
+  for (const [name, args, env] of [[COMPAT.current_native_version, [], {}], ["9.1.0", ["--tag", "v9.1.0"], {}], ["1.0.2-rc.1", [], { PILL_ANDROID_VERSION_NAME: "1.0.2-rc.1" }]]) {
+    const from = minutes();
+    const b = redpill(args, env);
+    assert.equal(b.status, 0, b.output);
+    const [said, code] = version(b);
+    assert.equal(said, name);
+    assert.ok(from <= Number(code) && Number(code) <= minutes(), `${code} is the minutes since 1970`);
+    assert.ok(b.output.includes(`==> Version ${name} (${code})\n`), b.output);
+  }
+  // Above every code a dogfood build has had: v1.0.2's.
+  assert.ok(minutes() > 10_002_900);
+  assert.deepEqual(version(redpill([], { PILL_ANDROID_VERSION_NAME: "9.1.0-rc.1", PILL_ANDROID_VERSION_CODE: "7" })), ["9.1.0-rc.1", "7"]);
+  for (const code of ["0", "1", "01", "-5", "1.5", "x"]) {
+    const no = redpill([], { PILL_ANDROID_VERSION_CODE: code });
+    assert.deepEqual([no.status, no.gradle], [1, undefined], code);
+    assert.ok(no.output.includes(`needs a version code above the last one's, not ${code}:`), no.output);
+  }
+  for (const [args, env] of [[["--tag", "v1.0.1"], {}], [[], { PILL_ANDROID_VERSION_NAME: "1.0" }]]) {
+    const no = redpill(args, env, RAISED);
+    assert.deepEqual([no.status, no.gradle], [1, undefined]);
+    assert.match(no.output, /is below 1\.0\.2, the oldest app an in-app UI update is offered to/);
+  }
+  // Any other keeps its own. One that ships is of a version updates reach; a local one says so, and foss takes none.
+  const apk = realZip({ "classes.dex": otaRoot("stable") });
+  const local = androidBuild(t);
+  assert.deepEqual([local.status, version(local)], [0, ["-", "-"]]);
+  assert.doesNotMatch(local.output, /is below/);
+  for (const [args, env] of [[["--bundle"], {}], [[], KEYSTORE]]) {
+    const no = androidBuild(t, args, env, apk, RAISED);
+    assert.deepEqual([no.status, no.gradle], [1, undefined], args.join(" "));
+    assert.match(no.output, /version 1\.0 is below 1\.0\.2/);
+    assert.equal(androidBuild(t, [...args, "--tag", "v1.0.2"], env, apk, RAISED).status, 0, args.join(" "));
+  }
+  const old = androidBuild(t, [], {}, apk, RAISED);
+  assert.equal(old.status, 0, old.output);
+  assert.match(old.output, /warning: version 1\.0 is below 1\.0\.2/);
+  assert.doesNotMatch(androidBuild(t, ["--flavor", "foss", "--bundle"], {}, apk, RAISED).output, /is below/);
+});
+
+test("the build scripts compare versions as the apps do", () => {
+  const below = (a, b) => spawnSync("bash", ["-euc", 'source "$1"; if version_below "$2" "$3"; then echo below; else echo not; fi', "_", join(MOBILE, "scripts/native-version.sh"), a, b], { encoding: "utf8" }).stdout.trim();
+  for (const [a, b, want] of [["1.0", "1.0.2", "below"], ["1", "1.0.0", "not"], ["1.0.2", "1.0.2", "not"], ["1.0.10", "1.0.9", "not"], ["1.0.9", "1.0.10", "below"], ["2.0", "1.9.9", "not"], ["1.0.2-rc.1", "1.0.2", "not"], ["1.0.1+5", "1.0.2", "below"], ["1.08.0", "1.9.0", "below"]]) {
+    assert.equal(below(a, b), want, `${a} ${b}`);
+  }
 });
 
 test("an App Store Connect API key signs in the archive and the export, whole or not at all", (t) => {
@@ -1252,7 +1376,7 @@ test("HEAD reads the tag on the commit, a mobile-v one first, and never guesses"
 
 /** Runs `build-android.sh` in a copy of its folders, with stand-ins for npm, java and Gradle, which writes the file its
  *  task would and records its arguments and version. `apk` is what that file holds. */
-function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") })) {
+function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") }), compat = undefined) {
   const root = mkdtempSync(join(tmpdir(), "pill-android-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mobile = join(root, "pill/mobile");
@@ -1263,6 +1387,8 @@ function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": ota
     chmodSync(join(mobile, "scripts", name), 0o755);
   }
   brandIconGate(root);
+  nativeVersions(root);
+  if (compat) writeFileSync(join(mobile, "ota-compat.json"), compat);
   writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
   if (!env.STUB_UNVERSIONED) writeFileSync(join(root, "pill/client/app/dist/pill-build.json"), STAMP);
   writeFileSync(join(root, "release.jks"), "");

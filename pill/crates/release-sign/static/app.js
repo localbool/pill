@@ -210,9 +210,10 @@ function release() {
   const path = (what) => `/api/release/${version}/${what}`;
   const stages = { checking: "Checking", sign_manifest: "Ready to sign", sign_whats_new: "1 of 2 signed", signed: "2 of 2 signed", publishing: "Publishing", published: "Published", failed: "Failed" };
   const turns = { checking: 0, sign_manifest: 1, sign_whats_new: 2, signed: 3, publishing: 3, published: 4, failed: 0 };
-  // The oldest iOS and Android app the release's web UI runs in, when this
-  // page's address says one: /r/1.2.3?min_native_version=1.0.2. The console
-  // checks it, and it is shown before anything is signed.
+  // The oldest iOS and Android app the release's web UI runs in is what its
+  // commit says. This page's address may say a later one, never an earlier:
+  // /r/1.2.3?min_native_version=1.0.2. The console checks it, and it is shown
+  // before anything is signed.
   const oldest = new URLSearchParams(location.search).get("min_native_version");
   let now = null;
 

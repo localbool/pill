@@ -190,6 +190,7 @@ pub(crate) fn contacts_conversation(w: &mut World, place: &PlaceId) -> ThreadId 
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         }),

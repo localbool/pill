@@ -18,6 +18,7 @@ import { FENCE, mayCarryAttached, readAttached, splitDescriptors } from "../atta
 import { blocksOf, piecesOf } from "../attach/userText";
 import type { SentFile } from "../attach/format";
 import type { Turn } from "./blocks";
+import type { LinkWord } from "../shell/link";
 import { hidePastes } from "./sentPaste";
 import { SELF_SENT, summarizeSystemMessage, templateSummary } from "./systemMessage";
 
@@ -80,6 +81,11 @@ export interface Pending {
    * as sent meanwhile, for `RESTS_MS` at most, neither settled nor given up.
    */
   held?: boolean;
+  /**
+   * Its row in the queue is still this device's own (`local`): the hub has not said it has it, the line down or slow.
+   * Drawn as sent for as long as that lasts: nothing of the hub's holds it, so there is no queue to show it in.
+   */
+  local?: boolean;
   /** When it was last `held`, once it is no more: how long it is still drawn runs from then, not from when it was sent. */
   from?: number;
 }
@@ -186,6 +192,10 @@ interface Seen {
   carried?: boolean;
   /** A turn was seen to take it, or may have (`taking`). */
   ran?: boolean;
+  /** When the hub was first seen to have it, where this device had it alone before (`local`). */
+  acked?: number;
+  /** This device's own, the hub not said to have it. */
+  local?: boolean;
   /** When it was first seen still queued with that turn over: the turn never reached it, or the queue is behind. */
   over?: number;
 }
@@ -472,14 +482,17 @@ function runWords(text: string, run: Pending[]): boolean {
  * the machine it runs on is not away, and no open ask of its own blocks it. Otherwise the message waits in the queue,
  * and is drawn there. A settled (archived) thread the member writes in comes back with the message and takes it at
  * once, but for one of an archived project (`projectArchived`), which stays settled and refuses it, and one still
- * holding messages from before it was settled (`queued`, how many its row's queue holds): settling keeps the queue,
- * and the turn it comes back to takes the oldest of those first, so the new message waits behind them.
+ * holding messages from before it was settled (`queued`, how many the hub's row of it holds, `hubHolds`): settling keeps
+ * the queue, and the turn it comes back to takes the oldest of those first, so the new message waits behind them.
  */
 export function takesNow(state: string, thread: string, asks: Row[], away = false, projectArchived = false, queued = 0): boolean {
   if (away || state === "running" || state === "queued" || state === "parked") return false;
   if (state === "archived" && (projectArchived || queued > 0)) return false;
   return !blockedByAsk(thread, asks);
 }
+
+/** How many messages the hub holds in a thread's queue: never this device's own it has not said it has (`local`). */
+export const hubHolds = (queued: Row[]): number => queued.filter((q) => q.local !== true).length;
 
 /** Whether an open ask of the thread's own blocks it: no turn of it starts until that ask is answered. */
 export function blockedByAsk(thread: string, asks: Row[]): boolean {
@@ -944,29 +957,84 @@ export function behindQueued(queued: Row[], ahead: string | null): boolean {
 }
 
 /**
- * What an idle thread (`warm`, `asleep`) waits on with a message of the member's no turn has taken yet, for its head word
- * (`headWord`); null with none, or in any other state. `starting`: the hub is about to start its turn. `queued`: it
- * waits for something else (an ask, its machine). `rests`: it stays in the queue and may start by itself or not (put back
- * or left after its turn failed, left there by a cancelled wait, next after a turn that just ended, behind a message of
- * the hub's or another thread's).
+ * What a thread at rest (`warm`, `asleep`) waits on with a message of the member's no turn has taken yet, for its head
+ * word (`headWord`); null with none, or in any other state. `sending`, `unsent`: the hub has not said it has the message
+ * (on its way, or out of its reach). `starting`: the hub has it, and is about to start its turn. `queued`: it waits for
+ * something else (an ask, its machine). `rests`: it stays in the queue and may start by itself or not (put back or left
+ * after its turn failed, left there by a cancelled wait, next after a turn that just ended, behind a message of the hub's
+ * or another thread's).
+ */
+export type HeadWait = "sending" | "unsent" | "starting" | "queued" | "rests";
+
+/** How the hub is reached, as every screen says it (shell/hub.ts `useSync`). `lingering`: so for a while, so it is said. */
+export interface LineSaid {
+  word: LinkWord;
+  lingering: boolean;
+}
+const REACHED: LineSaid = { word: "Connected", lingering: false };
+
+/** How long after Send nothing is said of a message on its way: a turn that starts at once goes straight to its own line. */
+export const FEEDBACK_MS = 450;
+
+/**
+ * What a message just sent waits on, for the line its turn will be told in (`<Live>`). `line`: how the hub is reached,
+ * said first where that is what it waits on and nothing else on screen says it (the head's own label gives way to it).
+ */
+export interface PendingFeedback {
+  kind: "unsent" | "sending" | "starting";
+  line?: LinkWord;
+  text: string;
+}
+
+/**
+ * What the message the thread's next turn takes waits on: the head's word (`waits`) and the line under it (`says`), read
+ * together so the two never disagree. `says` is null where the queue says it instead, or for the first moment after Send
+ * (`FEEDBACK_MS`, the drawing woken as it ends).
+ *
+ * The hub not said to have it (`local`, or no row of it yet): with the hub out of reach a while (`Offline`, `Signed out`)
+ * it waits to be sent, said at once; reconnecting, once that is said anywhere (`lingering`); else it is sending, said
+ * after the moment, the head as it was until then. The hub has it: it starts, whatever the line does since.
  *
  * `drawn`: what the thread draws as sent (`pendingFor`); `ahead`: `aheadOfQueue`'s, answered already; `takes`: a turn can
- * start now (`takesNow`, the hub in reach).
+ * start now (`takesNow`), were the hub in reach. A settled (`archived`) thread comes back with the message: only one of
+ * this device's on its way says anything of it.
  */
-export type HeadWait = "starting" | "queued" | "rests";
-export function headWait(queued: Row[], drawn: Pending[], ahead: string | null, state: string, takes: boolean): HeadWait | null {
-  if (state !== "warm" && state !== "asleep") return null;
+export function sentWait(queued: Row[], drawn: Pending[], ahead: string | null, state: string, takes: boolean, link: LineSaid = REACHED, now = Date.now()): { waits: HeadWait | null; says: PendingFeedback | null } {
+  tick();
+  const only = (waits: HeadWait | null) => ({ waits, says: null });
+  if (state !== "warm" && state !== "asleep" && state !== "archived") return only(null);
   const untaken = drawn.filter((x) => !x.steer && !x.taken);
+  if (state === "archived" && !untaken.some((x) => !x.qid) && !queued.some((q) => q.local === true && !byOther(kindOf(q)))) return only(null);
+  // Whether the moment after Send is over: woken as it is.
+  const past = (x: Pending) => {
+    const left = x.at + FEEDBACK_MS - now;
+    if (left > 0) wakeAt(left + 10);
+    return left <= 0;
+  };
+  const unsent = (x: Pending): { waits: HeadWait | null; says: PendingFeedback | null } => {
+    const { word, lingering } = link;
+    // The app's own Offline bar stands over the thread and says that word; signed out has no bar.
+    if (word === "Offline") return { waits: "unsent", says: { kind: "unsent", text: "Waiting to send" } };
+    if (word === "Signed out") return { waits: "unsent", says: { kind: "unsent", line: word, text: "Waiting to send" } };
+    if (lingering && (word === "Reconnecting" || word === "Connecting")) return { waits: "sending", says: { kind: "sending", line: word, text: "Sending" } };
+    return past(x) ? { waits: "sending", says: { kind: "sending", text: "Sending" } } : only(null);
+  };
   const head = queued.find((q) => String(q.id) !== ahead);
-  // Sent this moment, its row not here yet.
-  if (!head) return untaken.some((x) => !x.qid) ? (takes ? "starting" : "queued") : null;
+  if (!head) {
+    // Sent this moment, its row not here yet.
+    const x = untaken.find((p) => !p.qid);
+    return !x ? only(null) : takes ? unsent(x) : only("queued");
+  }
   // The hub's, or another thread's, that turn's: any of the member's behind it waits for a later one.
-  if (byOther(kindOf(head))) return queued.some((q) => String(q.id) !== ahead && !byOther(kindOf(q))) ? (takes ? "rests" : "queued") : null;
-  if (putBack(String(head.id))) return "rests";
-  if (!takes) return "queued";
+  if (byOther(kindOf(head))) return only(queued.some((q) => String(q.id) !== ahead && !byOther(kindOf(q))) ? (takes ? "rests" : "queued") : null);
+  if (putBack(String(head.id))) return only("rests");
+  if (!takes) return only("queued");
   // Drawn by the upload's own bubble until the hub answers (`heldForUpload`): on its way, though none here stands for it.
-  if (heldForUpload(head)) return "starting";
-  return untaken.some((x) => x.held && x.qid === String(head.id)) ? "starting" : "rests";
+  if (heldForUpload(head)) return only("starting");
+  const x = untaken.find((p) => p.held && p.qid === String(head.id));
+  if (!x) return only("rests");
+  if (head.local === true) return unsent(x);
+  return { waits: "starting", says: past(x) ? { kind: "starting", text: "Starting" } : null };
 }
 
 /** Wakes the drawing at the soonest moment any of the callers asked for: a later ask never puts off a sooner one. */
@@ -1230,8 +1298,15 @@ export function pendingFor(
       ...(ran ? { ran } : {}),
       ...(over !== undefined ? { over } : {}),
       ...(carriedCopy(q) ? { carried: true } : {}),
+      ...(q.local === true ? { local: true } : last?.local ? { acked: now } : last?.acked ? { acked: last.acked } : {}),
     });
   }
+  // From when the hub has a queued message: its own turn may take that long to start (`RESTS_MS`) from then, never from a
+  // Send made with the line down. This device's alone still: not yet.
+  const hadSince = (id: string, sent: number) => {
+    const f = firsts.get(id);
+    return f?.local ? now : (f?.acked ?? sent);
+  };
   // Whether a queued message waits for nothing but the hub to start its turn, as far as is known, `since` it was sent. One
   // put back by the hub, refused, or seen to wait for more than that may rest in the queue for as long as nobody acts.
   const onlyHub = (id: string, since: number) => takes && id === head && !putBack(id) && !rests(id) && !failed(id) && now <= since + RESTS_MS;
@@ -1242,7 +1317,9 @@ export function pendingFor(
       // The turn that took it is over and it is queued still: on its way no more. (One drawn from the queue, `q`, goes.)
       const ended = !!qid && (state === "queued" || state === "parked" || (idle && (rests(qid) || failed(qid))));
       if (ended && x.taken && !x.id.startsWith("q")) (x.taken = false), (x.from = now);
-      if (qid && !x.taken && onlyHub(qid, x.at)) x.held = true;
+      const local = !!qid && inQueue.get(qid)?.local === true;
+      if (local !== !!x.local) x.local = local;
+      if (qid && !x.taken && onlyHub(qid, hadSince(qid, x.at))) x.held = true;
       else if (x.held) (x.held = false), (x.from = now);
     }
   // How long one no longer on its way is still drawn: a beat where its turn is known to have failed.
@@ -1282,14 +1359,16 @@ export function pendingFor(
   const clock = (x: Pending) => x.from ?? x.at;
   // Held, then out of the queue with no turn running and no copy: taken off it elsewhere.
   const takenOff = (x: Pending) => x.from !== undefined && ready && !holding && !!x.qid && !inQueue.has(x.qid);
+  // Nor one this device has alone still (`local`) while the thread is being read: nothing says yet what it waits for. Read,
+  // it is `held` unless it waits for more than the hub (an ask, its machine, one before it), which the queue shows.
   const settled = (x: Pending) =>
-    !x.taken && !x.held && now - clock(x) > beat(x.qid) && (takenOff(x) || (x.qid ? inQueue.has(x.qid) : [...inQueue.values()].some((q) => sameQueued(q, x))));
+    !x.taken && !x.held && !(x.local && unknown) && now - clock(x) > beat(x.qid) && (takenOff(x) || (x.qid ? inQueue.has(x.qid) : [...inQueue.values()].some((q) => sameQueued(q, x))));
   // Its turn failed and the hub put it back under an id of its own: the queue's to show, never drawn beside it.
   const returned = (x: Pending) =>
     !x.steer && !!x.taken && !!x.qid && !holding && !inQueue.has(x.qid) && [...inQueue].some(([id, q]) => id.startsWith("failed-") && byMember(q) && sameQueued(q, x) && !mine.some((y) => y.qid === id));
   // A steer the node holds for the action in progress stays drawn while the turn runs, however long that is, and while
   // whether one runs is not known yet.
-  const gaveUp = (x: Pending) => !x.held && now - clock(x) > GIVE_UP_MS && !(x.steer && (running || unknown));
+  const gaveUp = (x: Pending) => !x.held && !x.local && now - clock(x) > GIVE_UP_MS && !(x.steer && (running || unknown));
   // Its copy is above the window (a thread read from its end, past it): never matched now.
   const scrolledPast = (x: Pending) => ready && !x.copy && x.since >= 0 && windowStart > x.since;
   // One handed to a turn (drawn from the queue, never sent from here) goes with that turn: none runs to write its copy.
@@ -1320,7 +1399,9 @@ export function pendingFor(
   let next = Infinity;
   for (const x of out) {
     if (x.steer && (running || unknown)) continue;
-    const dues = x.held ? [x.at + RESTS_MS] : x.taken ? [clock(x) + GIVE_UP_MS] : [clock(x) + beat(x.qid), clock(x) + GIVE_UP_MS];
+    // The hub not said to have it: its row says so when it does, which wakes this by itself.
+    if (x.local && (x.held || unknown)) continue;
+    const dues = x.held ? [hadSince(x.qid!, x.at) + RESTS_MS] : x.taken ? [clock(x) + GIVE_UP_MS] : [clock(x) + beat(x.qid), clock(x) + GIVE_UP_MS];
     for (const at of dues) if (at >= now) next = Math.min(next, at - now);
   }
   if (takes) {
@@ -1339,11 +1420,12 @@ export function pendingFor(
       if (rests(id) && over === undefined) continue;
       // Until its turn comes, where it waits for nothing but the hub; else for a few seconds.
       const since = queuedAt > 0 ? Math.min(first, queuedAt) : first;
-      const held = onlyHub(id, since);
-      const until = held ? Math.max(first + SETTLE_MS, since + RESTS_MS) : (over ?? first) + beat(id);
+      const had = hadSince(id, since);
+      const held = onlyHub(id, had);
+      const until = held ? Math.max(first + SETTLE_MS, had + RESTS_MS) : (over ?? first) + beat(id);
       if (now > until) continue;
       next = Math.min(next, until - now);
-      out.push({ id: `q${id}`, thread, text, mentions: (q.mentions as Row[] | undefined) ?? [], at: first, ...(ready ? mark() : { since: -1 }), qid: id, ...(held ? { held } : {}), ...provenanceOf(q) });
+      out.push({ id: `q${id}`, thread, text, mentions: (q.mentions as Row[] | undefined) ?? [], at: first, ...(ready ? mark() : { since: -1 }), qid: id, ...(held ? { held } : {}), ...(q.local === true ? { local: true } : {}), ...provenanceOf(q) });
     }
   }
   // The member's message the running turn took, on its way to the node: drawn as sent, as it was while no turn ran.

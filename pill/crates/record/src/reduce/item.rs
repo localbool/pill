@@ -1776,12 +1776,30 @@ pub(crate) fn check_placing(ctx: &Ctx, item: &Item) -> R<()> {
 /// give alike.
 pub(crate) fn placing_blocker_named(ctx: &Ctx, item: &Item) -> R<Option<String>> {
     let Some(placing) = placing_blocker(ctx, item)? else { return Ok(None) };
-    let seen = match ctx.get::<Thread>(placing.as_str())? {
-        Some(row) => Sight::of(ctx, &ctx.actor)?.sees_thread_row(ctx, &row)?,
-        None => false,
-    };
-    Ok(Some(if seen { placing.to_string() } else { "another Hive thread".to_owned() }))
+    Ok(Some(if caller_sees_thread(ctx, &placing)? { placing.to_string() } else { "another Hive thread".to_owned() }))
 }
+
+/// Whether a refusal may name `thread` to the caller: one it sees
+/// ([`Sight::sees_thread_row`]), as its reads of an item's row name one.
+/// The member and the hub are told every one; a thread or a routine, none
+/// across a sealed wall, held by the assistant from it, or gone.
+fn caller_sees_thread(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+    let sight = Sight::of(ctx, &ctx.actor)?;
+    match ctx.get::<Thread>(thread.as_str())? {
+        Some(row) => sight.sees_thread_row(ctx, &row),
+        None => Ok(matches!(sight, Sight::All)),
+    }
+}
+
+/// Who holds a claim, in the words a refusal may say: the thread's id only
+/// to a caller that sees it ([`caller_sees_thread`]), else only that one
+/// does.
+fn claim_holder_named(ctx: &Ctx, claim: &Claim) -> R<String> {
+    Ok(if caller_sees_thread(ctx, &claim.thread)? { claim.thread.to_string() } else { ANOTHER_THREAD.to_owned() })
+}
+
+/// What a refusal calls a claim's holder the caller does not see.
+const ANOTHER_THREAD: &str = "another thread";
 
 /// The Hive thread placing an item mid-turn ([`hub::placing_active`]) that
 /// holds the acting thread back, if one does: never the acting thread
@@ -1952,8 +1970,16 @@ fn claim_core(
 /// HM-3: another thread's live claim, said whole so the caller stops: who
 /// holds it, whether that thread runs, idles or is parked, whether the hub
 /// started it for the item (`auto`) or someone else did (`manual`), when
-/// its lease ends, and that it is not to be retried.
+/// its lease ends, and that it is not to be retried. A caller that does not
+/// see that thread ([`caller_sees_thread`]) is told only that one holds it,
+/// until when, and not to retry: not who, nor what it is doing.
 fn claim_conflict<T>(ctx: &Ctx, item: &Item, claim: &Claim) -> R<T> {
+    if !caller_sees_thread(ctx, &claim.thread)? {
+        return conflict(format!(
+            "{} is claimed by {ANOTHER_THREAD} until {}. Do not retry; take another item",
+            item.id, claim.lease_until
+        ));
+    }
     let holder = ctx.get::<Thread>(claim.thread.as_str())?;
     let holder_state = match holder.as_ref().map(|t| &t.state) {
         Some(ThreadState::Running | ThreadState::Queued) => ClaimHolderState::Running,
@@ -2064,9 +2090,13 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
         // told so once, named or left out, so it does not retry the other.
         if let Some(claim) = &item.claim {
             if *thread != claim.thread && !helps(ctx, thread, &claim.thread)? {
+                let who = if caller_sees_thread(ctx, &claim.thread)? {
+                    format!("{}, which holds the claim,", claim.thread)
+                } else {
+                    "the thread that holds the claim".to_owned()
+                };
                 return not_allowed(format!(
-                    "only {}, which holds the claim, or its helper renews it; naming a thread or leaving `thread` out does not change that",
-                    claim.thread
+                    "only {who} or its helper renews it; naming a thread or leaving `thread` out does not change that"
                 ));
             }
         }
@@ -2080,10 +2110,11 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
     if claim.thread != renewed {
         // A helper that left `thread` out renews its own claim, which it
         // has not: it names its parent, the claim's holder.
+        let who = claim_holder_named(ctx, claim)?;
         if a.thread.is_none() && helps(ctx, &renewed, &claim.thread)? {
-            return conflict(format!("{} holds the claim; a helper renews it by naming it in `thread`", claim.thread));
+            return conflict(format!("{who} holds the claim; a helper renews it by naming it in `thread`"));
         }
-        return conflict(format!("{} holds the claim", claim.thread));
+        return conflict(format!("{who} holds the claim"));
     }
     if claim.lease_until <= ctx.now {
         return conflict(format!(
@@ -3070,7 +3101,7 @@ fn may_close_by_hand(ctx: &Ctx, item: &Item) -> R<()> {
         // for agents, which returned above.
         Some(claim) => not_allowed(format!(
             "an item that closes by hand is closed by its holder; {} holds this one",
-            claim.thread
+            claim_holder_named(ctx, claim)?
         )),
         None if !for_agents => {
             let takes_over = matches!(item.holder, Holder::System { .. }) && is_project_hive(ctx, item, thread)? && may_hand_on(ctx, item, None).is_ok();
@@ -3122,7 +3153,8 @@ pub(crate) fn fence(ctx: &Ctx, item: &Item, epoch: Option<u64>) -> R<()> {
         if claim.epoch != epoch {
             return conflict(format!(
                 "a stale run: claim {epoch} of this item is over; {} holds it now (claim {})",
-                claim.thread, claim.epoch
+                claim_holder_named(ctx, claim)?,
+                claim.epoch
             ));
         }
     }
@@ -3132,7 +3164,8 @@ pub(crate) fn fence(ctx: &Ctx, item: &Item, epoch: Option<u64>) -> R<()> {
     match &item.claim {
         Some(claim) if claim.thread != *thread && !helps(ctx, thread, &claim.thread)? => conflict(format!(
             "a stale run: {} holds this item now (claim {}); newer work is never overwritten",
-            claim.thread, claim.epoch
+            claim_holder_named(ctx, claim)?,
+            claim.epoch
         )),
         None if item.fenced.as_ref().is_some_and(|f| f.thread == *thread) => conflict(format!(
             "a stale run: this thread's claim was handed on ({}); claim the item again first",
@@ -4639,7 +4672,7 @@ mod tests {
 
     use pill_proto::*;
 
-    use super::{check_placing, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME};
+    use super::{check_placing, claim_holder_named, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME};
     use crate::ctx::Stop;
     use crate::SqliteStore;
 
@@ -4744,6 +4777,54 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+        }
+    }
+
+    /// A claim's holder is named in a refusal by what its caller sees: a
+    /// thread, one it sees, itself too, and never one across a sealed wall
+    /// or gone; the member and the hub, every one. The words of a close by
+    /// hand, which `fence` answers before today, go by it too.
+    #[test]
+    fn a_claims_holder_is_named_by_what_its_caller_sees() {
+        use crate::RecordStore;
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut send = |name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 1_000).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let open = send("project.create", serde_json::json!({ "name": "Spring launch" }));
+        let vault = send("project.create", serde_json::json!({ "name": "Vault" }));
+        let sealed = send("compartment.create", serde_json::json!({ "name": "A", "sealed": true }));
+        send("project.set_compartment", serde_json::json!({ "project": vault, "compartment": sealed }));
+        let mut thread = |project: &str, title: &str| -> ThreadId { send("thread.create", serde_json::json!({ "project": project, "title": title })).parse().unwrap() };
+        let (me, peer, unseen) = (thread(&open, "Writer"), thread(&open, "Proofs"), thread(&vault, "Term sheet"));
+        let item: ItemId = send("item.file", serde_json::json!({ "project": open, "title": "Merge the kit", "holder": { "kind": "system", "name": "ci" } })).parse().unwrap();
+        let gone: ThreadId = "thr_01JD0000000000000000000099".parse().unwrap();
+
+        for (holder, seen) in [(&me, true), (&peer, true), (&unseen, false), (&gone, false)] {
+            for (actor, named) in [(Actor::Thread { thread: me.clone() }, seen), (member.clone(), true), (Actor::Hub, true)] {
+                store
+                    .in_test_ctx(actor.clone(), |ctx| {
+                        let claim = Claim::new(holder.clone(), 9_000, 7, 1_000);
+                        let who = if named { holder.as_str() } else { "another thread" };
+                        assert_eq!(claim_holder_named(ctx, &claim)?, who, "{actor:?}");
+                        if holder != &me && matches!(actor, Actor::Thread { .. }) {
+                            let mut row: Item = ctx.need(item.as_str())?;
+                            row.claim = Some(claim);
+                            let refused = may_close_by_hand(ctx, &row).map_err(Stop::into_rejected).unwrap_err();
+                            assert!(matches!(&refused, Rejected::NotAllowed { reason } if *reason == format!("an item that closes by hand is closed by its holder; {who} holds this one")), "{refused:?}");
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
         }
     }
 

@@ -563,7 +563,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
               </div>
             </Show>
             <div class="ads" data-sec="place">
-              <WhereItRuns name={`place-${id()}`} value={str((props.c.access as Row | undefined)?.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} live onPick={moveTo} />
+              <WhereItRuns name={`place-${id()}`} value={str((props.c.access as Row | undefined)?.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} unread={!ctx.d.placesRead()} live onPick={moveTo} />
             </div>
             <Show when={agent()}>
               <div class="ads" data-sec="agent">

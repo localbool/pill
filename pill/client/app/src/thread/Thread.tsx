@@ -42,8 +42,10 @@ import "../design/advanced.css";
 import { presets, restore, setAutoSettleSaid, settleSaid, snooze, snoozeSaid, snoozedUntil, wakeLabel } from "../shell/settle";
 import { threadTitle } from "../shell/threadOrder";
 import { runsNow } from "../shell/grouping";
+import { useSync } from "../shell/hub";
 import { announce } from "../shell/Announcer";
 import { arriveSent } from "../kit/motion";
+import { lessMotion } from "../appearance/motion";
 import { Reply } from "../md/Reply";
 import { mayCarryAttached, mayCarryDictated, mayCarryInline, readAttached } from "../attach/format";
 import { SentAttached, SentFiles, SentText, inlineIds } from "../attach/Sent";
@@ -213,14 +215,14 @@ import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
-import { BREATH, IDLE, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
+import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
 import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
-import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, headWait, idPart, inlinePendingFor, pendingFor, projectArchivedOf, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
-import type { InlineTurn } from "./pending";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import type { InlineTurn, PendingFeedback } from "./pending";
 import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
 import { Inline, titled } from "../md/inline";
@@ -1785,13 +1787,19 @@ function Live(props: {
   running: boolean;
   sandbox?: string;
   leaseWait?: LeaseWaitInfo | null;
+  /** No turn runs yet: what the message just sent waits on (pending.ts). */
+  sent?: PendingFeedback | null;
   stop?: boolean;
   stopping: boolean;
   onStop: () => void;
 }): JSX.Element {
+  // In the turn's own line, so nothing moves as it starts: the words alone change.
+  const sent = () => (props.running ? null : (props.sent ?? null));
+  // The turn that runs: none while a message only waits for one, whatever the last one ended on.
+  const turn = () => (props.running ? props.turn : undefined);
   // What the turn does now is its last block that says so (`lastActive`): a quiet line laid after it is passed over.
   const work = createMemo(() => {
-    const t = props.turn;
+    const t = turn();
     const last = t?.live ? lastActive(t) : undefined;
     return last?.kind === "work" ? last : undefined;
   });
@@ -1816,7 +1824,7 @@ function Live(props: {
   };
   // A subagent at work is its own live line: no "Thinking" under it.
   const agentWorks = () => {
-    const t = props.turn;
+    const t = turn();
     const last = t?.live ? lastActive(t) : undefined;
     return (last?.kind === "agent" && last.item.state === "running") || above()?.kind === "agent";
   };
@@ -1828,19 +1836,28 @@ function Live(props: {
   // Thinking, gone the moment the turn streams or the hub says the sandbox is ready. A lease wait comes first.
   const readying = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() && !leaseHeld() ? sandboxStatusLine(props.sandbox) : "");
   return (
-    <Show when={props.running}>
+    <Show when={props.running || !!sent()}>
       <Show when={!leaseHeld()} fallback={<LeaseWait thread={props.thread} wait={leaseHeld()} stop={props.stop} stopping={props.stopping} onStop={props.onStop} />}>
         <div class="live in">
           {/* Stopped from the composer while a subagent works: "Stopping" over it, so the press shows here too. */}
-          <Show when={thought().length > 0 || (!action() && (!agentWorks() || (props.stopping && !props.stop)))}>
-            <p class="tk" data-sandbox={readying() ? props.sandbox : undefined}>
+          <Show when={!!sent() || thought().length > 0 || (!action() && (!agentWorks() || (props.stopping && !props.stop)))}>
+            <p class="tk" data-sandbox={readying() ? props.sandbox : undefined} data-sent={sent()?.kind}>
               <Show when={readying()}>
                 <Ic i={sandboxStatusIcon(props.sandbox)} class="ic s tk-i" />
               </Show>
-              <span class="pls" role={readying() ? "status" : undefined}>
-                {props.stopping ? "Stopping" : readying() || "Thinking"}
+              <span class="pls" role={readying() || sent() ? "status" : undefined}>
+                <Show when={sent()} fallback={props.stopping ? "Stopping" : readying() || "Thinking"}>
+                  {(s) => (
+                    <>
+                      <Show when={s().line}>
+                        {(line) => <b>{line()}</b>}
+                      </Show>
+                      {s().line ? ` · ${s().text}` : s().text}
+                    </>
+                  )}
+                </Show>
               </span>
-              <Show when={props.stop && !action()}>
+              <Show when={props.stop && !action() && !sent()}>
                 <button type="button" class="btn" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
                   Stop
                 </button>
@@ -3206,7 +3223,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Whether a message to the thread goes to a turn at once. A settled thread's open asks are kept apart (`asksAway`): one
   // of them that blocks still holds the message.
   const takesTurn = () =>
-    takesNow(str(row()?.state), props.id, [...m.asks(), ...m.asksAway().settled], nodeAway(), projectArchivedOf(row(), m.projects()), ((row()?.queued as Row[] | undefined) ?? []).length);
+    takesNow(str(row()?.state), props.id, [...m.asks(), ...m.asksAway().settled], nodeAway(), projectArchivedOf(row(), m.projects()), hubHolds((row()?.queued as Row[] | undefined) ?? []));
   const sentAhead = createMemo(() => {
     const state = str(row()?.state);
     // Drawn again (another thread, a tab, a reload): until the transcript is read, nothing drawn as sent is matched to
@@ -3535,12 +3552,18 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // started and opened: `startedLoaded` covers both lists, `openedRows`' among them): before that its count and its
   // wait are the pane opening, never said (`Tray`'s `ready`).
   const trayReady = () => trayReadyOf({ window: window() as Window | undefined, row: row(), jobs: jobsLoaded(), threads: startedLoaded() });
-  // A message sent that no turn has taken yet, while the thread's row still says it rests: said from the moment of Send,
-  // as the bubble drawn for it is (pending.ts), never "Idle". Out of the hub's reach nothing starts: it waits.
-  const sentWaits = createMemo(() => {
-    const queued = (row()?.queued as Row[] | undefined) ?? [];
-    return headWait(queued, sentAhead(), aheadNow(queued), str(row()?.state), takesTurn() && (status()?.line ?? "open") === "open");
-  });
+  // A message sent that no turn has taken yet, while the thread's row still says it rests: what it waits on, for the head's
+  // word and, where the turn will say what it does, for the thread's live end (`<Live>`). One reading of both, so the head
+  // and the line under the message always say the same (pending.ts `sentWait`).
+  const hubLine = useSync();
+  const sentStage = createMemo(
+    () => {
+      const queued = (row()?.queued as Row[] | undefined) ?? [];
+      return sentWait(queued, sentAhead(), aheadNow(queued), str(row()?.state), takesTurn(), hubLine());
+    },
+    { equals: (a, b) => a.waits === b.waits && a.says?.kind === b.says?.kind && a.says?.line === b.says?.line },
+  );
+  const sentSays = () => (live() ? null : sentStage().says);
   // The head's one word (ruling 33).
   const word = () =>
     headWord({
@@ -3549,7 +3572,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       stuck: !!(row()?.quiet as Row | null | undefined)?.stuck_at,
       queued: queued(),
       running: running(),
-      waits: sentWaits(),
+      waits: sentStage().waits,
       lastHow: str((row()?.last_turn as Row | null | undefined)?.how) || null,
       settled: settled(),
     });
@@ -4072,6 +4095,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // prompt held at the top is let go of with it, its room left to ebb, so nothing streaming in puts the screen back.
     onLetGo: () => anchorLetGo(),
     streaming: () => untrack(live),
+    still: lessMotion,
     onStuckChange: (stuck) => {
       // The reader scrolled away from a prompt held at the top: let go of, the room below left to ebb as they read up.
       // Back down to the end of a reply parked below the fold: followed again.
@@ -4155,8 +4179,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const markAnchor = () => {
     const el = scroller;
     if (!el) return;
-    if (anchor.phase === "idle") el.removeAttribute("data-anchor");
-    else if (el.dataset.anchor !== anchor.phase) el.dataset.anchor = anchor.phase;
+    // On its way there still (`gliding`): held only once it is.
+    const says = anchor.phase === "anchored" && follow.gliding() ? "gliding" : anchor.phase;
+    if (says === "idle") el.removeAttribute("data-anchor");
+    else if (el.dataset.anchor !== says) el.dataset.anchor = says;
     const box = reachBox;
     if (!box) return;
     if (anchor.reach === null) {
@@ -4204,28 +4230,66 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       anchorLook();
     });
   };
+  // Where the held prompt stands in the scroller's content (null: not drawn), its copy found in its place.
+  const promptNow = (el: HTMLElement): number | null => {
+    if (anchor.phase !== "anchored") return null;
+    const drawn = promptsDrawn(el);
+    const keys = drawn.map(promptKey);
+    const k = pickPrompt(keys, anchor.key, anchorSeen);
+    if (k === null) {
+      anchorMissSince ||= performance.now();
+      return null;
+    }
+    anchorMissSince = 0;
+    if (anchorSeen === null || k === anchor.key) anchorSeen = keys.length;
+    if (k !== anchor.key) anchor = { ...anchor, key: k };
+    // Its own box, never its words' (they come in moving, `me-in`).
+    const p = drawn[keys.lastIndexOf(k)]!;
+    return p.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + el.scrollTop;
+  };
+  const topPadOf = (el: HTMLElement) => (Number.parseFloat(getComputedStyle(el).paddingTop) || 0) + BREATH;
+  // While the screen glides to the prompt: the room drawn for where it will stand (a phone's keyboard put away on the way
+  // makes the screen taller, and the room with it), and where that is. Never drawn (refused, taken back): the end instead.
+  const anchorNear = (): number | null => {
+    const el = scroller;
+    if (!el) return null;
+    if (anchor.phase !== "anchored") return endOf();
+    // Read first: it may give the anchor another key (its copy drawn in its place).
+    const promptTop = promptNow(el);
+    const step = anchorApproach(anchor, { view: el.clientHeight, promptTop, topPad: topPadOf(el) });
+    anchor = step.next;
+    if (step.hold === null && performance.now() - anchorMissSince > ANCHOR_WAIT_MS) {
+      anchorMissSince = 0;
+      anchor = anchorRelease(anchor, "drop");
+    }
+    markAnchor();
+    return anchor.phase === "anchored" ? step.hold : endOf();
+  };
+  // Where the thread's end is for the scroll.
+  const endOf = (): number | null => (scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : null);
+  // A glide's first frame, from far enough up a long thread that the turns at its end are not drawn: they are drawn first,
+  // and it sets off a screen and a half above where it goes, among them (nearer, if it was), never over the spacer.
+  const nearEnd = (to: () => number | null) => {
+    const el = scroller;
+    if (!el || list.span().below <= 0) return;
+    const short = el.scrollHeight - el.clientHeight - el.scrollTop;
+    list.tail(() => {
+      const goal = to();
+      return goal === null ? null : Math.max(0, goal - Math.min(short, Math.max(el.clientHeight * 1.5, 900)));
+    });
+  };
+  // To the thread's end in one move, wherever the reader was (a Send held nowhere, Jump to latest).
+  const glideToEnd = (o: { now?: boolean; done?: () => void } = {}) => follow.glide({ to: endOf, ready: () => nearEnd(endOf), ...o });
   const anchorLook = () => {
     const el = scroller;
     if (!el?.isConnected) return;
     if (!holds(anchor)) return;
     // Let go of the end by a writer that did not say so (`onLetGo` covers those that do): never put back from here.
     if (anchor.phase === "anchored" && !follow.stuck) return anchorLetGo();
-    let promptTop: number | null = null;
-    if (anchor.phase === "anchored") {
-      const drawn = promptsDrawn(el);
-      const keys = drawn.map(promptKey);
-      const k = pickPrompt(keys, anchor.key, anchorSeen);
-      if (k === null) anchorMissSince ||= performance.now();
-      else {
-        anchorMissSince = 0;
-        if (anchorSeen === null || k === anchor.key) anchorSeen = keys.length;
-        if (k !== anchor.key) anchor = { ...anchor, key: k };
-        // Its own box, never its words' (they come in moving, `me-in`): where it stands in the scroller's content.
-        const p = drawn[keys.lastIndexOf(k)]!;
-        promptTop = p.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + el.scrollTop;
-      }
-    }
-    const topPad = (Number.parseFloat(getComputedStyle(el).paddingTop) || 0) + BREATH;
+    // On its way there: the room (`anchorNear`, asked by the glide), and the screen kept as far from it as it was.
+    if (follow.gliding()) return follow.regrip();
+    const promptTop = promptNow(el);
+    const topPad = topPadOf(el);
     // Laid out now for these reads: told to the follow (`tall`), so a turn shorter for this moment is no scroll up.
     tall(el);
     const step = anchorMeasure(anchor, { view: el.clientHeight, scrollTop: el.scrollTop, height: turnsEnd(el), promptTop, topPad, prevTop: anchorPrevTop, prevView: anchorPrevView, hand: follow.scrolling() });
@@ -4255,10 +4319,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     }
   };
   // The end let go of while a prompt is held: the prompt let go of too, its room left to ebb as the screen leaves it.
-  // A Send still waiting for the end to be drawn (`arming`) is called off.
   const anchorLetGo = () => {
-    if (arming) cancelAnimationFrame(arming);
-    arming = 0;
     if (anchor.phase !== "anchored") return;
     anchor = anchorRelease(anchor, "ebb");
     markAnchor();
@@ -4266,9 +4327,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Let go of now, its room with it: the screen goes where it goes anyway (Jump to latest, a window jumped to, another
   // thread, a Send that draws no bubble).
   const anchorDrop = () => {
+    follow.stopGlide();
     if (anchorFrame) cancelAnimationFrame(anchorFrame);
-    if (arming) cancelAnimationFrame(arming);
-    anchorFrame = arming = 0;
+    anchorFrame = 0;
     if (anchor === IDLE) return;
     anchor = anchorRelease(anchor, "drop");
     markAnchor();
@@ -4294,40 +4355,35 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Whether a message just drawn as sent goes to the top of the screen: read as it is drawn, for its entrance, and as the
   // thread is moved for it, for the hold. Never one given to a turn that runs, nor one sent before the page is told the
   // turn of the one before it runs (two in a row, a slow connection): given to that turn all the same, its reply coming
-  // in above this one. The one before still waiting for the end to be drawn (`arming`) is just as unanswered, and so is
-  // one that was never held (`unheld`).
+  // in above this one. One that was never held (`unheld`) is just as unanswered.
   const goesTop = (p: { id: string; steer?: boolean } | undefined): boolean =>
-    untrack(() => !!p && !p.steer && !detached() && !live() && arming === 0 && !anchorAwaits(anchor, answered(p.id)) && !anchorUnanswered(unheld, newestReply()));
-  // The message just drawn as sent (`pnd<n>`) held at the top. With the end of the thread not drawn (sent from far up
-  // the thread), it is gone to first, as before, and held once it is drawn.
-  let arming = 0;
+    untrack(() => !!p && !p.steer && !detached() && !live() && !anchorAwaits(anchor, answered(p.id)) && !anchorUnanswered(unheld, newestReply()));
+  // The message just drawn as sent (`pnd<n>`) taken to the top of the screen in one move, from wherever the reader was, and
+  // held there: never to the end first, then back up.
   const anchorOn = (key: string) => {
-    if (arming) cancelAnimationFrame(arming);
-    arming = 0;
-    const engage = () => {
-      anchorSeen = null;
-      anchorMissSince = 0;
-      anchorPrevTop = anchorPrevView = null;
-      anchor = anchorSend(anchor, key, untrack(live));
-      anchorLook();
-    };
-    if (list.span().below === 0) return engage();
-    const until = performance.now() + ANCHOR_WAIT_MS;
-    const wait = () => {
-      arming = 0;
-      // Called off: gone, a window jumped to, or the end let go of meanwhile (the reader, Find).
-      if (!scroller?.isConnected || untrack(detached) || !follow.stuck) return;
-      if (list.span().below === 0) return engage();
-      if (performance.now() < until) arming = requestAnimationFrame(wait);
-    };
-    arming = requestAnimationFrame(wait);
+    anchorSeen = null;
+    anchorMissSince = 0;
+    anchorPrevTop = anchorPrevView = null;
+    anchor = anchorSend(anchor, key, untrack(live));
+    follow.glide({ to: anchorNear, ready: () => nearEnd(anchorNear), withTurn: () => anchor.phase === "anchored", done: anchorLanded });
+  };
+  // There: held (or parked, a reply already past the screen), then let go of if its turn ended on the way.
+  const anchorLanded = () => {
+    if (anchor.phase !== "anchored") return;
+    anchorLook();
+    const was = anchor;
+    anchor = anchorLive(anchor, untrack(live));
+    if (anchor === was) return;
+    markAnchor();
+    anchorSoon();
   };
   createEffect(
     () => [live(), turnId()] as const,
     ([on, turn]) => {
       unheld = unheldAt(unheld, on, turn, newestReply());
       const was = anchor;
-      anchor = anchorLive(anchor, on);
+      // Ended before the screen got there: let go of once it has (`anchorLanded`).
+      if (on || !follow.gliding()) anchor = anchorLive(anchor, on);
       if (anchor !== was) {
         markAnchor();
         anchorSoon();
@@ -4344,8 +4400,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   );
   onCleanup(() => {
     if (anchorFrame) cancelAnimationFrame(anchorFrame);
-    if (arming) cancelAnimationFrame(arming);
-    anchorFrame = arming = 0;
+    anchorFrame = 0;
   });
   // Before the look below: the last turn is marked first, so a held prompt is measured with the turns as they are drawn.
   onSettled(() => {
@@ -4392,7 +4447,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (filling) return;
     filling = requestAnimationFrame(() => {
       filling = 0;
-      if (!scroller) return;
+      // On its way to the end: older pieces are looked for from where it gets to (`onScrolled`), never from where it was.
+      if (!scroller || follow.gliding()) return;
       if (follows()) endNow();
       if (follow.opening()) {
         const w = window() as Window | undefined;
@@ -4532,7 +4588,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // counts, so a scroll the page makes as it sends (the composer shrinking, a band coming) never lets go of the end.
     follow.intent = -Infinity;
     if (away()) setAway(false);
-    toEnd(true);
+    glideToEnd();
     follow.watchEnd();
   };
   // Sent while its files upload (`<UploadBubbles>`): drawn at the end as a message, so it grows the end too.
@@ -4542,7 +4598,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // Everything drawn at the end of the thread grows it: the turns, what was sent and queued, the Desk's perch on an
     // ask, the live line and how it ends, the running row, what waits for a machine or a hand on the screen, the asks
     // for access and requests. Kept at the end through each of them while it follows.
-    () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), uploading()],
+    () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), sentSays(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), uploading()],
     () => {
       // A message the reader just sent from here takes them to the end, wherever they were reading. One that only
       // comes into the transcript (a queued message the turn took, the copy of one sent a while ago, one sent from
@@ -4567,6 +4623,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         else {
           anchorDrop();
           sentUnheld();
+          glideToEnd();
         }
       }
       primedFor = props.id;
@@ -4576,8 +4633,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       // Only that way: a let-go of the end is shown by what let go of it, in its own time (as the row kept in place does).
       if (follow.stuck && away()) setAway(false);
       // Never read here: this runs for every piece streamed in. Put at the end in the next frame, once; the reader's own
-      // Send whatever their hand is doing.
-      if (scroller && (sent || follows())) toEnd(sent);
+      // Send whatever their hand is doing (as the thread opens: any later Send glides there, above).
+      if (scroller && !follow.gliding() && (sent || follows())) toEnd(sent);
       // Held at the top: looked at once the frame is laid out, for the reply filling the screen.
       if (!sent && holds(anchor)) anchorSoon();
       follow.watchEnd();
@@ -5606,8 +5663,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Terminal, Snooze and
             Settle or Restore are in More on both frames. */}
         {/* The sync's calm words, before the tools, when no health mark says them (waves/active #19262): once, in the
-            first pane. */}
-        <Show when={!secondPane()}>
+            first pane, and not here while the line under a message just sent says them (`sentSays`). */}
+        <Show when={!secondPane() && !sentSays()?.line}>
           <SyncChromeStatus />
         </Show>
         {/* Find (Wave F): ⌘F or Ctrl+F on a keyboard; a finger has the head's Find control. */}
@@ -6241,7 +6298,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           </div>
         </Show>
         <Show when={liveEndKind() === "waiting"} fallback={
-          <Show when={ownLine()} fallback={<Show when={!trayWaits() || runsBeside()}><Live turn={liveAg()} running={live()} thread={props.id} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
+          <Show when={ownLine()} fallback={<Show when={!trayWaits() || runsBeside() || sentSays()}><Live turn={liveAg()} running={live()} thread={props.id} sent={sentSays()} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
             {(said) => (
               // The live end names exactly one thing (7.2): a question for the member, Stuck, or a question to another
               // thread. What holds the turn in the background group, and the group at rest, are the group's line.
@@ -6314,11 +6371,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             // The page brought up to date now, before the end is read: not after, leaving it short (a band that keeps its
             // row, over an open Terminal, gives its 44px back as it goes; one laid over the thread's foot moves nothing).
             flush();
-            endNow();
-            // Held a moment as a thread opening is: a flick's scroll still coasting on the compositor after the tap
-            // (no input of the reader's behind it) is put back at the end; their own next input lets go at once.
-            follow.reopen();
-            follow.opened(250);
+            glideToEnd({
+              now: true,
+              // Held a moment as a thread opening is: a flick's scroll still coasting on the compositor after the tap
+              // (no input of the reader's behind it) is put back at the end; their own next input lets go at once.
+              done: () => {
+                follow.reopen();
+                follow.opened(250);
+              },
+            });
             follow.watchEnd();
           }}
           wide={wide()}

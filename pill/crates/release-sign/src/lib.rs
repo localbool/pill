@@ -62,6 +62,9 @@ pub struct Config {
     pub pill_release: PathBuf,
     /// Whether there is somewhere to publish to (R2_ENDPOINT).
     pub can_publish: bool,
+    /// How long a download that was cut short waits to go on: longer, up to
+    /// 30 times this, while it gets nowhere.
+    pub retry_pause: Duration,
 }
 
 pub struct App {

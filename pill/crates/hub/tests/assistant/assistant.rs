@@ -616,7 +616,7 @@ mod sealed_lists {
         apply(&hub, "block", me.clone(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(id_of("+15550205")) })).await;
         let add = PlaceAdd { region: None, reach: None, kind: PlaceKind::Node, id: None, keeps_idle: None, updates: None, provider: String::new(), name: "Guests".into(), location: Where::Here, at_once: 4, when_full: WhenFull::Queue };
         let place: PlaceId = made(&apply(&hub, "place", me.clone(), Command::PlaceAdd(add)).await);
-        let approve = ContactApprove { request: id_of("+15550206"), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place)), name: None, contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
+        let approve = ContactApprove { request: id_of("+15550206"), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place)), name: None, contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false };
         let approved = contact_made(&apply(&hub, "approve", me.clone(), Command::AssistantContactApprove(approve)).await);
         let safe = format!("{SAFE_NAME}{}", "g".repeat(120 - SAFE_NAME.chars().count()));
         let change = |answer: &Value, start: &str| answer["changes"].as_array().unwrap().iter().find(|c| c["summary"].as_str().unwrap().starts_with(start)).unwrap_or_else(|| panic!("no {start}: {answer}")).clone();
@@ -853,6 +853,7 @@ mod sealed_lists {
             name: Some("Vic".into()),
             contact: None,
             confirm_preapproval: false,
+            preapproval: None,
             messages: Vec::new(),
             change_access: false,
         });

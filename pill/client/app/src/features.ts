@@ -28,6 +28,7 @@ export const PRODUCT_FEATURE_IDS = [
   "macos_native_permissions",
   "sandbox_capacity_limits",
   "owner_sms_policy",
+  "preapproval_new_place",
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",

@@ -12,11 +12,11 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findChrome, launchChrome } from "../../../e2e/lib/chrome.mjs";
@@ -40,21 +40,35 @@ const draft = (isDraft) => writeFileSync(at("gh/view"), JSON.stringify({ tagName
 draft(true);
 const item = (id, title) => ({ id, title, description: "It works the way you would expect, on every device you use." });
 writeFileSync(at("gh/stable.json"), JSON.stringify({ schema: 1, channel: "stable", releases: [{ version: "1.2.3", released_at: "2026-12-23", title: "Smoother updates", summary: "Updates arrive on their own and say what changed.", highlights: [item("one", "Updates on their own"), item("two", "Faster search")], sections: [{ id: "fixes", title: "Fixes & polish", items: [item("three", "Clearer errors")] }] }] }));
+writeFileSync(at("gh/ota-compat.json"), JSON.stringify({ schema_version: 1, min_native_version: "1.0.0", current_native_version: "1.0.2" }));
 program(at("bin/gh"), `#!/bin/sh
 case "$1 $2" in
-  "release view") cat '${at("gh/view")}' ;;
-  "release download") cp '${at("gh/dist")}/'* "$7" ;;
+  "release view") case "$*" in *"--json assets") cat '${at("gh/assets")}' ;; *) cat '${at("gh/view")}' ;; esac ;;
+  "auth token") echo test-token ;;
   "release upload") cp "$4" "$5" '${at("up")}/' ;;
   "release edit" | "attestation verify") ;;
   "api repos/pill-tech/pill") echo main ;;
   "api repos/pill-tech/pill/commits/"*) echo "HTTP 422" >&2; exit 1 ;;
   "api repos/pill-tech/pill/compare/${COMMIT}...refs%2Fheads%2Fmain") echo identical ;;
   "api --paginate") echo v1.2.3 ;;
-  "api -H") case "$4" in *wire.rs*) cat '${join(pill, "crates/proto/src/wire.rs")}' ;; *) cat '${at("gh/stable.json")}' ;; esac ;;
+  "api -H") case "$4" in *wire.rs*) cat '${join(pill, "crates/proto/src/wire.rs")}' ;; *ota-compat.json*) cat '${at("gh/ota-compat.json")}' ;; *) cat '${at("gh/stable.json")}' ;; esac ;;
   *) exit 9 ;;
 esac
 `);
-program(at("bin/curl"), "#!/bin/sh\nprintf 404\n");
+// There is no live release. A draft's file is asked for on stdin, by its place in the draft.
+program(at("bin/curl"), `#!/bin/sh
+to=; last=; id=
+for a; do
+  case "$last" in -o) to=$a ;; -K) id=$(sed -n 's|^url = ".*/\\([0-9]*\\)"$|\\1|p') ;; esac
+  last=$a
+done
+[ -n "$id" ] || { printf 404; exit; }
+set -- '${at("gh/dist")}/'*
+shift $((id - 1))
+cp "$1" "$to"; printf 200
+`);
+const held = execFileSync("sh", ["-c", 'for f in "$1"/*; do echo "$f"; done', "sh", at("gh/dist")]).toString().trim().split("\n");
+writeFileSync(at("gh/assets"), JSON.stringify({ assets: held.map((f, i) => ({ name: basename(f), size: statSync(f).size, apiUrl: `https://api.github.com/repos/pill-tech/pill/releases/assets/${i + 1}`, state: "uploaded" })) }));
 program(at("bin/aws"), "#!/bin/sh\nexit 0\n");
 
 // The site: HTTPS on its own name, in front of the console's loopback port.
@@ -185,8 +199,12 @@ try {
   await look("release-checking");
   await offline(false);
   await ready("sign-manifest", 60_000);
-  assert.equal(await text("oldest-app"), "Any");
-  // An address that names the oldest app has it checked, shown and signed.
+  assert.equal(await text("oldest-app"), "1.0.0", "the commit's own");
+  // An address that names an earlier one is refused, and a later one is shown and signed.
+  await go("/r/1.2.3?min_native_version=0.9.0");
+  await click("prepare");
+  await page.until(`!document.getElementById("fault").hidden`, 60_000);
+  assert.match(await text("fault"), /0\.9\.0, is below 1\.0\.0/);
   await go("/r/1.2.3?min_native_version=1.0.2");
   await click("prepare");
   await ready("sign-manifest", 60_000);
