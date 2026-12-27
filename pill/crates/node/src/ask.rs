@@ -732,9 +732,7 @@ pub const READ_ONLY_HARNESS_REFUSED: &str = "read-only workspace inspection is s
 /// every tool that writes, runs a command, reaches the web, starts an agent
 /// or a skill, watches, or is an MCP server's. Deny rules hold whatever the
 /// mode.
-pub const CLAUDE_DENIED: &[&str] = &[
-    "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Workflow", "Skill", "Monitor", "PowerShell", "mcp__*",
-];
+pub const CLAUDE_DENIED: &[&str] = zeron_harness::claude::READ_ONLY_CONSULT_DENIED;
 
 /// What it reads with: the only tools it keeps.
 pub const CLAUDE_READS: &[&str] = &["Read", "Grep", "Glob"];
