@@ -67,7 +67,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_plugin::integration::{check_remote_mcp_redirect_uri, whole_placeholder, AuthFlow, RuntimeMode, SecretKind, TokenEndpointAuthMethod};
-use pill_proto::oauth_page::Returned;
+use pill_proto::oauth_page::{Returned, PAGE_STYLE_SHA256, SCRUB_URL_SCRIPT, SCRUB_URL_SCRIPT_SHA256};
 use pill_proto::integrations_exec::{REMOTE_MCP_OAUTH_CANCEL_COMMAND, REMOTE_MCP_OAUTH_FINISH_COMMAND, REMOTE_MCP_OAUTH_POLL_COMMAND, REMOTE_MCP_OAUTH_START_COMMAND};
 use pill_proto::{Actor, Applied, CapabilityTier, Command, IntegrationConnectionRow, IntegrationProfileRow, MemberId, Output, ProfileAuthState, Rejected};
 use pill_record::SqliteStore;
@@ -658,12 +658,13 @@ pub fn state_of(query: &str) -> Option<String> {
 }
 
 
-/// The callback page's one script: it wakes the sheet waiting on the same
-/// origin (every tab of it, `BroadcastChannel`) and closes the page where it
-/// may. Pinned by its hash in the page's CSP ([`callback_headers`]), never
-/// `'unsafe-inline'`. The sheet opens the vendor's page with `noopener`, so
-/// there is no opener to tell.
-const CALLBACK_SCRIPT: &str = "(function(){try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
+/// The callback page's one script: it takes the code and the `state` off the
+/// page's address ([`SCRUB_URL_SCRIPT`]'s own words, before anything else),
+/// wakes the sheet waiting on the same origin (every tab of it,
+/// `BroadcastChannel`) and closes the page where it may. Pinned by its hash in
+/// the page's CSP ([`callback_headers`]), never `'unsafe-inline'`. The sheet
+/// opens the vendor's page with `noopener`, so there is no opener to tell.
+const CALLBACK_SCRIPT: &str = "(function(){try{history.replaceState(null,\"\",location.pathname)}catch(e){}try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
 
 /// The page the callback answers a browser's return with, as every part of
 /// Pill does ([`pill_proto::oauth_page`]): no code, no state and nothing it
@@ -675,26 +676,44 @@ pub fn callback_page(returned: Returned) -> String {
 /// The callback page's CSP: nothing but its own style and its one script,
 /// each pinned by `sha256-`; never framed, no base, no form.
 pub fn callback_csp() -> &'static str {
-    static CSP: OnceLock<String> = OnceLock::new();
-    CSP.get_or_init(|| {
-        use base64::Engine as _;
-        use sha2::Digest as _;
-        let hash = |text: &str| base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()));
-        let (script, style) = (hash(CALLBACK_SCRIPT), hash(pill_proto::oauth_page::PAGE_STYLE));
-        format!("default-src 'none'; script-src 'sha256-{script}'; style-src 'sha256-{style}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-    })
+    callback_csp_for(200)
+}
+
+/// The CSP of the callback's answer with `status`: a `200` may run
+/// [`CALLBACK_SCRIPT`] alone, any other [`SCRUB_URL_SCRIPT`] alone.
+pub fn callback_csp_for(status: u16) -> &'static str {
+    static CAUGHT: OnceLock<String> = OnceLock::new();
+    static REFUSED: OnceLock<String> = OnceLock::new();
+    let policy = |script: &str| format!("default-src 'none'; script-src 'sha256-{script}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    if status == 200 {
+        CAUGHT.get_or_init(|| {
+            use base64::Engine as _;
+            use sha2::Digest as _;
+            policy(&base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(CALLBACK_SCRIPT.as_bytes())))
+        })
+    } else {
+        REFUSED.get_or_init(|| policy(SCRUB_URL_SCRIPT_SHA256))
+    }
 }
 
 /// The callback page's own headers: never cached, never sent on as a
 /// referrer (its address carries the code), its script pinned.
 pub fn callback_headers() -> [(&'static str, &'static str); 4] {
-    [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", callback_csp()), ("x-content-type-options", "nosniff")]
+    callback_headers_for(200)
+}
+
+/// [`callback_headers`], for the callback's answer with `status`
+/// ([`callback_csp_for`]).
+pub fn callback_headers_for(status: u16) -> [(&'static str, &'static str); 4] {
+    [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", callback_csp_for(status)), ("x-content-type-options", "nosniff")]
 }
 
 /// What the callback answers a request for `path_and_query` (its path
 /// [`CALLBACK_PATH`]) with: `200` and [`callback_page`] where its `state`
-/// is a flow's waiting for its return (kept beside it, once), else a plain
-/// `400` that says nothing of why.
+/// is a flow's waiting for its return (kept beside it, once), else a `400`
+/// whose page says the sign-in failed and nothing of why. That one is a page
+/// too: a browser titles an answer that has no title by its address, the code
+/// in it. It wakes no sheet and closes no tab.
 pub fn callback_answer(registry: Option<&RemoteMcpOauthRegistry>, path_and_query: &str) -> (u16, String) {
     let query = path_and_query.split_once('?').map_or("", |(_, query)| query);
     let query = query.split('#').next().unwrap_or_default();
@@ -705,7 +724,7 @@ pub fn callback_answer(registry: Option<&RemoteMcpOauthRegistry>, path_and_query
     if staged {
         (200, callback_page(Returned::of(query)))
     } else {
-        (400, "This sign-in link is not waiting any more. Start the sign-in again in Pill.".to_owned())
+        (400, Returned::Failed.page(Some(SCRUB_URL_SCRIPT)))
     }
 }
 
@@ -2630,19 +2649,27 @@ pub(crate) mod tests {
         let (status, body) = callback_answer(Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=state-a-0123456789");
         assert_eq!(status, 200);
         assert!(!body.contains("secret-code-123") && !body.contains("state-a-0123456789"));
-        assert!(body.contains("Sign-in received") && body.contains("BroadcastChannel") && !body.contains("opener"));
+        assert!(body.contains("<title>Sign-in received</title>") && body.contains("BroadcastChannel") && !body.contains("opener"));
+        // The code leaves the address before anything else is run.
+        assert!(CALLBACK_SCRIPT.starts_with(&format!("(function(){{{SCRUB_URL_SCRIPT}try{{var c=new BroadcastChannel(")), "{CALLBACK_SCRIPT}");
+        assert!(!CALLBACK_SCRIPT.contains("location.search") && !CALLBACK_SCRIPT.contains("location.href"));
         // Its one script and its style are the ones its CSP pins.
         use base64::Engine as _;
         use sha2::Digest as _;
-        let pinned = |tag: &str| {
+        let pinned = |body: &str, tag: &str| {
             let text = body.split(&format!("<{tag}>")).nth(1).and_then(|rest| rest.split(&format!("</{tag}>")).next()).unwrap();
             format!("{tag}-src 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes())))
         };
-        assert!(callback_csp().contains(&pinned("script")) && callback_csp().contains(&pinned("style")) && !callback_csp().contains("unsafe"), "{}", callback_csp());
-        assert_eq!(
-            callback_headers().map(|(name, value)| if name == "content-security-policy" { (name, "") } else { (name, value) }),
-            [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", ""), ("x-content-type-options", "nosniff")]
-        );
+        let policy = |body: &str| format!("default-src 'none'; {}; {}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", pinned(body, "script"), pinned(body, "style"));
+        let caught = policy(&body);
+        assert_eq!((callback_csp(), callback_csp_for(200)), (caught.as_str(), caught.as_str()));
+        assert_eq!(callback_headers(), callback_headers_for(200));
+        for status in [200, 400] {
+            assert_eq!(
+                callback_headers_for(status),
+                [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", callback_csp_for(status)), ("x-content-type-options", "nosniff")]
+            );
+        }
         // The vendor sent the member back with an error: said so.
         registry.add("rmo_b", flow(OWNER, "state-b-0123456789")).unwrap();
         let (status, body) = callback_answer(Some(&registry), "/oauth/remote-mcp/callback?error=access_denied&state=state-b-0123456789");
@@ -2666,12 +2693,27 @@ pub(crate) mod tests {
                 assert!(!page.contains(loads), "{loads}");
             }
         }
-        for asked in ["/oauth/remote-mcp/callback?code=x&state=state-a-0123456789", "/oauth/remote-mcp/callback?code=x&state=nope", "/oauth/remote-mcp/callback", "/oauth/remote-mcp/callback?state=<script>"] {
-            let (status, body) = callback_answer(Some(&registry), asked);
-            assert_eq!(status, 400, "{asked}");
-            assert!(!body.contains("state") && !body.contains("script>"), "{body}");
+        // Any other return (had already, unknown, called off, none, or no
+        // sign-ins here at all) is refused with one page, whatever it was
+        // sent: titled, its address scrubbed, no sheet told, no tab closed.
+        registry.add("rmo_d", flow(OWNER, "state-d-0123456789")).unwrap();
+        assert!(registry.cancel("rmo_d", &OWNER.parse().unwrap()));
+        let refused = Returned::Failed.page(Some(SCRUB_URL_SCRIPT));
+        for (registry, asked) in [
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=state-a-0123456789"),
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=state-d-0123456789"),
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=nope"),
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123"),
+            (Some(&registry), "/oauth/remote-mcp/callback"),
+            (Some(&registry), "/oauth/remote-mcp/callback?state=<script>alert(1)</script>"),
+            (None, "/oauth/remote-mcp/callback?code=secret-code-123&state=state-a-0123456789"),
+        ] {
+            assert_eq!(callback_answer(registry, asked), (400, refused.clone()), "{asked}");
         }
-        assert_eq!(callback_answer(None, "/oauth/remote-mcp/callback?state=state-a-0123456789").0, 400);
+        assert!(refused.contains("<title>Sign-in failed</title>") && refused.contains("history.replaceState(null,\"\",location.pathname)"), "{refused}");
+        assert!(!refused.contains("BroadcastChannel") && !refused.contains("window.close") && refused.matches("<script").count() == 1, "{refused}");
+        assert_eq!(callback_csp_for(400), policy(&refused), "its own script and style, and no other");
+        assert_ne!(callback_csp_for(400), callback_csp_for(200));
     }
 
     /// P1-1 / P2-5: a finish is bounded by its deadline, how it ended is told

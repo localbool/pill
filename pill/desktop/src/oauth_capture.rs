@@ -12,8 +12,8 @@
 //!
 //! A return is taken only as a `GET` of the exact path, addressed to this
 //! machine (`Host`), with exactly one `state`, equal in constant time to the
-//! one the sign-in was started with. Anything else is answered with a bare
-//! status and leaves the catcher listening. The first return taken ends it:
+//! one the sign-in was started with. Anything else is refused, with nothing it
+//! sent said back, and leaves the catcher listening. The first return taken ends it:
 //! whoever takes the capture out of the registry (`take`: the return, a
 //! cancel, its time running out, a failure) ends it, once, and says so in one
 //! event, sent after its ports are let go.
@@ -21,8 +21,12 @@
 //! A capture lasts no longer than the page that asked for it: when the main
 //! window loads a page or is gone (`page_left`), all of them end and no return
 //! is taken any more, so the browser is never told "Sign-in received" with
-//! nobody left to hear, and still shows the address to copy. Each says
-//! `cancelled` as it ends: a page still there after all hears it at once.
+//! nobody left to hear. Each says `cancelled` as it ends: a page still there
+//! after all hears it at once.
+//!
+//! A page the browser is left on, the return taken or refused, takes the code
+//! and the state off its own address (`SCRUB_URL_SCRIPT`) and has a title of
+//! its own: a browser makes one of the address where there is none.
 //!
 //! Captures open at once, their time, each one's connections, the head and
 //! the query are capped. Nothing here is ever logged: not a state, not a
@@ -722,7 +726,7 @@ async fn connection(captures: &Captures, expected: &Expected, mut socket: TcpStr
     };
     let Some(taken) = captures.take(&expected.id) else { return refuse(&mut socket, 400).await };
     taken.close().await;
-    // Nobody left to give it to: the address stays in the browser, to be pasted.
+    // Nobody left to give it to: the sign-in is started again in Pill.
     if !captures.has_page(expected.page) {
         return refuse(&mut socket, 400).await;
     }
@@ -850,7 +854,7 @@ fn response(status: u16, content_type: &str, extra: &str, body: &str) -> String 
     let body = if body.is_empty() { reason } else { body };
     format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\
-         Content-Security-Policy: default-src 'none'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'sha256-{SCRUB_URL_SCRIPT_SHA256}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
          Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n{extra}Connection: close\r\n\r\n{body}",
         body.len()
     )
@@ -871,9 +875,22 @@ const PAGE_STYLE: &str = ":root{color-scheme:light dark;--ground:#f4f4f1;--text:
 /// have. `pill-proto`'s tests hold it to the style (`oauth_page`).
 const PAGE_STYLE_SHA256: &str = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
 
+/// What the page runs, and all it runs: it takes the query, the code and the
+/// `state` in it, off the address bar and the tab's current history entry. The
+/// browser's own history on disk may still have the address as it first came.
+/// It reads and sends nothing.
+const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname)}catch(e){}";
+
+/// `SCRUB_URL_SCRIPT`'s SHA-256, in base64: the one script the policy lets
+/// the page run, held to it as the style's is.
+const SCRUB_URL_SCRIPT_SHA256: &str = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
+
 /// The brand's wordmark, as drawn in `client/app/src/usage/pill-dev-wordmark-on-*.svg`
 /// (the two differ in the text's colour alone, taken from the page here).
 const WORDMARK: &str = r##"<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
+/// A sign-in that failed: the page's title and heading, and the line under it.
+const FAILED: (&str, &str) = ("Sign-in failed", "You can close this tab and try again in Pill.");
 
 /// The page the browser is left on, in the hub's words for the same moment
 /// (`callback_page`): the code is only received here, the hub has yet to
@@ -883,15 +900,24 @@ fn completion_page(query: &str) -> String {
     let (title, line) = if refused {
         ("Sign-in cancelled", "You can close this tab and return to Pill.")
     } else if has_value(query, "error") || !has_value(query, "code") {
-        ("Sign-in failed", "You can close this tab and try again in Pill.")
+        FAILED
     } else {
         ("Sign-in received", "You can close this tab and return to Pill.")
     };
-    let page = format!(
+    response(200, "text/html", "", &page(title, line))
+}
+
+/// The page of a return refused: the same look, and not why.
+fn failed_page() -> String {
+    let (title, line) = FAILED;
+    page(title, line)
+}
+
+fn page(title: &str, line: &str) -> String {
+    format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
-         <style>{PAGE_STYLE}</style></head><body><main>{WORDMARK}<h1>{title}</h1><p>{line}</p></main></body></html>"
-    );
-    response(200, "text/html", "", &page)
+         <style>{PAGE_STYLE}</style></head><body><main>{WORDMARK}<h1>{title}</h1><p>{line}</p></main><script>{SCRUB_URL_SCRIPT}</script></body></html>"
+    )
 }
 
 async fn answer(socket: &mut TcpStream, response: &str) -> std::io::Result<()> {
@@ -900,12 +926,18 @@ async fn answer(socket: &mut TcpStream, response: &str) -> std::io::Result<()> {
     socket.shutdown().await
 }
 
-/// A bare status, then what is still being sent is read and dropped, briefly:
+/// A refusal, then what is still being sent is read and dropped, briefly:
 /// closing on unread bytes may reset the connection before the status is read.
+/// What a browser may be left on with a code in its address is a page
+/// (`failed_page`); the rest is a bare status.
 async fn refuse(socket: &mut TcpStream, status: u16) {
     let extra = if status == 405 { "Allow: GET\r\n" } else { "" };
     let _ = tokio::time::timeout(REFUSE_TIMEOUT, async {
-        answer(socket, &response(status, "text/plain", extra, "")).await?;
+        let refusal = match status {
+            400 | 404 | 414 | 431 => response(status, "text/html", extra, &failed_page()),
+            _ => response(status, "text/plain", extra, ""),
+        };
+        answer(socket, &refusal).await?;
         let mut sink = [0u8; 4096];
         let mut dropped = 0;
         while dropped < REFUSE_DRAIN {
@@ -987,6 +1019,24 @@ mod tests {
     async fn get(ip: IpAddr, port: u16, target: &str) -> String {
         let host = if ip.is_ipv4() { "127.0.0.1" } else { "[::1]" };
         send(ip, port, &format!("GET {target} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: text/html\r\n\r\n")).await
+    }
+
+    /// `response` is a refusal as its status has it: Pill's own page, titled,
+    /// its address scrubbed, or a bare status; nothing sent is said back.
+    fn is_refusal(response: &str) {
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let has = |header: &str| head.split("\r\n").any(|line| line == header);
+        match status(response) {
+            400 | 404 | 414 | 431 => {
+                assert!(has("Content-Type: text/html; charset=utf-8"), "{head}");
+                assert!(has(&format!("Content-Security-Policy: default-src 'none'; script-src 'sha256-{SCRUB_URL_SCRIPT_SHA256}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")), "{head}");
+                assert_eq!(body, failed_page());
+            }
+            405 => assert!(has("Content-Type: text/plain; charset=utf-8") && has("Allow: GET") && body == "Method Not Allowed", "{response}"),
+            other => panic!("{other}"),
+        }
+        assert!(has(&format!("Content-Length: {}", body.len())) && has("Cache-Control: no-store") && has("Referrer-Policy: no-referrer") && has("X-Content-Type-Options: nosniff"), "{head}");
+        assert!(!response.contains(STATE) && !response.contains("a%2Fb"), "{response}");
     }
 
     fn status(response: &str) -> u16 {
@@ -1071,8 +1121,7 @@ mod tests {
             ] {
                 let refused = get(V4, port, &format!("{PATH}{query}")).await;
                 assert_eq!(status(&refused), 400, "{query}");
-                assert!(refused.ends_with("\r\n\r\nBad Request"), "nothing said but that");
-                assert!(!refused.contains(STATE));
+                is_refusal(&refused);
             }
             assert!(events.try_recv().is_err(), "nobody told");
             assert_eq!(status(&get(V4, port, &good()).await), 200);
@@ -1111,7 +1160,9 @@ mod tests {
                 (format!("GET {good} HTTP/2\r\n{own}\r\n"), 400),
                 ("nonsense\r\n\r\n".to_owned(), 400),
             ] {
-                assert_eq!(status(&send(V4, port, &raw).await), want, "{raw}");
+                let refused = send(V4, port, &raw).await;
+                assert_eq!(status(&refused), want, "{raw}");
+                is_refusal(&refused);
             }
             assert!(events.try_recv().is_err());
             assert_eq!(status(&send(V4, port, &format!("GET {good} HTTP/1.1\r\nhOsT: LOCALHOST:{port}\r\n\r\n")).await), 200);
@@ -1128,8 +1179,11 @@ mod tests {
                 let start = format!("state={STATE}&code=");
                 format!("{PATH}?{start}{}", "c".repeat(len - start.len()))
             };
-            assert_eq!(status(&get(V4, port, &of(MAX_QUERY + 1)).await), 414);
-            assert_eq!(status(&get(V4, port, &of(MAX_HEAD + 1)).await), 431);
+            for (len, want) in [(MAX_QUERY + 1, 414), (MAX_HEAD + 1, 431)] {
+                let refused = get(V4, port, &of(len)).await;
+                assert_eq!(status(&refused), want);
+                is_refusal(&refused);
+            }
             assert!(events.try_recv().is_err());
             assert_eq!(status(&get(V4, port, &of(MAX_QUERY)).await), 200);
             assert_eq!(events.recv().await.unwrap().query.unwrap().len(), MAX_QUERY);
@@ -1341,7 +1395,9 @@ mod tests {
             early.write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", good(), ports[0].port).as_bytes()).await.unwrap();
             let mut all = Vec::new();
             early.read_to_end(&mut all).await.unwrap();
-            assert_eq!(status(&String::from_utf8(all).unwrap()), 400);
+            let refused = String::from_utf8(all).unwrap();
+            assert_eq!(status(&refused), 400);
+            is_refusal(&refused);
             // A page still there after all is told of each, once, and why.
             let mut told = Vec::new();
             while let Ok(event) = events.try_recv() {
@@ -1369,7 +1425,9 @@ mod tests {
             let fixed = fixed_port().await;
             let (_, port) = listening(&captures, req("127.0.0.1", fixed.port)).await;
             there.store(false, Ordering::SeqCst);
-            assert_eq!(status(&get(V4, port, &good()).await), 400, "main is gone, its event not heard yet");
+            let refused = get(V4, port, &good()).await;
+            assert_eq!(status(&refused), 400, "main is gone, its event not heard yet");
+            is_refusal(&refused);
             assert!(is_closed(V4, port).await);
             assert!(events.try_recv().is_err());
             there.store(true, Ordering::SeqCst);
@@ -1608,14 +1666,21 @@ mod tests {
             "Referrer-Policy: no-referrer",
             "X-Content-Type-Options: nosniff",
             "Connection: close",
-            &format!("Content-Security-Policy: default-src 'none'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+            &format!("Content-Security-Policy: default-src 'none'; script-src 'sha256-{SCRUB_URL_SCRIPT_SHA256}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         ] {
             assert!(head.split("\r\n").any(|line| line == header), "{header}");
         }
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
         assert!(body.contains(&format!("<style>{PAGE_STYLE}</style>")) && !body.contains("style="), "no style but the one pinned");
-        for loads in ["http", "src=", "href", "url(", "<script", "@import", STATE] {
-            assert!(!body.contains(loads), "{loads}");
+        assert!(body.contains("<title>Sign-in received</title>"));
+        let refused = failed_page();
+        assert!(refused.contains("<title>Sign-in failed</title>") && refused.contains("<h1>Sign-in failed</h1><p>You can close this tab and try again in Pill.</p>"));
+        for body in [body, &refused] {
+            for loads in ["http", "src=", "href", "url(", "@import", STATE] {
+                assert!(!body.contains(loads), "{loads}");
+            }
+            assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname)"));
+            assert!(body.ends_with(&format!("</main><script>{SCRUB_URL_SCRIPT}</script></body></html>")) && body.matches("<script").count() == 1, "no script but the one pinned");
         }
         for query in ["error=x&code=", "error=x&code=1", "code=1&error=x", "code=", ""] {
             assert!(completion_page(query).contains("<h1>Sign-in failed</h1>"), "{query}");
