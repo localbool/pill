@@ -87,7 +87,7 @@ test("Load more under each thread list: the page's label, busy while read, a 44p
 });
 
 test("a thread chosen long ago that the working set lacks is asked for by id, so it is named, never Untitled", () => {
-  const hook = fnText(reach, "useChosenThreads");
+  const hook = fnText(source("settings/reachRows.ts"), "useChosenThreads");
   assert.match(hook, /useRowsOf\("thread", keys\)/, "kept current as it comes in");
   assert.match(hook, /const want = createMemo\(\(\) => \(workingSetActive\(\) && keys\(\)\.length \? `\$\{link\(\)\}\\u0000\$\{keys\(\)\.join\(","\)\}` : ""\)\);/, "keyed on a memo of the line and the ids");
   assert.match(hook, /createEffect\(want, \(w\) => \{/);

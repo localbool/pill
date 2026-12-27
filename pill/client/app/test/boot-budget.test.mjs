@@ -62,8 +62,8 @@ const LATER = [
   "asks/AskCard.tsx", "asks/DismissAsk.tsx", "asks/NoticeView.tsx", "attach/EntityHover.tsx", "attach/Sent.tsx", "craft/LaunchLayer.tsx", "craft/ReviewBar.tsx",
   "craft/ShipLayer.tsx", "deliverables/DeliverableOverlay.tsx", "deliverables/DeliverablePage.tsx", "deliverables/DeliverableView.tsx", "deliverables/adapters/index.ts",
   "deliverables/boot.ts", "deliverables/sharedSurface.tsx", "files/GoTo.tsx", "home/GettingStartedCard.tsx", "home/SignIn.tsx", "kit/ContextMenuHost.tsx", "onboarding/Onboarding.tsx",
-  "onboarding/live.ts", "project/NewProject.tsx", "review/Review.tsx", "roles/RolesScreen.tsx", "runs/Runs.tsx", "runs/words.ts", "search/Search.tsx", "settings/Devices.tsx",
-  "settings/Integrations.tsx", "settings/Places.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
+  "onboarding/live.ts", "project/NewProject.tsx", "review/Review.tsx", "roles/RolesScreen.tsx", "runs/Runs.tsx", "runs/words.ts", "search/Search.tsx", "settings/Auth.tsx", "settings/CaptureStatus.tsx",
+  "settings/Devices.tsx", "settings/Form.tsx", "settings/Integrations.tsx", "settings/Places.tsx", "settings/Reach.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
   "settings/integrations/roster.gen.ts", "shell/MiniActivityPill.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
   "runs/target.ts", "thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx", "thread/actionLanguage.ts", "thread/blocks.ts", "wiki/words.ts", "wiki/HiveReviewModal.tsx", "wiki/Wiki.tsx", "wiki/WikiMove.tsx",
 ];
@@ -136,10 +136,8 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   const late = [...readFileSync(join(SRC, "design/late.ts"), "utf8").matchAll(/^import "\.\/([^"]+\.css)";/gm)].map((m) => `design/${m[1]}`);
   assert.ok(late.length > 8, late.join());
   assert.deepEqual(late.filter((s) => !CASCADE.some((r) => r.sheets !== "BASE" && r.sheets.includes(s))), [], "each has its place in the order");
-  // Every word the first screen's modules say, and what a name put together there starts with (`rl-${kind}`). Not the
-  // sign-in panel's own: its script comes with the accounts' helpers, and only Settings and the setup guide draw it.
-  const undrawn = join(SRC, "settings/CaptureStatus.tsx");
-  const said = [...boot.keys()].filter((f) => /\.tsx?$/.test(f) && f !== undrawn).map((f) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, " ")).join("\n");
+  // Every word the first screen's modules say, and what a name put together there starts with (`rl-${kind}`).
+  const said = [...boot.keys()].filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, " ")).join("\n");
   const words = new Set(said.match(/[A-Za-z_][\w-]*/g));
   const starts = [...new Set([...said.matchAll(/([A-Za-z_][\w-]*-)\$\{/g)].map((m) => m[1]))];
   const known = (c) => words.has(c) || starts.some((p) => c.startsWith(p));
@@ -175,14 +173,12 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   // Said there, and drawn by a later screen alone: the page's own tokens for what a late sheet draws; an area's heading;
   // and names the first screen only looks for (what its motion leaves alone, a word of the assistant's).
   const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]/;
-  // The sign-in panel's too, where `settings/Auth.tsx` names them.
-  const PANEL = /\.oac\b/;
   const met = [];
   for (const sheet of late)
     postcss.parse(readFileSync(join(SRC, sheet), "utf8")).walkRules((r) => {
       if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
       const sel = r.selector.replace(/\s+/g, " ");
-      if (!FINE.test(sel) && parts(sel).some((one) => !PANEL.test(one) && could(one))) met.push(`${sheet}: ${sel}`);
+      if (!FINE.test(sel) && parts(sel).some(could)) met.push(`${sheet}: ${sel}`);
     });
   assert.deepEqual(met, [], "drawn on the first screen: its rule belongs in a sheet of main.tsx's");
 });

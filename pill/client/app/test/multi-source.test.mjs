@@ -121,7 +121,7 @@ test("where the hub does not offer the part, what the workspace holds of several
   assert.match(source("settings/Harnesses.tsx"), /const sourcesOffered = createMemo\(\(\) => sourcesOn\(\) && harnessSourcesTaken\(settings\(\)\)\);/);
   assert.match(source("settings/PillRouter.tsx"), /const byApi = createMemo\(\(\) => \(props\.several \? routerApiEntries\(/, "pill-router's Add models");
   // Every screen that reads them reads them through the gate.
-  for (const path of ["settings/Harnesses.tsx", "onboarding/live.ts", "home/GettingStartedCard.tsx", "thread/pickerData.ts", "settings/Auth.tsx", "settings/Dictation.tsx", "thread/Composer.tsx"]) {
+  for (const path of ["settings/Harnesses.tsx", "onboarding/live.ts", "home/GettingStartedCard.tsx", "thread/pickerData.ts", "settings/accountsRead.ts", "settings/Dictation.tsx", "thread/Composer.tsx"]) {
     assert.match(source(path), /routingRead\(/, path);
   }
   // Whatever weighs a model by its routing is handed the one read through it.

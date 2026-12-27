@@ -101,7 +101,7 @@ test("the project page keeps a 16px gutter at its end beside the column, and a f
   assert.match(glance, /@media \(pointer:coarse\)\{\.gl-r\.gl-ro,\.gl-oc,[^{]*\{min-height:44px\}/);
   assert.ok(glance.includes(".bd .app .gl-h .inf.pri-i{width:44px;height:44px;min-height:44px;"), glance);
   assert.match(source("outcome/Priority.tsx"), /class=\{\["pri-i", "pri-pop"\]\}/, "the (i) carries pri-i");
-  assert.match(source("settings/Form.tsx"), /PopoverTrigger class=\{props\.class \? `inf \$\{props\.class\[0\]\}` : "inf"\}/, "on Help's .inf trigger");
+  assert.match(source("settings/Tip.tsx"), /PopoverTrigger class=\{props\.class \? `inf \$\{props\.class\[0\]\}` : "inf"\}/, "on Help's .inf trigger");
   // The past-threads chip keeps its fill on a hovered row as on the open one.
   assert.equal(decls(CSS, ".s10e .ar.ot:is(:hover,[aria-current])>.l1.tkl1>.tkpc")[0]?.background, "var(--u-control,var(--control))");
 });

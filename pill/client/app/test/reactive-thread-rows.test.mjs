@@ -550,7 +550,7 @@ test("the composer watches the threads its draft references and keeps them acros
 });
 
 test("useReaching no longer offers a thread's reach read from unwatched rows", () => {
-  const reach = source("settings/Reach.tsx");
+  const reach = source("settings/reachRows.ts");
   const fn = reach.slice(reach.indexOf("export function useReaching()"), reach.indexOf("export function useThreadReaching("));
   assert.doesNotMatch(fn, /ofThread/);
   assert.doesNotMatch(fn, /the\(\)\.row\("thread"/);

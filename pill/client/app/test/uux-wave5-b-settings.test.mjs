@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { appSheets } from "./app-sheets.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -486,7 +487,9 @@ test("the stylesheets load where they did, and unified.css before accounts.css",
   const at = (s) => main.indexOf(s);
   assert.ok(at('import "./design/unified.css"') >= 0);
   assert.ok(at('import "./design/dictation.css"') >= 0);
-  assert.ok(at('import "./design/unified.css"') < at('import "./design/accounts.css"'));
+  // Off the first load, in its place among the app's sheets.
+  const sheets = appSheets();
+  assert.ok(sheets.indexOf("design/unified.css") < sheets.indexOf("design/accounts.css"));
   assert.match(tsx.Auth, /import "\.\.\/design\/accounts\.css";/);
 });
 

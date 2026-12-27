@@ -12,7 +12,8 @@ const importsOf = (file, from) => [...readFileSync(resolve(SRC, file), "utf8").m
 /** The first of main.tsx's sheets that each run of late ones stands ahead of. */
 const AHEAD_OF = [
   ["design/fonts.css", ["design/oauth-capture.css"]],
-  ["design/settings2.css", ["design/places2.css"]],
+  ["design/settings2.css", ["design/memory.css", "design/accounts.css", "design/places2.css"]],
+  ["design/r5c-polish.css", ["design/r5b-accounts-usage.css"]],
   ["design/slot-wait.css", ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"]],
   ["design/copy-id.css", ["design/roles.css", "design/roles-ux.css", "design/stepper.css"]],
   ["design/views.css", ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/integrations.css", "design/vault-list.css", "design/vault-item.css"]],
