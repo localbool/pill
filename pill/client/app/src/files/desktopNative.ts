@@ -37,6 +37,7 @@ export interface Staged {
 /** The shell's part of `__PILL_DESKTOP__` this module uses. */
 export interface DesktopFilesApi {
   revealPath(path: string): Promise<unknown>;
+  /** `{ outcome: "opened" }`, or `"revealed"` for a file only shown in its file manager; an older shell answers nothing. */
   openDefault(path: string): Promise<unknown>;
   stageDragFile(req: StageRequest): Promise<Staged>;
   startNativeDrag(paths: string[]): Promise<unknown>;
@@ -92,6 +93,7 @@ export function isLocalAbsolutePath(path: string | null | undefined): path is st
 /** The shell's refusal in the app's words. */
 export function nativeSaid(err: unknown): string {
   const m = String((err as Error)?.message ?? err ?? "").toLowerCase();
+  // An older shell's: a newer one shows a program in its file manager instead.
   if (m.includes("is a program")) return "Cannot open program";
   if (m.includes("does not exist") || m.includes("not found")) return "Not found";
   if (m.includes("not a regular file") || m.includes("is a folder")) return "Not a file";
@@ -100,7 +102,10 @@ export function nativeSaid(err: unknown): string {
   return "Try again";
 }
 
-/** Opens a regular file on this computer in its default app; what went wrong, or null. */
+/**
+ * Opens a file on this computer in its default app; what went wrong, or null. One the shell does not hold safe to open
+ * (a program, a script, an installer) it shows in the file manager instead, which says so by itself: no fault.
+ */
 export async function openDefaultLocalFile(path: string): Promise<string | null> {
   const api = desktopFiles();
   if (!api) return "Try again";

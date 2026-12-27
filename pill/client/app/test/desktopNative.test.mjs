@@ -319,15 +319,16 @@ test("a drag the shell refuses is said in the app's words, never silent", async 
 });
 
 test("open in default app and show in Finder go to the shell only for an absolute path, and say what went wrong", async () => {
-  const api = fakeApi({ open: (p) => (p.endsWith(".sh") ? Promise.reject(new Error("that file is a program")) : undefined) });
+  const api = fakeApi({ open: (p) => (p.endsWith(".sh") ? Promise.reject(new Error("that file is a program")) : { outcome: p.endsWith(".dmg") ? "revealed" : "opened" }) });
   globalThis.__PILL_TEST__ = true;
   globalThis.__pillDesktopFiles = api;
   try {
     assert.equal(await N.openDefaultLocalFile("/Users/me/a.pdf"), null);
     assert.equal(await N.openDefaultLocalFile("notes/plan.md"), "Not found", "never a relative path");
-    assert.equal(await N.openDefaultLocalFile("/Users/me/run.sh"), "Cannot open program");
+    assert.equal(await N.openDefaultLocalFile("/Users/me/setup.dmg"), null, "shown in the file manager instead: no fault");
+    assert.equal(await N.openDefaultLocalFile("/Users/me/run.sh"), "Cannot open program", "an older shell");
     assert.equal(await N.revealLocalFile("/Users/me"), null);
-    assert.deepEqual(api.calls, [["open", "/Users/me/a.pdf"], ["open", "/Users/me/run.sh"], ["reveal", "/Users/me"]]);
+    assert.deepEqual(api.calls, [["open", "/Users/me/a.pdf"], ["open", "/Users/me/setup.dmg"], ["open", "/Users/me/run.sh"], ["reveal", "/Users/me"]]);
   } finally {
     delete globalThis.__pillDesktopFiles;
     delete globalThis.__PILL_TEST__;

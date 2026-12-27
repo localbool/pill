@@ -10,10 +10,13 @@
 //! - `pill_files_reveal`: `open -R` (macOS), the freedesktop file manager's
 //!   `ShowItems` with `xdg-open <folder>` as the fallback (Linux),
 //!   `explorer /select,` (Windows).
-//! - `pill_files_open_default`: a regular file alone (never a folder, an app
-//!   bundle, a pipe, a socket or a device, never a program, and never a file
-//!   this module staged: the page chose those bytes and their name), `open`
-//!   (macOS), `xdg-open` (Linux) or `ShellExecuteW` (Windows).
+//! - `pill_files_open_default`: a file of an ending known to be safe
+//!   ([`outcome_of`]) opened with `open` (macOS), `xdg-open` (Linux) or
+//!   `ShellExecuteW` (Windows); any other, a program, a script, an installer, a
+//!   disk image or an app bundle among them, shown in its file manager instead,
+//!   where the system asks before it runs. It answers which of the two it did.
+//!   Never a pipe, a socket or a device, and never a file this module staged:
+//!   the page chose those bytes and their name.
 //! - `pill_files_stage_drag`: a file the hub keeps, a deliverable's revision or
 //!   a file on another machine, copied into this user's own staging folder
 //!   (`<temp>/pill-drag-stage-<uid>/<128-bit nonce>/<name>`, `0700` folders,
@@ -118,13 +121,12 @@ pub async fn pill_files_reveal(window: tauri::WebviewWindow, path: String) -> Re
 }
 
 #[tauri::command]
-pub async fn pill_files_open_default(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+pub async fn pill_files_open_default(window: tauri::WebviewWindow, path: String) -> Result<Outcome, String> {
     checked_caller(&window)?;
     blocking(move || {
-        let file = resolve_local_path(&path, true)?;
+        let file = resolve_local_path(&path, false)?;
         refuse_staged(&file, &stage_root_path())?;
-        refuse_programs(&file)?;
-        open_default(&file)
+        open_or_reveal(&file, open_default, reveal)
     })
     .await
 }
@@ -257,8 +259,9 @@ fn home_dir() -> Option<PathBuf> {
 /// name, so opening one would hand the system whatever the page made up. It is for a drag alone. `file` is already real
 /// (`resolve_local_path`), but one folder can have several real names: macOS has all of `/private/var` under
 /// `/System/Volumes/Data` too, and a bind mount or a share of this computer's own disk names it again. So each folder
-/// over the file is held against the root by what it is ([`folder_id`]), never by how it is written. A root that is
-/// there and cannot be told, or a folder over the file that cannot, refuses it.
+/// over the file, and what was asked for itself (it may be the root, a folder), is held against the root by what it is
+/// ([`folder_id`]), never by how it is written. A root that is there and cannot be told, or a folder over the file that
+/// cannot, refuses it.
 fn refuse_staged(file: &Path, root: &Path) -> Result<(), String> {
     let refused = || Err("that path is not allowed".to_owned());
     let root = match folder_id(root) {
@@ -266,8 +269,8 @@ fn refuse_staged(file: &Path, root: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return refused(),
     };
-    for over in file.ancestors().skip(1) {
-        if !folder_id(over).is_ok_and(|id| id != root) {
+    for at in file.ancestors() {
+        if !folder_id(at).is_ok_and(|id| id != root) {
             return refused();
         }
     }
@@ -288,73 +291,259 @@ fn folder_id(dir: &Path) -> std::io::Result<(u64, u64)> {
     crate::win_os::folder_id(dir)
 }
 
-/// Endings a system runs rather than opens. "Open in default app" never starts
-/// a program: a script, an installer, a launcher or a link that runs one opens
-/// from the file manager, where the system asks first.
-const PROGRAM_ENDINGS: &[&str] = &[
-    "app", "appimage", "bat", "bin", "cmd", "com", "command", "cpl", "desktop", "exe", "fileloc", "hta", "inetloc", "jar", "jnlp", "jse", "lnk", "mpkg", "msi", "pkg", "ps1", "py", "pyw", "reg", "run", "scpt", "scptd", "scr", "sh", "terminal", "tool", "url", "vbs", "webloc", "workflow", "wsf", "wsh",
-];
+/// What became of a file the page asked to open: `{"outcome":"opened"}` or `{"outcome":"revealed"}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Outcome {
+    /// Its default app was given it.
+    Opened,
+    /// Its file manager shows it, selected: opening it is the person's own next step, and the system's to check.
+    Revealed,
+}
 
-/// Endings of plain documents, pictures, sound and video: a drive that keeps
-/// no Unix modes (exFAT, FAT, some SMB shares) marks every file executable, and
-/// the system still opens one of these in its app by its ending, never runs it.
-#[cfg(unix)]
+/// Endings of plain documents, pictures, sound and video, opened even when the file is marked executable: a drive that
+/// keeps no Unix modes (exFAT, FAT, some SMB shares) marks every file so, and the system still opens one of these in
+/// its app by its ending, never runs it. `key`, a Keynote document, is not one on Windows ([`is_listed`]).
 const DOCUMENT_ENDINGS: &[&str] = &[
-    "aac", "avif", "bmp", "csv", "doc", "docx", "epub", "flac", "gif", "heic", "heif", "htm", "html", "jpeg", "jpg", "json", "key", "log", "m4a", "m4v", "markdown", "md", "mkv", "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt", "ogg", "opus", "pages", "pdf", "png", "ppt", "pptx", "rtf", "svg", "tif", "tiff", "toml", "tsv", "txt", "wav", "webm", "webp", "xhtml", "xls", "xlsx", "xml", "yaml", "yml",
+    "aac", "avif", "bmp", "csv", "docx", "epub", "flac", "gif", "heic", "heif", "htm", "html", "jpeg", "jpg", "json", "key", "log", "m4a", "m4v", "markdown", "md", "mkv", "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt", "ogg", "opus", "pages", "pdf", "png", "pptx", "rtf", "svg", "tif", "tiff", "toml", "tsv", "txt", "wav", "webm", "webp", "xhtml", "xlsx", "xml", "yaml", "yml",
 ];
 
-/// Whether a file's first bytes are a program's: a script's `#!`, ELF, or
-/// Mach-O (either byte order, 32 or 64 bits, or universal).
+/// More endings opened, unless the file is marked executable (Unix): text, settings, source code, archives and rarer
+/// media. Each opens in an editor, a viewer or an archive tool on every system. One left out is only shown, so an
+/// ending joins these two lists when no usual app of any system runs what is in it. Left out on purpose:
+/// - source a usual install runs when opened: `py` and `pyw` (Python Launcher, `py.exe`), `js`, `mjs`, `cjs` and `jsx`
+///   (Windows Script Host, Adobe's ExtendScript), `rb`, `pl`, `php`, `lua`, `tcl`, `hs` (GHCi), `m` (Octave's
+///   launcher on Linux runs it), `ipynb` (a notebook's own runtime), every shell's;
+/// - `doc`, `xls`, `ppt` and `xlsb`, which may hold macros and never say so by their ending, as `docm` and `xlsm` do;
+/// - project files that run a build when opened (`sln`, `csproj`, `gradle`), and `ps` and `eps`, programs themselves.
+const PLAIN_ENDINGS: &[&str] = &[
+    // Text.
+    "adoc", "asciidoc", "bib", "diff", "geojson", "json5", "jsonc", "jsonl", "mdx", "ndjson", "org", "patch", "rst", "srt", "tex", "text", "vtt",
+    // Settings.
+    "cfg", "conf", "env", "hcl", "ini", "lock", "plist", "properties", "tf", "tfvars",
+    // Source code.
+    "asm", "astro", "c", "cc", "cpp", "cs", "css", "cxx", "dart", "go", "gql", "graphql", "h", "hh", "hpp", "hxx", "java", "kt", "less", "mm", "proto", "rs", "sass", "scala", "scss", "sql", "svelte", "swift", "ts", "tsx", "vue", "zig",
+    // Pictures, sound and video.
+    "3gp", "aif", "aiff", "apng", "avi", "ico", "jfif", "jxl", "m4b", "mid", "midi", "mpeg", "mpg", "oga", "ogv", "psd", "weba",
+    // Archives.
+    "7z", "bz2", "gz", "rar", "tar", "tbz2", "tgz", "txz", "xz", "zip", "zst",
+];
+
+/// Listed endings that Linux has no type for by name, in some version of its type database (`shared-mime-info` 2.0 to
+/// 2.4) at least: it types such a file by its content. In order, each once.
+const CONTENT_TYPED_ENDINGS: &[&str] = &[
+    "adoc", "apng", "asciidoc", "asm", "astro", "cfg", "conf", "dart", "env", "gql", "graphql", "hcl", "ini", "jfif", "json5", "jsonc", "jsonl", "jxl", "less", "lock", "ndjson", "numbers", "org", "pages", "plist", "properties", "proto", "svelte", "swift", "text", "tf", "tfvars", "toml", "tsx", "vue", "weba", "zig",
+];
+
+/// Whether this system opens files with `xdg-open`, by the freedesktop type database.
+const LINUX: bool = cfg!(all(unix, not(target_os = "macos")));
+
+/// Endings of one file compressed by itself, which say nothing of what is in it: the ending before them does.
+const COMPRESSED_ENDINGS: &[&str] = &["bz2", "gz", "xz", "zst"];
+
+/// Whether an ending (lower case) is on one of the two lists. `key` is not on Windows, where it is a registry file
+/// (`regfile`, merged by Registry Editor) as often as a Keynote document.
+fn is_listed(ending: &str, windows: bool) -> bool {
+    (DOCUMENT_ENDINGS.contains(&ending) || PLAIN_ENDINGS.contains(&ending)) && !(windows && ending == "key")
+}
+
+/// What a file's name ends in, in lower case.
+fn ending_of(file: &Path) -> Option<String> {
+    Some(file.extension()?.to_str()?.to_ascii_lowercase())
+}
+
+/// Whether a file may open by its name: `Some(true)` for a document's, `Some(false)` for any other listed, `None` for
+/// one only shown. A compressed file is what it holds: `a.tar.gz`, `a.log.gz` and a bare `a.gz` may open, `a.ps.gz` and
+/// `a.img.xz` may not (Linux has types of their own for them, opened as `a.ps` and `a.img` are).
+fn opens_by_name(file: &Path, windows: bool) -> Option<bool> {
+    let ending = ending_of(file)?;
+    if !is_listed(&ending, windows) {
+        return None;
+    }
+    let stem = file.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let (mut rest, mut last) = (stem.as_str(), ending.as_str());
+    while COMPRESSED_ENDINGS.contains(&last) {
+        let Some((before, inner)) = rest.rsplit_once('.') else { break };
+        if !is_listed(inner, windows) {
+            return None;
+        }
+        (rest, last) = (before, inner);
+    }
+    Some(DOCUMENT_ENDINGS.contains(&ending.as_str()))
+}
+
+/// How much of a file's start is looked at.
+const HEAD_BYTES: u64 = 4096;
+
+/// First bytes that say what a file is over its name, to a system that asks its content (Linux types many a listed
+/// ending so) or to the app it opens in. A file of a listed ending seldom has them, and is then only shown: a `.docx`
+/// with a password is the old Office container, and cannot be told from one with macros. `#!` is `is_script`'s, which
+/// lets a `.rs` file start with `#![`.
+const TELLING_STARTS: &[&[u8]] = &[
+    // Compiled programs: ELF, Mach-O (either byte order, 32 or 64 bits, or universal), WebAssembly. Windows' own: `is_windows_program`.
+    b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca", b"\0asm",
+    // Packages: Debian's (an `ar` archive), RPM.
+    b"!<arch>\n", b"\xed\xab\xee\xdb",
+    // PostScript, a program too, and as a printer is sent it (Ctrl-D first). Not `%!` alone: a `.tex` file starts `%!TEX`.
+    b"%!PS", b"\x04%!",
+    // The old Office container, which may hold macros: Word opens one named `.rtf` as what it is.
+    b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+    // A macOS alias (a bookmark): `open` opens what it points to.
+    b"book\0\0\0\0mark\0\0\0\0",
+];
+
+/// The same for a launcher or a source of software, which may have a byte order mark and blank space first.
+const LAUNCHER_STARTS: &[&[u8]] = &[b"[Desktop Entry]", b"[KDE Desktop Entry]", b"[Desktop Action", b"# Config File", b"# KDE Config File", b"[Flatpak Ref]", b"[Flatpak Repo]"];
+
+/// Those Linux's type database also finds further in, whatever is before them, and the last byte each may start at: KDE
+/// follows a link file that has a comment above its header.
+const LAUNCHERS_WITHIN: &[(&[u8], usize)] = &[(b"[Desktop Entry]", 32), (b"[Flatpak Ref]", 256), (b"[Flatpak Repo]", 256)];
+
+/// First bytes Linux takes for an Octave script (`text/x-matlab`), which Octave runs when it is opened.
+const OCTAVE_STARTS: &[&[u8]] = &[b"%", b"##", b"function"];
+
+/// What an XML file says to be handed to Office (`msoxmled.exe` heeds it) or run through a stylesheet, in lower case.
+const ACTIVE_XML: &[&[u8]] = &[b"<?mso-application", b"<?xml-stylesheet"];
+
+/// Whether a file starts as a Windows program: `MZ`, and a zero byte no text has or, for one made to have none so
+/// early, a header offset (`e_lfanew`, at 0x3c) that is inside the file's `len` bytes, as Windows needs it to be.
+fn is_windows_program(head: &[u8], len: u64) -> bool {
+    let header_inside = || head.get(0x3c..0x40).is_some_and(|at| u64::from(u32::from_le_bytes([at[0], at[1], at[2], at[3]])) < len);
+    head.starts_with(b"MZ") && (head.contains(&0) || header_inside())
+}
+
+/// Whether a file starts as a script, whether or not it is marked executable: `#!`, after a byte order mark and blank
+/// space or not. A `.rs` file whose first bytes are `#![` holds an attribute of Rust's own; a Rust script starts `#!/`.
+fn is_script(head: &[u8], text: &[u8], ending: &str) -> bool {
+    text.starts_with(b"#!") && !(ending == "rs" && head.starts_with(b"#!["))
+}
+
+/// Whether a file of `len` bytes is, by its first [`HEAD_BYTES`], something other than its safe `ending` (lower case)
+/// says, on `linux` or elsewhere.
+fn content_may_run(head: &[u8], len: u64, ending: &str, linux: bool) -> bool {
+    let unmarked = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    let text = unmarked.trim_ascii_start();
+    // Without its zero bytes, so that UTF-16 reads as the same letters.
+    let letters: Vec<u8> = head.iter().filter(|b| **b != 0).map(u8::to_ascii_lowercase).collect();
+    TELLING_STARTS.iter().any(|start| head.starts_with(start))
+        || is_windows_program(head, len)
+        || is_script(head, text, ending)
+        || LAUNCHER_STARTS.iter().any(|start| text.starts_with(start))
+        || LAUNCHERS_WITHIN.iter().any(|(start, last)| head.windows(start.len()).take(last + 1).any(|at| at == *start))
+        || (linux && CONTENT_TYPED_ENDINGS.contains(&ending) && OCTAVE_STARTS.iter().any(|start| unmarked.starts_with(start)))
+        || ACTIVE_XML.iter().any(|mark| letters.windows(mark.len()).any(|at| at == *mark))
+}
+
+/// Opens a file to look at it: never through a link in its place (`O_NOFOLLOW`; its path is already real), and never
+/// waiting on a pipe put there (`O_NONBLOCK`).
 #[cfg(unix)]
-fn starts_as_program(file: &Path) -> std::io::Result<bool> {
-    let mut head = Vec::with_capacity(4);
-    std::fs::File::open(file)?.take(4).read_to_end(&mut head)?;
-    Ok(head.starts_with(b"#!")
-        || matches!(
-            head[..],
-            [0x7f, b'E', b'L', b'F'] | [0xfe, 0xed, 0xfa, 0xce | 0xcf] | [0xce | 0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe | 0xbf] | [0xbe | 0xbf, 0xba, 0xfe, 0xca]
-        ))
+fn open_to_look(file: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY).open(file)
+}
+
+#[cfg(not(unix))]
+fn open_to_look(file: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(file)
+}
+
+/// Whether a file's Finder information (`com.apple.FinderInfo`, 32 bytes) makes it more than its ending says: an alias
+/// (0x8000: `open` opens what it points to), a bundle (0x2000), stationery (0x0800), or a type or creator of its own,
+/// which may choose its app. A label's colour (0x000e), a custom icon (0x0400) and the other flags do not. Cut short,
+/// it is taken for one that does.
+#[cfg(any(target_os = "macos", test))]
+fn finder_info_decides(info: &[u8]) -> bool {
+    info.len() < 32 || info[..8].iter().any(|b| *b != 0) || u16::from_be_bytes([info[8], info[9]]) & (0x8000 | 0x2000 | 0x0800) != 0
 }
 
 /// Whether a file says which app opens it, or may (macOS): an opener of its own
-/// (`OpenWith`) or a resource fork, which `open` heeds over the file's ending. A
-/// "document" marked executable that names Terminal would run there, `#!` or
-/// not. Anything but a plain "no such mark" (or a disk that keeps none) is taken
-/// for one.
+/// (`OpenWith`), a resource fork, or its Finder information
+/// ([`finder_info_decides`]), which `open` heeds over the file's ending: a
+/// "document" that names Terminal or Python Launcher would run there. Anything
+/// but a plain "no such mark" (or a disk that keeps none) is taken for one.
 #[cfg(target_os = "macos")]
-fn names_its_opener(file: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return true };
-    [c"com.apple.LaunchServices.OpenWith", c"com.apple.ResourceFork"].iter().any(|mark| {
-        // SAFETY: two NUL-terminated strings alive for the call; no buffer and a size of 0 asks for the length alone.
-        let len = unsafe { libc::getxattr(path.as_ptr(), mark.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) };
-        len >= 0 || !matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENOATTR | libc::ENOTSUP))
-    })
+fn names_its_opener(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let unmarked = || matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENOATTR | libc::ENOTSUP));
+    let named = [c"com.apple.LaunchServices.OpenWith", c"com.apple.ResourceFork"].iter().any(|mark| {
+        // SAFETY: an open file and a NUL-terminated string, alive for the call; no buffer and a size of 0 asks for the length alone.
+        let len = unsafe { libc::fgetxattr(file.as_raw_fd(), mark.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+        len >= 0 || !unmarked()
+    });
+    let mut info = [0u8; 32];
+    // SAFETY: as above, with a buffer of the size given.
+    let len = unsafe { libc::fgetxattr(file.as_raw_fd(), c"com.apple.FinderInfo".as_ptr(), info.as_mut_ptr().cast(), info.len(), 0, 0) };
+    named
+        || match usize::try_from(len) {
+            Ok(len) => finder_info_decides(&info[..len.min(info.len())]),
+            Err(_) => !unmarked(),
+        }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn names_its_opener(_file: &Path) -> bool {
+#[cfg(not(target_os = "macos"))]
+fn names_its_opener(_file: &std::fs::File) -> bool {
     false
 }
 
-/// Refuses a program: a file of an ending the system runs, or (Unix) one
-/// marked executable, unless its ending and its first bytes are a document's
-/// and it names no opener of its own. One whose marks cannot be read, or a
-/// document so marked that cannot be, is refused too, and said to be that, not
-/// a program.
-pub fn refuse_programs(file: &Path) -> Result<(), String> {
-    let ending = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    let program = PROGRAM_ENDINGS.contains(&ending.as_str());
-    #[cfg(unix)]
-    let program = program || {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(file).map_err(|e| unreadable(&e))?.permissions().mode() & 0o111 != 0
-            && (!DOCUMENT_ENDINGS.contains(&ending.as_str()) || starts_as_program(file).map_err(|e| unreadable(&e))? || names_its_opener(file))
-    };
-    if program {
-        return Err("that file is a program".to_owned());
+#[cfg(unix)]
+fn marked_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn marked_executable(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// What asking to open `file` (its real path) does: a regular file whose name says it is safe opens ([`opens_by_name`]);
+/// anything else, a folder or an app bundle too, is only shown. So is one whose name is not the whole story
+/// ([`outcome_of_content`]). A pipe, a socket or a device is refused, and so are a link put where the file was and a file
+/// of a safe ending that cannot be read.
+fn outcome_of(file: &Path) -> Result<Outcome, String> {
+    // Asked before anything is opened: opening a device can itself do something.
+    let meta = std::fs::symlink_metadata(file).map_err(|e| unreadable(&e))?;
+    if meta.is_symlink() {
+        return Err("that path cannot be read".to_owned());
     }
-    Ok(())
+    if !meta.is_file() {
+        return not_a_file(&meta);
+    }
+    match opens_by_name(file, cfg!(windows)) {
+        Some(document) => outcome_of_content(file, document),
+        None => Ok(Outcome::Revealed),
+    }
+}
+
+/// What becomes of something that is no regular file: a folder is shown, anything else refused.
+fn not_a_file(meta: &std::fs::Metadata) -> Result<Outcome, String> {
+    if meta.is_dir() { Ok(Outcome::Revealed) } else { Err("that is not a regular file".to_owned()) }
+}
+
+/// What asking to open a file of a safe name does, by the file itself, opened once and asked everything through that one
+/// handle: only shown when its first bytes say it is something else, when it names its own opener, or when it is marked
+/// executable and is no document.
+fn outcome_of_content(file: &Path, document: bool) -> Result<Outcome, String> {
+    let held = open_to_look(file).map_err(|e| unreadable(&e))?;
+    let meta = held.metadata().map_err(|e| unreadable(&e))?;
+    if !meta.is_file() {
+        return not_a_file(&meta);
+    }
+    let mut head = Vec::new();
+    (&held).take(HEAD_BYTES).read_to_end(&mut head).map_err(|e| unreadable(&e))?;
+    let ending = ending_of(file).unwrap_or_default();
+    let may_run = content_may_run(&head, meta.len(), &ending, LINUX) || names_its_opener(&held) || (marked_executable(&meta) && !document);
+    Ok(if may_run { Outcome::Revealed } else { Outcome::Opened })
+}
+
+/// Opens `file` or shows it, as [`outcome_of`] says, and answers which. A file only shown is never handed to `open`.
+fn open_or_reveal(file: &Path, open: impl FnOnce(&Path) -> Result<(), String>, reveal: impl FnOnce(&Path) -> Result<(), String>) -> Result<Outcome, String> {
+    let outcome = outcome_of(file)?;
+    match outcome {
+        Outcome::Opened => open(file)?,
+        Outcome::Revealed => reveal(file)?,
+    }
+    Ok(outcome)
 }
 
 // ------------------------------------------------------------------------------------------------------- launchers
@@ -450,13 +639,24 @@ fn reveal(path: &Path) -> Result<(), String> {
     }
     // `explorer` says 1 whether it showed the file or not: only its start is checked.
     let mut child = std::process::Command::new("explorer.exe")
-        .raw_arg(format!("/select,\"{}\"", explorer_path(&path.to_string_lossy())))
+        .raw_arg(explorer_select(&path.to_string_lossy()))
         .spawn()
         .map_err(|_| "the file manager could not be started".to_owned())?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// Explorer's argument that shows `path` selected, quoted. A `\` last (a drive's or a share's root) would escape the
+/// closing quote: a drive's root keeps it, which it needs, and goes without quotes; a share's goes without it.
+#[cfg(any(windows, test))]
+fn explorer_select(path: &str) -> String {
+    let path = explorer_path(path);
+    match path.as_bytes() {
+        [_, b':', b'\\'] => format!("/select,{path}"),
+        _ => format!("/select,\"{}\"", path.trim_end_matches('\\')),
+    }
 }
 
 /// A path as explorer's `/select,` takes it: the verbatim prefix
@@ -495,8 +695,8 @@ fn reveal(path: &Path) -> Result<(), String> {
 }
 
 /// Whether no part of a real Windows path ends in a dot or a space. Such a name exists only behind the verbatim prefix;
-/// without it (`explorer_path`) Windows drops the ending, and `a.exe.` names `a.exe`, a program `refuse_programs` never
-/// saw.
+/// without it (`explorer_path`) Windows drops the ending, and the file opened would be another than the one [`outcome_of`]
+/// was asked about.
 #[cfg(any(windows, test))]
 fn keeps_its_name(path: &str) -> bool {
     !path.split(['\\', '/']).any(|part| part.ends_with(['.', ' ']))
@@ -1224,6 +1424,11 @@ mod tests {
         assert!(refuse_staged(&dir.join("gone").join("a.txt"), &root).is_err());
         #[cfg(unix)]
         assert!(refuse_staged(&mine, &mine.join("stage")).is_err());
+        // The staging folder itself, and one file's own folder in it: folders, which asking to open would show.
+        for folder in [root.clone(), root.join(nonce)] {
+            let real = resolve_local_path(folder.to_str().unwrap(), false).unwrap();
+            assert_eq!(refuse_staged(&real, &root).unwrap_err(), "that path is not allowed", "{}", folder.display());
+        }
         // Beside it, or a folder whose name only starts the same: the person's own.
         assert!(refused(&mine).is_ok());
         std::fs::create_dir_all(dir.join("stage-2")).unwrap();
@@ -1235,7 +1440,7 @@ mod tests {
         let src = include_str!("files_native.rs");
         let command = &src[src.find("pub async fn pill_files_open_default(").unwrap()..];
         let at = |what: &str| command.find(what).expect(what);
-        assert!(at("refuse_staged(&file, &stage_root_path())?;") < at("refuse_programs(&file)?;") && at("refuse_programs(&file)?;") < at("open_default(&file)"));
+        assert!(at("refuse_staged(&file, &stage_root_path())?;") < at("open_or_reveal(&file, open_default, reveal)"));
         assert_eq!(stage_root().unwrap(), stage_root_path());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1307,42 +1512,352 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(unix)]
+    /// A file of `name` holding `bytes`, marked with `mode` where there are modes.
+    fn put(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        let _ = mode;
+        p
+    }
+
+    /// What asking to open `file` answers, having checked it was handed to that one launcher, once, and to no other.
+    fn asked(file: &Path) -> Result<Outcome, String> {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let said = open_or_reveal(
+            file,
+            |p| {
+                calls.borrow_mut().push((Outcome::Opened, p.to_owned()));
+                Ok(())
+            },
+            |p| {
+                calls.borrow_mut().push((Outcome::Revealed, p.to_owned()));
+                Ok(())
+            },
+        );
+        let want: Vec<_> = said.iter().map(|&outcome| (outcome, file.to_owned())).collect();
+        assert_eq!(calls.into_inner(), want, "{}", file.display());
+        said
+    }
+
     #[test]
-    fn a_program_is_never_opened() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("programs");
-        let doc = dir.join("notes.md");
-        std::fs::write(&doc, b"# hi").unwrap();
-        assert!(refuse_programs(&doc).is_ok());
-        for name in ["run.sh", "Launch.command", "x.desktop", "setup.PKG", "tool.exe", "link.webloc", "tool.py", "gui.pyw", "start.jnlp", "page.hta", "do.wsf"] {
-            let p = dir.join(name);
-            std::fs::write(&p, b"x").unwrap();
-            assert_eq!(refuse_programs(&p).unwrap_err(), "that file is a program", "{name}");
+    fn a_file_of_a_safe_ending_opens() {
+        let dir = scratch("safe");
+        for ending in DOCUMENT_ENDINGS.iter().chain(PLAIN_ENDINGS) {
+            let want = if cfg!(windows) && *ending == "key" { Outcome::Revealed } else { Outcome::Opened };
+            assert_eq!(asked(&put(&dir, &format!("a file.{ending}"), b"hello", 0o644)), Ok(want), "{ending}");
         }
-        let exec = dir.join("plain-name");
-        std::fs::write(&exec, b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(refuse_programs(&exec).is_err(), "marked executable");
-        // What cannot be asked is never taken for a document; an ending the system runs says enough by itself.
-        assert_eq!(refuse_programs(&dir.join("gone.pdf")), Err("that path does not exist".to_owned()));
-        assert_eq!(refuse_programs(&dir.join("gone")), Err("that path does not exist".to_owned()));
-        assert_eq!(refuse_programs(&dir.join("gone.sh")), Err("that file is a program".to_owned()));
+        // Every kind the policy names, by name: a list cut short fails here.
+        for name in [
+            "a.pdf", "a.txt", "a.md", "a.csv", "a.json", "a.yaml", "a.yml", "a.toml", "a.xml", "a.html", "a.png", "a.jpg", "a.jpeg", "a.gif", "a.webp", "a.svg", "a.heic", "a.mp3", "a.wav", "a.m4a", "a.mp4", "a.mov", "a.webm", "a.docx", "a.xlsx", "a.pptx", "a.odt", "a.ods", "a.odp", "a.rtf", "a.zip", "a.tar", "a.gz", "a.tar.gz", "a.rs", "a.ts",
+            "a.tsx", "a.go", "a.c", "a.h", "a.swift", "a.java", "a.css", "a.sql", "a.ini", "a.log", "REPORT.PDF", "Photo.JpEg", "run.sh.txt",
+        ] {
+            assert_eq!(asked(&put(&dir, name, b"", 0o644)), Ok(Outcome::Opened), "{name}");
+        }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_of_any_other_ending_is_only_shown() {
+        let dir = scratch("other");
+        let names = [
+            // Programs, and what starts one.
+            "a.exe", "a.com", "a.scr", "a.cpl", "a.dll", "a.bin", "a.run", "a.appimage", "a.elf", "a.so", "a.dylib", "a.jar", "a.jnlp", "a.lnk", "a.url", "a.webloc", "a.inetloc", "a.fileloc", "a.desktop", "a.pif", "a.gadget", "a.application", "a.appref-ms", "a.settingcontent-ms", "a.library-ms", "a.search-ms", "a.scf",
+            // Scripts.
+            "a.sh", "a.bash", "a.zsh", "a.fish", "a.csh", "a.ksh", "a.command", "a.tool", "a.terminal", "a.bat", "a.cmd", "a.ps1", "a.psm1", "a.vbs", "a.vbe", "a.js", "a.jse", "a.mjs", "a.cjs", "a.jsx", "a.wsf", "a.wsh", "a.hta", "a.sct", "a.py", "a.pyw", "a.pyc", "a.pyz", "a.rb", "a.pl", "a.php", "a.lua", "a.tcl", "a.hs", "a.m", "nb.ipynb", "a.ahk", "a.scpt",
+            "a.applescript", "a.workflow", "a.shortcut", "a.ps", "a.eps",
+            // Installers and packages.
+            "a.pkg", "a.mpkg", "a.msi", "a.msp", "a.msix", "a.msixbundle", "a.appx", "a.appinstaller", "a.deb", "a.rpm", "a.apk", "a.ipa", "a.flatpakref", "a.snap", "a.xip", "a.crx", "a.xpi", "a.vsix",
+            // Disk images.
+            "a.dmg", "a.iso", "a.img", "a.vhd", "a.vhdx", "a.sparseimage", "a.toast",
+            // Settings the system takes in, and help files that run.
+            "a.mobileconfig", "a.mobileprovision", "a.prefpane", "a.reg", "a.inf", "a.rdp", "a.chm", "a.hlp", "a.sln", "a.csproj", "a.gradle",
+            // Office files with macros, and the old ones that never say.
+            "a.docm", "a.dotm", "a.xlsm", "a.xltm", "a.xlam", "a.xlsb", "a.pptm", "a.potm", "a.ppsm", "a.ppam", "a.doc", "a.xls", "a.ppt", "a.xll", "a.iqy", "a.slk", "a.one",
+            // No ending, one nobody knows, and a safe one that is not the last.
+            "plain-name", ".bashrc", ".txt", "a.xyz", "report.pdf.exe", "photo.jpg.command", "SETUP.EXE", "Setup.Pkg", "page.html.sh", "notes.txt~", "a.pdf_", "a.\u{ff50}df", "a\u{202e}fdp.exe",
+        ];
+        for name in names {
+            assert_eq!(asked(&put(&dir, name, b"hello", 0o644)), Ok(Outcome::Revealed), "{name}");
+        }
+        // An app is a folder on macOS, and a folder has nothing to open it with but its file manager.
+        for name in ["Thing.app", "Folder", "Folder.pdf"] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            assert_eq!(asked(&dir.join(name)), Ok(Outcome::Revealed), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An ending that joins the lists is written as it is looked up, once, and is none that something runs.
+    #[test]
+    fn the_safe_endings_are_lower_case_named_once_and_none_that_runs() {
+        let mut all: Vec<&str> = DOCUMENT_ENDINGS.iter().chain(PLAIN_ENDINGS).copied().collect();
+        assert!(all.iter().all(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())));
+        let named = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), named, "an ending is named twice");
+        assert!(COMPRESSED_ENDINGS.iter().all(|e| all.contains(e)));
+        let runs = [
+            // Scripts and source that a usual install runs.
+            "m", "ipynb", "py", "pyw", "pyc", "pyz", "js", "mjs", "cjs", "jsx", "jse", "rb", "pl", "php", "lua", "tcl", "hs", "sh", "bash", "zsh", "fish", "csh", "ksh", "command", "tool", "terminal", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "wsf", "wsh", "hta", "sct", "ahk", "scpt", "applescript", "workflow", "shortcut", "ps", "eps",
+            // Programs, launchers, packages and disk images.
+            "exe", "com", "scr", "cpl", "dll", "msc", "bin", "run", "appimage", "jar", "jnlp", "lnk", "url", "webloc", "inetloc", "fileloc", "desktop", "pif", "app", "pkg", "mpkg", "msi", "msix", "appx", "appinstaller", "deb", "rpm", "apk", "ipa", "flatpakref", "snap", "xip", "crx", "xpi", "vsix", "dmg", "iso", "img", "vhd", "vhdx", "sparseimage",
+            // Settings the system takes in, project files that build, and Office files that hold macros or may.
+            "reg", "inf", "rdp", "chm", "hlp", "mobileconfig", "prefpane", "sln", "csproj", "gradle", "doc", "dot", "docm", "dotm", "xls", "xlt", "xlsb", "xlsm", "xltm", "xlam", "xll", "iqy", "slk", "ppt", "pot", "pps", "pptm", "potm", "ppsm", "ppam", "one",
+        ];
+        for ending in runs {
+            assert!(!all.contains(&ending), "{ending} runs, and is on a list");
+        }
+    }
+
+    /// Keynote's on a Mac, a registry file on Windows.
+    #[test]
+    fn a_key_file_opens_anywhere_but_on_windows() {
+        for name in ["talk.key", "TALK.KEY", "talk.key.gz"] {
+            assert!(opens_by_name(Path::new(name), false).is_some(), "{name}");
+            assert_eq!(opens_by_name(Path::new(name), true), None, "{name}");
+        }
+        assert_eq!((opens_by_name(Path::new("a.pdf"), true), opens_by_name(Path::new("a.rs"), true)), (Some(true), Some(false)));
+        let dir = scratch("key");
+        let want = if cfg!(windows) { Outcome::Revealed } else { Outcome::Opened };
+        assert_eq!(asked(&put(&dir, "talk.key", b"PK\x03\x04", 0o644)), Ok(want));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_compressed_file_is_what_it_holds() {
+        let dir = scratch("compressed");
+        for name in ["a.tar.gz", "a.tar.bz2", "a.tar.xz", "a.tar.zst", "a.gz", "a.bz2", "a.xz", "a.zst", "a.txt.gz", "a.log.gz", "a.csv.gz", "A.LOG.GZ", "my.data.json.zst", "a.tar.gz.xz"] {
+            assert_eq!(asked(&put(&dir, name, b"hello", 0o644)), Ok(Outcome::Opened), "{name}");
+        }
+        for name in ["a.ps.gz", "a.eps.gz", "a.img.xz", "a.iso.gz", "a.dmg.gz", "a.sh.gz", "a.doc.bz2", "a.exe.zst", "a.xyz.gz", "A.PS.GZ", ".ps.gz", "a.ps.gz.gz", "a.ps .gz", "a..gz"] {
+            assert_eq!(asked(&put(&dir, name, b"hello", 0o644)), Ok(Outcome::Revealed), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_program_by_its_first_bytes_is_only_shown_whatever_its_name() {
+        let dir = scratch("compiled");
+        // Windows' own, made to have no zero byte in all that is looked at: its header offset, 0x01010101, is in the file.
+        let mut no_zero = vec![b'x'; HEAD_BYTES as usize];
+        no_zero[..2].copy_from_slice(b"MZ");
+        no_zero[0x3c..0x40].copy_from_slice(&[1; 4]);
+        assert!(is_windows_program(&no_zero, 0x0101_0102) && !is_windows_program(&no_zero, 0x0101_0101));
+        // Its first zero byte past the 64 that were once looked at.
+        let mut late_zero = no_zero.clone();
+        late_zero[4000] = 0;
+        let programs: [(&str, &[u8]); 12] = [
+            ("elf.pdf", b"\x7fELF\x02"),
+            ("macho64.html", b"\xcf\xfa\xed\xfe\x07"),
+            ("macho32.txt", b"\xce\xfa\xed\xfe\x07"),
+            ("macho-be.txt", b"\xfe\xed\xfa\xcf\x01"),
+            ("fat.png", b"\xca\xfe\xba\xbe\x00"),
+            ("fat64.png", b"\xca\xfe\xba\xbf\x00"),
+            ("fat-swapped.zip", b"\xbe\xba\xfe\xca\x00"),
+            ("windows.txt", b"MZ\x90\x00\x03\x00\x00\x00"),
+            ("windows.docx", b"MZ\x90\x00\x03\x00\x00\x00"),
+            ("windows-late.txt", &late_zero),
+            ("fat64-swapped.zip", b"\xbf\xba\xfe\xca\x00"),
+            ("wasm.txt", b"\0asm\x01\0\0\0"),
+        ];
+        for (name, bytes) in programs {
+            for mode in [0o644, 0o755] {
+                assert_eq!(asked(&put(&dir, name, bytes, mode)), Ok(Outcome::Revealed), "{name} {mode:o}");
+            }
+        }
+        // Text that only starts with the same letters is text.
+        let countries = "MZ,Mozambique\n".repeat(400);
+        for (name, bytes) in [("codes.csv", &b"MZ,Mozambique\n"[..]), ("many-codes.csv", countries.as_bytes()), ("elf.txt", b"ELF"), ("short.txt", b"\x7fEL")] {
+            assert_eq!(asked(&put(&dir, name, bytes, 0o644)), Ok(Outcome::Opened), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Linux types many a listed ending by its content, and Office looks at a file's own too.
+    #[test]
+    fn a_file_that_is_something_else_by_its_content_is_only_shown() {
+        let dir = scratch("content");
+        let wide = |text: &str, bytes: fn(u16) -> [u8; 2]| "\u{feff}".encode_utf16().chain(text.encode_utf16()).flat_map(bytes).collect::<Vec<u8>>();
+        let mso = r#"<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook/>"#;
+        let (little, big) = (wide(mso, u16::to_le_bytes), wide(mso, u16::to_be_bytes));
+        let last = format!("{}<?mso-application", " ".repeat(HEAD_BYTES as usize - "<?mso-application".len()));
+        let late = |before: usize, header: &str| format!("#{}\n{header}\nType=Link\n", "x".repeat(before - 2)).into_bytes();
+        let (desktop_last, indented) = (late(32, "[Desktop Entry]"), format!("{}[Desktop Entry]\n", " ".repeat(40)));
+        let (ref_last, repo_last) = (late(256, "[Flatpak Ref]"), late(256, "[Flatpak Repo]"));
+        let shown: [(&str, &[u8]); 43] = [
+            ("deb.conf", b"!<arch>\ndebian-binary   "),
+            ("rpm.env", b"\xed\xab\xee\xdb\x03\x00"),
+            ("script.log", b"#!/bin/sh\n"),
+            ("script.html", b"#!/usr/bin/env python3\n"),
+            ("launcher.md", b"[Desktop Entry]\nType=Application\nExec=true\n"),
+            ("launcher-bom.log", b"\xef\xbb\xbf[Desktop Entry]\n"),
+            ("launcher-blank.txt", b" \t\r\n\n[Desktop Entry]\n"),
+            ("launcher-both.txt", b"\xef\xbb\xbf\r\n [Desktop Entry]\n"),
+            ("flatpak.conf", b"[Flatpak Ref]\nName=x\n"),
+            ("flatpak-both.conf", b"\xef\xbb\xbf\n[Flatpak Ref]\n"),
+            ("postscript.text", b"%!PS-Adobe-3.0\n"),
+            ("old-word.rtf", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\0\0"),
+            ("old-word.docx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\0\0"),
+            ("alias.pdf", b"book\0\0\0\0mark\0\0\0\0\x38\0\0\0"),
+            ("alias.tfvars", b"book\0\0\0\0mark\0\0\0\0"),
+            ("excel.xml", mso.as_bytes()),
+            ("excel-loud.xml", b"<?xml version='1.0'?>\n<?MSO-Application progid='Word.Document'?>"),
+            ("excel-le.xml", &little),
+            ("excel-be.xml", &big),
+            ("excel-last.xml", last.as_bytes()),
+            ("style.xml", b"<?xml version='1.0'?><!-- x --><?xml-stylesheet type='text/xsl' href='x.xsl'?>"),
+            ("style-loud.xml", b"<?XML-STYLESHEET href='x.xsl'?>"),
+            ("wasm.toml", b"\0asm\x01\0\0\0"),
+            ("elf.lock", b"\x7fELF\x02"),
+            // A launcher's header under a comment, as far in as Linux looks for it, or further behind blank space.
+            ("late-link.conf", b"# x\n[Desktop Entry]\nType=Link\nURL=file:///tmp/a.m\n"),
+            ("late-link-bom.conf", b"\xef\xbb\xbf# x\n[Desktop Entry]\nType=Link\n"),
+            ("last-link.conf", &desktop_last),
+            ("indented-link.conf", indented.as_bytes()),
+            ("kde.conf", b"[KDE Desktop Entry]\nType=Link\n"),
+            ("kde-both.conf", b"\xef\xbb\xbf\n[KDE Desktop Entry]\n"),
+            ("action.ini", b"[Desktop Action open]\nExec=true\n"),
+            ("config.txt", b"# Config File\n[x]\n"),
+            ("kde-config.txt", b"# KDE Config File\n[x]\n"),
+            ("flatpak-repo.conf", b"[Flatpak Repo]\nUrl=x\n"),
+            ("flatpak-repo-both.conf", b"\xef\xbb\xbf\n[Flatpak Repo]\n"),
+            ("flatpak-last.conf", &ref_last),
+            ("flatpak-repo-last.conf", &repo_last),
+            ("printer.conf", b"\x04%!PS-Adobe-3.0\n"),
+            ("printer-short.txt", b"\x04%!\n"),
+            // A script under blank lines, a byte order mark, both.
+            ("blank-script.conf", b"\n#!/bin/sh\n"),
+            ("blanks-script.txt", b"\n\n#!/bin/sh\n"),
+            ("bom-script.txt", b"\xef\xbb\xbf#!/bin/sh\n"),
+            ("both-script.txt", b"\xef\xbb\xbf \r\n\t#!/bin/sh\n"),
+        ];
+        for (name, bytes) in shown {
+            for mode in [0o644, 0o755] {
+                assert_eq!(asked(&put(&dir, name, bytes, mode)), Ok(Outcome::Revealed), "{name} {mode:o}");
+            }
+        }
+        // What is only like one of them, or speaks of one further on, is what its name says.
+        let (desktop_past, ref_past, repo_past) = (late(33, "[Desktop Entry]"), late(257, "[Flatpak Ref]"), late(257, "[Flatpak Repo]"));
+        let opened: [(&str, &[u8]); 18] = [
+            ("plain.xml", b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project><modelVersion>4.0.0</modelVersion></project>"),
+            ("plain-bom.xml", b"\xef\xbb\xbf<?xml version='1.0'?><a/>"),
+            ("mso.xml", b"<mso-application/>"),
+            ("page.html", b"<!doctype html><title>x</title>"),
+            ("drawing.svg", b"<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg'/>"),
+            ("about.md", b"# Notes on launchers, `#!` lines and [Desktop Entry] files\n"),
+            ("settings.ini", b"[Desktop]\nx=1\n"),
+            ("paper.tex", b"%!TEX root = main.tex\n"),
+            ("book.txt", b"bookmark"),
+            ("report.pdf", b"%PDF-1.7\n"),
+            ("doc.rtf", b"{\\rtf1 hello}"),
+            ("new.docx", b"PK\x03\x04\x14\0"),
+            ("empty.conf", b""),
+            ("past.conf", &desktop_past),
+            ("flatpak-past.conf", &ref_past),
+            ("flatpak-repo-past.conf", &repo_past),
+            ("kde-late.conf", b"# x\n[KDE Desktop Entry]\n"),
+            ("config-other.conf", b"# Configuration\nx=1\n"),
+        ];
+        for (name, bytes) in opened {
+            assert_eq!(asked(&put(&dir, name, bytes, 0o644)), Ok(Outcome::Opened), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Linux types a file by its content when its ending has no type, and Octave runs what it takes for its own.
+    #[test]
+    fn a_file_linux_would_give_to_octave_is_only_shown_there() {
+        assert!(CONTENT_TYPED_ENDINGS.windows(2).all(|two| two[0] < two[1]), "in order, each once");
+        for ending in CONTENT_TYPED_ENDINGS {
+            assert!(is_listed(ending, false), "{ending} is on no list");
+        }
+        let scripts: [&[u8]; 8] = [b"% settings\n", b"%", b"%!TEX", b"## header\n", b"function f()\n", b"function", b"\xef\xbb\xbf% settings\n", b"\xef\xbb\xbffunction f()\n"];
+        let plain: [&[u8]; 6] = [b"# settings\n", b"#", b"func f() {}\n", b"x = 1 % 2\n", b"a ## b\n", b""];
+        for ending in DOCUMENT_ENDINGS.iter().chain(PLAIN_ENDINGS) {
+            let typed_by_content = CONTENT_TYPED_ENDINGS.contains(ending);
+            for head in scripts {
+                assert_eq!(content_may_run(head, head.len() as u64, ending, true), typed_by_content, "{ending} {head:?} on Linux");
+                assert!(!content_may_run(head, head.len() as u64, ending, false), "{ending} {head:?} elsewhere");
+            }
+            for head in plain {
+                assert!(!content_may_run(head, head.len() as u64, ending, true), "{ending} {head:?}");
+            }
+        }
+        // The same of files, on the system this runs on.
+        let dir = scratch("octave");
+        let there = if LINUX { Outcome::Revealed } else { Outcome::Opened };
+        let files: [(&str, &[u8], Outcome); 11] = [
+            ("settings.conf", b"% settings\n", there),
+            ("SETTINGS.CONF", b"% settings\n", there),
+            ("service.env", b"function f()\n", there),
+            ("app.ini", b"## header\n", there),
+            ("paper.tex", b"% latex\n", Outcome::Opened),
+            ("refs.bib", b"% refs\n", Outcome::Opened),
+            ("doc.md", b"## heading\n", Outcome::Opened),
+            ("values.yaml", b"## values\n", Outcome::Opened),
+            ("main.ts", b"function f() {}\n", Outcome::Opened),
+            ("control.conf", b"# settings\n", Outcome::Opened),
+            ("report.pdf", b"%PDF-1.7\n", Outcome::Opened),
+        ];
+        for (name, bytes, want) in files {
+            assert_eq!(asked(&put(&dir, name, bytes, 0o644)), Ok(want), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `#![…]` first in a Rust file is an attribute, not the line that names a script's interpreter.
+    #[test]
+    fn a_rust_file_may_start_with_an_attribute_and_not_as_a_script() {
+        let dir = scratch("rust");
+        let attribute = b"#![allow(dead_code)]\nfn main() {}\n";
+        for name in ["lib.rs", "LIB.RS"] {
+            assert_eq!(asked(&put(&dir, name, attribute, 0o644)), Ok(Outcome::Opened), "{name}");
+        }
+        #[cfg(unix)]
+        assert_eq!(asked(&put(&dir, "marked.rs", attribute, 0o755)), Ok(Outcome::Revealed), "marked executable");
+        let scripts: [(&str, &[u8]); 7] = [
+            ("script.rs", b"#!/usr/bin/env rust-script\n"),
+            ("spaced.rs", b"#! /usr/bin/env rust-script\n"),
+            ("blank.rs", b"\n\n#!/usr/bin/env rust-script\n"),
+            ("blank-attribute.rs", b"\n#![allow(dead_code)]\n"),
+            ("notes.txt", b"#![allow]\n"),
+            ("rs.conf", b"#![allow]\n"),
+            ("lib.rs.txt", b"#![allow]\n"),
+        ];
+        for (name, bytes) in scripts {
+            assert_eq!(asked(&put(&dir, name, bytes, 0o644)), Ok(Outcome::Revealed), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_files_finder_information_decides_only_by_what_chooses_an_app() {
+        let info = |at: usize, bytes: &[u8]| {
+            let mut info = [0u8; 32];
+            info[at..at + bytes.len()].copy_from_slice(bytes);
+            info
+        };
+        let flags = |flags: u16| info(8, &flags.to_be_bytes());
+        for (what, info) in [("alias", flags(0x8000)), ("bundle", flags(0x2000)), ("stationery", flags(0x0800)), ("alias, coloured", flags(0x800c)), ("type", info(0, b"TEXT")), ("creator", info(4, b"ttxt")), ("one byte of a type", info(3, b"x"))] {
+            assert!(finder_info_decides(&info), "{what}");
+        }
+        // Each label colour, a custom icon, both, and every other flag; a place in a window.
+        for benign in [0, 0x0002, 0x0004, 0x0006, 0x0008, 0x000a, 0x000c, 0x000e, 0x0400, 0x040e, 0x57ff & !0x0800] {
+            assert!(!finder_info_decides(&flags(benign)), "{benign:#06x}");
+        }
+        assert!(!finder_info_decides(&info(10, &[1; 22])));
+        // Cut short, it says too little to go by.
+        assert!(finder_info_decides(&[]) && finder_info_decides(&[0; 31]));
     }
 
     /// exFAT, FAT and some SMB shares mark every file executable.
     #[cfg(unix)]
     #[test]
-    fn a_document_marked_executable_opens_and_a_program_never_does() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_document_marked_executable_opens_and_anything_else_so_marked_is_only_shown() {
         let dir = scratch("exfat");
-        let marked = |name: &str, bytes: &[u8]| {
-            let p = dir.join(name);
-            std::fs::write(&p, bytes).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o777)).unwrap();
-            refuse_programs(&p)
-        };
         let documents: [(&str, &[u8]); 7] = [
             ("index.html", b"<!doctype html><title>x</title>"),
             ("OLD.HTM", b"<html>"),
@@ -1353,61 +1868,123 @@ mod tests {
             ("empty.txt", b""),
         ];
         for (name, bytes) in documents {
-            assert_eq!(marked(name, bytes), Ok(()), "{name}");
+            assert_eq!(asked(&put(&dir, name, bytes, 0o777)), Ok(Outcome::Opened), "{name}");
         }
-        // A program under a document's name, by its first bytes.
-        let programs: [(&str, &[u8]); 9] = [
-            ("script.html", b"#!/bin/sh\n"),
-            ("elf.pdf", b"\x7fELF\x02"),
-            ("macho64.html", b"\xcf\xfa\xed\xfe\x07"),
-            ("macho32.txt", b"\xce\xfa\xed\xfe\x07"),
-            ("macho-be.txt", b"\xfe\xed\xfa\xcf\x01"),
-            ("fat.png", b"\xca\xfe\xba\xbe\x00"),
-            ("fat64.png", b"\xca\xfe\xba\xbf\x00"),
-            // An ending the system runs, whatever is in it.
-            ("run.command", b"<html>"),
-            ("page.html.sh", b"<html>"),
-        ];
-        for (name, bytes) in programs {
-            assert_eq!(marked(name, bytes).unwrap_err(), "that file is a program", "{name}");
+        // A script under a document's name is one however it is marked.
+        for mode in [0o755, 0o644] {
+            assert_eq!(asked(&put(&dir, "script.html", b"#!/bin/sh\n", mode)), Ok(Outcome::Revealed), "{mode:o}");
         }
-        // No ending, or one not known as a document's: refused as before.
-        for name in ["plain-name", "thing.xyz", "macro.docm", "tool.rb", "bundle.zip"] {
-            assert!(marked(name, b"hello").is_err(), "{name}");
+        // Marked for any one of the three (owner, group, others) is marked.
+        for mode in [0o744, 0o654, 0o645] {
+            assert_eq!(asked(&put(&dir, "main.rs", b"hello", mode)), Ok(Outcome::Revealed), "{mode:o}");
         }
-        // One that cannot be read is refused as that, never called a program. (Root reads any file.)
-        let locked = dir.join("locked.html");
-        std::fs::write(&locked, b"<html>").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
-        if std::fs::File::open(&locked).is_err() {
-            assert_eq!(refuse_programs(&locked).unwrap_err(), "permission denied");
+        for name in ["plain-name", "thing.xyz", "macro.docm", "tool.rb", "bundle.zip", "main.rs", "run.command"] {
+            assert_eq!(asked(&put(&dir, name, b"hello", 0o777)), Ok(Outcome::Revealed), "{name}");
         }
-        assert_eq!(starts_as_program(&dir.join("gone.html")).map_err(|e| unreadable(&e)), Err("that path does not exist".to_owned()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_cannot_be_asked_is_neither_opened_nor_shown() {
+        let dir = scratch("unasked");
+        for name in ["gone.pdf", "gone.sh", "gone"] {
+            assert_eq!(asked(&dir.join(name)), Err("that path does not exist".to_owned()), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(asked(Path::new("/dev/null")), Err("that is not a regular file".to_owned()), "a device");
+            let pipe = dir.join("pipe.txt");
+            if std::process::Command::new("mkfifo").arg(&pipe).status().is_ok_and(|s| s.success()) {
+                assert_eq!(asked(&pipe), Err("that is not a regular file".to_owned()), "a pipe is never waited on");
+            }
+            // One that cannot be read is said to be that. (Root reads any file.)
+            let locked = put(&dir, "locked.html", b"<html>", 0o000);
+            if std::fs::File::open(&locked).is_err() {
+                assert_eq!(asked(&locked), Err("permission denied".to_owned()));
+            }
+        }
         assert_eq!(unreadable(&std::io::ErrorKind::PermissionDenied.into()), "permission denied");
         assert_eq!(unreadable(&std::io::ErrorKind::InvalidData.into()), "that path cannot be read");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// `open` heeds a file's own opener over its ending: a "document" that names Terminal would run there.
+    /// What is put where a file was after its path was made real: a link is not followed, and a pipe is not waited on.
+    #[cfg(unix)]
+    #[test]
+    fn what_takes_a_files_place_is_refused_at_once() {
+        let dir = scratch("swapped");
+        let real = put(&dir, "real.pdf", b"%PDF", 0o644);
+        for (name, to) in [("link.pdf", real.as_path()), ("link.sh", real.as_path()), ("gone.pdf", Path::new("gone")), ("folder.pdf", dir.as_path())] {
+            let link = dir.join(name);
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            assert_eq!(asked(&link), Err("that path cannot be read".to_owned()), "{name}");
+            // As when it came after the first look: opening it fails.
+            assert_eq!(outcome_of_content(&link, true), Err("that path cannot be read".to_owned()), "{name}");
+        }
+        assert_eq!(outcome_of_content(&dir, true), Ok(Outcome::Revealed), "a folder");
+        let pipe = dir.join("pipe.txt");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send([outcome_of(&pipe), outcome_of_content(&pipe, true)]));
+        let said = rx.recv_timeout(Duration::from_secs(10)).expect("a pipe is waited on");
+        assert_eq!(said, [Err("that is not a regular file".to_owned()), Err("that is not a regular file".to_owned())]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_page_is_told_which_it_was_and_a_launcher_that_failed_is_said() {
+        assert_eq!(serde_json::to_string(&Outcome::Opened).unwrap(), r#"{"outcome":"opened"}"#);
+        assert_eq!(serde_json::to_string(&Outcome::Revealed).unwrap(), r#"{"outcome":"revealed"}"#);
+        let dir = scratch("said");
+        let (doc, script) = (put(&dir, "a.pdf", b"%PDF", 0o644), put(&dir, "a.sh", b"x", 0o644));
+        let no = |why: &'static str| move |_: &Path| Err(why.to_owned());
+        assert_eq!(open_or_reveal(&doc, no("not opened"), no("not shown")), Err("not opened".to_owned()), "never shown instead");
+        assert_eq!(open_or_reveal(&script, no("not opened"), no("not shown")), Err("not shown".to_owned()), "never opened instead");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `open` heeds a file's own opener over its ending, and follows an alias: a "document" that names Terminal, or
+    /// points to an app, would run there.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_document_marked_executable_that_names_its_opener_is_refused() {
-        use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    fn a_document_that_names_its_opener_is_only_shown() {
+        use std::os::unix::ffi::OsStrExt;
         let dir = scratch("opener");
-        for mark in [c"com.apple.LaunchServices.OpenWith", c"com.apple.ResourceFork"] {
-            let p = dir.join("report.html");
-            std::fs::write(&p, b"echo hi").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(refuse_programs(&p), Ok(()), "with no mark");
-            let path = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        let mark = |file: &Path, name: &std::ffi::CStr, value: &[u8]| {
+            let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
             // SAFETY: two NUL-terminated strings and a buffer of the length given.
-            assert_eq!(unsafe { libc::setxattr(path.as_ptr(), mark.as_ptr(), b"mark".as_ptr().cast(), 4, 0, 0) }, 0);
-            assert!(refuse_programs(&p).is_err(), "{mark:?}");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(refuse_programs(&p), Ok(()), "not marked executable: as before");
-            std::fs::remove_file(&p).unwrap();
+            assert_eq!(unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) }, 0, "{name:?}");
+        };
+        let info = |at: usize, bytes: &[u8]| {
+            let mut info = [0u8; 32];
+            info[at..at + bytes.len()].copy_from_slice(bytes);
+            info
+        };
+        let finder = c"com.apple.FinderInfo";
+        let marks: [(&std::ffi::CStr, &[u8], Outcome); 10] = [
+            (c"com.apple.LaunchServices.OpenWith", b"mark", Outcome::Revealed),
+            (c"com.apple.ResourceFork", b"mark", Outcome::Revealed),
+            (finder, &info(8, &[0x80, 0]), Outcome::Revealed),
+            (finder, &info(8, &[0x20, 0]), Outcome::Revealed),
+            (finder, &info(8, &[0x08, 0]), Outcome::Revealed),
+            (finder, &info(0, b"TEXT"), Outcome::Revealed),
+            (finder, &info(4, b"ttxt"), Outcome::Revealed),
+            // A label's colour, a custom icon, both.
+            (finder, &info(8, &[0, 0x0c]), Outcome::Opened),
+            (finder, &info(8, &[0x04, 0]), Outcome::Opened),
+            (finder, &info(8, &[0x04, 0x0e]), Outcome::Opened),
+        ];
+        for (name, value, want) in marks {
+            for mode in [0o644, 0o755] {
+                let p = put(&dir, "report.html", b"echo hi", mode);
+                assert_eq!(asked(&p), Ok(Outcome::Opened), "with no mark");
+                mark(&p, name, value);
+                assert_eq!(asked(&p), Ok(want), "{name:?} {value:?} {mode:o}");
+                std::fs::remove_file(&p).unwrap();
+            }
         }
-        assert!(names_its_opener(&dir.join("gone.html")), "what cannot be asked is taken for one");
+        let (end, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(names_its_opener(&std::fs::File::from(std::os::fd::OwnedFd::from(end))), "what cannot be asked is taken for one");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1820,7 +2397,8 @@ mod tests {
         let file = dir.join(format!("a report & more.{}", opener.ending));
         std::fs::write(&file, b"handed to its app").unwrap();
         let file = resolve_local_path(file.to_str().unwrap(), true).unwrap();
-        refuse_programs(&file).unwrap();
+        // Its ending is this test's own, so the command would only show it: the launcher itself is what is asked here.
+        assert_eq!(outcome_of(&file), Ok(Outcome::Revealed));
         // On a thread of its own: a dialog nobody is there to answer fails the test rather than holding it.
         let (said, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || said.send(open_default(&file)));
@@ -1843,5 +2421,13 @@ mod tests {
         assert_eq!(explorer_path(r"\\server\share\f"), r"\\server\share\f");
         // A verbatim path that is not a drive's (a volume GUID) stays whole.
         assert_eq!(explorer_path(r"\\?\Volume{0}\f"), r"\\?\Volume{0}\f");
+    }
+
+    #[test]
+    fn explorer_is_given_no_backslash_before_the_closing_quote() {
+        assert_eq!(explorer_select(r"\\?\C:\Users\me\a b.txt"), r#"/select,"C:\Users\me\a b.txt""#);
+        assert_eq!(explorer_select(r"\\?\C:\"), r"/select,C:\");
+        assert_eq!(explorer_select(r"D:\"), r"/select,D:\");
+        assert_eq!(explorer_select(r"\\?\UNC\server\my share\"), r#"/select,"\\server\my share""#);
     }
 }
