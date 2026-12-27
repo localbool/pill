@@ -87,3 +87,9 @@ The verdicts above were written when an integration was reached from other machi
 
 - **No manifest change.** It works against each member's own cluster API and chart repositories, which `permissions.network` cannot name, so from elsewhere it reaches none of them and its calls fail. kubeconfig `exec` credential plugins run code; from elsewhere they are refused at exec.
 - **Still open (trade-off).** On the machine that keeps it, Helm acts with whatever the kubeconfig's identity may do. Give the profile's credential the narrowest scope the granted projects need, or turn the switch off.
+
+## The machine's kubeconfig (2026-12-26)
+
+On Linux every run's `HOME` is its profile's, so Helm looked for `~/.kube/config` there, found none and tried `localhost:8080`. The node now sets `KUBECONFIG` on a Linux machine's own runs: its own `KUBECONFIG` where it has one (full paths alone), else the person's `~/.kube/config`. It is said whether or not the file is there, so a kubeconfig a call from elsewhere left in the profile's `home` (its `exec:` names a program to run) is never read by a run nothing confines. A call from elsewhere is given none, as before. The node's own short list names the two integrations this is for: no manifest can ask for it. On macOS nothing changes: `HOME` is the person's there, `~/.kube/config` is found from it, and the node's own `KUBECONFIG` is not passed on.
+
+Still open: a kubeconfig whose `exec:` plugin has a sign-in of its own (`aws eks get-token`, `gke-gcloud-auth-plugin`) runs that plugin with the profile's `HOME` on Linux, where it finds no `~/.aws` or `~/.config/gcloud`.

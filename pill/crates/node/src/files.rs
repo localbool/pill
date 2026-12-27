@@ -724,7 +724,10 @@ pub(crate) fn change_walls(data: &std::path::Path, key_file: Option<&std::path::
     // files, and other threads' own folders (a member's change is held off
     // none of those: they are his).
     let integrations = data.join(crate::integrations::DIR);
-    let folders = vec![data.join("homes"), integrations.join(crate::integrations::PROFILES), data.join(crate::file_write::HISTORY_FOLDER)];
+    let mut folders = vec![data.join("homes"), integrations.join(crate::integrations::PROFILES), data.join(crate::file_write::HISTORY_FOLDER)];
+    // The profiles' temporary files too, wherever they are: Chrome's cookies.
+    folders.push(integrations.join(crate::integrations::TEMPORARY));
+    folders.extend(crate::integrations::short_parents());
     let walls = agent_walls(data, key_file, Some(allowed.unwrap_or_default()))?
         .with_secret_files(&never)
         .with_nested(vec![integrations.join(crate::integrations::SECRETS)], folders, vec![data.join("threads")], OVERLAYS_APART.iter().map(|apart| data.join(apart)).collect(), allowed.is_some());
@@ -733,7 +736,8 @@ pub(crate) fn change_walls(data: &std::path::Path, key_file: Option<&std::path::
 
 /// Every folder of Pill's own data on this machine beside the node's
 /// (`data`): a hub's kept beside it, the `.pill` folder holding both,
-/// `PILL_HUB_DATA`, the system's places ([`crate::drive::pill_data_roots`]),
+/// `PILL_HUB_DATA`, the system's places and the integrations' temporary
+/// folders outside it ([`crate::drive::pill_data_roots`]),
 /// and the home's own ([`pill_roots_in`]), wherever this node's own data
 /// lies (`PILL_NODE_DATA`). An agent's read reaches none of it
 /// ([`agent_walls`]).
@@ -1773,6 +1777,115 @@ mod tests {
             assert!(read(&sealed, Some(&through)).error.is_some(), "a state named through a link is walled where it lies");
         }
         assert_eq!(read(&sealed, None).text.as_deref(), Some("sealed"), "the member reads it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// L7-A Review 1 P1-1: a profile's temporary files (Agent Browser's
+    /// Chrome keeps its cookies there) are outside the node's data, and walled
+    /// for an agent as they were in it: read, listed, searched by name and by
+    /// contents, and through a symbolic link, on every node; the member reads
+    /// them.
+    #[cfg(unix)]
+    #[test]
+    fn an_integrations_temporary_files_are_walled_for_an_agent() {
+        use super::{pill_places, pill_roots};
+        use std::sync::atomic::AtomicBool;
+
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-node-short-walls-{}", uuid::Uuid::new_v4()));
+        let data = root.join("custom-node-data");
+        std::fs::create_dir_all(data.join("threads")).unwrap();
+        let tmp = crate::integrations::short_tmp_of(&data, "agent-browser");
+        assert!(!tmp.starts_with(&data), "outside the node's data: {}", tmp.display());
+        let chrome = tmp.join("agent-browser-chrome-1/Default");
+        std::fs::create_dir_all(&chrome).unwrap();
+        let cookies = chrome.join("Cookies");
+        std::fs::write(&cookies, "session=needle-in-cookies").unwrap();
+        let parent = tmp.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+        let base = parent.parent().unwrap().to_path_buf();
+        let walls = agent_walls(&data, None, Some(&[])).unwrap();
+        // Another node of this user's, whose own data is elsewhere.
+        let other = agent_walls(&root.join("other-node-data"), None, Some(&[])).unwrap();
+        let read = |path: &std::path::Path, walls: Option<&pill_files::Walls>| {
+            let order = pill_proto::wire::ReadFile { id: "files-1".into(), path: path.to_string_lossy().into_owned(), unrestricted: true, ..Default::default() };
+            pill_files::read_unrestricted_walled(&order, walls)
+        };
+        let list = |path: &std::path::Path, walls: Option<&pill_files::Walls>| {
+            let order = pill_proto::wire::ListFolder { id: "files-2".into(), path: path.to_string_lossy().into_owned(), unrestricted: true, ..Default::default() };
+            pill_files::list_unrestricted_walled(&order, walls)
+        };
+        let search = |folder: &std::path::Path, query: &str, what: pill_proto::wire::SearchWhat, walls: Option<&pill_files::Walls>| {
+            let order = pill_proto::wire::SearchFiles { id: "s".into(), folder: folder.to_string_lossy().into_owned(), query: query.into(), what, unrestricted: true, ..Default::default() };
+            let (found, matches) = std::sync::mpsc::channel();
+            pill_files::search_in_walled(&order, None, None, walls, &|_, _| false, &AtomicBool::new(false), found);
+            matches.into_iter().count()
+        };
+        use pill_proto::wire::SearchWhat;
+        assert_eq!(read(&cookies, None).text.as_deref(), Some("session=needle-in-cookies"), "the member's read");
+        assert!(search(&tmp, "needle-in-cookies", SearchWhat::Contents, None) > 0, "the member's search");
+        for (which, walls) in [("its node", &walls), ("another node", &other)] {
+            let walls = Some(walls);
+            assert_eq!(read(&cookies, walls).text, None, "{which}: read");
+            assert!(read(&cookies, walls).error.is_some(), "{which}: read");
+            for folder in [&parent, tmp.parent().unwrap(), &tmp, &chrome] {
+                let page = list(folder, walls);
+                assert!(page.error.is_some() && page.entries.is_empty(), "{which}: {} listed", folder.display());
+                assert_eq!(search(folder, "needle-in-cookies", SearchWhat::Contents, walls), 0, "{which}: {} searched", folder.display());
+                assert_eq!(search(folder, "Cookies", SearchWhat::Names, walls), 0, "{which}: {} searched by name", folder.display());
+            }
+            let name = parent.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(!list(&base, walls).entries.iter().any(|entry| entry.name == name), "{which}: nor is it named in the folder it is in");
+        }
+        // Another name for it is no way round.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&tmp, &link).unwrap();
+        assert!(read(&link.join("agent-browser-chrome-1/Default/Cookies"), Some(&walls)).error.is_some());
+        // Nor is a name not used yet: whoever makes it first owns what is in it.
+        assert!(crate::integrations::short_parents().len() > 1);
+        for name in crate::integrations::short_parents() {
+            assert!(pill_roots(&data).contains(&name) && pill_places(&data, None, &root).contains(&name), "{}", name.display());
+        }
+        crate::integrations::drop_short_tmp(&data, "agent-browser");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// L7-A Review 2 P2-1: a link another user of the machine puts at one of
+    /// those names walls nothing it leads to: the folder is still a thread's,
+    /// read, listed, saved in, and there for a probe. A name not made yet is
+    /// still walled.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_at_a_temporary_folders_name_walls_nothing_it_leads_to() {
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-node-planted-{}", uuid::Uuid::new_v4()));
+        let (data, above) = (root.join("custom-node-data"), root.join("theirs"));
+        let work = above.join("work");
+        for dir in [data.join("threads"), work.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = work.join("notes.txt");
+        std::fs::write(&file, "notes").unwrap();
+        let state = crate::file_write::FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        for target in [&work, &above, std::path::Path::new("/")] {
+            crate::integrations::with_a_link_planted(target, |unmade| {
+                let to = target.display();
+                assert_eq!(crate::drive::folder_refused(&work, &data), None, "{to}: a thread's folder");
+                let walls = agent_walls(&data, None, Some(&[])).unwrap();
+                let read = pill_proto::wire::ReadFile { id: "files-1".into(), path: text(&file), unrestricted: true, ..Default::default() };
+                assert_eq!(pill_files::read_unrestricted_walled(&read, Some(&walls)).text.as_deref(), Some("notes"), "{to}: read");
+                let list = pill_proto::wire::ListFolder { id: "files-2".into(), path: text(&work), unrestricted: true, ..Default::default() };
+                assert_eq!(pill_files::list_unrestricted_walled(&list, Some(&walls)).entries.len(), 1, "{to}: listed");
+                let agent = pill_proto::wire::WriteAuthority::Agent { allowed_threads: Vec::new(), roots: None, thread: None };
+                for (who, authority) in [("an agent", &agent), ("the member", &pill_proto::wire::WriteAuthority::Member)] {
+                    assert!(state.target_for(authority, &text(&work.join("new.txt"))).is_ok(), "{to}: {who} saves there");
+                    for name in unmade {
+                        assert!(state.target_for(authority, &text(&name.join("new.txt"))).is_err(), "{to}: {who}: {}", name.display());
+                    }
+                }
+                let roots = crate::drive::pill_data_roots(&data, &data);
+                assert!(!unmade.is_empty() && unmade.iter().all(|name| roots.contains(name)), "{to}: {roots:?}");
+                assert!(unmade.iter().all(|name| crate::drive::folder_refused(&name.join("work"), &data).is_some()), "{to}: never a thread's folder");
+            });
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

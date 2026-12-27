@@ -973,7 +973,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 /// The folder a thread was given of its own, resolved, when it is there and
 /// is one folder straight inside the node's `threads` (never a link to
 /// another thread's).
-fn own_folder(data: &Path, thread: &str) -> Option<PathBuf> {
+pub(crate) fn own_folder(data: &Path, thread: &str) -> Option<PathBuf> {
     if thread.is_empty() || thread.contains(['/', '\\']) || thread == "." || thread == ".." {
         return None;
     }
@@ -1190,6 +1190,45 @@ mod tests {
 
     fn commit(state: &FileWriteState, authority: &WriteAuthority, actor: &str, path: &str, token: &str, lease: u64) -> FileCommitResult {
         state.commit(&FileCommitOrder { id: "c".into(), actor: actor.into(), authority: authority.clone(), lease_epoch: lease, args: FileCommitArgs { path: path.into(), token: token.into(), lease_epoch: u64::MAX, ..FileCommitArgs::default() } })
+    }
+
+    /// L7-A Review 1 P1-1: nobody saves, makes, moves or deletes anything in
+    /// the folders integrations' temporary files are in, outside the node's
+    /// data as they are, nor in one not made yet: what an agent put there a
+    /// run nothing confines would use.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_changed_in_an_integrations_temporary_files() {
+        use pill_proto::node_files::{FileDeleteArgs, FileMkdirArgs, FileMoveArgs};
+        let dir = scratch("short-dirs");
+        let (data, work) = (dir.join("node"), dir.join("work"));
+        for folder in [data.join("threads").join(THREAD), work.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let state = FileWriteState::with_budget(&data, 1 << 20).unwrap();
+        let tmp = crate::integrations::short_tmp_of(&data, "agent-browser");
+        let theirs = tmp.join("config.json");
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::fs::write(work.join("mine.json"), "mine").unwrap();
+        let agent = WriteAuthority::Agent { allowed_threads: vec![THREAD.to_owned()], roots: None, thread: None };
+        let scoped = WriteAuthority::Scoped { roots: vec![text(tmp.parent().unwrap())], thread: Some(ThreadId::parse(THREAD).unwrap()) };
+        let unmade = crate::integrations::short_parents().pop().unwrap();
+        assert!(!unmade.exists(), "the last name is not in use: {}", unmade.display());
+        for (who, authority) in [("an agent", &agent), ("one given the folder", &scoped), ("the member", &WriteAuthority::Member)] {
+            for path in [theirs.clone(), tmp.join("new.json"), unmade.join("new.json")] {
+                assert!(state.target_for(authority, &text(&path)).is_err(), "{who}: {}", path.display());
+            }
+        }
+        assert!(state.target_for(&agent, &text(&work.join("new.json"))).is_ok(), "a folder of the person's is still one");
+        let made = |path: &Path| state.mkdir(&FileMkdirOrder { id: "m".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMkdirArgs { path: text(path), parents: true } }).error;
+        let moved = |from: &Path, to: &Path| state.move_entry(&FileMoveOrder { id: "v".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMoveArgs { from: text(from), to: text(to), ..FileMoveArgs::default() } }).error;
+        let deleted = |path: &Path| state.delete(&FileDeleteOrder { id: "d".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileDeleteArgs { path: text(path), ..FileDeleteArgs::default() } }).error;
+        assert!(made(&tmp.join("planted")).is_some() && made(&unmade.join("planted")).is_some() && made(&unmade).is_some());
+        assert!(moved(&theirs, &work.join("taken.json")).is_some() && moved(&work.join("mine.json"), &tmp.join("mine.json")).is_some());
+        assert!(deleted(&theirs).is_some());
+        assert!(!unmade.exists() && std::fs::read_to_string(&theirs).unwrap() == "theirs" && work.join("mine.json").is_file());
+        crate::integrations::drop_short_tmp(&data, "agent-browser");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The history folder is the node's own (0700), outside every place;

@@ -53,10 +53,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RuntimeMode, TierPins};
+use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
@@ -2402,6 +2402,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "output_kb": { "type": "integer", "description": "Per stream: 1 to 1024, default 64; stdout: up to and by default 65536 with output_file." },
                     "stdin": text("UTF-8 stdin, up to 512 KiB (`--body-file -`)."),
                     "output_file": text("Write raw stdout (up to 64 MiB) to this file in the thread's folder; its parent must exist."),
+                    "folder": text("Start in this folder of the thread's, for tools that work there (Bruno, Pandoc); others start empty: use full paths."),
                     // As short as `job_start`'s: every thread is sent it. Its
                     // fields are checked as it is read (`vault_lease::lease_ask`).
                     "secret_lease": { "type": "object", "description": "Approved, once: `{ask, lease_id, env?}`." },
@@ -2676,6 +2677,99 @@ pub fn exec_output_file(args: &Value) -> Result<Option<String>, String> {
         Some(Value::String(path)) => crate::file_write::output_file_path_check(path).map(Some),
         Some(_) => Err("`output_file` is a path, as text".into()),
     }
+}
+
+/// `integration_exec`'s `folder`: one inside the thread's own, as text
+/// ([`pill_proto::integrations_exec::run_folder_within_check`]); its machine
+/// follows its links.
+pub fn exec_folder(args: &Value) -> Result<Option<String>, String> {
+    match args.get("folder") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(folder)) => pill_proto::integrations_exec::run_folder_within_check(folder).map(|()| Some(folder.clone())),
+        Some(_) => Err("`folder` is a path, as text".into()),
+    }
+}
+
+/// Where a run starts and, where a tool that works on the files beside it
+/// was given only an empty folder, what its caller is told of that.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RunPlace {
+    folder: Option<RunFolder>,
+    hint: Option<String>,
+}
+
+/// What [`place_run`] goes by: where the run is, and what its machine can do.
+struct RunSite<'a> {
+    /// The integration, as its owner reads it.
+    name: &'a str,
+    /// Its manifest's word (`runtime.run_folder`).
+    rule: Option<RunFolderRule>,
+    /// A call from elsewhere.
+    proxied: bool,
+    thread: &'a ThreadId,
+    /// The folder the thread was given there, if it was, or why it starts
+    /// nothing in its own ([`crate::file_write::run_folder`]).
+    own: Result<Option<String>, &'static str>,
+    /// Its machine starts a run in the folder it names, or what it is told.
+    ready: Result<(), String>,
+}
+
+/// Where a run starts, `asked` the caller's `folder`. A tool whose manifest
+/// names no folder never starts among a thread's files, asked or not: what it
+/// finds there may steer it. Only a folder that was asked for and cannot be
+/// given refuses the call; one that was not is an empty folder, as ever, and
+/// said to be.
+fn place_run(site: RunSite<'_>, asked: Option<String>) -> Result<RunPlace, String> {
+    let RunSite { name, rule, proxied, thread, own, ready } = site;
+    let Some(rule) = rule else {
+        return match asked {
+            Some(_) => Err(format!("{name} starts in an empty folder of its own: leave `folder` out and name files by their full paths")),
+            None => Ok(RunPlace::default()),
+        };
+    };
+    if proxied {
+        if asked.is_some() {
+            return Err(format!("`folder` is this thread's own, and {name} runs on another machine: {RUN_ELSEWHERE_FILES}"));
+        }
+        return Ok(match (rule, ready) {
+            (RunFolderRule::ThreadOrProfile, Ok(())) => RunPlace { folder: Some(RunFolder::Profile), hint: None },
+            _ => RunPlace { folder: None, hint: Some(format!("It ran on another machine, in an empty folder that is gone now: {RUN_ELSEWHERE_FILES}")) },
+        });
+    }
+    let root = match (ready, own) {
+        (Ok(()), Ok(root)) => root,
+        (Err(why), _) => return no_run_folder(asked, why),
+        (_, Err(why)) => return no_run_folder(asked, format!("{why}: name files by their full paths")),
+    };
+    Ok(RunPlace { folder: Some(RunFolder::Thread { thread: thread.clone(), root, within: asked }), hint: None })
+}
+
+/// How a thread on another machine gives a tool a file, and keeps one.
+const RUN_ELSEWHERE_FILES: &str = "pipe input with `stdin` and keep what it prints with `output_file`, or run it from a thread on that machine";
+
+fn no_run_folder(asked: Option<String>, why: String) -> Result<RunPlace, String> {
+    match asked {
+        Some(_) => Err(format!("`folder` was not used and nothing was run: {why}")),
+        None => Ok(RunPlace { folder: None, hint: Some(format!("It ran in an empty folder that is gone now, as {why}")) }),
+    }
+}
+
+/// What a machine that starts no run in a folder it names is said to need.
+pub(crate) fn run_folder_update(machine: &str) -> String {
+    format!("{machine} runs a pill.dev from before integrations start in a thread's folder: update pill.dev on that machine")
+}
+
+/// What a call from elsewhere whose browser did not start is told, beside
+/// its own output (Fix Wave L7-A): its host's sandbox runs no program but
+/// Agent Browser's own and opens it no Unix socket, on macOS and Linux alike,
+/// so its service never starts and says little of why.
+pub(crate) const AGENT_BROWSER_ELSEWHERE_HINT: &str = "Web Browser opens a browser only for threads on its own machine: a call from another machine or a sandbox is held where none can start. Run it from a thread on that machine, use a browser in your own sandbox, or a hosted one (Browser Use Cloud).";
+
+/// Whether a run of Agent Browser ended for want of its service or its
+/// browser, by what it said.
+fn browser_not_started(stderr: &str) -> bool {
+    let said = stderr.to_lowercase();
+    ["daemon", "socket", "launch"].iter().any(|word| said.contains(word))
 }
 
 /// `integration_exec`'s `output_kb` in bytes, where asked.
@@ -3050,6 +3144,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let output_file = exec_output_file(args)?;
     // Its own standard input: never logged, never kept, never in an error.
     let stdin = exec_stdin(args)?;
+    // A folder of the thread's own to start in, read as text alone here.
+    let asked_folder = exec_folder(args)?;
     // An approved Inbox secret lease (NI-W4), checked for its shape now and
     // taken only once every other check passed, right before it runs.
     let secret_lease = vault_lease::exec_lease_arg(args)?;
@@ -3156,6 +3252,27 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     if hosting.is_none() {
         return Err(format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name()));
     }
+    let placed = {
+        let files = way.files().ok_or("the hub is still starting: retry")?;
+        let rule = entry.manifest.runtime.run_folder;
+        let own = match rule {
+            Some(_) if !proxied => {
+                let id = thread.clone();
+                way.record.read(move |store| store.find::<Thread>(id.as_str())?.map_or(Ok(Err("this thread is gone")), |row| crate::file_write::run_folder(store, &row))).await.map_err(|err| err.to_string())?
+            }
+            _ => Err("it was not looked for"),
+        };
+        let windows = hosting.as_ref().and_then(|node| pill_proto::integrations_exec::os_kind_of(&node.os)) == Some("windows");
+        let ready = if windows {
+            Err("a Windows machine starts it in none of a thread's: name files by their full paths".to_owned())
+        } else if files.starts_integrations_in_a_folder(&host) {
+            Ok(())
+        } else {
+            Err(run_folder_update(&files.name_of(&host)))
+        };
+        place_run(RunSite { name: entry.name(), rule, proxied, thread, own, ready }, asked_folder)?
+    };
+    run.run_folder = placed.folder;
     // `output_file`: the host gives back bytes, as many as are asked for,
     // and the file is the thread's to write where it lands (its version
     // read, its lease minted), all before the program runs: nothing runs
@@ -3351,6 +3468,14 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // the way that works from elsewhere beside it.
             if proxied && integration == "github" && out.exit_code != Some(0) && github_git_blocked_stderr(&out.stderr) {
                 answer["hint"] = json!(GITHUB_GIT_BLOCKED_HINT);
+            }
+            if proxied && integration == sessions::AGENT_BROWSER && out.exit_code != Some(0) && browser_not_started(&out.stderr) {
+                answer["hint"] = json!(AGENT_BROWSER_ELSEWHERE_HINT);
+            }
+            // It worked on none of the thread's files, and kept none it made:
+            // said where nothing more to the point is.
+            if let Some(hint) = placed.hint.as_ref().filter(|_| answer.get("hint").is_none()) {
+                answer["hint"] = json!(hint);
             }
             if let Some(env) = &leased_env {
                 answer["secret_lease_env"] = json!(env);
@@ -4621,11 +4746,46 @@ fn usage_hints(entry: &Entry, renders: bool) -> serde_json::Map<String, Value> {
     if !hints.quick_examples.is_empty() {
         said.insert("quick_examples".into(), json!(hints.quick_examples));
     }
+    if let Some(files) = files_hint(entry) {
+        said.insert("files".into(), json!(files));
+    }
     let notes: Vec<&String> = hints.safety_notes.iter().filter(|note| renders || !media_render::names_render_tools(note)).collect();
     if !notes.is_empty() {
         said.insert("safety_notes".into(), json!(notes));
     }
     said
+}
+
+/// Which folder the file names in a program's examples are in, for one that
+/// starts in the thread's or whose examples name a file
+/// ([`names_a_file`]): an agent that gave the others a bare name would be told
+/// there is no such file, or lose what they wrote.
+fn files_hint(entry: &Entry) -> Option<&'static str> {
+    let runtime = &entry.manifest.runtime;
+    if runtime.mode != RuntimeMode::Cli {
+        return None;
+    }
+    match runtime.run_folder {
+        Some(_) => Some("On its own machine it starts in this thread's folder, or the `folder` in it a call names. From elsewhere it starts in an empty one."),
+        None => entry.manifest.agent_hints.quick_examples.iter().any(|example| names_a_file(example)).then_some("It starts in an empty folder: put full paths in place of the file names in these examples."),
+    }
+}
+
+/// The endings of the files the built-ins' examples name. Known ones alone:
+/// a dot is in a command (`render.frame`), a resource and a site's name too.
+const EXAMPLE_FILES: &[&str] = &[
+    "bam", "bib", "bru", "csv", "docx", "excalidraw", "exe", "fa", "fasta", "glb", "gltf", "html", "ipa", "ipynb", "jpg", "json", "kicad_pcb", "kicad_sch", "lean", "log", "md", "mmd", "mov", "mp3", "mp4", "ocio", "otio", "pdf", "png", "pptx", "py", "qmd", "rego",
+    "sarif", "sol", "sql", "step", "stl", "svg", "tape", "tar", "tex", "tiff", "toml", "txt", "typ", "wav", "webp", "xlsx", "xml", "yaml", "yar", "yml", "zip",
+];
+
+/// Whether an example command names a file or a folder beside it
+/// (`report.pdf`, `-o=out.png`, `./rules`), as opposed to a full path or an
+/// address.
+fn names_a_file(example: &str) -> bool {
+    example.split([' ', '=', ';', '\'', '"']).any(|word| {
+        let beside = !word.contains("://") && !word.starts_with(['/', '~', '$']);
+        word.starts_with("./") || (beside && word.rsplit_once('.').is_some_and(|(stem, end)| !stem.is_empty() && EXAMPLE_FILES.contains(&end)))
+    })
 }
 
 /// How an agent makes a server through a cloud, VPS or hypervisor
@@ -13718,6 +13878,89 @@ pub(crate) mod tests {
         }
         let schema = specs().into_iter().find(|spec| spec.name == EXEC_TOOL).expect("integration_exec").input;
         assert!(schema.to_string().contains("stdin") && schema.to_string().contains("1 to 1024"), "{schema}");
+    }
+
+    /// Fix Wave L7-A: where a run starts. Only a tool audited for it starts
+    /// in the thread's own folder, and only on the thread's own machine; a
+    /// folder that was asked for and cannot be given runs nothing, and one
+    /// that was not is an empty one, said to be.
+    #[test]
+    fn a_run_starts_in_the_threads_folder_only_where_its_manifest_and_machine_allow() {
+        use RunFolderRule::{Thread as InThreads, ThreadOrProfile};
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let own = || Ok(Some("/work/app".to_owned()));
+        let place = |rule, proxied, own, ready: Result<(), &str>, asked: Option<&str>| place_run(RunSite { name: "Bruno", rule, proxied, thread: &thread, own, ready: ready.map_err(str::to_owned) }, asked.map(str::to_owned));
+        let threads = |root: Option<&str>, within: Option<&str>| Ok(RunPlace { folder: Some(RunFolder::Thread { thread: thread.clone(), root: root.map(str::to_owned), within: within.map(str::to_owned) }), hint: None });
+        for rule in [InThreads, ThreadOrProfile] {
+            assert_eq!(place(Some(rule), false, own(), Ok(()), None), threads(Some("/work/app"), None));
+            assert_eq!(place(Some(rule), false, own(), Ok(()), Some("api")), threads(Some("/work/app"), Some("api")));
+            assert_eq!(place(Some(rule), false, Ok(None), Ok(()), Some("api")), threads(None, Some("api")), "the folder its machine made for it");
+            // Not to be had: asked for, nothing runs; else said.
+            for (own, ready, says) in [(Err("this thread may write no files"), Ok(()), "may write no files"), (own(), Err("update pill.dev on that machine"), "update pill.dev")] {
+                let refused = place(Some(rule), false, own.clone(), ready, Some("api")).unwrap_err();
+                assert!(refused.contains("nothing was run") && refused.contains(says), "{refused}");
+                let given = place(Some(rule), false, own, ready, None).unwrap();
+                assert!(given.folder.is_none() && given.hint.as_ref().is_some_and(|hint| hint.contains("empty folder") && hint.contains(says)), "{given:?}");
+            }
+            // From elsewhere, never the thread's: it is on another machine.
+            assert!(place(Some(rule), true, own(), Ok(()), Some("api")).unwrap_err().contains("runs on another machine"));
+        }
+        let elsewhere = place(Some(InThreads), true, own(), Ok(()), None).unwrap();
+        assert!(elsewhere.folder.is_none() && elsewhere.hint.unwrap().contains("`output_file`"));
+        assert_eq!(place(Some(ThreadOrProfile), true, own(), Ok(()), None), Ok(RunPlace { folder: Some(RunFolder::Profile), hint: None }), "kept with its profile");
+        let older = place(Some(ThreadOrProfile), true, own(), Err("older"), None).unwrap();
+        assert!(older.folder.is_none() && older.hint.is_some(), "an older machine keeps nothing, and that is said");
+        // One whose manifest says nothing: as ever, whoever asks.
+        for proxied in [false, true] {
+            assert_eq!(place(None, proxied, own(), Ok(()), None), Ok(RunPlace::default()));
+            assert!(place(None, proxied, own(), Ok(()), Some("api")).unwrap_err().contains("full paths"));
+        }
+    }
+
+    /// Fix Wave L7-A: a `folder` that climbs out, or is no text, is refused
+    /// before anything else is looked at; the schema names it.
+    #[test]
+    fn a_folder_to_start_in_is_read_as_text_first() {
+        assert_eq!(exec_folder(&json!({})), Ok(None));
+        assert_eq!(exec_folder(&json!({ "folder": null })), Ok(None));
+        assert_eq!(exec_folder(&json!({ "folder": "api/users" })), Ok(Some("api/users".into())));
+        for bad in [json!("../x"), json!("/etc"), json!("~/x"), json!("C:\\x"), json!(""), json!("a\nb"), json!(1), json!(["a"])] {
+            assert!(exec_folder(&json!({ "folder": bad.clone() })).is_err(), "{bad}");
+        }
+        let schema = specs().into_iter().find(|spec| spec.name == EXEC_TOOL).expect("integration_exec").input;
+        assert!(schema["properties"]["folder"].is_object(), "{schema}");
+    }
+
+    /// Fix Wave L7-A (#77237, 7): an agent shown examples that name files is
+    /// told which folder those names are in, for every built-in program.
+    #[test]
+    fn examples_that_name_files_say_which_folder_they_are_in() {
+        for (names, example) in [
+            (true, "pandoc notes.md -o notes.docx"),
+            (true, "lighthouse https://example.com --output-path=./report.json"),
+            (true, "opa test ./policies -v"),
+            (true, "squawk check migrations/0042_add_status.sql"),
+            (false, "gh pr list --state open"),
+            (false, "agent-browser open https://example.com"),
+            (false, "kubectl events -n prod --for deployment/api"),
+            (false, "gleif lookup example.com"),
+            (false, "ba --session shot01 session.save"),
+            (false, "datasets download genome accession GCF_000005845.2"),
+            (false, "ncbi --filename /absolute/path/ecoli.zip"),
+        ] {
+            assert_eq!(names_a_file(example), names, "{example}");
+        }
+        let catalog = bundled();
+        let hint = |id: &str| usage_hints(catalog.get(id).unwrap(), true).get("files").and_then(Value::as_str).unwrap_or_default().to_owned();
+        for id in ["bruno", "mlflow", "pandoc", "ffmpeg", "typst"] {
+            assert!(hint(id).contains("this thread's folder"), "{id}");
+        }
+        for id in ["blender", "jupyter", "opa", "kicad", "lighthouse", "seqkit"] {
+            assert_eq!(hint(id).contains("full paths"), id != "blender", "{id}: {}", hint(id));
+        }
+        for id in ["github", "kubectl", "agent-browser", "better-stack"] {
+            assert_eq!(hint(id), "", "{id}");
+        }
     }
 
     /// `integration_exec`'s `output_file` (`itm_01MAA7K4ER9VY41THFZS92WX0G`):

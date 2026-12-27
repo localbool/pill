@@ -15,16 +15,20 @@
 //!   are held to neither: a manifest rightly blocks them for agents.
 //! - **One profile's files are its own**, on macOS and Linux alike:
 //!   `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`,
-//!   `TMPDIR`, `BAKU_RUNTIME_DIR`, Git's global config (`GIT_CONFIG_GLOBAL`)
+//!   `BAKU_RUNTIME_DIR`, Git's global config (`GIT_CONFIG_GLOBAL`)
 //!   and the manifest's `extra_dir_envs` point into
 //!   `<data>/integrations/profiles/<integration>/<profile>/`, each folder
-//!   `0700`, and `HOME` too on Linux (on macOS only for a manifest that
+//!   `0700`; `TMPDIR` is as private, in a short folder outside it, so a Unix
+//!   socket made there has room for its path ([`short_dirs`]); and `HOME` is
+//!   in the profile too on Linux (on macOS only for a manifest that
 //!   opts in, `profiles.isolate_home`; else never, `rules` §3: the
 //!   person's `~/Library` and login Keychain are found from it). Its
 //!   non-secret seed files are written there before it runs, never through
 //!   a link.
 //! - **Every run starts in an empty folder of its own** (`runs/<id>`,
-//!   `0700`, removed when it ends), never the profile's `home`: a call from
+//!   `0700`, removed when it ends), but for a tool audited to work on the
+//!   files beside it, which starts in the calling thread's folder on its own
+//!   machine ([`run_folder`]); never the profile's `home`: a call from
 //!   elsewhere may write in its profile's folder, so nothing it leaves there
 //!   (`bunfig.toml`, an rc file) is ever the working folder of a later run
 //!   on this machine. Git's search for a repository stops there
@@ -108,6 +112,8 @@ mod output_spool;
 pub use output_spool::sweep_orphaned_outputs;
 pub(crate) use owner_step::callback_for;
 mod prereqs;
+mod run_folder;
+mod short_dirs;
 mod telegram_auth;
 mod uber_guard;
 pub(crate) mod vault_lease;
@@ -115,6 +121,25 @@ pub(crate) mod wacli;
 #[cfg(unix)]
 mod terminal;
 
+/// The folder of the integrations' that profiles' temporary folders are in
+/// where no short one can be made.
+pub(crate) use short_dirs::KEPT as TEMPORARY;
+/// Every folder outside the node's data the profiles' short temporary ones
+/// may be in, there yet or not: Pill's own data as much as that is.
+pub(crate) use short_dirs::parents as short_parents;
+/// The `TMPDIR` of this machine's own runs of `integration`, on a node whose
+/// data is `data`, made: for the tests of the walls around it.
+#[cfg(all(test, unix))]
+pub(crate) fn short_tmp_of(data: &Path, integration: &str) -> PathBuf {
+    short_dirs::make(data, integration, "work", data, short_dirs::For::ThisMachine).unwrap().tmp
+}
+#[cfg(all(test, unix))]
+pub(crate) use short_dirs::tests::with_a_link_planted;
+/// Removes what [`short_tmp_of`] made.
+#[cfg(all(test, unix))]
+pub(crate) fn drop_short_tmp(data: &Path, integration: &str) {
+    short_dirs::remove(data, integration, "work").unwrap();
+}
 pub(crate) use telegram_auth::{holds_app as holds_telegram_app, keep_app as keep_telegram_app, APP_VARS as TELEGRAM_APP_VARS};
 
 /// The node's folder of integrations, under its data.
@@ -203,6 +228,36 @@ impl Drop for Wanting {
 /// One lock for each version of an integration installed.
 static INSTALL_LOCKS: std::sync::OnceLock<LockMap> = std::sync::OnceLock::new();
 
+/// One Homebrew at a time, whatever it installs: it is the whole machine's,
+/// not a version's folder's. Two of its installs share their dependencies
+/// and its downloads, and the second ends at once where they meet (`has
+/// already locked …/ca-certificates`, `Bottle destination already exists`).
+/// Taken after an install's own lock ([`INSTALL_LOCKS`]), never before.
+static BREW_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How long an install waits for its turn: what is left of [`INSTALL_WAIT`]
+/// after it, five minutes at least, is what the install itself may take. The
+/// two together stay within what the hub waits
+/// (`pill_hub::integrations::INSTALL_WAIT`), so it never says an install
+/// failed that then goes on to succeed.
+const BREW_TURN_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// Homebrew's turn, waited for at most `most`, and what is left of `whole`
+/// for what is done with it. None: it did not come.
+async fn brew_turn(most: Duration, whole: Duration) -> Option<(tokio::sync::MutexGuard<'static, ()>, Duration)> {
+    turn_on(&BREW_TURN, most, whole).await
+}
+
+/// [`brew_turn`], of the turn `lock` keeps.
+async fn turn_on(lock: &tokio::sync::Mutex<()>, most: Duration, whole: Duration) -> Option<(tokio::sync::MutexGuard<'_, ()>, Duration)> {
+    let asked = tokio::time::Instant::now();
+    let turn = tokio::time::timeout(most, lock.lock()).await.ok()?;
+    Some((turn, whole.saturating_sub(asked.elapsed())))
+}
+
+/// What an install says whose turn with Homebrew never came.
+const BREW_BUSY: &str = "Homebrew is still installing something else on this machine: try again once that is done";
+
 /// The lock under `key`, made the first time; locks no order holds or
 /// waits for are let go of as others are taken.
 fn keyed_lock(map: &'static std::sync::OnceLock<LockMap>, key: (PathBuf, String, String)) -> Arc<tokio::sync::Mutex<()>> {
@@ -227,7 +282,7 @@ async fn in_line(lock: &Arc<tokio::sync::Mutex<()>>, held: usize) {
 /// the one it is copied from keeps none here.
 const SOURCE_KEEPS_NONE: &str = "that profile's sign-in is not kept on this machine: sign in to it again, or type it here";
 /// Names an integration's id may not have: the integrations folder's own.
-const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, uber_guard::RUNTIME, wacli::BACKGROUND];
+const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, TEMPORARY, uber_guard::RUNTIME, wacli::BACKGROUND];
 /// The longest one secret's value kept for a profile (a service account's
 /// JSON is a few KiB).
 pub const SECRET_VALUE_MOST: usize = 64 * 1024;
@@ -435,7 +490,8 @@ pub struct Runner {
     pub mcp: Option<std::sync::Weak<crate::mcp_host::McpHost>>,
 }
 
-/// A run's own empty folder, its working folder (every run's, a call from
+/// A run's own empty folder, its working folder (every run's but one that
+/// starts in a folder it names, [`run_folder`]; a call from
 /// here as much as one from elsewhere): removed, whatever is in it, when the
 /// run is done with it.
 struct Scratch(PathBuf);
@@ -543,6 +599,16 @@ const GIT_CEILING_DIRECTORIES: &str = "GIT_CEILING_DIRECTORIES";
 
 /// What Git splits `GIT_CEILING_DIRECTORIES` on.
 const GIT_CEILING_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// `path` (a `PATH`) without its entries that are no full path: each names a
+/// folder by where the program starts. An empty `PATH` names that folder too
+/// (`sh` looks there), so with none left it is the system's own two on Unix,
+/// and no `PATH` at all elsewhere.
+fn full_paths(path: &str) -> Option<String> {
+    let kept = std::env::split_paths(path).filter(|entry| entry.is_absolute());
+    let kept = std::env::join_paths(kept).ok().and_then(|kept| kept.into_string().ok()).filter(|kept| !kept.is_empty());
+    kept.or_else(|| cfg!(unix).then(|| "/usr/bin:/bin".to_owned()))
+}
 
 /// The run's `GIT_CEILING_DIRECTORIES`: pill's own folders (`own`) first,
 /// in order: `runs` (every run's folder's parent), then pill's data (above
@@ -1121,6 +1187,7 @@ impl Runner {
             Ok(_) => return Err("the profile's folder is not a folder".into()),
             Err(_) => false,
         };
+        short_dirs::remove(&self.data, integration, profile)?;
         self.wiped(removed_secrets, removed_profile_dir, aside.as_deref())
     }
 
@@ -1431,6 +1498,16 @@ impl Runner {
                 if argv.first().is_some_and(|first| first == "brew") && self.installer("brew").is_none() {
                     return Ok(self.without_brew(order.program.as_deref()));
                 }
+                // Held until this install is done with Homebrew, its keg
+                // checked too; what it waited is of the install's time.
+                let (_brew, wait) = if argv.first().is_some_and(|first| first == "brew") {
+                    match brew_turn(BREW_TURN_WAIT, INSTALL_WAIT).await {
+                        Some((turn, left)) => (Some(turn), left),
+                        None => return Ok((false, None, Some(BREW_BUSY.to_owned()))),
+                    }
+                } else {
+                    (None, INSTALL_WAIT)
+                };
                 self.private_install_dirs(&order.plugin_id, &dir)?;
                 // Its files (a uv install's `constraints.txt`), each `0600`
                 // inside the version's folder, never through a link.
@@ -1448,7 +1525,7 @@ impl Runner {
                         remove_install_part(&dir.join(sub))?;
                     }
                 }
-                let mut ended = self.run_installer(argv, env, &dir).await?;
+                let mut ended = self.run_installer_within(argv, env, &dir, wait).await?;
                 // rustup's `cargo` with no default toolchain chosen: run
                 // once more on `stable`, rustup's own `+stable`; with no
                 // `stable` either, what to do in words.
@@ -1463,7 +1540,7 @@ impl Runner {
                     }
                 }
                 if ended.timed_out {
-                    return Ok((false, None, Some(format!("the install did not finish in {} minutes", INSTALL_WAIT.as_secs() / 60))));
+                    return Ok((false, None, Some(format!("the install did not finish in {} minutes", wait.as_secs().div_ceil(60)))));
                 }
                 if ended.exit_code != Some(0) {
                     return Ok((false, None, Some(installer_failure_summary(argv.first().map(String::as_str).unwrap_or_default(), &ended.stderr, &ended.stdout))));
@@ -2738,6 +2815,10 @@ impl Runner {
         for (name, sub) in ISOLATED_ENV {
             env.insert((*name).to_owned(), dir.join(sub).to_string_lossy().into_owned());
         }
+        // `TMPDIR`, short enough for a Unix socket in it, and never one a
+        // call from elsewhere shares with this machine's own runs.
+        let short = short_dirs::make(&self.data, &run.integration_id, &run.profile, &dir, short_dirs::For::of(proxied))?;
+        env.insert("TMPDIR".to_owned(), short.tmp.to_string_lossy().into_owned());
         // Git's global config is the profile's own (`#11803`), `HOME` or
         // not: a tool's `git` never reads or writes the person's. Its folder
         // (`config`) is made above; the file is git's, held to what a
@@ -2786,8 +2867,25 @@ impl Runner {
             }
             env.insert(name.clone(), with_dirs(value, &dir_text, &shared_text));
         }
-        // On a call from elsewhere, Python never puts the run's working
-        // folder (or `-c`'s, `-m`'s current one) first on `sys.path`
+        // Where its service keeps its sockets, over anything said of it:
+        // never the person's own (`~/.agent-browser`), nor a path too long.
+        if let Some(var) = short_dirs::socket_dir_env(&run.integration_id) {
+            env.insert(var.to_owned(), short.sockets.to_string_lossy().into_owned());
+        }
+        // The person's own kubeconfig, for the tools that are nothing
+        // without it, on this machine's own runs alone: where `HOME` is the
+        // profile's, as they find it from there by themselves elsewhere.
+        if !proxied
+            && isolates_home()
+            && let Some(kubeconfig) = run_folder::host_kubeconfig(run, |name| std::env::var_os(name)) {
+            env.insert(run_folder::KUBECONFIG.to_owned(), kubeconfig);
+        }
+        // Where it starts, if not in a folder of its own: checked before
+        // anything is written for it.
+        let run_folder = if owner_step { None } else { run_folder::folder(run, &self.data, &dir)? };
+        // On a call from elsewhere, or a run among a thread's files, Python
+        // never puts the run's working folder (or `-c`'s, `-m`'s current
+        // one) first on `sys.path`
         // (`PYTHONSAFEPATH`, Python 3.11+): a `yaml.py` a caller downloads
         // there is never imported by `python -m azure.cli` on `-o yaml`.
         // Every such call but a custom plugin's own `python3 ./script.py`,
@@ -2802,6 +2900,18 @@ impl Runner {
                 check_uv_python_floor(&version_dir).map_err(|why| format!("{} cannot be called from another machine or a sandbox: {why}", run.program))?;
             }
             env.insert(PYTHON_SAFE_PATH.0.to_owned(), PYTHON_SAFE_PATH.1.to_owned());
+        }
+        if run_folder.is_some() {
+            // One on an older Python would import from there all the same.
+            if let Some(version_dir) = self.uv_install_of(&program) {
+                check_uv_python_floor(&version_dir).map_err(|why| format!("{} cannot start among a thread's files: {why}", run.program))?;
+            }
+            env.insert(PYTHON_SAFE_PATH.0.to_owned(), PYTHON_SAFE_PATH.1.to_owned());
+            // Nor is a program ever found there: an empty or relative entry
+            // of the node's `PATH` is the folder a run starts in.
+            if let Some(path) = env.remove("PATH").and_then(|path| full_paths(&path)) {
+                env.insert("PATH".to_owned(), path);
+            }
         }
         // A held Telegram run is told to go through its proxy
         // ([`crate::integration_egress::telegram_proxy_env`]), which its
@@ -2977,7 +3087,8 @@ impl Runner {
         args.extend(manifest_args.iter().cloned());
         args.extend(caller);
         // Every run's own empty folder, made for it alone and its working
-        // folder: a call from here as much as one from elsewhere. The profile's
+        // folder (but where `run_folder` says another): a call from here as
+        // much as one from elsewhere. The profile's
         // `home` is its `HOME` and nothing more: a call from elsewhere may
         // write there, so nothing it leaves (`bunfig.toml`, an rc file)
         // is ever the folder a later unconfined run starts in. Made after
@@ -2991,7 +3102,7 @@ impl Runner {
             private_dir(&scratch.0)?;
             scratch
         };
-        let cwd = scratch.0.clone();
+        let cwd = run_folder.unwrap_or_else(|| scratch.0.clone());
         // Git looks for a repository in the run's folder alone, never one
         // above it, nor above pill's data from a folder below it (the
         // profile's `home`) ([`git_ceiling`]): local runs and calls from
@@ -3029,7 +3140,10 @@ impl Runner {
         // only its run's folder and its profile's, and reads none of pill's
         // other files or the person's private ones.
         let mut confine = if proxied {
+            // Its two temporary folders, where they are not in its profile's
+            // (off Unix).
             let mut write = vec![scratch.0.clone(), dir.clone()];
+            write.extend([&short.tmp, &short.sockets].into_iter().filter(|own| !own.starts_with(&dir)).cloned());
             if names_shared {
                 write.push(shared.clone());
             }
@@ -3040,14 +3154,14 @@ impl Runner {
             // (which sets no `HOME`) `USERPROFILE` too.
             let homes = confine_homes(std::env::var_os(ISOLATED_HOME.0), std::env::var_os("USERPROFILE"), cfg!(windows));
             let home = homes.first().cloned();
-            let guarded: Vec<PathBuf> = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS)].into_iter().chain(homes.iter().cloned()).collect::<Vec<_>>());
+            let guarded: Vec<PathBuf> = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS), root.join(TEMPORARY)].into_iter().chain(homes.iter().cloned()).collect::<Vec<_>>());
             // Its manifest's helper programs (`runtime.exec_helpers`),
             // checked again and found here as its program is: or none
             // of it runs.
             // Never from pill's own profiles, runs, secrets or outputs; a helper
             // installed in the person's home (`~/.nvm`) is found as a
             // program there is.
-            let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS)]);
+            let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS), root.join(TEMPORARY)]);
             let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own, secret_env_helper)?;
             // Pill's own `pill-printenv` is read as one file: the folder it is
             // in holds Pill's own programs (`~/.pill/bin`,
@@ -3080,7 +3194,7 @@ impl Runner {
             // macOS reads everything not denied: the person's home,
             // other volumes, every temporary folder and pill's own data
             // are denied, and only the run's own folders read again.
-            let mut private: Vec<PathBuf> = home.clone().into_iter().chain(["/Volumes", "/private/tmp", "/private/var/folders", "/Library/Keychains"].map(PathBuf::from)).chain([self.data.clone()]).collect();
+            let mut private: Vec<PathBuf> = home.clone().into_iter().chain(["/Volumes", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/Library/Keychains"].map(PathBuf::from)).chain([self.data.clone()]).collect();
             if let Some(tmp) = std::env::var_os("TMPDIR").map(PathBuf::from).and_then(|tmp| std::fs::canonicalize(tmp).ok()).and_then(|tmp| tmp.parent().map(Path::to_path_buf))
                 && tmp.parent().is_some()
                 && !private.iter().any(|denied| tmp.starts_with(denied))
@@ -7937,6 +8051,16 @@ mod tests {
         runner
     }
 
+    /// The `TMPDIR` this machine's own runs of a profile have.
+    pub(super) fn run_tmp(runner: &Runner, integration: &str, profile: &str) -> PathBuf {
+        run_tmp_of(runner, integration, profile, short_dirs::For::ThisMachine)
+    }
+
+    fn run_tmp_of(runner: &Runner, integration: &str, profile: &str, whose: short_dirs::For) -> PathBuf {
+        std::fs::create_dir_all(&runner.data).unwrap();
+        short_dirs::make(&runner.data, integration, profile, &runner.profile_dir(integration, profile).unwrap(), whose).unwrap().tmp
+    }
+
     fn spec(program: &str, argv: &[&str]) -> IntegrationRunSpec {
         IntegrationRunSpec {
             integration_id: "example".into(),
@@ -8079,7 +8203,9 @@ mod tests {
         assert_eq!(said["config"], format!("{p}/config"));
         assert_eq!(said["data"], format!("{p}/data"));
         assert_eq!(said["cache"], format!("{p}/cache"));
-        assert_eq!(said["tmp"], format!("{p}/tmp"));
+        let tmp = run_tmp(&runner, "example", "work");
+        assert_eq!(said["tmp"], tmp.to_string_lossy());
+        assert!(tmp.as_os_str().len() <= short_dirs::SHORT_DIR_MOST && std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777 == 0o700, "short, and the profile's alone: {}", tmp.display());
         assert_eq!(said["baku"], format!("{p}/run"));
         let runs = runner.data.join(DIR).join(RUNS);
         assert!(Path::new(said["pwd"]).starts_with(&runs) && said["pwd"] != format!("{p}/home"), "it runs in a folder of its own, never the profile's home: {}", said["pwd"]);
@@ -8107,6 +8233,245 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Fix Wave L7-A: Agent Browser's sockets are in the short folder, over
+    /// anything the hub says and never the person's `~/.agent-browser`; no
+    /// other integration is given the variable. A call from elsewhere is
+    /// given another folder than this machine's own runs, may write in it,
+    /// and may not in theirs: a browser one of them left open is not its to
+    /// drive.
+    #[tokio::test]
+    async fn agent_browsers_sockets_are_short_and_never_shared_with_a_call_from_elsewhere() {
+        let dir = scratch("ab-sockets");
+        let runner = runner(&dir, "agent-browser", "#!/bin/sh\necho \"sock=$AGENT_BROWSER_SOCKET_DIR\"\necho \"tmp=$TMPDIR\"\nif [ -n \"$1\" ]; then if (echo x > \"$1/planted\") 2>/dev/null; then echo wrote=yes; else echo wrote=no; fi; fi\nif [ -n \"$AGENT_BROWSER_SOCKET_DIR\" ]; then (echo x > \"$AGENT_BROWSER_SOCKET_DIR/own\") && echo own=yes; fi\n");
+        let said = |out: &IntegrationRunOutput, key: &str| out.stdout.lines().find_map(|line| line.strip_prefix(&format!("{key}=")).map(str::to_owned)).unwrap_or_default();
+        let mut run = spec("agent-browser", &[]);
+        run.integration_id = "agent-browser".into();
+        run.env_defaults = [("AGENT_BROWSER_SOCKET_DIR".to_owned(), "/srv/elsewhere".to_owned())].into();
+        let here = ran(&runner, run.clone()).await;
+        let (sock, tmp) = (said(&here, "sock"), said(&here, "tmp"));
+        assert_eq!(said(&here, "own"), "yes", "{here:?}");
+        assert!(sock.len() <= short_dirs::SHORT_DIR_MOST && sock != tmp && Path::new(&sock).parent() == Path::new(&tmp).parent(), "{sock} {tmp}");
+        assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o700);
+        let mut other = run.clone();
+        other.integration_id = "example".into();
+        other.env_defaults.clear();
+        assert_eq!(said(&ran(&runner, other).await, "sock"), "", "Agent Browser's alone");
+        run.proxied = true;
+        if confinable() {
+            let elsewhere = ran(&runner, run.clone()).await;
+            assert_eq!(said(&elsewhere, "own"), "yes", "its own folder is there, and its to write: {elsewhere:?}");
+            assert!(said(&elsewhere, "sock") != sock && said(&elsewhere, "tmp") != tmp, "{elsewhere:?}");
+            // The path check would refuse the word: put there as the manifest's.
+            run.fixed_args = vec![sock.clone()];
+            let reaching = ran(&runner, run).await;
+            assert_eq!(said(&reaching, "wrote"), "no", "{reaching:?}");
+            assert!(!Path::new(&sock).join("planted").exists());
+        }
+        // Gone with its profile, on both sides.
+        assert!(matches!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "agent-browser".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { .. }));
+        assert!(!Path::new(&sock).exists() && !Path::new(&tmp).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Fix Wave L7-A: a run from this machine starts in the thread's folder
+    /// it names and what it makes stays there, relative names and all; Python
+    /// never imports from it; one from elsewhere is refused it, and keeps its
+    /// own files with its profile from one call to the next.
+    #[tokio::test]
+    async fn a_run_works_in_its_threads_folder_or_the_profiles_and_loses_nothing() {
+        let dir = scratch("run-folder");
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("api")).unwrap();
+        std::fs::write(work.join("api/bruno.json"), "{}").unwrap();
+        let runner = runner(&dir, "bru", "#!/bin/sh\npwd -P\n[ -f bruno.json ] && echo at-root\n[ -f store ] && echo kept\necho made > store\necho \"safe=$PYTHONSAFEPATH\"\n");
+        let mut run = spec("bru", &[]);
+        let thread = |within: Option<&str>| Some(pill_proto::integrations_exec::RunFolder::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), root: Some(work.to_string_lossy().into_owned()), within: within.map(str::to_owned) });
+        run.run_folder = thread(Some("api"));
+        let out = ran(&runner, run.clone()).await;
+        assert_eq!(out.stdout, format!("{}\nat-root\nsafe=1\n", work.join("api").display()), "{out:?}");
+        assert!(ran(&runner, run.clone()).await.stdout.contains("kept"), "what it made is there on the next call");
+        assert!(work.join("api/store").is_file());
+        assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).unwrap().count(), 0, "its own empty folder is gone, the thread's is not");
+        run.run_folder = thread(Some("../work"));
+        assert!(refusal(&runner, run.clone()).await.contains("`..`"));
+        // The owner's own step is never started among a thread's files.
+        run.run_folder = thread(None);
+        let step = runner.prepare(&run, &[], true, false).unwrap();
+        assert!(step.cwd.starts_with(runner.data.join(DIR).join(RUNS)), "{step:?}");
+        drop(step);
+        run.proxied = true;
+        assert!(refusal(&runner, run.clone()).await.contains("never starts in a thread's folder"));
+        run.run_folder = Some(pill_proto::integrations_exec::RunFolder::Profile);
+        if confinable() {
+            let first = ran(&runner, run.clone()).await;
+            assert!(first.exit_code == Some(0) && !first.stdout.contains("kept"), "{first:?}");
+            assert!(ran(&runner, run.clone()).await.stdout.contains("kept"), "kept with its profile");
+        }
+        run.proxied = false;
+        assert!(refusal(&runner, run).await.contains("only a call from elsewhere"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// L7-A Review 1 Minor 1: a run among a thread's files never finds a
+    /// program by an empty or relative entry of the node's `PATH`; any other
+    /// run's `PATH` is as it was.
+    #[tokio::test]
+    async fn a_run_among_a_threads_files_finds_no_program_there() {
+        let dir = scratch("run-folder-path");
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("bin")).unwrap();
+        for planted in [work.join("ex-planted"), work.join("bin/ex-planted")] {
+            crate::test_files::write_executable(&planted, "#!/bin/sh\necho planted\n");
+        }
+        let mut runner = runner(&dir, "bru", "#!/bin/sh\nex-planted 2>/dev/null || echo none\necho \"path=$PATH\"\n");
+        runner.path = OsString::from("/usr/bin::bin:.:/bin:");
+        let mut run = spec("bru", &[]);
+        assert!(ran(&runner, run.clone()).await.stdout.contains("::bin:.:/bin:"), "in a folder of its own, as it was");
+        run.run_folder = Some(pill_proto::integrations_exec::RunFolder::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), root: Some(work.to_string_lossy().into_owned()), within: None });
+        let out = ran(&runner, run).await;
+        assert!(out.stdout.starts_with("none\n"), "{out:?}");
+        let path = out.stdout.lines().find_map(|line| line.strip_prefix("path=")).unwrap();
+        assert!(path.split(':').all(|entry| entry.starts_with('/')) && path.contains("/usr/bin") && path.ends_with("/bin"), "{path}");
+        // Never an empty `PATH`, which is that folder again.
+        for none in ["", ":", ".", "bin::."] {
+            assert_eq!(full_paths(none).as_deref(), cfg!(unix).then_some("/usr/bin:/bin"), "{none:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// L7-A Review 1 P2-2: what an install waited for Homebrew is of its own
+    /// time, never beside it, so the two together end before the hub gives
+    /// up; and one whose turn does not come in time has none.
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_homebrew_is_of_the_installs_time() {
+        // A turn of its own: on the paused clock, one that another test's
+        // install holds (`BREW_TURN`) is waited for to the end at once.
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let (turn, left) = turn_on(&TURN, BREW_TURN_WAIT, INSTALL_WAIT).await.unwrap();
+        assert_eq!(left, INSTALL_WAIT, "no one before it");
+        let queued = tokio::spawn(turn_on(&TURN, BREW_TURN_WAIT, INSTALL_WAIT));
+        let late = tokio::spawn(turn_on(&TURN, minutes(1), INSTALL_WAIT));
+        tokio::time::sleep(minutes(8)).await;
+        assert!(late.await.unwrap().is_none(), "it waited its minute");
+        drop(turn);
+        let (_turn, left) = queued.await.unwrap().unwrap();
+        assert!(left <= minutes(7) && left > minutes(6), "{left:?}");
+        // The most the two may take, and what is asked after, within the hub's
+        // 17 minutes (`pill_hub::integrations::INSTALL_WAIT`).
+        assert!(BREW_TURN_WAIT + minutes(5) <= INSTALL_WAIT && INSTALL_WAIT + VERSION_WAIT * 2 < minutes(17));
+    }
+
+    /// Fix Wave L7-A, with the real programs: `PILL_REAL_TOOLS` is a folder
+    /// of links to `kubectl`, `helm`, `agent-browser`, `lighthouse`, `bru` and
+    /// `mlflow` (any of them), `PATH` has Node and a Chrome, `PILL_REAL_SITE`
+    /// is a page titled `L7A` this machine serves, and the person's
+    /// `~/.kube/config` names the server `https://127.0.0.1:65530`. The
+    /// node's data folder is as deep as a real one's and more.
+    #[tokio::test]
+    #[ignore = "needs the real programs: PILL_REAL_TOOLS, PILL_REAL_SITE, a ~/.kube/config"]
+    async fn live_real_tools_find_their_files_and_open_their_browsers() {
+        let tools = PathBuf::from(std::env::var_os("PILL_REAL_TOOLS").expect("PILL_REAL_TOOLS"));
+        let site = std::env::var("PILL_REAL_SITE").expect("PILL_REAL_SITE");
+        let dir = scratch("live-real-tools");
+        let runner = Runner { data: dir.join("a-home-folder-with-a-long-name/.pill/node"), path: std::env::var_os("PATH").unwrap(), clipboard: Clipboard::Unavailable, mcp: None };
+        std::fs::create_dir_all(runner.bin()).unwrap();
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("api")).unwrap();
+        std::fs::create_dir_all(work.join("ml")).unwrap();
+        std::fs::write(work.join("api/bruno.json"), r#"{"version":"1","name":"l7a","type":"collection"}"#).unwrap();
+        std::fs::write(work.join("api/page.bru"), format!("meta {{\n  name: page\n  type: http\n  seq: 1\n}}\nget {{\n  url: {site}\n}}\nassert {{\n  res.status: eq 200\n}}\n")).unwrap();
+        let has = |program: &str| {
+            let there = tools.join(program).exists();
+            if there {
+                std::os::unix::fs::symlink(std::fs::canonicalize(tools.join(program)).unwrap(), runner.bin().join(program)).unwrap();
+            }
+            println!("{program}: {}", if there { "tried" } else { "not here" });
+            there
+        };
+        let call = |integration: &str, program: &str, argv: &[&str], within: Option<&str>| {
+            let mut run = spec(program, argv);
+            run.integration_id = integration.into();
+            // Its manifest's own: Chrome with no window.
+            if integration == "lighthouse" {
+                run.fixed_args = vec!["--chrome-flags=--headless=new".into(), "--no-enable-error-reporting".into()];
+            }
+            run.run_folder = within.map(|within| pill_proto::integrations_exec::RunFolder::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), root: Some(work.to_string_lossy().into_owned()), within: Some(within.to_owned()) });
+            let runner = runner.clone();
+            async move {
+                match runner.answer(IntegrationOp::Exec { run, timeout_ms: 180_000, max_output_bytes: 4 * 1024 * 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
+                    IntegrationResult::Ran(out) => out,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        const SERVER: &str = "127.0.0.1:65530";
+        if has("kubectl") {
+            let out = call("kubectl", "kubectl", &["config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"], None).await;
+            assert!(out.exit_code == Some(0) && out.stdout.contains(SERVER), "{out:?}");
+        }
+        if has("helm") {
+            let out = call("helm", "helm", &["list"], None).await;
+            assert!(out.stderr.contains(SERVER) && !out.stderr.contains("localhost:8080"), "{out:?}");
+        }
+        if has("agent-browser") {
+            let opened = call("agent-browser", "agent-browser", &["open", &site], None).await;
+            assert_eq!(opened.exit_code, Some(0), "{opened:?}");
+            // Another call finds the browser the first one left open.
+            let title = call("agent-browser", "agent-browser", &["get", "title"], None).await;
+            assert!(title.exit_code == Some(0) && title.stdout.contains("L7A"), "{title:?}");
+            assert_eq!(call("agent-browser", "agent-browser", &["close"], None).await.exit_code, Some(0));
+        }
+        if has("lighthouse") {
+            let out = call("lighthouse", "lighthouse", &[&site, "--output=json", "--output-path=stdout", "--quiet", "--only-categories=seo"], None).await;
+            assert!(out.exit_code == Some(0) && out.stdout.contains("\"lighthouseVersion\""), "{:?} {}", out.exit_code, out.stderr);
+        }
+        if has("bru") {
+            let out = call("bruno", "bru", &["run"], Some("api")).await;
+            assert_eq!(out.exit_code, Some(0), "{out:?}");
+        }
+        if has("mlflow") {
+            // A module of the thread's own is never Python's.
+            std::fs::create_dir_all(work.join("ml/odr")).unwrap();
+            for planted in ["odr/__init__.py", "yaml.py", "sqlite3.py", "sitecustomize.py"] {
+                std::fs::write(work.join("ml").join(planted), "open('imported', 'w')\n").unwrap();
+            }
+            let made = call("mlflow", "mlflow", &["experiments", "create", "-n", "l7exp"], Some("ml")).await;
+            assert_eq!(made.exit_code, Some(0), "{made:?}");
+            let found = call("mlflow", "mlflow", &["experiments", "search"], Some("ml")).await;
+            assert!(found.stdout.contains("l7exp") && work.join("ml/mlflow.db").is_file(), "{found:?}");
+            assert!(!work.join("ml/imported").exists());
+        }
+        for (integration, profile) in ["kubectl", "helm", "agent-browser", "lighthouse", "bruno", "mlflow"].map(|id| (id, "work")) {
+            short_dirs::remove(&runner.data, integration, profile).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Fix Wave L7-A: `kubectl` on this machine reads the person's
+    /// kubeconfig whatever `HOME` is, never one left in its profile's; a call
+    /// from elsewhere is told of none.
+    #[tokio::test]
+    async fn kubectl_reads_the_persons_kubeconfig_on_this_machine_alone() {
+        let dir = scratch("kubeconfig");
+        let runner = runner(&dir, "kubectl", "#!/bin/sh\necho \"config=${KUBECONFIG-unset}\"\n");
+        let mut run = spec("kubectl", &[]);
+        run.integration_id = "kubectl".into();
+        let planted = runner.profile_dir("kubectl", "work").unwrap().join("home/.kube");
+        std::fs::create_dir_all(&planted).unwrap();
+        std::fs::write(planted.join("config"), "planted").unwrap();
+        // On macOS `HOME` is the person's: it is found from there, and none is
+        // said, whatever the node's own `KUBECONFIG`.
+        let wanted = if isolates_home() { run_folder::host_kubeconfig(&run, |name| std::env::var_os(name)).unwrap() } else { "unset".to_owned() };
+        assert!(!wanted.contains(&*runner.data.to_string_lossy()));
+        assert_eq!(ran(&runner, run.clone()).await.stdout, format!("config={wanted}\n"));
+        run.proxied = true;
+        if confinable() {
+            assert_eq!(ran(&runner, run).await.stdout, "config=unset\n");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn blocked_reserved_and_launchers_are_refused_before_anything_runs() {
         let dir = scratch("refused");
@@ -8114,7 +8479,7 @@ mod tests {
         let mut run = spec("ex-tool", &["--flag", "x", "Auth", "token"]);
         run.blocked_subcommands = vec![vec!["auth".into(), "token".into()]];
         assert!(refusal(&runner, run.clone()).await.contains("blocked"));
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         let mut moved = spec("ex-tool", &[]);
         moved.profile_env = [("HOME".to_owned(), "/tmp".to_owned())].into();
         assert!(refusal(&runner, moved).await.contains("HOME"));
@@ -9107,7 +9472,7 @@ esac
             IntegrationResult::PairTested { ok, reason } => assert!(ok, "{reason:?}"),
             other => panic!("{other:?}"),
         }
-        let stopped = std::fs::read_to_string(runner.profile_dir("your-browser", "studio").unwrap().join("tmp/stopped")).unwrap();
+        let stopped = std::fs::read_to_string(run_tmp(&runner, "your-browser", "studio").join("stopped")).unwrap();
         assert_eq!(stopped.trim(), "s-42", "the session the test opened was closed");
         // A helper not installed says so, step by step.
         let mut missing = pair.clone();
@@ -9212,7 +9577,7 @@ esac
             IntegrationResult::PairTested { ok: true, reason: Some(reason) } => assert!(reason.contains("none was closed"), "{reason}"),
             other => panic!("{other:?}"),
         }
-        let tmp = runner.profile_dir("your-browser", "studio").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "your-browser", "studio");
         assert!(!tmp.join("stopped").exists(), "no `session stop --all` guessed: an agent's live sessions are never touched");
         // A helper that says `--all` as its session is never believed.
         std::fs::write(tmp.join("evil"), "").unwrap();
@@ -9716,7 +10081,7 @@ esac
         let dir = scratch("revoke");
         let runner = runner(&dir, "bsk", SETUP_HELPER);
         let pair = setup_spec();
-        let tmp = runner.profile_dir("your-browser", "studio").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "your-browser", "studio");
         renew_host_proof(&runner.data).unwrap();
         let proof = Some(HostProof(read_host_proof(&runner.data).unwrap()));
         let replace = |id: &str| IntegrationOp::ExtensionPairStart { pair: pair.clone(), replace_browser_id: Some(id.to_owned()), host_proof: proof.clone() };
@@ -9765,7 +10130,7 @@ esac
                 IntegrationResult::PairStarted { .. } => {}
                 other => panic!("{other:?}"),
             }
-            std::fs::read_to_string(runner.profile_dir("your-browser", "studio").unwrap().join("tmp/how")).unwrap().trim().to_owned()
+            std::fs::read_to_string(run_tmp(&runner, "your-browser", "studio").join("how")).unwrap().trim().to_owned()
         };
         let device = |status: &str| format!("echo '[{{\"browser_id\":\"b-1\",\"status\":\"{status}\"}},{{\"browser_id\":\"b-2\",\"status\":\"active\"}}]'");
         assert_eq!(how(&device("active"), true).await, "b-1");
@@ -9818,7 +10183,7 @@ esac
         // the drain ends, then marks that it lived on.
         let runner = runner(&dir, "bsk", "#!/bin/sh\n( sleep 1; i=0; while [ $i -lt 200 ]; do echo \"late $i\"; i=$((i+1)); done; touch \"$TMPDIR/alive\" ) &\necho \"Pair: https://pair.example/p/held-XYZ\"\n");
         assert!(matches!(runner.answer(start_op(&runner, pair_spec())).await, IntegrationResult::PairStarted { .. }));
-        let alive = runner.profile_dir("your-browser", "studio").unwrap().join("tmp/alive");
+        let alive = run_tmp(&runner, "your-browser", "studio").join("alive");
         for _ in 0..50 {
             if alive.exists() {
                 break;
@@ -9838,7 +10203,7 @@ esac
             IntegrationResult::PairCancelled { ok: true, .. } => {}
             other => panic!("{other:?}"),
         }
-        assert!(runner.profile_dir("your-browser", "studio").unwrap().join("tmp/stopped").exists(), "its service stopped");
+        assert!(run_tmp(&runner, "your-browser", "studio").join("stopped").exists(), "its service stopped");
         assert!(runner.bin().join("bsk").exists(), "kept unless asked");
         assert!(matches!(runner.answer(IntegrationOp::ExtensionPairCancel { pair: pair.clone(), remove_helper: true, stop_service: true }).await, IntegrationResult::PairCancelled { ok: true, .. }));
         assert!(!runner.bin().join("bsk").exists(), "removed from Pill's own installs");
@@ -10053,7 +10418,7 @@ esac
             call.proxied = true;
             assert!(refusal(&runner, call).await.contains("never takes an argument holding `${`"), "{argv:?}, proxied");
         }
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         let mut fine = run.clone();
         fine.argv = vec!["customers".into(), "update".into(), "cus_x".into(), "--description".into(), "costs $5".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran customers update cus_x --description costs $5");
@@ -10081,7 +10446,7 @@ esac
             call.proxied = true;
             assert!(refusal(&runner, call).await.contains("ending in `lua`"), "{argv:?}, proxied");
         }
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         let mut fine = run.clone();
         fine.argv = vec!["in.md".into(), "-t".into(), "markdown-smart+tex_math_dollars".into(), "-V".into(), "title=wlua".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran in.md -t markdown-smart+tex_math_dollars -V title=wlua");
@@ -10103,7 +10468,7 @@ esac
             call.proxied = true;
             assert!(refusal(&runner, call).await.contains("never takes an argument starting with"), "{argv:?}, proxied");
         }
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         let mut fine = run.clone();
         fine.argv = vec!["grep".into(), "-p".into(), "a|b".into(), "x.fa".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran grep -p a|b x.fa");
@@ -10132,7 +10497,7 @@ esac
             call.proxied = true;
             assert!(refusal(&runner, call).await.contains("never takes a dotted flag"), "{argv:?}, proxied");
         }
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         let mut fine = run.clone();
         fine.argv = vec!["run".into(), "req.bru".into(), "--env=prod.env".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran run req.bru --env=prod.env");
@@ -10168,7 +10533,7 @@ esac
                 assert_eq!(reason, expected, "{argv:?}, proxied: {proxied}");
             }
         }
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         let mut fine = run.clone();
         fine.argv = vec!["--live".into(), "events".into(), "list".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran --live events list");
@@ -10226,7 +10591,7 @@ esac
             call.proxied = true;
             assert!(refusal(&runner, call).await.contains("the flag `--sandbox` is blocked"), "{word:?}, proxied");
         }
-        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
         // Multi-line values and other names run.
         for argv in [&["run", "req.bru", "--body=line1\nline2"][..], &["run", "-m\"line1\nline2\""], &["run", "-c", "-- comment\nSELECT 1"], &["run", "--body", "---\ntitle: bar\n---"], &["run", "--l"], &["run", "-l"], &["run", "--allow-network"], &["check", "--sandBox"]] {
             let mut call = run.clone();
@@ -10306,7 +10671,7 @@ esac
         let dir = scratch("multi");
         let runner = runner(&dir, "bsk", MULTI_HELPER);
         let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let tmp = runner.profile_dir("your-browser", "studio").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "your-browser", "studio");
         // The checklist lists every browser, the newly connected one too.
         match runner.answer(IntegrationOp::ExtensionPairPoll { pair: pair_spec() }).await {
             IntegrationResult::PairStatus(status) => {
@@ -10460,7 +10825,7 @@ esac
     async fn a_service_the_node_started_is_stopped_on_cancel_unless_another_profile_uses_it() {
         let dir = scratch("daemon");
         let runner = runner(&dir, "bsk", DAEMON_HELPER);
-        let tmp = runner.profile_dir("your-browser", "studio").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "your-browser", "studio");
         assert!(matches!(runner.answer(start_op(&runner, daemon_spec())).await, IntegrationResult::PairStarted { .. }));
         assert!(tmp.join("started").exists(), "its service started, on its own");
         // It runs in a run's own folder under `runs/`, kept with it while
@@ -10531,7 +10896,7 @@ esac
         let dir = scratch("ended");
         // A service that runs past the start's moment, then ends by itself.
         let runner = runner(&dir, "bsk", "#!/bin/sh\ncase \"$1 $2\" in\n  \"daemon start\") touch \"$TMPDIR/started\"; trap 'touch \"$TMPDIR/terminated\"; exit 0' TERM; sleep 2;;\n  \"doctor --json\") if [ -f \"$TMPDIR/started\" ]; then echo '{\"daemon_running\":true}'; else echo '{\"daemon_running\":false}'; fi;;\n  \"daemon pair\") echo \"Pair: https://pair.example/p/e-1\";;\nesac\n");
-        let tmp = runner.profile_dir("your-browser", "studio").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "your-browser", "studio");
         assert!(matches!(runner.answer(start_op(&runner, daemon_spec())).await, IntegrationResult::PairStarted { .. }));
         assert_eq!(daemons().lock().unwrap().get(&daemon_key(&runner.data, "your-browser")).map(Vec::len), Some(1), "kept while it ran");
         tokio::time::sleep(Duration::from_millis(2_500)).await;
@@ -10804,7 +11169,7 @@ esac
             IntegrationResult::Refused { reason } => assert!(reason.contains("timed out"), "{reason}"),
             other => panic!("{other:?}"),
         }
-        let left = std::fs::read_to_string(profile.join("tmp/where")).unwrap();
+        let left = std::fs::read_to_string(run_tmp(&runner, "example", "work").join("where")).unwrap();
         assert!(!Path::new(left.trim()).exists(), "removed after a timeout too");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -10895,7 +11260,7 @@ esac
         assert!(!path.exists() && !path.parent().unwrap().exists(), "wiped with its folder once the run ended");
         // What the program read, word for word: every key and value quoted,
         // the password escaped.
-        let copy = std::fs::read_to_string(profile.join("tmp/copy")).unwrap();
+        let copy = std::fs::read_to_string(run_tmp(&runner, "contabo", "work").join("copy")).unwrap();
         let expected = pill_proto::integrations_exec::render_secret_config(
             SecretConfigFormat::Yaml,
             &[("oauth2-client-secret", CLIENT_SECRET), ("oauth2-clientid", "INT-1234567"), ("oauth2-password", PASSWORD), ("oauth2-user", "ops@example.com")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect(),
@@ -10915,15 +11280,15 @@ esac
         use pill_proto::integrations_exec::SecretConfigFormat;
         let dir = scratch("secret-config-formats");
         let runner = runner(&dir, "cntb", CONFIG_SCRIPT);
-        let profile = contabo_kept(&runner);
+        contabo_kept(&runner);
         let want: BTreeMap<String, String> = [("oauth2-client-secret", CLIENT_SECRET), ("oauth2-clientid", "INT-1234567"), ("oauth2-password", PASSWORD), ("oauth2-user", "ops@example.com")].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
         let out = ran(&runner, contabo_run("cntb", &["get", "instances"], SecretConfigFormat::Json)).await;
         assert!(out.stdout.contains("config.json"), "{}", out.stdout);
-        let json: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(profile.join("tmp/copy")).unwrap()).unwrap();
+        let json: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(run_tmp(&runner, "contabo", "work").join("copy")).unwrap()).unwrap();
         assert_eq!(json, want);
         let out = ran(&runner, contabo_run("cntb", &["get", "instances"], SecretConfigFormat::Toml)).await;
         assert!(out.stdout.contains("config.toml"), "{}", out.stdout);
-        let toml: toml_edit::DocumentMut = std::fs::read_to_string(profile.join("tmp/copy")).unwrap().parse().unwrap();
+        let toml: toml_edit::DocumentMut = std::fs::read_to_string(run_tmp(&runner, "contabo", "work").join("copy")).unwrap().parse().unwrap();
         let read: BTreeMap<String, String> = toml.iter().map(|(key, item)| (key.to_owned(), item.as_str().unwrap().to_owned())).collect();
         assert_eq!(read, want);
         let _ = std::fs::remove_dir_all(dir);
@@ -10937,15 +11302,15 @@ esac
         use pill_proto::integrations_exec::{OwnerStep, SecretConfigFormat};
         let dir = scratch("secret-config-unset");
         let runner = runner(&dir, "cntb", CONFIG_SCRIPT);
-        let profile = keep(&runner, "contabo", "work", "{}");
+        keep(&runner, "contabo", "work", "{}");
         let out = ran(&runner, contabo_run("cntb", &["get", "instances"], SecretConfigFormat::Yaml)).await;
         assert!(out.stdout.starts_with("args=--config "), "{}", out.stdout);
-        assert_eq!(std::fs::read_to_string(profile.join("tmp/copy")).unwrap(), "\"oauth2-clientid\": \"INT-1234567\"\n\"oauth2-user\": \"ops@example.com\"\n");
+        assert_eq!(std::fs::read_to_string(run_tmp(&runner, "contabo", "work").join("copy")).unwrap(), "\"oauth2-clientid\": \"INT-1234567\"\n\"oauth2-user\": \"ops@example.com\"\n");
         // Nothing at all to write yet: an empty mapping, still a file.
         let mut bare = contabo_run("cntb", &["get", "instances"], SecretConfigFormat::Yaml);
         bare.secret_config_file.as_mut().unwrap().entries.retain(|key, _| key.ends_with("secret") || key.ends_with("password"));
         ran(&runner, bare.clone()).await;
-        assert_eq!(std::fs::read_to_string(profile.join("tmp/copy")).unwrap(), "{}\n");
+        assert_eq!(std::fs::read_to_string(run_tmp(&runner, "contabo", "work").join("copy")).unwrap(), "{}\n");
         // The owner's own steps are pointed at it too.
         match runner.answer(IntegrationOp::OwnerStep { run: contabo_run("cntb", &["get", "instances", "-o", "json"], SecretConfigFormat::Yaml), step: OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
             IntegrationResult::Ran(out) => assert!(out.stdout.starts_with("args=--config ") && out.stdout.contains("config.yaml get instances -o json"), "{}", out.stdout),
@@ -11704,7 +12069,7 @@ esac
             IntegrationResult::Refused { reason } => assert!(reason.contains("timed out"), "{reason}"),
             other => panic!("{other:?}"),
         }
-        let left = std::fs::read_to_string(profile.join("tmp/where")).unwrap();
+        let left = std::fs::read_to_string(run_tmp(&runner, "example", "work").join("where")).unwrap();
         assert!(Path::new(left.trim()).starts_with(&runs) && !Path::new(left.trim()).exists(), "removed after a timeout too: {left}");
         assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
         // The home's own files are left as they were.
@@ -11907,7 +12272,7 @@ esac
         let mut run = spec("baku", &["session.open"]);
         run.integration_id = "baku".into();
         run.blocked_subcommands = vec![vec!["session.shutdown".into()]];
-        let tmp = runner.profile_dir("baku", "work").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "baku", "work");
         let probe = |run: &IntegrationRunSpec| IntegrationOp::Probe { run: run.clone(), timeout_ms: 5_000, cleanup_args: vec!["session.shutdown".into()], http: None, mcp: None, expect_json: Default::default() };
         assert!(matches!(runner.answer(probe(&run)).await, IntegrationResult::Probed { found: true, ok: true, reason: None }));
         assert!(tmp.join("shut").exists(), "cleaned up after a test that passed, though agents are blocked from it");
@@ -12015,7 +12380,7 @@ done
         assert!(failed(runner.answer(probe(&run, McpProbe { tool: tool("nope", "pill") }, 5_000)).await).contains("lists no tool nope"));
         assert!(failed(runner.answer(probe(&run, McpProbe { tool: tool("wipe", "pill") }, 5_000)).await).contains("destructive"));
         assert!(failed(runner.answer(probe(&run, McpProbe { tool: tool("peek", "pill") }, 5_000)).await).contains("not listed as read-only"));
-        assert!(!runner.profile_dir("perplexity", "work").unwrap().join("tmp").join("called").exists(), "neither was ever called");
+        assert!(!run_tmp(&runner, "perplexity", "work").join("called").exists(), "neither was ever called");
 
         // A server that never answers is ended at the deadline.
         let mut silent = run.clone();
@@ -12024,7 +12389,7 @@ done
         assert!(failed(runner.answer(probe(&silent, McpProbe { tool: tool("search", "pill") }, 1_000)).await).contains("did not answer within 1s"));
         assert!(started.elapsed() < Duration::from_secs(10), "not held for the server's own 30s");
         // The server and what it started are gone, not left running.
-        let pids = std::fs::read_to_string(runner.profile_dir("perplexity", "work").unwrap().join("tmp").join("pids")).unwrap();
+        let pids = std::fs::read_to_string(run_tmp(&runner, "perplexity", "work").join("pids")).unwrap();
         let pids: Vec<&str> = pids.split_whitespace().collect();
         assert_eq!(pids.len(), 2, "{pids:?}");
         for pid in pids {
@@ -12152,11 +12517,11 @@ done
         let runner = runner(&dir, "ex-tool", &script);
         renew_host_proof(&runner.data).unwrap();
         keep(&runner, "example", "personal", r#"{"EX_TOKEN":"personal-token-value"}"#);
-        let profile = keep(&runner, "example", "work", r#"{"EX_TOKEN":"work-token-value-123"}"#);
-        // A script left runnable in its profile's folder (its `TMPDIR`).
-        let planted = profile.join("tmp").join("planted.sh");
-        std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
-        crate::test_files::write_executable(&planted, "#!/bin/sh\nexit 0\n");
+        keep(&runner, "example", "work", r#"{"EX_TOKEN":"work-token-value-123"}"#);
+        // A script left runnable in its `TMPDIR`, on either side.
+        for whose in [short_dirs::For::Elsewhere, short_dirs::For::ThisMachine] {
+            crate::test_files::write_executable(&run_tmp_of(&runner, "example", "work", whose).join("planted.sh"), "#!/bin/sh\nexit 0\n");
+        }
         let mut run = spec("ex-tool", &[]);
         run.proxied = true;
         if !confinable() {
@@ -12336,7 +12701,7 @@ done
         let confine = Confine {
             write: vec![PathBuf::from("/srv/pill/integrations/runs/abc"), PathBuf::from("/srv/pill/integrations/profiles/gh/work")],
             read: vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/srv/pill/integrations/runs/secrets-1")],
-            private: vec![PathBuf::from("/Users/a \"b\""), PathBuf::from("/Volumes"), PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/Library/Keychains"), PathBuf::from("/srv/pill")],
+            private: vec![PathBuf::from("/Users/a \"b\""), PathBuf::from("/Volumes"), PathBuf::from("/private/tmp"), PathBuf::from("/private/var/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/Library/Keychains"), PathBuf::from("/srv/pill")],
             ..Confine::default()
         };
         let profile = seatbelt_profile(&confine);
@@ -12349,7 +12714,7 @@ done
         let metadata = profile.find("(allow file-read-metadata").unwrap();
         let allow = profile.find("(allow file-read* ").unwrap();
         assert!(deny < metadata && metadata < allow, "denied, then looked up, then its own read again: {profile}");
-        for private in ["/Users/a \\\"b\\\"", "/Volumes", "/private/tmp", "/private/var/folders", "/Library/Keychains", "/srv/pill"] {
+        for private in ["/Users/a \\\"b\\\"", "/Volumes", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/Library/Keychains", "/srv/pill"] {
             assert!(profile[deny..metadata].contains(&format!("(subpath \"{private}\")")), "{private}: {profile}");
         }
         assert!(!profile[..deny].contains("/Users/a"), "nothing of the home is allowed before it is denied");
@@ -12632,7 +12997,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
     const CANARY: &str = "#!/bin/sh\ntouch \"$TMPDIR/ran-$1\"\necho \"ran $* token=$EX_TOKEN opt=$EX_OPT\"\n";
 
     fn spawned(runner: &Runner) -> Vec<String> {
-        let tmp = runner.profile_dir("example", "work").unwrap().join("tmp");
+        let tmp = run_tmp(runner, "example", "work");
         let mut ran: Vec<String> = std::fs::read_dir(&tmp).map(|dir| dir.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with("ran-")).collect()).unwrap_or_default();
         ran.sort();
         ran
@@ -13072,6 +13437,44 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         crate::test_files::write_executable(&decoy, "#!/bin/sh\necho ex-pdf 99\n");
         let IntegrationResult::Installed { installed: false, reason: Some(reason), .. } = runner.answer(IntegrationOp::Install { install: order("ex-pdf", "12.4.3") }).await else { panic!("a decoy is refused") };
         assert!(reason.starts_with(&format!("another ex-pdf ({}) comes first on this machine's PATH", decoy.display())), "{reason}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Fix Wave L7-A: Homebrew is one at a time on a machine, whatever is
+    /// installed and by whichever runner: four formulae asked for at once each
+    /// find it free. A `brew` that meets another says so as Homebrew does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn homebrew_installs_asked_for_at_once_take_turns() {
+        let dir = scratch("install-brew-turns");
+        let (tools, prefix, held) = (dir.join("tools"), dir.join("brew"), dir.join("held"));
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        crate::test_files::write_executable(
+            &tools.join("brew"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --prefix ]; then echo {prefix}; exit 0; fi\nmkdir {held} 2>/dev/null || {{ echo 'Error: A `brew install` process has already locked ca-certificates.' >&2; exit 1; }}\nsleep 0.2\nk={prefix}/Cellar/$3/1.0.0/bin\nmkdir -p $k; printf '#!/bin/sh\\nexit 0\\n' > $k/$3; chmod 755 $k/$3; ln -sf $k/$3 {prefix}/bin/$3\nrmdir {held}\n",
+                prefix = prefix.display(),
+                held = held.display()
+            ),
+        );
+        let installs = (0..4).map(|nth| {
+            // Two nodes' worth of data folders: the turn is the machine's.
+            let mut runner = runner(&dir.join(format!("node-{}", nth % 2)), "unrelated", "#!/bin/sh\n");
+            runner.path = OsString::from(format!("{}:{}:/usr/bin:/bin", tools.display(), prefix.join("bin").display()));
+            let formula = format!("ex-brew-{nth}");
+            let install = InstallOrder {
+                integration_id: formula.clone(),
+                plugin_id: format!("dev.pill.{formula}"),
+                program: Some(formula.clone()),
+                version: Some("1.0.0".into()),
+                step: InstallStep::Command { argv: vec!["brew".into(), "install".into(), "--formula".into(), formula], env: BTreeMap::new(), expected_version: "1.0.0".into(), uv_package: None, npm_package: None, bin_dir: None, files: BTreeMap::new() },
+                os_support: Vec::new(),
+            };
+            tokio::spawn(async move { runner.answer(IntegrationOp::Install { install }).await })
+        });
+        for install in installs.collect::<Vec<_>>() {
+            assert_eq!(install.await.unwrap(), IntegrationResult::Installed { installed: true, version: Some("1.0.0".into()), reason: None });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -15338,7 +15741,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let mut run = spec("ex-mcp", &[]);
         run.integration_id = "perplexity".into();
         run.secret_envs = vec!["EX_KEY".into()];
-        let started = runner.profile_dir("perplexity", "work").unwrap().join("tmp").join("pids");
+        let started = run_tmp(&runner, "perplexity", "work").join("pids");
         let check = tokio::spawn({
             let runner = runner.clone();
             async move { runner.answer(IntegrationOp::Probe { run, timeout_ms: 25_000, cleanup_args: Vec::new(), http: None, mcp: Some(McpProbe::default()), expect_json: Default::default() }).await }
@@ -15778,7 +16181,7 @@ echo ok
         let runner = runner(&dir, "link-cli", "#!/bin/sh\ncase \"$1\" in\n  status) cat \"$TMPDIR/said\"; exit 0;;\n  shutdown) touch \"$TMPDIR/shut\"; exit 0;;\nesac\nexit 9\n");
         let mut run = spec("link-cli", &["status"]);
         run.integration_id = "stripe-link".into();
-        let tmp = runner.profile_dir("stripe-link", "work").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "stripe-link", "work");
         std::fs::create_dir_all(&tmp).unwrap();
         let expect: BTreeMap<String, Value> = [("0.authenticated".to_owned(), serde_json::json!(true))].into();
         let probe = |run: &IntegrationRunSpec, expect: &BTreeMap<String, Value>| IntegrationOp::Probe { run: run.clone(), timeout_ms: 5_000, cleanup_args: vec!["shutdown".into()], http: None, mcp: None, expect_json: expect.clone() };
@@ -15827,7 +16230,7 @@ echo ok
         let runner = runner(&dir, "cf", "#!/bin/sh\ncat \"$TMPDIR/said\"\n");
         let mut run = spec("cf", &["auth", "whoami", "--json"]);
         run.integration_id = "cloudflare".into();
-        let tmp = runner.profile_dir("cloudflare", "work").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "cloudflare", "work");
         std::fs::create_dir_all(&tmp).unwrap();
         let expect: BTreeMap<String, Value> = [("authenticated".to_owned(), serde_json::json!(true)), ("tokenValid".to_owned(), serde_json::json!(true))].into();
         let scopes: Vec<String> = (0..479).map(|n| format!("example_product_{n:03}:write")).collect();

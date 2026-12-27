@@ -42,6 +42,7 @@
   "runtime": {
     "mode": "cli",
     "command": "pdfcpu",
+    "run_folder": "thread",
     "args": ["--offline"],
     "blocked_flags": [
       { "flag": "--offline" },

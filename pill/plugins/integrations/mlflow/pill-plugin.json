@@ -42,6 +42,7 @@
   "runtime": {
     "mode": "cli",
     "command": "mlflow",
+    "run_folder": "thread_or_profile",
     "env_overrides": {
       "MLFLOW_DISABLE_TELEMETRY": "true"
     },
@@ -383,7 +384,7 @@
       "Read-only searches, lists, describes and prints (experiments csv prints to the screen; -o/--filename is Standard). Standard adds downloading artifacts to disk, writing a csv, creating experiments and runs, logging artifacts and tagging or scoring traces. Deleting or restoring experiments, runs and traces is Admin; agents are told to ask the member first.",
       "Artifacts come only from the configured tracking server, by run id: artifacts download -u/--artifact-uri is refused at every level (it would send the access token to any address), and experiments create --artifact-location/-l is Admin only.",
       "Tracking servers, the UI, the gateway, the MCP server, model serving, deployments, projects (`run`), database tools, `gc` (permanent deletion), skills, autolog and agent setup are refused, as are --env-file and --backend-store-uri.",
-      "With no tracking server set, the first call in a folder creates mlflow.db there.",
+      "With no tracking server set, the first call in a folder creates mlflow.db there: pass `folder` for a store kept in a subfolder. A call from another machine or a sandbox uses one store kept with the profile.",
       "Telemetry is off: MLFLOW_DISABLE_TELEMETRY=true. MLflow does not read DO_NOT_TRACK=1 as a no."
     ]
   },

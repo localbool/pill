@@ -64,3 +64,7 @@ None of these options has a one-letter alias (Lighthouse's only aliases are `-G`
 ## Re-audit
 
 On a new release: re-read `cli/cli-flags.js` for options that load code, read flags from a file or reach a browser over the network, and `cli/bin.js`, `cli/sentry-prompt.js` and `core/lib/sentry.js` for how error reporting is decided; re-run one audit with the pinned flags.
+
+## Temporary files (2026-12-26)
+
+Chrome's profile goes in `TMPDIR`, and its `SingletonSocket` with it: under the profile's own folder that path was past the 107 bytes a Unix socket's holds on Linux, and Lighthouse waited for ever (`waiting for dynamic debugging port`). `TMPDIR` is now a short private folder of the profile's (`/var/tmp/pill-<uid>/<hash>/t`, `0700`).

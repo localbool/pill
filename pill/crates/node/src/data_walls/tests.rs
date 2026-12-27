@@ -655,6 +655,55 @@ async fn a_place_made_after_the_rules_is_kept_too() {
     assert!(!out.status.success() && out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("ermission denied"), "{out:?}");
 }
 
+/// L7-A Review 1 P1-1: nor do an integration's temporary files, which are
+/// outside the node's data: neither a probe nor a reader reads them, lists
+/// their folder or writes there.
+#[tokio::test]
+async fn an_integrations_temporary_files_reach_neither_a_probe_nor_a_reader() {
+    if !holds_readers() {
+        return;
+    }
+    let machine = Machine::new();
+    let tmp = crate::integrations::short_tmp_of(&machine.data(), "agent-browser");
+    let cookies = tmp.join("Cookies");
+    std::fs::write(&cookies, "session=1").unwrap();
+    let look = format!(
+        "cat '{file}' 2>/dev/null && exit 9\nls '{dir}' 2>/dev/null && exit 9\n(echo x > '{dir}/planted') 2>/dev/null && exit 9\nexit 0\n",
+        file = cookies.display(),
+        dir = tmp.display()
+    );
+    let bare = std::process::Command::new("/bin/sh").args(["-c", &look]).output().unwrap();
+    assert_eq!(bare.status.code(), Some(9), "a child not held reads them");
+    let probed = machine.walls().probe(Path::new("/bin/sh"), &["-c".into(), look.clone()]).unwrap().output().await.unwrap();
+    assert!(probed.status.success(), "{probed:?}");
+    let frame = machine.runner().run(&reader(ReaderCall::Health, &format!("#!/bin/sh\n{look}"))).await;
+    assert_eq!(frame.outcome, ConnectionCheckOutcome::Ok, "{:?}", frame.reason);
+    assert!(!tmp.join("planted").exists());
+    crate::integrations::drop_short_tmp(&machine.data(), "agent-browser");
+}
+
+/// L7-A Review 2 P2-1: a link another user puts at the name of one of those
+/// folders keeps nothing it leads to from a probe; a name not made yet is
+/// kept.
+#[tokio::test]
+async fn a_link_planted_at_a_temporary_folders_name_keeps_nothing_from_a_probe() {
+    if !holds_readers() {
+        return;
+    }
+    let machine = Machine::new();
+    let token = machine.at("home/.config/tool/token");
+    for target in [machine.at("home"), PathBuf::from("/")] {
+        let mut walls = None;
+        crate::integrations::with_a_link_planted(&target, |unmade| {
+            let made = machine.walls();
+            assert!(!unmade.is_empty() && unmade.iter().all(|name| made.kept.contains(name)), "{:?}", made.kept);
+            walls = Some(made);
+        });
+        let out = walls.unwrap().probe(Path::new("/bin/cat"), &[token.display().to_string()]).unwrap().output().await.unwrap();
+        assert!(out.status.success() && out.stdout == b"mine", "{}: {out:?}", target.display());
+    }
+}
+
 /// A descriptor the node holds without `O_CLOEXEC` reaches neither.
 #[cfg(target_os = "linux")]
 #[tokio::test]

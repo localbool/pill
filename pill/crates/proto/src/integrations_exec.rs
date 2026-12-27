@@ -15,10 +15,13 @@
 //! - **Argument vectors only.** The program is a bare name the node finds
 //!   among its own installs, never a path the hub chose, and its arguments
 //!   are never joined into a command line.
-//! - **One profile's files are its own.** `XDG_*`, `TMPDIR` and
+//! - **One profile's files are its own.** `XDG_*` and
 //!   `BAKU_RUNTIME_DIR` point inside the profile's private folder on macOS
 //!   and Linux alike ([`ISOLATED_ENV`]), and `HOME` too on Linux
-//!   ([`ISOLATED_HOME`]). On macOS `HOME` stays the person's (`rules` §3:
+//!   ([`ISOLATED_HOME`]). `TMPDIR` is the profile's own too, in a short
+//!   private folder outside it where the system has one: a Unix socket's
+//!   path holds about 100 bytes, and the profile's folder leaves too few.
+//!   On macOS `HOME` stays the person's (`rules` §3:
 //!   `~/Library` and the login Keychain are found from it) and each
 //!   manifest's config flag or variable keeps a profile apart there, unless
 //!   the manifest opts in to the profile's own `HOME` there too
@@ -26,8 +29,9 @@
 //!   that needs neither). No variable the hub sends may move any of them
 //!   ([`env_reserved`]).
 //! - **A call from elsewhere is contained** ([`IntegrationRunSpec::proxied`]):
-//!   it runs in an empty folder made for it alone, and no word of the
-//!   caller's may name a path out of it ([`escapes`]).
+//!   it runs in an empty folder made for it alone (or, for a tool that keeps
+//!   its own files beside it, one its profile keeps, [`RunFolder::Profile`]),
+//!   and no word of the caller's may name a path out of it ([`escapes`]).
 //! - **Extension pairing** ([`ExtensionPairSpec`]): the three live steps of
 //!   an `extension_pair` sign-in (Your Browser's `bsk`) run on the machine
 //!   whose browser it is, for the owner on that machine alone. The one-time
@@ -1322,6 +1326,15 @@ pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_con
 /// machine.
 pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 
+/// The feature that says a node starts a run in the folder it names
+/// ([`IntegrationRunSpec::run_folder`]): the calling thread's own, checked
+/// again there, or one its profile keeps. A node without it is never sent
+/// one: an older node would drop it without a word and run the program in
+/// its throwaway folder, where a relative file is not found and what the
+/// tool keeps is deleted as it ends. A call that names its `folder` is told
+/// to update that machine; any other runs there as it always has.
+pub const INTEGRATION_RUN_FOLDER_FEATURE: &str = "integration_run_folder";
+
 /// The feature that says a node pipes an agent's run its own standard input
 /// ([`IntegrationOp::Exec`]'s `stdin`, at most [`EXEC_STDIN_MOST`] bytes),
 /// then closes it: `gh api --input -`, `gh pr create --body-file -`,
@@ -1453,7 +1466,10 @@ pub const TELEMETRY_BASELINE: &[(&str, &str)] = &[("DO_NOT_TRACK", "1"), ("NO_UP
 
 /// What the node points inside a profile's folder on every run, with the
 /// folder each lives in: no profile's tool reads or writes the person's own
-/// `~/.config` or another profile's files.
+/// `~/.config` or another profile's files. `TMPDIR` is there on Windows
+/// alone: on Unix the node points it at a short folder that is as private
+/// and leaves a Unix socket's path room, or, where none can be made, at one
+/// in its own data beside the profiles (`integrations/temporary`).
 pub const ISOLATED_ENV: &[(&str, &str)] = &[
     ("XDG_CONFIG_HOME", "config"),
     ("XDG_DATA_HOME", "data"),
@@ -1773,6 +1789,65 @@ pub struct IntegrationRunSpec {
     /// the run. An older node ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resolve_browser_use_live_view: bool,
+    /// Where an agent's run starts, for a tool that works on files beside it
+    /// or keeps its own there (`runtime.run_folder`: Bruno, MLflow). Left
+    /// out: an empty folder of its own, removed as it ends, as every other
+    /// run has. Never honoured on an owner's step. Only to a node with
+    /// [`INTEGRATION_RUN_FOLDER_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_folder: Option<RunFolder>,
+}
+
+/// The folder an agent's run starts in, where it is not one made for the run
+/// alone ([`IntegrationRunSpec::run_folder`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunFolder {
+    /// The calling thread's own folder on this machine, or one in it
+    /// (`within`, [`run_folder_within_check`]): on a run from this machine
+    /// alone, never a call from elsewhere. `root` is the folder the thread
+    /// was given and may write; left out where it was given none, and works
+    /// in the one its node made for it. The node holds what it starts in,
+    /// links followed, inside that and out of pill's own.
+    Thread {
+        thread: crate::ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        within: Option<String>,
+    },
+    /// A folder the profile keeps from one call from elsewhere to the next
+    /// ([`PROFILE_RUN_FOLDER`]): on a call from elsewhere alone, whose OS
+    /// sandbox may write there already. Never a run from this machine, which
+    /// is not confined and would start among files a confined one left.
+    Profile,
+}
+
+/// The folder in a profile's own that a call from elsewhere starts in where
+/// its tool keeps files beside it ([`RunFolder::Profile`]).
+pub const PROFILE_RUN_FOLDER: &str = "work";
+
+/// The longest a [`RunFolder::Thread`]'s `within` may be, in bytes.
+pub const RUN_FOLDER_WITHIN_MOST: usize = 1024;
+
+/// A folder inside the calling thread's own, as a caller names it
+/// (`integration_exec`'s `folder`): plain parts below it, checked as text on
+/// the hub and again on the node, which then follows its links. Never an
+/// absolute path, a drive, a share, a `~`, a `..` or a control character.
+pub fn run_folder_within_check(within: &str) -> Result<(), String> {
+    if within.is_empty() || within.len() > RUN_FOLDER_WITHIN_MOST {
+        return Err(format!("`folder` is 1 to {RUN_FOLDER_WITHIN_MOST} bytes: a folder inside this thread's own"));
+    }
+    if within.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err("`folder` is one line, with no control characters".into());
+    }
+    if within.starts_with(['/', '\\', '~']) || within.as_bytes().get(1) == Some(&b':') {
+        return Err("`folder` is relative to this thread's own folder: never an absolute path or `~`".into());
+    }
+    if within.split(['/', '\\']).any(|part| part.trim() == "..") {
+        return Err("`folder` may not climb out with `..`".into());
+    }
+    Ok(())
 }
 
 /// The format a run's secret config file is written in.
@@ -2274,6 +2349,12 @@ impl IntegrationRunSpec {
     /// every system.
     pub fn needs_isolate_home_feature(&self) -> bool {
         self.isolate_home
+    }
+
+    /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may run
+    /// it: a run that starts in a folder it names.
+    pub fn needs_run_folder_feature(&self) -> bool {
+        self.run_folder.is_some()
     }
 }
 
@@ -3414,6 +3495,13 @@ impl IntegrationOp {
     /// know to move it.
     pub fn needs_isolate_home_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may be
+    /// sent it: any run that starts in a folder it names, never dropped by a
+    /// node that does not know one.
+    pub fn needs_run_folder_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_run_folder_feature)
     }
 }
 
@@ -6188,7 +6276,7 @@ pub fn profile_subdir_check(path: &str) -> Result<(), String> {
 
 /// The names a profile's folder keeps for itself, never a file a manifest
 /// names in it.
-pub const PROFILE_OWN_NAMES: &[&str] = &["secrets.json", "config", "data", "cache", "state", "tmp", "run", "home", "tokens"];
+pub const PROFILE_OWN_NAMES: &[&str] = &["secrets.json", "config", "data", "cache", "state", "tmp", "tmp-elsewhere", "run", "home", "tokens", PROFILE_RUN_FOLDER];
 
 /// A file of the profile's own a variable points at (`profiles.file_envs`):
 /// [`profile_subdir_check`], never one of the profile's own files or
@@ -15627,6 +15715,58 @@ mod tests {
             ]
             .into(),
         }
+    }
+
+    /// Fix Wave L7-A: a run that starts in a folder it names goes only to a
+    /// node that says `integration_run_folder`; left out of the wire, and
+    /// read as none, everywhere else.
+    #[test]
+    fn a_run_folder_needs_its_own_feature_and_is_left_out_when_none() {
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_RUN_FOLDER_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "bruno".into(), profile: "default".into(), program: "bru".into(), ..IntegrationRunSpec::default() };
+        let thread = crate::ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+        for folder in [RunFolder::Thread { thread: thread.clone(), root: Some("/work/app".into()), within: Some("api".into()) }, RunFolder::Thread { thread, root: None, within: None }, RunFolder::Profile] {
+            let run = IntegrationRunSpec { run_folder: Some(folder), ..plain.clone() };
+            assert!(run.needs_run_folder_feature() && !run.needs_isolate_home_feature() && !run.needs_runtime_v3_feature());
+            assert!(IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }.needs_run_folder_feature());
+            assert_eq!(serde_json::from_value::<IntegrationRunSpec>(serde_json::to_value(&run).unwrap()).unwrap(), run);
+        }
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("run_folder").is_none() && !plain.needs_run_folder_feature());
+    }
+
+    /// Fix Wave L7-A: a caller's `folder` is plain parts below the thread's
+    /// own; anything that could name another place is refused as text, before
+    /// any machine follows a link.
+    #[test]
+    fn a_run_folder_named_by_a_caller_stays_below_the_threads_own() {
+        for fine in ["api", "api/collections/users", "./api", ".", "my api", "a..b", "...", "données"] {
+            assert_eq!(run_folder_within_check(fine), Ok(()), "{fine:?}");
+        }
+        for (bad, says) in [
+            ("", "1 to"),
+            ("/etc", "absolute"),
+            ("\\\\host\\share", "absolute"),
+            ("\\Windows", "absolute"),
+            ("C:\\Windows", "absolute"),
+            ("c:x", "absolute"),
+            ("~", "absolute"),
+            ("~/x", "absolute"),
+            ("~root/x", "absolute"),
+            ("..", "`..`"),
+            ("../x", "`..`"),
+            ("a/../../x", "`..`"),
+            ("a\\..\\x", "`..`"),
+            ("a/.. /x", "`..`"),
+            ("a/..", "`..`"),
+            ("a\nb", "control"),
+            ("a\0b", "control"),
+            ("a\u{2028}b", "control"),
+        ] {
+            let why = run_folder_within_check(bad).unwrap_err();
+            assert!(why.contains(says), "{bad:?}: {why}");
+        }
+        assert!(run_folder_within_check(&"a".repeat(RUN_FOLDER_WITHIN_MOST + 1)).is_err());
     }
 
     /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's

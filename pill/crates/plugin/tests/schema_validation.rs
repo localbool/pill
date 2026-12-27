@@ -1468,6 +1468,34 @@ fn coder_paths_are_never_combined_with_triggers() {
     cases.valid("block_bare_env_vars with a trigger", template(), |m| m["runtime"]["block_bare_env_vars"] = json!(true));
 }
 
+/// Fix Wave L7-A: `runtime.run_folder` is one of two words for an audited
+/// built-in CLI, never a custom plugin's, an MCP server's or a remote one's;
+/// the schema and `IntegrationManifest::check` refuse it alike.
+#[test]
+fn a_run_folder_is_an_audited_built_in_clis_word() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    // One Pill ships, as it is.
+    let pandoc = || read_json(&pill_dir().join("plugins/integrations/pandoc/pill-plugin.json"));
+    for word in ["thread", "thread_or_profile"] {
+        cases.valid(&format!("run_folder {word}"), pandoc(), |m| m["runtime"]["run_folder"] = json!(word));
+        cases.refused(&format!("a custom plugin with run_folder {word}"), template(), |m| m["runtime"]["run_folder"] = json!(word), "/runtime/run_folder", "false");
+        cases.refused(&format!("a remote MCP with run_folder {word}"), remote(), |m| m["runtime"]["run_folder"] = json!(word), "/runtime/run_folder", "false");
+        cases.refused(
+            &format!("a stdio MCP server with run_folder {word}"),
+            template(),
+            |m| {
+                m["runtime"]["mode"] = json!("stdio_mcp");
+                m.as_object_mut().unwrap().remove("triggers");
+                m["runtime"]["run_folder"] = json!(word);
+            },
+            "/runtime/run_folder",
+            "false",
+        );
+    }
+    cases.refused("a run_folder of its own making", pandoc(), |m| m["runtime"]["run_folder"] = json!("/tmp"), "/runtime/run_folder", "enum");
+}
+
 /// INT-10 N1: `runtime.allow_read_only_stdin` is a boolean for a CLI
 /// alone, never an MCP server's either way, and `true` only where the
 /// levels it names offer `read_only` (or it names none); the schema and

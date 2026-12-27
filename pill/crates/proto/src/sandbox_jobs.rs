@@ -1072,7 +1072,14 @@ fn write_never_patterns() -> String {
 /// volume, holds the home folder or the node's data, or holds keys, logins
 /// or pill's own state; the thread's own folder inside pill's state is its
 /// own. The rules a pack follows ([`pack_line`]), and a pull's unpack
-/// ([`pull_unpack_line`]) as well. Uses `p`, `h`, `l`, `hl`, `s` and `d`.
+/// ([`pull_unpack_line`]) as well. Uses `p`, `h`, `l`, `hl`, `s`, `d`, `vt`
+/// and `vn`.
+///
+/// Pill's state is also where integrations keep their temporary files, a
+/// browser's cookies among them: `pill-<uid>` and `pill-<uid>-<n>` in
+/// `/var/tmp` (the node's `integrations::short_dirs`), any user's, there yet
+/// or not, and `/var/tmp` itself, which holds them. By its real path too,
+/// where it is a link (macOS's `/private/var/tmp`).
 ///
 /// `before_keys` runs just before the folders of keys and logins are
 /// refused: a pull refuses where nothing is ever written there, so a
@@ -1099,6 +1106,9 @@ if [ -n \"$hl\" ]; then case \"$hl\" in \"$l\"/*) {whole};; esac; \
 case \"$l\" in \"$hl\"|\"$hl\"/library) {whole};; esac; \
 if [ -n \"$s\" ]; then case \"$l\" in \"$s\"|\"$s\"/*) ;; \"$hl\"/.pill|\"$hl\"/.pill/*) {state};; esac; \
 else case \"$l\" in \"$hl\"/.pill/*/threads/{own}|\"$hl\"/.pill/*/threads/{own}/*) ;; \"$hl\"/.pill|\"$hl\"/.pill/*) {state};; esac; fi; fi; \
+for vt in \"$(cd /var/tmp 2>/dev/null && rp | tr 'A-Z' 'a-z')\" /var/tmp /private/var/tmp; do [ -n \"$vt\" ] || continue; \
+case \"$l\" in \"$vt\") {state};; \"$vt\"/pill-[0-9]*) ;; *) continue;; esac; \
+vn=${{l#\"$vt\"/pill-}}; vn=${{vn%%/*}}; case \"$vn\" in *[!0-9-]*|*-|*-*-*) ;; *) {state};; esac; done; \
 {before_keys}case \"$l/\" in {secret}) {keys};; esac; ",
         rp = real_path_fn(),
         whole = refuse("is a whole machine, home or system folder, or holds the home folder"),
@@ -3950,6 +3960,52 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         }
     }
 
+    /// The names in `/var/tmp` integrations' temporary files are in, of a user
+    /// there is none of here.
+    #[cfg(unix)]
+    fn temporary_names() -> [std::path::PathBuf; 2] {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let uid = 3_000_000_000 + u64::from(std::process::id()) * 100 + u64::from(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        [format!("/var/tmp/pill-{uid}"), format!("/var/tmp/pill-{uid}-3")].map(std::path::PathBuf::from)
+    }
+
+    /// L7-A Review 2 P2-2: the folders integrations' temporary files are in
+    /// (a browser's cookies) are Pill's own state as `~/.pill` is: never
+    /// packed, themselves, a folder in them or the one they are in, by any
+    /// name. A folder merely named like one is packed as any.
+    #[test]
+    #[cfg(unix)] // std::os::unix::fs::symlink
+    fn an_integrations_temporary_files_are_never_packed() {
+        struct Made(Vec<std::path::PathBuf>);
+        impl Drop for Made {
+            fn drop(&mut self) {
+                for at in &self.0 {
+                    let _ = std::fs::remove_dir_all(at);
+                }
+            }
+        }
+        let dir = Scratch::new("temporary");
+        let names = temporary_names();
+        let alike = std::path::PathBuf::from(format!("{}-notes", names[0].display()));
+        let made = Made(names.iter().cloned().chain([alike.clone()]).collect());
+        for at in &made.0 {
+            std::fs::create_dir_all(at.join("0123456789abcdef/t")).unwrap();
+            std::fs::write(at.join("0123456789abcdef/t/Cookies"), b"session=1").unwrap();
+        }
+        std::os::unix::fs::symlink(&names[0], dir.0.join("link")).unwrap();
+        let mut refused = vec![dir.0.join("link"), dir.0.join("link/0123456789abcdef/t"), "/var/tmp".into()];
+        for name in &names {
+            refused.extend([name.clone(), name.join("0123456789abcdef/t"), std::fs::canonicalize(name).unwrap()]);
+        }
+        for folder in refused {
+            pack_refused(&dir, &folder, "holds pill's own state");
+        }
+        for shell in shells() {
+            let (code, sent, _, err) = pack_confined(shell, &dir, &alike.join("0123456789abcdef/t"));
+            assert_eq!((code, sent), (Some(0), vec!["Cookies".to_owned()]), "{shell}: {err}");
+        }
+    }
+
     /// R3: secrets are matched against each name with the folder's own path
     /// before it, so a secret named in several parts whose start is the
     /// folder sent (`auth.json` in `~/.codex`) is left out, whatever its
@@ -4776,6 +4832,24 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         let (code, _, err) = pull.unpack(Some(&repo.join(".git/hooks").to_string_lossy()), 1, size, &sha);
         assert_eq!(code, Some(PACK_REFUSED), "{err}");
         assert!(err.contains("where nothing is ever written"), "{err}");
+    }
+
+    /// L7-A Review 2 P2-2: nor in the folders integrations' temporary files
+    /// are in, made yet or not: a run nothing confines would use what is there.
+    #[test]
+    #[cfg(unix)]
+    fn a_pull_never_lands_in_an_integrations_temporary_files() {
+        let pull = Pulling::new("pull-temporary");
+        pull.dir.write("src/ok.txt", b"ok");
+        let names = temporary_names();
+        let real = std::fs::canonicalize("/var/tmp").unwrap().join(names[0].file_name().unwrap());
+        for folder in [names[0].clone(), names[1].clone(), names[0].join("0123456789abcdef/t"), real, "/var/tmp".into()] {
+            let (size, sha) = pull.archive("src", 1);
+            let (code, _, err) = pull.unpack(Some(&folder.to_string_lossy()), 1, size, &sha);
+            assert_eq!(code, Some(PACK_REFUSED), "{}: {err}", folder.display());
+            assert!(err.contains("holds pill's own state"), "{}: {err}", folder.display());
+            assert!(names.iter().all(|name| !name.exists()) && !folder.join("ok.txt").exists(), "{}: nothing is made", folder.display());
+        }
     }
 
     /// M2: a name on the way to a file that is there and no folder is

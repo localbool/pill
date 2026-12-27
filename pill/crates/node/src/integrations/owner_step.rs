@@ -1886,7 +1886,7 @@ mod tests {
     use pill_proto::wire::NodeFrame;
 
     #[cfg(unix)]
-    use super::super::{in_line, Clipboard};
+    use super::super::{in_line, tests::run_tmp, Clipboard};
 
     thread_local! {
         /// A test's own idle window for the sessions it starts on its thread.
@@ -1997,7 +1997,7 @@ mod tests {
     async fn a_live_check_needs_the_required_secret_and_sign_in_and_out_never_do() {
         let dir = scratch("required");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\ntouch \"$TMPDIR/ran-$2\"\necho \"ran $*\"\n");
-        let marked = |word: &str| runner.profile_dir("example", "work").unwrap().join("tmp").join(format!("ran-{word}")).exists();
+        let marked = |word: &str| run_tmp(&runner, "example", "work").join(format!("ran-{word}")).exists();
         let needs = |words: &[&str]| {
             let mut run = spec("ex-tool");
             run.argv = words.iter().map(|w| (*w).to_owned()).collect();
@@ -2344,7 +2344,7 @@ sleep "${WAIT:-30}"
         assert_eq!(second.parsed.qr_seq, 2);
         assert!(second.parsed.qr_data.as_deref().unwrap().starts_with("█▄▄▄▄▄█"));
         assert_eq!(second.parsed.qr_data.as_deref().unwrap().lines().count(), 10);
-        let tmp = runner.profile_dir("example", "work").unwrap().join("tmp");
+        let tmp = run_tmp(&runner, "example", "work");
         let mut pid = None;
         for _ in 0..100 {
             if let Some(read) = std::fs::read_to_string(tmp.join("child.pid")).ok().and_then(|text| text.trim().parse::<i32>().ok()) {
@@ -2443,7 +2443,7 @@ sleep "${WAIT:-30}"
         let (removed, other) = (once("work"), once("home"));
         let mut pids = Vec::new();
         for profile in ["work", "home"] {
-            let file = runner.profile_dir("example", profile).unwrap().join("tmp/pid");
+            let file = run_tmp(&runner, "example", profile).join("pid");
             let deadline = Instant::now() + Duration::from_secs(20);
             pids.push(loop {
                 assert!(Instant::now() < deadline, "{profile}: never started");
@@ -2588,7 +2588,7 @@ sleep "${WAIT:-30}"
         assert_eq!(ended.state, OwnerStepSessionState::Expired);
         assert_eq!(ended.parsed.device_code.as_deref(), Some("FDDKGCQAX"), "what was found stays");
         assert!(ended.error.unwrap().contains("timed out"));
-        let pid: i32 = std::fs::read_to_string(runner.profile_dir("example", "work").unwrap().join("tmp/child.pid")).unwrap().trim().parse().unwrap();
+        let pid: i32 = std::fs::read_to_string(run_tmp(&runner, "example", "work").join("child.pid")).unwrap().trim().parse().unwrap();
         assert!(gone(pid).await);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2677,7 +2677,7 @@ sleep "${WAIT:-30}"
         assert!(again.contains("its code already") || again.contains("has ended"), "once: {again}");
         let (ended, text) = poll_until(&runner, &session, |_, _| false).await;
         assert_eq!((ended.state, ended.exit_code, ended.error), (OwnerStepSessionState::Done, Some(0), None), "{text:?}");
-        assert_eq!(std::fs::read_to_string(runner.profile_dir("example", "work").unwrap().join("tmp/got")).unwrap(), PASTED, "the program read it whole");
+        assert_eq!(std::fs::read_to_string(run_tmp(&runner, "example", "work").join("got")).unwrap(), PASTED, "the program read it whole");
         assert!(text.contains(&format!("got {REDACTED}\n")) && text.contains(&format!("escaped {REDACTED}\n")) && text.contains(&format!("half {REDACTED} whole\n")), "{text:?}");
         assert!(!text.contains("AbCd") && !text.contains("1234567890"), "no part of it: {text:?}");
         assert!(text.contains("You are now logged in"));
@@ -2758,7 +2758,7 @@ sleep "${WAIT:-30}"
         let dir = scratch("complete");
         let script = "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > \"$TMPDIR/args\"\necho \"Logged in with $2\"\necho \"at $2\" >&2\n[ \"$1\" = login ] || exit 3\n";
         let runner = runner(&dir, "ex-tool", script);
-        let args = runner.profile_dir("example", "work").unwrap().join("tmp/args");
+        let args = run_tmp(&runner, "example", "work").join("args");
         let complete = |argv: &[&str], code: Option<&str>| {
             let mut run = spec("ex-tool");
             run.argv = argv.iter().map(|w| (*w).to_owned()).collect();

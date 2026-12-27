@@ -26,7 +26,7 @@ use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
     EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
-    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, RunFolder, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
 use pill_proto::wire::{Carries, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult};
@@ -711,6 +711,101 @@ async fn a_local_github_pr_create_reaches_its_own_machine() {
     assert_eq!((answer["exit_code"].as_i64(), answer["stderr"].as_str()), (Some(1), Some(stderr)), "{answer}");
     assert!(answer.get("hint").is_none(), "a run on its own machine is never told its git is blocked: {answer}");
     let _ = &w.hub;
+}
+
+/// Fix Wave L7-A: on its own machine Bruno starts in the thread's folder, or
+/// in the one inside it the call names; a folder that climbs out never leaves
+/// the hub, one a tool is not audited for is refused, and an older machine is
+/// told to update where one was named, else runs as it always has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tool_that_works_on_files_starts_in_its_threads_folder_on_its_own_machine() {
+    let mut features = vec![INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let ran = |order: &IntegrationOrder| NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "ok\n".into(), ..IntegrationRunOutput::default() }) });
+    // The test hub's own few hold none that works on files.
+    let whole = |hub: &mut HubProcess, plugins: &Path, _: &str| {
+        every_bundled(plugins);
+        hub.stop();
+        hub.start_again();
+    };
+    let mut old = World::open_with("integrations-run-folder-old", &features, Runs::LaptopHosts, whole).await;
+    let laptop = old.laptop_id.clone();
+    old.connect("bruno", &laptop, None, "standard");
+    let why = old.refused(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"], "folder": "api" })).await;
+    assert!(why.contains("nothing was run") && why.contains("update pill.dev on that machine"), "{why}");
+    let call = old.call(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"] })).await;
+    let order = tokio::time::timeout(QUICK, old.laptop.until("the laptop's order", order_of)).await.expect("the laptop is asked");
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.run_folder.is_none()), "never sent what it would drop: {:?}", order.op);
+    old.laptop.send(&ran(&order)).await;
+    let answer: Value = serde_json::from_str(&old.result(&call).await.content).unwrap();
+    assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("empty folder")), "{answer}");
+    drop(old);
+
+    features.push(INTEGRATION_RUN_FOLDER_FEATURE);
+    let mut w = World::open_with("integrations-run-folder", &features, Runs::LaptopHosts, whole).await;
+    let laptop = w.laptop_id.clone();
+    w.connect("bruno", &laptop, None, "standard");
+    w.connect("github", &laptop, Some(("Work", "work")), "standard").unwrap();
+    for within in [None, Some("api/users")] {
+        let mut args = json!({ "integration": "bruno", "args": ["run"] });
+        if let Some(within) = within {
+            args["folder"] = json!(within);
+        }
+        let call = w.call(EXEC_TOOL, args).await;
+        let order = tokio::time::timeout(QUICK, w.laptop.until("the laptop's order", order_of)).await.expect("the laptop is asked");
+        let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+        // This thread was given no folder: its machine knows the one it made.
+        assert_eq!((run.proxied, run.run_folder.clone()), (false, Some(RunFolder::Thread { thread: w.thread.clone(), root: None, within: within.map(str::to_owned) })));
+        w.laptop.send(&ran(&order)).await;
+        let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        assert!(answer.get("hint").is_none(), "{answer}");
+    }
+    for (integration, folder, says) in [("bruno", "../other", "`..`"), ("bruno", "/etc", "absolute"), ("github", "api", "full paths")] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": integration, "args": ["pr", "list"], "folder": folder })).await;
+        assert!(why.contains(says), "{integration} {folder}: {why}");
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.laptop.until("an order", order_of)).await.is_err(), "refused before the machine is asked");
+}
+
+/// Fix Wave L7-A: a call from another machine is never given a folder of the
+/// thread's, which is not there: MLflow keeps its store with its profile,
+/// Bruno is told it had none, and Web Browser says why no browser started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE];
+    let mut w = World::open_with("integrations-run-folder-elsewhere", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    for tool in ["mlflow", "bruno", "agent-browser"] {
+        w.connect(tool, &studio, None, "standard");
+    }
+    let call = w.call(EXEC_TOOL, json!({ "integration": "mlflow", "args": ["experiments", "create", "-n", "x"] })).await;
+    let order = w.studio_runs("Created\n").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && run.run_folder == Some(RunFolder::Profile)), "{:?}", order.op);
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer.get("hint").is_none(), "{answer}");
+
+    let call = w.call(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"] })).await;
+    let order = w.studio_runs("").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && run.run_folder.is_none()), "{:?}", order.op);
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("another machine") && hint.contains("`stdin`")), "{answer}");
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"], "folder": "api" })).await;
+    assert!(why.contains("runs on another machine"), "{why}");
+
+    // What it says on macOS past its socket folder, and the first of all.
+    for stderr in ["✗ Daemon process exited during startup with no error output.", "✗ Failed to create socket directory: File exists (os error 17)", "✗ Auto-launch failed: Failed to launch Chrome"] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+        let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+        let ended = IntegrationRunOutput { exit_code: Some(1), stderr: stderr.into(), ..IntegrationRunOutput::default() };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+        let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        assert_eq!((answer["exit_code"].as_i64(), answer["stderr"].as_str()), (Some(1), Some(stderr)), "its own words, as they were");
+        assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("only for threads on its own machine")), "{answer}");
+    }
 }
 
 /// Wave AMN-4: an agent reaching for a cloud through the Layer-2 tools is

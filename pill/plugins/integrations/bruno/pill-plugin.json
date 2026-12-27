@@ -28,6 +28,7 @@
   "runtime": {
     "mode": "cli",
     "command": "bru",
+    "run_folder": "thread",
     "blocked_flags": [
       { "flag": "--sandbox" },
       { "flag": "--no-sandbox" }
@@ -53,6 +54,7 @@
     "capability_tags": ["api", "testing", "http", "collections", "assertions", "reports"],
     "quick_examples": ["bru run --env staging --reporter-json results.json", "bru run requests/users --env local"],
     "safety_notes": [
+      "`bru run` works only at a collection's root (the folder of its bruno.json): it starts in this thread's folder, so pass that one as `folder`.",
       "Collections send real requests: check the environment before running against production.",
       "--sandbox=developer lets collection scripts use Node and the file system; keep the default safe sandbox. Never pass --sandbox or --no-sandbox in any form, including dotted forms (--sandbox.<x>, --no-sandbox.<x>)."
     ]

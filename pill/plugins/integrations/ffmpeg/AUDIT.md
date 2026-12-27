@@ -79,3 +79,7 @@ The runner refuses these flags when a caller passes them, before anything starts
 ## Levels (`runtime.capability_tiers`)
 
 Standard alone. FFmpeg names its outputs positionally (every non-option word after the inputs is a file it writes), and filters write too (`metadata=mode=print:file=`, `psnr=stats_file=`, `signature=filename=`), as do `-report`, `-vstats_file`, `-passlogfile`, `-sdp_file` and `-dump_attachment`. No flag block makes a call write-free, so there is no Read-only level; read media facts with the MediaInfo built-in instead.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `ffmpeg -i in.mp4 -c:v libx264 -c:a aac out.mp4` opened `in.mp4` and `out.mp4`, nothing else there.

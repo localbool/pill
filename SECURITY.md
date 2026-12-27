@@ -685,6 +685,21 @@ Windows it never opens a `\\server` network path. A disk or network share mounte
 drive letter, `/mnt`) is looked at like any other folder where one of those settings, variables or links
 leads to it. No session is read until you import its folder.
 
+## Integrations called on the machine that keeps them
+
+A thread on the machine that keeps an integration runs its program as you would: not held in a
+sandbox, though apart from your own settings (each profile has its own config, data and temporary
+folders, and its own `HOME` on Linux). It starts in an empty folder, as a program reads what it finds
+where it starts. Two things of the machine's own are given to a few Pill has checked:
+
+- **The thread's folder.** The tools that work on files (Bruno, FFmpeg, MediaInfo, MLflow, Pandoc,
+  pdfcpu, qpdf, samtools, Tesseract, Typst) start in the thread's own folder, or in one inside it that
+  the call names. The machine follows its links and refuses one that leads anywhere else, or into the
+  folder Pill keeps integrations in. A thread that only reads is never given it, and a plugin you add
+  yourself cannot ask for it.
+- **Your kubeconfig.** On Linux, `kubectl` and Helm read the one `KUBECONFIG` names where the node has
+  it, else `~/.kube/config`; on macOS, `~/.kube/config`, as `HOME` is yours there. No other integration is told of it, and no manifest can ask.
+
 ## Integrations called from another machine
 
 An integration a machine keeps (a CLI signed in on it) may be called by a thread on another machine
@@ -692,9 +707,12 @@ or in a cloud sandbox, when its manifest or your switch on its connection allows
 that keeps it runs every such call held in its OS's own sandbox, and refuses it outright where it
 cannot hold it there (it never runs one unconfined, and the hub says which machines can).
 
-- **Its files.** It runs in an empty folder made for that call alone, writes only that folder and
-  its profile's, and reads none of pill's data, your home folder or other volumes. No word of the
-  caller's may name a path outside its folder.
+- **Its files.** It runs in an empty folder made for that call alone (MLflow, which keeps its store
+  where it starts, in one its profile keeps), writes only that folder, its profile's and a private
+  temporary one, and reads none of pill's data, your home folder or other volumes. The temporary
+  one (in `/var/tmp/pill-<your user id>`, yours alone) is never the one this machine's own runs of
+  the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
+  list, read, search or change anything in it, and no sandbox job takes it or writes there. No word of the caller's may name a path outside its folder.
 - **Its network.** It reaches only the hosts its manifest names (`permissions.network`) and the
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes

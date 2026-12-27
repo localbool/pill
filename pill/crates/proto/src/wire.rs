@@ -212,6 +212,11 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// ([`crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]). A node
 /// without it is never sent one: an older node would drop the ask and, on
 /// macOS, run the tool in its owner's own home.
+/// `integration_run_folder`: the node starts a run in the folder it names,
+/// the calling thread's own or one its profile keeps
+/// ([`crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]). A node
+/// without it is never sent one: an older node would run the tool in its
+/// throwaway folder.
 /// `integration_oauth_device`: the node signs a profile in, and out, with
 /// OAuth's device grant itself and keeps the token there
 /// ([`crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]). A node
@@ -362,6 +367,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     OAUTH_CALLBACK_DELIVER_FEATURE,
     OAUTH_CALLBACK_ACK_FEATURE,
     crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
+    crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
 ];
 

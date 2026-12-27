@@ -41,6 +41,7 @@
   "runtime": {
     "mode": "cli",
     "command": "typst",
+    "run_folder": "thread",
     "blocked_subcommands": [["update"], ["watch"], ["w"]],
     "os_support": ["macos", "linux", "windows"],
     "capability_tiers": ["read_only", "standard"],

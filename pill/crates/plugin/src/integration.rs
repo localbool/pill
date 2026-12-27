@@ -535,14 +535,11 @@ pub fn profile_relative_path(path: &str) -> Result<(), String> {
     pill_proto::integrations_exec::profile_subdir_check(path)
 }
 
-/// The names a profile's folder keeps for itself, never a seed file's.
-const PROFILE_OWN_NAMES: &[&str] = &["secrets.json", "config", "data", "cache", "state", "tmp", "run", "home", "tokens"];
-
 /// A seed file's path: [`profile_relative_path`], and never the profile's
-/// own secrets or one of its folders.
+/// own secrets or one of its folders, by the hosting node's own list.
 fn seed_path(path: &str) -> Result<(), String> {
     profile_relative_path(path)?;
-    if PROFILE_OWN_NAMES.iter().any(|own| path.eq_ignore_ascii_case(own)) {
+    if pill_proto::integrations_exec::PROFILE_OWN_NAMES.iter().any(|own| path.eq_ignore_ascii_case(own)) {
         return Err("it is one of the profile's own files or folders".into());
     }
     Ok(())
@@ -1499,6 +1496,27 @@ fn url_host(url: &str) -> String {
     host.to_ascii_lowercase()
 }
 
+/// Where an agent's run of a `cli` starts (`runtime.run_folder`), in place of
+/// an empty folder made for it alone. A program reads what it finds where it
+/// starts (`.env`, a config file, a plugin), so only a tool audited to run
+/// nothing and send nothing on such a file's word names one. But for a tool
+/// whose whole work is to do what those files say, asked for by name: Bruno
+/// sends the requests of the collection it is started in, their scripts held
+/// in its safe sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunFolderRule {
+    /// The calling thread's own folder, or the one in it the call names
+    /// (`integration_exec`'s `folder`), on the thread's own machine. A call
+    /// from elsewhere, and a thread with no folder it may write, start in an
+    /// empty folder as ever.
+    Thread,
+    /// [`Self::Thread`], and a call from elsewhere starts in a folder its
+    /// profile keeps, for a tool whose own store is where it starts (MLflow's
+    /// `mlflow.db`): never lost with a throwaway one.
+    ThreadOrProfile,
+}
+
 /// How an integration's program runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1698,6 +1716,12 @@ pub struct IntegrationRuntime {
     /// `stdin` and `redact` scan or scrub it). See [`Self::allow_read_only_stdin`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_read_only_stdin: Option<bool>,
+    /// Where an agent's run starts, for a tool that works on the files
+    /// beside it ([`RunFolderRule`]): for a `cli` alone, an audited built-in
+    /// Pill ships ([`RUN_FOLDER_BUILT_IN_ONLY`]). Left out: an empty folder of
+    /// its own, removed as it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_folder: Option<RunFolderRule>,
     /// Per level, the flags and variables pill pins on a run at that level
     /// (`{"read_only": {"env": {"WACLI_READONLY": "1"}}}` for wacli,
     /// `{"read_only": {"args": ["--mode=read"]}}` for a tool whose switch
@@ -4307,6 +4331,9 @@ pub struct AgentManagedNodeHint {
     pub teardown_command: Option<String>,
 }
 
+/// Why a manifest that is no audited built-in may not name where it starts.
+pub const RUN_FOLDER_BUILT_IN_ONLY: &str = "runtime.run_folder is only for audited built-in packages Pill ships: a custom manifest's program starts in an empty folder, and is given full paths";
+
 /// Why a manifest that is no audited built-in may not name address ranges.
 pub const NETWORK_CIDRS_BUILT_IN_ONLY: &str = "permissions.network_cidrs is only for audited built-in packages Pill ships: a custom manifest names its hosts in permissions.network";
 
@@ -5892,6 +5919,11 @@ impl IntegrationManifest {
         if !self.permissions.network_cidrs.is_empty() && !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
             wrong.push(NETWORK_CIDRS_BUILT_IN_ONLY.into());
         }
+        // What a tool finds where it starts may steer it: only one Pill has
+        // audited starts among a thread's own files.
+        if self.runtime.run_folder.is_some() && !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
+            wrong.push(RUN_FOLDER_BUILT_IN_ONLY.into());
+        }
         check_cidrs(&self.permissions.network_cidrs, &mut wrong);
         unique("permissions.os_permissions", &self.permissions.os_permissions, &mut wrong);
         check_public_webhook(self.permissions.public_webhook, &mut wrong);
@@ -6077,6 +6109,7 @@ impl IntegrationManifest {
                     ("block_bare_env_vars", runtime.block_bare_env_vars.is_some()),
                     ("block_coder_paths", runtime.block_coder_paths.is_some()),
                     ("output_redaction", runtime.output_redaction.is_some()),
+                    ("run_folder", runtime.run_folder.is_some()),
                 ] {
                     if present {
                         wrong.push(format!("runtime.{field} is for a local program: a remote_mcp integration runs none"));
@@ -6172,6 +6205,10 @@ impl IntegrationManifest {
             } else if allowed && !runtime.capability_tiers.is_empty() && !runtime.capability_tiers.contains(&CapabilityTier::ReadOnly) {
                 wrong.push("runtime.allow_read_only_stdin lets a read_only call pipe stdin, and runtime.capability_tiers does not offer read_only: leave it out".into());
             }
+        }
+        // Refused for a remote server above, with its other program fields.
+        if runtime.run_folder.is_some() && runtime.mode == RuntimeMode::StdioMcp {
+            wrong.push("runtime.run_folder is for runtime.mode cli alone: an MCP server is no thread's own, and starts in no thread's folder".into());
         }
         if !runtime.exec_helpers.is_empty() {
             if runtime.mode != RuntimeMode::Cli {

@@ -80,3 +80,7 @@ variables such as `debug_file` choose where Tesseract writes its own logs.
 ## Profiles
 
 `multi_profile: false`, `isolation: xdg_env`: Tesseract keeps no account and no settings of its own.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `tesseract r.png out` opened `r.png` and `out.txt`, nothing else there.
