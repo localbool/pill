@@ -237,10 +237,11 @@ fn his_answer_to_the_worker_of_a_routines_item_is_never_the_routines_turn() {
 }
 
 /// Answered while the worker's turn on the run's word still runs, his answer
-/// is steered into it: that turn is the run's to its end and takes none of
-/// his word, and no line of the run's is left for a turn after.
+/// waits it out: that turn is the run's to its end and takes none of his
+/// word, no line of the run's is left for a turn after, and the next turn is
+/// his, on his word.
 #[test]
-fn his_answer_steered_into_the_routines_turn_never_frees_it() {
+fn his_answer_waits_out_the_routines_turn_and_never_frees_it() {
     for alone in [false, true] {
         let mut lab = lab();
         let (item, worker) = lab.worked_on("Send the invites");
@@ -248,10 +249,16 @@ fn his_answer_steered_into_the_routines_turn_never_frees_it() {
         waits_on_answers(&mut lab.w, &worker, &item, &[&ask], alone);
 
         let answered = says_yes(&mut lab.w, &ask, Asked::Choice);
-        assert!(events_of(&answered.events, EventKind::ThreadSteered).iter().any(|e| e.row.id == worker.as_str()), "alone {alone}: {:?}", answered.events);
-        assert!(told(&lab.w, &worker).is_empty() && lab.said_resolved().is_empty(), "alone {alone}: {:?}", row(&lab.w, &worker).queued);
+        assert!(events_of(&answered.events, EventKind::ThreadSteered).is_empty(), "alone {alone}: {:?}", answered.events);
+        let waiting = told(&lab.w, &worker);
+        assert_eq!(waiting.len(), 1, "alone {alone}: told once: {waiting:?}");
+        is_his_word(&waiting[0]);
+        assert!(lab.said_resolved().is_empty(), "alone {alone}: {:?}", lab.said_resolved());
         let running = row(&lab.w, &worker);
         assert_eq!((running.turn_routine.as_ref(), running.directed_by.as_ref()), (Some(&lab.routine), None), "alone {alone}: the run's turn still");
+        ends(&mut lab.w, &worker);
+        let running = turns(&mut lab.w, &worker);
+        assert_eq!((running.turn_routine.as_ref(), running.directed_by.is_some()), (None, true), "alone {alone}: the next is his");
     }
 }
 
@@ -796,6 +803,46 @@ fn what_follows_an_undone_answer_never_waits_ahead_of_the_word_it_was_undone() {
                 assert_eq!(queued[2].directed_by.is_some(), his_ahead && !dismissed, "{case}: his word goes with his answer alone");
             }
         }
+    }
+}
+
+/// The same while a turn of nobody's run still runs: that his answer was
+/// taken back on a routine's run waits that turn out, and his new answer
+/// waits after it, never steered in ahead of it, so what stands is what the
+/// thread hears last. His answer to another ask, given between, goes into the
+/// turn at once.
+#[test]
+fn an_answer_given_anew_is_never_steered_ahead_of_the_word_the_last_was_undone() {
+    let mut lab = lab();
+    let (thread, ask) = lab.asked_by(Asker::Discussion, json!([Asked::Choice.part()]));
+    let bus = asks_of(&mut lab.w, &thread, "Book the bus?", json!([Asked::Choice.part()]));
+    let (assistant, brief) = lab.assistant_on_a_run();
+    says_yes(&mut lab.w, &ask, Asked::Choice);
+    turns(&mut lab.w, &thread);
+    let running = row(&lab.w, &thread);
+    assert_eq!((running.state, running.turn_routine, running.queued.len()), (ThreadState::Running, None, 0), "the premise: a clean turn took the answer");
+    let steered = |applied: &Applied| events_of(&applied.events, EventKind::ThreadSteered).iter().any(|e| e.row.id == thread.as_str());
+
+    let back = takes_back(&mut lab.w, &assistant, &ask);
+    assert!(!steered(&back), "{:?}", back.events);
+    let other = says_yes(&mut lab.w, &bus, Asked::Choice);
+    assert!(steered(&other), "nothing of that ask waits: {:?}", other.events);
+    let anew = says_yes(&mut lab.w, &ask, Asked::Choice);
+    assert!(!steered(&anew), "{:?}", anew.events);
+
+    let now = row(&lab.w, &thread);
+    assert_eq!((now.state, now.turn_routine), (ThreadState::Running, None), "the turn is nobody's still");
+    let queued = now.queued;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    assert!(queued[0].text.contains(BACK) && !tells_answer(&queued[0]), "{}", queued[0].text);
+    assert_eq!((queued[0].from_routine.as_ref(), &queued[0].directed_by), (Some(&brief), &None));
+    assert!(tells_answer(&queued[1]) && !queued[1].text.contains(BACK), "{}", queued[1].text);
+    is_his_word(&queued[1]);
+    ends(&mut lab.w, &thread);
+    for (routine, his) in [(Some(&brief), false), (None, true)] {
+        let running = turns(&mut lab.w, &thread);
+        assert_eq!((running.turn_routine.as_ref(), running.directed_by.is_some()), (routine, his));
+        ends(&mut lab.w, &thread);
     }
 }
 

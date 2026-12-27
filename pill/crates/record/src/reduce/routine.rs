@@ -2278,11 +2278,13 @@ fn on_a_routines_turn(ctx: &Ctx, thread: &ThreadId, seq: u64) -> R<bool> {
 
 /// Whether a routine's mark came into `thread`'s turn that started at
 /// event `since` by event `seq`: a steer, or a peer's question or answer
-/// put into it (each marked only when it went into the turn).
+/// put into it (each marked only when it went into the turn), or a queued
+/// answer a wait of it read, in the turn or after it (`hub.peer_observed`,
+/// `read_by_wait`).
 fn turn_tainted_since(ctx: &Ctx, thread: &ThreadId, since: i64, seq: u64) -> R<bool> {
     let into: Vec<String> = ctx
         .conn
-        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?, ?) AND seq > ? AND seq <= ?")?
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ?")?
         .query_map(
             rusqlite::params![
                 RowKind::Thread.as_str(),
@@ -2291,6 +2293,7 @@ fn turn_tainted_since(ctx: &Ctx, thread: &ThreadId, since: i64, seq: u64) -> R<b
                 EventKind::ThreadPeerAsked.as_str(),
                 EventKind::ThreadPeerAnswered.as_str(),
                 EventKind::ThreadPeerUnanswered.as_str(),
+                EventKind::ThreadQueuedCancelled.as_str(),
                 since,
                 seq as i64
             ],
@@ -2359,7 +2362,7 @@ fn thread_permanent_routine(ctx: &Ctx, thread: &ThreadId) -> R<Option<RoutineId>
 fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) -> R<Option<RoutineId>> {
     let into: Vec<String> = ctx
         .conn
-        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?, ?) AND seq > ? AND seq <= ? ORDER BY seq DESC")?
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ? ORDER BY seq DESC")?
         .query_map(
             rusqlite::params![
                 RowKind::Thread.as_str(),
@@ -2368,6 +2371,7 @@ fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) 
                 EventKind::ThreadPeerAsked.as_str(),
                 EventKind::ThreadPeerAnswered.as_str(),
                 EventKind::ThreadPeerUnanswered.as_str(),
+                EventKind::ThreadQueuedCancelled.as_str(),
                 since.unwrap_or(0),
                 seq as i64
             ],

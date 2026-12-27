@@ -645,26 +645,11 @@ pub(crate) fn standing_for(
     thing: Option<&ThingId>,
     now: Millis,
 ) -> R<Vec<Covered>> {
-    let Some(thread) = ctx::get::<Thread>(conn, thread.as_str())? else {
-        return Ok(Vec::new());
-    };
-    // A project-less helper reads as the project it works for
-    // ([`thread_rule_scope`]), so a sealed project's standing approval
-    // covers its helpers. A thread across the wall is covered by none, the
-    // workspace's included.
-    let project = match thread_rule_scope(conn, &thread)? {
-        ThreadRuleScope::Straddles => return Ok(Vec::new()),
-        ThreadRuleScope::Project(project) => Some(project),
-        ThreadRuleScope::Workspace => None,
-    };
     let mut covered = Vec::new();
-    for rule in ctx::list::<Rule>(conn, "state = 'active'", &[])? {
+    for rule in standing_in_scope(conn, thread, gate)? {
         let Some(standing) = rule.standing() else {
             continue;
         };
-        if standing.gate != gate || !rule_in_scope(&rule, thread.role.as_ref(), project.as_ref()) {
-            continue;
-        }
         if let Covers::Yes { inside_gap, .. } = standing_covers(conn, &rule, standing, thing, now)?
         {
             covered.push(Covered { rule, inside_gap });
@@ -677,6 +662,26 @@ pub(crate) fn standing_for(
             .then_with(|| a.rule.id.cmp(&b.rule.id))
     });
     Ok(covered)
+}
+
+/// The active standing rules a thread's action under this gate is read by
+/// ([`standing_for`]), whether or not their limits let one more run now.
+pub(crate) fn standing_in_scope(conn: &Connection, thread: &ThreadId, gate: &str) -> R<Vec<Rule>> {
+    let Some(thread) = ctx::get::<Thread>(conn, thread.as_str())? else {
+        return Ok(Vec::new());
+    };
+    // A project-less helper reads as the project it works for
+    // ([`thread_rule_scope`]), so a sealed project's standing approval
+    // covers its helpers. A thread across the wall is covered by none, the
+    // workspace's included.
+    let project = match thread_rule_scope(conn, &thread)? {
+        ThreadRuleScope::Straddles => return Ok(Vec::new()),
+        ThreadRuleScope::Project(project) => Some(project),
+        ThreadRuleScope::Workspace => None,
+    };
+    let mut rules = ctx::list::<Rule>(conn, "state = 'active'", &[])?;
+    rules.retain(|rule| rule.standing().is_some_and(|standing| standing.gate == gate) && rule_in_scope(rule, thread.role.as_ref(), project.as_ref()));
+    Ok(rules)
 }
 
 // ------------------------------------------------------------------- behind

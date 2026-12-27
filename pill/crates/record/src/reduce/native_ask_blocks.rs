@@ -282,10 +282,22 @@ pub(crate) fn wiki_write(page: &WikiPage, a: &WikiWrite) -> Vec<ReviewBlock> {
     fit(facts("", rows).into_iter().chain(body))
 }
 
-/// A command a thread runs, word for word, where (the machine a remote
-/// command runs on, by name) and in which folder.
-pub(crate) fn job(command: &str, sandbox: &[String], place: Option<&str>, folder: Option<&str>) -> Vec<ReviewBlock> {
+/// A reason as a sentence of its own: its first letter a capital, no full
+/// stop, as a fact's value reads.
+fn sentence(why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    let mut chars = why.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// A command a thread runs, word for word, why it is asked (`why`, where
+/// the record says), where (the machine a remote command runs on, by name)
+/// and in which folder.
+pub(crate) fn job(command: &str, sandbox: &[String], place: Option<&str>, folder: Option<&str>, why: Option<&str>) -> Vec<ReviewBlock> {
     let mut rows = Vec::new();
+    if let Some(why) = why {
+        rows.push(("Why", sentence(why)));
+    }
     if !sandbox.iter().any(|line| line.starts_with("Runs in")) {
         rows.push(("Where", place.map_or_else(|| "Where this thread runs".to_owned(), str::to_owned)));
     }
@@ -336,15 +348,15 @@ pub(crate) fn connection_code(command: &Command) -> Vec<ReviewBlock> {
 }
 
 /// A setting a thread asks to change: its fields as facts with what each
-/// was, long text as a diff; the code a connection runs, and a command,
-/// as they are.
-pub(crate) fn setting(command: &Command, shown: &Shown, sandbox: &[String], place: Option<&str>, folder: Option<&str>) -> Vec<ReviewBlock> {
+/// was, long text as a diff; the code a connection runs, and a command
+/// with why it is asked (`job_why`), as they are.
+pub(crate) fn setting(command: &Command, shown: &Shown, sandbox: &[String], place: Option<&str>, folder: Option<&str>, job_why: Option<&str>) -> Vec<ReviewBlock> {
     let fields = match shown {
         Shown::Rows { before, after } => change_rows(before, after),
         Shown::Text { before, after } => change_text(before, after),
     };
     match command {
-        Command::JobStart(a) => job(&a.command, sandbox, place, folder),
+        Command::JobStart(a) => job(&a.command, sandbox, place, folder, job_why),
         Command::ConnectionMake(_) | Command::ConnectionUpdate(_) => fit(connection_code(command).into_iter().chain(fields)),
         _ => fit(fields),
     }
@@ -578,12 +590,16 @@ mod tests {
         let edit = outside("iMessage", "Maya", "See you at 6", "", "Its old words were seen already; the new ones replace them.", Some("msg-41"));
         assert!(matches!(&edit[0], ReviewBlock::Meta(m) if m.items.iter().any(|i| i.label == "Message" && i.value == "msg-41")));
         assert_eq!(backend_words(&ConnectionBackend::Cli { program: "gh".into(), health_cmd: Vec::new(), skill: None }), "The gh command line");
-        let job_blocks = job("ls", &[], Some("The studio machine"), None);
+        let job_blocks = job("ls", &[], Some("The studio machine"), None, None);
         assert!(matches!(&job_blocks[0], ReviewBlock::Code(c) if c.text == "ls"));
         assert!(matches!(&job_blocks[1], ReviewBlock::Meta(m) if m.items[0].value == "The studio machine" && m.items.len() == 1));
         // A remote command: its machine by name, and its folder.
-        let remote = job("git status", &[], Some("MacBook Pro"), Some("~/code/web"));
+        let remote = job("git status", &[], Some("MacBook Pro"), Some("~/code/web"), None);
         assert!(matches!(&remote[1], ReviewBlock::Meta(m) if m.items.iter().map(|i| (i.label.as_str(), i.value.as_str())).eq([("Where", "MacBook Pro"), ("Folder", "~/code/web")])));
+        // Asked first: why, as a sentence, before where it runs.
+        let asked = job("git status", &[], Some("MacBook Pro"), Some("~/code/web"), Some("this command is given secrets, so each run requires approval."));
+        assert!(matches!(&asked[0], ReviewBlock::Code(c) if c.title == "The command" && c.path == "command.sh" && c.text == "git status"));
+        assert!(matches!(&asked[1], ReviewBlock::Meta(m) if m.items.iter().map(|i| (i.label.as_str(), i.value.as_str())).eq([("Why", "This command is given secrets, so each run requires approval"), ("Where", "MacBook Pro"), ("Folder", "~/code/web")])));
     }
 
     /// A proposed project shows itself and its team, and nothing else: its

@@ -2250,14 +2250,14 @@ async fn his_word_opens_a_public_card(case: &str) {
             assert!(row(home.clone()).await.directed_by.is_none(), "the premise: it let go");
         }
         "routine" => {
-            // A run steers through the thread it opened, which asks a peer.
+            // A run steers through the thread it opened.
             let does = json!({ "kind": "turn", "text": "Post the summary", "to": { "kind": "same_thread" } });
             let made = apply(&s.hub, member.clone(), "routine.create", json!({ "scope": { "kind": "project", "project": atlas }, "name": "Morning post", "when": { "kind": "manual" }, "does": does })).await;
             let routine: RoutineId = created(&made).parse().unwrap();
             apply(&s.hub, member.clone(), "routine.run_now", json!({ "routine": routine })).await;
             let threads = s.hub.record.read(move |store| store.all::<Thread>()).await.unwrap();
             let its = threads.into_iter().find(|t| matches!(&t.origin, ThreadOrigin::Routine { routine: of, .. } if *of == routine)).expect("the thread its run opened").id;
-            apply(&s.hub, Actor::Thread { thread: its }, "thread.ask_peer", json!({ "thread": home, "text": "Can you share the summary too?" })).await;
+            apply(&s.hub, Actor::Thread { thread: its }, "thread.steer", json!({ "thread": home, "text": "Share the summary too." })).await;
             assert_eq!(row(home.clone()).await.turn_routine, Some(routine), "the premise: steered by its run");
         }
         "peer" => {

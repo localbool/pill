@@ -6317,11 +6317,12 @@ pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
 
-/// Why a thread's sandbox job was asked first, and of whom, as the record
-/// kept it with the ask (`setting.asked`'s `why`): said in the answer, so
-/// the thread can start it again another way instead of waiting. None for a
-/// job that started, an ask that is held or not open (it reaches nobody),
-/// or one with no reason kept (a job in no sandbox).
+/// Why a thread's job (in a sandbox, on another machine or on its own) was
+/// asked first, and of whom, as the record kept it with the ask
+/// (`setting.asked`'s `why`): said in the answer, so the thread can start
+/// it again another way instead of waiting. None for a job that started, an
+/// ask that is held or not open (it reaches nobody), or one with no reason
+/// kept.
 fn job_asked_note(tool: &str, applied: &pill_proto::Applied) -> Option<String> {
     let pill_proto::Output::Raised { ask } = &applied.output else { return None };
     if tool != "job_start" || ask.state != AskState::Open || ask.held.is_some() {
@@ -15406,6 +15407,66 @@ mod tests {
             }
         };
         tokio::time::timeout(Duration::from_secs(10), settled).await.expect("let go as it settles");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Invariant 9: a routine's answer the record will not let go (its asker
+    /// at rest, nothing of it running to carry the run's mark) is never
+    /// answered to a wait or a cancel: each says the question as it stands,
+    /// and the answer stays queued, marked, for a turn of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_routines_answer_no_turn_can_carry_is_never_told_to_a_wait() {
+        use pill_proto::command::ThreadAnswerPeer;
+        use pill_proto::{Command, Envelope, Output};
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-routine-answer-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let send = async |name: &str, args: Value| hub.way.send(me.clone(), None, name, args, vec![]).await.unwrap_or_else(|why| panic!("`{name}`: {why:?}")).output;
+        let created = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let (ops, held) = (created(send("project.create", json!({ "name": "Ops" })).await), created(send("project.create", json!({ "name": "Held" })).await));
+        let does = json!({ "kind": "turn", "text": "Post the summary", "to": { "kind": "same_thread" } });
+        let routine = created(send("routine.create", json!({ "scope": { "kind": "project", "project": ops }, "name": "Morning post", "when": { "kind": "manual" }, "does": does })).await);
+        send("routine.run_now", json!({ "routine": routine })).await;
+        let threads = hub.record.read(|store| store.all::<pill_proto::Thread>()).await.unwrap();
+        let run = threads.into_iter().find(|t| matches!(t.origin, pill_proto::ThreadOrigin::Routine { .. })).expect("the thread its run opened").id;
+        let asker = ThreadId::parse(&created(send("thread.create", json!({ "project": held, "title": "By hand" })).await)).unwrap();
+        let (asked, error) = hub.tools.run_for_socket(&asker, false, "thread.ask_peer", json!({ "thread": run, "text": "Which port?" }), "c1".into()).await;
+        assert_eq!(error, None);
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        let question = asked["output"]["question"].as_str().expect("the question's id").to_owned();
+        // Its project held, no turn takes the answer.
+        send("project.pause", json!({ "project": held, "reason": "Held for a while" })).await;
+        let answer = Command::ThreadAnswerPeer(ThreadAnswerPeer { question: question.clone(), text: "8443".into() });
+        hub.record.apply(Envelope::new("routine-answers", Actor::Thread { thread: run }, answer)).await.unwrap();
+        let watch = hub.tools.peer_waits().watch_op(&asker, &question);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !watch.settled() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the runner hears of it");
+        for (tool, status) in [(crate::ops::WAIT, "still_running"), (crate::ops::CANCEL, "settling")] {
+            let (said, error) = hub.tools.ops.call(&asker, tool, tool, &AssistantCaller::Work, &json!({ "id": asked["op"] })).await;
+            assert_eq!(error, None, "{tool}");
+            assert!(!said.contains("8443"), "{tool}: {said}");
+            assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["status"], status, "{tool}: {said}");
+        }
+        let of = asker.clone();
+        let row = hub.record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.unwrap().unwrap();
+        let marks: Vec<_> = row.queued.iter().filter(|m| m.id.starts_with("peer-answer:")).map(|m| m.from_routine.as_ref().map(|r| r.to_string())).collect();
+        assert_eq!(marks, [Some(routine)], "still queued, still marked");
+        assert_ne!(row.state, pill_proto::ThreadState::Running, "the premise: no turn of it ran");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

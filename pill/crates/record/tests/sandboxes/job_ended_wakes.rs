@@ -854,6 +854,52 @@ fn a_routines_job_end_is_told_as_that_routines_run() {
     assert_eq!(msgs[0].from_routine.as_ref(), Some(&maker), "the routine's run's own");
 }
 
+/// Invariant 9: a routine's run's job's end never joins a clean
+/// `job-ended:` message, nor takes the member's word off it: each waits as
+/// its own, and later ends join the one of their kind.
+#[test]
+fn a_routines_job_end_waits_beside_a_clean_one_that_keeps_the_members_word() {
+    let mut w = World::new();
+    let (p, worker) = project(&mut w, "Web");
+    let maker: RoutineId = made(&w.ok(
+        w.member(),
+        Command::RoutineCreate(RoutineCreate {
+            id: None,
+            scope: Scope::Project { project: p.clone() },
+            name: "Maker".into(),
+            note: String::new(),
+            reads: None,
+            when: RoutineWhen::Manual,
+            does: RoutineDoes::Turn { text: "Build it.".into(), thread: None, role: None, to: RoutineTarget::SameThread, model: None, harness: None, effort: None, speed: None },
+            settings: RoutineSettings::default(),
+            gate: None,
+        }),
+    ));
+    w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: maker.clone() }));
+    let run = w.store.all::<Thread>().unwrap().into_iter().find(|t| matches!(&t.origin, ThreadOrigin::Routine { routine, .. } if routine == &maker)).expect("its thread").id;
+    let text = |thread: &ThreadId, text: &str| ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None };
+    // Two jobs on the member's word, then two once the run steered the turn.
+    w.ok(w.member(), Command::ThreadSend(text(&worker, "Run the suites")));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let head = thread_row(&w, &worker).queued[0].id.clone();
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: worker.clone(), message: head })).unwrap();
+    let his = [own_job(&mut w, &worker, None), own_job(&mut w, &worker, None)];
+    assert!(his.iter().all(|id| job(&w, id).directed_by.is_some() && job(&w, id).from_routine.is_none()), "the premise: on his word");
+    w.ok(World::agent(&run), Command::ThreadSteer(text(&worker, "And the lints")));
+    let runs = [own_job(&mut w, &worker, None), own_job(&mut w, &worker, None)];
+    assert!(runs.iter().all(|id| job(&w, id).from_routine.as_ref() == Some(&maker)), "the premise: the run's");
+
+    for id in [&his[0], &runs[0], &his[1], &runs[1]] {
+        ends(&mut w, id, JobState::Done, Some(0), None, 0, None);
+    }
+    let msgs = ended_msgs(&w, &worker);
+    let jobs = |m: &QueuedMessage| m.job_ended.iter().map(|e| e.job.clone()).collect::<Vec<_>>();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert_eq!((jobs(&msgs[0]), &msgs[0].from_routine), (his.to_vec(), &None));
+    assert!(msgs[0].directed_by.is_some(), "his word stays on his: {:?}", msgs[0]);
+    assert_eq!((jobs(&msgs[1]), msgs[1].from_routine.as_ref(), &msgs[1].directed_by), (runs.to_vec(), Some(&maker), &None));
+}
+
 // ------------------------------------------------------- who stopped it
 
 /// The stopper's words a `JobEnded` event of the job carries, if any.

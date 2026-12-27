@@ -42,6 +42,12 @@
 //!     of it once a sealed wall is between them, and
 //! 16. nor is one that ended before the wall, to a wait on several under
 //!     way as it went up.
+//! 17. A routine's answer to a clean turn that asked and runs on is queued,
+//!     not steered: a wait of that turn over it and a job (`any`) is back
+//!     with it at once, and the turn is the run's from there.
+//! 18. Read from the asker's transcript, the hub keeping its outcome no
+//!     more, such an answer marks the turn the same, to `op_wait` and to
+//!     `op_cancel`.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -929,4 +935,173 @@ async fn an_op_wait_says_why_the_thread_asked_could_not_start() {
     let taking = o.call(&asker, "op_wait", json!({ "id": op })).await;
     let said = o.answer_of(&taking, QUICK).await;
     assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("8443")), "{said}");
+}
+
+/// A hub in this process with one node, where a routine's run's thread is
+/// asked by `asker`, a person's, each on a turn of its own.
+struct Asked {
+    _scratch: Scratch,
+    hub: pill_hub::Hub,
+    member: Client,
+    node: Node,
+    asker: ThreadId,
+    run: ThreadId,
+    routine: String,
+    seq: u64,
+    calls: usize,
+}
+
+impl Asked {
+    async fn open(name: &str) -> Asked {
+        use pill_hub::{Config, Hub, ManualClock};
+        const NODE_KEY: &str = "the-key-this-node-was-given";
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = std::sync::Arc::new(ManualClock::at(now_ms()));
+        let config = Config::at(&data);
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock).await.unwrap();
+        let node_id: pill_proto::NodeId = pill_proto::IdGen::new().id(1);
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(NODE_KEY) }));
+        member.harness("a-harness");
+        let (stand, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+        let mut node = Node { stand, held: Vec::new() };
+        let (ops, _) = member.project_with("Ops", json!({ "harness": "a-harness" }));
+        let does = json!({ "kind": "turn", "text": "Post the summary", "to": { "kind": "same_thread" } });
+        let routine = member.created("routine.create", json!({ "scope": { "kind": "project", "project": ops }, "name": "Morning post", "when": { "kind": "manual" }, "does": does }));
+        member.done("routine.run_now", json!({ "routine": routine }));
+        let threads = hub.record.read(move |store| store.all::<pill_proto::Thread>()).await.unwrap();
+        let run = threads.into_iter().find(|t| matches!(&t.origin, pill_proto::ThreadOrigin::Routine { .. })).expect("the thread its run opened").id;
+        // Outside projects, the owner's own: it asks a project's Hive directly.
+        let asker = thread_id(&member.created("thread.create", json!({ "title": "By hand", "harness": "a-harness" })));
+        member.done("thread.send", json!({ "thread": asker, "text": "Plan the release" }));
+        for thread in [&run, &asker] {
+            let turn = node.turn_of(thread).await;
+            node.stand.applied(&turn.id).await;
+            node.stand.send(&NodeFrame::Entry(mark_piece(thread, 1, started()))).await;
+            node.take("the start, acknowledged", QUICK, |frame| acked(frame, thread, 1)).await;
+        }
+        let asked = Asked { _scratch: scratch, hub, member, node, asker, run, routine, seq: 1, calls: 0 };
+        let row = asked.row().await;
+        assert!(row.state == pill_proto::ThreadState::Running && row.turn_routine.is_none(), "the premise: a clean turn: {row:?}");
+        asked
+    }
+
+    async fn row(&self) -> pill_proto::Thread {
+        let asker = self.asker.clone();
+        self.hub.record.read(move |store| store.find::<pill_proto::Thread>(asker.as_str())).await.unwrap().unwrap()
+    }
+
+    async fn call(&mut self, tool: &str, arguments: Value) -> String {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        self.node.stand.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.clone(), thread: self.asker.clone(), tool: tool.into(), arguments, at: now_ms() })).await;
+        call
+    }
+
+    async fn said(&mut self, call: &str) -> Value {
+        let result = self.node.result_of(call, QUICK).await;
+        assert_eq!(result.error, None, "{call} failed");
+        serde_json::from_str(&result.content).expect("a tool's answer is JSON")
+    }
+
+    /// The asker asks, not blocking: the question's id.
+    async fn ask(&mut self, text: &str) -> String {
+        let call = self.call("thread_ask_peer", json!({ "thread": self.run, "text": text })).await;
+        self.said(&call).await["output"]["question"].as_str().expect("the question's id").to_owned()
+    }
+
+    /// The run's thread answers.
+    async fn answers(&self, question: &str, text: &str) {
+        use pill_proto::command::{Command, ThreadAnswerPeer};
+        let answer = Command::ThreadAnswerPeer(ThreadAnswerPeer { question: question.into(), text: text.into() });
+        self.hub.record.apply(pill_proto::Envelope::new(format!("answer-{question}"), pill_proto::Actor::Thread { thread: self.run.clone() }, answer)).await.unwrap();
+    }
+
+    /// The answer waits, marked, and the turn that asked is clean still.
+    async fn waits_marked(&self) {
+        let row = self.row().await;
+        assert_eq!(row.turn_routine, None, "the turn runs on clean");
+        let marks: Vec<_> = row.queued.iter().filter(|m| m.id.starts_with("peer-answer:")).map(|m| m.from_routine.as_ref().map(|r| r.to_string())).collect();
+        assert_eq!(marks, [Some(self.routine.clone())]);
+    }
+
+    /// A wait read it: gone from the queue, and the turn is the run's.
+    async fn read_as_the_runs(&self) {
+        let row = self.row().await;
+        assert_eq!(row.turn_routine.as_ref().map(|r| r.to_string()), Some(self.routine.clone()));
+        assert!(!row.queued.iter().any(|m| m.id.starts_with("peer-answer:")), "told once: {:?}", row.queued);
+    }
+
+    async fn close(self) {
+        self.node.stand.close().await;
+        drop(self.member);
+        self.hub.stop().await;
+    }
+}
+
+/// 17. As 7, the answer a routine's run's and the turn that asked nobody's:
+/// the record queues it past that turn, and a wait of the turn over it and a
+/// job that runs is back with it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_over_a_job_and_a_question_is_back_with_a_routines_answer() {
+    let mut o = Asked::open("ops-mixed-routine").await;
+    let job = JobId::parse(&o.member.created("job.start", json!({ "thread": o.asker, "command": "cargo test", "notify_on_end": true }))).unwrap();
+    o.node.take("the job, sent", QUICK, |frame| matches!(frame, HubFrame::RunJob(run) if run.job == job).then_some(())).await;
+    o.node.stand.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    let question = o.ask("Which branch?").await;
+    let wait = o.call("op_wait", json!({ "ids": [job, format!("pa_{question}")], "wait_ms": 300_000 })).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    o.answers(&question, "main").await;
+    let said = o.said(&wait).await;
+    assert_eq!((said["ops"][0]["status"].as_str(), said["ops"][1]["status"].as_str(), said["ops"][1]["answer"].as_str()), (Some("still_running"), Some("answered"), Some("main")), "{said}");
+    assert_eq!(said["ops"][1]["already_delivered"], false, "the wait is the first to tell it: {said}");
+    o.read_as_the_runs().await;
+    o.close().await;
+}
+
+/// 18. The hub lets go of old outcomes (and of all as it restarts): the
+/// answer is then read from the asker's transcript, while the message that
+/// tells it still waits, marked. Read by `op_wait` or `op_cancel`, it marks
+/// the turn and that message goes, as where the hub kept it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_answer_read_from_the_transcript_marks_the_turn() {
+    use pill_hub::peer_waits::{PeerOutcome, SETTLED_KEPT};
+    use pill_proto::transcript::{EntryBody, PeerArrival};
+    use pill_proto::wire::EntryFrame;
+    for tool in ["op_wait", "op_cancel"] {
+        let mut o = Asked::open(&format!("ops-routine-transcript-{tool}")).await;
+        let question = o.ask("Which port?").await;
+        o.answers(&question, "8443").await;
+        o.waits_marked().await;
+        let waits = o.hub.tools.peer_waits().clone();
+        let watch = waits.watch_op(&o.asker, &question);
+        let deadline = Instant::now() + QUICK;
+        while !watch.settled() {
+            assert!(Instant::now() < deadline, "the runner never heard of the answer");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(watch);
+        o.seq += 1;
+        let entry = EntryBody::PeerAnswer { ask_id: question.clone(), peer_thread: o.run.clone(), peer_label: "Morning post".into(), arrival: PeerArrival::Async, answer: "8443".into() };
+        let (asker, seq) = (o.asker.clone(), o.seq);
+        let piece = EntryFrame { thread: asker.clone(), seq, at: now_ms(), block: 900, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+        o.node.stand.send(&NodeFrame::Entry(piece)).await;
+        o.node.take("the answer's entry, acknowledged", QUICK, |frame| acked(frame, &asker, seq)).await;
+        for n in 0..=SETTLED_KEPT {
+            waits.settle_op(&o.run, &format!("filler-{n}"), PeerOutcome::Answered { by: o.asker.to_string(), text: String::new() }, None);
+        }
+        assert!(!waits.watch_op(&o.asker, &question).settled(), "{tool}: the premise: the hub keeps it no more");
+
+        let call = o.call(tool, json!({ "id": format!("pa_{question}") })).await;
+        let said = o.said(&call).await;
+        assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("answered"), Some("8443"), Some(false)), "{tool}: {said}");
+        o.read_as_the_runs().await;
+        // Again: told already, and nothing is left to let go.
+        let call = o.call(tool, json!({ "id": format!("pa_{question}") })).await;
+        assert_eq!(o.said(&call).await["already_delivered"], true, "{tool}");
+        o.close().await;
+    }
 }

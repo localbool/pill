@@ -645,11 +645,11 @@ fn a_routines_wait_the_member_takes_over_stays_its_own_and_his_turn_is_his() {
     sets_off(&mut w, EventKind::TurnStarted, started, "the member's turn it became");
 }
 
-/// A member's wait, let in, and then a routine's thread asks into the turn
+/// A member's wait, let in, and then a routine's thread steers the turn
 /// it runs: the rest of that turn is the routine's, never the wait it
 /// began with.
 #[test]
-fn a_members_wait_stays_his_when_a_routine_later_asks_into_his_running_turn() {
+fn a_members_wait_stays_his_when_a_routine_later_steers_his_running_turn() {
     let (mut w, o) = world();
     let (_, its_thread) = routine_thread(&mut w, &o.ops);
     // A thread that works, not a discussion with Hive: a question for Hive
@@ -661,10 +661,9 @@ fn a_members_wait_stays_his_when_a_routine_later_asks_into_his_running_turn() {
     let freed = turn_over(&mut w, &o.holder);
     let admitted = one(&freed, EventKind::QueueAdmitted, &entry_of(&thread_runner(&shared)), "admitted");
     assert_eq!(thread_row(&w, &shared).state, ThreadState::Running, "his turn runs");
-    let ask = ThreadAskPeer { thread: shared.clone(), text: "Can you file the follow-up?".into(), blocking: false, wait: None };
-    w.ok(World::agent(&its_thread), Command::ThreadAskPeer(ask));
-    assert!(thread_row(&w, &shared).turn_routine.is_some(), "the routine's question marks the rest of the running turn");
-    for when in ["while the routine's question is in his turn", "after that turn ended"] {
+    w.ok(World::agent(&its_thread), Command::ThreadSteer(ThreadText { thread: shared.clone(), text: "File the follow-up too.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    assert!(thread_row(&w, &shared).turn_routine.is_some(), "the routine's steer marks the rest of the running turn");
+    for when in ["while the routine's steer is in his turn", "after that turn ended"] {
         w.pass(5_000);
         sets_off(&mut w, EventKind::ThreadQueued, queued, &format!("the member's wait, {when}"));
         starts_a_run(&mut w, EventKind::QueueEntered, entered, &format!("the member's wait, {when}"));

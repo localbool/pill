@@ -1339,9 +1339,9 @@ fn a_wake_fired(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
     (o.work, o.routine)
 }
 
-/// A routine's run's wake fires and joins the member's wake message
-/// waiting at the head (`hub::deliver_to_thread`, joined).
-fn a_wake_joined(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
+/// A routine's run's wake fires while the member's wake message waits at
+/// the head (`hub::deliver_to_thread`): it waits beside it.
+fn a_wake_beside(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
     occupy(w, h);
     let o = ops(w);
     waits_empty(w, &o.work, what);
@@ -1364,8 +1364,9 @@ fn a_board_wake(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
 }
 
 /// Another agent's board wake waits at the head; the routine's run puts
-/// the same wake on that post again (`board::queue_hub_wake`, re-marked).
-fn a_board_wake_re_marked(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
+/// the same wake on that post again (`board::queue_hub_wake`): it waits
+/// beside it.
+fn a_board_wake_beside(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
     occupy(w, h);
     let o = ops(w);
     let peer = w.thread(Some(&o.project), "Watches CI");
@@ -1374,8 +1375,6 @@ fn a_board_wake_re_marked(w: &mut World, h: &Home, what: &str) -> (ThreadId, Rou
     waits_as_no_routines(w, &o.work, what);
     let wake = handle_of(w, &o.work);
     w.ok(World::agent(&o.runs), Command::BoardLabel(BoardLabelArgs { seq, set: [("wake".to_owned(), wake)].into(), ..BoardLabelArgs::default() }));
-    let now = row(w, &o.work);
-    assert_eq!(now.queued.len(), 1, "{what}: the same wake stands for it: {:?}", now.queued);
     (o.work, o.opener)
 }
 
@@ -1565,11 +1564,9 @@ fn a_routines_push_into_a_waiting_queue_makes_the_turn_its_run_at_once() {
     type Push = fn(&mut World, &Home, &str) -> (ThreadId, RoutineId);
     // The case's name, what it is, how it gets there, and whether the
     // turn is let in (else it is stopped before it starts).
-    let cases: [(&str, &str, Push, bool); 6] = [
+    let cases: [(&str, &str, Push, bool); 4] = [
         ("wake-fired", "a routine's wake fired into an empty waiting queue", a_wake_fired, true),
-        ("wake-joined", "a routine's wake joining the member's waiting wake", a_wake_joined, true),
         ("board-wake", "a routine's board wake into an empty waiting queue", a_board_wake, true),
-        ("board-re-marked", "a routine's run re-marking a waiting board wake", a_board_wake_re_marked, true),
         ("told-line", "a routine's run's told lines into an empty waiting queue", a_told_line_of_the_runs, true),
         ("line-joined", "a line joining a routine's run's waiting line", a_line_joined, false),
     ];
@@ -1618,6 +1615,33 @@ fn a_routines_told_line_never_joins_a_waiting_one_of_nobodys() {
         w.hub(wants(&o.work)).unwrap();
     }
     assert_eq!(row(&w, &o.work).turn_routine.as_ref(), Some(&digest), "{what}: the next is the run's");
+}
+
+/// Invariant 9: a routine's wake that comes while a clean one waits at the
+/// head leaves the turn that waits for that one no routine's. It waits
+/// behind, marked, and the turn that takes it is the run's.
+#[test]
+fn a_routines_wake_behind_a_clean_one_leaves_the_turn_that_waits_clean() {
+    type Push = fn(&mut World, &Home, &str) -> (ThreadId, RoutineId);
+    let cases: [(&str, &str, Push); 2] = [
+        ("wake-beside", "a routine's wake beside the member's", a_wake_beside),
+        ("board-beside", "a routine's board wake beside another agent's", a_board_wake_beside),
+    ];
+    for (name, what, push) in cases {
+        let (mut w, h) = world(&format!("push-{name}"));
+        let (thread, routine) = push(&mut w, &h, what);
+        let now = row(&w, &thread);
+        assert_eq!((now.state, &now.turn_routine), (ThreadState::Queued, &None), "{what}: the turn that waits is clean");
+        assert_eq!(now.queued.iter().map(|m| m.from_routine.as_ref()).collect::<Vec<_>>(), [None, Some(&routine)], "{what}: {:?}", now.queued);
+        let freed = free(&mut w, &h);
+        of(&freed, EventKind::TurnStarted, &thread_ref(&thread), what);
+        assert_eq!(row(&w, &thread).turn_routine, None, "{what}: it runs clean");
+        finish(&mut w, &thread);
+        let started = w.hub(wants(&thread)).unwrap();
+        let started = of(&started, EventKind::TurnStarted, &thread_ref(&thread), what);
+        assert_eq!(row(&w, &thread).turn_routine.as_ref(), Some(&routine), "{what}: the next is the run's");
+        never_sets_off(&mut w, &started, &routine, &format!("{what}: the start of the run's own turn"));
+    }
 }
 
 // --- 12c. each push into an empty waiting queue, with no routine's mark

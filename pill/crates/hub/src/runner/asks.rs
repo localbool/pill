@@ -676,7 +676,8 @@ impl Runner {
     /// takes any more goes on as the rest do. One that comes between two
     /// calls of one wait (the record still waits on it, no call is parked)
     /// settles the asker's entry in place all the same, and goes into the
-    /// turn as a steer. One the record queued (the asking turn is over)
+    /// turn as a steer. One the record queued (the asking turn is over, or
+    /// runs on of another routine's run than the answer: `asking_turn`)
     /// wakes the thread, so it is never left at rest with it; an `op_wait`
     /// or `op_cancel` of the thread that answers it first lets that queued
     /// `peer-answer:` message go (`hub.peer_observed`), so it is told once
@@ -716,11 +717,12 @@ impl Runner {
         // `op_wait` ([`Runner::peer_fallback`]): the same steer either way.
         let came = peer_back(&thread, answered, seq, detail);
         let fallback = steers.then(|| came.clone());
-        // One the record queued for the asker (its asking turn is over) is
-        // kept marked so: the `op_wait` that takes it lets that message go.
+        // One the record queued for the asker is kept marked so: the
+        // `op_wait` that takes it lets that message go. With the turn that
+        // asked where that still runs, to which it is news.
         let op = match queued && !blocking {
             true => {
-                self.tools.peer_waits().settle_op_queued(&thread, &question, outcome);
+                self.tools.peer_waits().settle_op_queued(&thread, &question, outcome, detail["asking_turn"].as_str());
                 false
             }
             false => self.tools.peer_waits().settle_op(&thread, &question, outcome, fallback),

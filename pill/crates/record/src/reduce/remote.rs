@@ -28,7 +28,7 @@
 //! A command that passes is still asked of the member
 //! (`setting::by_thread`), unless the member's direct instruction carries
 //! it, or a standing approval for that machine covers the thread's project
-//! ([`key_for_thread`], [`covered`]): never for a routine's run nor a job
+//! ([`key_for_thread`], [`cover_check`]): never for a routine's run nor a job
 //! given secrets. A thread started or moved is not asked. A thread whose
 //! approvals ask everything first ([`asks_everything`]) is asked for each,
 //! before anything is done, whatever its turn acts on
@@ -744,28 +744,51 @@ pub(crate) fn resend_said(ctx: &mut Ctx) -> R<()> {
     Ok(())
 }
 
+/// Why no standing approval lets a remote command run unasked
+/// ([`cover_check`]), as its ask and the thread that asked are told it:
+/// fixed words, naming no routine, project, machine or compartment, so none
+/// the thread may not see is ever told of by them.
+pub(crate) const UNCOVERED_SECRETS: &str = "this command is given secrets, so each run requires approval";
+pub(crate) const UNCOVERED_ROUTINE: &str = "this turn is running on behalf of a routine, so standing approvals for remote commands do not apply";
+pub(crate) const UNCOVERED_THREAD: &str = "this thread cannot run remote commands under a standing approval";
+pub(crate) const UNCOVERED_ACROSS: &str = "this thread straddles a sealed compartment or targets another project's thread, so standing approvals do not apply";
+pub(crate) const UNCOVERED_LIMITS: &str = "the standing approval for remote commands on this machine is currently within its rate limit or outside its allowed window";
+pub(crate) const UNCOVERED_NONE: &str = "no active standing approval covers remote commands on this machine for this scope (the member answering Always allows future commands)";
+
 /// The standing approval that lets `caller`'s remote command on `node`
-/// for `target` run unasked, if one does: never a routine's run's, a job
-/// given secrets, a contact's conversation's or one only reading, nor a
+/// for `target` run unasked, or why none does: never a routine's run's, a
+/// job given secrets, a contact's conversation's or one only reading, nor a
 /// thread across a sealed wall; the caller and the thread it runs for read
 /// their rules in the same place (one key), and an active standing
 /// approval for that key holds for them now (`derive::standing_for`,
-/// within its limits).
-pub(crate) fn covered(ctx: &Ctx, caller: &Thread, target: &Thread, a: &JobStart, node: &NodeId) -> R<Option<Rule>> {
-    if !a.secrets.is_empty() || super::routine::routine_mark(ctx, &Actor::Thread { thread: caller.id.clone() })?.is_some() {
-        return Ok(None);
+/// within its limits). The one test of it: what is said of a command asked
+/// is always what held it.
+pub(crate) fn cover_check(ctx: &Ctx, caller: &Thread, target: &Thread, a: &JobStart, node: &NodeId) -> R<Result<Rule, &'static str>> {
+    if !a.secrets.is_empty() {
+        return Ok(Err(UNCOVERED_SECRETS));
+    }
+    if super::routine::routine_mark(ctx, &Actor::Thread { thread: caller.id.clone() })?.is_some() {
+        return Ok(Err(UNCOVERED_ROUTINE));
     }
     for row in [caller, target] {
         if row.contact_conversation() || super::ask::reads_only(ctx, &row.id)? {
-            return Ok(None);
+            return Ok(Err(UNCOVERED_THREAD));
         }
     }
     let key = key_for_thread(ctx, node, caller)?;
     if key_parts(&key).is_some_and(|(_, segment)| segment == SEALED_SEGMENT) || key_for_thread(ctx, node, target)? != key {
-        return Ok(None);
+        return Ok(Err(UNCOVERED_ACROSS));
     }
     let covered = derive::standing_for(ctx.conn, &caller.id, &key, None, ctx.now)?;
-    Ok(covered.into_iter().find(|c| !c.inside_gap).map(|c| c.rule))
+    if let Some(covered) = covered.into_iter().find(|c| !c.inside_gap) {
+        return Ok(Ok(covered.rule));
+    }
+    // One of its own scope that its limits hold back now (too soon after
+    // the last, or used as often as it allows), else none at all.
+    Ok(Err(match derive::standing_in_scope(ctx.conn, &caller.id, &key)?.is_empty() {
+        false => UNCOVERED_LIMITS,
+        true => UNCOVERED_NONE,
+    }))
 }
 
 /// The key an ask for `caller`'s remote command names as its gate, so

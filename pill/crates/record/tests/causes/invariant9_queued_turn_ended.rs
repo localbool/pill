@@ -433,17 +433,16 @@ fn a_routines_running_turn_that_ends_never_sets_one_off() {
 }
 
 #[test]
-fn a_members_running_turn_a_routine_asked_into_never_sets_one_off() {
+fn a_members_running_turn_a_routine_steered_never_sets_one_off() {
     let (mut w, o) = world("asked-into");
     let its_thread = routine_thread(&mut w, &o.ops);
     // A thread that works, not a discussion with Hive: a question for Hive
     // is an ask, never a peer's question.
     let shared = w.thread(Some(&o.ops), "Shared work");
     on_his_turn(&mut w, &shared);
-    let ask = ThreadAskPeer { thread: shared.clone(), text: "Can you file the follow-up?".into(), blocking: false, wait: None };
-    w.ok(World::agent(&its_thread), Command::ThreadAskPeer(ask));
-    assert!(thread_row(&w, &shared).turn_routine.is_some(), "the routine's question marks the rest of the running turn");
-    let what = "the member's turn a routine asked into, ended";
+    w.ok(World::agent(&its_thread), Command::ThreadSteer(ThreadText { thread: shared.clone(), text: "File the follow-up too.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    assert!(thread_row(&w, &shared).turn_routine.is_some(), "the routine's steer marks the rest of the running turn");
+    let what = "the member's turn a routine steered, ended";
     let ended = turn_ended(&turn_over(&mut w, &shared), &shared, what);
     never_sets_off(&mut w, ended.seq, what);
 }

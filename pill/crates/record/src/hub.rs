@@ -732,25 +732,27 @@ fn fire_wake_as(
 }
 
 /// Tells each thread of `deliveries` what its fired wakes say: once per
-/// thread however many fired on it, their lines in the order they fired.
-/// A thread whose turn runs is steered once, unless a wake message, a
-/// message folded back, or one put back after its turn failed still waits
+/// thread and routine's run whose doing they are (or none's) however many
+/// fired on it, their lines in the order they fired.
+/// A thread whose turn runs is steered once, unless that turn is not of the
+/// routine's run the wakes are (or of none, as they are), or a wake message,
+/// a message folded back, or one put back after its turn failed still waits
 /// in its queue: what comes now joins that, never overtaking it. Otherwise
-/// the lines join the newest wake message still waiting in its queue that
-/// no message bound elsewhere (`execution_target`) follows, or one message
-/// is queued for them.
+/// the lines join the newest wake message of the same run's (or of none's)
+/// still waiting in its queue that no message bound elsewhere
+/// (`execution_target`) follows, or one message is queued for them. A
+/// routine's wake never makes a clean one its run's (invariant 9).
 fn deliver_thread_wakes(ctx: &mut Ctx, deliveries: Vec<WakeDelivery>) -> R<()> {
-    let mut groups: Vec<(ThreadId, Vec<WakeDelivery>)> = Vec::new();
+    let mut groups: Vec<(ThreadId, Option<RoutineId>, Vec<WakeDelivery>)> = Vec::new();
     for delivery in deliveries {
-        match groups.iter_mut().find(|(thread, _)| *thread == delivery.thread) {
-            Some((_, group)) => group.push(delivery),
-            None => groups.push((delivery.thread.clone(), vec![delivery])),
+        match groups.iter_mut().find(|(thread, mark, _)| *thread == delivery.thread && *mark == delivery.from_routine) {
+            Some((_, _, group)) => group.push(delivery),
+            None => groups.push((delivery.thread.clone(), delivery.from_routine.clone(), vec![delivery])),
         }
     }
-    for (thread, group) in groups {
-        // Told on the run's behalf whose wake fired first on its doing
+    for (thread, mark, group) in groups {
+        // Told on the behalf of the run whose doing its wakes are
         // (invariant 9): the message, and every event it makes, say so.
-        let mark = group.iter().find_map(|d| d.from_routine.clone());
         let before = match mark.clone() {
             Some(routine) => ctx.acting_for.replace(routine),
             None => ctx.acting_for.clone(),
@@ -762,7 +764,8 @@ fn deliver_thread_wakes(ctx: &mut Ctx, deliveries: Vec<WakeDelivery>) -> R<()> {
     Ok(())
 }
 
-/// [`deliver_thread_wakes`], for one thread's wakes.
+/// [`deliver_thread_wakes`], for one thread's wakes, all `mark`'s run's
+/// doing or all nobody's.
 fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], mark: Option<RoutineId>) -> R<()> {
     let Some(first) = group.first() else {
         return Ok(());
@@ -800,14 +803,18 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
             && m.via_group.is_none()
     };
     // Something it was told before still waits in its queue: what comes
-    // now joins that, in order, never steered past it.
+    // now joins that, in order, never steered past it. A wake of another
+    // provenance waits for a turn of its own, and holds back none the
+    // running turn may hear.
     let behind = row.queued.iter().any(|m| {
-        wake_waiting(&row, m) || m.id.starts_with(crate::reduce::run::FOLDED) || m.id.starts_with(crate::reduce::run::FAILED)
+        (wake_waiting(&row, m) && m.from_routine == mark) || m.id.starts_with(crate::reduce::run::FOLDED) || m.id.starts_with(crate::reduce::run::FAILED)
     });
     // Never into a peer-asked turn on a contact's conversation (it takes
     // nothing into it, `run::steer_running`): the wake waits for a turn of
     // its own, bound to the contact's line (AHM-S2 Review 2d P2-R2d-1).
-    if !behind && row.state == ThreadState::Running && row.turn.is_some() && !row.peer_turn {
+    // Nor into a turn of another provenance (invariant 9): a wake on a
+    // routine's run's doing never taints a clean turn, nor another's.
+    if !behind && row.state == ThreadState::Running && row.turn.is_some() && !row.peer_turn && row.turn_routine == mark {
         let id = format!("{THREAD_WAKE}{}:{}", first.wake, ctx.ids.ulid(ctx.now));
         let steered = crate::reduce::run::steer_running(ctx, &row, &id, &text, &Actor::Hub, detail)?;
         // The thread is live and its turn runs (checked above), so the
@@ -816,21 +823,17 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
         debug_assert!(steered, "the fired wake {} reached no one", first.wake);
         return Ok(());
     }
-    // One wake message waiting at a time: the newest still waiting stands
-    // for these too.
+    // One wake message waiting at a time of each provenance: the newest
+    // still waiting stands for these too.
     // Never joined into one queued ahead of a message that runs elsewhere
     // (`execution_target`): a target is a hard batch boundary.
-    let open = (0..row.queued.len()).rev().find(|&at| wake_waiting(&row, &row.queued[at]) && !crate::reduce::run::target_after(&row.queued, at));
+    let open = (0..row.queued.len()).rev().find(|&at| wake_waiting(&row, &row.queued[at]) && row.queued[at].from_routine == mark && !crate::reduce::run::target_after(&row.queued, at));
     let (queued, coalesced) = match open {
         Some(at) => {
             let message = &mut row.queued[at];
             message.text.push('\n');
             message.text.push_str(&text);
             message.local_key |= local_key;
-            // A wake on a routine's run's doing makes all of it that run's.
-            if message.from_routine.is_none() {
-                message.from_routine = mark;
-            }
             let id = message.id.clone();
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
             (id, true)
@@ -4079,8 +4082,9 @@ pub(crate) fn job_end_waits(conn: &rusqlite::Connection, job: &Job, thread: &Thr
 }
 
 /// Tells a thread one job ended: the entry joins the `job-ended:` message
-/// still waiting in its queue (once per job), so jobs ending close together
-/// are one turn; else one is queued. Never steered into a turn that runs:
+/// of the same routine's run (or of none, as it is) still waiting in its
+/// queue (once per job), so jobs ending close together are one turn; else
+/// one is queued. Never steered into a turn that runs:
 /// it waits for the next. `mark` is the routine whose run the job is
 /// (invariant 9): the message, and every event it makes, say so.
 /// `by_the_key`: it is told by a wake set with the hub's local key alone, so
@@ -4112,7 +4116,10 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
         (None, Some(started)) if !by_the_key && started.notify_thread.as_ref() == Some(&row.id) => crate::reduce::direct::back_to_asker(ctx, &row, started.directed_by.as_ref())?,
         _ => None,
     };
-    let open = (0..row.queued.len()).rev().find(|&at| job_ended_waiting(&row, &row.queued[at]) && !crate::reduce::run::target_after(&row.queued, at));
+    // Never one of another provenance (invariant 9): a routine's job's end
+    // never makes a clean message its run's, nor takes the member's word
+    // off it.
+    let open = (0..row.queued.len()).rev().find(|&at| job_ended_waiting(&row, &row.queued[at]) && row.queued[at].from_routine == mark && !crate::reduce::run::target_after(&row.queued, at));
     let (id, coalesced) = match open {
         Some(at) => {
             let message = &mut row.queued[at];
@@ -4121,9 +4128,6 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
             }
             message.text = job_ended_text(ctx, &message.job_ended)?;
             message.local_key |= local_key;
-            if message.from_routine.is_none() {
-                message.from_routine = mark;
-            }
             // Several jobs' ends keep the word only when each carries the
             // same member's (fail closed).
             message.directed_by = if message.from_routine.is_none() { crate::reduce::direct::joined([message.directed_by.as_ref(), directed.as_ref()].into_iter()) } else { None };
@@ -4313,13 +4317,22 @@ pub(crate) fn suppress_job_ended_for_thread(ctx: &mut Ctx, job: &Job, thread: &T
 /// `Skipped` too when the asker could not have made the call: neither a
 /// turn of it runs nor its harness holds work (`Thread::holds_work`), so a
 /// late or stray command never takes away what would wake it.
+///
+/// The wait puts the answer into what the asker does now (its turn, or the
+/// work its harness holds between turns), so on a routine's run's doing
+/// that is the run's from here, as an answer steered into the turn makes it
+/// (invariant 9): the row is marked, and the message's
+/// `thread.queued_cancelled` says the routine, read by a wait
+/// (`read_by_wait`), for the history to judge by
+/// (`routine::turn_tainted_since`). Refused (`Conflict`) where a marked
+/// answer waits and there is nothing to mark: a thread that waits for a
+/// turn is that turn's, whose the head of its queue says, and one at rest
+/// does nothing. It stays queued for a turn of its own, and the hub answers
+/// no wait with it (`HubOps::observe_peer`).
 pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> R<Output> {
     let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
         return Ok(Output::Skipped { reason: "no such thread".into() });
     };
-    if row.state != ThreadState::Running && !row.holds_work {
-        return Ok(Output::Skipped { reason: "asker is not running".into() });
-    }
     let stem = format!("{PEER_ANSWER_MSG}{}:", a.question);
     let holding: Vec<usize> = (0..row.queued.len())
         .filter(|&at| {
@@ -4327,27 +4340,44 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
             waits(&row, message) && message.id.starts_with(&stem) && matches!(message.by, Actor::Thread { .. })
         })
         .collect();
+    let works = row.state == ThreadState::Running || row.holds_work;
+    let marked = holding.iter().any(|&at| row.queued[at].from_routine.is_some() || row.queued[at].local_key);
+    if marked && (!works || row.state == ThreadState::Queued) {
+        return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
+    }
+    if !works {
+        return Ok(Output::Skipped { reason: "asker is not running".into() });
+    }
     if holding.is_empty() {
         return Ok(Output::Skipped { reason: "no message of it waits".into() });
     }
     let mut cancelled = Vec::new();
     for at in holding.into_iter().rev() {
-        let message = row.queued.remove(at).id;
+        let message = row.queued.remove(at);
         // A cut turn's carry-on of it taken off the queue: nothing carries
         // it on, as in `queued_cancel`.
-        if row.cut_for.as_ref().is_some_and(|cut| cut.message.as_deref() == Some(message.as_str())) {
+        if row.cut_for.as_ref().is_some_and(|cut| cut.message.as_deref() == Some(message.id.as_str())) {
             row.cut_for = None;
+        }
+        // Heard now, not by a turn of its own: marked as that turn would
+        // have been. (A turn that only waits hears nothing marked, above.)
+        if let Some(routine) = &message.from_routine {
+            row.turn_routine = Some(routine.clone());
+        }
+        if row.state != ThreadState::Queued {
+            crate::reduce::direct::heard(&mut row, &message.by, message.local_key);
         }
         cancelled.push(message);
     }
     // A turn that waits is for what heads the queue now.
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;
     for message in cancelled.into_iter().rev() {
-        ctx.emit(
-            EventKind::ThreadQueuedCancelled,
-            ctx::row_ref(&row),
-            json!({ "message": message, "why": "its answer was read by a wait", "question": a.question }),
-        );
+        let mut detail = json!({ "message": message.id, "why": "its answer was read by a wait", "question": a.question });
+        if let Some(routine) = &message.from_routine {
+            detail["routine"] = json!(routine);
+            detail["read_by_wait"] = json!(true);
+        }
+        ctx.emit(EventKind::ThreadQueuedCancelled, ctx::row_ref(&row), detail);
     }
     Ok(Output::Done)
 }
@@ -9037,6 +9067,8 @@ pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId)
 ///
 /// A thread whose turn runs now is not made to wait for its end: what it
 /// is told is steered into that turn, durably ([`crate::reduce::run::steer_running`]).
+/// Only into a turn of the same routine's run as what is told, or of none
+/// as it is: else it waits for a turn of its own (invariant 9).
 pub(crate) fn queue_told(ctx: &mut Ctx, thread: &ThreadId, why: &str) -> R<()> {
     queue_told_all(ctx, thread, &[why])
 }
@@ -9524,14 +9556,23 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
     // sign-in held): what is told meanwhile waits behind it, never ahead
     // of it.)
     // A steer folded back into the queue (`hub.steer_folded`) waits too.
+    // What waits told of another provenance is for a turn of its own, and
+    // holds back nothing the running turn may hear: a routine's word queued
+    // apart never keeps the member's answer from the turn that asked.
     let told_waits = row
         .queued
         .iter()
-        .any(|m| (m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)) || m.id.starts_with(crate::reduce::run::FOLDED) || m.id.starts_with(crate::reduce::run::FAILED));
+        .any(|m| (m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub) && m.from_routine == mark) || m.id.starts_with(crate::reduce::run::FOLDED) || m.id.starts_with(crate::reduce::run::FAILED));
+    // But word of an ask whose last word waits (`from`), whoever's doing
+    // that is, waits after it: a turn that runs never hears a newer answer
+    // before the one it follows is undone.
     // Files go only with a queued message: a steer carries words alone, and
     // the next turn stages what its message brings.
-    let may_steer = may_steer && attachments.is_empty();
-    if may_steer && !told_waits && row.state == ThreadState::Running && row.turn.is_some() && !row.peer_turn {
+    let may_steer = may_steer && attachments.is_empty() && from.is_none();
+    // Only into a turn of the same routine's run, or of none (invariant 9):
+    // told on a routine's run's doing, a clean turn stays clean, and what is
+    // told waits, marked, for a turn of its own.
+    if may_steer && !told_waits && row.state == ThreadState::Running && row.turn.is_some() && !row.peer_turn && row.turn_routine == mark {
         let id = format!("{TOLD}{}", ctx.ids.ulid(ctx.now));
         // The member's word it carries goes into the turn it is steered
         // into: that turn acts on it from here (the hub's own word keeps

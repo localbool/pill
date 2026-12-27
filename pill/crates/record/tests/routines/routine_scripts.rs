@@ -1511,7 +1511,7 @@ fn a_wake_set_on_a_routines_turn_wakes_its_target_on_that_runs_behalf() {
 }
 
 #[test]
-fn a_routines_question_into_a_running_turn_marks_it_and_a_queued_one_marks_only_itself() {
+fn a_routines_steer_into_a_running_turn_marks_it_and_a_question_marks_only_itself() {
     let mut w = World::new();
     let ops = w.project("Ops");
     let outcome = w.outcome(&ops, "Triage");
@@ -1521,14 +1521,15 @@ fn a_routines_question_into_a_running_turn_marks_it_and_a_queued_one_marks_only_
     // Into a member's running turn: the rest of that turn is the run's.
     let running = w.thread(Some(&ops), "Running");
     on_his_turn(&mut w, &running);
-    let asked = w.ok(World::agent(&its_thread), Command::ThreadAskPeer(ThreadAskPeer { thread: running.clone(), text: "File the follow-up?".into(), blocking: false, wait: None }));
-    let event = asked.events.iter().find(|e| e.kind == EventKind::ThreadPeerAsked).expect("asked");
+    let steered = w.ok(World::agent(&its_thread), Command::ThreadSteer(ThreadText { thread: running.clone(), text: "File the follow-up.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    let event = steered.events.iter().find(|e| e.kind == EventKind::ThreadSteered).expect("steered");
     assert_eq!(event.detail["routine"], serde_json::json!(maker));
     assert_eq!(w.store.find::<Thread>(running.as_str()).unwrap().unwrap().turn_routine.as_ref(), Some(&maker));
-    let filed = w.ok(World::agent(&running), Command::ItemFile(item_under(&outcome, "After the question")));
+    let filed = w.ok(World::agent(&running), Command::ItemFile(item_under(&outcome, "After the steer")));
     let refused = w.hub(caused(&watcher, "item.filed", filed_event(&filed), None));
     assert!(matches!(refused, Err(Rejected::NotAllowed { .. })), "{refused:?}");
-    // Only queued (behind the member's own message): its message is marked,
+    // A question waits instead (here behind the member's own message): its
+    // message is marked,
     // and the member's turn that comes first is his.
     let idle = w.thread(Some(&ops), "Idle");
     w.ok(w.member(), Command::ThreadSend(ThreadText { thread: idle.clone(), text: "Your own task".into(), mentions: Vec::new(), execution_target: None, draft: None }));
@@ -1582,11 +1583,11 @@ fn what_the_hub_writes_of_a_helper_begun_on_a_routines_turn_never_sets_one_off()
     assert!(matches!(w.hub(caused(&ended, "thread.turn_ended", seq, None)).unwrap().output, Output::Created { .. }));
 }
 
-/// P0-A1 Step 4 (invariant 9): a match on a routine's run's doing that
-/// folds into a waiting board wake makes that wake the run's, even once the
-/// wake's words are final (`+ more matches`): the mark is the one write.
+/// Invariant 9: a match on a routine's run's doing never makes a clean
+/// board wake that waits its run's. It waits as a wake of its own, which its
+/// later matches fold into, as a person's go on folding into theirs.
 #[test]
-fn a_routines_match_folded_into_a_waiting_board_wake_makes_it_the_runs() {
+fn a_routines_match_waits_beside_a_clean_board_wake_as_its_own() {
     let mut w = World::new();
     let ops = w.project("Ops");
     w.hive(&ops);
@@ -1605,12 +1606,20 @@ fn a_routines_match_folded_into_a_waiting_board_wake_makes_it_the_runs() {
     let before = wakes(&w);
     assert_eq!(before.len(), 1);
     assert!(before[0].text.ends_with("\n+ more matches: the read above gives them") && before[0].from_routine.is_none(), "{:?}", before[0]);
-    // The routine's own thread posts: the wake is its run's now, its words as they were.
+    // The routine's own thread posts: the clean wake stays as it was, and
+    // the run's waits beside it.
     let (maker, its_thread) = routine_thread(&mut w, &ops);
     w.ok(World::agent(&its_thread), post("from the routine".into()));
     let after = wakes(&w);
-    assert_eq!((after.len(), &after[0].id, &after[0].text), (1, &before[0].id, &before[0].text));
-    assert_eq!(after[0].from_routine.as_ref(), Some(&maker));
+    assert_eq!((after.len(), &after[0]), (2, &before[0]));
+    assert_eq!(after[1].from_routine.as_ref(), Some(&maker));
+    // One waits for each: more of either's joins its own.
+    w.ok(World::agent(&its_thread), post("the routine again".into()));
+    w.ok(World::agent(&person), post("by hand again".into()));
+    let more = wakes(&w);
+    assert_eq!((more.len(), &more[0], &more[1].id), (2, &before[0], &after[1].id));
+    assert_eq!(more[1].text.matches("\nAlso matched: ").count(), 1, "the routine's second post alone: {:?}", more[1]);
+    assert_eq!(more[1].from_routine.as_ref(), Some(&maker));
 }
 
 // ------------------------------------------- infrastructure, not the routine

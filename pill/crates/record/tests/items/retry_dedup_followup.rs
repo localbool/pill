@@ -499,12 +499,14 @@ fn a_question_on_another_routines_mark_is_a_new_question() {
     assert_eq!(marks, [None, Some(post.clone())]);
 
     let put_in = asked_anew(&mut w, &kit, ask(&running, "Ready?"), &running, &steered);
-    assert_eq!(row(&w, &running).turn_routine, Some(post), "its turn is the run's from here");
+    assert_eq!(row(&w, &running).turn_routine, None, "its turn stays its own: the run's question waits");
+    assert_eq!(queued(&w, &running).iter().map(|m| (m.id.clone(), m.from_routine.clone())).collect::<Vec<_>>(), [(put_in.clone(), Some(post))]);
     asked_again(&mut w, &kit, ask(&running, "Ready?"), &running, &put_in);
 
     // On a clean turn again, the question is the clean one still open.
     next_turn(&mut w, &kit, World::agent(&captions));
     asked_again(&mut w, &kit, ask(&resting, "Ready?"), &resting, &clean);
+    asked_again(&mut w, &kit, ask(&running, "Ready?"), &running, &steered);
 }
 
 /// Case 15: What a thread sends its helper, or asks a peer, on the

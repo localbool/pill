@@ -115,16 +115,21 @@ pub struct PeerFallback {
 /// A question's outcome as `op_wait` reads it: whether its asking thread
 /// has had it yet (`delivered_to_thread`), and what to steer should the
 /// wait holding it be dropped first. One the record `queued` as a message
-/// for its asker (its asking turn was over) counts as delivered here: the
-/// record knows whether a turn took that message yet, and a wait that
-/// answers it lets it go there (`hub.peer_observed`). So a queued outcome
-/// keeps `delivered_to_thread` true ([`PeerOpWatch::undelivered`] false):
-/// `op_wait` with `mode: "any"` never answers early for it, as before.
+/// for its asker (its asking turn was over, or runs on without waiting for
+/// it and is of another routine's run than the answer) counts as delivered
+/// here: the record knows whether a turn took that message yet, and a wait
+/// that answers it lets it go there (`hub.peer_observed`). So a queued
+/// outcome keeps `delivered_to_thread` true ([`PeerOpWatch::undelivered`]
+/// false), and `op_wait` with `mode: "any"` never answers early for it; but
+/// while the turn that asked still runs (`asking_turn`) and no wait read
+/// it, it is news to that turn, which nothing else brings it to.
 struct SettledPeer {
     outcome: PeerOutcome,
     delivered_to_thread: bool,
     fallback: Option<PeerFallback>,
     queued: bool,
+    /// The turn that asked, while it runs: only of one `queued`.
+    asking_turn: Option<String>,
 }
 
 /// The `op_wait`s watching one question: what wakes them, and how many.
@@ -204,9 +209,15 @@ impl PeerWaits {
 
     /// A turn of `thread`'s ended (`None`: whichever turn it runs): a call
     /// of that turn's still waiting stops waiting (the record ended its
-    /// wait with the turn).
+    /// wait with the turn), and what the record queued for the thread is
+    /// news to no turn of its any more: its message brings it.
     pub fn turn_ended(&self, thread: &ThreadId, turn: Option<&str>) {
-        let inner = self.inner();
+        let mut inner = self.inner();
+        for (_, settled) in inner.settled.iter_mut().filter(|((of, _), _)| of == thread) {
+            if turn.is_none() || settled.asking_turn.as_deref() == turn {
+                settled.asking_turn = None;
+            }
+        }
         if let Some(slot) = inner.slots.get(thread) {
             slot.told.send_modify(|all| all.push(Told::TurnEnded(turn.map(str::to_owned))));
         }
@@ -292,19 +303,21 @@ impl PeerWaits {
     /// another way, `fallback` none) false. Either way it is kept a while,
     /// for a wait that comes later.
     pub fn settle_op(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, fallback: Option<PeerFallback>) -> bool {
-        self.settle_op_as(thread, question, outcome, fallback, false)
+        self.settle_op_as(thread, question, outcome, fallback, None)
     }
 
     /// What came back for question `question` of `thread` that the record
-    /// queued as a message for it (its asking turn was over): kept as
-    /// [`PeerWaits::settle_op`] keeps one delivered another way, marked
+    /// queued as a message for it: its asking turn was over, or it runs
+    /// still (`asking_turn`), of another routine's run than the answer. Kept
+    /// as [`PeerWaits::settle_op`] keeps one delivered another way, marked
     /// queued, so the `op_wait` that takes it lets that message go
     /// (`hub.peer_observed`, [`TakenPeer::queued`]). Nothing is ever handed
     /// back for it: the message is the record's to deliver. It is kept
     /// delivered (`delivered_to_thread`, [`PeerOpWatch::undelivered`]
-    /// false), so `op_wait` with `mode: "any"` never answers early for it.
-    pub fn settle_op_queued(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome) {
-        self.settle_op_as(thread, question, outcome, None, true);
+    /// false), so `op_wait` with `mode: "any"` never answers early for it,
+    /// but while `asking_turn` runs and no wait of it read it.
+    pub fn settle_op_queued(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, asking_turn: Option<&str>) {
+        self.settle_op_as(thread, question, outcome, None, Some(asking_turn.map(str::to_owned)));
     }
 
     /// The record let go the message it queued for question `question` of
@@ -315,10 +328,11 @@ impl PeerWaits {
         let key = (thread.clone(), question.to_owned());
         if let Some(settled) = self.inner().settled.get_mut(&key) {
             settled.queued = false;
+            settled.asking_turn = None;
         }
     }
 
-    fn settle_op_as(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, fallback: Option<PeerFallback>, queued: bool) -> bool {
+    fn settle_op_as(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, fallback: Option<PeerFallback>, queued: Option<Option<String>>) -> bool {
         let key = (thread.clone(), question.to_owned());
         let mut inner = self.inner();
         inner.asked.retain(|asked| *asked != key);
@@ -330,7 +344,7 @@ impl PeerWaits {
         let gone = if already_settled {
             Vec::new()
         } else {
-            let settled = SettledPeer { outcome, delivered_to_thread: !taken, fallback: fallback.filter(|_| taken), queued };
+            let settled = SettledPeer { outcome, delivered_to_thread: !taken, fallback: fallback.filter(|_| taken), queued: queued.is_some(), asking_turn: queued.flatten() };
             inner.keep(key.clone(), settled)
         };
         if let Some(slot) = inner.ops.get(&key) {
@@ -449,9 +463,9 @@ impl PeerOpWatch {
     }
 
     /// Whether it settled and its thread has not had it yet: a wait now is
-    /// the first to.
+    /// the first to. So is one the record queued, to the turn that asked.
     pub fn undelivered(&self) -> bool {
-        self.waits.inner().settled.get(&self.key).is_some_and(|settled| !settled.delivered_to_thread)
+        self.waits.inner().settled.get(&self.key).is_some_and(|settled| !settled.delivered_to_thread || settled.asking_turn.is_some())
     }
 
     /// Its outcome once settled, and whether its thread had it already: the
@@ -815,7 +829,7 @@ mod tests {
         waits.note_asked(&thread(1), "q1");
         assert_eq!(waits.asked_kept(), 0, "settled already: its outcome is kept instead");
         waits.note_asked(&thread(1), "q2");
-        waits.settle_op_queued(&thread(1), "q2", answered("queued"));
+        waits.settle_op_queued(&thread(1), "q2", answered("queued"), None);
         assert_eq!(waits.asked_kept(), 0, "queued, it settled all the same");
 
         for n in 0..ASKED_KEPT {
@@ -923,8 +937,8 @@ mod tests {
         assert!(handed.lock().unwrap().is_empty());
     }
 
-    /// One the record queued as a message for its asker (its asking turn
-    /// was over) is kept as delivered, as the record's message delivers
+    /// One the record queued as a message for its asker, its asking turn
+    /// over, is kept as delivered, as the record's message delivers
     /// it, and marked queued for the wait that takes it to let that message
     /// go; nothing is ever handed back for it. A question settles once: a
     /// queued outcome after another keeps the first, unmarked.
@@ -933,7 +947,7 @@ mod tests {
         let waits = Arc::new(PeerWaits::default());
         let handed = handed(&waits);
         let watch = waits.watch_op(&thread(1), "q1");
-        waits.settle_op_queued(&thread(1), "q1", answered("queued"));
+        waits.settle_op_queued(&thread(1), "q1", answered("queued"), None);
         assert!(watch.settled() && !watch.undelivered(), "the record's message delivers it");
         let taken = watch.take().expect("settled");
         assert!(taken.queued && taken.already, "marked queued");
@@ -942,7 +956,7 @@ mod tests {
         assert!(handed.lock().unwrap().is_empty(), "never handed back: the record delivers it");
 
         // Settled before any wait watched: a later one takes it marked too.
-        waits.settle_op_queued(&thread(1), "q2", answered("later"));
+        waits.settle_op_queued(&thread(1), "q2", answered("later"), None);
         let later = waits.watch_op(&thread(1), "q2");
         assert_eq!(later.take().map(|taken| (taken.queued, taken.delivered())), Some((true, (answered("later"), true))));
 
@@ -955,10 +969,33 @@ mod tests {
 
         // One delivered another way is never marked queued, nor made so.
         assert!(!waits.settle_op(&thread(1), "q3", answered("steered"), None));
-        waits.settle_op_queued(&thread(1), "q3", answered("again"));
+        waits.settle_op_queued(&thread(1), "q3", answered("again"), Some("turn-1"));
         let other = waits.watch_op(&thread(1), "q3");
         assert_eq!(other.take().map(|taken| (taken.queued, taken.delivered())), Some((false, (answered("steered"), true))));
         assert!(handed.lock().unwrap().is_empty());
+    }
+
+    /// One the record queued while the turn that asked still runs is news to
+    /// that turn, until a wait read it or the turn ended; another turn's
+    /// end changes nothing of it.
+    #[tokio::test]
+    async fn an_outcome_queued_past_its_running_turn_is_news_to_that_turn_alone() {
+        let waits = Arc::new(PeerWaits::default());
+        for (question, over) in [("q1", None), ("q2", Some("turn-1"))] {
+            waits.settle_op_queued(&thread(1), question, answered("queued"), Some("turn-1"));
+            let watch = waits.watch_op(&thread(1), question);
+            assert!(watch.undelivered(), "{question}");
+            waits.turn_ended(&thread(1), Some("turn-0"));
+            waits.turn_ended(&thread(2), None);
+            assert!(watch.undelivered(), "{question}: another turn's end, or another thread's");
+            waits.turn_ended(&thread(1), over);
+            assert!(watch.settled() && !watch.undelivered(), "{question}: its message brings it now");
+            assert!(watch.take().expect("settled").queued, "{question}: still the record's to let go");
+        }
+        waits.settle_op_queued(&thread(1), "q3", answered("queued"), Some("turn-1"));
+        let watch = waits.watch_op(&thread(1), "q3");
+        waits.mark_queued_observed(&thread(1), "q3");
+        assert!(!watch.undelivered(), "read once");
     }
 
     /// The `ThreadPeerWaited` path (`settle` with `Waited`) settles a
