@@ -1192,6 +1192,7 @@ async fn a_removed_thread_lets_its_unpushed_backups_go_and_keeps_what_was_publis
             new: backup.commit.clone(),
             at: s.clock.now(),
             any_branch: Some(false),
+            pusher_seen: false,
         })
         .unwrap();
     s.member.done("thread.remove", json!({ "thread": pushed }));

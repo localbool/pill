@@ -747,6 +747,7 @@ async fn a_step_fours_thread_and_a_closed_items_follow_up_pass_the_push_gate_of_
             new: c1.clone(),
             at: 1,
             any_branch: Some(false),
+            pusher_seen: false,
         })
         .unwrap();
     let push = json!({ "handoff": handoff, "remote_branch": "wip/feat-x" });
@@ -1092,6 +1093,7 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
         new: c1.clone(),
         at: 1,
         any_branch: Some(any_branch),
+        pusher_seen: false,
     };
     ledger.record_push(&pushed("ghp_step1", &step1, "feat/pr-7", false)).unwrap();
     ledger.record_push(&pushed("ghp_hive", &hive, "feat/hive", true)).unwrap();
@@ -1156,6 +1158,85 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
     }
 }
 
+/// Through a real hub: the thread that holds an item, or pushed a branch
+/// last, is named in the refusal of a `branch_publish`, `branch_push` or
+/// `branch_delete` only while the caller sees it. Here it is a thread of
+/// the same project started from another project's, sealed midway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_names_the_thread_holding_an_item_or_a_branch_only_while_the_caller_sees_it() {
+    let scratch = Scratch::new("git-handoff-sight");
+    std::fs::create_dir_all(scratch.dir.join("acme")).unwrap();
+    let bare = scratch.dir.join("acme").join("site.git");
+    init_bare(&bare);
+    let dev = scratch.dir.join("dev");
+    let url = format!("file://{}", bare.display());
+    sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    commit(&dev, "README.md", "hi\n", "B0");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let worker_repo = scratch.dir.join("worker");
+    sh(&scratch.dir, &["clone", "-q", "--depth=1", &url, worker_repo.to_str().unwrap()]);
+    sh(&worker_repo, &["checkout", "-q", "-b", "feat/x"]);
+    let c1 = commit(&worker_repo, "x.txt", "x\n", "C1");
+
+    let (hub, mut client, stand, project) = launch(&scratch).await;
+    let workhorse = role_of(&mut client, &project, "workhorse");
+    client.done("role.update", json!({ "role": workhorse, "harness": "claude-code" }));
+    let hive = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Hive", "harness": "claude-code" })));
+    let worker = thread_id(&seat(&hub, &hive).created("thread.create", json!({ "project": project, "title": "Worker", "role": workhorse, "harness": "claude-code" })));
+    let vault = client.created("project.create", json!({ "name": "Client A" }));
+    let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client A's Hive", "harness": "claude-code" }));
+    let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client A", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+    let node_dir = scratch.dir.join("node");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    let repos: HashMap<ThreadId, PathBuf> = [(worker.clone(), worker_repo.clone())].into_iter().collect();
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
+    node.turn(&mut client, &worker).await;
+
+    let filed = client.done("item.file", json!({ "project": project, "title": "Held from Client A", "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": walled, "lease": 3_600_000 } }));
+    let item = filed["output"]["item"].as_str().unwrap().to_owned();
+    let published = ok(&node.call(&worker, "branch_publish", json!({})).await);
+    let handoff = published["handoff"].as_str().unwrap().to_owned();
+    // The project links its repository: a deletion names one of its own (its
+    // ledger read before origin is asked), a push the handoff's.
+    let account = client.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:octo" } }));
+    client.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    let ledger = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
+    for (id, repo) in [("ghp_walled_local", published["repo"].as_str().unwrap()), ("ghp_walled_linked", "https://github.com/acme/site")] {
+        let push = pill_hub::git_handoff::PushRecord {
+            id: id.into(),
+            project: project.clone(),
+            thread: walled.to_string(),
+            parent: None,
+            item: None,
+            handoff: handoff.clone(),
+            repo: repo.to_owned(),
+            remote_ref: "refs/heads/feat/theirs".into(),
+            old: None,
+            new: c1.clone(),
+            at: 1,
+            any_branch: Some(false),
+            pusher_seen: false,
+        };
+        ledger.record_push(&push).unwrap();
+    }
+    let calls = [
+        ("branch_publish", json!({ "item": item }), "held by "),
+        ("branch_push", json!({ "handoff": handoff, "remote_branch": "feat/theirs" }), "was pushed by thread "),
+        ("branch_delete", json!({ "remote_branch": "feat/theirs", "repo": "acme/site" }), "was pushed by thread "),
+    ];
+    for (tool, args, by) in &calls {
+        let why = refused(&node.call(&worker, tool, args.clone()).await);
+        assert!(why.contains(&format!("{by}{walled}")), "{tool}, seen: {why}");
+    }
+    let compartment = client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    for (tool, args, _) in &calls {
+        let why = refused(&node.call(&worker, tool, args.clone()).await);
+        assert!(why.contains(" by another thread, ") && !why.contains("thr_"), "{tool}, sealed: {why}");
+    }
+}
+
 /// The production case (reporting#343): the Hive keeps Step 1's item open
 /// for its merge, no one's, waiting on the fix round's. The fix round ties
 /// its own item to the pull request and pushes at once. Each refusal on the
@@ -1214,6 +1295,7 @@ async fn a_fix_round_pushes_as_soon_as_it_ties_its_item_while_step_ones_stays_op
             new: c1.clone(),
             at: 1,
             any_branch: Some(false),
+            pusher_seen: false,
         };
         ledger.record_push(&push).unwrap();
     }
