@@ -93,19 +93,33 @@ async function settled(app, pane = ".th") {
   }
 }
 
+/**
+ * Where the pane stands to its reader: the last turn that starts above its foot, and how far below its top (px). Never
+ * `scrollTop` across a wait: at rest the long list gives back what its spacer took up while scrolling (virtual.ts
+ * `IDLE_MS`), the spacer and the scroll changed by as much together, and nothing on screen moves.
+ */
+const stands = (app, pane = ".th") =>
+  app.run(`(() => { const m = document.querySelector(${J(`${pane} .msgs`)}), b = m.getBoundingClientRect(); const n = [...m.querySelectorAll(':scope > [data-k]')].filter((x) => x.getBoundingClientRect().top < b.bottom).at(-1); return n ? { k: n.dataset.k, y: n.getBoundingClientRect().top - b.top } : null; })()`);
+
+/** The pane stands where it stood (`stands`), to 2px: that turn still drawn, and as far below the pane's top. */
+async function stayed(app, was, what, pane = ".th") {
+  assert.ok(was, `${what}: a turn drawn to tell by`);
+  const y = await app.run(`(() => { const m = document.querySelector(${J(`${pane} .msgs`)}); const n = m.querySelector(':scope > [data-k="' + CSS.escape(${J(was.k)}) + '"]'); return n && n.getBoundingClientRect().top - m.getBoundingClientRect().top; })()`);
+  assert.ok(y !== null && Math.abs(y - was.y) <= 2, `${what}: ${J({ was, y })}`);
+}
+
 /** Ctrl+↑ and Ctrl+↓ pressed with the focus on <body>: neither lands in the pane, and the pane stays (2px). */
 async function heldBehind(app, what, pane = ".th") {
   const msgs = `${pane} .msgs`;
   await app.run(`(document.querySelector(${J(msgs)} + ' [data-te-landed]')?.removeAttribute('data-te-landed'), document.activeElement?.blur?.(), true)`);
   assert.equal(await app.run(`document.activeElement === document.body`), true, `the focus on <body> (${what})`);
-  const top = await app.run(`Math.round(document.querySelector(${J(msgs)}).scrollTop)`);
+  const was = await stands(app, pane);
   for (const dir of [-1, 1]) {
     await hop(app, dir);
     await sleep(900);
     const keys = dir < 0 ? "Ctrl+↑" : "Ctrl+↓";
     assert.equal(await app.run(`!!document.querySelector(${J(msgs)} + ' [data-te-landed]')`), false, `no landing behind ${what} (${keys})`);
-    const now = await app.run(`Math.round(document.querySelector(${J(msgs)}).scrollTop)`);
-    assert.ok(Math.abs(now - top) <= 2, `the pane stayed behind ${what} (${keys}): ${J({ top, now })}`);
+    await stayed(app, was, `the pane stayed behind ${what} (${keys})`, pane);
   }
 }
 
@@ -243,10 +257,11 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await sleep(1_200);
     assert.deepEqual(await says(), { name: "Turn outline, 3 of 3", off: [null, "true"] });
     const shortTop = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const shortTopStood = await stands(app);
     await pressStep("on");
     await sleep(500);
     assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, "a step with nowhere to go lands nowhere");
-    assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - shortTop) <= 2, "and moves nothing");
+    await stayed(app, shortTopStood, "and moves nothing");
     // Read past its top, back goes to the last prompt's own top first, as ⌘↑ does; then to the one before; then on.
     await pressStep("back");
     const own = await app.until(LANDED, 6_000);
@@ -411,7 +426,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     step("#49480: a drag from the mark runs through the rows; the thread waits, then goes to the one let go on");
     await mouse("mouseMoved", fig.x, fig.y);
     await sleep(900);
-    const topD = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const topD = await stands(app);
     const from = (await place()).at;
     await mouse("mousePressed", fig.x, fig.y, { button: "left", buttons: 1, clickCount: 1 });
     for (const dy of [-10, -26, -44, -56]) {
@@ -420,9 +435,9 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     }
     // The hand's last move said, not one before it: 56px up, less a mouse's 5px slop, is three rows of 18px (or 17).
     await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && (${PLACE})?.at === ${from - 3}`, 2_000);
-    const mid = await app.run(`({ at: (${PLACE}).at, lit: Number(document.querySelector('.th > .te-ol .te-row[data-lit] .te-no').textContent), top: Math.round(document.querySelector('.th .msgs').scrollTop) })`);
+    const mid = await app.run(`({ at: (${PLACE}).at, lit: Number(document.querySelector('.th > .te-ol .te-row[data-lit] .te-no').textContent) })`);
     assert.ok(mid.at < from && mid.at === mid.lit, `the capsule's name and the lit row go with the hand: ${J({ from, mid })}`);
-    assert.ok(Math.abs(mid.top - topD) <= 2, `the thread waits: ${J({ topD, mid })}`);
+    await stayed(app, topD, "the thread waits");
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), true)`);
     await mouse("mouseReleased", fig.x, fig.y - 56, { button: "left", clickCount: 1 });
     await app.until(LANDED, 6_000);
@@ -437,7 +452,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
 
     step("#49480: Escape gives a drag up: nothing moves");
-    const stay = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const stay = await stands(app);
     await mouse("mouseMoved", fig.x, fig.y);
     await mouse("mousePressed", fig.x, fig.y, { button: "left", buttons: 1, clickCount: 1 });
     await mouse("mouseMoved", fig.x, fig.y + 40, { button: "left", buttons: 1 });
@@ -448,7 +463,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await mouse("mouseMoved", 5, 5, { button: "left", buttons: 1 });
     await mouse("mouseReleased", 5, 5, { button: "left", clickCount: 1 });
     await sleep(500);
-    assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - stay) <= 2, "the thread stayed");
+    await stayed(app, stay, "the thread stayed");
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
     // Back at the live end, as it opened.
     await app.run(`(() => { const d = document.querySelector('.desk-dn'); if (d) d.click(); return true; })()`);
@@ -518,12 +533,13 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
 
     step("at the first landmark Ctrl+↑ stays: no wrap to the end");
     const top0 = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const top0Stood = await stands(app);
     assert.equal(await hopped(app, -1), null, "nothing landed");
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.th > .te-rail .te-step')].map((b) => b.getAttribute('aria-disabled'))`), ["true", null], "the capsule's step back has nowhere to go");
     assert.equal((await place()).at, 1);
     const first = await misdrawn(app, false);
     assert.deepEqual(first.bad, [], `the line before the first dims: ${J(first)}`);
-    assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - top0) <= 2, "the pane stayed");
+    await stayed(app, top0Stood, "the pane stayed");
 
     step("Ctrl+↓ goes on to the next one");
     const down = await hopped(app, 1);
@@ -637,11 +653,11 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await app.run(`document.querySelector('.thh .te-ab').click()`);
     await app.until(`document.querySelector('.th > .lnp.te-assets')?.dataset.mode === 'beside'`, 5_000);
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), document.querySelector('.th > .te-assets .te-rb').focus(), true)`);
-    const scrolled = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const scrolled = await stands(app);
     await hop(app, -1);
     await sleep(900);
     assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, "no landing");
-    assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - scrolled) <= 2, "the pane stayed");
+    await stayed(app, scrolled, "the pane stayed");
 
     step("a deliverable's row opens it beside the thread; the drawer steps aside");
     await app.run(`[...document.querySelectorAll('.th > .te-assets .te-rb')].find((b) => b.textContent.includes('Budget plan.md')).click()`);
@@ -690,7 +706,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
       await activate(on, role);
       await app.run(`(document.querySelectorAll('.th .msgs [data-te-landed]').forEach((e) => e.removeAttribute('data-te-landed')), document.activeElement?.blur?.(), true)`);
       assert.equal(await app.run(`document.activeElement === document.body`), true, `the focus on <body> (${role} active)`);
-      const [onTop, offTop] = [await paneTop(on), await paneTop(off)];
+      const [onTop, offStood] = [await paneTop(on), await stands(app, off)];
       await hop(app, -1);
       await app.until(`!!document.querySelector(${J(on)} + ' .msgs [data-te-landed]')`, 6_000).catch(async (e) => {
         console.log(`split state, ${role} active, no landing: ${J(await splitState())}`);
@@ -701,8 +717,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
       const atEnd = await app.run(`(() => { const m = document.querySelector(${J(on)} + ' .msgs'); return m.scrollHeight - m.scrollTop - m.clientHeight < 2; })()`);
       assert.ok(moved || atEnd, `the ${role} pane hopped: ${J({ onTop, now: await paneTop(on) })}`);
       assert.equal(await paneLanded(off), false, `the idle pane never lands (${role} active)`);
-      const offNow = await paneTop(off);
-      assert.ok(Math.abs(offNow - offTop) <= 2, `the idle pane stays (${role} active): ${J({ offTop, offNow })}`);
+      await stayed(app, offStood, `the idle pane stays (${role} active)`, off);
     }
     await app.run(`(__pill.split.close(), true)`);
     await app.until(`!document.querySelector(${J(SECONDARY)})`, 5_000);
@@ -764,11 +779,11 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
 
     step("Wave N13 follow-up Fix 3: the Outline over the pane (behind its scrim) has the keys: Ctrl+↑ lands nowhere");
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), document.activeElement?.blur?.(), true)`);
-    const overTop = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const overTop = await stands(app);
     await hop(app, -1);
     await sleep(900);
     assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, "no landing behind the Outline");
-    assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - overTop) <= 2, "the pane stayed");
+    await stayed(app, overTop, "the pane stayed");
     assert.ok(await app.run(`document.querySelector('.th > .te-ol')?.dataset.mode === 'over'`), "the Outline still open");
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), document.querySelector('.th > .te-ol .te-row').click(), true)`);
     await app.until(LANDED, 6_000);
@@ -787,12 +802,12 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     step("Wave N13 follow-up 2 Fix 4: the drawer over the pane (behind its scrim) has the keys, the focus on <body> too");
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), document.activeElement?.blur?.(), true)`);
     assert.equal(await app.run(`document.activeElement === document.body`), true, "the focus on <body>, as a tap that focuses nothing leaves it");
-    const assetsTop = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const assetsTop = await stands(app);
     for (const dir of [-1, 1]) {
       await hop(app, dir);
       await sleep(900);
       assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, `no landing behind the drawer (${dir < 0 ? "Ctrl+↑" : "Ctrl+↓"})`);
-      assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - assetsTop) <= 2, "the pane stayed");
+      await stayed(app, assetsTop, "the pane stayed");
     }
     assert.ok(await app.run(`document.querySelector('.th > .te-assets')?.dataset.mode === 'over'`), "the drawer still open");
     await app.run(`(document.querySelector('.th > .te-assets .te-t')?.focus({ preventScroll: true }), true)`);
@@ -858,11 +873,15 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     console.log(`outline under a drag ${J({ h: held1.h, list: held1.list, cut: held1.cut })}`);
     assert.ok(held1.list.past > 0, `a list longer than it is tall: ${J(held1.list)}`);
     assert.deepEqual(held1.cut, [], "no row cut at either end of the list");
+    const row = await app.run(`document.querySelector('.th > .te-ol .te-row[data-lit]').title`);
     await touch("touchEnd");
-    await app.until(LANDED, 6_000);
+    const land1 = await app.until(LANDED, 6_000);
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
     const let1 = await app.run(PLACE);
-    assert.equal(let1.at, under, `landed where the finger let go: ${J({ let1, from: l0.place })}`);
+    // The end let go of, earlier turns are read in ahead of the reader (autoMore.ts) and number every row anew: the row let
+    // go on is told by its words, and by how many are after it.
+    assert.ok(land1.text.includes(row), `landed on the row the finger let go on: ${J({ row, land1 })}`);
+    assert.equal(let1.of - let1.at, l0.place.of - under, `landed where the finger let go: ${J({ let1, under, from: l0.place })}`);
     // A tap keeps the Outline open, its rows a finger's; a tap again closes it.
     const tap = async () => { await touch("touchStart", tx, ty); await touch("touchEnd"); };
     await sleep(200);
@@ -875,8 +894,7 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
 
     step("Step 4 P2-2: a tap whose finger wanders 8px or 14px is still a tap: the Outline opens and stays, the thread left be");
-    const topT = () => app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
-    const stood = await topT();
+    const stood = await stands(app);
     // Told to the capsule as a finger's own pointer events: the browser holds back a real finger's first 15px.
     const wander = (dys) => app.run(`(() => { const t = document.querySelector('.th > .te-rail .te-trg'); t.setPointerCapture = () => {}; const say = (type, dy) => t.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: ${tx}, clientY: ${ty} + dy })); say('pointerdown', 0); for (const dy of ${J(dys)}) say('pointermove', dy); globalThis.__up = () => say('pointerup', ${dys.at(-1)}); return true; })()`);
     await wander([-4, -8]);
@@ -894,7 +912,7 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await app.until(`document.querySelector('.th > .te-rail .te-trg').classList.contains('on') && !document.querySelector('.th > .te-rail[data-scrub]')`, 3_000);
     await sleep(500);
     assert.ok(await app.run(`document.querySelector('.th > .te-ol')?.dataset.mode === 'pop'`), "kept open");
-    assert.ok(Math.abs((await topT()) - stood) <= 2, "the thread stayed");
+    await stayed(app, stood, "the thread stayed");
     await tap();
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
 
@@ -909,7 +927,7 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await click(1);
     await sleep(400);
     assert.ok(await app.run(`document.querySelector('.th > .te-ol')?.dataset.mode === 'pop'`), "still open 400ms on");
-    assert.ok(Math.abs((await topT()) - stood) <= 2, "the thread stayed");
+    await stayed(app, stood, "the thread stayed");
     await tap();
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
     await sleep(200);
@@ -932,7 +950,7 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await app.until(`!document.querySelector('.th > .te-rail[data-scrub]') && !document.querySelector('.th > .te-ol')`, 3_000);
     await sleep(600);
     assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, "no landing");
-    assert.ok(Math.abs((await topT()) - stood) <= 2, "the thread stayed");
+    await stayed(app, stood, "the thread stayed");
     const clearT = await misdrawn(app, true);
     console.log(`the mark under a finger ${J(clearT)}`);
     assert.deepEqual(clearT.bad, []);
@@ -1190,13 +1208,12 @@ test("the mark, no number drawn, through forty-one turns: each step, both ends, 
     // opened. Told to the capsule as a finger's own pointer events: the browser holds back a real finger's first 15px.
     step("a finger that wanders 14px, on another row there, and comes back is a tap: the Outline opens and stays");
     const trg = `document.querySelector('.th > .te-rail .te-trg')`;
-    const topOf = () => app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
     const gone = () => app.until(`!document.querySelector('.th > .te-ol') && !document.querySelector('.th > .te-rail[data-scrub]')`, 3_000);
-    const [press, stood] = [await part(".te-trg"), await topOf()];
+    const [press, stood] = [await part(".te-trg"), await stands(app)];
     const stays = async (what) => {
       await sleep(500);
       assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, `${what}: no landing`);
-      assert.ok(Math.abs((await topOf()) - stood) <= 2, `${what}: the thread stays`);
+      await stayed(app, stood, `${what}: the thread stays`);
       assert.deepEqual(await place(), { at: 41, of: 41 }, `${what}: the reader's own turn`);
     };
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), true)`);
