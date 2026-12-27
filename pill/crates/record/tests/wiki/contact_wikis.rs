@@ -1137,7 +1137,7 @@ fn a_contacts_reads_name_no_writer_or_conversation() {
     assert!(!text.contains("updated_by") && !text.contains("source_threads") && !text.contains("thr_"), "{text}");
     let index = index(&s.w, &tara, None, false).unwrap().to_string();
     assert!(!index.contains("updated_by") && !index.contains("thr_"), "{index}");
-    let history = s.w.store.wiki_history(&tara, &WikiHistoryArgs { slug: "plans".into(), bodies: false, ..Default::default() }).unwrap().to_string();
+    let history = s.w.store.wiki_history(&tara, &WikiHistoryArgs { slug: "plans".into(), bodies: Some(false), ..Default::default() }).unwrap().to_string();
     assert!(!history.contains("updated_by") && !history.contains("thr_"), "{history}");
     let owners = read(&s.w, &s.w.member(), Some(&s.tara), "plans").unwrap();
     assert!(owners["page"]["updated_by"].is_object() && owners["page"]["source_threads"].is_array());

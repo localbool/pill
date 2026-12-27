@@ -1448,7 +1448,7 @@ fn history_whole(conn: &Connection, actor: &Actor, a: &WikiHistoryArgs) -> R<Val
     let page = page(conn, &wiki, &a.slug)?;
     let limit = a.limit.unwrap_or(20).clamp(1, 200);
     let mut revs = revisions(conn, &page.id, limit)?;
-    if !a.bodies {
+    if !a.bodies.unwrap_or(true) {
         for rev in &mut revs {
             rev.body.clear();
         }
