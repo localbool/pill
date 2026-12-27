@@ -249,6 +249,61 @@ test("stepped on while the window is narrow, the ask open has its row in sight o
   }
 });
 
+test("the last ask answered while the list is kept out of sight: the list comes back at its top, All clear in view; scrolled since, it stays where it is", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
+  const app = await openApp({ width: 1440, height: 520, signal: t.signal });
+  try {
+    const project = madeId(cmd(app.hub, "project.create", { name: "Cleared narrow" }), "prj");
+    const thread = madeId(cmd(app.hub, "thread.create", { project, title: "Book the hall" }), "thr");
+    // The notices are what the list still scrolls by once no ask is left in it.
+    const notes = [];
+    for (let i = 1; i <= 14; i++) notes.push(madeId(cmd(app.hub, "notice.post", { project, thread, text: `Hall note ${i}\n\nKept for later.`, key: `hall-${i}` }, thread), "ntc"));
+    // A draft's yes waits for the hub before its screen closes, so the ask leaves the list while that is still hidden.
+    const ask = madeId(cmd(app.hub, "ask.raise", { thread, title: "Reply to the hall", context: "They hold the date until Friday and want a word from us.", parts: [{ kind: "draft", recipient: "the events team", text: "Thank you, we confirm the old hall." }] }), "ask");
+    assert.ok(ask && notes.every(Boolean), J({ ask, notes }));
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+    await app.until(`!!${ROW(ask)} && document.querySelectorAll('.main.akn li.akno').length >= 5`, 20_000);
+    await app.run(`[...document.querySelectorAll('.main.akn .lk.sa')].find((b) => /more/.test(b.textContent))?.click()`);
+    await app.until(`document.querySelectorAll('.main.akn li.akno').length === 14`, 10_000);
+    await app.run(`${FACE(ask)}.click()`);
+    await app.until(`!!${VIEW(ask)}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);
+    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    const middle = `(() => { const s = ${SCROLLER}; s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2); return s.scrollTop; })()`;
+    const before = await app.run(middle);
+    assert.ok(before > 100, `the list beside the ask scrolls: ${before}`);
+    await size(app, 1200, 520);
+    await app.until(ALONE(ask), 5_000);
+
+    const send = `[...${VIEW(ask)}.querySelectorAll('button.pri')].find((b) => b.textContent.trim() === 'Send')`;
+    await app.until(`!!${send} && !${send}.disabled`, 10_000);
+    await app.run(`${send}.click()`);
+    const CLEAR = `document.querySelector('.main.akn .aclr')`;
+    await app.until(`!document.querySelector('.main.akv') && ${LIST}?.getClientRects().length > 0 && !!${CLEAR} && !${ROW(ask)}`, 15_000);
+    // Past the frames a list is still put back in.
+    await app.run(`new Promise((r) => setTimeout(r, 400))`);
+    const at = await app.run(`(() => { const s = ${SCROLLER}, c = ${CLEAR}.getBoundingClientRect(); return { top: s?.scrollTop ?? null, more: s ? s.scrollHeight - s.clientHeight : 0, clear: [Math.round(c.top), Math.round(c.bottom)], high: innerHeight }; })()`);
+    assert.ok(at.more > 100, `still long enough to be scrolled past it: ${J(at)}`);
+    assert.ok(at.top === 0 && at.clear[0] >= 0 && at.clear[1] <= at.high, `at its top, All clear in view: ${J(at)}`);
+    await shot(app, "split-cleared-narrow");
+
+    // Seen once, it takes the list to its top no more: hidden and back, the list is where it was scrolled since.
+    await size(app, 1440, 520);
+    await app.run(`${FACE(notes[7])}.click()`);
+    await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);
+    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    const since = await app.run(middle);
+    assert.ok(since > 100 && (await app.run(`!!${CLEAR}`)), `scrolled, All clear still said: ${since}`);
+    await size(app, 1200, 520);
+    await app.until(ALONE(notes[7]), 5_000);
+    await size(app, 1440, 520);
+    await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x')`, 5_000);
+    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    const back = await app.run(`${SCROLLER}?.scrollTop ?? 0`);
+    assert.ok(Math.abs(back - since) <= 2, `as it was left (${since}): ${back}`);
+  } finally {
+    await app.close();
+  }
+});
+
 test("another project's ask opened while the list is kept out of sight: the list is let go, and that project's Inbox is never drawn nor counted as looked at", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {

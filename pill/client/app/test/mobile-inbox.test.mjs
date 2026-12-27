@@ -501,7 +501,10 @@ test("the notices are counted for the landing once in; an empty scope only once 
 test("All clear and a cleared queue's panel are seen as they come: the list, the phone's or the desktop's, is let go to its top, and no row takes it down again", () => {
   const needs = code(read("asks/NeedsYou.tsx"));
   assert.match(needs, /const saysClear = \(\) => clear\(\) \|\| !!cleared\(\);/, "either of them");
-  assert.match(needs, /createEffect\(saysClear, \(on, was\) => \{\s*if \(on && !was\) kept\.drop\(\);\s*\}\);/, "come back to with it said, or as it comes (`list-scroll.test.mjs` has what drop does)");
+  assert.match(needs, /\(\) => \(!saysClear\(\) \? "none" : clearInView\(\) \? "seen" : "unseen"\),\s*\(clear\) => \{\s*if \(clear === "seen" && !clearSeen\) kept\.drop\(\);\s*clearSeen = clear === "seen" \|\| \(clearSeen && clear === "unseen"\);/, "come back to with it said, or as it comes, once (`list-scroll.test.mjs` has what drop does)");
+  assert.match(needs, /const clearInView = \(\) => !props\.away && \(!phone\(\) \|\| phoneTab\(\) === "asks"\);/, "only where it can be seen: never a list out of sight, nor the phone's Notices tab (`inbox-split`, `mobile-inbox-e2e`)");
+  assert.match(needs, /onTab=\{setPhoneTab\}/);
+  assert.match(code(read("asks/MobileInbox.tsx")), /createEffect\(tab, \(t\) => \{\s*props\.onTab\?\.\(t\);\s*\}\);/, "the phone says which tab it shows");
   assert.match(needs, /onSettled\(\(\) => backToRow\(untrack\(saysClear\) \|\| !kept\.back\(\)\)\);/, "the keyboard on the heading, never on a row that would be brought into view");
   assert.match(needs, /else if \(was\) backToRow\(untrack\(saysClear\)\);/, "an ask closed beside the list the same");
   assert.equal(needs.match(/setListEl\(el\), kept\(el\)/g)?.length, 2, "one place kept for both lists");

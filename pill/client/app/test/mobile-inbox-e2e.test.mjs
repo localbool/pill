@@ -11,9 +11,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { openApp } from "./browser.mjs";
+import { openApp, openAppWithRoom } from "./browser.mjs";
 import { reloadCold } from "./cold-device.mjs";
-import { cmd, rows, seedDeliverables } from "./deliverables-seed.mjs";
+import { HUB, cmd, rows, seedDeliverables } from "./deliverables-seed.mjs";
+import { signInSeeded } from "./integrations-signed-in.mjs";
+import { createLatencyProxy } from "./latency-proxy.mjs";
 
 const J = JSON.stringify;
 // The demo's hub is told to offer Inbox History by name (`features.ts`), so it is there at whatever stage it is, beside any
@@ -446,6 +448,61 @@ test("no asks and some notices: the Inbox lands on Notices once they load, and B
     await sleep(500);
     assert.equal(await app.run(`document.querySelector('#mbi-tab-notices').getAttribute('aria-selected')`), "true", "Back restored the Notices tab");
   } finally {
+    await app.close();
+  }
+});
+
+test("the last access request granted, and Notices opened before the hub says so: that tab stays where it was scrolled, and All clear is at the top of Asks", async (t) => {
+  const app = await openAppWithRoom({ width: 390, height: 844, signal: t.signal });
+  let proxy;
+  try {
+    const { p, t } = project(app.hub, "Mobile cleared");
+    for (let i = 1; i <= 20; i++) notice(app.hub, p, t, `Cleared notice ${i}\n\nKept for later.`, `cleared-${i}`);
+    const studio = rows(app.hub, "node").find((n) => /studio/i.test(String(n.name))) ?? rows(app.hub, "node")[0];
+    cmd(app.hub, "integration.connect", { integration_id: "github", default_node: studio?.id });
+    cmd(app.hub, "integration.profile_add", { integration_id: "github", name: "Work", account_label: "octo-work", capability_tier: "standard" });
+    assert.deepEqual(signInSeeded(HUB, app.hub).refused, [], "the profile is signed in");
+    // The stand-in agent asks for GitHub (demo/run.mjs).
+    cmd(app.hub, "thread.send", { thread: t, text: "show me integrations" });
+    const asked = () => rows(app.hub, "integration_access_request").find((r) => r.thread === t)?.id;
+    for (const end = Date.now() + 90_000; !asked() && Date.now() < end; ) await sleep(300);
+    const id = asked();
+    assert.ok(id, "an access request came");
+
+    proxy = await createLatencyProxy(app.port);
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${proxy.port}/` });
+    await app.until(`location.port === ${J(String(proxy.port))} && typeof __pill !== 'undefined' && !!document.querySelector('.col') && __pill.the().status.caughtUp && !document.querySelector('.scr.app.isync')`, 60_000);
+    await go(app, p);
+    const count = `document.querySelector('#mbi-tab-asks .mbi-tab-n')?.textContent`;
+    const list = `document.querySelector('.main.mbi .mbi-scroll')`;
+    const tick = `document.querySelector('.main.mbi li[data-request-id="${id}"] > .mbi-tick')`;
+    await app.until(`!!document.querySelector('#mbi-tab-asks')`, 20_000);
+    await app.run(`(document.querySelector('#mbi-tab-asks').click(), true)`);
+    await app.until(`!!${tick} && ${count} === '1'`, 20_000);
+    await app.until(`__pillFocus.pressCounts('row:${id}', performance.now())`, 10_000);
+
+    step("granted, its answer slow; Notices opened and scrolled meanwhile");
+    const GRANT = "integration.resolve_access_request";
+    proxy.hold(GRANT, { delayMs: 6_000 });
+    await clickAt(app, await app.run(centre(tick)));
+    const sent = await proxy.seen(GRANT);
+    await app.run(`(document.querySelector('#mbi-tab-notices').click(), true)`);
+    await app.until(`(document.querySelector('#mbi-panel-notices .mbi-more')?.click(), ${list}.scrollHeight - ${list}.clientHeight > 400)`, 5_000);
+    const top = await app.run(`(${list}.scrollTop = 300, ${list}.scrollTop)`);
+    assert.equal(top, 300);
+    assert.deepEqual([await app.run(count), sent.forwardedAt ?? null], ["1", null], "scrolled while the request still waits");
+
+    await app.until(`${count} === '0'`, 15_000);
+    await sleep(500);
+    assert.deepEqual(await app.run(`[document.querySelector('#mbi-tab-notices').getAttribute('aria-selected'), ${list}.scrollTop]`), ["true", top], "Notices stays where it was scrolled");
+
+    step("Asks shown: All clear, at its top");
+    await app.run(`(document.querySelector('#mbi-tab-asks').click(), true)`);
+    await app.until(`!!document.querySelector('#mbi-panel-asks .aclr')`, 5_000);
+    const at = await app.run(`(() => { const s = ${list}, c = document.querySelector('.aclr').getBoundingClientRect(), v = s.getBoundingClientRect(); return { top: s.scrollTop, clear: [Math.round(c.top), Math.round(c.bottom)], view: [Math.round(v.top), Math.round(v.bottom)] }; })()`);
+    assert.ok(at.top === 0 && at.clear[0] >= at.view[0] && at.clear[1] <= at.view[1], `All clear in view on Asks: ${J(at)}`);
+  } finally {
+    await proxy?.close().catch(() => {});
     await app.close();
   }
 });
