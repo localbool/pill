@@ -1726,9 +1726,7 @@ impl Runner {
         let changed = self.settings.tools(crate::settings::tools_of(&places, &nodes));
         let connected = self.outbox.nodes();
         for node in changed.iter().filter(|node| connected.contains(node)) {
-            if let Some(settings) = self.settings.for_node(node) {
-                self.outbox.send(node, &HubFrame::Settings(settings));
-            }
+            self.settings.send(&self.outbox, node);
         }
     }
 
@@ -2895,9 +2893,7 @@ impl Runner {
                 let (pill_router, routing) = workspace.map(|ws| (ws.pill_router, ws.routing)).unwrap_or_default();
                 if self.settings.formats(crate::settings::formats_of(&accounts, &models, pill_router.as_ref(), &routing)).is_some() {
                     for node in self.outbox.nodes() {
-                        if let Some(settings) = self.settings.for_node(&node) {
-                            self.outbox.send(&node, &HubFrame::Settings(settings));
-                        }
+                        self.settings.send(&self.outbox, &node);
                     }
                 }
             }
@@ -2907,9 +2903,7 @@ impl Runner {
             if let Ok(harnesses) = self.record.read(|store| store.all::<Harness>()).await {
                 if self.settings.harnesses(harnesses).is_some() {
                     for node in self.outbox.nodes() {
-                        if let Some(settings) = self.settings.for_node(&node) {
-                            self.outbox.send(&node, &HubFrame::Settings(settings));
-                        }
+                        self.settings.send(&self.outbox, &node);
                     }
                 }
                 // A harness a node knows and has not installed is ordered.

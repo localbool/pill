@@ -17,6 +17,10 @@
 //! ones a node took before (`A → B → A`) come under an id it never noted
 //! done, so a node that passes over an id it did once still takes them.
 //!
+//! A node takes whichever settings reach it last, so the ones it is sent are
+//! read and put in its queue as one step ([`NodeSettings::send_as`]): the
+//! only way to send them, whoever does.
+//!
 //! [`table_of`] is the one place that reads a harness's row. Until the row
 //! holds its settings in the shape a node is sent them, it is a flat list of
 //! names and values, read by the name's first part:
@@ -48,9 +52,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use pill_proto::wire::{Carries, HarnessOrder, HarnessSettings, Settings, SettingsFile};
+use pill_proto::wire::{Carries, HarnessOrder, HarnessSettings, HubFrame, Settings, SettingsFile};
 use pill_proto::{Account, Harness, McpServer, Model, Node, NodeId, NodeSkill, Place};
 use sha2::{Digest, Sha256};
+
+use crate::outbox::Outbox;
 
 /// What every harness's settings share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -359,6 +365,9 @@ fn with_tools(built: &Settings, tools: Option<&NodeTools>) -> Settings {
 #[derive(Clone, Default)]
 pub struct NodeSettings {
     held: Arc<Mutex<Held>>,
+    /// Held from reading a node's settings until they are in its queue
+    /// ([`NodeSettings::send_as`]). Taken before `held`, never after it.
+    sending: Arc<Mutex<()>>,
 }
 
 /// The settings of `base` alone: no harness, no tools.
@@ -378,7 +387,7 @@ impl NodeSettings {
         let built = build(&base, &[]);
         let mut held = Held { base, built, ..Held::default() };
         held.built_at = held.next_generation();
-        NodeSettings { held: Arc::new(Mutex::new(held)) }
+        NodeSettings { held: Arc::new(Mutex::new(held)), sending: Arc::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Held> {
@@ -391,9 +400,44 @@ impl NodeSettings {
         held.built.clone().map(|built| held.stamped(built, None))
     }
 
+    /// Sends a node its settings as they are now, on the connection it has.
+    /// `false` when there are none, or it has no connection.
+    pub fn send(&self, outbox: &Outbox, node: &NodeId) -> bool {
+        self.send_as(outbox, node, None, |settings| settings)
+    }
+
+    /// [`NodeSettings::send`], on connection `conn` alone
+    /// ([`Outbox::send_on`]).
+    pub fn send_on(&self, outbox: &Outbox, node: &NodeId, conn: u64) -> bool {
+        self.send_as(outbox, node, Some(conn), |settings| settings)
+    }
+
+    /// Sends a node what `made` makes of its settings as they are now, on
+    /// connection `only` alone where one is given.
+    ///
+    /// Read and queued as one step, one sender at a time: a welcome's, read
+    /// before a change, never goes behind the runner's, read after it, which
+    /// would leave the node on the older ones until the next change.
+    pub fn send_as(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>, made: impl FnOnce(Option<Settings>) -> Option<Settings>) -> bool {
+        let _sending = self.sending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(settings) = made(self.read_for(node)) else { return false };
+        let frame = HubFrame::Settings(settings);
+        match only {
+            Some(conn) => outbox.send_on(node, conn, &frame),
+            None => outbox.send(node, &frame),
+        }
+    }
+
+    /// Tests only: what a node would be sent now. The hub sends them with
+    /// [`NodeSettings::send_as`], never read here and queued after.
+    #[cfg(test)]
+    pub(crate) fn for_node(&self, node: &NodeId) -> Option<Settings> {
+        self.read_for(node)
+    }
+
     /// What one node is sent: the settings, with its own skills and MCP
     /// servers.
-    pub fn for_node(&self, node: &NodeId) -> Option<Settings> {
+    fn read_for(&self, node: &NodeId) -> Option<Settings> {
         let held = self.lock();
         let tools = held.tools.get(node);
         let settings = match &held.built {
@@ -429,8 +473,8 @@ impl NodeSettings {
     }
 
     /// The settings with no harness and no node's tools: the hub's address
-    /// and its waits alone. What a node is sent where [`NodeSettings::for_node`]
-    /// has nothing for it.
+    /// and its waits alone. What a sandbox is sent where there is nothing
+    /// for its link ([`NodeSettings::send_as`]).
     pub fn base_settings(&self) -> Settings {
         bare(&self.lock().base)
     }
@@ -930,6 +974,51 @@ mod tests {
         assert_eq!(shared.for_node(&node).unwrap().id, back.id);
         assert_eq!(shared.harnesses(vec![harness("a", &[("env.X", "1")])]), None, "the same rows: no change");
         assert_eq!(shared.current().unwrap().id, back.id);
+    }
+
+    /// `itm_01MAJ51SYTACMPM2HSX7HWZNTN`: a node's welcome reads its settings,
+    /// and a harness's row changes before they are queued. The runner's,
+    /// read after the change, wait for the welcome's: the node, which takes
+    /// whichever come last, ends on the newer ones.
+    #[test]
+    fn settings_read_before_a_change_never_go_behind_those_read_after_it() {
+        let shared = NodeSettings::new(Base::default());
+        let row = |x: &str| vec![harness("a", &[("env.X", x)])];
+        shared.harnesses(row("older"));
+        let node = NodeId::parse("nod_00000000000000000000000001").unwrap();
+        let outbox = Outbox::default();
+        let (line, mut queued) = outbox.line();
+        outbox.put(&node, 1, line);
+
+        let (read, was_read) = std::sync::mpsc::channel();
+        let (sent, was_sent) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let (shared, outbox, node) = (&shared, &outbox, &node);
+            let welcome = scope.spawn(move || {
+                shared.send_as(outbox, node, Some(1), |settings| {
+                    read.send(()).unwrap();
+                    // The runner's go ahead here if anything lets them; held
+                    // back, as they must be, they are waited for in vain.
+                    let _ = was_sent.recv_timeout(std::time::Duration::from_millis(500));
+                    settings
+                })
+            });
+            was_read.recv().unwrap();
+            assert!(shared.harnesses(row("newer")).is_some(), "a change waits for no send");
+            assert!(shared.send(outbox, node));
+            let _ = sent.send(());
+            assert!(welcome.join().unwrap());
+        });
+
+        let mut got = Vec::new();
+        while let Ok(out) = queued.try_recv() {
+            let crate::outbox::Out::Frame(text) = out else { panic!("only frames were queued") };
+            let Ok(HubFrame::Settings(settings)) = serde_json::from_str(&text) else { panic!("only settings were sent: {text}") };
+            got.push(settings);
+        }
+        assert_eq!(got.iter().map(|settings| settings.harnesses[0].env["X"].as_str()).collect::<Vec<_>>(), ["older", "newer"]);
+        assert!(generation_of(&got[0]) < generation_of(&got[1]));
+        assert_eq!(got.last(), shared.for_node(&node).as_ref(), "it ends on the settings as they are");
     }
 
     /// A hub that starts again takes its generations up from the wall
