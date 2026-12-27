@@ -689,12 +689,9 @@ mod tests {
     #[test]
     fn no_more_conversions_run_at_once_than_a_process_allows() {
         let soon = || Instant::now() + Duration::from_millis(100);
-        // Others in this process may hold turns: take what is left, then one more.
-        let mut held = Vec::new();
-        while let Some(turn) = slot(Instant::now() + Duration::from_millis(20), &Cancel::default()) {
-            held.push(turn);
-            assert!(held.len() <= AT_ONCE);
-        }
+        // Others in this process may hold turns, and give one back at any time:
+        // wait until every turn is held here, then ask for one more.
+        let mut held: Vec<Slot> = (0..AT_ONCE).map(|_| slot(Instant::now() + MEDIA_TOTAL, &Cancel::default()).expect("a turn, once others are done")).collect();
         let start = Instant::now();
         assert!(slot(soon(), &Cancel::default()).is_none(), "a third waits, then gives up");
         assert!(start.elapsed() >= Duration::from_millis(90));
@@ -705,7 +702,8 @@ mod tests {
         assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         held.pop();
-        assert!(slot(soon(), &Cancel::default()).is_some(), "one given back is taken");
+        // (Another may take it first: it is given back in its turn.)
+        assert!(slot(Instant::now() + MEDIA_TOTAL, &Cancel::default()).is_some(), "one given back is taken");
     }
 
     /// What runs in a thread's folder may move a tree of its own into the work
