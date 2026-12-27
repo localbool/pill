@@ -436,7 +436,8 @@ describe("adapter registry", () => {
 
   test("Office kinds and extensions", () => {
     for (const [kind, exts] of Object.entries(OOXML)) for (const ext of exts) assert.equal(formats.officeKindOf("", ext), kind, ext);
-    assert.equal(formats.extensionOf("a/b/c.tar.GZ"), "gz");
+    assert.equal(formats.extensionOf("a/b/c.tar.GZ"), "tar.gz", "a gzipped tar's two endings are one");
+    assert.equal(formats.extensionOf("a/b/c.sql.GZ"), "gz");
     assert.equal(formats.extensionOf(".hidden"), "");
   });
 });

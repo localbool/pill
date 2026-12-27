@@ -102,6 +102,8 @@ export interface DeliverableHost {
    * its own strip (an Office editor's, a PDF editor's) folds them into it instead, so no second row stacks over it.
    */
   toolsInRow?: () => boolean;
+  /** The most a file squeezed inside itself (an `.svgz`) opens to here. Left out, the viewer's own bound. */
+  unpackMost?: number;
   /** The surface's own bar shows Download now (Expanded, with the room for it): a view beside it offers no second one. */
   downloadInBar?: () => boolean;
   saveSink: DeliverableSaveSink | null;

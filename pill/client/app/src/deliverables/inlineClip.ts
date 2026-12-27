@@ -6,8 +6,8 @@
 
 import type { DeliverableAdapterKind } from "./adapterContract";
 
-/** Kinds whose crop is a picture or a frame, never faded: an image, a player, a model, an embedded page (html, a provider's, the fallback). */
-const UNFADED: ReadonlySet<DeliverableAdapterKind> = new Set<DeliverableAdapterKind>(["image", "audio", "video", "model3d", "html"]);
+/** Kinds whose crop is a picture or a frame, never faded: an image, a player, a model, an embedded page (html, a provider's, the fallback), an archive's whole rows. */
+const UNFADED: ReadonlySet<DeliverableAdapterKind> = new Set<DeliverableAdapterKind>(["image", "audio", "video", "model3d", "html", "archive"]);
 
 /** Whether a kind's crop fades at its foot when its content is cut there. */
 export const fadesWhenCut = (kind: DeliverableAdapterKind): boolean => !UNFADED.has(kind);

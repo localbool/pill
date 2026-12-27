@@ -254,19 +254,21 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
 .akp-file[data-placement="panel"] :is(.dlv-find>.dlv-find-input,.dlv-find-well:not(:focus-within)){background-color:var(--dlv-well)}
 .akp-file[data-placement="panel"] .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by):not(:focus-within){background-color:var(--dlv-well)}
 .akp-file[data-placement="panel"] .dlv-body{--u-surf:var(--u-ground);--u-step:var(--u-control-g);--u-hover:color-mix(in srgb,var(--u-control-g) 60%,transparent);margin:4px;border-radius:var(--_well-r);background:var(--u-ground)}
+/* An open archive paints its own well (deliverables/archive/archive.css): behind its corners is the frame's tone. */
+.akp-file[data-placement="panel"] :is(.dlv-body,.dlv-canvas):has(.dlva:not(.is-whole)){background:var(--u-panel)}
 /* A finger's row holds its tracks 8px off its foot already; a mouse's holds them 4px off, and the well's 4px makes it 8. */
 @media (pointer:coarse){.akp-file[data-placement="panel"] .dlv-body{margin-top:0}}
 /* A file's own tools are a band of the panel's tone at the well's top, so the well is seen to begin under them: its two
    top corners are drawn there, in the band's tone over the file, whatever stands next (a picture, a page, a grid).
    Never a fill or a radius on the file itself: a diff's tools scroll away with it, a document's stay (adapters.css). */
-.akp-file[data-placement="panel"] :is(.dla>.dla-tools,.dlv-sheet-chrome:not(:has(~.dlv-formula)),.dlv-formula,.dlv-docs-head)::after{content:"";position:absolute;z-index:1;inset:100% 0 auto;height:var(--_well-r);background:radial-gradient(circle at 100% 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 0 0/var(--_well-r) 100% no-repeat,radial-gradient(circle at 0 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 100% 0/var(--_well-r) 100% no-repeat;pointer-events:none}
+.akp-file[data-placement="panel"] :is(.dla>.dla-tools,.dlv-sheet-chrome:not(:has(~.dlv-formula)),.dlv-formula,.dlv-docs-head,.dlva-lhead)::after{content:"";position:absolute;z-index:1;inset:100% 0 auto;height:var(--_well-r);background:radial-gradient(circle at 100% 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 0 0/var(--_well-r) 100% no-repeat,radial-gradient(circle at 0 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 100% 0/var(--_well-r) 100% no-repeat;pointer-events:none}
 .akp-file[data-placement="panel"] :is(.dla:not(.dla-md)>.dla-tools,.dlv-sheet-chrome){position:relative}
 /* A workbook's headers stick over its cells by their own order, never over the corners drawn on the grid. */
 .akp-file[data-placement="panel"] .dlv-grid-wrap{isolation:isolate}
 /* Notes beside the file: the file's side that meets the rail is no corner of the well. */
 @container dlv (min-width:720px){
-  .akp-file[data-placement="panel"] .dlv[data-notes=open] :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:var(--_well-r) 100%,0 0}
-  .akp-file[data-placement="panel"] .dlv[data-notes=open]:is([dir=rtl],[dir=rtl] *) :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:0 0,var(--_well-r) 100%}
+  .akp-file[data-placement="panel"] .dlv[data-notes=open] :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head,.dlva-lhead)::after{background-size:var(--_well-r) 100%,0 0}
+  .akp-file[data-placement="panel"] .dlv[data-notes=open]:is([dir=rtl],[dir=rtl] *) :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head,.dlva-lhead)::after{background-size:0 0,var(--_well-r) 100%}
 }
 /* The file's place while it is over the window (PinFrame.tsx): as tall as the file in the column, here and for a sheet
    below, so the page behind keeps its length and its scroll. */
@@ -301,7 +303,7 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
 /* A pin read in place in the ask or the notice (not Expanded or Compare, which keep their scroll to themselves): its
    file's own scrollers hand a wheel or a finger on to the ask once they reach their end, so a reader scrolling the ask
    past the file is never held at its edge (shell/scrollPassThrough.ts carries a sweep past it). */
-.akp-file:not([data-placement="compare"]):not([data-placement="fullpage"]) :is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain){overscroll-behavior-y:auto}
+.akp-file:not([data-placement="compare"]):not([data-placement="fullpage"]) :is(.dlv-canvas,.dlv-office-docwrap,.dla-long-scroll,.dla-media-v,.dlv-notes-scroll,.pdfe-thumbs,.dla-grid,.dla-md,.dla-code-host,.dla-diff,.dla-raw,.dla-plain,.dlva-rows){overscroll-behavior-y:auto}
 .akp-answers{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
 /* The pinned files' place while they are read (`AskPin`, Notice Focus): one compact frame whatever their number, never
    a file's full height per file, its count in the head; and, when the read fails, the same frame with Try again. */

@@ -404,6 +404,36 @@ function overlay({ closes = false, inside = [] } = {}) {
   return o;
 }
 
+test("Android's system Back: a part of a screen with a step back of its own takes it first, while it is on screen and nothing stands over it", () => {
+  const doc = fakeDoc();
+  const part = { isConnected: true, getClientRects: () => [{}], closest: () => null };
+  let own = 0;
+  let steps = 1;
+  let backs = 0;
+  const off = SB.holdSystemBack(() => part, () => (steps-- > 0 ? (own++, true) : false));
+  const back = () => SB.systemBack(doc, () => (backs++, true));
+  back();
+  assert.deepEqual([own, backs], [1, 0], "its own step");
+  back();
+  assert.deepEqual([own, backs], [1, 1], "none left: the app's");
+  steps = 9;
+  const over = overlay({ closes: true });
+  doc.overlays = [over];
+  back();
+  assert.deepEqual([own, backs, over.keys], [1, 1, ["Escape"]], "a sheet over it closes first");
+  doc.overlays = [overlay({ inside: [part] })];
+  back();
+  assert.deepEqual([own, backs], [2, 1], "in the sheet itself, it is the part's");
+  doc.overlays = [];
+  part.getClientRects = () => [];
+  back();
+  assert.deepEqual([own, backs], [2, 2], "off screen it holds nothing");
+  part.getClientRects = () => [{}];
+  off();
+  back();
+  assert.deepEqual([own, backs], [2, 3]);
+});
+
 test("Android's system Back: a sheet on screen is closed as Escape closes it; else the app's one Back; the page's way in undone", () => {
   const doc = fakeDoc();
   const sheet = overlay({ closes: true });

@@ -70,6 +70,7 @@ function usePictureSrc(props: DeliverableAdapterProps, address: () => string, ag
   // Words, not objects: a record read again (every `REREAD_MS`) is a new `props.deliverable` with the same name and
   // type, and a memo over a new plan object would wake the SVG's decode into `wait` each time (`#38144`,
   // `engineering/solid-2-ui-hazards` §1). These compare by value, so nothing below re-runs until one really changes.
+  const host = useDeliverableHost();
   const ext = createMemo(() => deliverableExt(props.deliverable));
   const mime = createMemo(() => props.deliverable.media_type);
   const via = createMemo(() => imagePlan(ext(), mime()).via);
@@ -91,7 +92,7 @@ function usePictureSrc(props: DeliverableAdapterProps, address: () => string, ag
       setSvg({ s: "wait" });
       // An `.svgz` (or any gzipped SVG) is un-gzipped here, within its bound (a card's own is less), before it is looked
       // at: never shown raw.
-      svgBytes(b.bytes, untrack(() => props.placement) === "inline")
+      svgBytes(b.bytes, untrack(() => props.placement) === "inline", host?.unpackMost)
         .then((bytes) => {
           if (!live) return;
           if (!bytes) return setSvg({ s: "tile", size: b.bytes.byteLength, load: false });

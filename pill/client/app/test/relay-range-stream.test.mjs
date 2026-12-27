@@ -816,7 +816,7 @@ test("the worker's answers are sandboxed as a page; a page it runs but does not 
 // ------------------------------------------------------------------------------------------ hubBridge
 
 const SVG_MOST = 2 * MiB;
-const [HB, LB] = await loadMany(["deliverables/hubBridge", "deliverables/localBytes"], {
+const [HB, LB, OFFERED] = await loadMany(["deliverables/hubBridge", "deliverables/localBytes", "deliverables/archive/offered"], {
   "../sync":
     "const read = (...a) => globalThis.__hb.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => globalThis.__hb.status; const the = () => ({ files: (ask) => globalThis.__hb.files(ask) }); const link = () => 0; const lineTakesBytes = () => true; const mayCrossRelay = () => true;",
   "../attach/transfer": "const uploadFile = () => Promise.reject(new Error('no upload')); class ReadStopped extends Error { constructor() { super('Stopped reading'); this.name = 'ReadStopped'; } }",
@@ -881,6 +881,35 @@ test("over pill.link a kept PDF is a range read pdf.js opens part by part; its d
   const save = await HB.keptFileAddress("att_01K", "thr_01T", "deck.pdf", { mediaType: "application/pdf" }, "attachment");
   assert.match(save.url, /^blob:/);
   assert.deepEqual(globalThis.__hb.calls, [["kept", "thr_01T", "att_01K"]]);
+});
+
+test("over pill.link an archive is a range read: a zip's first block says it can be read, a card and a tar ask for nothing", async () => {
+  const off = OFFERED.archivesOfferedBy(() => true);
+  try {
+    const bytes = file(80 * BLOCK);
+    let asks = hubWorld(bytes);
+    const a = await HB.keptFileAddress("att_01K", "thr_01T", "kit.zip", { mediaType: "application/zip" });
+    assert.match(a.url, /^local:range-\d+$/);
+    assert.equal(asks.length, 1, "one block of 40 MiB");
+    LB.dropLocalFile(a.url);
+    asks = hubWorld(bytes);
+    for (const [name, opts] of [["kit.zip", { card: true }], ["kit.tar.gz", {}], ["kit.tgz", { card: true }]]) {
+      const b = await HB.keptFileAddress("att_01K", "thr_01T", name, { mediaType: "application/octet-stream", ...opts });
+      assert.match(b.url, /^local:range-\d+$/, name);
+      assert.deepEqual(asks, [], name);
+      // A card (a Library tile) never reads one whole past what any card's is over the line; opened, it has its own bound.
+      if (opts.card) assert.deepEqual(await LB.readHeldBounded(b.url, 1 << 30, new AbortController().signal), { s: "big", size: bytes.length }, name);
+      asks.length = 0;
+      LB.dropLocalFile(b.url);
+    }
+    const save = await HB.keptFileAddress("att_01K", "thr_01T", "kit.zip", { mediaType: "application/zip" }, "attachment");
+    assert.match(save.url, /^blob:/, "its download is read whole");
+    for (const name of ["a.docx", "a.apk", "a.jar", "dump.gz"]) assert.equal(HB.rangeKindOf("application/zip", { name }), null, name);
+    assert.equal(HB.rangeKindOf("application/zip", { name: "Launch kit" }), "archive");
+  } finally {
+    off();
+  }
+  assert.equal(HB.rangeKindOf("application/zip", { name: "kit.zip" }), null, "a hub that does not offer them: read as before");
 });
 
 test("with no proxy and no stream worker, a video is read whole as before; anything else is never ranged", async () => {

@@ -45,7 +45,7 @@ export function keptWords(message: string): string {
   return `${/[.!?]$/.test(m) ? m : `${m}.`} ${EDITS_KEPT}`;
 }
 
-export type DeliverableAdapterKind = "office" | "pdf" | "image" | "audio" | "video" | "model3d" | "data" | "code" | "markdown" | "diff" | "html";
+export type DeliverableAdapterKind = "office" | "pdf" | "image" | "audio" | "video" | "model3d" | "data" | "code" | "markdown" | "diff" | "html" | "archive";
 
 /** The app's chrome theme. Documents keep true paper unless `dimPaper`. */
 export type DeliverableTheme = "dark" | "light";

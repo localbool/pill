@@ -6,12 +6,12 @@
 import { TooLarge } from "./bounds";
 
 /** How much is handed over at once: at the most a file can be packed (about 1,000 to 1), 4 MB of it. */
-const PIECE = 4_096;
+export const PIECE = 4_096;
 /** How long the page is kept from its own work before it has a turn. */
-const TURN_MS = 8;
+export const TURN_MS = 8;
 
 /** The page's turn: what waits (a press, a frame) goes first. Not a timer, which a tab out of sight has once a second. */
-const turn = (): Promise<void> =>
+export const turn = (): Promise<void> =>
   new Promise((ok) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = () => (port1.close(), ok());
@@ -26,9 +26,18 @@ export async function inflate(bytes: Uint8Array, form: "gzip" | "deflate-raw", m
   const DS = (globalThis as { DecompressionStream?: typeof DecompressionStream }).DecompressionStream;
   if (!DS) throw new Error("This browser unpacks nothing");
   let at = 0;
+  let since = performance.now();
+  /** The page's turn once it has waited long enough. Asked as bytes go in too: some made for it give nothing back. */
+  const breathe = async () => {
+    if (performance.now() - since <= TURN_MS) return;
+    await turn();
+    since = performance.now();
+  };
   const source = new ReadableStream<Uint8Array>(
     {
-      pull(c) {
+      async pull(c) {
+        await breathe();
+        if (signal?.aborted) return c.error(new DOMException("Aborted", "AbortError"));
         if (at >= bytes.length) return c.close();
         c.enqueue(bytes.slice(at, (at += PIECE)));
       },
@@ -37,7 +46,6 @@ export async function inflate(bytes: Uint8Array, form: "gzip" | "deflate-raw", m
   );
   const reader = source.pipeThrough(new DS(form) as unknown as ReadableWritablePair<Uint8Array, Uint8Array>).getReader();
   let total = 0;
-  let since = performance.now();
   try {
     for (;;) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -46,10 +54,7 @@ export async function inflate(bytes: Uint8Array, form: "gzip" | "deflate-raw", m
       total += value.byteLength;
       if (total > most) throw new TooLarge();
       if (on(value) === false) return;
-      if (performance.now() - since > TURN_MS) {
-        await turn();
-        since = performance.now();
-      }
+      await breathe();
     }
   } finally {
     // Read to its end or not, the rest is never unpacked.

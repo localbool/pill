@@ -2,6 +2,7 @@
 
 import type { DeliverableCapabilities } from "../adapterContract";
 import type { SelectorKind } from "../types";
+import { TAR_GZ } from "../adapters/routing";
 import { EDITABLE_EXTENSIONS, ooxmlKindOf } from "./officeTypes";
 
 export type OfficeDocKind = "spreadsheet" | "document" | "presentation";
@@ -9,9 +10,10 @@ export type OfficeDocKind = "spreadsheet" | "document" | "presentation";
 /** What each OOXML kind is to the app. */
 const KIND: Readonly<Record<"xlsx" | "docx" | "pptx", OfficeDocKind>> = { xlsx: "spreadsheet", docx: "document", pptx: "presentation" };
 
-/** Lower-case extension of a file name, without the dot; "" when there is none. */
+/** Lower-case extension of a file name, without the dot (`tar.gz` is one of its own); "" when there is none. */
 export function extensionOf(name: string): string {
   const base = name.slice(name.lastIndexOf("/") + 1);
+  if (TAR_GZ.test(base)) return "tar.gz";
   const dot = base.lastIndexOf(".");
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
 }
@@ -131,7 +133,7 @@ const TEXTUAL_EXT: ReadonlySet<string> = new Set(["txt", "md", "html", "json", "
  * type unless the type is text, whose files carry any extension (`main.rs`).
  */
 function trustedExt(ext: string, typed: string): string {
-  if (!/^[a-z0-9]{1,10}$/.test(ext) || !/[a-z]/.test(ext)) return "";
+  if (!/^(?:[a-z0-9]{1,10}|tar\.gz)$/.test(ext) || !/[a-z]/.test(ext)) return "";
   if (KNOWN_EXT.has(ext) || !typed || TEXTUAL_EXT.has(typed)) return ext;
   return "";
 }

@@ -274,6 +274,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The app's alone: nothing is asked of the hub for either.
     redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
     redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
+    // The app's alone: it reads the archive's own bytes by the ways it reads
+    // any file's. Unsaid, a zip or a tar is a file with no preview.
+    redpill("deliverable_archive_browser", "A zip or tar opened in place: its files listed, filtered, previewed and downloaded one by one"),
     // The hub takes and keeps `member.set_ui_prefs`'s `appearance` whatever is
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
@@ -549,6 +552,17 @@ mod tests {
             assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
             assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
         }
+    }
+
+    /// Lived with on Redpill first: on a public build a zip or a tar is a file
+    /// with no preview unless told otherwise.
+    #[test]
+    fn an_archive_is_opened_in_place_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "deliverable_archive_browser";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.2", None) && !offers("1.0.2-redpill.2", Some(&format!("-{ID}"))));
+        assert!(!offers("1.0.2", None) && offers("1.0.2", Some(ID)));
     }
 
     /// Lived with on Redpill first: a public build's Vault draws no password

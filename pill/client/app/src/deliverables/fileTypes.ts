@@ -64,6 +64,7 @@ const SAME_KIND: readonly (readonly string[])[] = [
   ["yml", "yaml"],
   ["md", "markdown"],
   ["mpg", "mpeg"],
+  ["tgz", "tar.gz"],
 ];
 const kindOf = (ext: string) => SAME_KIND.find((k) => k.includes(ext))?.[0] ?? ext;
 
@@ -73,7 +74,7 @@ const kindOf = (ext: string) => SAME_KIND.find((k) => k.includes(ext))?.[0] ?? e
  */
 export function revisedFileError(deliverable: ExtSubject, file: { name: string; type: string }): string {
   const ext = (n: string) => {
-    const m = /\.([^./\\]+)$/.exec(n);
+    const m = /\.(tar\.gz|[^./\\]+)$/i.exec(n);
     return m ? m[1]!.toLowerCase() : "";
   };
   const want = deliverableExt(deliverable);

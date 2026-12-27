@@ -418,6 +418,33 @@ function dropTrack(t: Track): void {
   t.onPeek?.(false);
 }
 
+/** What takes a system Back before the app does, latest first: a part of a screen with a step back of its own. */
+const holders: { el: () => Element | null | undefined; back: () => boolean }[] = [];
+
+/**
+ * Gives `back` a system Back before the app's own, while `el` is on screen: `true` when it took it (a file open in an
+ * archive goes back to the archive's list). A Back alone, never a move elsewhere (a notification's tap), which a leave
+ * guard could not tell apart. A sheet or a menu open over it still closes first. Says how to stop.
+ */
+export function holdSystemBack(el: () => Element | null | undefined, back: () => boolean): () => void {
+  const mine = { el, back };
+  holders.push(mine);
+  return () => {
+    const i = holders.indexOf(mine);
+    if (i >= 0) holders.splice(i, 1);
+  };
+}
+
+/** Whether one of them took it: only one on screen, live, and in the top overlay where there is one. */
+function heldBack(overlay: Element | null): boolean {
+  for (const h of [...holders].reverse()) {
+    const el = h.el();
+    if (!el || !onScreen(el) || el.closest("[inert]") || (overlay && !overlay.contains(el))) continue;
+    if (h.back()) return true;
+  }
+  return false;
+}
+
 /** An overlay a system Back's Escape left on screen: the next Back within `UNCLOSED_TTL_MS` goes past it (`systemBack`). */
 let unclosed: { el: Element } | null = null;
 const onScreen = (el: Element) => el.isConnected !== false && el.getClientRects().length > 0;
@@ -433,6 +460,7 @@ const onScreen = (el: Element) => el.isConnected !== false && el.getClientRects(
 export function systemBack(doc: Document, back: () => boolean, after: (ms: number, fn: () => void) => void = (ms, fn) => void setTimeout(fn, ms)): boolean {
   const open = overlaysOpen(doc);
   const overlay = open.at(-1) ?? null;
+  if (heldBack(overlay)) return true;
   if (overlay && overlay !== unclosed?.el) {
     unclosed = null;
     const typing = doc.activeElement as HTMLElement | null;

@@ -226,6 +226,7 @@ export const AFTER: readonly string[] = [
   "asks/mobile-inbox.css",
   "asks/review-queue.css",
   "assistant/setup/setup.css",
+  "deliverables/archive/archive.css",
   "deliverables/library/showcase.css",
   "deliverables/library.css",
   "deliverables/office/css/deck.css",

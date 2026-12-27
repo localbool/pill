@@ -409,7 +409,9 @@ const UNSAVED_WORDS: Readonly<Record<"saving" | "unsaved" | "conflict", string>>
 /** What "Upload revised file" offers to pick: the deliverable's own extension and type. */
 export function uploadAccept(d: Pick<DeliverableRecord, "name" | "media_type"> & { source?: DeliverableRecord["source"] }): string {
   const ext = deliverableExt(d);
-  return [ext ? `.${ext}` : "", d.media_type.split(";")[0]!.trim()].filter(Boolean).join(",");
+  // A file picker reads a file's last ending alone.
+  const ends = ext === "tar.gz" ? ".tar.gz,.tgz,.gz" : ext ? `.${ext}` : "";
+  return [ends, d.media_type.split(";")[0]!.trim()].filter(Boolean).join(",");
 }
 
 /** An extension as `resolveDeliverableAdapter` takes one on its own (`.xlsx`); "" stays "". */
