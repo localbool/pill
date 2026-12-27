@@ -88,7 +88,7 @@ import { KindBody } from "./SetupKinds";
 import { useLocalAdopt } from "./LocalAdoptPanel";
 import { adoptAccount, attemptId } from "./localAdopt";
 import { entryLetsIn } from "./Detail";
-import { finishOthers, sheetEnd, testFailWords } from "./setupEnd";
+import { finishOthers, sheetEnd, asksForServer, testFailWords, testReachFailure } from "./setupEnd";
 import { AUTH_KINDS } from "./types";
 import { inFlight as creates } from "./inFlight";
 import { madeRows } from "./madeRows";
@@ -1521,12 +1521,23 @@ function Frame(props: FrameProps): JSX.Element {
         setSpent((s) => [...s, from.profile.id]);
         return fell(() => fail(plainly(from.hint, t.reason)));
       }
-      if (!t.ok) return fell(() => no(t.reason, testFailWords({ step: f.step, name: e.name, fail: failSays() }), f.untested?.()));
+      // One that never reached its server (its certificate, no connection) is never said as the key refused.
+      const hasServer = asksForServer(wayOf(provider()).fields);
+      const unreached = (reason: string) => testReachFailure({ reason, name: e.name, step: f.step, hasServer });
+      if (!t.ok) {
+        const more = f.untested?.();
+        const reached = unreached(t.reason);
+        if (reached) return fell(() => fail(saidAs(t.reason, more ? `${reached.replace(/\.$/, "")}. ${more}` : reached)));
+        return fell(() => no(t.reason, testFailWords({ step: f.step, name: e.name, fail: failSays() }), more));
+      }
       const token = f.verify?.() ?? "";
       if (token) {
         const v = await ownerStep({ integration: e.id, step: "probe", profile: id, node: host(), verifyToken: token });
         if (!live(my)) return;
-        if (!v.ok) return fell(() => no(v.reason, `${e.name} did not accept that token`));
+        if (!v.ok) {
+          const reached = unreached(v.reason);
+          return fell(() => (reached ? fail(saidAs(v.reason, reached)) : no(v.reason, `${e.name} did not accept that token`)));
+        }
       }
     }
     const account = (f.account?.() ?? "") || imported;

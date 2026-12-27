@@ -4,7 +4,7 @@
 // Pill (the sheet signs in). The sheet and the profile's page say one short plain line instead, and keep what the tool
 // said, cleaned of its terminal escapes and anything secret-shaped, under a "Details" disclosure.
 
-import { plainWords, toolFailureWords } from "../../shell/refusals";
+import { EXEC_TOOL_LEAD, plainWords, toolFailureWords } from "../../shell/refusals";
 
 /** How much of a reason is read: a sign-in step's comes whole (up to 64 KB), and what says why is at its start. */
 export const REASON_MOST = 16 * 1024;
@@ -116,7 +116,7 @@ const LIST_ITEM = /\s+-\s+(?=[A-Z])/g;
 const relisted = (s: string): string => (!s.includes("\n") && (s.match(LIST_ITEM)?.length ?? 0) > 1 ? s.replace(LIST_ITEM, "\n- ") : s);
 
 /** A failure's words as they compare: no lead-in, no white space or full stop that tells two of them apart. */
-const bare = (s: string): string => s.replace(LEAD_IN, "").replace(/^\s*(?:its test|check)\s+/i, "").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "").trim().toLowerCase();
+const bare = (s: string): string => s.replace(LEAD_IN, "").replace(EXEC_TOOL_LEAD, "").replace(/^\s*(?:its test|check)\s+/i, "").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "").trim().toLowerCase();
 
 /** A line without the check's own lead-in, its first word a capital again; a program it starts with (`gh: …`) as written. */
 const unled = (line: string): string => {

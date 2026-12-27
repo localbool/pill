@@ -347,7 +347,6 @@ const TRANSIENT: &[&str] = &[
     "network unreachable",
     "could not resolve",
     "error connecting",
-    "could not connect to the endpoint",
     "failed to establish a new connection",
     "no such host",
     "context deadline exceeded",
@@ -375,6 +374,51 @@ const TRANSIENT: &[&str] = &[
     // ("could not reach Nextcloud"): never a sign-out (a wrong password
     // says "Authentication failed … (HTTP 401)").
     "could not reach",
+    // The node's own site probe ("the site could not be reached: …").
+    "could not be reached",
+    // No connection at all, as Python's httpx (`ConnectError`), curl and Go
+    // say it: the server never saw the sign-in. "cannot connect to host" is
+    // aiohttp's.
+    "connecterror",
+    "cannot connect to host",
+    "could not connect",
+    "unable to connect",
+    "failed to connect",
+    // A certificate not verified or a TLS handshake that failed (OpenSSL,
+    // Python, Go, Node, curl), in words and as codes: the same, never a
+    // sign-out.
+    "certificate_verify_failed",
+    "certificate verify failed",
+    "sslcertverificationerror",
+    "self-signed certificate",
+    "self signed certificate",
+    "self_signed_cert_in_chain",
+    "depth_zero_self_signed_cert",
+    "err_tls_cert_altname_invalid",
+    "cert_has_expired",
+    "cert_untrusted",
+    "cert_authority_invalid",
+    "unable_to_verify_leaf_signature",
+    "unable to verify the first certificate",
+    "unable to get local issuer certificate",
+    "unknown authority",
+    // Never "unknown ca" alone: "unknown calendar" holds it.
+    "alert unknown ca",
+    "tls: unknown ca",
+    "unknown certificate authority",
+    // rustls's ("invalid peer certificate: UnknownIssuer") and Node's.
+    "invalid peer certificate",
+    "does not match certificate's altnames",
+    "untrusted certificate",
+    "ssl certificate problem",
+    "tls handshake",
+    "ssl handshake",
+    "tls: failed to verify certificate",
+    "x509: certificate",
+    "certificate has expired",
+    "certificate is not valid",
+    "hostname mismatch",
+    "wrong version number",
 ];
 
 /// Words a server answers with after it took the sign-in: the account is
@@ -421,6 +465,28 @@ fn says_401(said: &str) -> bool {
     said.match_indices("401").any(|(at, _)| {
         let (before, after) = (at.checked_sub(1).and_then(|i| bytes.get(i)), bytes.get(at + 3));
         !in_word(before) && !in_word(after) && !(before == Some(&b':') && after == Some(&b':'))
+    })
+}
+
+/// Whether `said` (in lower case) gives `status` as an HTTP answer outright,
+/// right beside `http`, `status` or `code`: `http 401`, `http/1.1 401`,
+/// `status_code=401`, `"code": 401`, `(401 status)`. Narrower than
+/// [`says_401`], which finds HTTP's words anywhere in the line: never "https://
+/// … timed out after 401 ms".
+fn answered(said: &str, status: &str) -> bool {
+    const MARKS: &[&str] = &["http", "status", "statuscode", "code"];
+    let bytes = said.as_bytes();
+    said.match_indices(status).any(|(at, _)| {
+        let end = at + status.len();
+        if in_word(at.checked_sub(1).and_then(|i| bytes.get(i))) || in_word(bytes.get(end)) {
+            return false;
+        }
+        let before = said[..at].trim_end_matches([' ', '"', '\'', ':', '=', '(']);
+        // `http/1.1`'s version is no part of the word.
+        let unversioned = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').strip_suffix('/').unwrap_or(before);
+        let marked = |text: &str| MARKS.iter().any(|mark| text.strip_suffix(mark).is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_alphanumeric())));
+        let after = &said[end..];
+        marked(before) || marked(unversioned) || [" http", " status"].iter().any(|mark| after.strip_prefix(mark).is_some_and(|rest| !in_word(rest.as_bytes().first())))
     })
 }
 
@@ -532,6 +598,14 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
         return (ProfileAuthState::Unreachable, true);
     }
     if has(AUTH_ENDED) || sign_in_expired(&said) {
+        return (ProfileAuthState::Expired, false);
+    }
+    // The server answered, and refused who asked, whatever words of a
+    // connection stand beside it ("Failed to connect to MCP server: HTTP
+    // 401"). A 403 only in the member's own test: a service answers one for
+    // a rate limit or a firewall too, and no background check signs a
+    // profile out on that.
+    if answered(&said, "401") || (!background && !said.contains("rate limit") && answered(&said, "403")) {
         return (ProfileAuthState::Expired, false);
     }
     // A passing outage's words before a bare `401`: "timed out after 401
@@ -1990,6 +2064,84 @@ mod tests {
         ("shopify", "Error: request to https://acme-store.myshopify.com/admin/api/2025-01/graphql.json failed, reason: getaddrinfo EAI_AGAIN acme-store.myshopify.com"),
         ("dia", "its test tool dia_profiles failed: Dia Browser is not running. Open Dia and retry."),
     ];
+
+    /// A server whose certificate is not trusted, or that nothing connects
+    /// to, never saw the key: a passing outage, never a sign-out. A key it
+    /// refused stays one, a certificate's words beside it or not.
+    #[test]
+    fn a_tls_or_connect_failure_is_unreachable_and_a_refused_key_still_a_sign_out() {
+        let unreached = [
+            "its test tool get_current_user failed: Error executing tool get_current_user: Could not reach DefectDojo at https://localhost:3448 (ConnectError). Check DEFECTDOJO_URL, network access and TLS settings.",
+            "its test tool get_current_user failed: httpx.ConnectError: All connection attempts failed",
+            "its test tool get_current_user failed: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)",
+            "its test failed: self-signed certificate in certificate chain",
+            "its test failed: unable to verify the first certificate",
+            "its test failed: UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            "its test failed: remote error: tls handshake failure",
+            "its test failed: Get \"https://dojo.example.com/api/v2/\": tls: failed to verify certificate: x509: certificate signed by unknown authority",
+            "its test failed: certificate has expired",
+            "its test failed: Hostname mismatch, certificate is not valid for 'dojo.example.com'",
+            "its test failed: curl: (7) Failed to connect to dojo.example.com port 443",
+            "its test failed: curl: (28) Failed to connect to https://dojo.example.com port 443 after 401 ms",
+            "its test failed: https://dojo.example.com timed out after 401 ms",
+            "its test failed: error:0A000418:SSL routines::tlsv1 alert unknown ca",
+            "its test failed: remote error: tls: unknown CA",
+            "its test failed: remote error: tls: unknown certificate authority",
+            "its test failed: invalid peer certificate: UnknownIssuer",
+            "its test failed: Hostname/IP does not match certificate's altnames: Host: dojo.example.com",
+            "its test failed: Cannot connect to host dojo.example.com:443 ssl:default",
+            "its test failed: the site could not be reached: operation failed",
+            "its test failed: Could not connect to the endpoint URL: \"https://dojo.example.com/\"",
+        ];
+        let refused = [
+            "its test tool get_current_user failed: Error executing tool get_current_user: DefectDojo answered HTTP 401",
+            "its test tool get_current_user failed: Error executing tool get_current_user: 401 Unauthorized",
+            "its test failed: Authentication failed (HTTP 403)",
+            "its test failed: Unauthorized (the server's self-signed certificate was accepted)",
+            "Failed to connect to MCP server: HTTP 401",
+            "Failed to connect to MCP server: HTTP/1.1 401",
+            "could not connect: status_code=401",
+            "unable to connect: {\"statusCode\": 401}",
+            "failed to connect (401 status)",
+        ];
+        let dojo = entry("defectdojo");
+        for background in [true, false] {
+            for line in unreached {
+                assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Unreachable, true), "{line}");
+            }
+            for line in refused {
+                assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Expired, false), "{line}");
+            }
+        }
+        // A 403 with no other word, in the member's own test: not to use until one passes, a connection's words beside
+        // it or not. In the background, and beside a rate limit's words, it signs nobody out.
+        for line in ["its test failed: DefectDojo answered HTTP 403", "Failed to connect to MCP server: HTTP 403"] {
+            assert_eq!(classify_reason(&dojo, None, line, false), (ProfileAuthState::Expired, false), "{line}");
+            assert_eq!(classify_reason(&dojo, None, line, true), (ProfileAuthState::Unreachable, true), "{line}");
+        }
+        for background in [true, false] {
+            assert_eq!(classify_reason(&dojo, None, "gh: You have exceeded a secondary rate limit. Wait a few minutes before you try again. (HTTP 403)", background), (ProfileAuthState::Unreachable, true));
+        }
+    }
+
+    /// "unknown ca" is a certificate's only as TLS says it: a calendar or a
+    /// category the tool does not know is no outage in the member's own test.
+    #[test]
+    fn an_unknown_calendar_is_no_unknown_ca() {
+        for line in ["its test failed: Unknown calendar", "its test failed: unknown category", "its test failed: unknown campaign", "its test failed: unknown capability"] {
+            assert_eq!(classify_reason(&entry("defectdojo"), None, line, false), (ProfileAuthState::Expired, false), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_status_is_an_answer_only_right_beside_https_words() {
+        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error"] {
+            assert!(answered(said, "401"), "{said}");
+        }
+        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", ""] {
+            assert!(!answered(said, "401"), "{said}");
+        }
+    }
 
     #[test]
     fn a_first_tests_outage_is_never_read_as_a_sign_out() {

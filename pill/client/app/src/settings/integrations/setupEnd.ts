@@ -102,3 +102,112 @@ export function testFailWords(o: { step?: "login" | "probe"; name: string; fail:
 
 /** A sign-in that finished, then its first check failed: said as such, by any way it signed in (a device code, the hub's). */
 export const checkFailedAfterSignIn = (name: string): string => `Signed in, but ${name}'s check did not pass. Try again.`;
+
+// ------------------------------------------------------------------ a check that never reached its server
+
+/** The hub's or a machine's own refusal: the check never ran, so it says nothing of the server. */
+const PILL_AWAY = /\bno answer from the hub\b|\bdid not reach the hub\b|\breach (?:the|your) hub\b|\bthe machine\b.{0,80}\bis away\b|\bits machine\b/i;
+/** Google's answer where an API is off in the project: said as what to do (`apiOff`, failureCopy.ts). */
+const API_IS_OFF = /has not been used in project/i;
+/** Microsoft's word that the sign-in was taken and only what is behind it failed: "unauthenticated but …" is not it. */
+const TAKEN_NOT_CONNECTED = /(?<![\w-])authenticated but not connected/i;
+/** The server answered, and refused who asked: never said as unreachable, whatever else stands beside it. */
+const AUTH_REFUSED = new RegExp(
+  [
+    // `HTTP 401`, `HTTP/1.1 403`, `status_code=401`, `"code": 401`, `error 403`; `401 error`, `403 status`.
+    String.raw`(?:http(?:\/\d(?:\.\d)?)?|status(?:[ _]?code)?|code|error)["']?\s*[:=(]?\s*["']?40[13]\b`,
+    String.raw`\b40[13]\b["']?[\s:)-]{1,3}(?:http|status|code|(?:client )?error)\b`,
+    "unauthorized|unauthenticated|invalid_grant|invalid_token|invalid api key|bad credentials",
+    "authentication failed|authentication required|rejected authentication|forbidden|access_denied",
+    "refused the (?:token|key|sign-in)",
+  ].join("|"),
+  "i",
+);
+/** A certificate or a TLS handshake that failed, as OpenSSL, Python, Go, Node, curl and browsers say it. */
+const TLS_CERT_ERROR = new RegExp(
+  [
+    "certificate[_ ]verify[_ ]failed|sslcertverificationerror|ssl certificate problem|tls: failed to verify certificate",
+    "self[- ]signed certificate|self_signed_cert_in_chain|depth_zero_self_signed_cert",
+    "err_tls_cert_altname_invalid|cert_has_expired|cert_untrusted|cert_authority_invalid|unable_to_verify_leaf_signature",
+    "unable to verify the first certificate|unable to get local issuer certificate",
+    "certificate signed by unknown authority|unknown ca\\b|unknown certificate authority|untrusted certificate|x509: certificate",
+    "invalid peer certificate|does not match certificate's altnames",
+    "certificate has expired|certificate is not valid|hostname mismatch|wrong version number",
+    "(?:tls|ssl) handshake",
+    String.raw`\btls to \S+ (?:failed|did not finish)`,
+  ].join("|"),
+  "i",
+);
+/** No connection to the server at all. Never a bare `timed out` (the check's own limit) or `is away` (a machine's). */
+const CONNECT_ERROR = new RegExp(
+  [
+    "could not reach|could not be reached|could not connect|cannot connect to host|unable to connect|failed to connect|error connecting",
+    "connect ?error|connect ?timeout|connection (?:refused|reset|closed|timed out)|econnrefused|econnreset|etimedout",
+    "network (?:is )?unreachable|no route to host|failed to establish a new connection|fetch failed|sslerror",
+    "could not resolve|no such host|name or service not known|getaddrinfo|enotfound|eai_again",
+    String.raw`\bdns\b(?! records?\b)[^.\n]{0,60}\b(?:failed|error|timeout|lookup)\b`,
+  ].join("|"),
+  "i",
+);
+/**
+ * Words of a secure connection beside a failure to connect: then its certificate is worth a look too. Never aiohttp's
+ * `ssl:default`, which it says of an `http://` address alike.
+ */
+const SECURE = /\b(?:tls|ssl(?!:default)|certificates?)\b|https:\/\//i;
+
+/**
+ * Whether a way in asks for its server's address: a field typed as one, or one whose default or example is one
+ * (ComfyUI's "Server address", which takes `http://` and so is not typed `url`).
+ */
+export const asksForServer = (fields: readonly { type?: string; default?: string; placeholder?: string }[] | undefined): boolean =>
+  !!fields?.some((d) => d.type === "url" || d.type === "host" || [d.default, d.placeholder].some((v) => typeof v === "string" && /^https?:\/\//i.test(v)));
+
+/** What kept a check from its server: its certificate, or no connection. "" where it answered, or the check never ran. */
+function unreached(reason: unknown): { why: "tls" | "connect" | ""; said: string } {
+  const said = (typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "").replace(/\s+/g, " ").trim();
+  if (!said || PILL_AWAY.test(said) || API_IS_OFF.test(said)) return { why: "", said };
+  if (AUTH_REFUSED.test(said) && !TAKEN_NOT_CONNECTED.test(said)) return { why: "", said };
+  return { why: TLS_CERT_ERROR.test(said) ? "tls" : CONNECT_ERROR.test(said) ? "connect" : "", said };
+}
+
+/**
+ * What a failed first check says where it never reached its server, so no key was refused: its certificate was not
+ * verified, or nothing answered there. `hasServer`: the way asks for the server's address, so that is what to look at.
+ * "" for any other failure (a key refused, a check that ran out of time, a machine away): said as before. Never "try
+ * again" on the sheet: its button says so, and the key it was given is pasted anew first.
+ */
+export function testReachFailure(o: { reason: unknown; name: string; step?: string; hasServer?: boolean }): string {
+  const { why, said } = unreached(o.reason);
+  if (why === "tls") {
+    if (o.step === "login") return `Signed in, but Pill could not verify ${o.name}'s TLS certificate.`;
+    return `Could not verify ${o.name}'s TLS certificate.${o.hasServer ? "" : " Check your network's TLS settings."}`;
+  }
+  if (why === "connect") {
+    if (o.step === "login") return `Signed in, but Pill could not reach ${o.name}. Try again.`;
+    if (!o.hasServer) return `Could not reach ${o.name}. Check your network connection.`;
+    return SECURE.test(said) ? `Could not reach ${o.name}. Check the address, network, and TLS certificate.` : `Could not reach ${o.name}. Check the address and network.`;
+  }
+  return "";
+}
+
+/** "Last error" for a check that never reached its server and said so only in a traceback or code; else "". */
+export function healthReachFallback(reason: unknown): string {
+  const { why } = unreached(reason);
+  return why === "tls" ? "Could not verify the server's TLS certificate." : why === "connect" ? "Could not reach the server." : "";
+}
+
+/** An exception's class in brackets (`(ConnectError)`): the tool's word, never the member's. */
+const ERROR_CLASS = /\s*\((?:\w+\.)*[A-Z]\w*(?:Error|Exception|Timeout)\)/g;
+/** An environment variable or an error's constant (`DEFECTDOJO_URL`): nothing Pill shows goes by that name. */
+const ENV_NAME = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
+
+/** `said` as "Last error" says a server not reached: what and where. The tool's own fix is Details'. */
+export function reachLine(raw: unknown, said: string): string {
+  const fallback = healthReachFallback(raw);
+  if (!fallback) return said;
+  const kept = said
+    .replace(ERROR_CLASS, "")
+    .split(/(?<=[.!?])\s+(?=[A-Z])/)
+    .filter((x) => !ENV_NAME.test(x));
+  return kept.length > 1 ? kept.join(" ") : (kept[0] || fallback).replace(/\.$/, "");
+}

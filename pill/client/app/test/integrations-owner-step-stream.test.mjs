@@ -300,7 +300,14 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 3, "the secrets handed over, a sign-in already on the machine, and the one-shot step");
   assert.match(run, /if \(!s\.ok\) return fell\(\(\) => noEnd\(s\.reason\)\);/, "a pasted code's second step");
   assert.match(run, /const noEnd = \(r: string\) => no\(bareExit\(r\) \? "" : r, killed\(r\) \? cutOff\(\) : undefined\);/);
-  assert.match(run, /if \(!t\.ok\) return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), f\.untested\?\.\(\)\)\);/, "the test");
+  assert.match(run, /return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), more\)\);/, "the test");
+  // A check that never reached its server is said first, with what the server's tool said kept for Details.
+  assert.match(run, /if \(reached\) return fell\(\(\) => fail\(saidAs\(t\.reason, more \? `\$\{reached\.replace\(\/\\\.\$\/, ""\)\}\. \$\{more\}` : reached\)\)\);\n\s*return fell\(\(\) => no\(t\.reason,/, "the test, its server not reached");
+  assert.match(run, /if \(!t\.ok\) \{\n\s*const more = f\.untested\?\.\(\);\n\s*const reached = unreached\(t\.reason\);/);
+  // The address is what to look at only where the way asks for one.
+  assert.match(run, /const hasServer = asksForServer\(wayOf\(provider\(\)\)\.fields\);/);
+  // OpenBao's token probe the same: a server not reached never blames the token.
+  assert.match(run, /const reached = unreached\(v\.reason\);\n\s*return fell\(\(\) => \(reached \? fail\(saidAs\(v\.reason, reached\)\) : no\(v\.reason, `\$\{e\.name\} did not accept that token`\)\)\);/);
   assert.match(run, /else if \(end\.state === "expired"\) return fell\(\(\) => to\("expired"\)\);/, "a live step that ran out");
   assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => \(bareExit\(end\.reason\) \? fail\(plainly\(killed\(end\.reason\) \? cutOff\(\) : failSays\(\), end\.reason, end\.output \?\? ""\)\) : noEnd\(end\.reason\)\)\);/, "a live step that failed");
   assert.doesNotMatch(run, /return void no\((s|t|end)\.reason\)/, "no failure of the step or the test leaves its rows");
@@ -575,6 +582,130 @@ test("#45188: a check that fails after a device code was approved is never said 
   // No step (a pasted key) or a machine's probe: the flow's own sentence, as before.
   assert.equal(testFailWords({ name: "Linear", fail: "Linear did not accept the key." }), "Linear did not accept the key.");
   assert.equal(testFailWords({ step: "probe", name: "Docker", fail: "Docker did not answer on MacBook Pro." }), "Docker did not answer on MacBook Pro.");
+});
+
+const DOJO = "its test tool get_current_user failed: Error executing tool get_current_user: Could not reach DefectDojo at https://localhost:3448 (ConnectError). Check DEFECTDOJO_URL, network access and TLS settings.";
+
+test("a first check that never reached its server says so, never that the key was refused (itm_01MAT5ZQ5CZ0PK22S57XP2EXGP)", async () => {
+  const { testReachFailure } = await load("settings/integrations/setupEnd");
+  const said = (reason, o = {}) => testReachFailure({ reason, name: "DefectDojo", hasServer: true, ...o });
+  assert.equal(said(DOJO), "Could not reach DefectDojo. Check the address, network, and TLS certificate.");
+  assert.equal(said(new Error(DOJO)), said(DOJO), "an error's message alike");
+  // A certificate that was not verified, as each stack says it.
+  for (const r of [
+    "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)",
+    "requests.exceptions.SSLError: SSLCertVerificationError(1, 'x')",
+    "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+    "self-signed certificate in certificate chain",
+    "self signed certificate",
+    "SELF_SIGNED_CERT_IN_CHAIN",
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "ERR_TLS_CERT_ALTNAME_INVALID",
+    "CERT_HAS_EXPIRED",
+    "net::ERR_CERT_AUTHORITY_INVALID",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "unable to verify the first certificate",
+    "unable to get local issuer certificate",
+    "remote error: tls: unknown CA",
+    "remote error: tls: unknown certificate authority",
+    "invalid peer certificate: UnknownIssuer",
+    "Hostname/IP does not match certificate's altnames: Host: dojo.example.com",
+    "curl: (60) SSL certificate problem: certificate has expired",
+    "TLS handshake failed",
+    "Hostname mismatch, certificate is not valid for 'a.example.com'",
+    "[SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1032)",
+    "TLS to dojo.example.com:443 did not finish",
+    "certificate verify\nfailed",
+  ]) {
+    assert.equal(said(`its test failed: ${r}`), "Could not verify DefectDojo's TLS certificate.", r);
+    assert.equal(said(r, { hasServer: false }), "Could not verify DefectDojo's TLS certificate. Check your network's TLS settings.", r);
+    assert.equal(said(r, { step: "login" }), "Signed in, but Pill could not verify DefectDojo's TLS certificate.", r);
+  }
+  // No connection at all.
+  for (const r of [
+    "connect ECONNREFUSED 127.0.0.1:3448",
+    "Connection refused",
+    "Connection reset by peer",
+    "read ECONNRESET",
+    "httpx.ConnectError: All connection attempts failed",
+    "httpx.ConnectTimeout",
+    "connection timed out",
+    "Network is unreachable",
+    "No route to host",
+    "Could not resolve host: dojo.example.com",
+    "dial tcp: lookup dojo.example.com: no such host",
+    "[Errno -2] Name or service not known",
+    "getaddrinfo ENOTFOUND dojo.example.com",
+    "getaddrinfo EAI_AGAIN dojo.example.com",
+    "Failed to establish a new connection",
+    "Cannot connect to host dojo.example.com:443 ssl:default",
+    "TypeError: fetch failed",
+    "dns error: failed to lookup address information",
+    "DefectDojo's server could not be reached",
+  ]) {
+    assert.equal(said(r), "Could not reach DefectDojo. Check the address and network.", r);
+    assert.equal(said(r, { hasServer: false }), "Could not reach DefectDojo. Check your network connection.", r);
+    assert.equal(said(r, { step: "login" }), "Signed in, but Pill could not reach DefectDojo. Try again.", r);
+  }
+  assert.equal(said("Cannot connect to host https://dojo.example.com ssl:default"), "Could not reach DefectDojo. Check the address, network, and TLS certificate.");
+  // Any other failure is said as before: the server answered, or the check never ran.
+  for (const r of [
+    "",
+    null,
+    undefined,
+    "its test failed: gh: Bad credentials (HTTP 401)",
+    "its test failed: DefectDojo answered HTTP 403",
+    "HTTP/1.1 401",
+    '{"code": 401, "detail": "x"}',
+    "status_code=403 failed to connect",
+    "401 Client Error for url: https://dojo.example.com: could not connect",
+    "Unauthorized: could not reach the API",
+    "invalid_grant",
+    "Invalid API key",
+    "Authentication failed: connection closed",
+    "unauthenticated but not connected: connection reset",
+    "refused the key",
+    "its test timed out after 30s",
+    "MacBook Pro is away",
+    "the machine MacBook Pro is away: connection closed",
+    "its machine did not answer the check: connection reset",
+    "no answer from the hub",
+    "Pill could not reach the hub. Try again.",
+    "403 Google Search Console API has not been used in project 123456789012 before or it is disabled: failed to connect",
+    "DNS records lookup",
+    "HTTP 503",
+  ]) assert.equal(said(r), "", String(r));
+  // The sign-in was taken and the connection behind it dropped: no refusal, so the drop is said.
+  assert.equal(said("Authentication failed: User is authenticated but not connected: connection reset", { hasServer: false }), "Could not reach DefectDojo. Check your network connection.");
+  // Docker Hub is a service, never Pill's hub; 401 as a duration is no refusal.
+  assert.notEqual(said("could not reach Docker Hub"), "");
+  assert.notEqual(said("Failed to connect to dojo.example.com port 443 after 401 ms"), "");
+});
+
+test("a way in asks for its server where a field is an address, typed as one or shown one (Review 1 P2-2)", async () => {
+  const { asksForServer, testReachFailure } = await load("settings/integrations/setupEnd");
+  for (const f of [{ type: "url" }, { type: "host" }, { default: "http://127.0.0.1:8188" }, { type: "text", placeholder: "https://mlflow.example.com" }]) assert.equal(asksForServer([{ type: "text" }, f]), true, JSON.stringify(f));
+  for (const none of [undefined, [], [{ type: "text", placeholder: "you@example.com" }, { type: "email" }, { type: "select", default: "false" }]]) assert.equal(asksForServer(none), false);
+  // As the catalog has them: ComfyUI's and MLflow's fields name no type.
+  for (const [id, field] of [["comfyui", "http://127.0.0.1:8188"], ["mlflow", "https://mlflow.example.com"]]) {
+    const { auth } = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
+    const fields = [auth, ...(auth.providers ?? [])].flatMap((w) => w.fields ?? []);
+    assert.ok(fields.some((d) => !d.type && (d.default === field || d.placeholder === field)), id);
+    assert.equal(asksForServer(fields), true, id);
+  }
+  assert.equal(testReachFailure({ reason: "connect ECONNREFUSED 127.0.0.1:8188", name: "ComfyUI", hasServer: asksForServer([{ default: "http://127.0.0.1:8188" }]) }), "Could not reach ComfyUI. Check the address and network.");
+});
+
+test("the failed sheet keeps the server's own words under Details, and a refused key is still a refused key (itm_01MAT5ZQ5CZ0PK22S57XP2EXGP)", async () => {
+  const { testFailWords, testReachFailure } = await load("settings/integrations/setupEnd");
+  const { copyAs, failureCopy } = await load("settings/integrations/failureCopy");
+  const line = testReachFailure({ reason: DOJO, name: "DefectDojo", hasServer: true });
+  const c = copyAs(DOJO, line);
+  assert.equal(c.summary, line);
+  assert.match(c.details, /Could not reach DefectDojo at https:\/\/localhost:3448 \(ConnectError\)/);
+  const no401 = "its test tool get_current_user failed: Error executing tool get_current_user: DefectDojo rejected the key (HTTP 401)";
+  assert.equal(testReachFailure({ reason: no401, name: "DefectDojo", hasServer: true }), "");
+  assert.equal(failureCopy(no401, testFailWords({ name: "DefectDojo", fail: "DefectDojo did not accept the key." }), "hub").summary, "DefectDojo did not accept the key.");
 });
 
 test("itm_01MA7KBN3MNKNZXSTJW38FBPSA: Stop waiting, a code run out, a failed program test and Back leave no new profile behind", () => {
