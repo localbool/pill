@@ -757,7 +757,7 @@ test("wiring: the runtime wakes the sync client on resume; Back is mounted from 
   const shell = source("shell/BridgeRuntime.tsx");
   assert.match(shell, /wake: \(info\) => p\.resumed\(info\),/);
   assert.match(shell, /const offResume = platform\.onResume\(\(\) => lock\.front\(\)\);/, "the App lock hears every return, a glance too");
-  assert.match(shell, /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek \}\)/);
+  assert.match(shell, /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
   assert.match(shell, /installSystemBack\(window, \(\) => !lock\.state\(\)\.locked && systemBack\(document, back\)\)/);
   assert.match(shell, /offSwipe\(\);\n\s+offSystemBack\(\);/, "both undone with the app");
   assert.match(shell, /import "\.\/swipe-back\.css";/);

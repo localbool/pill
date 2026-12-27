@@ -49,6 +49,7 @@ import { plainWords } from "../shell/refusals";
 import { openNewProject } from "../project/newProjectState";
 import { Confirm } from "./Overlay";
 import { reveal } from "./reveal";
+import { keepAsking, overlayOpen } from "./nameFocus";
 import { beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { liveNames, placeLabel } from "../shell/backLabel";
@@ -1427,6 +1428,9 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
           // After a change of page the focus is on the page's name, unless something on the page or the list of areas
           // still has it (a pressed row of the sidebar keeps it).
           let heading: HTMLHeadingElement | undefined;
+          /** The next frame the focus is asked for on: one at a time, and none once this frame is gone. */
+          let asking = 0;
+          const onFrame = (fn: () => void) => (cancelAnimationFrame(asking), (asking = requestAnimationFrame(fn)));
           keepOpeners();
           // On the page's address itself: an effect's apply runs on every run of its source (Solid 2.0 effects never
           // compare), and the path is read again at every move of the place, the same address too.
@@ -1434,6 +1438,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
           // A frame gone with Settings left: the page it showed is no longer where Back starts from. A frame drawn again
           // in its place (a phone's list and page, another area) sets it first, in the same flush, so it stays.
           onCleanup(() => {
+            if (asking) cancelAnimationFrame(asking);
             const was = shownPath;
             queueMicrotask(() => {
               if (shownPath === was && !document.querySelector(".us-page:not(.us-root)")) shownPath = null;
@@ -1445,10 +1450,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
               // Back one or more steps up (a page inside this one was shown): the control that opened it, again.
               const up = shownPath !== null && shownPath.startsWith(`${path}/`);
               shownPath = path;
-              // An open popover, dialog, confirm (an alertdialog) or menu keeps the focus: one taken from a menu closes it.
-              const overlayOpen = () =>
-                !!document.querySelector("[data-slot=popover-content][data-open], [role=dialog][data-open], [role=alertdialog][data-open], [data-slot=menu-content][data-open], [data-slot=menu-content]:popover-open:not([data-closed])");
-              requestAnimationFrame(() => {
+              onFrame(() => {
                 const on = document.activeElement;
                 if (!heading?.isConnected) return;
                 if (overlayOpen()) return;
@@ -1474,7 +1476,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
                 const waitFor = up && free && openers.has(path);
                 if (on && on !== document.body && on.isConnected && page?.contains(on) && !(waitFor && onBar(on))) return;
                 if (!onBar(on)) heading.focus({ preventScroll: true });
-                if (!waitFor) return;
+                if (!waitFor) return keepAsking(() => heading, on, () => shownPath === path, onFrame);
                 // The name (or Back) holds the keyboard meanwhile and hands it to the opener once it can: a second at
                 // most, and never past an overlay opened or a focus the member moved.
                 const until = performance.now() + 1000;
@@ -1483,10 +1485,10 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
                   const at = document.activeElement;
                   if (at !== heading && at !== document.body && !onBar(at)) return;
                   if (tryOpener()) return;
-                  if (performance.now() < until) requestAnimationFrame(look);
+                  if (performance.now() < until) onFrame(look);
                   else if (document.activeElement !== heading) heading.focus({ preventScroll: true });
                 };
-                requestAnimationFrame(look);
+                onFrame(look);
               });
             },
           );

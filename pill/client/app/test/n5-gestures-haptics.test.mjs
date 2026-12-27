@@ -272,6 +272,68 @@ test("swipe back on a phone: the list's own dock comes in with it and is left cl
   }
 });
 
+test("swipe back on a phone: the row it was opened from is lit under the pane once the list is drawn, until the swipe is off the page, whichever way it ends", () => {
+  const css = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => v };
+  try {
+    for (const how of ["landed", "held", "let go short", "refused", "cancelled", "overtaken", "undone", "undone mid-spring"]) {
+      const page = phoneDoc();
+      const row = { dataset: {} };
+      let drawn = false;
+      page.app.querySelector = (q) => (drawn && q === ':scope > .col li[data-row-id="thr_1"] > .row' ? row : null);
+      const lit = () => "txLeft" in row.dataset;
+      const frames = [];
+      if (how === "held") Object.assign(page.doc.defaultView, { location: { hash: "#/t" }, requestAnimationFrame: (fn) => frames.push(fn) });
+      const { said, off } = installOn(page, {
+        peekSide: () => true,
+        onPeek: (on) => ((drawn = on || drawn), page.onPeek(on)),
+        leftRow: () => "thr_1",
+        ...(how === "refused" ? { back: () => false } : {}),
+      });
+      page.doc.fire("touchstart", touchEv("touchstart", 10, 400, 0));
+      assert.equal(lit(), false, "a finger down is no swipe");
+      page.doc.fire("touchmove", touchEv("touchmove", 30, 400, 16));
+      assert.equal(lit(), true, `${how}: from the swipe's first frame, its list drawn`);
+      const to = how === "let go short" ? 50 : 205;
+      page.doc.fire("touchmove", touchEv("touchmove", to, 400, 300));
+      assert.equal(lit(), true);
+      if (how === "undone") off();
+      else {
+        page.doc.fire(how === "cancelled" ? "touchcancel" : "touchend", touchEv(how === "cancelled" ? "touchcancel" : "touchend", to, 400, 600));
+        assert.deepEqual([page.app.dataset.swbActive, lit()], ["settle", true], `${how}: while it springs`);
+        if (how === "undone mid-spring") off();
+        else if (how === "overtaken") page.doc.fire("touchstart", touchEv("touchstart", 200, 400, 620));
+        else page.pane.fire("transitionend", { target: page.pane, propertyName: "transform" });
+        if (how === "held") {
+          assert.deepEqual([page.app.dataset.swbActive, lit()], ["hold", true], "and while its Back is on its way");
+          page.pane.isConnected = false;
+          frames.splice(0).forEach((f) => f());
+        }
+      }
+      assert.deepEqual([page.app.dataset.swbActive, row.dataset], [undefined, {}], `${how}: put out with the rest of it`);
+      assert.equal(said.back, ["landed", "held", "overtaken"].includes(how) ? 1 : 0, how);
+    }
+    // Back to any other screen, a screen with no row, and a question that throws: none lit, and the swipe goes on.
+    for (const [what, over, peeks] of [["no peek", { peekSide: () => false, leftRow: () => "thr_1" }, false], ["no row", { peekSide: () => true, leftRow: () => null }, true], ["a throw", { peekSide: () => true, leftRow: () => { throw new Error("x"); } }, true]]) {
+      const page = phoneDoc();
+      const row = { dataset: {} };
+      page.app.querySelector = () => row;
+      const { error } = console;
+      console.error = () => {};
+      try {
+        installOn(page, { onPeek: page.onPeek, ...over });
+        page.doc.fire("touchstart", touchEv("touchstart", 10, 400, 0));
+        page.doc.fire("touchmove", touchEv("touchmove", 30, 400, 16));
+      } finally {
+        console.error = error;
+      }
+      assert.deepEqual([row.dataset, page.app.dataset.swbActive], [{}, peeks ? "drag" : undefined], what);
+    }
+  } finally {
+    globalThis.CSS = css;
+  }
+});
+
 test("swipe back on a phone on its side: past a cutout the sheet still goes the window's whole width, so none of it is left at the edge", () => {
   for (const rtl of [false, true]) {
     const page = phoneDoc({ box: { left: 59, top: 0, width: 726, height: 390 }, wide: 844, rtl });
@@ -508,7 +570,7 @@ test("swipe back: a strip marked data-scroll-x keeps the touch only scrolled awa
   assert.equal(SB.mayStart(10, rtlStrip, doc, { getComputedStyle: () => ({ overflowX: "auto" }) }, true), false);
   assert.match(source("shell/swipeBack.ts"), /const KEEPS_TOUCH = `\$\{FIELDS\}, \[role="slider"\], \[data-sw="open"\], \[data-no-swipe-back\]`;/);
   // The shell's wiring: IM-3's Back and lock, and where Back goes (#45371): the list peeked only when it is Back's.
-  assert.match(source("shell/BridgeRuntime.tsx"), /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek \}\)/);
+  assert.match(source("shell/BridgeRuntime.tsx"), /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
 });
 
 test("swipe back's styles: the pane on the GPU, the phone's list peeking with a parallax under a scrim, right to left by the attribute, still under less motion", () => {

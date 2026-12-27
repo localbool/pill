@@ -480,6 +480,17 @@ export function phoneTransitionRunning(): boolean {
 
 const visibleKids = (app: Element, sel: string): HTMLElement[] => Array.from(app.querySelectorAll<HTMLElement>(sel)).filter((el) => el.getClientRects().length > 0);
 
+/**
+ * Lights the row of the list in `app` that the thread or outcome `id` was opened from (`data-tx-left`, transitions.css):
+ * a Back's, tapped or swiped (`swipeBack.ts`). The returned function puts it out, fading as any highlight does. Nothing
+ * where no row has that id.
+ */
+export function lightLeftRow(app: HTMLElement, id: string | null | undefined): () => void {
+  const row = id ? app.querySelector<HTMLElement>(`:scope > .col li[data-row-id="${CSS.escape(id)}"] > .row`) : null;
+  if (row) row.dataset.txLeft = "";
+  return () => void delete row?.dataset.txLeft;
+}
+
 /** What a phone's move is told by the app that draws it. */
 export interface PhoneMove {
   /** Whether the list on screen, if it is the one left, stays drawn under a push (left out: it does not). */
@@ -742,11 +753,7 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
     if (ghost) Object.assign(ghost.style, x(vw + 48));
     add(ghost, [x((1 - p) * vw), x(vw)], time);
     // The row it was opened from, lit until the list has landed; it fades then as any highlight does (motion.css).
-    const row = !pane && move.left ? app.querySelector<HTMLElement>(`:scope > .col li[data-row-id="${CSS.escape(move.left)}"] > .row`) : null;
-    if (row) {
-      row.dataset.txLeft = "";
-      r.letGo = () => void delete row.dataset.txLeft;
-    }
+    if (!pane) r.letGo = lightLeftRow(app, move.left);
     if (!r.anims.length) finish();
   };
   queueMicrotask(() => draw(1));

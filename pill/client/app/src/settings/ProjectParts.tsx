@@ -4,7 +4,7 @@
 // its work may use (each opens its page in the system window), and pausing, stopping or archiving it. Hive picks the best enabled place for each task from what the task needs; anything
 // more to say about where work runs goes in the project's Rules wiki page.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { allTargets } from "@pill/sync";
@@ -38,6 +38,7 @@ import type { Presets } from "./advancedWords";
 import { Confirm } from "./Overlay";
 import { StopsList } from "../shell/Stops";
 import { useReaching } from "./Reach";
+import { keepAsking } from "./nameFocus";
 import { useTargets } from "./PlaceTargetPicker";
 import { machineLabel } from "./placesWords";
 import { offeredChain } from "../thread/failover";
@@ -1011,7 +1012,18 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
   let title: HTMLHeadingElement | undefined;
   // Once a project, not at each of its row's updates (an effect's apply runs on every run of its source).
   const pid = createMemo(id);
-  createEffect(pid, () => queueMicrotask(() => title?.focus()));
+  // The next frame it is asked for on, where the name cannot take it yet: one at a time, and none once the page is gone.
+  let asking = 0;
+  const onFrame = (fn: () => void) => (cancelAnimationFrame(asking), (asking = requestAnimationFrame(fn)));
+  onCleanup(() => asking && cancelAnimationFrame(asking));
+  createEffect(pid, (shown) =>
+    queueMicrotask(() => {
+      if (!title?.isConnected) return;
+      const on = document.activeElement;
+      title.focus({ preventScroll: true });
+      keepAsking(() => title, on, () => pid() === shown, onFrame);
+    }),
+  );
   return (
     <Page title={pname()} layout="reading" back={props.back} backLabel={props.backLabel} deskBack={props.deskBack} titleRef={(el) => (title = el)} class="pjp">
       <div class="pjc">

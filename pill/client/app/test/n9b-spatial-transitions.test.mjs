@@ -402,18 +402,19 @@ test("App and main: the phone's observer on the frame; the transitions' styles b
   assert.ok(m.indexOf('import "./design/transitions.css";') > 0 && m.indexOf('import "./design/transitions.css";') < m.indexOf('import "./design/no-focus-outline.css";'));
 });
 
-test("App: the row a Back lights is the thread's or the outcome's it left; never this list's Other for another project's, as each has that one id (Review 1 Minor 1, #79685)", () => {
+test("the row a Back lights, tapped or swiped, is the thread's or the outcome's it left; never this list's Other for another project's, as each has that one id (Review 1 Minor 1, #79685)", () => {
   const OTHER_OUTCOME = /export const OTHER_OUTCOME = "([^"]+)";/.exec(source("route.ts"))?.[1];
   assert.ok(OTHER_OUTCOME);
   assert.match(source("route.ts"), /export function isOtherOutcome\([^)]*\): boolean \{\s*return id === OTHER_OUTCOME;\s*\}/);
   const isOtherOutcome = (id) => id === OTHER_OUTCOME;
-  // The app's own expression, as written: this page has no app to ask.
-  const said = /^\s*left: (from\.screen\.kind [^\n]+),$/m.exec(source("App.tsx"))?.[1];
-  assert.ok(said, "App.tsx says what it left on one line");
-  const left = new Function("from", "to", "isOtherOutcome", `return ${said};`);
+  // The app's own function, as written: this page has no app to ask.
+  const bridge = source("shell/BridgeRuntime.tsx");
+  const said = /export (function leftRowOf\(from: Place, to: Place\): string \| null \{[\s\S]*?\n\})/.exec(bridge)?.[1];
+  assert.ok(said, "BridgeRuntime.tsx says whose row it is");
+  const left = new Function("isOtherOutcome", `${ts.transpileModule(said, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return leftRowOf;`)(isOtherOutcome);
   const at = (project, kind, id) => ({ project, screen: { kind, ...(id ? { id } : {}) } });
   const list = (project) => at(project, "none");
-  const to = (from, project) => left(from, list(project), isOtherOutcome);
+  const to = (from, project) => left(from, list(project));
   assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), "prj_a"), OTHER_OUTCOME, "its own project's Other");
   assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), "prj_b"), null, "another project's Other");
   assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), null), null, "nor on Home");
@@ -422,6 +423,198 @@ test("App: the row a Back lights is the thread's or the outcome's it left; never
     assert.equal(to(at("prj_a", "thread", "thr_1"), project), "thr_1");
     assert.equal(to(at("prj_a", "wiki"), project), null, "no row of its own");
   }
+  // One answer for both: the tapped Back's slide, and the swipe's list under the finger.
+  assert.match(source("App.tsx"), /\n\s*left: leftRowOf\(from, to\),\n/);
+  assert.match(bridge, /export function swipeLeftRow\(\): string \| null \{\s*const to = backTarget\(\);\s*return to \? leftRowOf\(place\(\), to\) : null;\s*\}/);
+  assert.match(bridge, /installSwipeBack\(\{[^\n]*leftRow: swipeLeftRow \}\)/);
+});
+
+/** The list's rows as `lightLeftRow` asks for them: one row, `id`'s, and every selector asked. */
+function litRow(id) {
+  const row = { dataset: {} };
+  const asked = [];
+  return { row, asked, querySelector: (q) => (asked.push(q), q === `:scope > .col li[data-row-id="${id}"] > .row` ? row : null) };
+}
+
+test("lightLeftRow: lights the one row of the list with that id and puts it out again; nothing for no id or no row", () => {
+  const css = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => v.replace(/"/g, '\\"') };
+  try {
+    const app = litRow("thr_1");
+    const out = T.lightLeftRow(app, "thr_1");
+    assert.deepEqual(app.row.dataset, { txLeft: "" });
+    out();
+    assert.deepEqual(app.row.dataset, {});
+    out();
+    assert.deepEqual(app.row.dataset, {}, "twice is once");
+    app.asked.length = 0;
+    for (const none of [null, undefined, ""]) T.lightLeftRow(app, none)();
+    assert.deepEqual(app.asked, [], "no id: the page is not even asked");
+    T.lightLeftRow(app, "thr_2")();
+    T.lightLeftRow(app, 'a"]b')();
+    assert.deepEqual(app.asked.at(-1), ':scope > .col li[data-row-id="a\\"]b"] > .row', "an id is never read as a selector");
+    assert.deepEqual(app.row.dataset, {});
+  } finally {
+    globalThis.CSS = css;
+  }
+});
+
+test("a tapped Back to the list lights its row until the list has landed, or the move is cut short; never over a screen that is no list", async () => {
+  const css = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => v };
+  try {
+    for (const how of ["landed", "cut short", "no list"]) {
+      const f = phoneFrame();
+      try {
+        const { row, querySelector } = litRow("thr_1");
+        f.app.querySelector = querySelector;
+        f.app.parentElement = f.node("bd", { kids: [] });
+        f.app.screens = [f.node("th")];
+        T.playPhoneTransition("pop", f.app, { left: "thr_1" });
+        assert.deepEqual(row.dataset, {}, "not before the list is drawn");
+        queueMicrotask(() => f.draw("#/list", how === "no list" ? [f.node("main")] : [], how !== "no list"));
+        await turn();
+        assert.deepEqual(row.dataset, how === "no list" ? {} : { txLeft: "" }, how);
+        if (how === "cut short") T.cancelPhoneTransition();
+        else f.end();
+        assert.deepEqual(row.dataset, {}, `${how}: put out`);
+      } finally {
+        f.done();
+      }
+    }
+  } finally {
+    globalThis.CSS = css;
+  }
+});
+
+/** The pages of Settings whose name is given the keyboard, each by the step that does: an area's, and a project's. */
+const NAMED = { "an area's page": ["settings/Settings.tsx", "SettingsAt", "pagePath"], "a project's settings": ["settings/ProjectParts.tsx", "ProjectPage", "pid"] };
+
+/**
+ * The step of a page of Settings that gives its name the keyboard (`NAMED`), as written, with the asking they share
+ * (`settings/nameFocus.ts`), on a made-up page: `w.seen` says whether the name can take it now, `at()` what holds it, and
+ * `frame(ms)` plays one frame.
+ */
+function nameFocus(which, { inert = false } = {}) {
+  const [file, component, key] = NAMED[which];
+  const all = ts.createSourceFile(file, source(file), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const src = all.statements.find((n) => ts.isFunctionDeclaration(n) && n.name?.text === component);
+  assert.ok(src, component);
+  let apply = null;
+  let onFrame = null;
+  const look = (n) => {
+    if (ts.isCallExpression(n) && n.expression.getText() === "createEffect" && n.arguments[0]?.getText() === key) apply = n.arguments[1].getText();
+    if (ts.isVariableDeclaration(n) && n.name.getText() === "onFrame") onFrame = n.initializer.getText();
+    ts.forEachChild(n, look);
+  };
+  look(src);
+  assert.ok(apply && onFrame, `${component} gives its page's name the keyboard as its address changes`);
+  const js = (code) => ts.transpileModule(`(${code})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.replace(/^\s*"use strict";/, "").trim().replace(/;$/, "");
+  const el = (name, more = {}) => ({ name, isConnected: true, closest: () => null, contains: () => false, ...more });
+  const body = el("body");
+  const bar = el("bar");
+  const page = el("page", { querySelector: (q) => (q === ".u-bar" ? bar : null) });
+  const w = { t: 1000, seen: true, inert, overlay: false, active: body, asks: 0, frames: new Map(), last: 0 };
+  const heading = el("heading", {
+    closest: (q) => (q === ".us-page" ? page : q === "[inert]" && w.inert ? page : null),
+    focus: () => (w.asks++, w.seen && !w.inert && (w.active = heading)),
+  });
+  page.contains = (e) => e === heading || e === bar;
+  bar.contains = (e) => e === heading;
+  const doc = { body, get activeElement() { return w.active; }, querySelector: () => (w.overlay ? el("overlay") : null) };
+  const shared = ts.transpileModule(source("settings/nameFocus.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "");
+  const made = new Function(
+    "document", "performance", "requestAnimationFrame", "cancelAnimationFrame", "openers", "openerOn", "heading",
+    `${shared}
+     let shownPath = null, asking = 0; const title = heading, pid = () => shownPath, queueMicrotask = (fn) => fn();
+     const onFrame = ${js(onFrame)}; const apply = ${js(apply)};
+     return { open: (at) => { ${key === "pid" ? "shownPath = at;" : ""} apply(at); }, leave: () => cancelAnimationFrame(asking), elsewhere: () => { shownPath = "other"; } };`,
+  )(doc, { now: () => w.t }, (fn) => (w.frames.set(++w.last, fn), w.last), (id) => void w.frames.delete(id), new Map(), () => null, heading);
+  const frame = (ms = 16) => {
+    w.t += ms;
+    const now = [...w.frames.values()];
+    w.frames.clear();
+    for (const fn of now) fn();
+  };
+  return { ...made, w, el, body, heading, frame, at: () => w.active.name, waiting: () => w.frames.size };
+}
+
+for (const which of Object.keys(NAMED)) test(`Settings, ${which}: one not to be seen yet as it is drawn (its code came in part way through a phone's slide) has its name given the keyboard as soon as it is (#80428 Minor 1)`, () => {
+  // Seen at once: asked for once, and no frame after it.
+  const plain = nameFocus(which);
+  plain.open("channels");
+  plain.frame();
+  assert.deepEqual([plain.at(), plain.w.asks, plain.waiting()], ["heading", 1, 0]);
+
+  const late = nameFocus(which);
+  late.w.seen = false;
+  late.open("channels");
+  for (let i = 0; i < 3; i++) late.frame();
+  assert.equal(late.at(), "body", "nobody has it while the page is not seen");
+  late.w.seen = true;
+  late.frame();
+  assert.deepEqual([late.at(), late.waiting()], ["heading", 0], "then the name has it, and no more is asked");
+
+  // From a control outside the page (a phone's own Back) that keeps it meanwhile: the name's all the same.
+  const from = nameFocus(which);
+  from.w.active = from.el("head's Back");
+  from.w.seen = false;
+  from.open("channels");
+  from.frame();
+  from.frame();
+  from.w.seen = true;
+  from.frame();
+  assert.equal(from.at(), "heading");
+});
+
+for (const which of Object.keys(NAMED)) test(`Settings, ${which}: the name asks for the keyboard no longer than a moment, and never takes it from where the member moved it, from an overlay, or for a page left (#80428 Minor 1)`, () => {
+  const held = (over) => {
+    const f = nameFocus(which, over);
+    f.w.seen = false;
+    f.open("channels");
+    f.frame();
+    f.frame();
+    assert.equal(f.waiting(), 1, "still asking");
+    return f;
+  };
+  const ends = (f, at, why) => {
+    const { asks } = f.w;
+    f.w.seen = true;
+    f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], [at, asks, 0], why);
+  };
+  const moved = held();
+  moved.w.active = moved.el("a field");
+  ends(moved, "a field", "moved elsewhere: theirs");
+  const over = held();
+  over.w.overlay = true;
+  ends(over, "body", "an overlay opened");
+  const other = held();
+  other.elsewhere();
+  ends(other, "body", "another page shown");
+  const gone = held();
+  gone.heading.isConnected = false;
+  ends(gone, "body", "the name off the page");
+  const left = held();
+  left.leave();
+  assert.equal(left.waiting(), 0, "the page left: no frame waits");
+  // Never for ever: a second and a half, or fifteen under an inert frame.
+  for (const [inert, least, most] of [[false, 1400, 1600], [true, 14_900, 15_100]]) {
+    const f = held({ inert });
+    const t0 = f.w.t;
+    while (f.waiting() && f.w.t - t0 < 30_000) f.frame();
+    assert.ok(f.w.t - t0 >= least && f.w.t - t0 <= most, `${inert ? "inert" : "unseen"}: ${f.w.t - t0}ms`);
+  }
+  const back = held({ inert: true });
+  for (let i = 0; i < 200; i++) back.frame();
+  Object.assign(back.w, { inert: false, seen: true });
+  back.frame();
+  assert.equal(back.at(), "heading", "3s under the first sync's screen, then the name has it");
+});
+
+test("Settings: each page calls off the frame it waits for as it is taken away, and asks once a project, never at each of its row's updates", () => {
+  assert.match(source("settings/ProjectParts.tsx"), /const pid = createMemo\(id\);[\s\S]{0,400}onCleanup\(\(\) => asking && cancelAnimationFrame\(asking\)\);\s*createEffect\(pid, /);
+  assert.match(source("settings/Settings.tsx"), /onCleanup\(\(\) => \{\s*if \(asking\) cancelAnimationFrame\(asking\);/);
 });
 
 test("Inbox: the guard's measure reads true layout first (moves stopped), calls moved(), then the reflow commits in the same frame", () => {

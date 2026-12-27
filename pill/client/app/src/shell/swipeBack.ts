@@ -13,7 +13,8 @@
 // Back on a phone to the list its drawer holds (`peekSide`): the screen follows the finger 1:1 (`trackPane`): the pane
 // in front (`.app.r27 > :is(.main, .th)`) moves aside with it, on a sheet the size of the window, over the list it goes
 // back to, dimmed (`.sh`, `.rail`, `.col`, and the dock where only the list has it, drawn under it with a parallax,
-// `data-swb-peek="side"`, at the place it was scrolled to: `onPeek`). Each part's `transform` or `opacity` is written on
+// `data-swb-peek="side"`, at the place it was scrolled to: `onPeek`), the row it was opened from lit until the swipe is
+// off the page, as a tapped Back's is (`leftRow`). Each part's `transform` or `opacity` is written on
 // the part itself, once a frame: never a variable on the app, which every element in it would be styled again for. A
 // tablet or a desktop never peeks: its sidebar is on screen already, so it has the mark and Back at once (the pane tracks
 // there only for a caller that names no `peekSide`). Back to any other screen (a thread, the Inbox, an ask, a doc, another
@@ -27,7 +28,7 @@
 
 import type { PlatformKind } from "../platform/types";
 import { turns } from "../turns";
-import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, markSwipeBackCommitted } from "./spatialTransition";
+import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, lightLeftRow, markSwipeBackCommitted } from "./spatialTransition";
 import { lessMotion } from "../appearance/motion";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -263,15 +264,17 @@ interface Track {
   drop: (() => void) | null;
   /** Told the list under the pane is drawn (`true`) and put away again (`false`): only for a peek (`peekSide`). */
   onPeek?: (on: boolean) => void;
+  /** Puts out the row lit in the list under the pane: the one the screen was opened from. */
+  unlight?: () => void;
 }
 
 /**
  * The pane in front, made ready to follow the finger: none where there is no shell drawn (a page with no app, a unit
  * test's), where it is not on screen (the phone's sidebar open over it), or with less motion asked. `onPeek`: Back goes
  * to the list drawn under the pane (`data-swb-peek="side"`), told once it is drawn and before the frame is painted, so
- * it is put back where it was scrolled before it is seen.
+ * it is put back where it was scrolled before it is seen. `leftRow`: whose row in that list is lit meanwhile.
  */
-function trackPane(doc: Document, rtl: boolean, onPeek?: (on: boolean) => void): Track | null {
+function trackPane(doc: Document, rtl: boolean, onPeek?: (on: boolean) => void, leftRow?: () => string | null): Track | null {
   if (typeof doc.querySelectorAll !== "function" || typeof doc.createElement !== "function") return null;
   if (reducedMotion(doc.defaultView)) return null;
   const pane = Array.from(doc.querySelectorAll<HTMLElement>(PANE)).find((el) => el.getClientRects().length > 0) ?? null;
@@ -329,12 +332,19 @@ function trackPane(doc: Document, rtl: boolean, onPeek?: (on: boolean) => void):
   } catch (err) {
     console.error("A swipe back's peek could not be told:", err);
   }
+  // Once the list is drawn: its rows are there to be found.
+  let unlight: (() => void) | undefined;
+  try {
+    if (onPeek && leftRow) unlight = lightLeftRow(app, leftRow());
+  } catch (err) {
+    console.error("A swipe back's row could not be lit:", err);
+  }
   const parts = own ? [...UNDER, "u-dock"] : UNDER;
   const under = onPeek ? Array.from(app.children).filter((el): el is HTMLElement => parts.some((c) => el.classList?.contains(c))) : [];
   // A sheet as wide as the window goes as far as the window is wide: on its side a phone's cutout leaves the pane narrower,
   // and as far as its own width alone the sheet would stop short of the edge.
   const width = plate ? doc.defaultView?.innerWidth || box.width : box.width;
-  const t: Track = { app, pane, scrim, plate, lift, under, width, rtl, x: 0, drop: null, ...(onPeek ? { onPeek } : {}) };
+  const t: Track = { app, pane, scrim, plate, lift, under, width, rtl, x: 0, drop: null, ...(onPeek ? { onPeek } : {}), ...(unlight ? { unlight } : {}) };
   // Where it starts from, in the same turn: the list is never painted out of step with the pane.
   drawTrack(t);
   return t;
@@ -415,6 +425,7 @@ function dropTrack(t: Track): void {
   t.scrim.remove();
   t.plate?.remove();
   t.lift.remove();
+  t.unlight?.();
   t.onPeek?.(false);
 }
 
@@ -504,6 +515,8 @@ export interface SwipeBackOptions {
   label?(): string;
   /** The list under the pane is about to be drawn (`true`) and is put away again (`false`). */
   onPeek?(on: boolean): void;
+  /** The thread or outcome on screen, by the id its row in that list has (`data-row-id`): lit under the pane. Null: none. */
+  leftRow?(): string | null;
 }
 
 /** Makes a swipe in from the left edge go back; the returned function undoes it. */
@@ -758,7 +771,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       mode = goes ? "swipe" : "stay";
       // The pane follows the finger only over the list Back goes to; to any other screen, the mark alone.
       const peeking = goes && (opts.peekSide ? safely(opts.peekSide) : true);
-      track = peeking ? trackPane(doc, rtl, opts.peekSide ? opts.onPeek ?? (() => {}) : undefined) : null;
+      track = peeking ? trackPane(doc, rtl, opts.peekSide ? opts.onPeek ?? (() => {}) : undefined, opts.leftRow) : null;
     }
     if (e.cancelable) e.preventDefault();
     if (mode === "stay") return;

@@ -1761,8 +1761,9 @@ test("phone: a screen whose code comes in part way through its slide goes on wit
       const pane = panes.find(drawn), plate = document.querySelector('.u-tx-plate'), dock = [...app.querySelectorAll(':scope > .u-dock')].find(drawn);
       return { empty: panes[0] ? !panes[0].childElementCount : null, pane: pane ? at(pane) : null, sheet: plate ? at(plate) : null, dock: dock ? at(dock) - 12 : null };
     })()`;
-    // From the list, whose dock stands still; from a thread, which has none, the dock rides in. At 400px it is in as the
-    // sheet is put up, before the slide's clock runs.
+    // From the list, whose dock stands still; from a thread, which has none, the dock rides in. At 400px the code is let
+    // through as soon as the sheet is up: the earliest it can come in here. Whether the slide's clock runs by then is
+    // Chrome's to say: a pane in before it does (`startTime` null) is held to in `n9b-spatial-transitions.test.mjs`.
     for (const [from, screen, dir, far] of [[list, thread, "ltr", 300], [list, wiki, "ltr", 300], [list, wiki, "rtl", 120], [thread, outcome, "ltr", 400], [thread, outcome, "ltr", 300], [thread, outcome, "ltr", 120], [thread, outcome, "rtl", 300]]) {
       const rides = from === thread;
       const what = `${from.kind} to ${screen.kind}, ${dir}, in at ${far}px`;
@@ -1805,6 +1806,63 @@ test("phone: a screen whose code comes in part way through its slide goes on wit
       await settled(app);
       const { sheet: _gone, ...rest } = await app.run(RIDES);
       assert.deepEqual(rest, { empty: false, pane: 0, dock: screen.kind === "thread" ? null : 0 }, `${what}: home`);
+      await app.until(`__pill?.whole === true`, 60_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone: a page of Settings, an area's or a project's, whose code comes in part way through its slide has its name given the keyboard once it is seen (#80428 Minor 1)", { skip, timeout: 360_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { bootGraph } = await import("../tools/boot-graph.mjs");
+  const app = await phoneApp(t, openApp);
+  try {
+    const graph = bootGraph(resolve(here, "../dist"));
+    const boot = new Set([...graph.js, ...graph.css].map((f) => f.file.split("/").pop()));
+    let held = null;
+    app.on("Fetch.requestPaused", ({ requestId, request }) => {
+      const file = request.url.split("/").pop();
+      const go = () => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+      if (held && /\.(?:js|css)$/.test(file) && !boot.has(file) && !/^(?:worker|html)-/.test(file)) held.push(go);
+      else go();
+    });
+    await app.send("Network.enable");
+    await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/assets/*" }] });
+    const list = { project: app.world.projects[0], screen: { kind: "none" } };
+    const area = { what: "an area's page", page: { project: null, screen: { kind: "settings-page", area: "notifications" } }, name: "document.getElementById('us-t')" };
+    const project = { what: "a project's settings", page: { project: null, screen: { kind: "settings-page", area: "projects", path: [app.world.projects[0]] } }, name: "document.querySelector('.app.r27.phn .pjp > .u-bar .u-bar-t')" };
+    for (const [{ what, page, name }, far] of [area, project].flatMap((p) => [300, 120].map((far) => [p, far]))) {
+      const said = `${what}, in at ${far}px`;
+      held = [];
+      await app.run(`(window.__old = true, location.hash = __pillRoute.hashOf(${J(list)}), setTimeout(() => location.reload(), 0), true)`).catch(() => {});
+      await app.until(`!window.__old && typeof __pill !== 'undefined' && !!document.querySelector('.app.r27.phn.side')`, 40_000);
+      await sleep(500);
+      await app.run(RECORD);
+      await app.run(SLOW(0.25));
+      // Each frame: whether the page's name is there, whether its pane waits unseen, and what has the keyboard.
+      await app.run(`(() => {
+        const out = (window.__names = []);
+        const look = () => { out.push({ name: !!${name}, wait: !!document.querySelector('.app.r27.phn > [data-tx-in=wait]'), on: document.activeElement === ${name} ? 'its name' : document.activeElement?.id || document.activeElement?.tagName }); if (out.length < 2000) requestAnimationFrame(look); };
+        requestAnimationFrame(look);
+        __pill.go(${J(page)});
+        return true;
+      })()`);
+      await app.until(`(() => { const p = document.querySelector('.u-tx-plate'); return !!p && Math.abs(p.getBoundingClientRect().left) < ${far}; })()`, 10_000);
+      const waited = held.splice(0);
+      held = null;
+      for (const go of waited) go();
+      assert.ok(waited.length > 0, `${said}: its code was held`);
+      await app.until(`!!${name}`, 15_000);
+      await app.run(SLOW(1));
+      await settled(app);
+      await app.until(`document.activeElement === ${name}`, 3000).catch(() => {});
+      const seen = await app.run(`window.__names`);
+      const drawn = seen.filter((f) => f.name);
+      assert.ok(drawn.some((f) => f.wait), `${said}: drawn unseen at first, on its way in: ${J(drawn.slice(0, 5))}`);
+      assert.ok(drawn.filter((f) => f.wait).every((f) => f.on === "BODY"), `${said}: nothing can have the keyboard then`);
+      assert.equal(await app.run(`document.activeElement === ${name}`), true, `${said}: its name has it, not ${await app.run(`document.activeElement?.id || document.activeElement?.tagName`)}: ${J(drawn.slice(0, 5))}`);
       await app.until(`__pill?.whole === true`, 60_000);
     }
   } finally {

@@ -6,7 +6,9 @@
 // - right to left it is mirrored; with less motion asked nothing moves;
 // - on its side, a cutout at each end, the sheet goes the whole width of the window, never the narrower pane's;
 // - the Inbox, an outcome and Routines come back where they were scrolled, on a phone, a tablet and a desktop, open at
-//   their top otherwise, and show the ask Back came from whatever changed meanwhile.
+//   their top otherwise, and show the ask Back came from whatever changed meanwhile;
+// - the row a screen was opened from, a discussion's or an outcome's, is lit under the finger until the swipe has landed,
+//   and then fades once; let go short, none is left lit (#80910).
 //
 //   CHROME=… node --test test/swipe-back-fidelity-browser.test.mjs      (needs target/release/pill-hub)
 
@@ -15,7 +17,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cmd, fidelityApp, fillLists, openList, rows, scrolledList, sleep } from "./swipe-fidelity.mjs";
+import { LIT, cmd, fidelityApp, fillLists, inView, leftRows, openLeft, openLeftRows, openList, rowOf, rows, scrolledList, showRow, sleep } from "./swipe-fidelity.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const skip = !(existsSync(HUB) && process.env.CHROME) && "no release pill-hub or CHROME";
@@ -34,7 +36,7 @@ async function threadOver(app, frac) {
   await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(id)} } })`);
   await app.until(`!!document.querySelector('.app.r27.phn:not(.side) > .th')`, 15_000);
   await sleep(600);
-  return was;
+  return { ...was, id };
 }
 
 /** A frame as painted while a swipe is under way, and as it lands: the list, and how much of the sheet's lift and room is left. */
@@ -63,6 +65,7 @@ for (const threads of [40, 130]) {
         await app.run(`__f.sample(() => ${PAINTED})`);
         await drag(195);
         const half = await app.run(`__f.list()`);
+        assert.deepEqual(await app.run(LIT), [was.id], `${what}: the row it was opened from, lit`);
         const box = await app.run(`(() => { const p = document.querySelector('[data-swb-pane]').getBoundingClientRect(), d = document.querySelector('.u-dock'); const at = d.getBoundingClientRect(); const hit = document.elementFromPoint(p.left + 60, at.top + at.height / 2); return { left: p.left, foot: p.bottom, over: !!hit?.closest('[data-swb-pane]'), taps: getComputedStyle(d).pointerEvents, dock: Math.round(at.left) }; })()`);
         // The dock is 24% of the half still to go short of its place, 12px in: it comes in with the list.
         assert.deepEqual(box, { left: 189, foot: 844, over: true, taps: "none", dock: Math.round(12 - 0.24 * (390 - 189)) }, "the pane keeps its full height, over the dock, which drifts in with the list and takes no touch yet");
@@ -99,7 +102,7 @@ for (const threads of [40, 130]) {
         // The lift and the room are gone by the time the track comes off: nothing is seen to vanish.
         const last = seen.filter((s) => s.lift !== null).at(-1);
         assert.ok(last.lift <= 0.05 && last.room <= 0.05, `the last frame of the swipe still showed its lift or its room: ${J(last)}`);
-        assert.deepEqual(await app.run(`[__f.layers(), __f.styles()]`), [0, []], "nothing of the swipe is left on the list, the dock or the app");
+        assert.deepEqual(await app.run(`[__f.layers(), __f.styles(), ${LIT}]`), [0, [], []], "nothing of the swipe is left on the list, the dock or the app");
       }
     } finally {
       await app.close();
@@ -526,16 +529,143 @@ test("phone, right to left: the swipe comes in from the right, every part mirror
   }
 });
 
+/** Every row lit as the one come back from, from now on. */
+const NOTE_LIT = `(() => { window.__lit = []; new MutationObserver((l) => { for (const m of l) if (m.target.dataset.txLeft != null) __lit.push(m.target.closest('li')?.dataset.rowId ?? m.target.className); }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-tx-left'] }); return true; })()`;
+
+/** Swipes back from one of `leftRows` (`short`: let go before the mark) and says what each painted frame showed of its row. */
+async function swipeFrom({ app, touch, drag }, world, { id, place }, { dir = "ltr", wide = 390, y = 420, short = false } = {}) {
+  await openLeftRows(app, world);
+  const bg = `getComputedStyle(${rowOf(id)}).backgroundColor`;
+  await showRow(app, id);
+  // The tint a finger's press gives it, which a tapped Back leaves on it too.
+  const [rest, tint] = await app.run(`(() => { const r = ${rowOf(id)}, rest = ${bg}; r.dataset.press = ''; const lit = ${bg}; delete r.dataset.press; return [rest, lit]; })()`);
+  assert.notEqual(tint, rest);
+  await sleep(300);
+  await openLeft(app, place);
+  const hash = await app.run(`location.hash`);
+  assert.deepEqual(await app.run(LIT), []);
+  await app.run(`__f.sample(() => { const a = __f.app(), on = a.dataset.swbActive ?? null; if (!on && !a.classList.contains('side')) return null; const r = ${rowOf(id)}; return { on, lit: ${LIT}, bg: getComputedStyle(r).backgroundColor, open: r.hasAttribute('aria-current') }; })`);
+  const far = short ? 50 : Math.round(wide * 0.55);
+  const from = dir === "rtl" ? wide - 6 : 6;
+  await drag(dir === "rtl" ? from - far : from + far, { from, y });
+  const box = `(() => { const r = ${rowOf(id)}.getBoundingClientRect(); return [r.left, r.right].map(Math.round); })()`;
+  const mid = { lit: await app.run(LIT), bg: await app.run(bg), box: await app.run(box), inView: await app.run(inView(id)) };
+  if (short) await sleep(200);
+  await touch("touchEnd");
+  await app.until(short ? `!__f.app().dataset.swbActive` : LANDED, 4000);
+  await sleep(500);
+  const seen = await app.run(`__f.sampled()`);
+  const left = await app.run(`[${LIT}, __f.layers(), __f.styles()]`);
+  return { rest, tint, seen, mid, far, left, box: short ? null : await app.run(box), stayed: (await app.run(`location.hash`)) === hash };
+}
+
+/** Holds what `swipeFrom` saw to it: lit alone and in the one tint on every frame of the swipe, then out, once. */
+function litThrough({ rest, tint, seen, mid, left, stayed }, id, what, { short = false } = {}) {
+  assert.deepEqual([mid.lit, mid.bg], [[id], tint], `${what}: its row alone, in a press's own tint`);
+  assert.equal(mid.inView, true, `${what}: where it can be seen`);
+  const on = seen.filter((s) => s.on);
+  assert.ok(on.length > 10 && on.some((s) => s.on === "settle"), `${what}: seen as it moved and as it sprang: ${J(on.map((s) => s.on))}`);
+  assert.deepEqual(on.filter((s) => J(s.lit) !== J([id]) || s.bg !== tint).slice(0, 2), [], `${what}: on every frame, once Back has gone out too`);
+  assert.deepEqual(left, [[], 0, []], `${what}: nothing left`);
+  assert.equal(stayed, short, what);
+  if (short) return;
+  const after = seen.slice(seen.findLastIndex((s) => s.on) + 1);
+  assert.ok(after.length > 3 && after.every((s) => !s.lit.length && !s.open), `${what}: put out as it lands: ${J(after.slice(0, 3))}`);
+  const out = after.findIndex((s) => s.bg !== tint);
+  assert.ok(out >= 0 && after.slice(out).every((s) => s.bg !== tint), `${what}: it fades once, never lit again: ${J(after.map((s) => s.bg))}`);
+  assert.equal(after.at(-1).bg, rest, what);
+}
+
+for (const mode of ["ink", "paper"]) {
+  test(`phone, ${mode}: a swipe back lights the row its screen was opened from, a discussion's or an outcome's (ranked, later, settled, Other), until it lands; let go short none is left lit; right to left too (#80910)`, { skip, timeout: 600_000 }, async (t) => {
+    const run = await fidelityApp("phone", { signal: t.signal });
+    const { app, load } = run;
+    try {
+      const world = leftRows(app);
+      await load(`?mode=${mode}`);
+      assert.equal(await app.run(`__f.app().dataset.mode`), mode);
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        for (const [name, at] of Object.entries(world.opened)) {
+          litThrough(await swipeFrom(run, world, at, { dir }), at.id, `${mode}, ${dir}, ${name}`);
+          if (name === "Discussion" || name === "Other") litThrough(await swipeFrom(run, world, at, { dir, short: true }), at.id, `${mode}, ${dir}, ${name}, let go short`, { short: true });
+        }
+      }
+      // An accent of the member's own tints the open row otherwise: the row left is the one tint all the way all the same.
+      await app.run(`(document.documentElement.dir = "ltr", document.documentElement.dataset.uAccent = "", document.documentElement.style.setProperty("--u-current", "rgb(120, 60, 200)"), true)`);
+      const { Discussion } = world.opened;
+      litThrough(await swipeFrom(run, world, Discussion), Discussion.id, `${mode}, an accent`);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("phone on its side, a 59px cutout at each end: the row lit under a swipe back stands clear of both once it lands, right to left too (#80910)", { skip, timeout: 300_000 }, async (t) => {
+  const run = await fidelityApp("landscape", { signal: t.signal });
+  const { app } = run;
+  try {
+    const world = leftRows(app);
+    for (const dir of ["ltr", "rtl"]) {
+      const way = dir === "rtl" ? -1 : 1;
+      await app.run(`(() => { const r = document.documentElement; r.style.setProperty('--u-safe-l', '59px'); r.style.setProperty('--u-safe-r', '59px'); r.dir = ${J(dir)}; return true; })()`);
+      for (const name of ["Discussion", "Ranked outcome"]) {
+        const at = world.opened[name];
+        const got = await swipeFrom(run, world, at, { dir, wide: 844, y: 195 });
+        const what = `on its side, ${dir}, ${name}`;
+        litThrough(got, at.id, what);
+        assert.ok(got.box[0] >= 59 && got.box[1] <= 785, `${what}: clear of both cutouts: ${J(got.box)}`);
+        // Under the finger it is on its way in with the list: 24% of what is still to go.
+        const drift = -way * 0.24 * (844 - got.far);
+        assert.ok(got.box.every((x, i) => Math.abs(got.mid.box[i] - x - drift) <= 1.5), `${what}: in step with its list: ${J({ mid: got.mid.box, landed: got.box, drift })}`);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+for (const size of ["tablet", "desktop"]) {
+  test(`${size}: Back lights no row and moves no pane: its list is beside the screen all along (#80910)`, { skip, timeout: 240_000 }, async (t) => {
+    const { app, touch, drag } = await fidelityApp(size, { signal: t.signal });
+    try {
+      const world = leftRows(app);
+      await app.run(NOTE_LIT);
+      for (const name of ["Discussion", "Ranked outcome"]) {
+        const { id, place } = world.opened[name];
+        await app.run(`(__pill.go(${J(world.list)}), true)`);
+        await app.until(`!!${rowOf(id)}`, 15_000);
+        await sleep(400);
+        await app.run(`(__pill.go(${J(place)}), true)`);
+        await app.until(`__f.app().dataset.screen === __pillRoute.hashOf(${J(place)})`, 15_000);
+        await sleep(600);
+        if (size === "tablet") {
+          await drag(300);
+          assert.deepEqual(await app.run(`[__f.layers(), __f.app().dataset.swbActive ?? null]`), [0, null], name);
+          await touch("touchEnd");
+        } else await app.run(`(__pill.nav.back(), true)`);
+        await app.until(`location.hash !== __pillRoute.hashOf(${J(place)})`, 5000);
+        await sleep(400);
+      }
+      assert.deepEqual(await app.run(`[window.__lit, __f.layers()]`), [[], 0]);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
 test("phone, less motion asked: a swipe back moves nothing, only its mark, and goes back at once", { skip, timeout: 240_000 }, async (t) => {
   const { app, touch, drag } = await fidelityApp("phone", { threads: 40, reduced: true, signal: t.signal });
   try {
     const was = await threadOver(app, 0.45);
+    await app.run(NOTE_LIT);
     await drag(195);
     const mid = await app.run(`(() => { const p = __f.part('th'); return { active: __f.app().dataset.swbActive ?? null, layers: __f.layers(), styles: __f.styles(), left: p.getBoundingClientRect().left, mark: !!document.querySelector('.u-swb'), list: getComputedStyle(__f.part('col')).display, dock: !!document.querySelector('.u-dock') }; })()`);
     assert.deepEqual(mid, { active: null, layers: 0, styles: [], left: 0, mark: true, list: "none", dock: false }, "no track: the mark alone");
     await touch("touchEnd");
     await app.until(LANDED, 2000);
     assert.equal(await app.run(`__f.part('col').scrollTop`), was.top, "the list where it was left");
+    assert.deepEqual(await app.run(`window.__lit`), [], "no row lit on the way");
   } finally {
     await app.close();
   }

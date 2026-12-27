@@ -14,7 +14,7 @@ import type { DeepLinkTarget, PendingAppIntent, PendingShare, QuickReply, ShareP
 import { replyCommandId, replyReadAt, replyRefusedForGood } from "../platform/quickReply";
 import { appendDraft, cancelPlaceWait, clearDictationStart, clearShareHandoffs, giveSharedWords, placeIntent, placeWhenKnown, queueInAppDraft, queueSharedFiles } from "../platform/shareHandoff";
 import type { DestinationReads, HandoffPlace } from "../platform/shareHandoff";
-import { back, backTarget, canGoBack, drawer, go, openThread, parseHash, phone, place } from "../route";
+import { type Place, back, backTarget, canGoBack, drawer, go, isOtherOutcome, openThread, parseHash, phone, place } from "../route";
 import { liveNames, placeLabel } from "./backLabel";
 import { send, status, the, useRow } from "../sync";
 import { setInAppInUse, useInAppOn, useInAppUnread, useInAppUnreadKnown } from "../chat/inAppData";
@@ -363,6 +363,21 @@ export function peeksSide(side?: () => boolean): boolean {
   return to?.screen.kind === "none" && to.project === place().project;
 }
 
+/**
+ * Whose row in the list a Back goes to is lit (`data-row-id`): the thread's or the outcome's it leaves; null for any other
+ * screen. Every project's Other has one id: from another project's, that list's own row is not the one left.
+ */
+export function leftRowOf(from: Place, to: Place): string | null {
+  const s = from.screen;
+  return s.kind === "thread" || (s.kind === "outcome" && (from.project === to.project || !isOtherOutcome(s.id))) ? s.id : null;
+}
+
+/** The row an edge swipe lights in the list under it (`shell/swipeBack.ts` `leftRow`). */
+export function swipeLeftRow(): string | null {
+  const to = backTarget();
+  return to ? leftRowOf(place(), to) : null;
+}
+
 /** What an edge swipe's mark says: where Back goes ("Inbox", the thread's title). */
 export function swipeLabel(): string {
   const to = backTarget();
@@ -529,7 +544,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     // Back: never from behind the lock (Android's system Back then puts the app in the back, as it does).
     const coarse = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
     const offSwipe = swipeBackWanted(platform.kind, navigator as Navigator & { standalone?: boolean }, coarse)
-      ? installSwipeBack({ back, can: () => !lock.state().locked && canGoBack(), haptic: () => void platform.haptics.impact("light"), peekSide: () => peeksSide(props.side), label: swipeLabel, onPeek: props.onPeek })
+      ? installSwipeBack({ back, can: () => !lock.state().locked && canGoBack(), haptic: () => void platform.haptics.impact("light"), peekSide: () => peeksSide(props.side), label: swipeLabel, onPeek: props.onPeek, leftRow: swipeLeftRow })
       : () => {};
     const offSystemBack = installSystemBack(window, () => !lock.state().locked && systemBack(document, back));
     return () => {
