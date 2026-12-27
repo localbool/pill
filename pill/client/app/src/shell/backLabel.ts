@@ -69,6 +69,7 @@ const AREA_NAMES: Readonly<Record<string, string>> = {
   memory: "Memory",
   voice: "Voice",
   places: "Places",
+  "isolated-vms": "Isolated VMs",
   devices: "Devices",
   updates: "Updates",
   projects: "Projects",

@@ -41,7 +41,7 @@ const confirmBox = `document.querySelector('.pcf')`;
 const seg = `document.querySelector('.us-page .hx-seg')`;
 const segItem = (words) => `[...${seg}.querySelectorAll('[data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === ${J(words)})`;
 const panel = (name) => `document.querySelector('.us-page .acx .acx-acct[aria-label=${J(name)}]')`;
-const AREAS = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
+const AREAS = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"];
 /** The list of areas: the sidebar's body on the desktop, `#/settings` itself on the phone. */
 const areaNames = `(() => {
   const side = [...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:not(.us-side-n)')];

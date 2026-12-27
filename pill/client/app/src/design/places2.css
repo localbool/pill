@@ -336,8 +336,8 @@ html[data-u-at="phone"] .sbxf>:is(.fld.srch,.sel){flex:1 1 100%;max-width:none}
 .us-form{display:grid;gap:12px;min-width:0}
 /* A form under a section stands apart from its last row. */
 .us-page .us-sec + .us-form{margin-top:24px}
-/* Places (Settings 9): the buttons a machine's State row ends with, and its Isolated VM's caps when they ask more
-   than the machine gives (said in the fault colour, as a row's fault is). */
+/* Places (Settings 9): the buttons a machine's State row ends with, and what a section says is wrong under its rows
+   (in the fault colour, as a row's fault is). */
 .us-sec>.us-none.fault{color:var(--u-fault)}
 .plc2 .phr-a{display:inline-flex;flex-wrap:wrap;gap:8px}
 .plc2 .pfab{display:grid;gap:8px;min-width:0;outline:none}

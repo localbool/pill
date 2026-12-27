@@ -1,9 +1,8 @@
 // Where runs start and each node's Isolated VM (spec 18 rev 6, docs/microvm.md) against a real hub: the demo's
-// Studio server says it can run a VM and has two up, its Home server (Linux) says it has no KVM. Places shows each
-// node's VM in its details (the switch, idle sleep, memory cap, the VMs up with Stop), asks before a switch-off
-// stops VMs, and "Where new runs start" offers the hub's own groups (`places.targets`) and sets the workspace's
-// default. A default whose VM is turned off is kept, and the machine's page says new runs fail until another place is
-// chosen. A thread's picker sets the thread's own target; once that is an Isolated VM, its place chip locks. No id
+// Studio server says it can run a VM and has two up, its Home server (Linux) says it has no KVM. Places' machine page
+// says how its Isolated VMs stand and leads to them (their own area: isolated-vms.test.mjs), and "Where new runs start"
+// offers the hub's own groups (`places.targets`) and sets the workspace's default. A default whose VM is turned off is
+// kept, and both pages say new runs fail until another place is chosen. A thread's picker sets the thread's own target; once that is an Isolated VM, its place chip locks. No id
 // on screen, and no mid-dot in Places or the open picker (the locked chip's "<machine> · Isolated VM" has one).
 
 import { test } from "node:test";
@@ -53,14 +52,14 @@ async function machine(app, name) {
   await openSettings(app, "places");
   await app.until(`!!${nodeRow(name)}`, 15_000);
   await app.run(`${nodeRow(name)}.querySelector('.an').click()`);
-  await app.until(`${TITLE} === ${J(name)} && !!${VM}`, 15_000);
+  await app.until(`${TITLE} === ${J(name)} && !!${VM_ROW}`, 15_000);
 }
-/** A machine's page's Isolated VM section (ledger rows), who may use it (its own Access), and its Active VMs section. */
-const VM = `document.querySelector('.us-page section[data-sec-name="Isolated VM"][data-vm]')`;
-const VM_ACCESS = `document.querySelector('.us-page section[data-sec-name="Isolated VM access"][data-vm-reach]')`;
-const ACTIVE = `document.querySelector('.us-page section[data-sec-name="Active VMs"]')`;
+/** A machine's page's last row of its own section, which leads to its Isolated VMs, and the facts it ends with. */
+const VM_ROW = `[...document.querySelectorAll('.us-page section[data-sec-name="Machine"] .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent === 'Isolated VMs')`;
+const VM_SAYS = `[...(${VM_ROW}?.querySelectorAll('.ivm-facts > span') ?? [])].map((s) => s.textContent).join(', ')`;
+/** The machine's own page in Isolated VMs: its switch. */
+const VM = `document.querySelector('.us-page .ivm [data-vm]')`;
 const SWITCH = `${VM}?.querySelector('.us-tog [role=switch]')`;
-const choices = `[...${VM}.querySelectorAll('.us-row.us-pick')]`;
 const pick = (sel, value) => `(() => { const s = ${sel}; s.value = ${J(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`;
 /** What the screen shows that it never should: a mid-dot, an internal id, a tool's name. */
 const leaks = (root) => `(() => {
@@ -70,7 +69,7 @@ const leaks = (root) => `(() => {
   return texts.filter((t) => /\\u00b7|\\b(vm|node|sandbox):|nod_|node\\.vm_|workspace\\.set_target|places\\.targets/.test(t)).map((t) => t.slice(0, 120));
 })()`;
 
-test("Isolated VM on each node, the turn-off confirmation, and where new runs start", async (t) => {
+test("Isolated VMs from each machine's page, the turn-off confirmation, and where new runs start", async (t) => {
   const app = await openApp({ signal: t.signal });
   const dir = mkdtempSync(join(tmpdir(), "pill-tgt-"));
   try {
@@ -87,56 +86,18 @@ test("Isolated VM on each node, the turn-off confirmation, and where new runs st
     assert.ok(studio && home, "the demo's two nodes");
     assert.ok(await settle(() => nodeOf(app.hub, studio.id).microvm?.available === true, 20_000), `the Studio server said it can run a VM: ${J(nodeOf(app.hub, studio.id).microvm)}`);
 
-    step("Studio server's page: Isolated VM on, idle sleep and memory cap, its two VMs with Stop, as ledger rows");
+    step("Studio server's page: its Isolated VMs on, two up, a row that leads to them");
     await machine(app, "Studio server");
-    await app.until(`${SWITCH}?.getAttribute('aria-checked') === 'true'`, 15_000);
-    assert.equal(await app.run(`${VM}.querySelector('.us-sec-h h2').textContent.trim()`), "Isolated VM");
-    assert.equal(await app.run(`${VM}.querySelector('.us-tog .us-row-n').textContent.trim()`), "On");
-    assert.equal(await app.run(`${VM}.getAttribute('data-vm')`), studio.id);
-    assert.equal(await app.run(`!!${VM}.querySelector('.us-tog .us-row-s')`), false, "no unavailable note");
-    // A ledger section of the page's column, never the old boxed card.
-    assert.equal(await app.run(`${VM}.parentElement.matches('.us-col') && !document.querySelector('.us-page .pvm, .us-page .pvmc, .us-page .pvml')`), true);
-    const fields = await app.run(`${choices}.map((r) => [r.querySelector('.us-row-n').textContent, r.querySelector('select').selectedOptions[0]?.textContent, [...r.querySelectorAll('option')].map((o) => o.textContent)])`);
-    assert.deepEqual(fields, [
-      ["Auto-sleep when idle", "5 min", ["2 min", "5 min", "15 min", "30 min"]],
-      ["VMs at once", "2", ["1", "2", "3", "4", "5", "6", "7", "8"]],
-      ["Memory per VM", "2 GB", ["1 GB", "2 GB", "4 GB", "8 GB"]],
-      ["CPUs per VM", "2", ["1", "2", "4"]],
-    ]);
-    await app.until(`${ACTIVE}?.querySelectorAll('.us-rows > li').length === 2`);
-    const live = await app.run(`[...${ACTIVE}.querySelectorAll('.us-rows > li')].map((li) => [li.querySelector('.us-row-n').textContent, li.querySelector('.us-row-v').textContent, li.querySelector('button').getAttribute('aria-label'), li.getAttribute('data-vm-id')])`);
-    assert.deepEqual(live.map(([n, , b]) => [n, b]), [["Proxy client address", "Stop Proxy client address"], ["Usage rollups", "Stop Usage rollups"]]);
-    assert.ok(live.every(([, , , id]) => !!id), J(live));
-    assert.match(live[0][1], /^2 h 1\d min$/, "its uptime");
-    assert.match(live[1][1], /^1\d min$/);
-    assert.equal(await app.run(`${ACTIVE}.querySelector('.us-sec-h h2').textContent`), "Active VMs");
-    // The Isolated VM's own Access sits right under it (MOBILITY-S3), then the VMs up there.
-    assert.equal(await app.run(`!!${VM_ACCESS} && ${VM}.nextElementSibling === ${VM_ACCESS}`), true, "Isolated VM access right under Isolated VM");
-    assert.equal(await app.run(`${VM_ACCESS}.nextElementSibling === ${ACTIVE}`), true, "Active VMs right under Isolated VM access");
+    await app.until(`${VM_SAYS} === 'On, Light, 2 active'`, 15_000);
+    assert.equal(await app.run(`!!document.querySelector('.us-page :is([data-vm], [data-vm-list], .pvm)')`), false, "its settings are not in Places");
+    await app.run(`${VM_ROW}.click()`);
+    await app.until(`location.hash === ${J(`#/settings/isolated-vms/${studio.id}`)} && ${SWITCH}?.getAttribute('aria-checked') === 'true'`, 15_000);
 
-    step("changing idle sleep and the memory cap sends them to the node");
-    await app.run(pick(`${choices}[0].querySelector('select')`, "15"));
-    assert.ok(await settle(() => nodeOf(app.hub, studio.id).vm?.idle_sleep_ms === 900_000), `idle sleep: ${J(nodeOf(app.hub, studio.id).vm)}`);
-    await app.run(pick(`${choices}[2].querySelector('select')`, String(4 * 1024)));
-    assert.ok(await settle(() => nodeOf(app.hub, studio.id).vm?.memory_mb === 4096), `memory: ${J(nodeOf(app.hub, studio.id).vm)}`);
-    await app.until(`${choices}[0].querySelector('select').selectedOptions[0]?.textContent === '15 min' && ${choices}[2].querySelector('select').selectedOptions[0]?.textContent === '4 GB'`);
-
-    step("Stop asks first, then stops that one VM");
-    await app.run(`${ACTIVE}.querySelector('[aria-label="Stop Usage rollups"]').click()`);
-    await app.until(`!!${CONFIRM}`);
-    assert.equal(await app.run(`${CONFIRM}.querySelector('h2').textContent`), "Stop Usage rollups?");
-    assert.equal(await app.run(`${CONFIRM}.querySelector('p').textContent`), "Anything installed inside it is lost.");
-    assert.ok((nodeOf(app.hub, studio.id).microvm?.active_vms ?? []).some((v) => v.id === "vm-demo-rollups"), "nothing stopped while it asks");
-    await app.run(`[...${CONFIRM}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stop').click()`);
-    await app.until(`!${CONFIRM}`);
-    assert.ok(await settle(() => !(nodeOf(app.hub, studio.id).microvm?.active_vms ?? []).some((v) => v.id === "vm-demo-rollups")), "the node dropped it");
-    await app.until(`${ACTIVE}?.querySelectorAll('.us-rows > li').length === 1`);
-
-    step("Home server (Linux, no KVM): unavailable, said why, the switch off and disabled, nothing else");
+    step("Home server (Linux, no KVM): said on its row, and why on its page");
     await machine(app, "Home server");
+    await app.until(`${VM_SAYS} === 'Unavailable'`, 15_000);
+    await app.run(`${VM_ROW}.click()`);
     await app.until(`${VM}?.querySelector('.us-tog .us-row-s')?.textContent === 'This machine does not offer hardware virtualization'`, 15_000);
-    assert.equal(await app.run(`(() => { const s = ${SWITCH}; return s.getAttribute('aria-checked') === 'false' && (s.disabled === true || s.getAttribute('aria-disabled') === 'true' || s.hasAttribute('data-disabled')); })()`), true);
-    assert.equal(await app.run(`${choices}.length === 0 && !${ACTIVE}`), true);
 
     step("Where new runs start: after the hub, the hub's groups, by name");
     await openSettings(app, "places");
@@ -157,30 +118,27 @@ test("Isolated VM on each node, the turn-off confirmation, and where new runs st
     assert.ok(await settle(() => ws(app.hub).default_target === `vm:${studio.id}`), `the default: ${J(ws(app.hub).default_target)}`);
     await app.until(`${DEF}.selectedOptions[0]?.textContent === 'Studio server, Isolated VM'`);
 
-    step("turning the VM off while one runs asks first, naming it and that new runs fail");
-    await machine(app, "Studio server");
+    step("its VMs turned off while two are up asks first, and says new runs fail");
+    await openSettings(app, "isolated-vms", studio.id);
     await app.until(`${SWITCH}?.getAttribute('aria-checked') === 'true'`, 15_000);
     await app.run(`${SWITCH}.click()`);
     await app.until(`!!${CONFIRM}`);
-    assert.equal(await app.run(`${CONFIRM}.querySelector('h2').textContent`), "Turn off Isolated VM on Studio server?");
-    assert.match(await app.run(`${CONFIRM}.querySelector('p').textContent`), /^1 running VM stops now\. New runs fail until you choose another place\.$/);
-    assert.deepEqual(await app.run(`[...${CONFIRM}.querySelectorAll('.pcl li')].map((l) => l.textContent.trim())`), ["Proxy client address"]);
+    assert.match(await app.run(`${CONFIRM}.querySelector('p').textContent`), /New runs fail until you choose another place\.\s*$/);
     assert.equal(nodeOf(app.hub, studio.id).vm?.enabled !== false, true, "nothing changed while it asks");
     await app.run(`[...${CONFIRM}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Turn off').click()`);
     await app.until(`!${CONFIRM}`);
     assert.ok(await settle(() => nodeOf(app.hub, studio.id).vm?.enabled === false), "off");
-    // The default is kept, never moved, and the machine's page says so for as long as it is.
+    // The default is kept, never moved, and the machine's pages say so for as long as it is.
     assert.equal(ws(app.hub).default_target, `vm:${studio.id}`, "the default is kept");
-    await app.until(`${SWITCH}.getAttribute('aria-checked') === 'false' && ${choices}.length === 0 && !${ACTIVE}`);
-    const said = `${VM}?.querySelector('.pvms')`;
-    assert.equal(await app.until(`${said}?.textContent`), "New runs fail until you choose another place.");
-    assert.equal(await app.run(`${said}.getAttribute('role')`), "status");
-
-    step("turned on again: no question, its settings back");
+    assert.equal(await app.until(`${VM}.querySelector('[role=status]')?.textContent.trim()`), "New runs fail while Isolated VMs are off.");
     await machine(app, "Studio server");
+    await app.until(`${VM_SAYS} === 'Off, New runs fail'`, 15_000);
+
+    step("turned on again: no question");
+    await openSettings(app, "isolated-vms", studio.id);
+    await app.until(`!!${SWITCH}`, 15_000);
     await app.run(`${SWITCH}.click()`);
     assert.ok(await settle(() => nodeOf(app.hub, studio.id).vm?.enabled === true), "on");
-    await app.until(`${SWITCH}.getAttribute('aria-checked') === 'true' && ${choices}.length === 4`);
     assert.equal(await app.run(`!!${CONFIRM}`), false);
 
     step("Anywhere with room clears the default");

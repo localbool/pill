@@ -2362,12 +2362,12 @@ async function wikiViews(app, project, vp, findings, shot) {
 }
 
 // Settings is a place (UNIFIED_SPEC 7.12): `#/settings/<area>/<path>`, its list of areas the sidebar's body on the
-// desktop and `#/settings` itself, a root screen, on the phone. Its twelve areas, in order (Appearance only on a hub
+// desktop and `#/settings` itself, a root screen, on the phone. Its thirteen areas, in order (Appearance only on a hub
 // that offers it): no setting of the record's list
 // leaks in as an area of its own (Usage, Harnesses, Dictation and the Assistant's channels moved into Models, Voice
 // and the Assistant; MCP servers into Integrations, and `#/settings/mcp` opens it).
-const AREAS = ["General", "Appearance", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
-const AREA_IDS = { General: "general", Appearance: "appearance", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", Devices: "devices", Updates: "updates" };
+const AREAS = ["General", "Appearance", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"];
+const AREA_IDS = { General: "general", Appearance: "appearance", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", "Isolated VMs": "isolated-vms", Devices: "devices", Updates: "updates" };
 // The list's rows as drawn now: the desktop's sidebar body (when shown), else the phone's root sections.
 const AREA_ROWS = `[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row')].filter((e) => e.getClientRects().length).concat([...document.querySelectorAll('.us-root .us-sec:is([data-sec-name="Workspace"], [data-sec-name="System"]) button.us-row')])`;
 const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b).textContent.trim())`;
@@ -2486,7 +2486,7 @@ async function systemParts(app, vp, findings, shot) {
     if (name === "Appearance") n += await themeBuilder(app, vp, findings, shot && `${shot}-${i}-builder`);
     // Notifications' device and project pages, at this width.
     if (name === "Notifications") n += await notificationsPages(app, vp, findings, shot && `${shot}-${i}-notify`);
-    // Each machine's Isolated VM and Where new runs start, at this width.
+    // Each machine's Isolated VMs and Where new runs start, at this width.
     if (name === "Places") n += await placesTargets(app, vp, findings, shot && `${shot}-${i}-places-vm`);
     // Cloud sandboxes' live jobs: the summary, each provider's line and a provider's job settings, at this width.
     if (name === "Places") n += await placesSandboxJobs(app, vp, findings, shot && `${shot}-${i}-places-jobs`);
@@ -2783,18 +2783,18 @@ async function apiProviderPage(app, vp, findings, shot) {
   return n;
 }
 
-// Places' targets (spec 18 rev 6) at the current width: each machine's own page (`#/settings/places/<node>`, its rows
-// no longer unfold in place), so each Isolated VM shows (on with its VMs, or unavailable and why), and Where new runs
-// start on Places itself. Besides the audit, the copy floor: no mid-dot, and no internal id or tool name in anything
-// drawn, its select's options included.
+// Places' targets (spec 18 rev 6) at the current width: Where new runs start on Places itself; each machine's page
+// (`#/settings/places/<node>`), whose Machine section ends in the row that says how its Isolated VMs stand; and Isolated
+// VMs, its overview and each machine's settings there (on with its VMs, or unavailable and why). Besides the audit, the
+// copy floor: no mid-dot, and no internal id or tool name in anything drawn, its select's options included.
 const LEAKS_EXPR = `(() => {
-  const r = document.querySelector('.us-page .plc');
+  const r = document.querySelector('.us-page :is(.plc, .ivm)');
   if (!r) return [];
   const texts = [r.textContent, ...[...r.querySelectorAll('option, optgroup')].map((o) => o.label || o.textContent)];
-  return texts.filter((t) => /·|\b(vm|node|sandbox):|nod_|node\.vm_|workspace\.set_target|places\.targets/.test(t)).map((t) => t.slice(0, 120));
+  return texts.filter((t) => /·|\\b(vm|node|sandbox):|nod_|node\\.vm_|workspace\\.set_target|places\\.targets/.test(t)).map((t) => t.slice(0, 120));
 })()`;
 async function placesTargets(app, vp, findings, shot) {
-  const view = "Settings > Places > Isolated VM";
+  const view = "Settings > Isolated VMs > A machine";
   const at = `${view} [${vp} ${MODE}]`;
   let n = 0;
   if (!(await openSettings(app, "places", "Places"))) {
@@ -2803,27 +2803,37 @@ async function placesTargets(app, vp, findings, shot) {
   }
   await app.until(`document.querySelectorAll('.us-page .nds li.ndr').length > 0`, 10_000).catch(() => {});
   const def = await app.run(`!!document.querySelector('.us-page #pl-def select')`);
-  for (const t of await app.run(LEAKS_EXPR)) findings.push({ view: `Settings > Places [${vp} ${MODE}]`, rule: "copy-floor", detail: `a mid-dot or an internal id on screen: ${t}` });
+  const leaks = async (where) => {
+    for (const t of await app.run(LEAKS_EXPR)) findings.push({ view: `${where} [${vp} ${MODE}]`, rule: "copy-floor", detail: `a mid-dot or an internal id on screen: ${t}` });
+  };
+  await leaks("Settings > Places");
   const nodes = await app.run(`[...document.querySelectorAll('.us-page .nds li.ndr')].map((tr) => tr.dataset.node).filter(Boolean)`);
-  let vm = 0, live = 0;
+  let live = 0;
   for (const [k, node] of nodes.entries()) {
     await app.run(`(location.hash = ${JSON.stringify(`#/settings/places/${node}`)}, true)`);
     if (!(await app.until(`!!document.querySelector('.us-page .us-col > section[data-sec-name="Machine"]')`, 10_000).then(() => true, () => false))) {
       findings.push({ view: at, rule: "missing-view", detail: `a machine's page did not open (${k + 1} of ${nodes.length})` });
       continue;
     }
-    await sleep(250);
-    const has = await app.run(`({ vm: document.querySelectorAll('.us-page .us-col > section[data-sec-name="Isolated VM"][data-vm]').length, live: document.querySelectorAll('.us-page .us-col > section[data-sec-name="Active VMs"] .us-rows > li').length })`);
-    vm += has.vm;
-    live += has.live;
-    for (const t of await app.run(LEAKS_EXPR)) findings.push({ view: at, rule: "copy-floor", detail: `a mid-dot or an internal id on screen: ${t}` });
-    if (has.vm) {
-      n++;
-      await auditView(app, view, vp, findings, shot && `${shot}-${k}`, { hash: new RegExp(`^#/settings/places/${reEsc(node)}$`), el: '.us-page .us-col > section[data-sec-name="Isolated VM"][data-vm]' });
+    const row = await app.until(`(() => { const r = [...document.querySelectorAll('.us-page section[data-sec-name="Machine"] .us-row')].at(-1); return r?.querySelector('.us-row-n')?.textContent === 'Isolated VMs' && !!r.querySelector('.ivm-facts > span'); })()`, 5_000).then(() => true, () => false);
+    if (!row) findings.push({ view: at, rule: "missing-view", detail: "a machine's own section does not end in its Isolated VMs, saying how they stand" });
+    await leaks("Settings > Places > A machine");
+    await app.run(`(location.hash = ${JSON.stringify(`#/settings/isolated-vms/${node}`)}, true)`);
+    if (!(await app.until(`!!document.querySelector('.us-page .ivm [data-vm]') && !document.querySelector('.us-page .u-sk')`, 10_000).then(() => true, () => false))) {
+      findings.push({ view: at, rule: "missing-view", detail: `a machine's Isolated VMs did not open (${k + 1} of ${nodes.length})` });
+      continue;
     }
+    await sleep(250);
+    live += await app.run(`document.querySelectorAll('.us-page .us-col > section[data-sec-name="Active VMs"] .us-rows > li').length`);
+    await leaks(view);
+    // Its exact limits unfolded, so they are read too.
+    await app.run(`(document.querySelector('.us-page .ivm-fold[aria-expanded="false"]')?.click(), true)`);
+    await sleep(150);
+    n++;
+    await auditView(app, view, vp, findings, shot && `${shot}-${k}`, { hash: new RegExp(`^#/settings/isolated-vms/${reEsc(node)}$`), el: ".us-page .ivm [data-vm]" });
   }
-  if (!vm) findings.push({ view: at, rule: "missing-view", detail: "no machine shows its Isolated VM" });
-  if (!live) findings.push({ view: at, rule: "missing-view", detail: "no Isolated VM lists its active VMs" });
+  if (!nodes.length) findings.push({ view: at, rule: "missing-view", detail: "no machine to show its Isolated VMs" });
+  if (!live) findings.push({ view: at, rule: "missing-view", detail: "no machine lists its active VMs" });
   if (!def) findings.push({ view: at, rule: "missing-view", detail: "no Where new runs start" });
   await openSettings(app, "places", "Places");
   return n;
@@ -4980,7 +4990,7 @@ async function main() {
     await app.run(`(() => { const b = document.querySelector('.sft .wsb'); if (b) b.click(); else window.__pill.openSystem(); return true; })()`);
     await app.until(`location.hash.startsWith('#/settings') && ${AREA_NAMES}.length > 0`, 10_000).catch(() => {});
     await sleep(300);
-    // Exactly the eleven areas, in order: no setting of the record's list leaks in as an area of its own.
+    // Exactly the twelve areas, in order: no setting of the record's list leaks in as an area of its own.
     const sysTabs = await app.run(AREA_NAMES);
     if (JSON.stringify(sysTabs) !== JSON.stringify(AREAS)) findings.push({ view: "Settings [1440x900]", rule: "fixed-tabs", detail: JSON.stringify(sysTabs) });
     // Every area's name whole at desktop width too (1024, 640 and 390 are checked in systemParts).
@@ -5108,10 +5118,10 @@ async function main() {
         const first = await app.run(`document.querySelector('.us-page .nds li.ndr')?.dataset.node ?? null`);
         if (first) await app.run(`(location.hash = ${JSON.stringify(`#/settings/places/`)} + ${JSON.stringify(first)}, true)`);
         const secs = first && (await app.until(`!!document.querySelector('.us-page .us-col > section[data-sec-name="Machine"]')`, 10_000).then(() => true, () => false)) ? await app.run(`[...document.querySelectorAll('.us-page .us-col > section.us-sec')].map((x) => x.dataset.secName)`) : null;
-        const want = ["Machine", "Access", "Isolated VM", "Screen and files"];
-        if (!secs || want.some((w) => !secs.includes(w)) || want.some((w, i) => i && secs.indexOf(w) < secs.indexOf(want[i - 1]))) findings.push({ view, rule: "node-page", detail: `a machine's page is not Machine, Work, Access, Isolated VM, Screen and files: ${JSON.stringify(secs)}` });
+        const want = ["Machine", "Access", "Screen and files"];
+        if (!secs || want.some((w) => !secs.includes(w)) || want.some((w, i) => i && secs.indexOf(w) < secs.indexOf(want[i - 1]))) findings.push({ view, rule: "node-page", detail: `a machine's page is not Machine, Work, Access, Screen and files: ${JSON.stringify(secs)}` });
         if (secs && secs.includes("Work") && secs.indexOf("Work") !== secs.indexOf("Machine") + 1) findings.push({ view, rule: "node-page", detail: `Work is not right under Machine: ${JSON.stringify(secs)}` });
-        for (const gone of ["Skills and MCP servers", "Legacy per-machine tools", "Node"]) if (secs?.includes(gone)) findings.push({ view, rule: "node-page", detail: `a machine's page still has ${gone}` });
+        for (const gone of ["Skills and MCP servers", "Legacy per-machine tools", "Node", "Isolated VM", "Active VMs"]) if (secs?.includes(gone)) findings.push({ view, rule: "node-page", detail: `a machine's page still has ${gone}` });
         if (first && (await app.run(`!!document.querySelector('.us-page :is(.ndd, .ndp, .fld.nrn, .pvm)')`))) findings.push({ view, rule: "node-page", detail: "a machine's page still draws the old details" });
         // At once (a place's machine): the stepper at its ledger row's end, only as wide as it needs.
         const ao = first ? await app.run(`(() => { const st = document.querySelector('.us-page section[data-sec-name="Work"] li.pao .nst'); if (!st) return null; const r = st.closest('.us-row').getBoundingClientRect(), b = st.getBoundingClientRect(); return { w: Math.round(b.width), row: Math.round(r.width), gap: Math.round(r.right - b.right), end: st.parentElement.matches('.us-row-e') }; })()`) : null;

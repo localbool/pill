@@ -27,7 +27,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { rows } from "./deliverables-seed.mjs";
-import { IN_USE, INSTALLED, REFUSED, RUNNER_COMING, overcommitted, pluginWorld, refuseAll, voiceWorld } from "./settings-refusal-world.mjs";
+import { IN_USE, INSTALLED, REFUSED, RUNNER_COMING, pluginWorld, refuseAll, voiceWorld } from "./settings-refusal-world.mjs";
 
 const J = JSON.stringify;
 const wait = (ms = 400) => new Promise((r) => setTimeout(r, ms));
@@ -345,8 +345,8 @@ async function pass(dist, isBefore) {
 
     // The rest of the places a refusal stands: the page driven as a person does, its command answered by a stand-in for
     // the hub that refuses it (the hub's own refusals need states the demo does not hold). Nothing is sent, so nothing is
-    // kept. A command only: a read (`c.read`) is refused where a state says so. A voice model on the hub, a plugin's
-    // checked file and an overcommitted machine are settings-refusal-world.mjs's.
+    // kept. A command only: a read (`c.read`) is refused where a state says so. A voice model on the hub and a plugin's
+    // checked file are settings-refusal-world.mjs's.
     const IN_USE_MEANWHILE = { inUse: false, taken: { inUse: true }, reason: IN_USE };
     const TRANSCRIPTION = ["#/settings/voice/transcription", /^Transcription$/];
     const NESTED = [
@@ -396,16 +396,13 @@ async function pass(dist, isBefore) {
     if (!git) throw new Error("the demo holds no Git account");
     const set = (sel, value, root = ".us-page") => app.run(`(() => { const s = [...document.querySelectorAll(${J(root)} + ' ' + ${J(sel)})].find((e) => e.tagName !== 'SELECT' || [...e.options].some((o) => o.value === ${J(value)})); s.value = ${J(value)}; for (const e of ['input', 'change']) s.dispatchEvent(new Event(e, { bubbles: true })); return true; })()`);
     const settle = async () => { await set("select", "custom"); await app.until(`!!document.querySelector('.u-sheet .us-step-n')`, 5_000); };
-    const machine = rows(app.hub, "node").find((n) => n.microvm?.available === true && n.vm?.enabled !== false)?.id;
-    if (!machine) throw new Error("the demo holds no machine with an Isolated VM");
     const OTHER = [
       ["refused-memory", "#/settings/memory/search", /^Search memory$/, { in: "mmq", gap: 12 }, async () => { await app.run(`(__pill.the().read = () => Promise.reject(new Error(${J(REFUSED)})), true)`); await type(".us-page .mmqf input", "deploys"); await press(/^Search$/, ".us-page .mmqf"); }],
       // Its own check: more than a year.
       ["settle", "#/settings/general", /^General$/, { quiet: true, edges: true }, settle],
       ["refused-settle", "#/settings/general", /^General$/, { in: "u-sheet-b", gap: 8, words: "From 1 minute to 365 days", edges: true }, async () => { await settle(); await set("select", "days", ".u-sheet"); await set(".us-step-n", "999", ".u-sheet"); await press(/^Save$/, ".u-sheet"); }],
-      // Under a section's own buttons: Add plugin, and Fit to this machine.
+      // Under a section's own buttons: Add plugin.
       ["refused-plugin", "#/settings/integrations", /^Integrations$/, { gap: 8, words: REFUSED, over: /^Add plugin$/ }, async () => { await pluginWorld(app); await press(/^Add plugin$/, ".us-page .um-int-add-out"); }],
-      ["refused-fit", "#/settings/places", /^Places$/, { in: "us-sec", gap: 8, over: /^Fit to this machine$/ }, async () => { await overcommitted(app, machine); await press(/^Fit to this machine$/); }],
       ["refused-git", "#/settings/integrations", /^Integrations$/, { in: "us-danger", gap: 8 }, async () => {
         // An account's own page, at its address: Integrations draws no row that opens it.
         await app.run(`(location.hash = ${J(`#/settings/integrations/git/${git}`)}, true)`);

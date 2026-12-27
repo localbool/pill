@@ -196,11 +196,12 @@ pub(crate) fn node_vm_configure(ctx: &mut Ctx, a: &NodeVmConfigure) -> R<Output>
     let mut want = a.applied_to(row.vm);
     // Caps left at their defaults (not set now, nor changed before) are
     // brought down to what a small machine can give, so turning the VM on
-    // or changing its memory is not refused for defaults no one chose.
+    // or changing one cap is not refused for defaults no one chose.
     if let Some(host) = row.capacity.as_ref() {
         let keep_max_vms = a.max_vms.is_some() || row.vm.max_vms != pill_proto::vm::VM_MAX_VMS;
+        let keep_memory = a.memory_mb.is_some() || row.vm.memory_mb != pill_proto::vm::VM_MEMORY_MB;
         let keep_cpus = a.cpus.is_some() || row.vm.cpus != pill_proto::vm::VM_CPUS;
-        want = want.fitted_to(host, keep_max_vms, keep_cpus);
+        want = want.fitted_to(host, keep_max_vms, keep_memory, keep_cpus);
     }
     if let Err(why) = want.check() {
         return invalid(why);

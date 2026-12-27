@@ -1,5 +1,5 @@
 // Thread Mobility Slice 3, drawn (a hub, its stand-in Studio server with an Isolated VM, and a headless browser): a
-// machine's page sets its Isolated VM's access apart from the machine (Same as machine, Personal & Home only in one
+// machine's page sets its Isolated VM's access apart from the machine (Same as this machine, Personal & Home only in one
 // pick, Custom), and Places' list says it in a token; a sandbox provider's page sets whose work it runs (Everywhere,
 // Personal & Home only, Custom) and its row says it as a chip; a thread on a machine offers "Where it runs" mid-thread
 // while an Isolated VM's thread shows it locked with a short reason; a task's one-off target is a badge by name; the
@@ -64,6 +64,12 @@ async function at(app, v, mode, height = v.height) {
 async function openPlaces(app, ...path) {
   await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "places"${path.length ? `, path: ${J(path)}` : ""} } })`);
   await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 20_000);
+}
+
+/** A machine's own page in Isolated VMs, where who may use them is set. */
+async function openVms(app, node) {
+  await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "isolated-vms", path: [${J(node)}] } })`);
+  await app.until(`location.hash.endsWith(${J(`/isolated-vms/${node}`)}) && !!document.querySelector('.us-page #us-t')?.textContent`, 20_000);
 }
 
 async function openThread(app, thread) {
@@ -200,27 +206,31 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     const VM = `[data-vm-reach="${studio.id}"]`;
     const PROV = `[data-provider-reach="${provider.id}"]`;
 
-    step("desktop ink: an Isolated VM's access, Same as machine -> Personal & Home only -> Same as machine -> Custom -> Personal & Home: None");
+    step("desktop ink: an Isolated VM's access, Same as this machine -> Personal & Home only -> Same as this machine -> Custom -> Personal & Home: None");
     await at(app, VIEWS[0], "ink");
-    await openPlaces(app, studio.id);
+    await openVms(app, studio.id);
     await app.until(`!!document.querySelector(${J(VM)})`, 20_000);
-    assert.equal(await app.run(`document.querySelector(${J(VM)}).dataset.secName`), "Isolated VM access");
-    // The machine's own Access stays, above it.
-    assert.equal(await app.run(`(() => { const a = document.querySelector('.us-page section[data-sec-name="Access"]'), v = document.querySelector(${J(VM)}); return !!a && !!(a.compareDocumentPosition(v) & Node.DOCUMENT_POSITION_FOLLOWING); })()`), true);
-    assert.equal(await app.run(valueOf(VM, "Mode")), "inherit");
-    assert.deepEqual(await app.run(rowNames(VM)), ["Mode"], "following the machine: only Mode");
-    assert.deepEqual(await app.run(`[...document.querySelector(${J(VM)}).querySelectorAll('option')].map((o) => o.textContent.trim())`), ["Same as machine", "Personal & Home only", "Custom"]);
-    // Two clicks: the Mode, then Personal & Home only.
-    assert.equal(await pick(app, VM, "Mode", "home"), true);
+    assert.equal(await app.run(`document.querySelector(${J(VM)}).dataset.secName`), "Who can use these VMs");
+    // The machine's own Access stays on its page in Places, whose Isolated VMs row leads here.
+    await openPlaces(app, studio.id);
+    await app.until(`!!document.querySelector('.us-page section[data-sec-name="Access"]')`, 20_000);
+    assert.equal(await app.run(`!!document.querySelector(${J(VM)})`), false, "set in one place alone");
+    await app.run(`([...document.querySelectorAll('.us-page section[data-sec-name="Machine"] button.us-row')].find((r) => r.querySelector('.us-row-n')?.textContent === 'Isolated VMs').click(), true)`);
+    await app.until(`!!document.querySelector(${J(VM)})`, 20_000);
+    assert.equal(await app.run(valueOf(VM, "Access")), "inherit");
+    assert.deepEqual(await app.run(rowNames(VM)), ["Access"], "following the machine: only Access");
+    assert.deepEqual(await app.run(`[...document.querySelector(${J(VM)}).querySelectorAll('option')].map((o) => o.textContent.trim())`), ["Same as this machine", "Personal & Home only", "Custom"]);
+    // Two clicks: Access, then Personal & Home only.
+    assert.equal(await pick(app, VM, "Access", "home"), true);
     const said = `(() => ({ asked: document.querySelector('.u-confirm')?.textContent ?? '', toast: [...document.querySelectorAll('[class*=u-toast]')].map((t) => t.textContent.trim()).filter(Boolean).join(' | ') }))()`;
     assert.ok(await settle(() => vmReach()?.projects?.kind === "none" && vmReach()?.threads?.kind === "all_outside"), `kept to Personal & Home: ${J(vmReach())} ${J(await app.run(said))}`);
-    await app.until(`${valueOf(VM, "Mode")} === 'home' && ${valueOf(VM, "Projects")} === 'none' && ${valueOf(VM, "Personal & Home")} === 'all_outside'`, 15_000);
-    assert.equal(await pick(app, VM, "Mode", "inherit"), true);
+    await app.until(`${valueOf(VM, "Access")} === 'home' && ${valueOf(VM, "Projects")} === 'none' && ${valueOf(VM, "Personal & Home")} === 'all_outside'`, 15_000);
+    assert.equal(await pick(app, VM, "Access", "inherit"), true);
     assert.ok(await settle(() => vmReach() === null), `back to the machine's: ${J(vmReach())}`);
-    await app.until(`${valueOf(VM, "Mode")} === 'inherit'`, 15_000);
-    assert.equal(await pick(app, VM, "Mode", "custom"), true);
+    await app.until(`${valueOf(VM, "Access")} === 'inherit'`, 15_000);
+    assert.equal(await pick(app, VM, "Access", "custom"), true);
     assert.ok(await settle(() => vmReach() !== null && vmReach().projects?.kind === "all"), `its own, starting as the machine's: ${J(vmReach())}`);
-    await app.until(`${valueOf(VM, "Mode")} === 'custom' && ${rowNames(VM)}.includes('Projects')`, 15_000);
+    await app.until(`${valueOf(VM, "Access")} === 'custom' && ${rowNames(VM)}.includes('Projects')`, 15_000);
     // Its own rows, set row by row: Personal & Home: None keeps it to projects' work.
     assert.equal(await pick(app, VM, "Personal & Home", "none"), true);
     assert.ok(await settle(() => vmReach()?.threads?.kind === "none" && vmReach()?.projects?.kind === "all"), `Personal & Home: None: ${J(vmReach())}`);
@@ -235,9 +245,9 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
       for (const { name: theme, mode } of MODES) {
         const tag = `${v.name}-${theme}`;
         await at(app, v, mode);
-        await openPlaces(app, studio.id);
-        await app.until(`!!document.querySelector(${J(VM)}) && ${valueOf(VM, "Mode")} === 'custom'`, 20_000);
-        assert.equal(await pick(app, VM, "Mode", "home"), true, `${tag}: Personal & Home only`);
+        await openVms(app, studio.id);
+        await app.until(`!!document.querySelector(${J(VM)}) && ${valueOf(VM, "Access")} === 'custom'`, 20_000);
+        assert.equal(await pick(app, VM, "Access", "home"), true, `${tag}: Personal & Home only`);
         await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${tag}: ${e.message}: ${J(await app.run(said))}`));
         await pause(400);
         const asked = await app.run(question);
@@ -253,28 +263,28 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
         await app.shot(join(SHOTS, `00-vm-access-in-use-${tag}.png`));
         await press("Cancel");
         await app.until(`!document.querySelector('.u-confirm')`, 10_000);
-        await app.until(`${valueOf(VM, "Mode")} === 'custom'`, 10_000);
+        await app.until(`${valueOf(VM, "Access")} === 'custom'`, 10_000);
         await pause(500);
         assert.equal(J(vmReach()), before, `${tag}: nothing changed`);
       }
     // Back where the steps after work: Desktop, ink, the machine's page.
     await at(app, VIEWS[0], "ink");
-    await openPlaces(app, studio.id);
-    await app.until(`!!document.querySelector(${J(VM)}) && ${valueOf(VM, "Mode")} === 'custom'`, 20_000);
+    await openVms(app, studio.id);
+    await app.until(`!!document.querySelector(${J(VM)}) && ${valueOf(VM, "Access")} === 'custom'`, 20_000);
 
     step("the question's yes (Review 1 P2-4, N1-b): Save anyway sends the reach forced; the new reach holds and the discussion keeps where it runs");
     const targetOf = (id) => rows(app.hub, "thread").find((t) => t.id === id)?.target ?? null;
     assert.equal(targetOf(discussion.id), `vm:${studio.id}`, "control: still set to run there");
-    assert.equal(await pick(app, VM, "Mode", "home"), true);
+    assert.equal(await pick(app, VM, "Access", "home"), true);
     await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(said))}`));
     await press("Save anyway");
     await app.until(`!document.querySelector('.u-confirm')`, 15_000);
     assert.ok(await settle(() => vmReach()?.projects?.kind === "none" && vmReach()?.threads?.kind === "all_outside"), `Personal & Home only holds: ${J(vmReach())}`);
     await pause(500);
     assert.equal(targetOf(discussion.id), `vm:${studio.id}`, "kept, failing closed: clearing it would take it out of its Isolated VM");
-    await app.until(`${valueOf(VM, "Mode")} === 'home'`, 15_000);
+    await app.until(`${valueOf(VM, "Access")} === 'home'`, 15_000);
 
-    step("back to Same as machine past a thread set to run there: inherit:true sent forced on Save anyway; the thread keeps where it runs");
+    step("back to Same as this machine past a thread set to run there: inherit:true sent forced on Save anyway; the thread keeps where it runs");
     // A Personal & Home thread set to run in the VM (the VM reaches it now), and the machine kept to projects' work: the
     // VM following the machine again would leave that thread out.
     assert.equal(cmd(app.hub, "thread.set_target", { thread: homeThread.id, target: `vm:${studio.id}` }).ok, true);
@@ -282,7 +292,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     assert.ok(studioPlace, "Studio's place");
     const placeSet = (reach) => cmd(app.hub, "reach.set", { target: { kind: "place", place: studioPlace.id }, reach, force: true });
     assert.equal(placeSet({ projects: { kind: "all" }, threads: { kind: "none" } }).ok, true, "the machine kept to projects' work");
-    assert.equal(await pick(app, VM, "Mode", "inherit"), true);
+    assert.equal(await pick(app, VM, "Access", "inherit"), true);
     await app.until(`!!document.querySelector('.u-confirm')`, 15_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(said))}`));
     assert.match(await app.run(`document.querySelector('.u-confirm').textContent`), /is set to run there and will stay blocked there until moved\./);
     await press("Save anyway");
@@ -290,7 +300,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     assert.ok(await settle(() => vmReach() === null), `follows the machine again (inherit): ${J(vmReach())}`);
     await pause(500);
     assert.equal(targetOf(homeThread.id), `vm:${studio.id}`, "kept, failing closed: clearing it would take it out of its Isolated VM");
-    await app.until(`${valueOf(VM, "Mode")} === 'inherit'`, 15_000);
+    await app.until(`${valueOf(VM, "Access")} === 'inherit'`, 15_000);
 
     // Put back for the steps after: the machine everywhere, the home thread on Studio (moved by the member: no reach
     // clears a kept thread), then the VM's own reach All projects with Personal & Home: None, unforced (it leaves out
@@ -300,7 +310,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
     const vmOwn = cmd(app.hub, "reach.set", { target: { kind: "node_vm", node: studio.id }, reach: { projects: { kind: "all" }, threads: { kind: "none" } } });
     assert.equal(vmOwn.ok, true, `the VM's own reach, unforced: ${J(vmOwn)}`);
     assert.equal(targetOf(discussion.id), `vm:${studio.id}`, "the discussion is in the VM still");
-    await app.until(`${valueOf(VM, "Mode")} === 'custom' && ${valueOf(VM, "Personal & Home")} === 'none'`, 15_000);
+    await app.until(`${valueOf(VM, "Access")} === 'custom' && ${valueOf(VM, "Personal & Home")} === 'none'`, 15_000);
 
     // A task in an outcome, set once to Studio's Isolated VM (filed now: a project's task set to run there is work the
     // hub keeps the VM's reach covering, which no force answers, so the steps above that narrow it come first).
@@ -401,7 +411,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
         clean(await app.run(CLEAN(`document.querySelector('.us-page')`)), `${tag} Places`);
         await tall(app, v, `01-places-${tag}.png`);
 
-        await openPlaces(app, studio.id);
+        await openVms(app, studio.id);
         await app.until(`!!document.querySelector(${J(VM)}) && ${rowNames(VM)}.includes('Projects')`, 20_000);
         clean(await app.run(CLEAN(`document.querySelector('.us-page')`)), `${tag} machine page`);
         if (v.finger) {

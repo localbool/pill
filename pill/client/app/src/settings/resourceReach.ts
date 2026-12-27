@@ -31,7 +31,7 @@ export function inheritModeOf(inheriting: boolean, own: Reach, customizing: bool
   return isPersonalOnly(own) && !customizing ? "home" : "custom";
 }
 
-/** The choices of "Mode": `same` names what it inherits ("Same as machine", "Everywhere"). */
+/** The choices of "Mode": `same` names what it inherits ("Same as this machine", "Everywhere"). */
 export const inheritModes = (same: string): Array<{ value: InheritMode; name: string }> => [
   { value: "inherit", name: same },
   { value: "home", name: "Personal & Home only" },

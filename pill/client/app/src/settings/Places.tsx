@@ -11,8 +11,8 @@ import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { NumberInput, NumberInputControl, NumberInputDecrement, NumberInputGroup, NumberInputIncrement } from "@ui-sdk/solid/number-input";
 import type { JSX } from "@solidjs/web";
 import { hasFeature } from "../features";
-import type { ActiveVm, Row } from "@pill/sync";
-import { VM_SLEEP_MINUTES, isMachine, memoryGb, reachOf, sleepMinutes, vmOf, withCurrent } from "@pill/sync";
+import type { Row } from "@pill/sync";
+import { isMachine, reachOf } from "@pill/sync";
 import { discussBrief, go, place as where } from "../route";
 import type { Brief } from "../route";
 import { asked, caughtUps, read, send, status, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
@@ -20,7 +20,6 @@ import { terminalOffered } from "../terminal/offered";
 import { useModel } from "../model";
 import { Ic, ProjectIcon, iso, ran, str } from "../ui";
 import { HeldCount, Help, LChoice, LSwitch, LText, LWords, PressPill, SelectIn, Why, uid, useAct } from "./Form";
-import { toast } from "../kit/Toast";
 import { Making } from "../kit/Making";
 import { countText } from "../kit/AtOnceStepper";
 import type { Wrote } from "./Form";
@@ -40,11 +39,11 @@ import { useThisComputer } from "../thread/thisComputer";
 import { hasUpdates, nodeVersion, takeUpdatesWanted, updatesLine } from "./Updates";
 import { keptNumber, type LateRelease, PlaceAtOnceSends, stepOf, steppedFrom, StepPress } from "./atOnce";
 import { runningOnPlace, takesPlaceRoom } from "../queue/placeLoad";
-import { capsOf, cpuOptions, fitCaps, fits, fitsWords, limitsOf, memoryOptions, useLine, vmCountOptions } from "./vmCaps";
+import { IsolatedVmsRow } from "./IsolatedVms";
 import { LActs, LDanger, LEmpty, LMore, LPage, LRow, LRows, LSection } from "./DetailParts";
 import type { LMoreProps } from "./DetailParts";
 import { phone } from "../kit/frame";
-import { HUB_LABEL, RUNS_FAIL, hubLabel, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
+import { HUB_LABEL, hubLabel, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
 import { HostedSettings, leaveSettings, shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import { browserOnline, integrationRows, useCatalog, useMachines, usePlugins } from "./integrations/api";
@@ -821,7 +820,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       );
     // The machine's page (7.12, a machine's page), one ledger as a place's page is: "Machine", its place's "Work" and
     // "Access", each row set right here (no sheet stands in for the page, so Back always leaves the page itself), its
-    // Isolated VM, its screen and files, and last "Turn off machine". A refusal of its State's buttons is said under
+    // screen and files, and last "Turn off machine". A refusal of its State's buttons is said under
     // them (P2-9).
     return (
       <LPage>
@@ -857,6 +856,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             <Show when={nodeVersion(str(n().id))}>
               <LRow name="Version" value={<span class="num">{iso(nodeVersion(str(n().id)))}</span>} />
             </Show>
+            <IsolatedVmsRow node={n()} go={props.go} />
           </LRows>
           <Why why={row.why()} />
         </LSection>
@@ -880,7 +880,6 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <Show when={hasFeature("disk_retention_ui")}>
           <NodeStorage node={n()} online={online(n())} hubUp={hubUp()} hub={n().id === localId()} />
         </Show>
-        <VmPanel n={n()} />
         <LSection name="Screen and files">
           <LRows>
             <LRow name="Computer use" value={cuaState(n(), online(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
@@ -918,183 +917,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     );
   };
 
-  // ---------------------------------------------------------- where new runs start, and a node's Isolated VM
+  // ---------------------------------------------------------- where new runs start
   const def = useAct("Not changed");
   const defaultTarget = () => str(ws()?.default_target) || null;
-  const vmTarget = (id: string) => `vm:${id}`;
-  const [vmAsk, setVmAsk] = createSignal<string | null>(null);
-  /** New runs start in this machine's Isolated VM: with it off they fail, for as long as nobody chooses another place. */
-  const startsIn = (id: string) => defaultTarget() === vmTarget(id);
-  const vmCf = useAct("Not changed");
-  const vmNode = () => nodes().find((n) => n.id === vmAsk()) ?? null;
-  const vmLead = () => {
-    const n = vmNode();
-    if (!n) return "";
-    const list = vmOf(n).active;
-    // Asleep is not running: each is counted as it is.
-    const asleep = list.filter((x) => x.state === "sleeping").length;
-    const awake = list.length - asleep;
-    const kinds = [awake ? `${awake} running` : "", asleep ? `${asleep} asleep` : ""].filter(Boolean).join(" and ");
-    return `${kinds} ${list.length === 1 ? "VM stops" : "VMs stop"} now.${startsIn(str(n.id)) ? ` ${RUNS_FAIL}` : ""}`;
-  };
-  /** One VM to stop, asked first: what was installed in it goes with it. */
-  const [vmStop, setVmStop] = createSignal<{ node: string; vm: string; name: string } | null>(null);
-  const vmStopCf = useAct("Not stopped");
-  const vmName = (x: { label: string }) => x.label || "Untitled";
-
-  /** What each machine can give its VMs (`node.capacity`), read again when a node's caps or machine change. */
-  const [capacity, setCapacity] = createSignal<Map<string, Row>>(new Map(), { ownedWrite: true });
-  let capN = 0;
-  createEffect(
-    () => nodes().map((n) => JSON.stringify([n.id, n.vm ?? null, n.capacity ?? null, (n.microvm as Row | undefined)?.available ?? null])).join("\u0001"),
-    () => {
-      const mine = ++capN;
-      void read<Row>("node.capacity")
-        .then((a) => mine === capN && setCapacity(new Map(((a.nodes as Row[] | undefined) ?? []).map((x) => [str(x.node), x]))))
-        .catch(() => {});
-    },
-  );
-
-  /** A node's built-in Isolated VM, as ledger sections: one switch, then only what matters while it is on, and the VMs
-   *  running there in a section of their own. */
-  const VmPanel = (p: { n: Row }) => {
-    const id = () => str(p.n.id);
-    const v = () => vmOf(p.n);
-    const on = () => v().available && v().enabled;
-    const own = useAct("Not changed");
-    const set = (args: Record<string, unknown>) => own.act("node.vm_configure", { node: id(), ...args });
-    /** A choice's write: refused, the row goes back and its toast says why (LChoice's own), not said again below. */
-    const choose = async (args: Record<string, unknown>): Promise<Wrote> => {
-      if (await set(args)) return true;
-      const why = own.why();
-      own.setWhy("");
-      return why || false;
-    };
-    /** The switch's write: on, or off at once with no VM running, is sent and awaited (the switch shows the choice
-     *  and waits meanwhile, its refusal said once in the toast); off while VMs run asks first and changes nothing. */
-    const turn = async (want: boolean): Promise<Wrote> => {
-      if (!want && v().active.length) {
-        setVmAsk(id());
-        return true;
-      }
-      if (await set({ enabled: want })) return true;
-      const why = own.why();
-      own.setWhy("");
-      return why || false;
-    };
-    const sleep = () => sleepMinutes(v().idleSleepMs);
-    const cap = () => capacity().get(id()) ?? null;
-    const caps = () => capsOf(p.n, cap());
-    const limits = () => limitsOf(cap());
-    /** The machine said it has no memory to give a VM: it is not turned on. */
-    const noRoom = () => limits()?.mostMemoryMbPerVm === 0;
-    /** Caps set before the machine said what it has, and more than it gives. */
-    const over = () => !!str(cap()?.fits) || !fits(caps(), limits());
-    const life = (x: ActiveVm) =>
-      x.state === "sleeping" ? "Asleep" : x.state === "stopping" ? "Stopping" : x.started_at ? ran(now() - x.started_at) : "";
-    return (
-      <>
-        <LSection name="Isolated VM" data={{ "data-vm": id() }} note={on() && !over() && useLine(caps(), limits()) ? <span class="num">{useLine(caps(), limits())}</span> : undefined}>
-          <LRows>
-            <LSwitch
-              name="On"
-              checked={on()}
-              disabled={!v().available || (noRoom() && !on())}
-              line={!v().available ? v().reason || "Unavailable on this host" : noRoom() && !on() ? fitsWords(cap()?.fits) || "This machine has no memory to spare for a VM" : undefined}
-              onChange={turn}
-            />
-            <Show when={on()}>
-              <LChoice
-                name="Auto-sleep when idle"
-                value={String(sleep())}
-                options={withCurrent(VM_SLEEP_MINUTES, sleep()).map((m) => ({ value: String(m), name: `${m} min` }))}
-                onChange={(x) => choose({ idle_sleep_ms: Math.round(Number(x) * 60_000) })}
-              />
-              <LChoice
-                name="VMs at once"
-                value={String(caps().maxVms)}
-                options={vmCountOptions(caps(), limits()).map((o) => ({ value: String(o.value), name: String(o.value), disabled: o.disabled && o.value !== caps().maxVms }))}
-                onChange={(x) => choose({ max_vms: Number(x) })}
-              />
-              <LChoice
-                name="Memory per VM"
-                value={String(caps().memoryMb)}
-                options={memoryOptions(caps(), limits()).map((o) => ({ value: String(o.value), name: `${memoryGb(o.value)} GB`, disabled: o.disabled && o.value !== caps().memoryMb }))}
-                onChange={(x) => choose({ memory_mb: Number(x) })}
-              />
-              <LChoice
-                name="CPUs per VM"
-                value={String(caps().cpus)}
-                options={cpuOptions(caps(), limits()).map((o) => ({ value: String(o.value), name: String(o.value), disabled: o.disabled && o.value !== caps().cpus }))}
-                onChange={(x) => choose({ cpus: Number(x) })}
-              />
-            </Show>
-          </LRows>
-          <Show when={!on() && startsIn(id())}>
-            <p class="us-none pvms" role="status">
-              {RUNS_FAIL}
-            </p>
-          </Show>
-          <Show when={on() && over()}>
-            <p class="us-none fault" role="alert">
-              {fitsWords(cap()?.fits) || "These caps ask more of this machine than it can give. Lower one of them."}
-            </p>
-            <Show when={limits() && fits(fitCaps(caps(), limits()), limits())}>
-              <LActs>
-                <button
-                  type="button"
-                  class="u-btn"
-                  disabled={own.busy()}
-                  onClick={() => {
-                    const f = fitCaps(caps(), limits());
-                    void set({ max_vms: f.maxVms, memory_mb: f.memoryMb, cpus: f.cpus });
-                  }}
-                >
-                  Fit to this machine
-                </button>
-              </LActs>
-            </Show>
-          </Show>
-          <Why why={own.why()} />
-        </LSection>
-        {/* Who may use its Isolated VM apart from the machine (`reach.set` on `node_vm`): the machine's, until it is
-            set apart; Personal & Home only in one pick; or its own rows. The machine's own Access stays above. */}
-        <Show when={v().available || !!p.n.vm_reach}>
-          <LReachSection
-            section="Isolated VM access"
-            target={{ kind: "node_vm", node: id() }}
-            row={{ reach: (vmOwnReach(p.n) ?? machineReach(p.n)) as unknown as Row, rev: Number(p.n.rev ?? 0) } as Row}
-            name={`Isolated VM on ${machineName(p.n)}`}
-            inherit={{ inheriting: !p.n.vm_reach, from: machineReach(p.n), same: "Same as machine", said: usedByWords(machineReach(p.n), reachNames) }}
-            data={{ "data-vm-reach": id() }}
-          />
-        </Show>
-        <Show when={on() && v().active.length > 0}>
-          <LSection name="Active VMs" data={{ "data-vm-list": id() }}>
-            <LRows>
-              <For each={v().active} keyed={(x) => x.id}>
-                {(x) => (
-                  <LRow
-                    name={vmName(x())}
-                    value={life(x())}
-                    data={{ "data-vm-id": x().id }}
-                    // On the phone its Stop is behind a quiet More (#19458); the desktop keeps the button.
-                    more={phone() ? { label: `More for ${vmName(x())}`, items: [{ value: "stop", label: "Stop", danger: true, disabled: x().state === "stopping" }], onSelect: () => setVmStop({ node: id(), vm: x().id, name: vmName(x()) }) } : undefined}
-                    end={
-                      phone() ? undefined : <button type="button" class="u-btn" aria-label={`Stop ${vmName(x())}`} disabled={x().state === "stopping"} onClick={() => setVmStop({ node: id(), vm: x().id, name: vmName(x()) })}>
-                        <Ic i="i-stop" class="ic s" />
-                        Stop
-                      </button>
-                    }
-                  />
-                )}
-              </For>
-            </LRows>
-          </LSection>
-        </Show>
-      </>
-    );
-  };
 
   const nodeIds = createMemo(() => new Set(nodes().map((n) => str(n.id))));
   const others = createMemo(() => m.places().filter((p) => kindOf(p) !== "hub" && !(str(p.node) && nodeIds().has(str(p.node)))));
@@ -1454,59 +1279,6 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         const key = at();
         return untrack(() => draw(key));
       })()}
-      <Confirm
-        open={!!vmStop()}
-        title={`Stop ${vmStop()?.name ?? ""}?`}
-        lead="Anything installed inside it is lost."
-        ok="Stop"
-        strong
-        busy={vmStopCf.busy()}
-        why={vmStopCf.why()}
-        onOk={() =>
-          void (async () => {
-            const s = vmStop();
-            if (s && (await vmStopCf.act("node.vm_stop", { node: s.node, vm: s.vm }))) setVmStop(null);
-          })()
-        }
-        onCancel={() => (setVmStop(null), vmStopCf.setWhy(""))}
-      />
-      <Confirm
-        open={!!vmNode()}
-        title={`Turn off Isolated VM on ${machineName(vmNode())}?`}
-        lead={vmLead()}
-        ok="Turn off"
-        strong
-        busy={vmCf.busy()}
-        why={vmCf.why()}
-        onOk={() =>
-          void (async () => {
-            const id = vmAsk();
-            if (id && (await vmCf.act("node.vm_configure", { node: id, enabled: false }))) setVmAsk(null);
-          })()
-        }
-        onCancel={() => (setVmAsk(null), vmCf.setWhy(""))}
-      >
-        <Show when={vmNode()}>
-          {(n) => {
-            const list = () => vmOf(n()).active;
-            return (
-              <ul class="pcl">
-                <For each={list().slice(0, 4)}>
-                  {(x) => (
-                    <li>
-                      <Ic i="i-box" class="ic s" />
-                      <span class="one">{vmName(x)}</span>
-                    </li>
-                  )}
-                </For>
-                <Show when={list().length > 4}>
-                  <li class="q">{list().length - 4} more</li>
-                </Show>
-              </ul>
-            );
-          }}
-        </Show>
-      </Confirm>
       <Confirm open={!!ask()} title={ct().title} lead={ct().lead} ok={ct().ok} strong busy={cf.busy()} why={cf.why()} onOk={() => void confirm()} onCancel={() => (setAsk(null), cf.setWhy(""))}>
         <Show when={askNode()}>
           {(n) => {

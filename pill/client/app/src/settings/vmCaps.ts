@@ -2,6 +2,8 @@
 // and CPUs of each. The hub refuses a cap that overcommits the machine (`node.vm_configure`); these say the same
 // before anything is sent, so a choice that cannot fit is never offered. Pure, so it is tested with no page.
 
+import type { VmView } from "@pill/sync";
+
 type Row = Record<string, unknown>;
 
 export interface Caps {
@@ -18,16 +20,10 @@ export interface Limits {
   mostCpusPerVm: number;
 }
 
-const pos = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : d);
 const at = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 
-/** The VM caps a node row holds (its `vm`, else what the node said), else those `node.capacity` gave; 2 and 2 by default. */
-export function capsOf(node: Row | null | undefined, capacity?: Row | null): Caps {
-  const n = (node ?? {}) as Row;
-  const report = (n.microvm ?? null) as Row | null;
-  const set = ((n.vm ?? report?.settings ?? report ?? capacity?.vm ?? {}) as Row) || {};
-  return { maxVms: pos(set.max_vms, 2), memoryMb: pos(set.memory_mb, 2048), cpus: pos(set.cpus, 2) };
-}
+/** The caps alone of a machine's Isolated VM (`vmOf`). */
+export const capsOf = (v: Caps): Caps => ({ maxVms: v.maxVms, memoryMb: v.memoryMb, cpus: v.cpus });
 
 /** What the machine can give its VMs, once it said its memory and CPUs; null before. */
 export function limitsOf(capacity: Row | null | undefined): Limits | null {
@@ -113,21 +109,95 @@ export function fitCaps(c: Caps, l: Limits | null): Caps {
   return { maxVms, memoryMb, cpus };
 }
 
-const gb = (mb: number) => {
-  const g = Math.round((mb / 1024) * 10) / 10;
-  return `${g} GB`;
-};
+// ------------------------------------------------------------ the presets: Light, Balanced, Heavy
 
-/** What the caps use of what the machine gives, at most, when every VM is awake: `16 of 48 GB, 4 of 11 CPUs`. */
-export function useLine(c: Caps, l: Limits | null): string {
-  if (!l) return "";
-  return `At most ${gb(c.maxVms * c.memoryMb)} of ${gb(l.safeRamMb)} and ${c.maxVms * c.cpus} of ${l.safeCpus} CPUs`;
+export type Tier = "light" | "balanced" | "heavy";
+export const TIER_NAME: Readonly<Record<Tier, string>> = { light: "Light", balanced: "Balanced", heavy: "Heavy" };
+/** What the hub starts every machine on (`VmSettings::default`). */
+export const START: Caps = { maxVms: 2, memoryMb: 2048, cpus: 2 };
+const MEM_STEPS = [VM_MEMORY_LEAST_MB, ...VM_GB_STEPS.map((g) => g * 1024)];
+export const sameCaps = (a: Caps, b: Caps) => a.maxVms === b.maxVms && a.memoryMb === b.memoryMb && a.cpus === b.cpus;
+
+/** The fullest caps within `share` of what the machine gives: never under `from` in any field, never over `top`; a tie goes to more VMs. */
+function fill(l: Limits, share: number, from: Caps, top: Caps): Caps {
+  let best = from;
+  let most = -1;
+  for (const cpus of VM_CPU_STEPS.filter((n) => n >= from.cpus && n <= top.cpus))
+    for (const memoryMb of MEM_STEPS.filter((mb) => mb >= from.memoryMb && mb <= top.memoryMb))
+      for (let maxVms = from.maxVms; maxVms <= top.maxVms; maxVms++) {
+        const c = { maxVms, memoryMb, cpus };
+        const ram = (maxVms * memoryMb) / l.safeRamMb;
+        const cpu = (maxVms * cpus) / l.safeCpus;
+        if (ram > share || cpu > share || !fits(c, l)) continue;
+        const full = ram + cpu;
+        if (full > most + 1e-9 || (full > most - 1e-9 && maxVms > best.maxVms)) (best = c), (most = full);
+      }
+  return best;
 }
 
-/** The hub's `fits` without its prefix (`Mac Studio's Isolated VM cannot be set so: `), as a sentence. */
-export function fitsWords(raw: unknown): string {
-  const t = typeof raw === "string" ? raw.trim() : "";
-  if (!t) return "";
-  const rest = t.replace(/^.*?cannot be set so:\s*/i, "").replace(/`/g, "").replace(/\s*[\u2014\u2013]\s*/g, ", ");
-  return rest ? rest[0]!.toUpperCase() + rest.slice(1) : "";
+/**
+ * The presets this machine offers, a tier that would repeat Balanced left out. None where it has no memory to give.
+ * Each fits the machine, none is under the one before it in any cap, and what a machine starts on is always one of them.
+ */
+export function presetsOf(l: Limits | null): Partial<Record<Tier, Caps>> {
+  if (!l) return { light: { ...START, maxVms: 1 }, balanced: START };
+  if (l.mostMemoryMbPerVm < VM_MEMORY_LEAST_MB) return {};
+  const start = fitCaps(START, l);
+  const balanced = fill(l, 0.6, start, { maxVms: 8, memoryMb: 8 * 1024, cpus: 2 });
+  const heavy = fill(l, 1, balanced, { maxVms: 16, memoryMb: 16 * 1024, cpus: 4 });
+  const light = !sameCaps(start, balanced)
+    ? start
+    : start.maxVms > 1
+      ? { ...start, maxVms: 1 }
+      : { maxVms: 1, memoryMb: Math.max(Math.min(start.memoryMb, 1024), start.memoryMb / 2), cpus: 1 };
+  return { ...(sameCaps(light, balanced) ? {} : { light }), balanced, ...(sameCaps(heavy, balanced) ? {} : { heavy }) };
+}
+
+/** The preset these caps are, or null: Custom. */
+export function tierOf(c: Caps, l: Limits | null): Tier | null {
+  const p = presetsOf(l);
+  return (["balanced", "light", "heavy"] as const).find((t) => p[t] && sameCaps(p[t]!, c)) ?? null;
+}
+
+// ------------------------------------------------------------ how a machine's Isolated VMs stand
+
+/** One word or two a row says of them, apart by room alone; `fault`: in the fault colour. */
+export interface StandToken {
+  text: string;
+  fault?: boolean;
+}
+
+/** The two that wait on the member. */
+export const OVER_SAID = "Over limit";
+export const RUNS_FAIL_SAID = "New runs fail";
+
+export interface VmStand {
+  state: "unavailable" | "no_room" | "off" | "over" | "on";
+  /** New threads start here, and cannot run. */
+  runsFail: boolean;
+  /** The VMs up now: none being stopped, and none of a machine that is offline (what it last said is old). */
+  active: number;
+  tokens: StandToken[];
+}
+
+/**
+ * The one reading of a machine's Isolated VMs: its page, the list of machines, Places' row and the list of settings all
+ * say this, so they never disagree. `isDefault`: new threads start in them (`workspace.default_target`).
+ */
+export function vmStand(v: VmView, l: Limits | null, at: { isDefault: boolean; online: boolean }): VmStand {
+  const state: VmStand["state"] = !v.available ? "unavailable" : l && l.mostMemoryMbPerVm < VM_MEMORY_LEAST_MB ? "no_room" : !v.enabled ? "off" : !fits(capsOf(v), l) ? "over" : "on";
+  const active = at.online && (state === "on" || state === "over") ? v.active.filter((x) => x.state !== "stopping").length : 0;
+  const runsFail = at.isDefault && ((state !== "on" && state !== "over") || !v.network.on);
+  const tokens: StandToken[] = [];
+  if (state === "unavailable") tokens.push({ text: "Unavailable" });
+  else if (state === "no_room") tokens.push({ text: "Not enough memory" });
+  else if (state === "off") tokens.push({ text: "Off" });
+  else if (state === "over") tokens.push({ text: OVER_SAID, fault: true });
+  else {
+    const tier = tierOf(capsOf(v), l);
+    tokens.push({ text: "On" }, { text: v.network.on ? (tier ? TIER_NAME[tier] : "Custom") : "No internet" });
+    if (active) tokens.push({ text: `${active} active` });
+  }
+  if (runsFail) tokens.push({ text: RUNS_FAIL_SAID, fault: true });
+  return { state, runsFail, active, tokens };
 }

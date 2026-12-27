@@ -98,7 +98,7 @@ const quickAct = async (app, name, label) => {
   await app.until(`!!${item}`);
   await app.run(`${item}.click()`);
 };
-/** A machine's page: one ledger (Machine, Work, Access, Isolated VM, Isolated VM access, Screen and files), every row set on the page. */
+/** A machine's page: one ledger (Machine, Work, Access, Screen and files), every row set on the page. */
 const NODE = `document.querySelector('.us-page .us-col')`;
 /** A section of the page by its name (`LSection`'s `data-sec-name`). */
 const named = (name) => `document.querySelector(${J(`.us-page section[data-sec-name="${name}"]`)})`;
@@ -211,9 +211,10 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     assert.equal(await app.run(`location.hash`), `#/settings/places/${studio.id}`);
     await app.until(`!!${row("Name")}?.querySelector('button.us-row')`);
     // Every section is the column's own child (its rhythm and hairlines), in this order; nothing of the old details.
-    // The Isolated VM's own Access sits right under it (MOBILITY-S3, `section="Isolated VM access"` in Places.tsx).
+    // Its Isolated VMs are an area of their own: here, the Machine section's last row leads to them.
     const secs = await app.run(`[...${NODE}.querySelectorAll(':scope > section.us-sec')].map((x) => x.dataset.secName)`);
-    assert.deepEqual(secs.filter((x) => x !== "Active VMs"), ["Machine", "Work", "Access", "Isolated VM", "Isolated VM access", "Screen and files"], J(secs));
+    assert.deepEqual(secs, ["Machine", "Work", "Access", "Screen and files"], J(secs));
+    assert.equal(await app.run(`[...${NODE}.querySelectorAll('section[data-sec-name="Machine"] .us-row-n')].at(-1).textContent`), "Isolated VMs");
     assert.equal(await app.run(`!!${NODE}.querySelector('.ndd, .ndp, .kv, .fld.nrn, .pvm, .set > .lk')`), false, "the old details' markup");
     assert.equal(await app.run(`[...${NODE}.querySelectorAll('section[data-sec-name="Node"]')].length`), 0, "a section named Node");
     assert.equal(await app.run(`${rowValue("Name")}`), "Studio server");
@@ -734,7 +735,7 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     // hub's node row alone decides. The demo's Studio server says none, so its row is left out, never "Not said"; a
     // machine that says one is the test "Places: a machine that says its system" below.
     const studioOs = String(rows(app.hub, "node").find((x) => x.id === studio.id)?.os ?? "");
-    assert.deepEqual(machineRows.filter((x) => x !== "Hub" && x !== "Version"), ["Name", "State", "Threads", ...(studioOs ? ["System"] : [])], J(machineRows));
+    assert.deepEqual(machineRows.filter((x) => x !== "Hub" && x !== "Version"), ["Name", "State", "Threads", ...(studioOs ? ["System"] : []), "Isolated VMs"], J(machineRows));
     if (studioOs) assert.equal(await app.run(rowValue("System")), studioOs);
     else assert.equal(await app.run(`${named("Machine")}.textContent.includes("Not said")`), false, "System said as Not said");
     if (machineRows.includes("Version")) assert.equal(machineRows.at(-1), "Version", J(machineRows));
@@ -1143,7 +1144,7 @@ test("Places: a machine that says its system has a System row on its page and it
     await titled(app, NAME);
     await app.until(`!!${row("System")}`);
     const machineRows = await app.run(`[...${named("Machine")}.querySelectorAll('.us-rows > li .us-row-n')].map((k) => k.textContent.trim())`);
-    assert.deepEqual(machineRows.filter((x) => x !== "Hub" && x !== "Version" && x !== "Region"), ["Name", "State", "Threads", "System"], J(machineRows));
+    assert.deepEqual(machineRows.filter((x) => x !== "Hub" && x !== "Version" && x !== "Region"), ["Name", "State", "Threads", "System", "Isolated VMs"], J(machineRows));
     assert.equal(await app.run(rowValue("System")), OS);
     assert.equal(await app.run(`${named("Machine")}.textContent.includes("Not said")`), false, "System said as Not said");
   } finally {
@@ -1553,7 +1554,7 @@ test("Devices: the QR at once on a tailnet, pairing by its link on a second scre
     assert.ok(studioId, "the demo's Studio server node");
     for (const [area, ...path] of [["places"], ["devices"], ["places", "add"], ["places", studioId]]) {
       await openSettings(app, area, ...path);
-      await app.until(path[0] === "add" ? `!!${PAGE}.querySelector('.pcm code')` : path.length ? `!!${PAGE}.querySelector('section[data-sec-name="Isolated VM"]')` : `!!${PAGE}.querySelector('.us-col, .u-set-col')`, 15_000);
+      await app.until(path[0] === "add" ? `!!${PAGE}.querySelector('.pcm code')` : path.length ? `!!${PAGE}.querySelector('section[data-sec-name="Machine"]')` : `!!${PAGE}.querySelector('.us-col, .u-set-col')`, 15_000);
       await new Promise((r) => setTimeout(r, 300));
       const name = [area, ...path.map((x) => (x === studioId ? "<machine>" : x))].join("/");
       const o = await app.run(overflow);
@@ -1601,7 +1602,7 @@ test("Places: a machine's page carries no per-machine skills, MCP servers or leg
 });
 
 // UX-24 (Review 2 P2-2): the hub's own machine named by its container (`box-node-…`) reads "Pill hub" everywhere
-// Places names it: its row, the hub page's "Threads on this machine", its page's title and Isolated VM, its Computer
+// Places names it: its row, the hub page's "Threads on this machine", its page's title, its Computer
 // use and File access pages. Its own Name field alone holds the raw name, to be edited.
 test("Places: a hub machine named by its container reads Pill hub everywhere but its Name field", async (t) => {
   const app = await openApp({ signal: t.signal });
@@ -1645,7 +1646,7 @@ test("Places: a hub machine named by its container reads Pill hub everywhere but
     await titled(app, "Hub");
     await noRaw("the hub's page");
 
-    step("the machine's page: its title and Isolated VM; the raw name only in Name");
+    step("the machine's page: its title; the raw name only in Name");
     await openSettings(app, "places", id);
     await titled(app, "Pill hub");
     await noRaw("the machine's page");

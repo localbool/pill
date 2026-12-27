@@ -184,12 +184,13 @@ test("a machine's row says its access in tokens, only where it narrows; never a 
 });
 
 test("the pages wire the new targets: a machine's Isolated VM, a provider, the composer's lock and the task's badge", () => {
+  const vms = source("settings/IsolatedVms.tsx");
+  assert.match(vms, /kind: "node_vm", node: props\.id/);
+  assert.match(vms, /same: "Same as this machine"/);
+  assert.match(vms, /section="Who can use these VMs"/);
+  // The machine's own Access stays on its page in Places; its Isolated VMs' is theirs.
   const places = source("settings/Places.tsx");
-  assert.match(places, /kind: "node_vm", node: id\(\)/);
-  assert.match(places, /same: "Same as machine"/);
-  assert.match(places, /section="Isolated VM access"/);
-  // The machine's own Access stays, above its Isolated VM.
-  assert.ok(places.indexOf('target={{ kind: "place"') < places.indexOf('kind: "node_vm"'));
+  assert.ok(places.includes('target={{ kind: "place"') && !places.includes('"node_vm"'));
   const sandboxes = source("settings/Sandboxes.tsx");
   assert.match(sandboxes, /kind: "sandbox_provider", provider: id\(\)/);
   assert.match(sandboxes, /same: "Everywhere"/);

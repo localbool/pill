@@ -12,6 +12,7 @@ import type { MemberUiPrefs, MemberUiPrefsPatch, Row } from "@pill/sync";
 import { resolveMemberUiPrefs } from "@pill/sync";
 import { useModel } from "../model";
 import { placesArea } from "./Places";
+import { isolatedVmsArea } from "./IsolatedVms";
 import { integrationsArea, legacyItem } from "./Integrations";
 import { skillsArea } from "./Skills";
 import { appearanceArea } from "./appearance/Appearance";
@@ -960,6 +961,7 @@ export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "vault", name: "Vault", group: "Workspace" },
   { id: "voice", name: "Voice", group: "Workspace" },
   { id: "places", name: "Places", group: "System" },
+  { id: "isolated-vms", name: "Isolated VMs", group: "System" },
   { id: "devices", name: "Devices", group: "System" },
   { id: "updates", name: "Updates", group: "System" },
 ];
@@ -976,6 +978,7 @@ const AREA_ICON: Readonly<Record<string, string>> = {
   vault: "h-vault",
   voice: "i-mic",
   places: "i-server",
+  "isolated-vms": "i-shield",
   devices: "i-laptop",
   updates: "i-dl",
 };
@@ -1652,7 +1655,7 @@ export function settingsPath(s: Screen): string[] {
 
 /**
  * The areas other waves draw, made once (a new object would remount the page, #10284 note 7). Models, Voice and
- * Devices are U5-B's; Places (with its Cloud sandboxes), Integrations (with Git), Updates and Skills are U5-C's
+ * Devices are U5-B's; Places (with its Cloud sandboxes), Isolated VMs, Integrations (with Git), Updates and Skills are U5-C's
  * (`placesArea`, `integrationsArea`, `updatesArea`, `skillsArea`). MCP servers have no area of their own: Integrations
  * (built-in and custom plugins) is the one place for CLIs, APIs and MCP servers, and `#/settings/mcp` opens it.
  */
@@ -1667,6 +1670,7 @@ export const settingsAreaSlots = (): Record<string, AreaDef> => (slots ??= {
   devices: { Area: (p) => <DevicesArea path={p.path} go={p.go} />, title: devicesTitle, index: devicesIndex, says: devicesSays, waits: devicesWaits },
   notifications: { Area: (p) => <NotificationsArea path={p.path} go={p.go} />, title: notificationsTitle, index: notificationsIndex, says: notificationsSaysNow, up: () => [] },
   places: placesArea,
+  "isolated-vms": isolatedVmsArea,
   integrations: integrationsArea,
   updates: updatesArea,
   skills: skillsArea,

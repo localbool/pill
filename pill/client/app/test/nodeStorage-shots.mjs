@@ -389,7 +389,7 @@ await attempt("not offered", async () => {
   try {
     const m = await machine(app.hub, "MacBook Pro", "macOS 26.1", { says: report() });
     await load(app, "ink");
-    await open(app, m, `!!${SEC("Isolated VM")}`);
+    await open(app, m, `!!${SEC("Machine")}`);
     hold("not offered", "a Stable hub's page has neither section", await app.run(`!${SEC("Storage")} && !${SEC("Disk cleanup")} && !document.querySelector('.nsto')`), await app.run(`[...document.querySelectorAll('.us-page section')].map((s) => s.dataset.secName)`));
     hold("not offered", "and asks nothing of the machine", m.orders.length === 0, m.orders);
   } finally {
@@ -412,7 +412,7 @@ for (const [view, width, height, finger] of VIEWS) {
           await open(app, main);
           const order = await app.run(`[...document.querySelectorAll('.us-page section')].map((s) => s.dataset.secName)`);
           const i = order.indexOf("Storage");
-          hold(at, "Storage, then Disk cleanup, right before Isolated VM", order[i + 1] === "Disk cleanup" && order[i + 2] === "Isolated VM", order);
+          hold(at, "Storage, then Disk cleanup, right before Screen and files", order[i + 1] === "Disk cleanup" && order[i + 2] === "Screen and files", order);
           const m = await measure(app, at, finger);
           hold(at, "four lanes that fill the bar", m.lanes.length === 4 && m.lanes.every((w) => w >= 4) && Math.abs(m.lanes.reduce((a, b) => a + b, 0) + 9 - m.bar) <= 3, { lanes: m.lanes, bar: m.bar });
           const said = await text(app, "Storage");

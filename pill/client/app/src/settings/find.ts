@@ -24,7 +24,7 @@ const FINDS: Record<string, string[]> = {
   // System and Memory are General's and Memory's pages now: each is found by its area's own index (`areas`).
   Harnesses: ["Harnesses", "Accounts", "Claude Code", "Codex", "OpenCode", "Gemini", "Antigravity", "Muse Code", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add a provider", "Models", "Refresh models"],
   Dictation: ["Dictation", "Transcription", "Cleanup", "Vocabulary", "Read aloud", "Voice"],
-  Places: ["Hub", "Machines", "Isolated VM", "Cloud sandboxes", "Updates", "How screens reach the hub", "Where new runs start"],
+  Places: ["Hub", "Machines", "Cloud sandboxes", "Updates", "How screens reach the hub", "Where new runs start"],
   // Integrations (spec 2): the area, Add custom plugin, each category and each built-in, from the bundled catalog; one
   // only some hubs offer is found by the area's own index, where this hub does.
   Integrations: ["Integrations", "Add custom plugin", ...CATEGORIES.map((c) => c.name), ...withoutStaged(buildCatalog(BUNDLED_MANIFESTS)).map((e) => e.name)],
@@ -42,9 +42,9 @@ const PROJECT_FINDS: Record<string, string[]> = {
  * The record's names (`settings.list`) for what Settings draws somewhere other than the tab the hub files it under, or
  * not at all: never offered by the tab's search. Channels, plugins and contacts are the Assistant's own screens; the
  * Assistant's model is its bar's; its name, its picture and "Merge drafts" are General's rows, found by General's own index; Usage
- * is no tab (Settings 6).
+ * is no tab (Settings 6); Isolated VMs is an area of its own, found by its own index (`isolatedVmsArea`).
  */
-export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Contacts", "Assistant model", "Assistant's name", "Assistant's picture", "Merge drafts to one person", "Usage"]);
+export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Contacts", "Assistant model", "Assistant's name", "Assistant's picture", "Merge drafts to one person", "Usage", "Isolated VM"]);
 
 /** Whether the record names a setting, wherever the hub files it (a system setting: not a project's). */
 const named = (list: Row[], name: string) => list.some((s) => str(s.scope) !== "project" && str(s.name) === name);

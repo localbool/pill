@@ -1339,10 +1339,14 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
     };
     let capacity = a.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0).or(row.capacity);
     // Its VM's caps left at their defaults are fitted to the machine it
-    // said it is (a 4-CPU machine runs one VM of 2 CPUs, not two); caps the
-    // member set are kept as set, and `node.capacity` warns of them.
+    // said it is (a 4-CPU machine runs one VM of 2 CPUs, not two; one with
+    // under 6 GB gives it 1 GB); caps the member set are kept as set, and
+    // `node.capacity` warns of them.
     let vm = match &capacity {
-        Some(host) => row.vm.fitted_to(host, row.vm.max_vms != pill_proto::vm::VM_MAX_VMS, row.vm.cpus != pill_proto::vm::VM_CPUS),
+        Some(host) => {
+            let (max_vms, memory, cpus) = (pill_proto::vm::VM_MAX_VMS, pill_proto::vm::VM_MEMORY_MB, pill_proto::vm::VM_CPUS);
+            row.vm.fitted_to(host, row.vm.max_vms != max_vms, row.vm.memory_mb != memory, row.vm.cpus != cpus)
+        }
         None => row.vm,
     };
     // Where its threads' own folders are, as it says now: one it no longer

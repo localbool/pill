@@ -396,6 +396,19 @@ export interface LAction {
 /** Whether an action adds something, unless it says otherwise: the phone's last row, led by a plus. Any other stays in the head. */
 const showPlus = (a: LAction) => a.add ?? /^(Add|New)\b/i.test(a.label);
 
+/** A name in capitals (the desktop's heads) keeps the small s of "VMs": its words are the same. */
+const headWords = (name: string): JSX.Element =>
+  name.split(/([A-Z]{2,}s\b)/).map((p) =>
+    /^[A-Z]{2,}s$/.test(p) ? (
+      <>
+        {p.slice(0, -1)}
+        <span class="us-lc">s</span>
+      </>
+    ) : (
+      p
+    ),
+  );
+
 /** A section: its name over a hairline, an optional note ("Not synced", a count) and one action, then what it holds. */
 export function LSection(props: {
   name: string;
@@ -414,7 +427,7 @@ export function LSection(props: {
   return (
     <section {...(props.data ?? {})} class={props.class ? `us-sec ${props.class}` : "us-sec"} aria-labelledby={hid} data-sec-name={props.name} data-sec-action={act() ? (showPlus(act()!) ? "add" : "head") : undefined}>
       <div class="us-sec-h">
-        <h2 id={hid}>{props.name}</h2>
+        <h2 id={hid}>{headWords(props.name)}</h2>
         <Show when={props.note !== undefined && props.note !== ""}>
           <span class="us-sec-note" id={`${hid}-n`}>
             {props.note}

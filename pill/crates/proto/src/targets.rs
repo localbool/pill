@@ -740,7 +740,7 @@ impl<'a> Places<'a> {
                 }
                 if target.isolated() {
                     if !self.covers_vm(reaching, n) {
-                        return Err(CheckRefusal::lasting(format!("{}'s Isolated VM does not reach this work: set who may use it in Places first, or choose another", n.name)));
+                        return Err(CheckRefusal::lasting(format!("{}'s Isolated VM does not reach this work: set who may use it in Settings → Isolated VMs first, or choose another", n.name)));
                     }
                 } else if !self.covers(reaching, node) {
                     return Err(CheckRefusal::lasting(format!("{} does not reach this work: set who may use its place first, or choose another", n.name)));
@@ -751,7 +751,7 @@ impl<'a> Places<'a> {
                         return Err(CheckRefusal::passing(format!("{}'s Isolated VM is unavailable: {}", n.name, vm.reason.unwrap_or_else(|| "its machine cannot run one".into()))));
                     }
                     if !vm.enabled {
-                        return Err(CheckRefusal::passing(format!("{}'s Isolated VM is off: turn it on in Places first", n.name)));
+                        return Err(CheckRefusal::passing(format!("{}'s Isolated VM is off: turn it on in Settings → Isolated VMs first", n.name)));
                     }
                 }
                 Ok(())

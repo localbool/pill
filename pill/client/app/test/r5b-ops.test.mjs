@@ -121,7 +121,6 @@ test("a node's VM caps: never an overcommit offered, a 4 GB machine none, caps f
   assert.deepEqual(mem.filter((o) => o.disabled).map((o) => o.value / 1024), [16, 32], "6 VMs of 16 GB do not fit 48 GB");
   const cpus = v.cpuOptions(caps, l);
   assert.deepEqual(cpus.filter((o) => !o.disabled).map((o) => o.value), [1], "6 VMs of 2 CPUs need 12 of 11");
-  assert.equal(v.useLine(caps, l), "At most 48 GB of 48 GB and 6 of 11 CPUs");
   // A 4 GB machine: nothing to give.
   const small = v.limitsOf({ limits: { safe_ram_mb: 0, safe_cpus: 1, most_vms_at_caps: 0, most_memory_mb_per_vm: 0, most_cpus_per_vm: 1 } });
   assert.equal(v.fits({ maxVms: 1, memoryMb: 1024, cpus: 1 }, small), false);
@@ -131,8 +130,6 @@ test("a node's VM caps: never an overcommit offered, a 4 GB machine none, caps f
   // Before the machine said: no limits, the usual choices.
   assert.deepEqual(v.memoryOptions({ maxVms: 2, memoryMb: 2048, cpus: 2 }, null).map((o) => o.value / 1024), [1, 2, 4, 8]);
   assert.equal(v.limitsOf(null), null);
-  assert.deepEqual(v.capsOf({ vm: { max_vms: 3, memory_mb: 4096, cpus: 2 } }), { maxVms: 3, memoryMb: 4096, cpus: 2 });
-  assert.deepEqual(v.capsOf({}), { maxVms: 2, memoryMb: 2048, cpus: 2 });
   // Over on more than one: held to the machine all together, in one change.
   const fit = v.fitCaps({ maxVms: 10, memoryMb: 65536, cpus: 16 }, l);
   assert.ok(v.fits(fit, l), J(fit));
@@ -144,10 +141,113 @@ test("a node's VM caps: never an overcommit offered, a 4 GB machine none, caps f
   assert.deepEqual(v.memoryOptions({ maxVms: 1, memoryMb: 2048, cpus: 1 }, tiny).filter((o) => !o.disabled).map((o) => o.value), [512]);
   assert.deepEqual(v.fitCaps({ maxVms: 2, memoryMb: 2048, cpus: 2 }, tiny), { maxVms: 1, memoryMb: 512, cpus: 1 });
   assert.ok(v.fits(v.fitCaps({ maxVms: 2, memoryMb: 2048, cpus: 2 }, tiny), tiny));
-  assert.equal(
-    v.fitsWords("Mac Studio's Isolated VM cannot be set so: this machine has 64 GB of memory and keeps 16 GB for itself, so its VMs may have 48 GB together: 10 VMs of 8 GB each would need 80 GB. Run at most 6 at 8 GB, or give each less memory"),
-    "This machine has 64 GB of memory and keeps 16 GB for itself, so its VMs may have 48 GB together: 10 VMs of 8 GB each would need 80 GB. Run at most 6 at 8 GB, or give each less memory",
-  );
+});
+
+/** What `node.capacity` says of a machine, as the hub works it out (`HostCapacity`, crates/proto/src/vm.rs). */
+const capacityOf = (ramMb, cpus) => {
+  const safe = Math.max(0, ramMb - Math.max(Math.floor(ramMb / 4), 4096));
+  const safeCpus = Math.max(1, cpus - 1);
+  return { host: { total_ram_mb: ramMb, total_cpus: cpus }, limits: { safe_ram_mb: safe, safe_cpus: safeCpus, most_vms_at_caps: 0, most_memory_mb_per_vm: Math.min(Math.floor(safe / 256) * 256, 65536), most_cpus_per_vm: Math.min(safeCpus, 64) } };
+};
+/** What the hub starts an untouched machine on: its defaults, brought down to what it can give (`VmSettings::fitted_to`). */
+const startsOn = ({ limits: l }) => {
+  const memoryMb = 2048 <= l.most_memory_mb_per_vm ? 2048 : ([1024, 512].find((mb) => mb <= l.most_memory_mb_per_vm) ?? 2048);
+  const cpus = Math.max(1, Math.min(2, l.most_cpus_per_vm));
+  return { maxVms: Math.max(1, Math.min(2, Math.floor(l.safe_ram_mb / memoryMb), Math.floor(l.safe_cpus / cpus))), memoryMb, cpus };
+};
+const TIERS = ["light", "balanced", "heavy"];
+
+test("Isolated VMs' presets over every machine shape: each fits, none goes down a cap, and an untouched machine is never Custom", async () => {
+  const v = await load("settings/vmCaps");
+  // The memory sizes machines come in, a little under each (Linux keeps some back), and every quarter GB up to 32.
+  const sizes = new Set();
+  for (let mb = 1024; mb <= 32 * 1024; mb += 256) sizes.add(mb);
+  for (const gb of [36, 40, 48, 64, 72, 80, 96, 128, 160, 192, 256, 384, 512, 768, 1024]) for (const less of [0, 0.976]) sizes.add(Math.floor(gb * 1024 * (less || 1)));
+  let shapes = 0;
+  for (const ramMb of sizes)
+    for (let cpus = 1; cpus <= 128; cpus += cpus < 32 ? 1 : 8) {
+      shapes++;
+      const at = `${ramMb} MB, ${cpus} CPUs`;
+      const l = v.limitsOf(capacityOf(ramMb, cpus));
+      const p = v.presetsOf(l);
+      const here = TIERS.filter((t) => p[t]);
+      if (l.mostMemoryMbPerVm < 512) {
+        assert.deepEqual(here, [], `${at}: no memory to give, no preset`);
+        continue;
+      }
+      assert.ok(p.balanced, at);
+      for (const t of here) {
+        assert.ok(v.fits(p[t], l), `${at}: ${t} ${J(p[t])} does not fit`);
+        assert.equal(v.tierOf(p[t], l), t, `${at}: ${t} reads as itself`);
+      }
+      for (let i = 1; i < here.length; i++) {
+        const [low, high] = [p[here[i - 1]], p[here[i]]];
+        assert.ok(low.maxVms <= high.maxVms && low.memoryMb <= high.memoryMb && low.cpus <= high.cpus, `${at}: ${here[i]} is under ${here[i - 1]} in a cap: ${J(low)} ${J(high)}`);
+      }
+      const start = startsOn(capacityOf(ramMb, cpus));
+      assert.ok(v.fits(start, l), `${at}: untouched, it is over its limit: ${J(start)}`);
+      assert.notEqual(v.tierOf(start, l), null, `${at}: untouched, it reads Custom: ${J(start)}`);
+      assert.deepEqual(v.fitCaps(v.START, l), start, `${at}: Fit to this machine and the hub agree`);
+    }
+  assert.ok(shapes > 5000, `${shapes} shapes`);
+  assert.equal(v.tierOf(v.START, null), "balanced", "a machine that never said what it has");
+});
+
+test("Isolated VMs' presets, worked: the sizes people have (wiki design/isolated-vms-settings/screens/presets-and-headroom)", async () => {
+  const v = await load("settings/vmCaps");
+  const say = (c) => (c ? `${c.maxVms} x ${c.memoryMb / 1024} GB x ${c.cpus}` : null);
+  const GB = 1024;
+  for (const [ramMb, cpus, light, balanced, heavy] of [
+    [4 * GB, 4, null, null, null],
+    [5940, 4, "1 x 1 GB x 1", "1 x 1 GB x 2", null],
+    [6 * GB, 4, "1 x 1 GB x 1", "1 x 2 GB x 2", null],
+    [8 * GB, 2, "1 x 1 GB x 1", "1 x 2 GB x 1", "1 x 4 GB x 1"],
+    [8 * GB, 4, "1 x 1 GB x 1", "1 x 2 GB x 2", "1 x 4 GB x 2"],
+    [8 * GB, 8, "1 x 2 GB x 2", "2 x 2 GB x 2", null],
+    [16 * GB, 4, "1 x 1 GB x 1", "1 x 2 GB x 2", "1 x 8 GB x 2"],
+    [16 * GB, 8, "1 x 2 GB x 2", "2 x 2 GB x 2", "3 x 4 GB x 2"],
+    [16 * GB, 10, "1 x 2 GB x 2", "2 x 2 GB x 2", "3 x 4 GB x 2"],
+    [Math.round(15.6 * GB), 8, "1 x 2 GB x 2", "2 x 2 GB x 2", "3 x 2 GB x 2"],
+    [32 * GB, 10, "2 x 2 GB x 2", "2 x 4 GB x 2", "3 x 8 GB x 2"],
+    [32 * GB, 12, "2 x 2 GB x 2", "3 x 4 GB x 2", "5 x 4 GB x 2"],
+    [48 * GB, 14, "2 x 2 GB x 2", "3 x 4 GB x 2", "6 x 4 GB x 2"],
+    [64 * GB, 16, "2 x 2 GB x 2", "3 x 8 GB x 2", "6 x 8 GB x 2"],
+    [128 * GB, 16, "2 x 2 GB x 2", "4 x 8 GB x 2", "6 x 16 GB x 2"],
+    [128 * GB, 32, "2 x 2 GB x 2", "7 x 8 GB x 2", "12 x 8 GB x 2"],
+    [256 * GB, 64, "2 x 2 GB x 2", "8 x 8 GB x 2", "12 x 16 GB x 4"],
+  ]) {
+    const p = v.presetsOf(v.limitsOf(capacityOf(ramMb, cpus)));
+    assert.deepEqual(TIERS.map((t) => say(p[t])), [light, balanced, heavy], `${ramMb / GB} GB, ${cpus} CPUs`);
+  }
+  const unknown = v.presetsOf(null);
+  assert.deepEqual(TIERS.map((t) => say(unknown[t])), ["1 x 2 GB x 2", "2 x 2 GB x 2", null], "limits unknown");
+});
+
+test("how a machine's Isolated VMs stand: one reading, in the words every row says", async () => {
+  const v = await load("settings/vmCaps");
+  const { vmOf } = await load("../../sync/src/targets");
+  const l = v.limitsOf(capacityOf(32 * 1024, 10));
+  const up = [{ id: "a", state: "running" }, { id: "b", state: "sleeping" }, { id: "c", state: "stopping" }];
+  const at = (vm, { limits = l, isDefault = false, online = true, available = true, active = up } = {}) => {
+    const s = v.vmStand(vmOf({ vm, microvm: { available, active_vms: active } }), limits, { isDefault, online });
+    return [s.state, s.tokens.map((t) => (t.fault ? `!${t.text}` : t.text)).join(" / "), s.active, s.runsFail];
+  };
+  assert.deepEqual(at({}), ["on", "On / Light / 2 active", 2, false], "untouched; one being stopped is not counted");
+  assert.deepEqual(at({}, { active: [] }), ["on", "On / Light", 0, false]);
+  assert.deepEqual(at({}, { online: false }), ["on", "On / Light", 0, false], "offline, its list of VMs is old");
+  assert.deepEqual(at({ max_vms: 3, memory_mb: 8192, cpus: 2 }, { active: [] })[1], "On / Heavy");
+  assert.deepEqual(at({ max_vms: 1, memory_mb: 8192, cpus: 1 }, { active: [] })[1], "On / Custom");
+  assert.deepEqual(at({ max_vms: 10, memory_mb: 8192 }), ["over", "!Over limit", 2, false]);
+  assert.deepEqual(at({ max_vms: 10, memory_mb: 8192 }, { isDefault: true }), ["over", "!Over limit", 2, false], "it still runs, so new runs do not fail");
+  assert.deepEqual(at({ enabled: false }), ["off", "Off", 0, false]);
+  assert.deepEqual(at({ enabled: false }, { isDefault: true }), ["off", "Off / !New runs fail", 0, true]);
+  assert.deepEqual(at({}, { available: false }), ["unavailable", "Unavailable", 0, false]);
+  assert.deepEqual(at({}, { available: false, isDefault: true })[1], "Unavailable / !New runs fail");
+  assert.deepEqual(at({}, { limits: v.limitsOf(capacityOf(4096, 4)) }), ["no_room", "Not enough memory", 0, false]);
+  assert.deepEqual(at({ enabled: false }, { limits: v.limitsOf(capacityOf(4096, 4)) })[0], "no_room", "the memory is said before Off: On cannot be chosen");
+  assert.deepEqual(at({ network: { on: false } }, { active: [] })[1], "On / No internet");
+  assert.deepEqual(at({ network: { on: false } }, { isDefault: true, active: [] }), ["on", "On / No internet / !New runs fail", 0, true]);
+  assert.deepEqual(at({}, { limits: null, active: [] })[1], "On / Balanced", "it never said what it has");
 });
 
 test("a pill.link redirect link: its relay and hub made a /pair link again, an unsafe relay refused, the query left clean", async () => {

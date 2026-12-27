@@ -274,8 +274,8 @@ test("a row's actions on the phone are behind a quiet More; the desktop keeps it
   assert.match(nm, /if \(!online\(n\) \|\| !hubUp\(\)\) return undefined;/);
   assert.match(nm, /\{ value: "off", label: "Turn off", danger: true \}/);
   assert.match(nm, /if \(v === "off"\) return turnOff\(n\);/, "through Turn off's own confirm");
-  // The Isolated VM's Stop.
-  assert.match(places, /more=\{phone\(\) \? \{ label: `More for \$\{vmName\(x\(\)\)\}`, items: \[\{ value: "stop", label: "Stop", danger: true/);
+  // An Isolated VM's Stop, in its own area.
+  assert.match(read("settings/IsolatedVms.tsx"), /more=\{phone\(\) \? \{ label: `More for \$\{vmName\(x\(\)\.vm\)\}`, items: \[\{ value: "stop", label: "Stop", danger: true/);
   // The hub's and this machine's State buttons are the kit's.
   const acts = places.slice(places.indexOf("const hubActs = "), places.indexOf("// ---------------------------------------------------------- a node's row"));
   assert.doesNotMatch(acts, /class="btn/);

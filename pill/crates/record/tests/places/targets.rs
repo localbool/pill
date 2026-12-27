@@ -692,6 +692,21 @@ fn default_caps_fit_a_small_machine_and_set_ones_are_held() {
     w.ok(w.member(), configure(&mini, Some(true), None, None));
     let refused = w.refused(w.member(), caps(&mini, None, Some(2), Some(2))).to_string();
     assert!(refused.contains("Mac mini's Isolated VM cannot be set so") && refused.contains("2 VMs of 2 CPUs"), "{refused}");
+    // One with 1.8 GB to give VMs starts them on 1 GB, never on a default it cannot give; a cap set alone, or turned on
+    // again, is not refused for the memory no one chose, and 2 GB asked for is.
+    let laptop = pair(&mut w, "Old laptop", 10);
+    let fitted = w.hub(Command::HubNodeReported(NodeReported { node: laptop.clone(), os: "Linux".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 5940, total_cpus: 4 }), threads_dir: None })).unwrap();
+    let vm = node(&w, &laptop).vm;
+    assert_eq!((vm.max_vms, vm.memory_mb, vm.cpus), (1, 1024, 2));
+    assert!(vm.fits(node(&w, &laptop).capacity.as_ref()).is_ok());
+    let set = events_of(&fitted.events, EventKind::NodeVmSet);
+    assert_eq!((set[0].detail["memory_mb"].as_u64(), set[0].detail["fitted"].as_bool()), (Some(1024), Some(true)));
+    w.ok(w.member(), caps(&laptop, None, None, Some(1)));
+    w.ok(w.member(), configure(&laptop, Some(false), None, None));
+    w.ok(w.member(), configure(&laptop, Some(true), None, None));
+    let refused = w.refused(w.member(), caps(&laptop, Some(2048), None, None)).to_string();
+    assert!(refused.contains("Old laptop's Isolated VM cannot be set so"), "{refused}");
+    assert_eq!(node(&w, &laptop).vm.memory_mb, 1024);
     // A machine with no memory to give says so plainly.
     let tiny = pair(&mut w, "Pi", 9);
     w.hub(Command::HubNodeReported(NodeReported { node: tiny.clone(), os: "Linux".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 4096, total_cpus: 4 }), threads_dir: None })).unwrap();

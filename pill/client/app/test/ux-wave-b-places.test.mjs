@@ -93,7 +93,10 @@ test("Step 4 (P2-5, Minor 10): one name for a machine everywhere but its Name fi
 
 test("Review 2 P2-2: the hub's machine named the same in Threads on this machine, its Isolated VM, Computer use, File access, Remote commands and Move hub", () => {
   const places = readFileSync(resolve(SRC, "settings/Places.tsx"), "utf8");
-  for (const use of ["name={machineName(local())}", "name={`Isolated VM on ${machineName(p.n)}`}", "title={`Turn off Isolated VM on ${machineName(vmNode())}?`}", "<CuaMachine n={n()} name={machineName(n())}", "<FileAccessMachine n={n()} name={machineName(n())}", "<RemoteCommandsMachine n={n()} name={machineName(n())}", "<b>{str(from().name) ? hubLabel(str(from().name)) : props.host}</b>"]) assert.ok(places.includes(use), use);
+  for (const use of ["name={machineName(local())}", "<CuaMachine n={n()} name={machineName(n())}", "<FileAccessMachine n={n()} name={machineName(n())}", "<RemoteCommandsMachine n={n()} name={machineName(n())}", "<b>{str(from().name) ? hubLabel(str(from().name)) : props.host}</b>"]) assert.ok(places.includes(use), use);
+  // Its Isolated VMs are an area of their own, which names it by the same `hubLabel`.
+  const vms = readFileSync(resolve(SRC, "settings/IsolatedVms.tsx"), "utf8");
+  for (const use of ["str(n.id) === str(ws()?.local_node) ? hubLabel(str(n.name))", "name={`Isolated VM on ${name()}`}", "title={`Turn off Isolated VMs on ${name()}?`}"]) assert.ok(vms.includes(use), use);
   // One fallback each in Computer use, File access and Remote commands (RC-2).
   assert.equal((places.match(/const name = \(\) => props\.name \|\| str\(props\.n\.name\) \|\| "This machine";/g) ?? []).length, 3);
 });
