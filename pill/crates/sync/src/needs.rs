@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use pill_proto::client::Wanted;
@@ -230,9 +231,14 @@ pub trait Pieces: Send + Sync + 'static {
     /// its sender: the feed then listens again and reads what passed in
     /// between. (A hub that drops only the piece is put up with: the feed
     /// reads what is missing when the next piece shows the gap, and not
-    /// before.) The feed takes pieces off the channel without waiting on
-    /// any client, and drops the receiver when no client holds the thread
-    /// any longer.
+    /// before.) The hub drops it too when it writes over pieces of the
+    /// thread in place (a redaction, a text said again) or drops the
+    /// thread, once it has counted that in [`Listening::rewrites`]: the feed
+    /// then serves nothing it holds of the thread until it has read it
+    /// again. The feed takes pieces off the channel without waiting on any
+    /// client. It listens on for a while after the last client let go of the
+    /// thread, so whoever comes back finds it current, and drops the
+    /// receiver when it lets the thread go itself.
     fn live(&self, thread: &ThreadId) -> Listening;
 
     /// The highest `EventKind::ChannelSent` `seq` for `thread` right now:
@@ -252,6 +258,36 @@ pub struct Listening {
     pub last: u64,
     /// Every piece numbered above `last`.
     pub pieces: mpsc::Receiver<Arc<EntryFrame>>,
+    /// The thread's rewrites as the listening began ([`Rewrites::now`]).
+    pub rewrites: Rewrites,
+}
+
+/// How often pieces of one thread were written over in the hub's store, and
+/// how often they had been when this copy was made. The hub keeps one for
+/// each thread, for as long as anyone may hold pieces of it, and counts a
+/// rewrite once it is on disk and before it tells anyone it is done: so
+/// whoever holds pieces read before it knows at once not to serve them.
+#[derive(Clone, Debug, Default)]
+pub struct Rewrites {
+    count: Arc<AtomicU64>,
+    seen: u64,
+}
+
+impl Rewrites {
+    /// Pieces of the thread were written over, or it was dropped.
+    pub fn add(&self) {
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The same count, as of now.
+    pub fn now(&self) -> Rewrites {
+        Rewrites { count: self.count.clone(), seen: self.count.load(Ordering::Acquire) }
+    }
+
+    /// Whether there was one since this copy was made.
+    pub fn since(&self) -> bool {
+        self.count.load(Ordering::Acquire) != self.seen
+    }
 }
 
 /// Who a connecting device is.

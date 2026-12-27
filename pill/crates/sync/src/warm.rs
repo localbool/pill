@@ -7,9 +7,9 @@
 //!    ask is theirs);
 //! 2. every project's Hive, the thread its member talks to first there;
 //! 3. the threads the member opened in the last day, on any device;
-//! 4. the busiest threads of the project on screen: its discussions and
-//!    those running, then those that last did something most recently. On
-//!    Home, where no project is on screen, those of no project.
+//! 4. the busiest threads a list shows of the project on screen: those at
+//!    work, then those that last did something most recently. On Home, where
+//!    no project is on screen, those of no project.
 //!
 //! The set is bounded. Each of the four has a share, taken in that order;
 //! what a share leaves unused goes to the others, in the same order.
@@ -186,14 +186,14 @@ pub(crate) fn choose(
     }
 
     // 4. The busiest threads of the project on screen, or of no project on
-    // Home, which has no discussions: there, those running come first.
+    // Home: those a list shows, which the member can go to.
     let mut there: Vec<(bool, Reverse<Millis>, &ThreadId)> = mirror
         .threads
         .iter()
-        .filter(|(_, thread)| thread.project.as_ref() == on_screen && thread.state != ThreadState::Archived)
+        .filter(|(_, thread)| thread.project.as_ref() == on_screen && thread.listed && thread.state != ThreadState::Archived)
         .map(|(id, thread)| {
-            let first = thread.discussion || thread.state == ThreadState::Running;
-            (!first, Reverse(thread.last_at.unwrap_or(Millis::MIN)), id)
+            let at_work = thread.state == ThreadState::Running || thread.holds_work;
+            (!at_work, Reverse(thread.last_at.unwrap_or(Millis::MIN)), id)
         })
         .collect();
     there.sort();
@@ -268,17 +268,17 @@ mod tests {
     }
 
     /// A thread: its number, its project, its state, when it last did
-    /// something, and whether an agent began it (a member's in a project is
-    /// a discussion).
+    /// something, and whether it is another thread's helper, which no list
+    /// shows.
     type Made<'a> = (u64, Option<&'a ProjectId>, &'a str, Option<i64>, bool);
 
     fn copy_of(threads: &[Made<'_>]) -> Mirror {
-        let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let origin = serde_json::json!({ "kind": "member", "member": "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV" });
         let rows = threads
             .iter()
-            .map(|(n, project, state, last_at, by_agent)| {
-                let origin = if *by_agent { serde_json::json!({ "kind": "thread", "thread": nth(999) }) } else { serde_json::json!({ "kind": "member", "member": member }) };
-                let row = serde_json::json!({ "id": nth(*n), "project": project, "state": state, "origin": origin, "last_at": last_at, "rev": n, "created_rev": n });
+            .map(|(n, project, state, last_at, helper)| {
+                let parent = helper.then(|| serde_json::json!({ "thread": nth(999), "as": "helper" }));
+                let row = serde_json::json!({ "id": nth(*n), "project": project, "state": state, "origin": origin, "parent": parent, "last_at": last_at, "rev": n, "created_rev": n });
                 pill_proto::AnyRow::from_json(pill_proto::RowKind::Thread, &row.to_string()).unwrap()
             })
             .collect();
@@ -301,32 +301,33 @@ mod tests {
             (2, None, "running", Some(10), false),
             (3, None, "asleep", None, false),
             (4, None, "archived", Some(90), false),
-            (5, None, "warm", Some(70), true),
-            (6, None, "running", Some(20), true),
+            (5, None, "warm", Some(70), false),
+            (6, None, "running", Some(20), false),
             (7, None, "asleep", Some(50), false),
-            (8, Some(&project), "running", Some(99), true),
+            (8, Some(&project), "running", Some(99), false),
+            (9, None, "running", Some(95), true),
         ]);
-        // Those running, then the latest, then by id; none archived, and
-        // none of a project.
+        // Those running, then the latest, then by id; none archived, none
+        // no list shows, and none of a project.
         assert_eq!(chosen(&mirror, None, &Warmth::default()), [6, 2, 5, 1, 7, 3].map(nth));
         let few = Warmth { most: 2, ..Warmth::default() };
         assert_eq!(chosen(&mirror, None, &few), [6, 2].map(nth));
     }
 
     #[test]
-    fn in_a_project_its_discussions_and_running_threads_come_before_the_rest() {
+    fn in_a_project_the_threads_at_work_come_first_then_the_latest() {
         let [project, other] = ["prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", "prj_01BX5ZZKBKACTAV9WEVGEMMVRZ"].map(|id| ProjectId::parse(id).unwrap());
         let mirror = copy_of(&[
-            (1, Some(&project), "asleep", Some(90), true),
+            (1, Some(&project), "asleep", Some(80), false),
             (2, Some(&project), "asleep", Some(30), false),
-            (3, Some(&project), "running", Some(40), true),
-            (4, Some(&project), "asleep", Some(20), false),
-            (5, Some(&project), "asleep", Some(80), true),
+            (3, Some(&project), "running", Some(40), false),
+            (4, Some(&project), "asleep", Some(90), true),
+            (5, Some(&project), "asleep", Some(85), false),
             (6, Some(&project), "archived", Some(99), false),
-            (7, Some(&other), "running", Some(99), true),
+            (7, Some(&other), "running", Some(99), false),
             (8, None, "running", Some(99), false),
         ]);
-        assert_eq!(chosen(&mirror, Some(&project), &Warmth::default()), [3, 2, 4, 1, 5].map(nth));
+        assert_eq!(chosen(&mirror, Some(&project), &Warmth::default()), [3, 5, 1, 2].map(nth));
     }
 
     #[test]

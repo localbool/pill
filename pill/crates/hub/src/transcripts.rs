@@ -45,6 +45,7 @@ use pill_proto::transcript::{ActionCategory, EntryBody, MessageFile, MessageFrom
 use pill_proto::wire::{Ack, ActionDetail, AskDetail, AskState, EntryFrame, HubFrame, LiveState, SubagentTraceItem, SubagentTraceKind, TurnEnd, TurnMark, TurnOutcome};
 use pill_proto::{AskId, IntegrationProfileId, Millis, NodeId, RetentionSource, RetentionThread, ThreadId, REDACTED_RECORD_TEXT};
 use pill_record::Said;
+use pill_sync::{Listening, Rewrites};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
@@ -632,6 +633,19 @@ struct Mem {
     gaps: u32,
     /// Whoever listens to the thread's pieces as they arrive.
     listeners: Vec<mpsc::Sender<Arc<EntryFrame>>>,
+    /// How often pieces of it were written over in place: whoever listens
+    /// holds this to know at once.
+    rewrites: Rewrites,
+}
+
+impl Mem {
+    /// Pieces of the thread were written over, or it was dropped: whoever
+    /// holds some knows from here on, and its listeners are let go, to read
+    /// it again.
+    fn written_over(&mut self) {
+        self.rewrites.add();
+        self.listeners.clear();
+    }
 }
 
 #[derive(Default)]
@@ -825,15 +839,15 @@ impl Shared {
         self.forgotten().contains(thread)
     }
 
-    /// Lets the listeners of `threads` go: pieces they heard were written
-    /// over in the store, so what they keep of them is not to be served to
-    /// anyone new. Called once that is on disk: one that listens again reads
-    /// it.
-    fn let_listeners_go<'a>(&self, threads: impl IntoIterator<Item = &'a ThreadId>) {
+    /// Pieces of `threads` were written over in the store: nothing kept of
+    /// them from before is to be served to anyone again. Called once that is
+    /// on disk, so one that reads again reads it, and before whoever asked
+    /// for it is told it is done.
+    fn written_over<'a>(&self, threads: impl IntoIterator<Item = &'a ThreadId>) {
         let mut mems = self.threads();
         for thread in threads {
             if let Some(mem) = mems.get_mut(thread) {
-                mem.listeners.clear();
+                mem.written_over();
             }
         }
     }
@@ -847,7 +861,9 @@ impl Shared {
             retention.pending.remove(thread);
             retention.history.remove(thread);
         }
-        self.threads().remove(thread);
+        if let Some(mut mem) = self.threads().remove(thread) {
+            mem.written_over();
+        }
         self.runs().remove(thread);
         self.output_awaited().remove(thread);
         self.unsent().remove(thread);
@@ -863,7 +879,7 @@ impl Shared {
             let mut threads = self.threads();
             let mut runs = self.runs();
             self.forgotten().insert(thread.clone());
-            let in_threads = threads.remove(thread).is_some();
+            let in_threads = threads.remove(thread).map(|mut mem| mem.written_over()).is_some();
             let in_runs = runs.remove(thread).is_some();
             in_threads || in_runs
         };
@@ -2923,7 +2939,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         ids.insert(thread.clone(), id);
         // A gap recorded before and still open stays given up on.
         let gaps = if gap_open(&view) { GAP_RECORDED } else { 0 };
-        threads.insert(thread, Mem { taken: view.last_seq, view, gaps, listeners: Vec::new() });
+        threads.insert(thread, Mem { taken: view.last_seq, view, gaps, ..Mem::default() });
     }
     Ok((threads, ids))
 }
@@ -3425,22 +3441,29 @@ impl Transcripts {
     /// pieces may wait for the listener: one more, and it is let go, its
     /// receiver ends, and it listens again and reads what passed. It is let
     /// go too when pieces of the thread are written over in place
-    /// ([`Transcripts::redact_retention`], [`Transcripts::rewrite_text_block`]).
+    /// ([`Transcripts::redact_retention`], [`Transcripts::rewrite_text_block`])
+    /// or it is dropped ([`Transcripts::forget`]), which its `rewrites` tell
+    /// of before either is said to be done.
     ///
     /// A thread whose transcript was dropped has nothing to hear: its
     /// receiver ends at once, and nothing is kept of it.
-    pub fn listen(&self, thread: &ThreadId, room: usize) -> (u64, mpsc::Receiver<Arc<EntryFrame>>) {
-        let (tx, rx) = mpsc::channel(room.max(1));
+    pub fn listen(&self, thread: &ThreadId, room: usize) -> Listening {
+        let (tx, pieces) = mpsc::channel(room.max(1));
         let mut threads = self.inner.shared.threads();
         if self.inner.shared.is_forgotten(thread) {
-            drop(tx);
-            return (0, rx);
+            return Listening { last: 0, pieces, rewrites: Rewrites::default() };
         }
         let mem = threads.entry(thread.clone()).or_default();
         // Those that stopped listening while the thread was still.
         mem.listeners.retain(|listener| !listener.is_closed());
         mem.listeners.push(tx);
-        (mem.taken, rx)
+        Listening { last: mem.taken, pieces, rewrites: mem.rewrites.now() }
+    }
+
+    /// Whether the thread's transcript was dropped ([`Transcripts::forget`]),
+    /// though what is on disk of it may go only with the next write.
+    pub fn is_forgotten(&self, thread: &ThreadId) -> bool {
+        self.inner.shared.is_forgotten(thread)
     }
 
     /// Whether pieces of a thread have been taken and are not yet written.
@@ -5561,6 +5584,8 @@ struct Rewritten {
     relined: Option<SaidLine>,
     /// Its pieces were as read: changed, and its pictures kept by path.
     applied: bool,
+    /// A piece was written over. Not so when it only had pictures to keep.
+    changed: bool,
 }
 
 /// The most threads one write drops ([`Write::Forget`]). A hub that starts
@@ -6442,9 +6467,9 @@ impl Writer {
             self.shared.counts.failed_writes.fetch_add(1, Ordering::Relaxed);
             format!("the transcript store could not write: {err}")
         })?;
-        let Rewritten { said, relined, applied } = done;
-        if applied {
-            self.shared.let_listeners_go([&rewrite.thread]);
+        let Rewritten { said, relined, applied, changed } = done;
+        if changed {
+            self.shared.written_over([&rewrite.thread]);
         }
         if let Some(flushed) = said {
             self.behind.took(flushed);
@@ -6506,6 +6531,7 @@ impl Writer {
         if changes.is_empty() {
             return Ok(done);
         }
+        done.changed = true;
         for (seq, body) in &changes {
             self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
         }
@@ -6597,7 +6623,7 @@ impl Writer {
             self.shared.counts.failed_writes.fetch_add(1, Ordering::Relaxed);
             format!("the transcript store could not write: {err}")
         })?;
-        self.shared.let_listeners_go(&done.threads);
+        self.shared.written_over(&done.threads);
         self.behind.took(flushed);
         if !relined.is_empty() {
             let mut threads = self.shared.threads();
@@ -11329,7 +11355,7 @@ mod tests {
         assert_eq!(words.turn, None);
 
         // Stamped before it is taken: heard and kept that way.
-        let (_, mut heard) = store.listen(&thread, 8);
+        let mut heard = store.listen(&thread, 8).pieces;
         let mut start = mark(&thread, 1, bare());
         store.stamp(&mut start);
         assert_eq!(store.take(&node, &start), Taken::Next);
@@ -12140,7 +12166,7 @@ mod tests {
         let (thread, other): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
         let member: pill_proto::MemberId = ids.id(1);
         let (store, _out, _marks) = store(&dir, &node);
-        let (_, mut heard) = store.listen(&thread, 64);
+        let mut heard = store.listen(&thread, 64).pieces;
         let thinking = |seq: u64, open: bool, words: &str| EntryFrame { entry: Some(EntryBody::Thinking { text: words.into() }), ..text(&thread, seq, 4, open, "") };
         let label = "Read the contract";
         hand(
@@ -14175,7 +14201,9 @@ mod tests {
             assert_eq!(on_disk(&dir, kept_t, &kept, &kept_said), whole);
             assert!(store.open_ask(&gone_ask).is_some());
 
+            let mut before = store.listen(&gone, 4);
             store.forget(&gone);
+            assert!(before.rewrites.since() && before.pieces.try_recv() == Err(mpsc::error::TryRecvError::Disconnected), "whoever holds its pieces knows at once");
             // Gone at once for every reader here.
             assert!(store.view(&gone).is_none() && store.open_ask(&gone_ask).is_none());
             store.flush().await;
@@ -14190,7 +14218,7 @@ mod tests {
             assert_eq!(store.take(&node, &text(&gone, 6, 6, false, "quetzal late")), Taken::Gone);
             let link: NodeId = ids.id(1);
             assert_eq!(store.take_from(&link, &text(&gone, 6, 6, false, "quetzal late"), true), Taken::Foreign);
-            let (last, mut heard) = store.listen(&gone, 4);
+            let Listening { last, pieces: mut heard, .. } = store.listen(&gone, 4);
             assert_eq!(last, 0);
             assert!(matches!(heard.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)), "the listener ends at once");
             assert!(store.view(&gone).is_none(), "listening keeps nothing of it");
@@ -15078,9 +15106,13 @@ mod tests {
         assert_eq!(changes.iter().map(|(seq, _, _)| *seq).collect::<Vec<_>>(), [2, 4], "only the pieces a whole destination lies in");
         let kept_atts: Vec<String> = kept.iter().map(|(_, att)| att.clone()).collect();
         let rewrite = TextBlockRewrite { thread: thread.clone(), block: 3, pieces: changes.clone(), kept: kept.clone(), kept_atts: kept_atts.clone(), at: 5_000 };
-        let (_, mut heard) = store.listen(&thread, 4);
+        let mut heard = store.listen(&thread, 4);
+        assert!(!heard.rewrites.since());
         assert!(store.rewrite_text_block(rewrite.clone()).await.unwrap());
-        assert!(heard.recv().await.is_none(), "a listener keeps pieces that were said again");
+        assert!(heard.rewrites.since(), "told only after it was said to be done");
+        assert_eq!(heard.pieces.try_recv(), Err(mpsc::error::TryRecvError::Disconnected), "a listener keeps pieces that were said again");
+        let mut again = store.listen(&thread, 4);
+        assert!(!again.rewrites.since(), "one that listens after it hears of it again");
         store.flush().await;
         let read = read_all(&store, &thread);
         let text_of = |frames: &[EntryFrame], seq: u64| match &frames.iter().find(|f| f.seq == seq).unwrap().entry {
@@ -15115,13 +15147,17 @@ mod tests {
         let late: pill_proto::AttachmentId = ids.id(1);
         let stale = TextBlockRewrite { kept: vec![("a.png".into(), late.to_string())], kept_atts: vec![late.to_string()], at: 9_000, ..rewrite.clone() };
         assert!(!store.rewrite_text_block(stale).await.unwrap());
-        let again = read_all(&store, &thread);
-        assert_eq!((2..=5).map(|seq| text_of(&again[..], seq)).collect::<Vec<_>>(), new);
+        assert!(!again.rewrites.since());
+        let read_again = read_all(&store, &thread);
+        assert_eq!((2..=5).map(|seq| text_of(&read_again[..], seq)).collect::<Vec<_>>(), new);
         assert_eq!(kept_image("a.png"), att("a.png"));
         assert_eq!(store.kept_atts(&thread).unwrap(), 6);
         // An older keep of a path never takes its newest's place.
         let older = TextBlockRewrite { pieces: Vec::new(), kept: vec![("a.png".into(), late.to_string())], kept_atts: Vec::new(), at: 1, ..rewrite };
         assert!(store.rewrite_text_block(older).await.unwrap());
+        // No piece changed, by either: whoever listens listens on.
+        assert!(!again.rewrites.since());
+        assert_eq!(again.pieces.try_recv(), Err(mpsc::error::TryRecvError::Empty));
         assert_eq!(kept_image("a.png"), att("a.png"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -16190,12 +16226,14 @@ mod tests {
             assert_eq!(store.find(&tools).unwrap().hits.len(), 3);
 
             let untouched: ThreadId = ids.id(1);
-            let ((_, mut heard), (_, mut elsewhere)) = (store.listen(&thread, 4), store.listen(&untouched, 4));
+            let (mut heard, mut elsewhere) = (store.listen(&thread, 4), store.listen(&untouched, 4));
             let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
             assert_eq!((done.blocks, done.pieces, done.details, done.said_rows), (2, 2, 2, 2), "{done:?}");
             assert_eq!(done.threads, vec![thread.clone()]);
-            assert!(heard.recv().await.is_none(), "a listener keeps pieces that were redacted");
-            assert_eq!(elsewhere.try_recv(), Err(mpsc::error::TryRecvError::Empty), "another thread's listener was let go");
+            assert!(heard.rewrites.since(), "told only after it was said to be done");
+            assert_eq!(heard.pieces.try_recv(), Err(mpsc::error::TryRecvError::Disconnected), "a listener keeps pieces that were redacted");
+            assert!(!elsewhere.rewrites.since());
+            assert_eq!(elsewhere.pieces.try_recv(), Err(mpsc::error::TryRecvError::Empty), "another thread's listener was let go");
             let hits: Vec<u64> = store.find(&tools).unwrap().hits.iter().map(|hit| hit.seq).collect();
             assert_eq!(hits, vec![2], "only another integration's action is found");
             assert!(store.action_detail(&thread, 3).unwrap().is_none() && store.action_detail(&thread, 4).unwrap().is_none());

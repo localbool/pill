@@ -17,8 +17,14 @@
 //! A tail the last client let go of is idle: kept, and kept current, for
 //! whoever comes back to the thread, so that opens with no read either. The
 //! idle ones are bounded by number and by bytes; past either, the one idle
-//! longest goes first. Kept only while it is what the hub's store says: one
-//! that was never read, or whose listener the hub let go, is not.
+//! longest goes first.
+//!
+//! Pieces the hub writes over in its store (a redaction) are served from no
+//! tail from then on. The hub counts each such rewrite before it says it is
+//! done, and a tail looks at that count, locked, each time it is asked for
+//! what it holds: one read before the last rewrite serves nothing. An idle
+//! one ends, and one that is held is read whole again, those who ask
+//! meanwhile waiting for that.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -34,7 +40,7 @@ use tokio::task::JoinHandle;
 
 use crate::codec::{encode, json_len, Packing};
 use crate::conn::{Conn, Counts};
-use crate::needs::{Listening, Pieces};
+use crate::needs::{Listening, Pieces, Rewrites};
 
 /// How a tail is kept.
 #[derive(Clone, Copy, Debug)]
@@ -72,8 +78,10 @@ pub(crate) struct Inner {
     after: u64,
     held: VecDeque<Held>,
     bytes: usize,
-    /// The tail has been read from the hub once.
+    /// The tail has been read from the hub, since it was last emptied.
     read: bool,
+    /// The thread's rewrites, as of before what is held was read.
+    rewrites: Rewrites,
     /// The clients that have the thread on screen.
     open: HashMap<u64, Arc<Conn>>,
     /// The whole tail as the message a client is sent, warm and live, once
@@ -83,7 +91,13 @@ pub(crate) struct Inner {
 
 impl Inner {
     fn new() -> Inner {
-        Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, open: HashMap::new(), whole: [None, None] }
+        Inner { after: 0, held: VecDeque::new(), bytes: 0, read: false, rewrites: Rewrites::default(), open: HashMap::new(), whole: [None, None] }
+    }
+
+    /// Whether what is held may be served: it was read, and nothing of the
+    /// thread was written over since.
+    fn current(&self) -> bool {
+        self.read && !self.rewrites.since()
     }
 
     fn last(&self) -> u64 {
@@ -151,16 +165,20 @@ impl Tail {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits until the tail has been read, `within` at most. An error
-    /// says why it could not be.
+    /// Waits until the tail has been read and may be served, `within` at
+    /// most. An error says why it could not be.
     pub(crate) async fn ready(&self, within: Duration) -> Result<(), String> {
         let mut ready = self.ready.subscribe();
         let read = async {
             loop {
-                match &*ready.borrow_and_update() {
-                    Ready::Yes => return Ok(()),
-                    Ready::Failed(why) => return Err(why.clone()),
-                    Ready::Reading => {}
+                {
+                    // Looked at with the tail locked, as it is emptied.
+                    let inner = self.lock();
+                    match &*ready.borrow_and_update() {
+                        Ready::Yes if inner.current() => return Ok(()),
+                        Ready::Failed(why) => return Err(why.clone()),
+                        _ => {}
+                    }
                 }
                 if ready.changed().await.is_err() {
                     return Err("the thread is no longer held".into());
@@ -170,6 +188,22 @@ impl Tail {
         match tokio::time::timeout(within, read).await {
             Ok(read) => read,
             Err(_) => Err("the thread's pieces could not be read in time".into()),
+        }
+    }
+
+    /// Whether the tail was read whole and may be served.
+    fn whole(&self) -> bool {
+        self.lock().current() && *self.ready.borrow() == Ready::Yes
+    }
+
+    /// Takes up a new listening. A tail read before a rewrite is emptied, to
+    /// be read again: nothing of it is held any more.
+    fn listen(&self, rewrites: Rewrites) {
+        let mut inner = self.lock();
+        if std::mem::replace(&mut inner.rewrites, rewrites).since() {
+            inner.restart(0);
+            inner.read = false;
+            self.ready.send_replace(Ready::Reading);
         }
     }
 
@@ -201,22 +235,27 @@ impl Tail {
     /// of the tail, and from then on each piece as it arrives. `have` is
     /// the last piece the client says it has, `opening` which of its
     /// openings this is. Does nothing if the client no longer wants the
-    /// thread, or has opened it again since.
-    pub(crate) fn attach(&self, conn: &Arc<Conn>, have: u64, opening: u32) {
+    /// thread, or has opened it again since. Returns false, with nothing
+    /// done, when the tail may not be served: wait for [`Tail::ready`]
+    /// again.
+    pub(crate) fn attach(&self, conn: &Arc<Conn>, have: u64, opening: u32) -> bool {
         let mut inner = self.lock();
+        if !inner.current() {
+            return false;
+        }
         let last = inner.last();
         let from;
         {
             let mut guard = conn.lock();
             let state = &mut *guard;
             if state.closed {
-                return;
+                return true;
             }
             let Some(cursor) = state.threads.get_mut(&self.thread) else {
-                return;
+                return true;
             };
             if !cursor.wanted || cursor.opening != opening {
-                return;
+                return true;
             }
             // A client that says it has nothing is sent the tail whole.
             // One that has no more than this line has sent it is sent
@@ -240,6 +279,7 @@ impl Tail {
         // Queued with the tail still locked, so no live piece can be
         // queued ahead of it.
         conn.push_kept(bytes);
+        true
     }
 
     /// The clients that have the thread on screen now.
@@ -252,9 +292,13 @@ impl Tail {
         self.lock().open.remove(&conn.id);
     }
 
-    /// Sends a client what it lacks of the tail, if anything.
+    /// Sends a client what it lacks of the tail, if anything. Nothing while
+    /// the tail may not be served: it is looked at again once it was read.
     pub(crate) fn top_up(&self, conn: &Conn) {
         let mut inner = self.lock();
+        if !inner.current() {
+            return;
+        }
         conn.top_up(&self.thread, inner.after, inner.last(), |from, live| self.frame(&mut inner, from, live));
     }
 
@@ -278,9 +322,6 @@ struct Kept {
     held_by: usize,
     /// Set while none does.
     idle: Option<Idle>,
-    /// The hub let its listener go: what it holds may since have been
-    /// written over in the store, so it goes with its last client.
-    stale: bool,
     task: JoinHandle<()>,
 }
 
@@ -354,9 +395,13 @@ impl Tails {
     }
 
     /// A client takes an interest in a thread. The tail is read if none is
-    /// kept, held or idle.
+    /// kept, held or idle. An idle one read before a rewrite ends here, if
+    /// its own task has not come to it yet.
     pub(crate) fn hold(&self, thread: &ThreadId) -> Arc<Tail> {
         let mut all = self.lock();
+        if all.by_thread.get(thread).is_some_and(|kept| kept.idle.is_some() && !kept.tail.whole()) {
+            all.end(thread);
+        }
         if let Some(found) = all.by_thread.get_mut(thread) {
             found.held_by += 1;
             let tail = found.tail.clone();
@@ -372,13 +417,13 @@ impl Tails {
             keeping: self.keeping,
         });
         let task = tokio::spawn(keep(tail.clone(), self.pieces.clone(), self.counts.clone(), Arc::downgrade(&self.all)));
-        all.by_thread.insert(thread.clone(), Kept { tail: tail.clone(), held_by: 1, idle: None, stale: false, task });
+        all.by_thread.insert(thread.clone(), Kept { tail: tail.clone(), held_by: 1, idle: None, task });
         tail
     }
 
     /// A client's interest in a thread ended. With the last, the tail
-    /// becomes idle; one that is not whole, or may not be what the store
-    /// says, ends.
+    /// becomes idle. One that may not be served ends, and so does one too
+    /// large to be kept idle by itself: it takes no other's place.
     pub(crate) fn release(&self, thread: &ThreadId) {
         let mut guard = self.lock();
         let all = &mut *guard;
@@ -389,12 +434,13 @@ impl Tails {
         if found.held_by > 0 || found.idle.is_some() {
             return;
         }
-        if all.stopped || found.stale || *found.tail.ready.borrow() != Ready::Yes {
+        let bytes = found.tail.weight();
+        if all.stopped || bytes > self.keeping.idle_bytes || !found.tail.whole() {
             all.end(thread);
             return;
         }
         all.since += 1;
-        let idle = Idle { since: all.since, bytes: found.tail.weight() };
+        let idle = Idle { since: all.since, bytes };
         found.idle = Some(idle);
         all.idle.insert(idle.since, thread.clone());
         all.idle_bytes += idle.bytes;
@@ -436,7 +482,7 @@ impl Tails {
 }
 
 /// Counts an idle tail's bytes again after it took a piece, and ends idle
-/// tails if they no longer fit.
+/// tails if they no longer fit: this one alone, if it is too large by itself.
 fn recount(all: &Weak<Mutex<All>>, tail: &Arc<Tail>) {
     let Some(all) = all.upgrade() else {
         return;
@@ -447,26 +493,30 @@ fn recount(all: &Weak<Mutex<All>>, tail: &Arc<Tail>) {
         return;
     };
     let bytes = tail.weight();
+    if bytes > tail.keeping.idle_bytes {
+        all.end(&tail.thread);
+        return;
+    }
     all.idle_bytes = all.idle_bytes - idle.bytes + bytes;
     idle.bytes = bytes;
     all.fit(&tail.keeping);
 }
 
-/// The hub let a tail's listener go. An idle tail ends; one that is held is
-/// kept for those who hold it and no longer. Returns whether it is held.
+/// The hub let a tail's listener go. An idle tail ends: nothing is read for
+/// no one. Returns whether the tail is held, and so listens again.
 fn unheard(all: &Weak<Mutex<All>>, tail: &Arc<Tail>) -> bool {
+    // The feed is gone.
     let Some(all) = all.upgrade() else {
-        return true;
+        return false;
     };
     let mut all = all_of(&all);
-    let Some(kept) = all.by_thread.get_mut(&tail.thread).filter(|kept| Arc::ptr_eq(&kept.tail, tail)) else {
+    let Some(kept) = all.by_thread.get(&tail.thread).filter(|kept| Arc::ptr_eq(&kept.tail, tail)) else {
         return false;
     };
     if kept.idle.is_some() {
         all.end(&tail.thread);
         return false;
     }
-    kept.stale = true;
     true
 }
 
@@ -477,7 +527,8 @@ async fn keep(tail: Arc<Tail>, pieces: Arc<dyn Pieces>, counts: Arc<Counts>, all
         // Listening before reading, so nothing arrives between the two
         // unseen. The hub says which piece was its last when the listening
         // began: the tail is read until it has that one.
-        let Listening { last, pieces: mut live } = pieces.live(&tail.thread);
+        let Listening { last, pieces: mut live, rewrites } = pieces.live(&tail.thread);
+        tail.listen(rewrites);
         if let Err(why) = read_end(&tail, &pieces, &counts, last).await {
             // Those waiting are told. It is tried again for whoever asks
             // next.
@@ -501,14 +552,18 @@ async fn keep(tail: Arc<Tail>, pieces: Arc<dyn Pieces>, counts: Arc<Counts>, all
         if !unheard(&all, &tail) {
             return;
         }
-        // The hub let the listener go: it had no room for a piece, pieces
-        // it had passed on were written over, or its own side started
-        // again. Listen again, which reads what passed in
+        Counts::add(&counts.fills, 1);
+        // Pieces were written over: read again at once, as those who ask
+        // for the thread wait for it.
+        if tail.lock().rewrites.since() {
+            continue;
+        }
+        // The hub let the listener go: it had no room for a piece, or its
+        // own side started again. Listen again, which reads what passed in
         // between. A listener let go again and again is taken up more
         // slowly.
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(5));
-        Counts::add(&counts.fills, 1);
     }
 }
 
@@ -519,7 +574,9 @@ const LISTEN_AGAIN: Duration = Duration::from_millis(100);
 /// `upto`. A hub whose reads return only what is written is asked again
 /// for a short while. A tail that was read before takes what it lacks;
 /// when more is missing than a tail holds, it starts anew at what was
-/// read. An error only when the tail has never been read and cannot be.
+/// read. An error only when the tail holds nothing that was read and cannot
+/// be. Given up, with nothing taken, once pieces are written over: what was
+/// read may be from before that.
 async fn read_end(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, upto: u64) -> Result<(), String> {
     let keeping = tail.keeping;
     let mut failed = None;
@@ -540,9 +597,14 @@ async fn read_end(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Count
                 };
                 let born = Instant::now();
                 let mut inner = tail.lock();
+                if inner.rewrites.since() {
+                    return Ok(());
+                }
                 if !inner.read {
                     seed(&mut inner, &read, &keeping, end);
                     inner.read = true;
+                    // Those who had it on screen before it was emptied.
+                    nudge_open(&inner);
                 } else if read.first().is_some_and(|first| first.seq > inner.last() + 1) {
                     seed(&mut inner, &read, &keeping, end);
                     Counts::add(&counts.holes, 1);
@@ -603,7 +665,8 @@ fn stamped(stored: &EntryFrame, sent_seq: Option<u64>) -> Piece {
 
 /// Takes one piece that arrived: reads what is missing before it, adds it
 /// to the tail and passes it on to every client that has the thread on
-/// screen.
+/// screen. Nothing is taken once pieces are written over: the tail is read
+/// again, this piece with it.
 async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, piece: &EntryFrame, born: Instant) {
     let keeping = tail.keeping;
     let mut last = tail.lock().last();
@@ -617,7 +680,7 @@ async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, 
             // More is missing than a tail holds: read the end afresh.
             if let Ok(read) = pieces.before(tail.thread.clone(), piece.seq, keeping.pieces).await {
                 let mut inner = tail.lock();
-                if read.first().is_some_and(|first| first.seq > inner.last() + 1) {
+                if !inner.rewrites.since() && read.first().is_some_and(|first| first.seq > inner.last() + 1) {
                     seed(&mut inner, &read, &keeping, None);
                     Counts::add(&counts.holes, 1);
                     nudge_open(&inner);
@@ -625,9 +688,12 @@ async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, 
             }
         }
         for attempt in 0..keeping.fill_tries.max(1) {
-            last = tail.lock().last();
-            if last + 1 >= piece.seq {
-                break;
+            {
+                let inner = tail.lock();
+                last = inner.last();
+                if last + 1 >= piece.seq || inner.rewrites.since() {
+                    break;
+                }
             }
             if attempt > 0 {
                 tokio::time::sleep(keeping.fill_wait).await;
@@ -635,6 +701,9 @@ async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, 
             let want = (piece.seq - last - 1) as usize;
             if let Ok(read) = pieces.after(tail.thread.clone(), last, want).await {
                 let mut inner = tail.lock();
+                if inner.rewrites.since() {
+                    break;
+                }
                 for found in &read {
                     if found.seq == inner.last() + 1 && found.seq < piece.seq {
                         append(tail, &mut inner, found, None, born, &keeping);
@@ -650,7 +719,7 @@ async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, 
     let sent_seq = if ends_turn(piece) { pieces.sent_seq(&tail.thread).await } else { None };
     let mut inner = tail.lock();
     let last = inner.last();
-    if piece.seq <= last {
+    if piece.seq <= last || inner.rewrites.since() {
         return;
     }
     if piece.seq > last + 1 {
@@ -839,7 +908,7 @@ mod tests {
 
         fn live(&self, _thread: &ThreadId) -> Listening {
             let (_tx, pieces) = tokio::sync::mpsc::channel(1);
-            Listening { last: 0, pieces }
+            Listening { last: 0, pieces, rewrites: Rewrites::default() }
         }
 
         fn sent_seq(&self, _thread: &ThreadId) -> crate::needs::Fut<'_, Option<u64>> {
@@ -961,6 +1030,9 @@ mod tests {
     struct Passing {
         written: Mutex<HashMap<ThreadId, Vec<EntryFrame>>>,
         listeners: Mutex<HashMap<ThreadId, tokio::sync::mpsc::Sender<Arc<EntryFrame>>>>,
+        rewrites: Mutex<HashMap<ThreadId, Rewrites>>,
+        /// Reads return this long after they were made.
+        slow: Mutex<Duration>,
         reads: std::sync::atomic::AtomicUsize,
         fails: std::sync::atomic::AtomicBool,
     }
@@ -986,9 +1058,18 @@ mod tests {
             seq
         }
 
-        /// Lets the thread's listener go, as when its pieces are written over.
+        /// Lets the thread's listener go, as when it has no room.
         fn let_go(&self, thread: &ThreadId) {
             self.listeners.lock().unwrap().remove(thread);
+        }
+
+        /// Writes every piece of the thread over, as a redaction does.
+        fn write_over(&self, thread: &ThreadId) {
+            for piece in self.written.lock().unwrap().get_mut(thread).unwrap() {
+                piece.entry = Some(EntryBody::Text { text: "redacted".into() });
+            }
+            self.rewrites.lock().unwrap().entry(thread.clone()).or_default().add();
+            self.let_go(thread);
         }
 
         /// Whether the thread's tail still listens.
@@ -1008,7 +1089,11 @@ mod tests {
             let below: Vec<EntryFrame> = self.written(&thread).into_iter().filter(|p| p.seq < before).collect();
             let skip = below.len().saturating_sub(limit);
             let fails = self.fails.load(std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { if fails { Err("out of reach".into()) } else { Ok(below[skip..].to_vec()) } })
+            let slow = *self.slow.lock().unwrap();
+            Box::pin(async move {
+                tokio::time::sleep(slow).await;
+                if fails { Err("out of reach".into()) } else { Ok(below[skip..].to_vec()) }
+            })
         }
 
         fn detail(&self, _thread: ThreadId, _seq: u64) -> crate::needs::Fut<'_, Result<Option<pill_proto::wire::ActionDetail>, String>> {
@@ -1019,7 +1104,8 @@ mod tests {
             let (listener, pieces) = tokio::sync::mpsc::channel(1_024);
             let last = self.written(thread).len() as u64;
             self.listeners.lock().unwrap().insert(thread.clone(), listener);
-            Listening { last, pieces }
+            let rewrites = self.rewrites.lock().unwrap().entry(thread.clone()).or_default().now();
+            Listening { last, pieces, rewrites }
         }
 
         fn sent_seq(&self, _thread: &ThreadId) -> crate::needs::Fut<'_, Option<u64>> {
@@ -1046,7 +1132,7 @@ mod tests {
 
     /// Waits for what other tasks bring about.
     async fn soon(what: &str, done: impl Fn() -> bool) {
-        for _ in 0..1_000 {
+        for _ in 0..5_000 {
             if done() {
                 return;
             }
@@ -1170,35 +1256,199 @@ mod tests {
         assert_eq!(tails.size().0, 0);
     }
 
-    /// What was written over in the store is never served from an idle tail:
-    /// the hub lets the listener go, and the thread is read again.
-    #[tokio::test]
-    async fn a_tail_whose_listener_was_let_go_is_read_again_for_whoever_comes_back() {
-        let (hub, tails) = tails_of(4, 1 << 20);
-        let write_over = |thread: &ThreadId| {
-            for piece in hub.written.lock().unwrap().get_mut(thread).unwrap() {
-                piece.entry = Some(EntryBody::Text { text: "redacted".into() });
+    /// A client's line that wants the thread on screen.
+    fn line(id: u64, thread: &ThreadId) -> Arc<Conn> {
+        let limits = crate::conn::Limits { frames: 64, bytes: 1 << 20, held: 16, low: 2 };
+        let conn = Conn::new(id, pill_proto::MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, limits);
+        conn.lock().threads.insert(thread.clone(), crate::conn::Cursor { wanted: true, opening: 1, ..Default::default() });
+        Arc::new(conn)
+    }
+
+    /// Puts the tail on a line's screen as the feed does.
+    async fn put_on(tail: &Tail, conn: &Arc<Conn>) -> Result<(), String> {
+        loop {
+            tail.ready(Duration::from_secs(5)).await?;
+            if tail.attach(conn, 0, 1) {
+                return Ok(());
             }
-            hub.let_go(thread);
+        }
+    }
+
+    /// The texts in the next message waiting for a line, as it reads on the
+    /// wire. None: nothing waits.
+    async fn sent(conn: &Conn) -> Option<Vec<String>> {
+        let waits = tokio::time::timeout(Duration::from_millis(50), conn.next(1, 1 << 20)).await.ok()??;
+        let pieces = match crate::codec::decode(&waits[0].bytes, 1 << 20).unwrap() {
+            FeedFrame::Pieces(run) => run.pieces,
+            FeedFrame::Piece(one) => vec![one.p],
+            other => panic!("{other:?}"),
         };
-        let says_only = |tail: &Tail, words: &str| tail.lock().held.iter().all(|held| matches!(&held.piece.entry, Some(EntryBody::Text { text }) if text == words));
-        // While idle: it ends.
-        let (idle, open) = (nth(1), nth(2));
-        held(&tails, &idle).await;
-        tails.release(&idle);
-        write_over(&idle);
-        soon("its end", || tails.get(&idle).is_none()).await;
+        Some(pieces.into_iter().map(|piece| match piece.entry { Some(EntryBody::Text { text }) => text, other => panic!("{other:?}") }).collect())
+    }
+
+    /// The texts a tail holds, and those of the messages made of all of it.
+    fn texts(tail: &Tail) -> Vec<String> {
+        let text = |piece: &Piece| match &piece.entry { Some(EntryBody::Text { text }) => text.clone(), other => panic!("{other:?}") };
+        let inner = tail.lock();
+        let mut texts: Vec<String> = inner.held.iter().map(|held| text(&held.piece)).collect();
+        for made in inner.whole.iter().flatten() {
+            let FeedFrame::Pieces(run) = crate::codec::decode(made, 1 << 20).unwrap() else { panic!("not pieces") };
+            texts.extend(run.pieces.iter().map(text));
+        }
+        texts
+    }
+
+    /// Pieces written over while a client holds the thread: from that moment
+    /// a newcomer is sent them as they are now, in the pieces and in the
+    /// message made of the whole tail, and never as they were. Those who
+    /// have the thread on screen get what comes next, once.
+    #[tokio::test]
+    async fn a_held_tail_written_over_serves_nothing_of_before_to_a_newcomer() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let thread = nth(1);
+        let tail = tails.hold(&thread);
+        let first = line(1, &thread);
+        put_on(&tail, &first).await.unwrap();
+        assert_eq!(sent(&first).await.unwrap(), ["t", "t"]);
+        assert_eq!(texts(&tail).len(), 4, "its message is kept");
+        hub.write_over(&thread);
+        // Before its own task has run: nothing is served.
+        let newcomer = line(2, &thread);
+        assert!(Arc::ptr_eq(&tail, &tails.hold(&thread)));
+        assert!(!tail.attach(&newcomer, 0, 1));
+        newcomer.lock().threads.get_mut(&thread).unwrap().warm = true;
+        tail.top_up(&newcomer);
+        assert_eq!(newcomer.lock().threads[&thread].sent, 0);
+        put_on(&tail, &newcomer).await.unwrap();
+        assert_eq!(sent(&newcomer).await.unwrap(), ["redacted", "redacted"]);
+        assert_eq!(texts(&tail), ["redacted"; 4]);
+        assert_eq!(sent(&first).await, None, "sent again to one who had it");
+        // Live again, for both.
+        hub.say(&thread, 3);
+        for conn in [&first, &newcomer] {
+            assert_eq!(sent(conn).await.unwrap(), ["www"]);
+        }
+        // Read again, it is kept like any other once it is let go of.
+        tails.release(&thread);
+        tails.release(&thread);
+        assert_eq!(tails.idle(), vec![thread]);
         assert_counted(&tails);
-        assert!(says_only(&*held(&tails, &idle).await, "redacted"));
-        // While held: it goes on for those who hold it, and ends with the
-        // last.
-        let tail = held(&tails, &open).await;
-        write_over(&open);
-        soon("a new listener", || hub.heard(&open)).await;
-        let last = hub.say(&open, 3);
+    }
+
+    /// An idle tail gone back to before its own task has seen the rewrite:
+    /// it ends there and then, and the thread is read again.
+    #[tokio::test]
+    async fn an_idle_tail_written_over_is_never_gone_back_to() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let thread = nth(1);
+        let old = tails.hold(&thread);
+        put_on(&old, &line(1, &thread)).await.unwrap();
+        assert_eq!(texts(&old), ["t"; 4]);
+        tails.release(&thread);
+        assert_eq!(tails.idle(), vec![thread.clone()]);
+        // One thread runs these tests: no other task runs between the two.
+        hub.write_over(&thread);
+        let tail = tails.hold(&thread);
+        assert!(!Arc::ptr_eq(&old, &tail), "the old tail was taken up again");
+        assert_counted(&tails);
+        let newcomer = line(2, &thread);
+        put_on(&tail, &newcomer).await.unwrap();
+        assert_eq!(sent(&newcomer).await.unwrap(), ["redacted", "redacted"]);
+        assert_eq!(texts(&tail), ["redacted"; 4]);
+        // Let go of between the rewrite and the read: not kept.
+        hub.write_over(&thread);
+        tails.release(&thread);
+        assert_eq!(tails.size().0, 0);
+        // One nobody goes back to ends by itself.
+        held(&tails, &thread).await;
+        tails.release(&thread);
+        hub.write_over(&thread);
+        soon("its end", || tails.get(&thread).is_none()).await;
+        assert_counted(&tails);
+    }
+
+    /// A read made before a rewrite and answered after it is not taken.
+    #[tokio::test]
+    async fn a_read_a_rewrite_overtook_is_not_served() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let thread = nth(1);
+        *hub.slow.lock().unwrap() = Duration::from_millis(40);
+        let tail = tails.hold(&thread);
+        soon("the read", || hub.reads() == 1).await;
+        hub.write_over(&thread);
+        let newcomer = line(1, &thread);
+        put_on(&tail, &newcomer).await.unwrap();
+        assert_eq!(sent(&newcomer).await.unwrap(), ["redacted", "redacted"]);
+        assert_eq!(hub.reads(), 2);
+    }
+
+    /// What was written over cannot be read: that is said, and what was held
+    /// is not served in its place, nor held any longer.
+    #[tokio::test]
+    async fn a_tail_written_over_that_cannot_be_read_says_so() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let thread = nth(1);
+        let tail = held(&tails, &thread).await;
+        hub.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        hub.write_over(&thread);
+        let newcomer = line(1, &thread);
+        assert!(put_on(&tail, &newcomer).await.is_err());
+        assert!(texts(&tail).is_empty() && sent(&newcomer).await.is_none());
+        hub.fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        soon("the next try", || tail.whole()).await;
+        put_on(&tail, &newcomer).await.unwrap();
+        assert_eq!(sent(&newcomer).await.unwrap(), ["redacted", "redacted"]);
+    }
+
+    /// A listener let go for want of room hears of no rewrite, but the count
+    /// tells of it: before the feed listens again, and as it does.
+    #[tokio::test]
+    async fn a_rewrite_between_two_listenings_is_not_missed() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        let thread = nth(1);
+        let tail = held(&tails, &thread).await;
+        hub.let_go(&thread);
+        soon("the end of its listening", || hub.rewrites.lock().unwrap().contains_key(&thread) && !hub.heard(&thread)).await;
+        tokio::time::sleep(LISTEN_AGAIN / 4).await;
+        assert!(tail.whole(), "a tail with no listener for a moment is served still");
+        hub.write_over(&thread);
+        assert!(!tail.whole());
+        let newcomer = line(1, &thread);
+        put_on(&tail, &newcomer).await.unwrap();
+        assert_eq!(sent(&newcomer).await.unwrap(), ["redacted", "redacted"]);
+    }
+
+    #[tokio::test]
+    async fn a_tail_too_large_to_be_idle_takes_no_others_place() {
+        let (hub, tails) = tails_of(100, 4_000);
+        let healthy = vec![nth(1), nth(2), nth(3)];
+        for thread in &healthy {
+            held(&tails, thread).await;
+            tails.release(thread);
+        }
+        // Let go of when it is too large already, and one that grows so.
+        let tail = held(&tails, &nth(4)).await;
+        let last = hub.say(&nth(4), 9_000);
         soon("the piece", || tail.holds().1 == last).await;
-        tails.release(&open);
-        assert!(tails.get(&open).is_none(), "a tail written over was kept");
+        tails.release(&nth(4));
+        assert_eq!(tails.idle(), healthy);
+        held(&tails, &nth(5)).await;
+        tails.release(&nth(5));
+        hub.say(&nth(5), 9_000);
+        soon("its end", || tails.get(&nth(5)).is_none()).await;
+        assert_eq!(tails.idle(), healthy);
+        assert_counted(&tails);
+    }
+
+    /// A feed let go of without being stopped leaves no task listening.
+    #[tokio::test]
+    async fn a_held_tail_ends_with_its_feed() {
+        let (hub, tails) = tails_of(4, 1 << 20);
+        held(&tails, &nth(1)).await;
+        drop(tails);
+        hub.let_go(&nth(1));
+        tokio::time::sleep(LISTEN_AGAIN * 2).await;
+        assert!(!hub.heard(&nth(1)), "it listened again");
     }
 
     #[tokio::test]

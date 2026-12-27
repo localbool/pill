@@ -311,6 +311,61 @@ async fn a_thread_gone_back_to_opens_with_no_read_and_one_archived_is_not_kept()
     hub.stop();
 }
 
+/// Pieces written over in the hub's store reach no client as they were from
+/// the moment that is done, whether another client has the thread on screen,
+/// it is warm, or it is kept for whoever comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pieces_written_over_are_sent_to_no_one_as_they_were() {
+    // One warm thread, the project's Hive: the others are held only while on
+    // screen.
+    let hub = Hub::start(Config { warmth: Warmth { most: 1, ..Warmth::default() }, ..quick() }).await;
+    let project = hub.record.project("A launch");
+    let (warm, open, left) = (hub.record.hive(&project, "Warm"), hub.record.thread(None, "On screen"), hub.record.thread(None, "Gone back to"));
+    for thread in [&warm, &open, &left] {
+        hub.store.fill(thread, 40, 10);
+    }
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, hello("owner")).await;
+    client.catch_up().await;
+    client.reach_piece(&warm, 40).await;
+    for thread in [&open, &left] {
+        client.open(thread, 0).await;
+        client.reach_piece(thread, 40).await;
+    }
+    client.close(&left).await;
+    client.settle().await;
+    assert_eq!((client.warm.clone(), hub.feed.stats().tails_idle), (vec![warm.clone()], 1));
+
+    for round in 0..10 {
+        let words = format!("[redacted {round}] ");
+        hub.store.write_over(&warm, &words);
+        let mut other = Client::dial(hub.addr, hello("owner")).await;
+        other.catch_up().await;
+        for thread in [&open, &left] {
+            hub.store.write_over(thread, &words);
+            other.open(thread, 0).await;
+        }
+        for thread in [&warm, &open, &left] {
+            other.reach_piece(thread, 40).await;
+            assert_eq!(other.tail(thread).text(), words.repeat(40), "{thread} came as it was");
+            assert_run(&other, &hub, thread);
+        }
+    }
+
+    // The client that had them all along goes on with what comes next, and
+    // is sent nothing twice.
+    client.open(&left, 40).await;
+    for thread in [&warm, &open, &left] {
+        hub.store.fill(thread, 5, 10);
+        client.reach_piece(thread, 45).await;
+        let tail = client.tail(thread);
+        assert!(client.broken.is_empty() && tail.whole(), "{:?}", client.broken);
+        assert_eq!((tail.last, tail.holes, tail.repeats), (45, 0, 0));
+        assert!(tail.text().ends_with("w41 w42 w43 w44 w45 "));
+    }
+    hub.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_closed_and_opened_again_at_once_is_sent_nothing_twice() {
     let hub = Hub::start(cold()).await;

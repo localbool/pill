@@ -2509,42 +2509,45 @@ async fn handle(
             locked(&inner.opened).note(&conn.member, &open.thread, Instant::now());
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move {
-                match tail.ready(READ_WITHIN).await {
+                let put_on = loop {
+                    if let Err(reason) = tail.ready(READ_WITHIN).await {
+                        break Err(reason);
+                    }
                     // The tail the client's interest is in now: one let go
-                    // and taken up again meanwhile is another.
-                    Ok(()) => {
-                        if inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail)) {
-                            tail.attach(&conn, open.have, opening);
-                        }
+                    // and taken up again meanwhile is another. One written
+                    // over since it was ready is waited for again.
+                    let mine = inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail));
+                    if !mine || tail.attach(&conn, open.have, opening) {
+                        break Ok(());
                     }
-                    Err(reason) => {
-                        // It could not be put on screen, and is no longer
-                        // wanted there: the client asks again when it
-                        // likes.
-                        let let_go = {
-                            let mut state = conn.lock();
-                            let mine = state.threads.get(&open.thread).is_some_and(|cursor| cursor.opening == opening);
-                            let mut let_go = false;
-                            if mine {
-                                if let Some(cursor) = state.threads.get_mut(&open.thread) {
-                                    cursor.wanted = false;
-                                    let_go = !cursor.warm;
-                                }
-                                if let_go {
-                                    state.leave(&open.thread);
-                                }
+                };
+                if let Err(reason) = put_on {
+                    // It could not be put on screen, and is no longer
+                    // wanted there: the client asks again when it
+                    // likes.
+                    let let_go = {
+                        let mut state = conn.lock();
+                        let mine = state.threads.get(&open.thread).is_some_and(|cursor| cursor.opening == opening);
+                        let mut let_go = false;
+                        if mine {
+                            if let Some(cursor) = state.threads.get_mut(&open.thread) {
+                                cursor.wanted = false;
+                                let_go = !cursor.warm;
                             }
-                            let_go
-                        };
-                        if let_go {
-                            inner.release(&open.thread);
+                            if let_go {
+                                state.leave(&open.thread);
+                            }
                         }
-                        conn.push_kept(inner.frame(&FeedFrame::Failed(Failed {
-                            req: 0,
-                            thread: Some(open.thread),
-                            reason,
-                        })));
+                        let_go
+                    };
+                    if let_go {
+                        inner.release(&open.thread);
                     }
+                    conn.push_kept(inner.frame(&FeedFrame::Failed(Failed {
+                        req: 0,
+                        thread: Some(open.thread),
+                        reason,
+                    })));
                 }
             });
         }
@@ -4051,7 +4054,7 @@ mod picture_tests {
             Box::pin(async { Ok(None) })
         }
         fn live(&self, _: &ThreadId) -> crate::needs::Listening {
-            crate::needs::Listening { last: 0, pieces: mpsc::channel(1).1 }
+            crate::needs::Listening { last: 0, pieces: mpsc::channel(1).1, rewrites: Default::default() }
         }
     }
     impl crate::needs::Devices for Nothing {

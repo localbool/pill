@@ -667,12 +667,16 @@ pub struct ThreadPieces {
 impl ThreadPieces {
     /// Reads the disk off the async threads. A piece that was taken and is
     /// not yet written is waited for first, so a read holds every piece of
-    /// the thread the hub has taken.
-    async fn read<T: Send + 'static>(
+    /// the thread the hub has taken. A thread that was dropped has none,
+    /// though the disk may hold some until the next write.
+    async fn read<T: Default + Send + 'static>(
         &self,
         thread: &ThreadId,
         read: impl FnOnce(&Transcripts) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
+        if self.transcripts.is_forgotten(thread) {
+            return Ok(T::default());
+        }
         if self.transcripts.unwritten(thread) {
             self.transcripts.flush().await;
         }
@@ -709,8 +713,7 @@ impl Pieces for ThreadPieces {
     }
 
     fn live(&self, thread: &ThreadId) -> Listening {
-        let (last, pieces) = self.transcripts.listen(thread, self.room);
-        Listening { last, pieces }
+        self.transcripts.listen(thread, self.room)
     }
 
     /// The newest channel send of the thread, read for no longer than
