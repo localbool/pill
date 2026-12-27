@@ -635,6 +635,10 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     "it exited 141",
     "it exited 143",
     "it was ended by a signal",
+    // One its plugin stopped past its time (`crate::sandbox_bin`): its
+    // words, and its exit where they are not said.
+    "the command ran past",
+    "it exited 124",
 ];
 
 /// HTTP statuses of a sandbox start that failed for now, as words of their
@@ -3717,6 +3721,26 @@ mod tests {
         for said in ["it exited 1", "it exited 127", "it exited 134", "it exited 139"] {
             let why = unsent(said);
             assert!(!is_transient_sandbox_start_error(&why), "never for now: {why}");
+        }
+    }
+
+    /// #itm_01MAWPV6W2RY5YNEKKRMWQNX76: a push of pill-node whose `exec` its
+    /// plugin stopped past its time (124: a slow host as a release rolled
+    /// out) failed only for now: its turn parks and is tried again. A
+    /// refusal for good beside it still wins.
+    #[test]
+    fn a_push_of_pill_node_stopped_past_its_time_passes() {
+        for said in ["pill-sandbox-home: the command ran past 57 s and was stopped (it exited 124)", "pill-sandbox-home: the command ran past 57 s and was stopped", "it exited 124"] {
+            let part = format!("part 2 of 26 could not be sent: {said}");
+            let unsent = format!("the sandbox server could not be started in Proxmox Threads 1's sandbox: pill-node 1.0.2-redpill.5 could not be sent into the sandbox in place of its 1.0.2-redpill.4: pill-node could not be put into Proxmox Threads 1's sandbox (release 1.0.2-redpill.5): {part}");
+            for why in [part, unsent] {
+                assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+                assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
+                let refused = format!("{why}; auth: exec: 401 unauthorized");
+                assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+                assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
+            }
         }
     }
 

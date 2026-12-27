@@ -1337,6 +1337,9 @@ const PROVIDER_PASSING: &[&str] = &[
     "answered 429",
     "too busy",
     "unavailable",
+    // An `exec` its plugin stopped past its time ([`crate::sandbox_bin`]).
+    "the command ran past",
+    "it exited 124",
 ];
 
 /// Whether a provider's call failed for now (slow, busy, or not reached),
@@ -8374,10 +8377,12 @@ pub(crate) mod tests {
             "status: read tcp: ECONNRESET",
             "status: the API answered 503",
             "Mock Cloud's sandbox did not run within 300 s (last status error: status: connection refused)",
+            "part 2 of 26 could not be sent: pill-sandbox-home: the command ran past 57 s and was stopped (it exited 124)",
+            "it exited 124",
         ] {
             assert!(is_transient_provider_error(why), "{why}");
         }
-        for why in ["status: unauthorized: the service is unavailable to this key", "status: not_found", "create: invalid_input: timeout", "Mock Cloud's sandbox did not run within 300 s", "Mock Cloud lost the sandbox before it ran", "status: its disk would not mount", ""] {
+        for why in ["status: unauthorized: the service is unavailable to this key", "status: not_found", "create: invalid_input: timeout", "unauthorized: the command ran past 57 s and was stopped (it exited 124)", "it exited 1", "Mock Cloud's sandbox did not run within 300 s", "Mock Cloud lost the sandbox before it ran", "status: its disk would not mount", ""] {
             assert!(!is_transient_provider_error(why), "{why}");
         }
         assert!(may_serve_meanwhile("pill-node 1.0.1-redpill.3 (engine x)") && may_serve_meanwhile("0.0.1"));

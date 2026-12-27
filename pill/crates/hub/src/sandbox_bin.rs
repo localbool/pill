@@ -1599,6 +1599,10 @@ fn is_signal_interrupted(code: Option<i32>) -> bool {
     matches!(code, None | Some(129 | 130 | 137 | 141 | 143))
 }
 
+/// The exit of a plugin's `exec` it stopped past its time, as `timeout(1)`
+/// says it.
+const TIMED_OUT_EXIT: i32 = 124;
+
 /// A plugin's error codes that say a failure on the way that may pass.
 /// Any other (`unauthorized`, `payment_required`, `not_found`,
 /// `invalid_input`, `bad_args`, `unsupported`, `no_credential`,
@@ -1617,8 +1621,9 @@ pub fn transient_code(code: &str) -> bool {
     status.len() == 3 && status.starts_with('5') && status[1..].chars().all(|c| c.is_ascii_digit() || c == 'x')
 }
 
-/// Words that are plainly a transport's, whoever said them.
-const TRANSPORT_WORDS: &[&str] = &["timed out", "timeout", "connection refused", "connection reset", "broken pipe", "unexpected eof", "dial tcp", "network is unreachable", "no route to host", "bad gateway", "service unavailable", "gateway timeout"];
+/// Words that are plainly a transport's, whoever said them (`the command
+/// ran past <n> s and was stopped`: a plugin's, of an `exec` out of time).
+const TRANSPORT_WORDS: &[&str] = &["timed out", "timeout", "the command ran past", "connection refused", "connection reset", "broken pipe", "unexpected eof", "dial tcp", "network is unreachable", "no route to host", "bad gateway", "service unavailable", "gateway timeout"];
 
 fn says_transport(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
@@ -1636,9 +1641,10 @@ enum Step {
 /// What a script's failure (exit `code`, its stdout and stderr) is: the
 /// plugin's own JSON error, a transport's; else the sandbox's own word (a
 /// program not found, 127, or [`FINISH`]'s refusals, 3 to 5), its own;
-/// else cut off by a signal ([`is_signal_interrupted`]), a transport's, its
-/// exit always said ([`exit_said`]); else plainly a transport's words, a
-/// transport's; else its own.
+/// else cut off by a signal ([`is_signal_interrupted`]) or stopped past its
+/// time ([`TIMED_OUT_EXIT`]), a transport's, its exit always said
+/// ([`exit_said`]); else plainly a transport's words, a transport's; else
+/// its own.
 fn classify(step: Step, code: Option<i32>, out: &str, err: &str) -> EnsureError {
     let message = exec_failed(code, out, err);
     if let Some((plugin, _)) = plugin_error(out) {
@@ -1647,7 +1653,7 @@ fn classify(step: Step, code: Option<i32>, out: &str, err: &str) -> EnsureError 
         return EnsureError::transport(plugin, transient, message);
     }
     let guests_word = code == Some(127) || (step == Step::Finish && matches!(code, Some(3..=5)));
-    if !guests_word && is_signal_interrupted(code) {
+    if !guests_word && (is_signal_interrupted(code) || code == Some(TIMED_OUT_EXIT)) {
         let exit = exit_said(code);
         let message = if message.contains(&exit) { message } else { format!("{message} ({exit})") };
         return EnsureError::transport(None, true, message);
@@ -2832,6 +2838,9 @@ mod tests {
         RanThen(Box<Fault>),
     }
 
+    /// What a plugin says on stderr of an `exec` it stopped past its time.
+    const RAN_PAST: &str = "pill-sandbox-home: the command ran past 57 s and was stopped";
+
     fn network(message: &'static str) -> Fault {
         Fault::Plugin { code: "network", message, exit: 1, stderr: "" }
     }
@@ -2932,6 +2941,8 @@ mod tests {
             ("finish, its answer lost", vec![("finish", Fault::RanThen(Box::new(Fault::Unreached("connection reset"))))], vec![("finish", 2)]),
             ("a part cut by a signal", vec![("stage 1", Fault::HalfThen(Box::new(Fault::Ended(Some(143), "")))), ("stage 1", Fault::Ended(None, "Terminated"))], vec![("stage 0", 1), ("stage 1", 3), ("stage 2", 1)]),
             ("finish, cut by a signal", vec![("finish", Fault::Ended(None, "")), ("finish", Fault::Ended(Some(137), "Killed"))], vec![("stage 0", 1), ("finish", 3)]),
+            ("a part out of time", vec![("stage 1", Fault::HalfThen(Box::new(Fault::Ended(Some(124), RAN_PAST)))), ("stage 1", Fault::Ended(Some(124), ""))], vec![("stage 0", 1), ("stage 1", 3), ("stage 2", 1)]),
+            ("finish, out of time once run", vec![("finish", Fault::RanThen(Box::new(Fault::Ended(Some(124), RAN_PAST))))], vec![("stage 0", 1), ("finish", 2)]),
             ("finish, unreached", vec![("finish", Fault::Unreached("dial tcp: i/o timeout"))], vec![("finish", 2)]),
         ];
         for (case, faults, runs) in cases {
@@ -3080,9 +3091,43 @@ mod tests {
         }
     }
 
-    /// A part cut by a signal at every try fails the push on the way, tried
-    /// three times in all and said with its exit; one that crashed is the
-    /// sandbox's own, never tried again.
+    /// An `exec` its plugin stopped past its time (124, or its words on
+    /// another exit) failed on the way at every step, its exit said whatever
+    /// else was; the plugin's own error comes first, and a program not found
+    /// and `FINISH`'s refusals stay the sandbox's own whatever they say.
+    #[test]
+    fn a_script_stopped_past_its_time_failed_on_the_way() {
+        let exit = "it exited 124";
+        for step in [Step::Probe, Step::Stage, Step::Finish] {
+            for (out, err, said) in [("", "", exit.to_owned()), ("", RAN_PAST, format!("{RAN_PAST} ({exit})")), ("", "stopped", format!("stopped ({exit})")), ("half an answer\n", "", format!("half an answer ({exit})")), ("", exit, exit.to_owned())] {
+                let e = classify(step, Some(TIMED_OUT_EXIT), out, err);
+                assert_eq!((e.kind, e.code.as_deref(), e.transient), (EnsureErrorKind::Transport, None, true), "{step:?} {out:?} {err:?}");
+                assert!(e.is_transport() && e.retryable() && !e.is_refusal(), "{e}");
+                assert_eq!(e.message, said, "{step:?} {out:?} {err:?}");
+                assert!(crate::runner::sandbox_says_transient(&e.message.to_lowercase()), "a turn waits it out: {e}");
+            }
+            // Said past what is shown: its exit all the same.
+            let e = classify(step, Some(TIMED_OUT_EXIT), "", &"x".repeat(1_000));
+            assert!(e.message.ends_with("(it exited 124)"), "{e}");
+            // The plugin's own error first, whatever the exit.
+            let e = classify(step, Some(TIMED_OUT_EXIT), r#"{"error":{"code":"unauthorized","message":"m"}}"#, "");
+            assert_eq!((e.kind, e.code.as_deref(), e.transient), (EnsureErrorKind::Transport, Some("unauthorized"), false), "{step:?}");
+            // Its words alone, on another exit.
+            let e = classify(step, Some(1), "", RAN_PAST);
+            assert_eq!((e.kind, e.transient, e.message.as_str()), (EnsureErrorKind::Transport, true, RAN_PAST), "{step:?}");
+            // A program not found is the sandbox's own.
+            let e = classify(step, Some(127), "", RAN_PAST);
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{step:?}");
+        }
+        for code in 3..=5 {
+            let e = classify(Step::Finish, Some(code), "", RAN_PAST);
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{code}");
+        }
+    }
+
+    /// A part cut by a signal, or stopped past its time, at every try fails
+    /// the push on the way, tried three times in all and said with its exit;
+    /// one that crashed is the sandbox's own, never tried again.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_part_cut_by_a_signal_every_time_fails_on_the_way() {
@@ -3094,7 +3139,11 @@ mod tests {
         let data = dir.join("hub");
         let bin = dir.join("pill-node-src");
         fake_node(&bin, true, 60_000);
-        for (at, code, stderr, said) in [("143", Some(143), "", "part 2 of 3 could not be sent: it exited 143"), ("signal", None, "Terminated", "part 2 of 3 could not be sent: Terminated (it was ended by a signal)")] {
+        for (at, code, stderr, said) in [
+            ("143", Some(143), "", "part 2 of 3 could not be sent: it exited 143"),
+            ("signal", None, "Terminated", "part 2 of 3 could not be sent: Terminated (it was ended by a signal)"),
+            ("124", Some(124), RAN_PAST, "part 2 of 3 could not be sent: pill-sandbox-home: the command ran past 57 s and was stopped (it exited 124)"),
+        ] {
             let cut = Fault::Ended(code, stderr);
             let flaky = Flaky::new(&dir.join(at), &[("stage 1", cut.clone()), ("stage 1", cut.clone()), ("stage 1", cut)]);
             let why = push_parts(&flaky, &data, &bin, 25_000).await.unwrap_err();
@@ -3490,6 +3539,14 @@ mod tests {
         let unauthorized = EnsureError::transport(Some("unauthorized".into()), false, "the key was refused".into());
         let nothing = EnsureError::unavailable("this hub has no pill-node to send".into());
         let refused = EnsureError::guest("the pill-node sent does not run here".into());
+        // An `exec` stopped past its time counts.
+        let ran_past = classify(Step::Stage, Some(TIMED_OUT_EXIT), "", RAN_PAST);
+        let c = provider_id(3);
+        for _ in 0..2 {
+            limiter.acquire(&c).await.expect("not yet two in a row").settle(Some(&ran_past));
+        }
+        let open = limiter.acquire(&c).await.err().expect("two in a row");
+        assert!(open.code.as_deref() == Some("circuit_open") && open.message.contains("(it exited 124)"), "{open}");
         for error in [&unauthorized, &nothing, &unauthorized, &nothing] {
             limiter.acquire(&a).await.unwrap().settle(Some(error));
         }
@@ -4069,8 +4126,8 @@ mod tests {
         let why = push_or_fall_back(&exec, None, PushTurn::Wait.into(), &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, Some(move |_: Arch| async move { Ok::<_, String>(b2) })).await.unwrap_err();
         assert!(why.message.contains("nor could the hub's own"), "{why}");
 
-        // A failure on the way (unreached, or cut by a signal): never
-        // fallen back on, said as it is.
+        // A failure on the way (unreached, cut by a signal, or stopped past
+        // its time): never fallen back on, said as it is.
         struct Cut(Result<(Option<i32>, String, String), String>);
         impl Exec for Cut {
             async fn run(&self, script: &str, _: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
@@ -4081,7 +4138,14 @@ mod tests {
             }
         }
         let ended = |code: Option<i32>| Ok((code, String::new(), String::new()));
-        for (cut, said) in [(Err("connection reset by peer".to_owned()), "connection reset by peer"), (ended(Some(143)), "it exited 143"), (ended(None), "it was ended by a signal")] {
+        let ran_past = Ok((Some(124), String::new(), RAN_PAST.to_owned()));
+        for (cut, said) in [
+            (Err("connection reset by peer".to_owned()), "connection reset by peer"),
+            (ended(Some(143)), "it exited 143"),
+            (ended(None), "it was ended by a signal"),
+            (ended(Some(124)), "it exited 124"),
+            (ran_past, "the command ran past 57 s and was stopped (it exited 124)"),
+        ] {
             let n = newer.clone();
             let asked = std::sync::atomic::AtomicBool::new(false);
             let fall_back = |_: Arch| {
