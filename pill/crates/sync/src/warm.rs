@@ -267,10 +267,12 @@ mod tests {
         ThreadId::from_ulid(ulid::Ulid::from_parts(n, 1))
     }
 
-    /// A copy with these threads: each its number, its project, its state,
-    /// when it last did something, and whether an agent began it (a
-    /// member's in a project is a discussion).
-    fn copy_of(threads: &[(u64, Option<&ProjectId>, &str, Option<i64>, bool)]) -> Mirror {
+    /// A thread: its number, its project, its state, when it last did
+    /// something, and whether an agent began it (a member's in a project is
+    /// a discussion).
+    type Made<'a> = (u64, Option<&'a ProjectId>, &'a str, Option<i64>, bool);
+
+    fn copy_of(threads: &[Made<'_>]) -> Mirror {
         let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let rows = threads
             .iter()
