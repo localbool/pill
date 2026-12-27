@@ -1,5 +1,5 @@
 // How a typed word finds a setting: where a word starts ("voice" finds "Brand voice", not "Invoice check"), anywhere in a
-// script written without spaces, and every word typed must be found; and which of General's rows are drawn. What each
+// script written without spaces, and every word typed must be found; and which of General's and Agents' rows are drawn. What each
 // page and tab finds, with the bundled integrations among them, is `findSettings.ts`: too heavy for the fields that only
 // match words (`Form.tsx`, the first screen's). No page here, so the unit tests read it.
 
@@ -24,14 +24,20 @@ export interface PageFind extends Partial<Pick<AdvancedFind, "adv" | "or">> {
 export function generalDrawn(list: Row[]) {
   return {
     yourName: named(list, "Your name"),
-    approvals: named(list, "Approvals"),
     // Filed under the Assistant by the hub (`settings.rs`), drawn in General (section 7.12).
     mergeDrafts: named(list, "Merge drafts to one person"),
-    autoSettle: named(list, "Auto-settle"),
-    autoCompactIdle: named(list, "Auto-compact idle threads"),
     timeZone: named(list, "Time zone"),
     // A hub from before the assistant's picture (Wave 1) cannot keep one: no row, no find.
     assistantPicture: named(list, "Assistant's picture"),
+  };
+}
+
+/** Which of Agents' rows the page draws, as `generalDrawn` says General's. */
+export function agentsDrawn(list: Row[]) {
+  return {
+    approvals: named(list, "Approvals"),
+    autoSettle: named(list, "Auto-settle"),
+    autoCompactIdle: named(list, "Auto-compact idle threads"),
   };
 }
 

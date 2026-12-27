@@ -268,7 +268,7 @@ async function rowsSettled(app, quiet = 800, most = 15_000) {
 }
 
 /** A page opened in a mode (a reload), measured only once its rows stand still: General's synced rows (Your name,
- *  Approvals, Merge drafts, Auto-settle, Time zone) come in after its title, so a fixed wait can measure the page
+ *  Merge drafts, Time zone) come in after its title, so a fixed wait can measure the page
  *  before them; a page with no Settings rows stands still at once (after `quiet`). */
 async function open(app, mode, hash, ready) {
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}${hash}` });
@@ -286,10 +286,10 @@ const PAGES = (project) => [
 
 // ------------------------------------------------------------ General on a cold load: drawn whole, never moved
 
-/** Read from the document's start on a load of General: every frame from the first that draws a row of its page to
+/** Read from the document's start on a load of General (or Agents): every frame from the first that draws a row of its page to
  *  1500 ms after it, each row by its name (and which of that name it is) and where its top stands. */
 const SAMPLER = `(() => {
-  if (!location.hash.startsWith('#/settings/general')) return;
+  if (!/^#\\/settings\\/(general|agents)/.test(location.hash)) return;
   const got = (window.__genShift = { frames: [], first: null, done: false });
   const tick = () => {
     const rows = [...document.querySelectorAll('.main .us-page .us-rows > li > .us-row')].filter((e) => e.getClientRects().length);
@@ -306,15 +306,15 @@ const SAMPLER = `(() => {
 })()`;
 
 /** General's synced rows: each must be on the page's first frame of rows, not brought in under the pointer later. */
-const SYNCED = ["Your name", "Assistant name", "Approvals", "Merge drafts", "Auto-settle", "Time zone", "Days begin in", "Setup guide"];
+const SYNCED = ["Your name", "Assistant name", "Merge drafts", "Time zone", "Days begin in", "Setup guide"];
 
-/** Loads General cold (a new document) and reads its frames: what the first drew, and the most any row moved after.
+/** Loads General (or `area`) cold (a new document) and reads its frames: what the first drew, and the most any row moved after.
  *  `before`: a script of the test's own, run in the new document before the app's. */
-async function coldGeneral(app, mode, before = "") {
+async function coldGeneral(app, mode, before = "", area = "general") {
   const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${before}\n${SAMPLER}` });
   try {
     // An address of its own each time, so it is a new document (a load), never a move within the one open.
-    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}&cold=${Date.now()}#/settings/general` });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}&cold=${Date.now()}#/settings/${area}` });
     await app.until(`document.documentElement.dataset.mode === ${J(mode)} && window.__genShift?.done === true`, 30_000);
   } finally {
     await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
@@ -358,6 +358,52 @@ for (const [hub, features] of [["the mode's own row", "-appearance_customization
       await app.close();
     }
   });
+
+test("Agents on a cold load (Paper, then Ink; the desktop and the phone): every row is on the first frame of rows, and none moves after it; its flat bars, past the limit too, while the hub's list of settings is not in", async (t) => {
+  const was = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "redpill" });
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal }).finally(() => {
+    if (was === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = was;
+  });
+  try {
+    await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
+    const bad = [];
+    const check = async (at, mode) => {
+      const g = await coldGeneral(app, mode, "", "agents");
+      if (J(g.first) !== J(["Approvals", "Auto-settle", "Advanced"])) bad.push(`${at} the first frame of rows: ${J(g.first)}`);
+      if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
+    };
+    for (const mode of ["paper", "ink"]) await check(`[1440 ${mode}]`, mode);
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    for (const mode of ["paper", "ink"]) await check(`[390 ${mode}]`, mode);
+    assert.deepEqual(bad, [], bad.join("\n"));
+
+    // The list never answered, as with a hub that cannot be reached: past the page's limit its bars, never a bare title.
+    const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const post = Worker.prototype.postMessage, held = [];
+      window.__letSettings = () => { for (const [w, a] of held.splice(0)) post.apply(w, a); return true; };
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m && m.op === 'get' && m.ask && m.ask.what === 'settings') return void held.push([this, [m, ...rest]]);
+        return post.call(this, m, ...rest);
+      };
+    })()` });
+    try {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=ink&held=1#/settings/agents` });
+      const bars = `!!document.querySelector('.main .us-page .us-gen-wait .u-sk')`;
+      await app.until(`location.search.includes('held=1') && ${usTitle} === 'Agents' && ${bars}`, 30_000);
+      await wait(3_500);
+      assert.deepEqual(await app.run(`[${bars}, document.querySelectorAll('.main .us-page .us-row').length]`), [true, 0], "past the limit: the bars, no row");
+      await app.run(`window.__letSettings()`);
+      await app.until(`!${bars} && document.querySelectorAll('.main .us-page .us-row').length === 3`, 10_000);
+    } finally {
+      await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
+  } finally {
+    await app.close();
+  }
+});
 
 /** Run in a new document before the app: a wait as long as General's own limit (`GENERAL_WAIT_MS`) never ends. What
  *  General draws is then its gate's answer alone, however slow this machine: never the limit's, run out before the test
@@ -912,6 +958,7 @@ test("the Settings inventory on the desktop (1440x900, Ink and Paper): no line a
     const routes = [
       ["General", "general"],
       ["Notifications", "notifications"],
+      ["Agents", "agents"],
       ["Models", "models"],
       [`Models > ${harness}`, `models/${harness}`],
       ["Skills", "skills", ".us-col .us-rows :is(button.us-row, .us-row-go)"],
@@ -979,7 +1026,7 @@ test("a long choice that cannot be pressed keeps its tone under the pointer; a p
   assert.match(ends, /\.us-row\.us-long:not\(:disabled, \[aria-disabled="true"\]\):hover > \.us-row-e \{\s*background: var\(--u-control\);/);
   assert.doesNotMatch(ends, /\.us-long:hover/);
   const phone = code(source("design/settings-surfaces.css"));
-  assert.match(phone, /@media \(hover: hover\) \{\s*html\[data-u-at="phone"\] \.pjp \.pjs2 > button\.pjr:not\(:disabled\):hover \{\s*background: color-mix\(in srgb, var\(--u-text\) 4%, var\(--u-panel\)\);/);
+  assert.match(phone, /@media \(hover: hover\) \{\s*html\[data-u-at="phone"\] \.pjp :is\(\.pjs2, \.adv\) > button\.pjr:not\(:disabled\):hover \{\s*background: color-mix\(in srgb, var\(--u-text\) 4%, var\(--u-panel\)\);/);
 });
 
 /** Every surface of the phone's Settings that stands on another one, and the outermost ones' edges. */

@@ -1,13 +1,13 @@
 // What Settings search finds (Settings.tsx's search box): each tab's own words beside the settings the record's
 // list draws there, and what each area of the ledger lists for itself beside the rows it draws (`index()` in its own
-// file: `generalIndex`, `memoryIndex`; UNIFIED_SPEC 7.12, "Search"), so the two change together. It carries the bundled
+// file: `generalIndex`, `agentsIndex`, `memoryIndex`; UNIFIED_SPEC 7.12, "Search"), so the two change together. It carries the bundled
 // catalog, so nothing on the first screen's path imports it. No page here, so the unit tests read it.
 
 import type { Row } from "@pill/sync";
 import { PROJECT_TABS, SYSTEM_TABS } from "./tabs";
-import { generalDrawn, wordsFound } from "./find";
+import { agentsDrawn, generalDrawn, wordsFound } from "./find";
 import type { PageFind } from "./find";
-import { CHECK_IN_ADVANCED_FINDS, GENERAL_ADVANCED_FINDS, REVIEW_ADVANCED_FINDS } from "./advancedWords";
+import { AGENTS_ADVANCED_FINDS, CHECK_IN_ADVANCED_FINDS, REVIEW_ADVANCED_FINDS } from "./advancedWords";
 import { CATEGORIES, buildCatalog, withoutStaged } from "./integrations/catalog";
 import { BUNDLED_MANIFESTS } from "./integrations/roster.gen";
 
@@ -52,22 +52,18 @@ export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Conta
  * General's own finds, from the whole record: only the rows the page draws, by their names on the page. `signOutHere`:
  * whether General draws "Disconnect & sign out this device" here (`offersSignOutHere`: never in the desktop app).
  * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
- * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `advanced`: whether the hub offers
- * the Advanced parts (`token_efficiency_settings_ui`). `appearance`: whether it draws the mode's row: not where the hub
- * has an Appearance area.
+ * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `appearance`: whether it draws the
+ * mode's row: not where the hub has an Appearance area.
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; advanced?: boolean; appearance?: boolean } = {}): PageFind[] {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean } = {}): PageFind[] {
   const d = generalDrawn(list);
   const out: PageFind[] = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
   out.push({ name: "Assistant name", words: "assistant name", path: [] });
   if (d.assistantPicture) out.push({ name: "Assistant picture", words: "assistant picture photo avatar profile image", path: [] });
-  if (d.approvals) out.push({ name: "Approvals", words: "approvals ask before commands accept everything", path: [] });
   if (d.mergeDrafts) out.push({ name: "Merge drafts", words: "merge drafts to send one ask", path: [] });
-  if (d.autoSettle) out.push({ name: "Auto-settle", words: "auto settle settled quiet", path: [] });
   if (d.timeZone) out.push({ name: "Time zone", words: "time zone timezone clock auto detect", path: [] });
   out.push({ name: "Days begin in", words: "days begin usage day zone", path: [] });
-  if (opts.advanced && d.autoCompactIdle) out.push(...GENERAL_ADVANCED_FINDS.map((f) => ({ ...f, path: [] })));
   out.push({ name: "Setup guide", words: "setup guide onboarding welcome tour get started", path: [] });
   if (opts.connected) out.push(opts.connected);
   if (opts.appearance !== false) out.push({ name: "Appearance", words: "appearance theme dark light mode", path: [] });
@@ -83,6 +79,17 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   out.push({ name: "Support", words: "support about", path: [] });
   out.push({ name: "Open Source Licenses", words: "open source licenses licences legal about fonts ofl sil apache gpl lgpl bsd copyright attribution credits third-party notices", path: ["licenses"] });
   if (opts.signOutHere !== false) out.push({ name: "Disconnect & sign out this device", words: "sign out disconnect log out this device", path: [] });
+  return out;
+}
+
+/** Agents' own finds: only the rows the page draws. `advanced`: whether the hub offers the Advanced parts
+ *  (`token_efficiency_settings_ui`). */
+export function agentsFinds(list: Row[], advanced: boolean): PageFind[] {
+  const d = agentsDrawn(list);
+  const out: PageFind[] = [];
+  if (d.approvals) out.push({ name: "Approvals", words: "approvals ask before commands accept everything", path: [] });
+  if (d.autoSettle) out.push({ name: "Auto-settle", words: "auto settle settled quiet", path: [] });
+  if (advanced && d.autoCompactIdle) out.push(...AGENTS_ADVANCED_FINDS.map((f) => ({ ...f, path: [] })));
   return out;
 }
 

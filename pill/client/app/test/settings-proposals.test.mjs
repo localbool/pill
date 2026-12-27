@@ -115,7 +115,9 @@ test("Approvals, Merge drafts, Time zone and Days begin in: a choice is kept by 
     await app.run(`(${pick}.click(), true)`);
     await app.until(`!document.querySelector('.us-checks') && ${row(name)}.querySelector('.us-row-v').textContent.trim().startsWith(${J(`${city} GMT`)}) && !${row(name)}.getAttribute('aria-busy')`, 10_000);
   };
+  await open("agents", "Agents");
   await choose("Approvals", "asks_first");
+  await open("general", "General");
   await choose("Merge drafts", "drafts_window");
   await chooseLong("Time zone", "Tokyo");
   await until(() => ws().timezone === "Asia/Tokyo", "the hub takes Time zone");
@@ -430,7 +432,7 @@ test("S7: a short choice says which is taken in Dark and Light, and stands as hi
       for (const b of pressed) assert.deepEqual([b.h, Math.round((b.top - seg.top) * 10) / 10], [pill - 4, 2], `${frame}: each choice 2 inside it`);
       if (FRAMES[frame][2]) assert.ok(pressed.every((b) => b.box >= 44), `${frame}: a finger's 44: ${J(pressed)}`);
       if (frame === "phone") continue;
-      const others = await app.run(`[${rowNamed("Approvals")}.querySelector('select'), ${rowNamed("Setup guide")}.querySelector('.u-btn'), ${rowNamed("Time zone")}.querySelector('.us-row-e'), ${rowNamed("Days begin in")}.querySelector('.us-row-e')].map((e) => ${PAINTED}(e).h)`);
+      const others = await app.run(`[${rowNamed("Merge drafts")}.querySelector('select'), ${rowNamed("Setup guide")}.querySelector('.u-btn'), ${rowNamed("Time zone")}.querySelector('.us-row-e'), ${rowNamed("Days begin in")}.querySelector('.us-row-e')].map((e) => ${PAINTED}(e).h)`);
       assert.deepEqual(others, [pill, pill, pill, pill], `${frame}: a list, a button and the two long choices`);
       const ends = await app.run(`['Your name', 'Assistant name', 'Time zone', 'Days begin in'].map((n) => [...document.querySelectorAll('.us-page .us-row')].find((r) => r.querySelector('.us-row-n')?.textContent.trim() === n).querySelector('.us-row-v').getBoundingClientRect().right).map(Math.round)`);
       assert.equal(new Set(ends).size, 1, `${frame}: every value ends on one line ${J(ends)}`);

@@ -59,7 +59,7 @@ test("Auto-settle's sheet: the title, Amount, Unit, the refusal and Save stand o
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     for (const size of SIZES) {
-      await open(app, size, "#/settings/general", `[...document.querySelectorAll('.us-page select')].some((s) => [...s.options].some((o) => o.value === 'custom'))`);
+      await open(app, size, "#/settings/agents", `[...document.querySelectorAll('.us-page select')].some((s) => [...s.options].some((o) => o.value === 'custom'))`);
       const set = (root, sel, value) =>
         app.run(`(() => { const s = [...document.querySelectorAll(${J(`${root} ${sel}`)})].find((e) => e.tagName !== 'SELECT' || [...e.options].some((o) => o.value === ${J(value)})); s.value = ${J(value)}; for (const e of ['input', 'change']) s.dispatchEvent(new Event(e, { bubbles: true })); return true; })()`);
       await set(".us-page", "select", "custom");

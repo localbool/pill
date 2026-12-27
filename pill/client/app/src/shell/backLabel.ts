@@ -63,6 +63,7 @@ const isId = (part: string): boolean => /^[a-z]{2,5}_[0-9A-Za-z]{6,}$/.test(part
 const AREA_NAMES: Readonly<Record<string, string>> = {
   general: "General",
   notifications: "Notifications",
+  agents: "Agents",
   models: "Models",
   skills: "Skills",
   integrations: "Integrations",

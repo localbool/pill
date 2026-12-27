@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ALIGNED, VALUES_CUT } from "./advanced-row-probe.mjs";
 import { openApp, ownThread } from "./browser.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -36,12 +37,12 @@ async function appOn(features, signal, opts = {}) {
 }
 /** Roles as it was, where a role's Advanced is in its Edit sheet (roles/Roles.tsx). The redesign's own: roles-page.test.mjs. */
 const ROLES_AS_WAS = "redpill,-roles_ux_v2";
-/** A row's control by the row's name: General's ledger and a project's alike. */
+/** A row's control by the row's name: Agents' ledger and a project's alike. */
 const rowOf = (name) => `[...document.querySelectorAll('.main .us-row, .main .pjr')].find((r) => (r.querySelector('.us-row-n') ?? r.querySelector('.pjr-n > span'))?.textContent.trim() === ${J(name)})`;
 const select = (name) => `${rowOf(name)}?.querySelector('select')`;
 const choose = (sel, value) => `(() => { const s = ${sel}; s.value = ${J(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`;
 /**
- * Whether the row takes a change: General's waits while its last one is out (`LChoice`, K21) and puts a pick made then
+ * Whether the row takes a change: Agents' waits while its last one is out (`LChoice`, K21) and puts a pick made then
  * back, and the hub's own rows show a change before its answer is back on the page.
  */
 const free = (name) => `!!${select(name)} && ${rowOf(name)}.getAttribute('aria-busy') !== 'true'`;
@@ -67,15 +68,15 @@ async function everyOption(app, name, read, field, map = Number) {
 }
 const same = (v) => v;
 
-test("General's Advanced: shut, then idle compaction, every option taken and what is not set never sent", { timeout: 240_000 }, async (t) => {
+test("Agents' Advanced: shut, then idle compaction, every option taken and what is not set never sent", { timeout: 240_000 }, async (t) => {
   const app = await appOn("redpill", t.signal);
   try {
     const ws = () => rows(app.hub, "workspace")[0]?.idle_compact ?? {};
-    await app.run(`location.hash = '#/settings/general'`);
-    await app.until(`!!${byId("gen-adv")}`, 20_000);
-    assert.equal(await app.run(`${byId("gen-adv")}.getAttribute('aria-expanded')`), "false", "shut");
+    await app.run(`location.hash = '#/settings/agents'`);
+    await app.until(`!!${byId("agt-adv")}`, 20_000);
+    assert.equal(await app.run(`${byId("agt-adv")}.getAttribute('aria-expanded')`), "false", "shut");
     assert.equal(await app.run(`!!${rowOf("Auto-compact idle threads")}`), false);
-    await app.run(press(byId("gen-adv")));
+    await app.run(press(byId("agt-adv")));
     await app.until(`!!${select("Auto-compact idle threads")}`);
     assert.deepEqual(await app.run(options(select("Auto-compact idle threads"))), ["Off", "Waiting only", "All"]);
     assert.equal(await app.run(`!!${rowOf("Minimum context")}`), false, "off: nothing under it");
@@ -334,11 +335,137 @@ test("a role's Advanced on a phone: a press brings both its fields into view ove
   }
 });
 
+test("the search finds what moved to Agents and lands on it, its Advanced part open; General lists none of it", { timeout: 120_000 }, async (t) => {
+  const app = await appOn("redpill", t.signal);
+  try {
+    const type = (q) => app.run(`(() => { const i = document.querySelector('.us-side input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(q)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    const groups = `[...document.querySelectorAll('.us-side .us-find .us-side-g')].map((g) => [g.querySelector('.us-side-h').textContent.trim(), [...g.querySelectorAll('.us-side-row')].map((b) => b.textContent.trim())])`;
+    for (const [q, name, landing] of [["approvals", "Approvals"], ["auto-settle", "Auto-settle"], ["auto-compact", "Auto-compact idle threads"], ["minimum context", "Minimum context", "Auto-compact idle threads"]]) {
+      // From General, whose list of settings is in once its rows are.
+      await app.run(`location.hash = '#/settings/general'`);
+      await app.until(`!!${rowOf("Merge drafts")}`, 20_000);
+      assert.equal(await app.run(`['Approvals', 'Auto-settle', 'Advanced'].some((n) => [...document.querySelectorAll('.main .us-row-n')].some((e) => e.textContent.trim() === n))`), false, "none of it on General");
+      await type(q);
+      const hit = `[...document.querySelectorAll('.us-side .us-find .us-side-row')].find((b) => b.textContent.trim() === ${J(name)})`;
+      await app.until(`!!${hit}`, 10_000);
+      const found = await app.run(groups);
+      assert.deepEqual(found.filter(([, names]) => names.includes(name)).map(([g]) => g), ["Agents"], `${q}: ${J(found)}`);
+      await app.run(press(hit));
+      await app.until(`location.hash === '#/settings/agents' && !!${rowOf(landing ?? name)}?.closest('li')?.hasAttribute('data-found')`, 10_000);
+      // One in the Advanced part takes the keyboard too.
+      if (q !== "approvals" && q !== "auto-settle") await app.until(`${byId("agt-adv")}.getAttribute('aria-expanded') === 'true' && ${rowOf(landing ?? name)}.contains(document.activeElement)`, 5_000);
+      else assert.equal(await app.run(`${byId("agt-adv")}.getAttribute('aria-expanded')`), "false", q);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+for (const d of [
+  { name: "a desktop", width: 1440, height: 900, finger: false },
+  { name: "a tablet", width: 834, height: 1194, finger: true },
+  { name: "a phone", width: 390, height: 844, finger: true },
+])
+  test(`${d.name}: Advanced stands as the rows round it do on Agents and a project's page, shut and open, left to right and right to left`, { timeout: 180_000 }, async (t) => {
+    const app = await appOn("redpill", t.signal, { hover: !d.finger, width: d.width, height: d.height });
+    try {
+      await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 2, mobile: d.width < 600 });
+      if (d.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const project = app.world.projects[0];
+      cmd(app.hub, "workspace.set_idle_compact", { mode: "waiting" });
+      cmd(app.hub, "wiki.review_schedule_set", { project, cadence: "every_day" });
+      const bad = [];
+      for (const dir of ["ltr", "rtl"])
+        for (const [hash, ids] of [["#/settings/agents", ["agt-adv"]], [`#/settings/projects/${project}`, ["pj-hc-adv", "pj-wr-adv"]]]) {
+          await app.run(`(document.documentElement.dir = ${J(dir)}, location.hash = '#/settings/skills', true)`);
+          await app.until(`!${byId(ids[0])}`, 10_000);
+          await app.run(`location.hash = ${J(hash)}`);
+          await app.until(ids.map((id) => `!!${byId(id)}`).join(" && "), 20_000);
+          for (const open of [false, true]) {
+            if (open) for (const id of ids) await app.run(press(byId(id)));
+            await new Promise((r) => setTimeout(r, 500));
+            assert.deepEqual(await app.run(ids.map((id) => `${byId(id)}.getAttribute('aria-expanded')`).join(",").replace(/^(.*)$/s, "[$1]")), ids.map(() => String(open)));
+            for (const w of await app.run(ALIGNED)) bad.push(`${dir} ${hash}: ${w}`);
+          }
+          assert.ok((await app.run(`document.documentElement.scrollWidth`)) <= d.width, `${hash} runs sideways`);
+        }
+      assert.deepEqual(bad, [], bad.join("\n"));
+      if (d.finger) return;
+      // Under a pointer, and from the keyboard: the fill every row has, 8 past the column's edges; the row itself still.
+      await app.run(`(document.documentElement.dir = 'ltr', true)`);
+      const row = byId("pj-wr-adv");
+      const at = await app.run(`(() => { ${row}.scrollIntoView({ block: 'center' }); const r = ${row}.getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()`);
+      const fill = `(() => { const s = getComputedStyle(${row}, '::before'), c = getComputedStyle(${row}), p = document.createElement('i'); p.style.background = 'var(--u-hover)'; ${row}.append(p); const want = getComputedStyle(p).backgroundColor; p.remove(); return { on: s.backgroundColor === want, inset: [s.top, s.right, s.left], radius: s.borderTopLeftRadius, own: c.backgroundColor }; })()`;
+      const FILLED = { on: true, inset: ["1px", "-8px", "-8px"], radius: "10px", own: "rgba(0, 0, 0, 0)" };
+      assert.equal((await app.run(fill)).on, false, "nothing at rest");
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+      await new Promise((r) => setTimeout(r, 500));
+      assert.deepEqual(await app.run(fill), FILLED);
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4 });
+      await app.run(`(${row}.focus({ focusVisible: true }), true)`);
+      await new Promise((r) => setTimeout(r, 500));
+      assert.deepEqual(await app.run(fill), FILLED);
+      // Windows' High Contrast paints no fill: a line inside the row says each there.
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+      const ring = `(() => { const s = getComputedStyle(${row}); return [s.outlineStyle, s.outlineWidth, s.outlineOffset]; })()`;
+      assert.deepEqual(await app.run(ring), ["solid", "2px", "-2px"], "the keyboard");
+      await app.run(`(${row}.blur(), true)`);
+      assert.equal((await app.run(ring))[0], "none");
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(await app.run(ring), ["solid", "1px", "-1px"], "the pointer");
+    } finally {
+      await app.close();
+    }
+  });
+
+test("a phone 360 wide: every option of every Advanced choice is said whole, and the rows still stand as they should", { timeout: 300_000 }, async (t) => {
+  const app = await appOn("redpill", t.signal, { hover: false, width: 360, height: 780 });
+  try {
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 2, mobile: true });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    const project = app.world.projects[0];
+    cmd(app.hub, "workspace.set_idle_compact", { mode: "waiting" });
+    cmd(app.hub, "wiki.review_schedule_set", { project, cadence: "every_day" });
+    const bad = [];
+    const said = new Set();
+    const look = async (at) => {
+      for (const w of [...(await app.run(VALUES_CUT)), ...(await app.run(ALIGNED))]) bad.push(`${at}: ${w}`);
+      if ((await app.run(`document.documentElement.scrollWidth`)) > 360) bad.push(`${at}: runs sideways`);
+    };
+    for (const [hash, ids, names] of [
+      ["#/settings/agents", ["agt-adv"], ["Auto-compact idle threads", "Time before cache expires", "Minimum context"]],
+      [`#/settings/projects/${project}`, ["pj-hc-adv", "pj-wr-adv"], ["Batch events for", "Pause after empty check-ins", "Wake idle threads for", "Refresh outdated pages", "Compact when over", "Fresh discussion over"]],
+    ]) {
+      await app.run(`location.hash = ${J(hash)}`);
+      await app.until(ids.map((id) => `!!${byId(id)}`).join(" && "), 20_000);
+      for (const id of ids) await app.run(press(byId(id)));
+      // Read once each arrow has turned over, never on its way.
+      await app.until(ids.map((id) => `${byId(id)}.getAttribute('aria-expanded') === 'true' && !${byId(id)}.getAnimations({ subtree: true }).length`).join(" && "), 5_000);
+      for (const name of names) {
+        await app.until(`!!${select(name)}`, 10_000);
+        // Off last: the rows under it go with it.
+        const all = await app.run(`[...${select(name)}.options].map((o) => [o.value, o.textContent.trim()])`);
+        for (const [value, words] of name === names[0] && ids[0] === "agt-adv" ? [...all.slice(1), all[1]] : all) {
+          await pick(app, name, value);
+          await app.until(`${select(name)}?.value === ${J(value)} && [...${rowOf(name)}.querySelectorAll('.us-pick-v, .sel-v')].some((e) => e.getClientRects().length && e.textContent.trim() === ${J(words)})`, 5_000);
+          said.add(words);
+          await look(`${name}, ${words}`);
+        }
+      }
+    }
+    for (const words of ["Waiting only", "All", "Their own work", "Same topic too", "At next review"]) assert.ok(said.has(words), words);
+    assert.deepEqual(bad, [], bad.join("\n"));
+  } finally {
+    await app.close();
+  }
+});
+
 test("a hub that does not say the part draws none of it", { timeout: 120_000 }, async (t) => {
   const app = await appOn("none", t.signal);
   try {
     const project = app.world.projects[0];
-    await app.run(`location.hash = '#/settings/general'`);
+    await app.run(`location.hash = '#/settings/agents'`);
     await app.until(`!!${rowOf("Auto-settle")}`, 20_000);
     assert.equal(await app.run(`document.querySelectorAll('.adv').length`), 0);
     await app.run(`location.hash = ${J(`#/settings/projects/${project}`)}`);

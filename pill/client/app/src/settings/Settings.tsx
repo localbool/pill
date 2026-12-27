@@ -71,11 +71,11 @@ import { THEMES, setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
 import type { Theme } from "../theme";
 import { coreIn, listed, openSettings, routeArea, useSettings } from "./state";
-import { generalDrawn, wordsFound } from "./find";
-import { generalFinds, projectFinds } from "./findSettings";
+import { agentsDrawn, generalDrawn, wordsFound } from "./find";
+import { agentsFinds, generalFinds, projectFinds } from "./findSettings";
 import type { PageFind } from "./find";
-import { Advanced, openAdvanced, useSent } from "./Advanced";
-import { GENERAL_ADVANCED, IDLE_LEAD, IDLE_LEAD_DEFAULT, IDLE_LEAST, IDLE_LEAST_DEFAULT, IDLE_MODES, idleCompactOf, presetOptions } from "./advancedWords";
+import { AdvancedRow, openAdvanced, useSent } from "./Advanced";
+import { AGENTS_ADVANCED, IDLE_LEAD, IDLE_LEAD_DEFAULT, IDLE_LEAST, IDLE_LEAST_DEFAULT, IDLE_MODES, idleCompactOf, presetOptions } from "./advancedWords";
 import type { IdleCompact } from "./advancedWords";
 import { ResourcesSection, resourceNames } from "./Resources";
 import { resourceFinds } from "./resourceReach";
@@ -141,7 +141,7 @@ export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.El
   );
 }
 
-/** How long General waits on its first answers before it draws what it has anyway (a hub that is down, or slow). */
+/** How long General and Agents wait on their first answers before they draw what they have anyway (a hub that is down, or slow). */
 const GENERAL_WAIT_MS = 2500;
 
 /** Auto-settle presets: inactivity in ms (`""` is off), or a custom amount. */
@@ -189,7 +189,7 @@ const pad2 = (n: number) => String(n).padStart(2, "0"); /* taste-skill-ignore: a
 //
 // UNIFIED_SPEC 7.12, General: what the whole workspace is set to and what this one device keeps for itself. It is the
 // shipped System tab without its model rows (they live on Models, section "Defaults"), with
-// "Days begin in" from the Usage tab, "Merge drafts" from the Assistant tab and "Auto-settle". Addresses: `general`,
+// "Days begin in" from the Usage tab and "Merge drafts" from the Assistant tab. Addresses: `general`,
 // `general/snooze` and `general/snooze/<interval>`. Every row sends what the app sends; Appearance and the intervals
 // are this browser's own. "Sidebar" is the member's own: which sections it shows (R17), switches on their `ui_prefs`.
 
@@ -649,49 +649,6 @@ function AssistantPictureRow(): JSX.Element {
   );
 }
 
-/**
- * Workspace's Advanced part: "Auto-compact idle threads" and, while it is on, how long before the cache expires and the
- * least context worth it. `workspace.set_idle_compact` takes the three together, so each change is built on the last
- * one sent, and turning it off keeps the other two; one never set is left out, so it goes on following the hub's own.
- */
-function WorkspaceAdvanced(): JSX.Element {
-  const m = useModel();
-  const idle = useSent<IdleCompact>(
-    () => idleCompactOf(m.workspace()?.idle_compact),
-    () => Number(m.workspace()?.rev ?? 0) || 0,
-  );
-  const set = async (change: Partial<IdleCompact>): Promise<Wrote> => {
-    const next = { ...idle.latest(), ...change };
-    const done = idle.put(next);
-    let rev: number | null = null;
-    const w = await wrote("workspace.set_idle_compact", { ...next }, undefined, (r) => (rev = r));
-    done(rev);
-    return w;
-  };
-  const lead = createMemo(() => idle.value().lead_ms ?? IDLE_LEAD_DEFAULT);
-  const least = createMemo(() => idle.value().min_tokens ?? IDLE_LEAST_DEFAULT);
-  const leads = createMemo(() => presetOptions(IDLE_LEAD, lead()));
-  const leasts = createMemo(() => presetOptions(IDLE_LEAST, least()));
-  return (
-    <Advanced id={GENERAL_ADVANCED} of="Workspace">
-      <LRows label="Advanced">
-        <LChoice
-          name="Auto-compact idle threads"
-          help="Shortens a thread's context just before its prompt cache expires, so picking it up again costs less."
-          value={idle.value().mode}
-          options={IDLE_MODES}
-          disabled={!m.workspace()}
-          onChange={(v) => set({ mode: v })}
-        />
-        <Show when={idle.value().mode !== "off"}>
-          <LChoice name="Time before cache expires" value={String(lead())} options={leads()} onChange={(v) => set({ lead_ms: Number(v) })} />
-          <LChoice name="Minimum context" value={String(least())} options={leasts()} onChange={(v) => set({ min_tokens: Number(v) })} />
-        </Show>
-      </LRows>
-    </Advanced>
-  );
-}
-
 /** The page "General": Workspace, Resources, Sidebar, then This device; Snooze intervals opens its list. */
 function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   const m = useModel();
@@ -701,11 +658,6 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   const ws = () => m.workspace();
   // The whole record, not the tab's rows: the hub files "Merge drafts to one person" under the Assistant.
   const drawn = () => generalDrawn(props.settings);
-  const [custom, setCustom] = createSignal(false);
-  const settle = (): number | null => {
-    const v = ws()?.auto_settle_after_ms;
-    return typeof v === "number" ? v : null;
-  };
   const drafts = () => Number(ws()?.drafts_window ?? 0);
   // Time zone's defaults asked beside the record's list as the page opens, and again on each line that opens until
   // answered, so its line comes in with the page rather than under it.
@@ -753,15 +705,6 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
             <Show when={drawn().assistantPicture}>
               <AssistantPictureRow />
             </Show>
-            <Show when={drawn().approvals}>
-              <LChoice
-                name="Approvals"
-                value={str(ws()?.asks_first) || "nothing"}
-                options={ASKS_FIRST.map(([value, name]) => ({ value, name }))}
-                disabled={!ws()}
-                onChange={(v) => wrote("workspace.set_asks_first", { asks_first: v })}
-              />
-            </Show>
             <Show when={drawn().mergeDrafts}>
               <LChoice
                 name="Merge drafts"
@@ -769,19 +712,6 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
                 value={String(drafts())}
                 options={(DRAFTS.some(([v]) => v === drafts()) ? DRAFTS : [...DRAFTS, [drafts(), draftsWords(drafts())] as [number, string]]).map(([v, n]) => ({ value: String(v), name: n }))}
                 onChange={(v) => wrote("workspace.set_drafts_window", { window: Number(v) })}
-              />
-            </Show>
-            <Show when={drawn().autoSettle}>
-              <LChoice
-                name="Auto-settle"
-                help="Quiet discussions and threads settle after this long, once nothing is open or waiting. Those already past it settle soon after you turn it on. Restore any from Settled."
-                value={settle() === null ? "" : String(settle())}
-                options={settleOptions(settle())}
-                disabled={!ws()}
-                onChange={(v) => {
-                  if (v === "custom") return (setCustom(true), true);
-                  return wrote("workspace.set_auto_settle", { after_ms: v === "" ? null : Number(v) });
-                }}
               />
             </Show>
             <Show when={drawn().timeZone}>
@@ -798,9 +728,6 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
               }
             />
           </LRows>
-          <Show when={hasFeature("token_efficiency_settings_ui") && drawn().autoCompactIdle}>
-            <WorkspaceAdvanced />
-          </Show>
         </LSection>
         <ResourcesSection />
         <SidebarSections />
@@ -829,7 +756,6 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
         {/* This device signing itself out: the page's last thing, alone. */}
         <SignOutHere us />
       </Show>
-      <SettleSheet open={custom()} saved={settle()} onClose={() => setCustom(false)} />
     </LPage>
   );
 }
@@ -863,7 +789,7 @@ export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }
 export function generalIndex(list: Row[] = []): PageFind[] {
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
-    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, advanced: hasFeature("token_efficiency_settings_ui"), appearance: !appearanceListed() }),
+    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed() }),
     // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
@@ -871,6 +797,129 @@ export function generalIndex(list: Row[] = []): PageFind[] {
     ...resourceFinds(resourceNames()),
   ];
 }
+
+// ------------------------------------------------------------ Agents
+//
+// How the workspace's agents work, for every project: what they ask first, when quiet work settles, and under Advanced
+// how an idle thread's context is kept short. Address: `agents`.
+
+/**
+ * Agents' Advanced part: "Auto-compact idle threads" and, while it is on, how long before the cache expires and the
+ * least context worth it. `workspace.set_idle_compact` takes the three together, so each change is built on the last
+ * one sent, and turning it off keeps the other two; one never set is left out, so it goes on following the hub's own.
+ */
+function AgentsAdvanced(): JSX.Element {
+  const m = useModel();
+  const idle = useSent<IdleCompact>(
+    () => idleCompactOf(m.workspace()?.idle_compact),
+    () => Number(m.workspace()?.rev ?? 0) || 0,
+  );
+  const set = async (change: Partial<IdleCompact>): Promise<Wrote> => {
+    const next = { ...idle.latest(), ...change };
+    const done = idle.put(next);
+    let rev: number | null = null;
+    const w = await wrote("workspace.set_idle_compact", { ...next }, undefined, (r) => (rev = r));
+    done(rev);
+    return w;
+  };
+  const lead = createMemo(() => idle.value().lead_ms ?? IDLE_LEAD_DEFAULT);
+  const least = createMemo(() => idle.value().min_tokens ?? IDLE_LEAST_DEFAULT);
+  const leads = createMemo(() => presetOptions(IDLE_LEAD, lead()));
+  const leasts = createMemo(() => presetOptions(IDLE_LEAST, least()));
+  return (
+    <AdvancedRow id={AGENTS_ADVANCED} list>
+      <LRows label="Advanced">
+        <LChoice
+          name="Auto-compact idle threads"
+          help="Shortens a thread's context just before its prompt cache expires, so picking it up again costs less."
+          value={idle.value().mode}
+          options={IDLE_MODES}
+          disabled={!m.workspace()}
+          onChange={(v) => set({ mode: v })}
+        />
+        <Show when={idle.value().mode !== "off"}>
+          <LChoice name="Time before cache expires" value={String(lead())} options={leads()} onChange={(v) => set({ lead_ms: Number(v) })} />
+          <LChoice name="Minimum context" value={String(least())} options={leasts()} onChange={(v) => set({ min_tokens: Number(v) })} />
+        </Show>
+      </LRows>
+    </AdvancedRow>
+  );
+}
+
+/** The page "Agents": Approvals, Auto-settle, then Advanced, one list. */
+function AgentsPage(props: { settings: Row[] }): JSX.Element {
+  const m = useModel();
+  const ws = () => m.workspace();
+  const drawn = () => agentsDrawn(props.settings);
+  const [custom, setCustom] = createSignal(false);
+  const settle = (): number | null => {
+    const v = ws()?.auto_settle_after_ms;
+    return typeof v === "number" ? v : null;
+  };
+  // Drawn whole or not at all, as General is: its flat bars until the record's list and the workspace's row are in. Every
+  // row here is the list's to name, so without it (a hub that cannot be reached) the bars stay: never a page with nothing.
+  const [late, setLate] = createSignal(false);
+  const waited = setTimeout(() => setLate(true), GENERAL_WAIT_MS);
+  onCleanup(() => clearTimeout(waited));
+  let whole = false;
+  const ready = createMemo(() => (whole ||= (listed() !== null || props.settings.length > 0) && (late() || !!ws())));
+  return (
+    <LPage>
+      <Show
+        when={ready()}
+        fallback={
+          <div class="us-gen-wait" aria-busy="true">
+            <Skeleton lines={3} />
+          </div>
+        }
+      >
+        <LRows label="Agents">
+          <Show when={drawn().approvals}>
+            <LChoice
+              name="Approvals"
+              value={str(ws()?.asks_first) || "nothing"}
+              options={ASKS_FIRST.map(([value, name]) => ({ value, name }))}
+              disabled={!ws()}
+              onChange={(v) => wrote("workspace.set_asks_first", { asks_first: v })}
+            />
+          </Show>
+          <Show when={drawn().autoSettle}>
+            <LChoice
+              name="Auto-settle"
+              help="Quiet discussions and threads settle after this long, once nothing is open or waiting. Those already past it settle soon after you turn it on. Restore any from Settled."
+              value={settle() === null ? "" : String(settle())}
+              options={settleOptions(settle())}
+              disabled={!ws()}
+              onChange={(v) => {
+                if (v === "custom") return (setCustom(true), true);
+                return wrote("workspace.set_auto_settle", { after_ms: v === "" ? null : Number(v) });
+              }}
+            />
+          </Show>
+          <Show when={hasFeature("token_efficiency_settings_ui") && drawn().autoCompactIdle}>
+            <AgentsAdvanced />
+          </Show>
+        </LRows>
+      </Show>
+      <SettleSheet open={custom()} saved={settle()} onClose={() => setCustom(false)} />
+    </LPage>
+  );
+}
+
+/** The title of an Agents page: the area's own, and nothing under it. */
+export const agentsTitle = (path: string[]): string => (path.length ? "Not found" : "Agents");
+
+/** Agents' one page. */
+export function AgentsArea(props: { path: string[]; go: GoTo; settings: Row[] }): JSX.Element {
+  return (
+    <Show when={!props.path.length} fallback={<SettingsNotFound go={props.go} />}>
+      <AgentsPage settings={props.settings} />
+    </Show>
+  );
+}
+
+/** What Agents lists for the search of Settings: its rows, and those of its Advanced part. */
+export const agentsIndex = (list: Row[] = []): PageFind[] => agentsFinds(list, hasFeature("token_efficiency_settings_ui"));
 
 // ------------------------------------------------------------ the place, U5-A's half (Settings 1)
 //
@@ -891,6 +940,7 @@ export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "general", name: "General", group: "Workspace" },
   { id: "appearance", name: "Appearance", group: "Workspace" },
   { id: "notifications", name: "Notifications", group: "Workspace" },
+  { id: "agents", name: "Agents", group: "Workspace" },
   { id: "models", name: "Models", group: "Workspace" },
   { id: "skills", name: "Skills", group: "Workspace" },
   { id: "integrations", name: "Integrations", group: "Workspace" },
@@ -908,6 +958,7 @@ const AREA_ICON: Readonly<Record<string, string>> = {
   general: "i-gear",
   appearance: "i-theme",
   notifications: "i-bell",
+  agents: "i-users",
   models: "i-models",
   skills: "i-skills",
   integrations: "i-plug",
@@ -956,6 +1007,7 @@ const shownArea = (d: AreaDef | undefined): boolean => !!d && (d.offered?.() ?? 
 function ownAreas(settings: () => Row[]): Record<string, AreaDef> {
   return {
     general: { Area: (p) => <GeneralArea path={p.path} go={p.go} settings={settings()} />, title: generalTitle, index: () => generalIndex(settings()) },
+    agents: { Area: (p) => <AgentsArea path={p.path} go={p.go} settings={settings()} />, title: agentsTitle, index: () => agentsIndex(settings()) },
     memory: { Area: (p) => <MemoryArea path={p.path} go={p.go} />, title: memoryTitle, index: memoryIndex, says: memorySays, waits: memoryWaits, up: memoryUp },
   };
 }
@@ -1117,10 +1169,13 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
   // One inside an Advanced part has that part opened first, and its control takes the keyboard.
   const openFind = (group: string, f: SettingsFind) => {
     const area = group === IN_PROJECT ? "projects" : group;
-    open(area, f.path, () => openAdvanced(f.adv ?? null));
-    if (f.run) return f.run();
-    if (area === "projects" && !f.adv) return;
-    if (f.name !== AREA_NAME.get(area)) reveal(f.name, area === "projects" ? ".pjp" : ".us-page", { or: f.or, focus: !!f.adv });
+    // Only as the move is made: a page that holds it back (a change not saved) keeps its own rows and the keyboard.
+    open(area, f.path, () => {
+      openAdvanced(f.adv ?? null);
+      f.run?.();
+      if (f.run || (area === "projects" && !f.adv) || f.name === AREA_NAME.get(area)) return;
+      reveal(f.name, area === "projects" ? ".pjp" : ".us-page", { or: f.or, focus: !!f.adv });
+    });
   };
   const search = (
     <KitSearch
@@ -1591,7 +1646,7 @@ export const settingsAreaSlots = (): Record<string, AreaDef> => (slots ??= {
 });
 
 /** The areas' own titles, by area: what a Back to one of their pages says ("Back to Claude Code"), never its address's words. */
-const OWN_TITLES: Readonly<Record<string, (path: string[]) => string>> = { general: generalTitle, memory: memoryTitle };
+const OWN_TITLES: Readonly<Record<string, (path: string[]) => string>> = { general: generalTitle, agents: agentsTitle, memory: memoryTitle };
 nameSettingsPages((area, path) => (settingsAreaSlots()[area]?.title ?? OWN_TITLES[area])?.(path) ?? "");
 
 /** The list of areas as the sidebar's body on the desktop, the page at the address beside it. */

@@ -399,8 +399,8 @@ async function pass(dist, isBefore) {
     const OTHER = [
       ["refused-memory", "#/settings/memory/search", /^Search memory$/, { in: "mmq", gap: 12 }, async () => { await app.run(`(__pill.the().read = () => Promise.reject(new Error(${J(REFUSED)})), true)`); await type(".us-page .mmqf input", "deploys"); await press(/^Search$/, ".us-page .mmqf"); }],
       // Its own check: more than a year.
-      ["settle", "#/settings/general", /^General$/, { quiet: true, edges: true }, settle],
-      ["refused-settle", "#/settings/general", /^General$/, { in: "u-sheet-b", gap: 8, words: "From 1 minute to 365 days", edges: true }, async () => { await settle(); await set("select", "days", ".u-sheet"); await set(".us-step-n", "999", ".u-sheet"); await press(/^Save$/, ".u-sheet"); }],
+      ["settle", "#/settings/agents", /^Agents$/, { quiet: true, edges: true }, settle],
+      ["refused-settle", "#/settings/agents", /^Agents$/, { in: "u-sheet-b", gap: 8, words: "From 1 minute to 365 days", edges: true }, async () => { await settle(); await set("select", "days", ".u-sheet"); await set(".us-step-n", "999", ".u-sheet"); await press(/^Save$/, ".u-sheet"); }],
       // Under a section's own buttons: Add plugin.
       ["refused-plugin", "#/settings/integrations", /^Integrations$/, { gap: 8, words: REFUSED, over: /^Add plugin$/ }, async () => { await pluginWorld(app); await press(/^Add plugin$/, ".us-page .um-int-add-out"); }],
       ["refused-git", "#/settings/integrations", /^Integrations$/, { in: "us-danger", gap: 8 }, async () => {

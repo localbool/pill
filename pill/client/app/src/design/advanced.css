@@ -1,4 +1,5 @@
-/* "Advanced" (settings/Advanced.tsx): one quiet pill on a tone step, its rows flat under it. No line and no box. */
+/* "Advanced" (settings/Advanced.tsx), its rows flat under it, no line and no box: in a role's page and sheet one quiet pill
+   on a tone step (`.adv-t`); in Settings a row among its section's (`.adv-r`, below). */
 .adv {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -79,6 +80,36 @@ html[data-u-at="phone"] .adv-t {
 @media (prefers-reduced-motion: reduce) {
   .adv-t > .u-ic {
     transition: none;
+  }
+}
+/* In Settings it is a `.us-row` or a `.pjr`: its height, its edges and its fill under a pointer are its neighbours'
+   (settings2.css, project-page.css, settings-lineless.css), and on a phone the panel they stand on (settings-surfaces.css).
+   Here only its arrow, down while it is shut and up while it is open, and what it opens, set in under its name. */
+.adv-r + .adv-b {
+  padding-top: 0;
+  padding-inline-start: 16px;
+}
+/* Turned over, never round, as every row of Settings that opens in place: its glyph keeps to the arrows' column. */
+.adv-r > :is(.us-row-e, .pjr-e) > :is(.ic, .u-ic) {
+  transition: scale var(--u-fast) var(--u-ease-out);
+}
+.adv-r[aria-expanded="true"] > :is(.us-row-e, .pjr-e) > :is(.ic, .u-ic) {
+  scale: 1 -1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .adv-r > :is(.us-row-e, .pjr-e) > :is(.ic, .u-ic) {
+    transition: none;
+  }
+}
+/* Windows' High Contrast paints the fill under a pointer the page's colour: a line says it there, and the keyboard's
+   ring (no-focus-outline.css) stands inside the row, as every row's does. */
+@media (forced-colors: active) {
+  .adv > .adv-r:hover {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  .adv > .adv-r:focus-visible {
+    outline-offset: -2px;
   }
 }
 /* In a role's sheet the form's own gap parts it from what is over it, and its fields stand as the sheet's do. */
