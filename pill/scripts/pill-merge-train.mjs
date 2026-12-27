@@ -1802,6 +1802,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["crates/harness/src/acp/mod.rs", ["pill/crates/hub"]],
   ["crates/harness/src/muse/normalize.rs", ["pill/crates/node"]],
   ["crates/harness/src/pi/mod.rs", ["pill/crates/hub"]],
+  ["crates/harness/src/watchdog.rs", ["pill/crates/hub"]],
   ["crates/harness/tests/fixtures/", ["crates/engine", "crates/voice-media"]],
   // zeron-harness checks a PDF with pill-files' own inspector (#[path], MM-2).
   ["pill/crates/files/src/pdf_facts.rs", ["crates/harness"]],
