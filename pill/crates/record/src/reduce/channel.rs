@@ -2085,14 +2085,19 @@ pub(crate) fn same_provenance(a: &QueuedMessage, b: &QueuedMessage) -> bool {
 /// thread's queue: never the one the thread's running turn took (it is
 /// being answered), or may be taking while the hub has not said which it
 /// handed ([`Thread::may_take`]: what is joined then could go unread),
-/// nor a released held message, whose files are still
-/// fetched and join it by its id, nor one put back after its turn failed
-/// (what comes later must not fail, or be dropped, with it), nor one put
-/// back from a turn that let go of the member's word (what he writes later
-/// says it anew, `direct::taken_let_go`).
+/// nor a released held message, whose files are still fetched and join it
+/// by its id, nor the word that such a file has been opened (the hub's
+/// words, not the sender's), nor one put back after its turn failed (what
+/// comes later must not fail, or be dropped, with it), nor one put back
+/// from a turn that let go of the member's word (what he writes later says
+/// it anew, `direct::taken_let_go`).
 pub(crate) fn joinable(row: &Thread, message: &QueuedMessage) -> bool {
     let turns = row.may_take() == Some(message.id.as_str());
-    !turns && !message.id.starts_with(super::assistant::HELD) && !message.id.starts_with(super::run::FAILED) && !super::direct::taken_let_go(row, message)
+    !turns
+        && !message.id.starts_with(super::assistant::HELD)
+        && !message.id.starts_with(super::assistant::OPENED)
+        && !message.id.starts_with(super::run::FAILED)
+        && !super::direct::taken_let_go(row, message)
 }
 
 /// Two messages' words as one: both, the earlier first, else whichever
@@ -2215,10 +2220,11 @@ fn keeps_member_out(row: &Thread) -> bool {
 /// line brought that waits for no reason of its own. Never the message the
 /// running turn took, one queued in the app or by the hub, an agent or a
 /// routine (no line brought it), one folded back, one put back after its
-/// turn failed, a released held message (its files still join it), a
-/// member's while a workspace routine holds the thread off channels or a
-/// routine's run's turn runs ([`keeps_member_out`]), nor one behind any such
-/// message of the same sender: none overtakes it.
+/// turn failed, a released held message (its files still join it; the word
+/// that one was opened, a message of its own, is steered), a member's while
+/// a workspace routine holds the thread off channels or a routine's run's
+/// turn runs ([`keeps_member_out`]), nor one behind any such message of the
+/// same sender: none overtakes it.
 /// Nothing goes into a turn that tries again a message put back after its
 /// turn failed: what waited apart behind it must not fail with it.
 fn steerable_waiting(row: &Thread) -> Vec<bool> {

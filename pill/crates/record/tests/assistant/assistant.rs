@@ -4471,9 +4471,110 @@ fn a_released_file_never_changes_the_message_a_wanted_turn_takes() {
     assert_eq!(queued_text(&s, &sara, &held), waiting, "never changed under the turn");
     let queued = conversation(&s.w, &sara).queued;
     assert_eq!(queued.len(), 2);
-    assert_eq!(queued[1].id, format!("{held}:0"));
+    assert_eq!(queued[1].id, opened_id(&held, 0));
     assert_eq!(queued[1].attachments, vec![cat]);
     assert!(queued[1].text.contains("has been opened: cat.jpg"), "{}", queued[1].text);
+}
+
+/// The id the word that a released message's file was opened waits under:
+/// never the start of the message's own, which its files still join.
+fn opened_id(held: &str, part: u32) -> String {
+    format!("opened:{}:{part}", held.strip_prefix("held:").expect("a released message's id"))
+}
+
+/// The hub's turn on `message`, which heads the queue, up to its node
+/// having it: started, then taken out of the queue.
+fn taken_by_a_turn(s: &mut Setup, thread: &ThreadId, message: &str) {
+    let turn = s.w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn, running");
+    s.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+    s.w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.into() })).unwrap();
+}
+
+/// What the hub's word that a turn's node has its message steers into it,
+/// by id, in order.
+fn steered_in(s: &mut Setup, thread: &ThreadId) -> Vec<String> {
+    let applied = s.w.hub(Command::HubSteerQueuedChannels(SteerQueuedChannels { thread: thread.clone(), turn: None, message: None })).unwrap();
+    events_of(&applied.events, EventKind::ThreadSteered).iter().map(|e| e.detail["message"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A file opened while its message is being taken (no turn said to have
+/// it yet) waits only for that turn's node to have the message: then the
+/// word of it, and what its sender wrote behind it, are steered in, in
+/// order, each as its own.
+#[test]
+fn a_file_opened_as_its_message_is_taken_and_what_follows_it_steer_in_order() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let t = conversation(&s.w, &sara).id;
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat })).unwrap();
+    taken_by_a_turn(&mut s, &t, &held);
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550501"), "did you get it?"));
+    let queued = conversation(&s.w, &sara).queued;
+    assert_eq!(queued.len(), 2, "never joined onto the word of the file: {queued:?}");
+    assert_eq!(queued[0].id, opened_id(&held, 0));
+    assert_eq!(queued[1].text, "did you get it?");
+    let waiting: Vec<String> = queued.into_iter().map(|m| m.id).collect();
+    assert_eq!(steered_in(&mut s, &t), waiting, "both, the file first");
+    assert!(conversation(&s.w, &sara).queued.is_empty());
+}
+
+/// Another released message ahead of an opened file's word still waits for
+/// a turn of its own (its files join it), and keeps what the same sender
+/// has behind it waiting: taken, the rest is steered into its turn.
+#[test]
+fn a_released_message_ahead_of_an_opened_file_holds_what_is_behind_it() {
+    let mut s = setup();
+    for id in ["m1", "m2"] {
+        let mut r = ChannelReceived::text("imessage", at("phone", "+15550501"), "look at this", 1);
+        r.id = Some(id.into());
+        r.parts = vec![InboundPart { kind: "image".into(), media_ref: format!("https://cdn.example/{id}"), mime: Some("image/jpeg".into()), name: Some(format!("{id}.jpg")), size: Some(10), expires_at: None, unstored: false }];
+        s.w.ok(Actor::Hub, Command::HubChannelReceived(r));
+    }
+    let req = requests(&s.w).remove(0).id;
+    let sara = approve(&mut s, &req, Tier::Trusted, "Sara");
+    let (first, second) = (format!("held:{req}:m1"), format!("held:{req}:m2"));
+    let t = conversation(&s.w, &sara).id;
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let photo = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "m1.jpg", "image/jpeg", AttachmentClass::Image);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: photo })).unwrap();
+    taken_by_a_turn(&mut s, &t, &first);
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550501"), "and?"));
+    let waiting: Vec<String> = conversation(&s.w, &sara).queued.into_iter().map(|m| m.id).collect();
+    assert_eq!(waiting.len(), 3, "{waiting:?}");
+    assert_eq!(waiting[..2], [second.clone(), opened_id(&first, 0)]);
+    assert!(steered_in(&mut s, &t).is_empty(), "nothing goes past the message still held");
+    assert_eq!(conversation(&s.w, &sara).queued.len(), 3);
+
+    // Its own turn takes it: what waited behind it goes in, in order.
+    s.w.hub(Command::HubTurnEnded(OnThread { thread: t.clone() })).unwrap();
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    taken_by_a_turn(&mut s, &t, &second);
+    assert_eq!(steered_in(&mut s, &t), waiting[1..], "the file, then what followed it");
+    assert!(conversation(&s.w, &sara).queued.is_empty());
+}
+
+/// A file opened once its message's turn is over, behind another message
+/// of its sender's: the turn that takes that one takes the file too.
+#[test]
+fn a_file_opened_after_its_messages_turn_steers_into_the_next() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let t = conversation(&s.w, &sara).id;
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    taken_by_a_turn(&mut s, &t, &held);
+    s.w.hub(Command::HubTurnEnded(OnThread { thread: t.clone() })).unwrap();
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550501"), "still there?"));
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat })).unwrap();
+    let queued = conversation(&s.w, &sara).queued;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    assert_eq!(queued[1].id, opened_id(&held, 0));
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    taken_by_a_turn(&mut s, &t, &queued[0].id);
+    assert_eq!(steered_in(&mut s, &t), [opened_id(&held, 0)]);
+    assert!(conversation(&s.w, &sara).queued.is_empty());
 }
 
 /// A released message a started turn says it takes, not yet sent to it: a
@@ -6682,7 +6783,7 @@ fn your_file_from_before_the_handle_was_yours_is_posted_as_yours() {
     };
     s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: waiting, message: "t1".into(), part: 0, attachment: meta.clone() })).unwrap();
     let row = s.w.store.find::<Thread>(mine.as_str()).unwrap().unwrap();
-    let posted = row.queued.iter().find(|m| m.id == format!("{held}:0")).expect("posted on its own");
+    let posted = row.queued.iter().find(|m| m.id == opened_id(&held, 0)).expect("posted on its own");
     assert_eq!(posted.text, "[A file you sent before this handle was yours has been opened: list.png]");
     assert!(matches!(posted.by, Actor::Member { .. }), "as yours: {:?}", posted.by);
     assert_eq!((posted.via.as_deref(), posted.attachments.clone()), (Some("telegram"), vec![meta]));

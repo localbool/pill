@@ -612,6 +612,37 @@ fn kept_retry(hub: &HubProcess, thread: &str) -> String {
     db.query_row("SELECT retry FROM thread WHERE thread = ?", [thread], |row| row.get::<_, String>(0)).unwrap_or_default()
 }
 
+/// What a held turn came to: tried again, or over, with its thread's row.
+enum Held {
+    Again(Box<StartTurn>),
+    Over(serde_json::Value),
+}
+
+/// Waits for whichever comes first, on a node that takes what it is sent
+/// meanwhile, as [`StandIn::until`] does.
+async fn held_to(node: &mut StandIn, client: &mut Client, thread: &str) -> Held {
+    let deadline = Instant::now() + QUICK;
+    loop {
+        let (row, _) = client.thread(thread);
+        if row["state"] != "running" {
+            return Held::Over(row);
+        }
+        assert!(Instant::now() < deadline, "neither tried again nor over in {QUICK:?}: {row}");
+        let id = match node.next(Duration::from_millis(50)).await {
+            Ok(HubFrame::StartTurn(turn)) => return Held::Again(Box::new(turn)),
+            Ok(HubFrame::CreateThread(create)) => create.id,
+            Ok(HubFrame::Settings(settings)) => settings.id,
+            Ok(HubFrame::Tools(tools)) => tools.id,
+            Ok(_) => continue,
+            Err(why) => {
+                assert!(!why.starts_with("closed"), "waiting for the held turn: {why}");
+                continue;
+            }
+        };
+        node.applied(&id).await;
+    }
+}
+
 /// B85 Review 1, P2-1: a failure that names no wait (an overload, a limit
 /// with no end) is held only as long as the hub's tries at its interval
 /// would take, never the hub's longest time: then it fails with the error
@@ -630,15 +661,14 @@ async fn an_untimed_failure_is_held_only_as_long_as_the_tries_at_the_interval() 
     client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
     let began = Instant::now();
     let (mut seq, mut tries) = (1, 0);
+    let mut turn = a_turn(&mut node, QUICK).await;
     let row = loop {
-        let turn = a_turn(&mut node, QUICK).await;
         tries += 1;
         run(&mut node, &tid, &turn, seq, failed("529 overloaded")).await;
         seq += 2;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let (row, _) = client.thread(&thread);
-        if row["state"] != "running" {
-            break row;
+        match held_to(&mut node, &mut client, &thread).await {
+            Held::Again(again) => turn = *again,
+            Held::Over(row) => break row,
         }
         assert!(tries < 10, "tried {tries} times over {:?}", began.elapsed());
     };

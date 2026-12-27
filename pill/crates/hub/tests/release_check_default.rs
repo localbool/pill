@@ -101,12 +101,17 @@ async fn hub(scratch: &Scratch, set: impl FnOnce(&mut Config)) -> (Hub, Client) 
     (hub, member)
 }
 
-/// Waits until the mirror was asked for something, at most `within`.
-async fn asked(mirror: &Mirror, within: Duration) -> Vec<String> {
+/// What a hub that looks asks for first: its channel's releases. Its
+/// notes are asked for beside it, and may come before it.
+const RELEASES: &str = "GET /channels/stable.json ";
+
+/// Waits until the mirror was asked for what starts with `wanted`, at most
+/// `within`: everything it was asked for by then.
+async fn asked(mirror: &Mirror, wanted: &str, within: Duration) -> Vec<String> {
     let until = tokio::time::Instant::now() + within;
     loop {
         let seen = mirror.seen();
-        if !seen.is_empty() || tokio::time::Instant::now() >= until {
+        if seen.iter().any(|line| line.starts_with(wanted)) || tokio::time::Instant::now() >= until {
             return seen;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -144,8 +149,8 @@ async fn a_hub_asks_for_releases_only_when_told_to_look() {
         assert_eq!(hub.fleet.release_check_override(), Some(3_600_000));
         assert_eq!(hub.fleet.release_check_ms(pill_proto::fleet::DEFAULT_CHANNEL), 3_600_000);
         assert_eq!(hub.fleet.release_check_ms(pill_proto::fleet::REDPILL_CHANNEL), 3_600_000);
-        let seen = asked(&mirror, Duration::from_secs(30)).await;
-        assert!(seen.iter().any(|line| line.starts_with("GET /channels/stable.json ")), "a hub told to look never asked: {seen:?}");
+        let seen = asked(&mirror, RELEASES, Duration::from_secs(30)).await;
+        assert!(seen.iter().any(|line| line.starts_with(RELEASES)), "a hub told to look never asked: {seen:?}");
         hub.stop().await;
     }
 
@@ -160,8 +165,8 @@ async fn a_hub_asks_for_releases_only_when_told_to_look() {
         assert_eq!(hub.fleet.release_check_override(), None);
         assert_eq!(hub.fleet.release_check_ms(pill_proto::fleet::DEFAULT_CHANNEL), pill_hub::fleet::STABLE_CHECK_MS);
         assert_eq!(hub.fleet.release_check_ms(pill_proto::fleet::REDPILL_CHANNEL), pill_hub::fleet::REDPILL_CHECK_MS);
-        let seen = asked(&mirror, Duration::from_secs(30)).await;
-        assert!(seen.iter().any(|line| line.starts_with("GET /channels/stable.json ")), "a hub left to the default never asked: {seen:?}");
+        let seen = asked(&mirror, RELEASES, Duration::from_secs(30)).await;
+        assert!(seen.iter().any(|line| line.starts_with(RELEASES)), "a hub left to the default never asked: {seen:?}");
         hub.stop().await;
     }
 
@@ -190,8 +195,8 @@ async fn a_hub_asks_for_releases_only_when_told_to_look() {
         let dir = scratch.dir.join("default");
         std::fs::create_dir_all(&dir).unwrap();
         let program = tokio::task::block_in_place(|| HubProcess::start(&dir, &env));
-        let seen = asked(&mirror, Duration::from_secs(30)).await;
-        assert!(seen.iter().any(|line| line.starts_with("GET /channels/stable.json ")), "the pill-hub program never looked by default: {seen:?}");
+        let seen = asked(&mirror, RELEASES, Duration::from_secs(30)).await;
+        assert!(seen.iter().any(|line| line.starts_with(RELEASES)), "the pill-hub program never looked by default: {seen:?}");
         tokio::task::block_in_place(|| drop(program));
     }
 
