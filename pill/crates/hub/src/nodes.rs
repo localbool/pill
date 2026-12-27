@@ -2095,10 +2095,9 @@ impl Nodes {
             }
         }
         let _waiting = Waiting(inner, id.clone());
-        let sent = inner.settings.send_as(&inner.outbox, link, Some(conn), |settings| {
-            let mut settings = settings.unwrap_or_else(|| inner.settings.base_settings());
+        let sent = inner.settings.send_or_base(&inner.outbox, link, conn, |mut settings| {
             settings.id = id;
-            Some(settings)
+            settings
         });
         if !sent {
             return false;
@@ -3668,9 +3667,7 @@ impl Inner {
         // what it carries (noted as it was shown): on this connection alone,
         // as its settings.
         if shown.is_some() {
-            for order in self.settings.orders(&node) {
-                self.outbox.send_on(&node, conn, &HubFrame::Harness(order));
-            }
+            self.settings.send_orders(&self.outbox, &node, Some(conn));
         }
         // Said up only while its line is still the node's, and so its
         // `NodeDown` still to come: the runner never hears of a node up last
@@ -5561,7 +5558,7 @@ impl Inner {
                 // still, under the lock a newer one is put and shown under:
                 // what that one carries is never written over by an older
                 // one's word read late.
-                let orders = {
+                {
                     let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) {
                         return None;
@@ -5570,15 +5567,12 @@ impl Inner {
                     self.files.note_carries(node, &carries);
                     // A sandbox's link is never ordered to install a harness:
                     // it installs what a turn needs as the turn starts.
-                    if self.outbox.is_sandbox_link(node) { Vec::new() } else { self.settings.carried(node, carries) }
-                };
-                for order in orders {
-                    let order = HubFrame::Harness(order);
-                    match conn {
-                        Some(conn) => self.outbox.send_on(node, conn, &order),
-                        None => self.outbox.send(node, &order),
-                    };
+                    if self.outbox.is_sandbox_link(node) {
+                        return None;
+                    }
+                    self.settings.carried(node, carries);
                 }
+                self.settings.send_orders(&self.outbox, node, conn);
             }
             NodeFrame::Context(frame) => {
                 // Only of a thread this node holds.

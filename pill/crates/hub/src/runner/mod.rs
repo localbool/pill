@@ -2910,9 +2910,7 @@ impl Runner {
                 }
                 // A harness a node knows and has not installed is ordered.
                 for node in self.outbox.nodes() {
-                    for order in self.settings.orders(&node) {
-                        self.outbox.send(&node, &HubFrame::Harness(order));
-                    }
+                    self.settings.send_orders(&self.outbox, &node, None);
                 }
             }
         }
