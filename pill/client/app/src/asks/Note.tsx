@@ -3,7 +3,8 @@
 // asker reads it under that answer. Answer in words stays its own thing: it replaces the choice, a note goes with it.
 // The note is kept outside the card (`held.ts`), so the card and the ask's own screen share it and a refusal keeps it.
 
-import { Show, createEffect, createSignal, onSettled } from "solid-js";
+import { Show, createEffect, createSignal, onSettled, untrack } from "solid-js";
+import { useParked } from "../thread/parked";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Words as MdWords } from "../md/Words";
@@ -177,10 +178,11 @@ export function Lead(props: { text: string; id: string }): JSX.Element {
 function LeadBox(props: { text: string; id: string }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [more, setMore] = createSignal(false);
+  const parked = useParked();
   let box: HTMLDivElement | undefined;
   const measure = () => {
-    // Not laid out (out of sight): what it last measured stands.
-    if (box && box.clientHeight > 0 && !open()) setMore(box.scrollHeight > box.clientHeight + 1);
+    // Out of sight, or not laid out: what it last measured stands (its size changed meanwhile is told as it is back).
+    if (box && !untrack(parked) && box.clientHeight > 0 && !open()) setMore(box.scrollHeight > box.clientHeight + 1);
   };
   onSettled(() => {
     if (!box) return;

@@ -104,7 +104,7 @@ export function moveMarks(was: Marks): Way {
 // ------------------------------------------------------------------------------------------------ the screens
 
 /** The frame's own panes, and the phone's list. */
-const PANES = ".main, .th";
+const PANES = ".main, .th:not([data-parked])";
 const SIDES = ".sh, .rail, .col";
 /** What places its own rows by their measured boxes, or is typed in: never looked into. */
 const SEALED = ".msgs, [contenteditable], svg, .pd-md, [data-u-mark]";
@@ -171,8 +171,8 @@ export function newIn(root: Element, held: Screens["held"]): Element[] {
   return parts.length > PARTS * 2 ? [] : parts;
 }
 
-/** A thread's pane, the one just left too: kept out of sight for coming back to, it is no `.th` any more (Thread.tsx `parked`). */
-const THREAD = ".th, [data-parked]";
+/** A thread's pane, the one just left and kept out of sight for coming back to (Thread.tsx `parked`) too. */
+const THREAD = ".th";
 /** Two threads laid out alike. A new one with nothing to read yet stands in the middle of its pane (new-start.css). */
 const twins = (a: Element, b: Element): boolean => a.matches(THREAD) && b.matches(THREAD) && a.hasAttribute("data-calm") === b.hasAttribute("data-calm");
 /**

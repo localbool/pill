@@ -4122,7 +4122,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const triedAgain = (step: string) => {
     const inCard = !!document.activeElement?.closest?.(".cua-rc");
     setTriedAfter(step);
-    if (inCard) requestAnimationFrame(() => (sectionEl?.querySelector<HTMLElement>("#msg") ?? document.querySelector<HTMLElement>(".th #msg"))?.focus({ preventScroll: true }));
+    if (inCard) requestAnimationFrame(() => (sectionEl?.querySelector<HTMLElement>("#msg") ?? document.querySelector<HTMLElement>(".th:not([data-parked]) #msg"))?.focus({ preventScroll: true }));
   };
   // The pane's measures for the preview's form and the short-pane rule: its width (the panel beside it left out), the
   // room between the header and the foot, and the end gutter beside the reading column.
@@ -4130,9 +4130,11 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const [msgsBox, setMsgsBox] = createSignal({ top: 0, height: 0 }, { ownedWrite: true });
   let slotEl: HTMLDivElement | undefined;
   let sectionEl: HTMLElement | undefined;
+  let unmeasured = false;
   const measurePane = () => {
     // Out of sight it has no measures: the ones it had stand until it is back.
-    if (!sectionEl || !scroller || untrack(parked)) return;
+    if (!sectionEl || !scroller) return;
+    if (untrack(parked)) return void (unmeasured = true);
     const width = Math.max(0, sectionEl.clientWidth - sideWidth());
     const room = scroller.clientHeight + (slotEl?.offsetHeight ?? 0);
     // Laid out now for these reads: a turn shorter for this moment clamped the scroll here, kept for `onScroll`.
@@ -4260,6 +4262,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     hand: follow.hand,
     // Older history still to read in, as a share of what the window holds: the spacer above makes room for it, so older
     // pieces read in while turns are above those drawn are taken up there (autoMore.ts asks for them ahead).
+    away: () => untrack(parked),
     older: () => {
       const w = untrack(window) as Window | undefined;
       const held = w ? w.last - w.after : 0;
@@ -4834,6 +4837,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     }
     unfollow = follow.mount({ end: false });
     markShown();
+    // Sized while it was away (its box is laid out all the while, thread-lineage.css): measured once it is on screen.
+    if (unmeasured) scheduleMeasurePane();
+    unmeasured = false;
     return () => first?.disconnect();
   };
   // A pushed screen over the thread (a run opened as a thread, the phone's "Lineage"): the thread's own parts stay
@@ -5756,8 +5762,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const born = untrack(() => ({ split: props.split?.role, dl: sideFile(), lin: linBeside() ? "beside" : null }));
   return (
     <section
-      // `.th` is a thread on screen, wherever the page looks for one: a pane kept out of sight is `data-parked` alone.
-      class={parked() ? "th-parked" : "th pane"}
+      // The same classes out of sight as on screen: a class that came and went would have every turn styled again, both
+      // ways. What looks for the thread on screen leaves out `[data-parked]` (`parked.ts`).
+      class="th pane"
       data-parked={parked() ? "" : undefined}
       aria-hidden={parked() ? "true" : undefined}
       inert={parked() ? true : undefined}

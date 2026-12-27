@@ -640,7 +640,7 @@ test("P2-1: the head holds two tools; Copy thread ID, Terminal, Snooze and Settl
 
 test("P2-2: the room going with the focus in the panel keeps it over the pane, read before the width is written", () => {
   const lay = source("thread/ThreadLayout.tsx");
-  assert.match(lay, /const measured = \(width: number\) => \{\s*(?:\/\/[^\n]*\s*)?if \(untrack\(parked\)\) return;\s*if \(width < BESIDE && untrack\(mode\) === "beside" && focusIn\(\)\) setHeld\(true\);\s*setHost\(width\);/);
+  assert.match(lay, /const measured = \(width: number\) => \{\s*(?:\/\/[^\n]*\s*)*if \(width <= 0 && untrack\(parked\)\) return;\s*if \(width < BESIDE && untrack\(mode\) === "beside" && focusIn\(\)\) setHeld\(true\);\s*setHost\(width\);/);
   assert.match(lay, /new ResizeObserver\(\(\) => measured\(el\.clientWidth\)\)/);
   assert.equal(L.panelMode({ phone: false, host: 800, saved: true, visit: false, held: true }), "over");
 });

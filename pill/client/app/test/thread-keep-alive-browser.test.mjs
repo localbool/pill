@@ -1,6 +1,6 @@
 // A thread gone back to is the one that was left (shell/keptPanes.ts, Thread.tsx `parked`): the same pane, at its end or
 // where the reader had scrolled it, from the first frame it is on screen. Meanwhile it is out of sight and out of reach:
-// no `.th`, no id, no key, no paste and no focus of its own. Bounded, never mounted twice beside a split, and let go of
+// no id, no key, no paste, no press and no focus of its own, and none of it drawn. Bounded, never mounted twice beside a split, and let go of
 // with the hub. The real app against a real hub, in a real Chrome, on a desktop and a phone.
 //
 //   node --test test/thread-keep-alive-browser.test.mjs      (in pill/client/app, after a build and the stand-in hub)
@@ -11,7 +11,7 @@ import { PHONE_MAX, openApp } from "./browser.mjs";
 
 const J = JSON.stringify;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const PANE = `document.querySelector('.app.r27>.th.pane:not(.home-th)')`;
+const PANE = `document.querySelector('.app.r27>.th.pane:not(.home-th):not([data-parked])')`;
 const PARKED = `[...document.querySelectorAll('.app.r27>[data-parked]')]`;
 
 /** Opens a thread, and waits until it is the one on screen with its turns drawn. */
@@ -60,8 +60,18 @@ test("desktop: a thread gone back to is the same pane where it was left, and out
       await goThread(app, b);
       await atEnd(app);
       await mark(app, "b");
-      const out = await app.run(`(() => { const p = ${PARKED}; const ids = [...document.querySelectorAll('[id]')].map((e) => e.id); return { n: p.length, th: document.querySelectorAll('.app.r27>.th.pane').length, kept: p[0]?.__kept, shown: getComputedStyle(p[0]).display, inert: p[0].inert, hidden: p[0].getAttribute('aria-hidden'), msg: document.querySelectorAll('#msg').length, title: document.querySelectorAll('#th-title').length, dup: [...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))], focus: !!document.activeElement?.closest('[data-parked]') }; })()`);
-      assert.deepEqual(out, { n: 1, th: 1, kept: "a", shown: "none", inert: true, hidden: "true", msg: 1, title: 1, dup: [], focus: false });
+      const out = await app.run(`(() => { const p = ${PARKED}; const ids = [...document.querySelectorAll('[id]')].map((e) => e.id); return { n: p.length, th: document.querySelectorAll('.app.r27>.th.pane:not([data-parked])').length, kept: p[0]?.__kept, shown: p[0].querySelector('.msgs').checkVisibility(), room: document.querySelector('.app.r27').scrollWidth - document.querySelector('.app.r27').clientWidth, press: !!document.elementsFromPoint(innerWidth / 2, innerHeight / 2).find((e) => e.closest('[data-parked]')), inert: p[0].inert, hidden: p[0].getAttribute('aria-hidden'), msg: document.querySelectorAll('#msg').length, title: document.querySelectorAll('#th-title').length, dup: [...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))], focus: !!document.activeElement?.closest('[data-parked]') }; })()`);
+      assert.deepEqual(out, { n: 1, th: 1, kept: "a", shown: false, room: 0, press: false, inert: true, hidden: "true", msg: 1, title: 1, dup: [], focus: false });
+    });
+
+    await t.test("a test's own look leaves it out, on a later frame too; the app's never does", async () => {
+      const LOOK = `[document.querySelectorAll('.app.r27>.th.pane').length, !!document.querySelector('.app.r27>.th.pane').closest('[data-parked]')]`;
+      const late = await app.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(${LOOK}))))`);
+      assert.deepEqual(late, [1, false], "a frame's sampler sees the thread on screen alone");
+      // As a file's code has: an address (`sourceURL`).
+      await app.run(`window.__appLook = () => ${LOOK}; true\n//# sourceURL=http://127.0.0.1:${app.port}/assets/look.js`);
+      const file = await app.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(window.__appLook()))))`);
+      assert.equal(file[0], 2, "code of a file sees both");
     });
 
     await t.test("back at its end: the same pane, at its end from the first frame, its switch marked", async () => {
@@ -165,7 +175,7 @@ test("desktop: a thread gone back to is the same pane where it was left, and out
       await app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
       await app.until(`!!document.querySelector('.app.r27>.main') && !${PANE}`, 10_000);
       assert.equal(await app.run(`${PARKED}.length`), 2);
-      assert.equal(await app.run(`${PARKED}.every((p) => p.getClientRects().length === 0)`), true);
+      assert.equal(await app.run(`${PARKED}.every((p) => !p.querySelector('.msgs').checkVisibility())`), true);
       const frames = await framesOf(app, a, 8);
       assert.equal(await marked(app), "a");
       assert.ok(frames.every((f) => f && f.gap <= 1), J(frames));

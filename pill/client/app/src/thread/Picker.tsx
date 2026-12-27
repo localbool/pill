@@ -25,7 +25,7 @@ import { ModelPicker } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
 import { isOn, serves } from "./modelHarnesses";
-import { onPark, useParked } from "./parked";
+import { onPark, onUnpark, useParked } from "./parked";
 import { usePickerData } from "./pickerData";
 import { rowsFor, withModel, withPlace } from "./pickRows";
 import { holdPage } from "./scrollHold";
@@ -354,6 +354,9 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   // name with no room to say it goes last, for its mark.
   // Compared first (a memo: an effect runs again on any change it reads, equal or not): the rows behind these words are
   // told again and again as threads are switched, and each fitting is several layouts.
+  const parked = useParked();
+  let fitAgain: (() => void) | undefined;
+  onUnpark(parked, () => fitAgain?.());
   const chipWords = createMemo(() => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, placeChain()?.full ?? placeName()].join("\u0001") : null));
   createEffect(
     chipWords,
@@ -378,7 +381,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
       // back at the same size nothing is tried again, each try being a layout. Asked meanwhile, it is fitted once back.
       let away = false, asked = false, box = "";
       const fit = () => {
-        if (!row.getClientRects().length) {
+        if (untrack(parked) || !row.getClientRects().length) {
           asked = true;
           return;
         }
@@ -402,9 +405,12 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
         if (!same) fit();
       });
       ro?.observe(row);
+      // Back at the size it had, no size is told: told afresh, so what was asked meanwhile is fitted.
+      fitAgain = () => asked && (ro?.unobserve(row), ro?.observe(row));
       return () => {
         faces();
         ro?.disconnect();
+        fitAgain = undefined;
         delete row.dataset.pkFit;
         delete row.dataset.pkAlone;
         delete row.dataset.pkMark;
@@ -413,7 +419,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   );
   const [lockOpen, setLockOpen] = createSignal(false);
   // Its thread out of sight: closed, so a phone's sheet never holds the page still under the thread in its place.
-  onPark(useParked(), () => {
+  onPark(parked, () => {
     setPopOpen(false);
     setLockOpen(false);
   });

@@ -74,10 +74,10 @@ if (typeof document !== "undefined") {
 }
 
 /** Text in a thread, whose files open from it. */
-const inThread = (el: HTMLElement) => !!el.closest(".th, [data-parked]");
+const inThread = (el: HTMLElement) => !!el.closest(".th");
 /** In a thread's turns (`.th .msgs`): where a reply reads flat and whole (design/thread-reading.css), its figures set to
  * the end and its long code cut with Show all. Never the wiki, a notice, an ask's screen or a page beside the thread. */
-export const inReply = (el: HTMLElement): boolean => !!el.closest(".th .msgs") || !!el.closest("[data-parked] .msgs");
+export const inReply = (el: HTMLElement): boolean => !!el.closest(".th .msgs");
 
 /**
  * A link to a file its writer made goes to Files (DELIVERABLES_UNIFIED_SPEC 2.5): a real link to the file's Files

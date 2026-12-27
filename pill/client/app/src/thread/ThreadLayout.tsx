@@ -107,8 +107,9 @@ export function useThreadLayout(i: {
   // The room going while the panel is beside the pane: it stays, over the pane, with the focus in it. Read where the
   // width is measured, before it is written (P2-2): once written, the panel beside the pane is gone and the focus with it.
   const measured = (width: number) => {
-    // Out of sight it has none: the width it had stands, so it is laid out as it was the moment it is back.
-    if (untrack(parked)) return;
+    // Out of sight it may have none (thread-lineage.css): the width it had stands, so it is laid out as it was the
+    // moment it is back.
+    if (width <= 0 && untrack(parked)) return;
     if (width < BESIDE && untrack(mode) === "beside" && focusIn()) setHeld(true);
     setHost(width);
   };

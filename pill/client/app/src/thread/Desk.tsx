@@ -22,7 +22,8 @@
 // - Scrolled up: the owner stays on tablet and desktop panes (on phones no owner stands at the composer); a control
 //   at the band's right end goes back to the latest.
 
-import { Show, createEffect, createSignal, onSettled } from "solid-js";
+import { Show, createEffect, createSignal, onSettled, untrack } from "solid-js";
+import { onUnpark, useParked } from "./parked";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { PalStage } from "../board/pillPal/Stage";
@@ -108,6 +109,12 @@ export interface DeskProps {
 export function Desk(props: DeskProps): JSX.Element {
   let box: HTMLDivElement | undefined;
   const [at, setAt] = createSignal<{ x: number; b: number }>({ x: 0, b: 16 }, { ownedWrite: true });
+  const parked = useParked();
+  let missed = false;
+  onUnpark(parked, () => {
+    if (missed) remeasure();
+    missed = false;
+  });
 
   // Where the composer sits in the pane: the side owner stands at its left, its feet level with its floor. A pane
   // is wide when it is at least 860px across and the space beside the composer holds the owner.
@@ -116,11 +123,12 @@ export function Desk(props: DeskProps): JSX.Element {
     if (!host || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       if (!box) return;
+      // Its pane out of sight: where it stood stands, and it is read as the pane is back.
+      if (untrack(parked)) return void (missed = true);
       // The side owner's real width: with no harness it has no halo, so it is cut in the wider Window A.
       const sideW = widthFor(DESK.side, !!props.owner.harness);
       const anchor = host.querySelector<HTMLElement>(":scope>.cmp .comp") ?? box;
       const hr = host.getBoundingClientRect();
-      // Its pane out of sight: where it stood is where it stands as the pane is back.
       if (hr.width === 0) return;
       const dr = box.getBoundingClientRect();
       const ar = anchor.getBoundingClientRect();

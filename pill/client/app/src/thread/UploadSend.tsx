@@ -141,7 +141,7 @@ function useStatus(item: () => OutgoingSend) {
 
 /** The words of the composer a waiting message was sent from (`#msg`), as near it as can be found. */
 function wordsNear(el: Element | undefined): HTMLElement | null {
-  return el?.closest(".cmp")?.querySelector<HTMLElement>("#msg") ?? document.querySelector<HTMLElement>(".th #msg") ?? document.getElementById("msg");
+  return el?.closest(".cmp")?.querySelector<HTMLElement>("#msg") ?? document.querySelector<HTMLElement>(".th:not([data-parked]) #msg") ?? document.getElementById("msg");
 }
 
 /** Whether the focus is nowhere (on the page's body): what held it went from under it. */

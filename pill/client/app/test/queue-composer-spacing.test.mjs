@@ -92,7 +92,7 @@ test("the s10h panes are Queue and Roles, as it was and redesigned: no other `.m
 
 test("the thread's composer is the pane's own child: no split wrapper stands between `.app` and `.th`", () => {
   const thread = source("thread/Thread.tsx");
-  assert.match(thread, /<section\s+(?:\/\/[^\n]*\s+)?class=\{parked\(\) \? "th-parked" : "th pane"\}/);
+  assert.match(thread, /<section\s+(?:\/\/[^\n]*\s+)*class="th pane"/);
   // The Composer, the Desk that measures it and the lineage panel are all drawn inside the section.
   const sec = thread.slice(thread.indexOf('"th pane"'));
   assert.ok(sec.indexOf("<Composer") > 0 && sec.indexOf("<LineageFrame") > sec.indexOf("<Composer"));

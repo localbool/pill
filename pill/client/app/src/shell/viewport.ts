@@ -150,9 +150,9 @@ const FOOT = [
   // The composer and what stands on it (the Desk, the background group): slid as one, none passing through another. On
   // the phone and on a tablet's frame alike (an iPad's on-screen keys, waves/active #26622): a desktop's keys never
   // move the shell, so nothing is slid there.
-  ".app.r27 > .th > .desk",
-  ".app.r27 > .th > .th-foot",
-  ".app.r27 > .th > .cmp",
+  ".app.r27 > .th:not([data-parked]) > .desk",
+  ".app.r27 > .th:not([data-parked]) > .th-foot",
+  ".app.r27 > .th:not([data-parked]) > .cmp",
   ".u-sheet.u-sheet-in",
   // A kit menu presented as a sheet with no driver of the library's yet (drawn inline): it stands on the keys (`--kb`,
   // unified.css). Under the pointer driver it stands in its host and the host is slid (`PICKER`); under the scroll-snap
@@ -204,7 +204,7 @@ const NOT_FOOT = ".msgs *, .fx-r.phone > .u-phone-foot";
  */
 const PICKER = ".u-mp.u-mp-sheet, .u-mp[data-presentation=sheet], .u-menu.u-menu-sheet[data-driver=pointer]";
 /** The thread's transcript: kept at its end as the shell shrinks, and slid with the composer (phone and tablet). */
-const MSGS = ".app.r27 > .th > .msgs";
+const MSGS = ".app.r27 > .th:not([data-parked]) > .msgs";
 /** The thread read to its end stays there: within this of its foot is at its end. */
 const AT_END_PX = 64;
 /** Fields never scrolled for here: the composer stands at the shell's foot already, and the model picker's sheet brings
@@ -1408,7 +1408,7 @@ export function watchPane(app: HTMLElement): () => void {
     const turned = wide === phoneNow;
     wide = !phoneNow;
     // Never the Inbox's list kept out of sight (App.tsx `inboxKept`): it has no width to tell, and keeps the tokens it had.
-    const now = [...app.querySelectorAll(":scope > .main:not([hidden]), :scope > .th")];
+    const now = [...app.querySelectorAll(":scope > .main:not([hidden]), :scope > .th:not([data-parked])")];
     const sh = app.querySelector(":scope > .sh");
     const akn = app.querySelector(":scope > .main.akn:not([hidden]) > .akn-l");
     // Marked at once, before the frame is drawn: a pane or a head drawn anew never shows a frame without its tokens. A

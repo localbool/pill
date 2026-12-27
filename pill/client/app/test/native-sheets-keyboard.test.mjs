@@ -105,7 +105,7 @@ test("the composer's words are measured against the thread, the composer bounded
 });
 
 test("the keyboard on a tablet's frame too; the kit menu's sheet a foot; a tap away; the sheets' swipe wired", () => {
-  for (const sel of [".app.r27 > .th > .desk", ".app.r27 > .th > .th-foot", ".app.r27 > .th > .cmp", ".u-menu.u-menu-sheet:not([data-driver])"]) {
+  for (const sel of [".app.r27 > .th:not([data-parked]) > .desk", ".app.r27 > .th:not([data-parked]) > .th-foot", ".app.r27 > .th:not([data-parked]) > .cmp", ".u-menu.u-menu-sheet:not([data-driver])"]) {
     assert.ok(viewport.includes(JSON.stringify(sel).replace(/^"|"$/g, "")) || viewport.includes(`'${sel}'`), `${sel} is a foot`);
   }
   assert.doesNotMatch(viewport, /\.app\.r27\.phn > \.th/, "no longer the phone's alone");
@@ -114,7 +114,7 @@ test("the keyboard on a tablet's frame too; the kit menu's sheet a foot; a tap a
   assert.match(app, /\[popover\]>\.u-menu\.u-menu-sheet\[data-driver=pointer\]\{position:relative;inset:auto !important\}/);
   // Its height from its host as well as the shell's reading (#43449 M2): at its new size as the library measures it.
   assert.match(app, /\n\[popover\]>\.u-menu\.u-menu-sheet\[data-driver=pointer\]\{max-height:min\(86dvh,calc\(100% - var\(--_sheet-gap\)\),calc\(var\(--app-h,100dvh\) - var\(--_sheet-gap\)\)\)\}/);
-  assert.match(viewport, /const MSGS = "\.app\.r27 > \.th > \.msgs";/);
+  assert.match(viewport, /const MSGS = "\.app\.r27 > \.th:not\(\[data-parked\]\) > \.msgs";/);
   assert.match(viewport, /const TAP_AWAY = "\.app\.r27 > \.th > \.msgs, \.app\.r27 > \.th > \.desk";/);
   assert.match(viewport, /on\(document, "pointerdown", tapDown/);
   assert.match(viewport, /wireSheetDrags\(document\)/);

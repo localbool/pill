@@ -705,7 +705,7 @@ test("#22178: the Desk and the background group over the composer slide with it,
   p.vv.height = 508;
   p.resize();
   p.frame();
-  for (const sel of [".app.r27 > .th > .desk", ".app.r27 > .th > .th-foot", ".app.r27 > .th > .cmp"]) {
+  for (const sel of [".app.r27 > .th:not([data-parked]) > .desk", ".app.r27 > .th:not([data-parked]) > .th-foot", ".app.r27 > .th:not([data-parked]) > .cmp"]) {
     assert.ok(p.doc.footSelector.split(", ").includes(sel), `${sel} is a foot: ${p.doc.footSelector}`);
   }
   const gaps = () => [tray.getBoundingClientRect().bottom - cmp.getBoundingClientRect().top, desk.getBoundingClientRect().bottom - tray.getBoundingClientRect().top];

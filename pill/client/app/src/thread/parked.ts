@@ -3,6 +3,10 @@
 // sheet hosted, nothing read out or recorded, no focus held. Read from a context, so a part deep in the pane that takes
 // hold of something of the whole page (the sign-in sheet's host, a mic, a clock) lets go of it without being handed a
 // prop all the way down. A part drawn anywhere else is never parked.
+//
+// Where the browser can (thread-lineage.css), its box is there all the while, as big as the thread on screen, with what is
+// in it skipped: a size read there is no sign that it is seen, and reading one lays out what no one sees. So a part asks
+// `parked`, never its own size, and what looks through the page for the thread on screen leaves out `[data-parked]`.
 
 import { createContext, createEffect, useContext } from "solid-js";
 import type { Accessor } from "solid-js";

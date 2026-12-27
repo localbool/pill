@@ -229,7 +229,7 @@ test("the recovery card: access missing, computer use off, or a driver that did 
   // Trying again marks the step and is a send from here (the thread follows to its end).
   assert.match(th, /onTriedAgain=\{\(\) => \{\s*triedAgain\(step\(\)\.id\);\s*sentHere\(\);\s*\}\}/);
   // This pane's own composer first (two panes side by side each draw a `#msg`), the document's as the fallback.
-  assert.match(th, /requestAnimationFrame\(\(\) => \(sectionEl\?\.querySelector<HTMLElement>\("#msg"\) \?\? document\.querySelector<HTMLElement>\("\.th #msg"\)\)\?\.focus\(\{ preventScroll: true \}\)\)/, "C-P2-8: the composer, once the card leaves");
+  assert.match(th, /requestAnimationFrame\(\(\) => \(sectionEl\?\.querySelector<HTMLElement>\("#msg"\) \?\? document\.querySelector<HTMLElement>\("\.th:not\(\[data-parked\]\) #msg"\)\)\?\.focus\(\{ preventScroll: true \}\)\)/, "C-P2-8: the composer, once the card leaves");
   assert.match(th, /<section class="cua-rc" data-error=\{step\(\)\.errorKind \|\| undefined\}>/, "M9: named once, by the panel's group");
   assert.doesNotMatch(th, /permItems|needsAccess\(/, "one panel, not a second copy of its rows");
 });

@@ -341,7 +341,7 @@ export function focusOtherSplitPane(): void {
   setActivePaneRaw(next);
   if (typeof document === "undefined") return;
   requestAnimationFrame(() => {
-    const pane = document.querySelector<HTMLElement>(`.app.r27>.th.pane[data-split-role="${next}"], .app.r27>.sp-pick-slot[data-split-role="${next}"]`);
+    const pane = document.querySelector<HTMLElement>(`.app.r27>.th.pane:not([data-parked])[data-split-role="${next}"], .app.r27>.sp-pick-slot[data-split-role="${next}"]`);
     if (!pane) return;
     for (const sel of PANE_FOCUS) {
       const to = pane.querySelector<HTMLElement>(sel);

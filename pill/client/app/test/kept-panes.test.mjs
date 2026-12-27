@@ -124,10 +124,12 @@ test("everything of a pane that hears the whole page lets go of it out of sight"
   assert.match(composer, /if \(autoFocused \|\| untrack\(parked\)\) return;/);
 });
 
-test("a pane out of sight is no `.th`, is inert and hidden, and is never drawn", () => {
+test("a pane out of sight keeps its classes, is inert and hidden, and is never drawn", () => {
   const thread = source("thread/Thread.tsx");
-  assert.match(thread, /class=\{parked\(\) \? "th-parked" : "th pane"\}\s*data-parked=\{parked\(\) \? "" : undefined\}\s*aria-hidden=\{parked\(\) \? "true" : undefined\}\s*inert=\{parked\(\) \? true : undefined\}/);
-  assert.match(source("thread/thread-lineage.css"), /^\[data-parked\]\{display:none !important\}$/m);
+  assert.match(thread, /class="th pane"\s*data-parked=\{parked\(\) \? "" : undefined\}\s*aria-hidden=\{parked\(\) \? "true" : undefined\}\s*inert=\{parked\(\) \? true : undefined\}/);
+  const css = source("thread/thread-lineage.css");
+  assert.match(css, /^\[data-parked\]\{display:none !important\}$/m, "where the browser cannot skip what is in it");
+  assert.match(css, /@supports \(content-visibility:hidden\)\{\s*\.app>\.th\[data-parked\]\{display:flex !important;content-visibility:hidden;position:absolute !important;inset:0 !important;pointer-events:none !important;/);
   assert.match(source("App.tsx"), /<ThreadPane id=\{shownThread\(\)\} \/>/);
   // The frame's own look at its panes hears a kept one put back: no part of the frame comes or goes then.
   assert.match(source("shell/viewport.ts"), /attributeFilter: \["class", "data-screen"\]/);
@@ -320,11 +322,33 @@ test("Agent Activity, Search and the split's picker warm a thread as the sidebar
 
 test("a composer out of sight keeps its chips as they were fitted, and fits them again only if something changed", () => {
   const s = source("thread/Picker.tsx");
-  assert.match(s, /const fit = \(\) => \{\s*if \(!row\.getClientRects\(\)\.length\) \{\s*asked = true;\s*return;\s*\}\s*asked = false;/);
+  assert.match(s, /const fit = \(\) => \{\s*if \(untrack\(parked\) \|\| !row\.getClientRects\(\)\.length\) \{\s*asked = true;\s*return;\s*\}\s*asked = false;/);
   assert.match(s, /if \(!width && !height\) return void \(away = true\);\s*const same = away && !asked && box === `\$\{width\}x\$\{height\}`;/);
   assert.match(s, /if \(!same\) fit\(\);\s*\}\);\s*ro\?\.observe\(row\);/);
   // Its words compared before its chips are fitted again: a row told anew that says the same tries nothing.
   assert.match(s, /const chipWords = createMemo\(\(\) => \(placeShown\(\) \? \[[^\n]*\n\s*createEffect\(\s*chipWords,/);
+});
+
+test("what looks through the page for a thread leaves out those kept out of sight, and no size read says one is seen", () => {
+  // A kept pane has the classes, and the size, of one on screen. Every selector of the app's own that starts at the page
+  // or its frame and names `.th` says which it means.
+  const files = readdirSync(resolve(import.meta.dirname, "../src"), { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f));
+  const FROM_PAGE = /(?:\.app(?:\.r27)?(?::not\(\.phn\))? ?> ?(?::is\([^)]*)?|:scope ?> ?(?::is\([^)]*)?|(?:document|doc)\??\.querySelector(?:All)?(?:<[^>]*>)?\(["'`][^"'`]*)\.th\b(?!-)/g;
+  // Matched against what was pressed or focused, which is never in a pane out of sight; Home's own pane is never kept.
+  const FINE = [/const TAP_AWAY = /, /\.home-th > \.thh/];
+  const loose = [];
+  for (const f of files)
+    for (const [n, line] of source(f).split("\n").entries()) {
+      if (/^\s*(?:\/\/|\*|\/\*)/.test(line) || FINE.some((re) => re.test(line))) continue;
+      for (const m of line.matchAll(FROM_PAGE)) if (!/^(?:\.pane)?:not\(\[data-parked\]\)/.test(line.slice(m.index + m[0].length))) loose.push(`${f}:${n + 1} ${line.trim().slice(0, 120)}`);
+    }
+  assert.deepEqual(loose, []);
+  assert.match(source("thread/virtual.ts"), /const shown = \(el: HTMLElement\) => !o\.away\?\.\(\) && /);
+  assert.match(source("thread/Thread.tsx"), /away: \(\) => untrack\(parked\),/);
+  assert.match(source("thread/useClamp.ts"), /if \(untrack\(parked\)\) return void \(missed = true\);/);
+  assert.match(source("thread/Desk.tsx"), /if \(untrack\(parked\)\) return void \(missed = true\);/);
+  assert.match(source("thread/Thread.tsx"), /if \(untrack\(parked\)\) return void \(unmeasured = true\);/);
+  assert.match(source("asks/Note.tsx"), /if \(box && !untrack\(parked\) && box\.clientHeight > 0/);
 });
 
 test("each menu, popover and full screen of a pane's own closes as the pane goes out of sight", () => {

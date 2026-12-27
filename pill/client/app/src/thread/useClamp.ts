@@ -1,8 +1,9 @@
 // A box held at a few lines until opened (a question between sessions, its answer, a second opinion's question and
 // answer): whether it holds more than it shows, and opening it when a keyboard reaches a control it cuts off.
 
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { noteLayoutRead } from "./follow";
+import { onUnpark, useParked } from "./parked";
 
 /**
  * How many lines a cut must hide more than to be worth its fade and its toggle. That many or fewer, the toggle takes
@@ -44,6 +45,9 @@ export function useClamp(open: () => boolean, reveal?: () => void) {
   const [long, setLong] = createSignal(false, { ownedWrite: true });
   let el: HTMLElement | undefined;
   let asked = 0;
+  const parked = useParked();
+  /** Asked for while its thread was out of sight. */
+  let missed = false;
   // How tall the words are: the blocks in the box, to the last one's end, when there are any (the reply renderer's);
   // never the box's scroll height then, which a chip's finger-sized tap area (positioned past its line) would add to.
   // Plain words alone: their own lines' extent (a clipped box is no scroller, so its scroll height is not theirs).
@@ -64,7 +68,9 @@ export function useClamp(open: () => boolean, reveal?: () => void) {
   const measure = () => {
     asked = 0;
     if (!el || !el.isConnected || open()) return;
-    // Not laid out (its thread out of sight): it holds neither more nor less than when it was last seen.
+    // Its thread out of sight: it holds neither more nor less than when it was last seen, and is read as it is back.
+    if (untrack(parked)) return void (missed = true);
+    // Not laid out.
     if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return;
     // Measured clamped: a box drawn whole for its few lines more is asked again as the clamp would have it.
     el.removeAttribute("data-whole");
@@ -80,6 +86,10 @@ export function useClamp(open: () => boolean, reveal?: () => void) {
     if (asked) return;
     asked = typeof requestAnimationFrame === "function" ? requestAnimationFrame(measure) : (queueMicrotask(measure), 1);
   };
+  onUnpark(parked, () => {
+    if (missed) soon();
+    missed = false;
+  });
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(soon) : null;
   // The box and the blocks in it: a block growing inside a box held at six lines leaves the box's own size alone.
   const watchKids = () => {
