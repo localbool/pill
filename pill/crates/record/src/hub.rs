@@ -8725,9 +8725,11 @@ fn fold_into(ctx: &mut Ctx, row: &Thread, lines: &[&str], react: &str, mark: Opt
 /// its turn, [`turn_comes`]: that turn costs its context whoever is told) or,
 /// with nothing waiting there, its prompt cache still warm ([`cache_warm`]: a
 /// thread stays `Warm` for good after its turn), it is the last that let its
-/// claim go, else the last that filed or reported it. One at rest on a
-/// message no turn is coming for is told nothing, warm or not: that would
-/// rest behind it.
+/// claim go, else the last that filed or reported it. Of these last two, one
+/// at rest on a message no turn is coming for is told nothing, warm or not:
+/// that would rest behind it. The claim's holder is told even so: the item is
+/// held, so nobody else could place it, and what it leaves unread is told on
+/// as it goes ([`retell_owner_lines`]).
 /// A hidden worker owns only what it holds the claim of: it is done once its
 /// turn is.
 ///
@@ -11468,7 +11470,9 @@ fn keep_readied_placing(ctx: &Ctx, project: &mut Project) -> R<()> {
 /// looked at the item on that and left it as it is. That is news no more
 /// ([`news_again`]): a check-in opened for it as the next slot frees would
 /// only look again. In any other case it stays news, for that check-in: the
-/// worker failed, was stopped, archived or removed, or never knew.
+/// worker failed, was stopped, archived or removed, or never knew, or the
+/// turn that completed was a routine's run's, which takes in nothing for the
+/// project.
 fn worker_took_in(ctx: &mut Ctx, project: &ProjectId, worker: &Thread, event: &Event, freed: &[ItemId]) -> R<()> {
     if event.kind != EventKind::TurnEnded || event.detail["how"] != "completed" || worker.queued.iter().any(|m| waits(worker, m)) {
         return Ok(());
@@ -11485,11 +11489,18 @@ fn worker_took_in(ctx: &mut Ctx, project: &ProjectId, worker: &Thread, event: &E
 /// Whether `worker`, `item`'s own, heard the last that made the item news
 /// (a wait resolved, a wake fired, an overlap settled): told of it in that
 /// same change (`told`, an ask's answer: [`told_of`]), or opened since, told
-/// where the item stands. One at work already heard nothing of what a
-/// routine's run brought about, which goes to the project's check-in alone
-/// ([`unblock_to_check_in`]). Not where the record keeps no such event, nor
-/// where this very change brought one.
+/// where the item stands, whatever it was opened for. One at work already
+/// heard nothing of what a routine's run brought about, which goes to the
+/// project's check-in alone ([`unblock_to_check_in`]). Nor does either hear it
+/// for the project where the turn that ended was a routine's run's (an answer
+/// given on its turn, its later word, a question of its): that check-in is
+/// still to look. Not where the record keeps no such event, nor where this
+/// very change brought one.
 fn heard_the_news(ctx: &Ctx, item: &ItemId, worker: &Thread) -> R<bool> {
+    // The turn that ended is still the row's ([`Thread::turn_routine`]).
+    if crate::reduce::routine::thread_mark(ctx, &worker.id)?.is_some() {
+        return Ok(false);
+    }
     let now = |e: &Event| match e.kind {
         EventKind::ItemWaitResolved | EventKind::ItemWoken | EventKind::ItemOverlap => e.row.id == item.as_str(),
         EventKind::WakeFired => e.detail["item"] == item.as_str(),
@@ -11517,7 +11528,8 @@ fn heard_the_news(ctx: &Ctx, item: &ItemId, worker: &Thread) -> R<bool> {
     for wake in ctx.list::<Wake>("target_id = ? AND state = 'fired'", &[Sql::Text(item.to_string())])? {
         newest(RowKind::Wake, wake.id.as_str(), [EventKind::WakeFired; 3])?;
     }
-    Ok(last.is_some_and(|(_, rev, told)| told.as_deref() == Some(worker.id.as_str()) || worker.created_rev.0 as i64 > rev))
+    let Some((_, rev, told)) = last else { return Ok(false) };
+    Ok(told.as_deref() == Some(worker.id.as_str()) || worker.created_rev.0 as i64 > rev)
 }
 
 /// A routine's run's readied work, delegated to the project's own check-in
@@ -13857,19 +13869,30 @@ impl Placer {
 /// the hub's word `thread` has not read yet, tells it. The words name an ask
 /// by its title alone, and a thread may raise two under one: it hears their
 /// answers in the order given ([`last_told_of`]), so of those it was told, as
-/// many as `waiting` tells are unread, the last ones.
+/// many as `waiting` tells are unread, the last ones. Never one `thread` was
+/// not told (`ask::answer_told_at`: its own node handed it, or it gave the
+/// answer itself): what waits under that title is another ask's.
 ///
-/// Said to wait where that cannot be told: answers given at the same moment,
-/// or one with no time kept. So too for an older one read already, while
-/// `waiting` tells a later one twice (answered, then more of it) or one
-/// taken back since. Either way the item is only let go of later, as that
-/// queue is read or its grace ends ([`placer`]).
+/// Said to wait where that cannot be told: answers given at the same moment.
+/// So too for an older one read already, while `waiting` tells a later one
+/// twice (answered, then more of it) or one taken back since. Either way the
+/// item is only let go of later, as that queue is read or its grace ends
+/// ([`placer`]).
+///
+/// It can err the other way too: of two waiting in messages of their own, the
+/// later cancelled, or moved ahead and read (`queued_cancel`, `queued_move`),
+/// leaves one fewer waiting, and the earlier is taken for read. Its item is
+/// let go of early: at worst one more check-in, beside the asker's turn.
+///
+/// The thread's answered asks are read each time, not kept in [`Placers`]:
+/// only an item whose own ask's title is in what waits unread comes here, and
+/// a turn's end asks with no [`Placers`] ([`release_reserved`]).
 fn answer_waits(ctx: &Ctx, ask: &Ask, thread: &ThreadId, waiting: &str) -> R<bool> {
     use crate::reduce::ask::{answer_told_at, answers_told, same_title};
     if ask.thread.as_ref() != Some(thread) {
         return Ok(false);
     }
-    let Some(at) = answer_told_at(ask) else { return Ok(true) };
+    let Some(at) = answer_told_at(ask) else { return Ok(false) };
     let since = ctx
         .list::<Ask>("thread = ? AND state = 'answered'", &[Sql::Text(thread.to_string())])?
         .iter()
@@ -20416,6 +20439,7 @@ mod unblock_flush_tests {
                 for id in [&ask, &other] {
                     let mut row: Ask = ctx.need(id.as_str())?;
                     row.state = AskState::Answered;
+                    row.parts[0].answer = Some(serde_json::from_value(json!({ "value": { "kind": "text", "text": "That one" }, "at": ctx.now })).unwrap());
                     ctx.put(&mut row)?;
                 }
                 let mut row: Item = ctx.need(item.as_str())?;

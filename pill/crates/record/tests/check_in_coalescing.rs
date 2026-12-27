@@ -2077,6 +2077,53 @@ fn an_unread_answer_keeps_its_item_whatever_its_title() {
     }
 }
 
+/// An answer its asker was never told by the hub (its own node handed it, to
+/// a question its harness asked) keeps no item: what waits unread under that
+/// title is another ask's. The item goes as the turn that read the answer it
+/// was told ends.
+#[test]
+fn an_answer_the_asker_was_never_told_keeps_no_item() {
+    let mut l = Launch::new();
+    let project = l.project.clone();
+    let asker = l.coordinator();
+    let (item, told_of) = l.asked(&asker, Waits::Waked);
+    let Actor::Member { member } = l.w.member() else { panic!("the member") };
+    let ink = json!({ "thread": asker, "title": "Which ink?", "to": member, "context": "Its harness asks in the middle of a turn: a test fixture.", "parts": [{
+        "id": "p1", "kind": "choice", "question": "Which ink?", "options": [
+            { "id": "matte", "label": "Matte", "consequence": "It prints matte." },
+            { "id": "gloss", "label": "Gloss", "consequence": "It prints gloss." },
+        ]
+    }] });
+    let handed = match l.w.hub(command("ask.raise", ink)).unwrap().output {
+        Output::Raised { ask } => ask.id.clone(),
+        other => panic!("nothing asked: {other:?}"),
+    };
+    assert_eq!(l.w.ask(&handed).from, AskFrom::Harness, "the premise");
+    l.waits_on(&item, &handed, Waits::Waked);
+    let sibling = asks(&mut l.w, &asker, json!({ "title": "Which ink?" }));
+    answers(&mut l.w, &handed);
+    assert!(told(&l.w, &asker).is_empty(), "the premise: its node hands it");
+    settle(&mut l.w, &project);
+    l.w.pass(HOUR);
+
+    answers(&mut l.w, &told_of);
+    assert_eq!(l.w.item(&item).placing.as_ref(), Some(&asker), "the premise: left to it");
+    l.w.hub(Command::HubTurnWanted(TurnWanted { thread: asker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let taken = thread_row(&l.w, &asker).queued[0].id.clone();
+    l.w.pass(SECOND);
+    answers(&mut l.w, &sibling);
+    l.w.hub(Command::HubQueuedSent(QueuedOne { thread: asker.clone(), message: taken })).unwrap();
+    let waiting = told(&l.w, &asker);
+    assert!(waiting.len() == 1 && waiting[0].contains("your ask \u{201c}Which ink?\u{201d}"), "the premise: the sibling's alone waits: {waiting:?}");
+
+    let before = check_ins(&l.w, &project).len();
+    end(&mut l.w, &asker, HowEnded::Completed);
+    assert_ne!(l.w.item(&item).placing.as_ref(), Some(&asker), "read, and left");
+    let opened = &check_ins(&l.w, &project)[before..];
+    assert_eq!(opened.len(), 1, "a check-in for it");
+    assert!(told(&l.w, &opened[0].id).join("\n").contains(item.as_str()));
+}
+
 impl Launch {
     fn readied(&self) -> Vec<ItemId> {
         project_row(&self.w, &self.project).micro_check_in_marks.readied
@@ -2210,6 +2257,139 @@ fn an_items_own_worker_takes_in_only_the_news_it_heard() {
         end(&mut l.w, &own, HowEnded::Completed);
         assert_eq!(l.readied().is_empty(), heard, "heard {heard}");
         assert_eq!(l.looked_at_again(&item), usize::from(!heard), "heard {heard}");
+    }
+}
+
+/// What a routine's run brought about is the project's own check-in's to look
+/// at. A worker opened for the item before that check-in, on an agent's
+/// question, looks at it as well as any; on a question of a routine's run, its
+/// turn is that run's, and the check-in still opens (invariant 9).
+#[test]
+fn a_worker_opened_on_a_routines_word_never_takes_in_the_projects_news() {
+    for routines in [true, false] {
+        let mut l = Launch::new();
+        let (member, project, workhorse) = (l.w.member(), l.project.clone(), l.workhorse.clone());
+        let mut file = item_under(&l.outcome, "The printer");
+        file.holder = Some(Holder::Agent { role: None });
+        file.auto_dispatch = Some(false);
+        let printer = l.w.file(member.clone(), file).0;
+        let (_, run) = routine_thread(&mut l);
+        l.w.ok(World::agent(&run), Command::ItemClaim(ItemClaim { item: printer.clone(), thread: None, lease: 50 * HOUR }));
+        // Its asker: a worker the run opened, or anyone's.
+        let asker: ThreadId = if routines {
+            let mut create = new_thread(Some(&project), "Asking worker");
+            create.role = Some(workhorse);
+            made(&l.w.ok(World::agent(&run), Command::ThreadCreate(create)))
+        } else {
+            l.w.thread_in(&project, &workhorse, "Asking worker")
+        };
+        let item = l.item(member.clone(), "Post the kit");
+        let first = l.own_worker(&item);
+        settle(&mut l.w, &project);
+        l.w.ok(member.clone(), command("thread.archive", json!({ "thread": first })));
+        l.w.pass(HOUR);
+        l.hold(&item, None);
+        l.w.ok(member, Command::ItemWait(ItemWait { item: item.clone(), on: vec![waits_on_item(&printer)], replace: false }));
+        let close = ItemClose { retention_sources: Default::default(), item: printer, proof: ProofOf::Manual { note: "free".into() }, version: None, epoch: None, result: None, tags: Vec::new() };
+        l.w.ok(World::agent(&run), Command::ItemClose(close));
+        assert_eq!((l.readied(), l.w.item(&item).placing), (vec![item.clone()], None), "routine's {routines}: the premise: the project's news");
+
+        let mut part = PartKind::Text.example();
+        part["id"] = "p1".into();
+        let question = json!({ "thread": asker, "item": item, "title": "Which envelope?", "blocking": false, "parts": [part], "context": "A worker asks its project's Hive about the item: a test fixture." });
+        l.w.ok(World::agent(&asker), command("ask.raise", question));
+        let own = l.own_worker(&item);
+        assert!(own != first && thread_row(&l.w, &own).queued.iter().all(|m| m.from_routine.is_some() == routines), "routine's {routines}: the premise");
+        turn(&mut l.w, &own);
+        assert_eq!(l.w.item(&item).placing, None, "routine's {routines}: the premise: left");
+        assert_eq!(l.readied().is_empty(), !routines, "routine's {routines}");
+        assert_eq!(l.looked_at_again(&item), usize::from(routines), "routine's {routines}");
+        assert!(l.readied().is_empty(), "routine's {routines}: once");
+    }
+}
+
+/// The owner's assistant thread, which answers for him.
+fn owners_assistant(w: &mut World) -> ThreadId {
+    let plugin = "dev.pill.sendblue";
+    w.hub(Command::HubPluginBuiltIn(PluginInstall {
+        id: plugin.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{plugin}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+    }))
+    .unwrap();
+    let line = ChannelAdd {
+        name: "imessage".into(),
+        plugin: Some(plugin.into()),
+        assistant: true,
+        member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+        ..ChannelAdd::default()
+    };
+    w.ok(w.member(), Command::ChannelAdd(line));
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant thread")
+}
+
+/// An answer the owner's assistant gives on a routine's turn is that run's
+/// word, though the item's own worker asked and is told it: the turn that
+/// reads it takes in nothing for the project, whose check-in still opens
+/// (invariant 9). The member's own answer that worker takes in.
+#[test]
+fn an_answer_given_on_a_routines_turn_is_never_taken_in_for_the_project() {
+    for routines in [true, false] {
+        let case = format!("on a routine's turn: {routines}");
+        let mut l = Launch::new();
+        let member = l.w.member();
+        let assistant = owners_assistant(&mut l.w);
+        let brief: RoutineId = made(&l.w.ok(
+            member.clone(),
+            command(
+                "routine.create",
+                json!({
+                    "scope": { "kind": "workspace" }, "name": "Morning brief", "when": { "kind": "manual" },
+                    "does": { "kind": "turn", "text": "Look over what came in overnight.", "to": { "kind": "thread", "thread": assistant } }
+                }),
+            ),
+        ));
+        let item = l.item(member.clone(), "Post the kit");
+        let own = l.own_worker(&item);
+        begin(&mut l.w, &own);
+        l.hold(&item, None);
+        let ask = asks(&mut l.w, &own, json!({ "blocking": false }));
+        // Its wait alone: a wake that a routine's answer fires is told to that
+        // run's turn, and is no news of the project's.
+        l.waits_on(&item, &ask, Waits::Alone);
+        let answered = if routines {
+            l.w.ok(member, command("routine.run_now", json!({ "routine": brief })));
+            begin(&mut l.w, &assistant);
+            assert_eq!(thread_row(&l.w, &assistant).turn_routine.as_ref(), Some(&brief), "{case}: the premise");
+            l.w.ok(World::agent(&assistant), command("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "chosen", "options": ["matte"] } })))
+        } else {
+            answers(&mut l.w, &ask)
+        };
+        assert_eq!(l.w.ask(&ask).state, AskState::Answered, "{case}: the premise");
+        assert!(events_of(&answered.events, EventKind::ItemWaitResolved).iter().any(|e| e.detail["told"] == own.as_str()), "{case}: the premise: told it in that change: {:?}", answered.events);
+        l.w.tick();
+        assert_eq!((l.readied(), l.own_worker(&item)), (vec![item.clone()], own.clone()), "{case}: the premise: news, and its to place");
+
+        end(&mut l.w, &own, HowEnded::Completed);
+        if routines {
+            let waiting = thread_row(&l.w, &own).queued;
+            assert!(waiting.len() == 1 && waiting[0].from_routine.as_ref() == Some(&brief), "{case}: the premise: for a turn of its own: {waiting:?}");
+            assert_eq!(l.readied(), vec![item.clone()], "{case}: unread");
+            begin(&mut l.w, &own);
+            assert_eq!(thread_row(&l.w, &own).turn_routine.as_ref(), Some(&brief), "{case}: the premise: that run's turn");
+            end(&mut l.w, &own, HowEnded::Completed);
+        }
+        assert!(thread_row(&l.w, &own).queued.is_empty(), "{case}: the premise: read");
+        assert_eq!(l.w.item(&item).placing, None, "{case}: the premise: left");
+        assert_eq!(l.readied().is_empty(), !routines, "{case}");
+        assert_eq!(l.looked_at_again(&item), usize::from(routines), "{case}");
+        assert!(l.readied().is_empty(), "{case}: once");
     }
 }
 
