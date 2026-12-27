@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
+use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationInstead, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
 use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
@@ -95,8 +95,9 @@ pub struct StoredCustomPlugin {
 impl StoredCustomPlugin {
     /// Its entry, from its kept text, checked again in full
     /// ([`custom_entry`]) as a plugin kept already: its safety notes made
-    /// one line each first ([`Leniency::Kept`]), so one kept before they
-    /// had to be still loads. A new one is held to [`StoredCustomPlugin::new_entry`].
+    /// one line each and its other one-line texts rid of invisible characters
+    /// first ([`Leniency::Kept`]), so one kept before they had to be still
+    /// loads. A new one is held to [`StoredCustomPlugin::new_entry`].
     pub fn entry(&self, built_ins: &Catalog) -> Result<Entry, String> {
         self.entry_as(built_ins, Leniency::Kept)
     }
@@ -454,12 +455,44 @@ pub fn custom_entry(text: &str, built_ins: &Catalog) -> Result<Entry, String> {
 /// is held to every check as written; one kept already ([`Leniency::Kept`],
 /// read again at every start and change) has its `agent_hints.safety_notes`
 /// made one line each ([`pill_proto::mcp_safety_note_line`], blank ones
-/// dropped) before its checks, so a plugin kept before they had to be one
-/// line (itm_01MABXYEQEFM9C7ABS5ZA7N9M2) is never let go as broken for it.
+/// dropped) and the texts that may hold no invisible character rid of any
+/// ([`rid_of_format_marks`]) before its checks, so a plugin kept before they
+/// were held to that (itm_01MABXYEQEFM9C7ABS5ZA7N9M2,
+/// itm_01MAV019NZ1PY8E7QM2RJD89J6) is never let go as broken for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leniency {
     New,
     Kept,
+}
+
+/// A kept plugin's one-line texts (`setup_label`, each way's `instead.says`,
+/// the `agent_managed_node` hint's) with every invisible format character
+/// ([`pill_proto::outward::is_format`]) taken out and the ends trimmed.
+/// Nothing is put in its place: a space would change what a command says. A
+/// text left blank is dropped, a step left the same as one before it too, and
+/// the whole hint where no step is left.
+fn rid_of_format_marks(manifest: &mut IntegrationManifest) {
+    let shown = |text: String| {
+        let kept: String = text.chars().filter(|c| !pill_proto::outward::is_format(*c)).collect();
+        Some(kept.trim().to_owned()).filter(|kept| !kept.is_empty())
+    };
+    manifest.setup_label = manifest.setup_label.take().and_then(shown);
+    for way in &mut manifest.auth.providers {
+        way.instead = way.instead.take().and_then(|instead| Some(IntegrationInstead { id: instead.id, says: shown(instead.says)? }));
+    }
+    if let Some(node) = &mut manifest.agent_hints.agent_managed_node {
+        let mut steps: Vec<String> = Vec::new();
+        for step in std::mem::take(&mut node.provisioning_steps).into_iter().filter_map(shown) {
+            if !steps.contains(&step) {
+                steps.push(step);
+            }
+        }
+        node.provisioning_steps = steps;
+        for text in [&mut node.ssh_key_setup, &mut node.firewall_guidance, &mut node.session_guidance, &mut node.teardown_command] {
+            *text = text.take().and_then(shown);
+        }
+    }
+    manifest.agent_hints.agent_managed_node = manifest.agent_hints.agent_managed_node.take().filter(|node| !node.provisioning_steps.is_empty());
 }
 
 /// [`custom_entry`], read as `leniency` says.
@@ -475,6 +508,7 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
     if leniency == Leniency::Kept {
         let notes = std::mem::take(&mut manifest.agent_hints.safety_notes);
         manifest.agent_hints.safety_notes = notes.iter().filter_map(|note| pill_proto::mcp_safety_note_line(note)).collect();
+        rid_of_format_marks(&mut manifest);
     }
     manifest.check(None, false).map_err(|wrong| format!("the plugin does not pass its checks: {}", wrong.join("; ")))?;
     let id = pill_proto::integration_id_check(&manifest.id)?;
@@ -1288,6 +1322,88 @@ mod tests {
         let refused = again.add(stored("com.example.otherdesk", &new.to_string())).unwrap_err();
         assert!(refused.contains("safety_notes entries are one line each"), "{refused}");
         assert!(again.kept_as("com.example.otherdesk").is_none(), "nothing kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MAV019NZ1PY8E7QM2RJD89J6 (Review 1 P2-1): a plugin kept before
+    /// its one-line texts had to hold no invisible character still loads at
+    /// the next start, those characters taken out (never made a space, which
+    /// would change a command), its kept text and hash as they were; a new
+    /// plugin with one is refused, added or checked.
+    #[test]
+    fn a_kept_plugins_invisible_characters_are_taken_out_and_a_new_ones_are_refused() {
+        const ID: &str = "com.example.weatherdesk";
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-marks-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        plugins.add(stored(ID, &manifest(ID).to_string())).unwrap();
+        plugins.update(ID, |p| p.state = CustomPluginState::Ok).unwrap().unwrap();
+        let path = dir.join("integrations").join(FILE);
+        // The hub started again on `text`, kept as an earlier hub kept it.
+        let restarted = |text: &str| {
+            let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            kept["plugins"][0]["manifest_json"] = json!(text);
+            kept["plugins"][0]["manifest_sha256"] = json!(sha256_of(text));
+            let kept = kept.to_string();
+            std::fs::write(&path, &kept).unwrap();
+            let again = CustomPlugins::open(&dir);
+            assert!(matches!(again.kept_as(ID), Some(Ok(_))), "not broken: {:?}", again.kept_as(ID));
+            let same = again.get(ID).unwrap();
+            assert_eq!((same.manifest_json.as_str(), same.manifest_sha256), (text, sha256_of(text)), "its kept text and hash untouched");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), kept, "nor the file");
+            again
+        };
+
+        let mut old = manifest(ID);
+        old["setup_label"] = json!("Token\u{200b} guide");
+        old["auth"] = json!({ "providers": [
+            { "id": "token", "name": "Access token", "flow": "api_key_guided", "test_args": ["auth", "status"],
+              "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }],
+              "instead": { "id": "com.example.other", "says": "Does \u{2066}more\u{2069}." } },
+            { "id": "key", "name": "Key", "flow": "api_key_guided", "test_args": ["auth", "status"],
+              "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }] }
+        ] });
+        old["agent_hints"]["agent_managed_node"] = json!({
+            "supported": true,
+            // The second is the first but for what cannot be seen; the third is nothing else.
+            "provisioning_steps": ["example server create --name <label>", "example server\u{200b} create --name <label>", "\u{200b}", "Attach it. \u{200d}"],
+            "ssh_key_setup": "\u{2060}",
+            "firewall_guidance": "SSH \u{202e}only.",
+            "session_guidance": "\u{0645}\u{06cc}\u{200c}\u{0634}\u{0648}\u{062f}",
+            "teardown_command": "example server de\u{00ad}lete <label>"
+        });
+        let text = old.to_string();
+        let again = restarted(&text);
+        let known = again.for_agents();
+        let read = &known.get(ID).expect("still the agents'").manifest;
+        assert_eq!(read.setup_label.as_deref(), Some("Token guide"));
+        assert_eq!(read.auth.providers[0].instead.as_ref().map(|instead| instead.says.as_str()), Some("Does more."));
+        assert_eq!(
+            serde_json::to_value(read.agent_hints.agent_managed_node.as_ref().unwrap()).unwrap(),
+            json!({
+                "supported": true,
+                "transports": ["ssh_tunnel", "outbound_join"],
+                "provisioning_steps": ["example server create --name <label>", "Attach it."],
+                "firewall_guidance": "SSH only.",
+                "session_guidance": "\u{0645}\u{06cc}\u{0634}\u{0648}\u{062f}",
+                "teardown_command": "example server delete <label>"
+            })
+        );
+
+        // New: each refused for it, whether checked or added.
+        let refused = custom_entry(&text, &Catalog::default()).unwrap_err();
+        for field in ["setup_label", "auth.providers[token].instead.says", "provisioning_steps entry", "firewall_guidance", "session_guidance", "teardown_command"] {
+            assert!(refused.contains(&format!("{field} has an invisible character")), "{field}: {refused}");
+        }
+        let mut new = old.clone();
+        new["id"] = json!("com.example.otherdesk");
+        let refused = again.add(stored("com.example.otherdesk", &new.to_string())).unwrap_err();
+        assert!(refused.contains("teardown_command has an invisible character"), "{refused}");
+        assert!(again.kept_as("com.example.otherdesk").is_none(), "nothing kept");
+
+        // No step left to see: no hint, and the plugin is there all the same.
+        old["agent_hints"]["agent_managed_node"] = json!({ "supported": true, "provisioning_steps": ["\u{200b}"], "teardown_command": "example server delete <label>" });
+        let known = restarted(&old.to_string()).for_agents();
+        assert!(known.get(ID).expect("still the agents'").manifest.agent_hints.agent_managed_node.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

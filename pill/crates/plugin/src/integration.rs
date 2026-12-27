@@ -5284,7 +5284,9 @@ fn check_agent_managed_node(node: &AgentManagedNodeHint, wrong: &mut Vec<String>
 }
 
 /// One line agents or members read: nonblank, no space or byte order mark at
-/// either end, at most `most` characters, and no newline or control character.
+/// either end, at most `most` characters, no newline or control character,
+/// and none that hides or reorders what it says ([`pill_proto::ask::spoofs`]:
+/// a bidi override, a zero-width space).
 fn check_hint_line(field: &str, text: &str, most: usize, wrong: &mut Vec<String>) {
     if text.trim().is_empty() {
         wrong.push(format!("{field} is empty"));
@@ -5294,6 +5296,8 @@ fn check_hint_line(field: &str, text: &str, most: usize, wrong: &mut Vec<String>
         wrong.push(format!("{field} is longer than {most} characters"));
     } else if text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
         wrong.push(format!("{field} is one line: no newlines or control characters"));
+    } else if pill_proto::ask::spoofs(text, false) {
+        wrong.push(format!("{field} has an invisible character: no bidi or zero-width marks"));
     }
 }
 

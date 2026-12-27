@@ -831,6 +831,11 @@
       "type": "string",
       "pattern": "\\S"
     },
+    "shown_as_written": {
+      "description": "Text with no invisible format character (Unicode category Cf): a bidi override, a zero-width space or joiner, a soft hyphen. One would hide or reorder what the line says.",
+      "type": "string",
+      "pattern": "^[^\\u00ad\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\ufff9-\\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+    },
     "os_permission": {
       "enum": [
         "full_disk_access",
@@ -5577,7 +5582,12 @@
             "says": {
               "type": "string",
               "maxLength": 180,
-              "pattern": "^(?:[^\\s\\ufeff\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*)?[.?!]$"
+              "pattern": "^(?:[^\\s\\ufeff\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*)?[.?!]$",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/shown_as_written"
+                }
+              ]
             }
           },
           "required": [
@@ -6763,7 +6773,12 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 400,
-            "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+            "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+            "allOf": [
+              {
+                "$ref": "#/$defs/shown_as_written"
+              }
+            ]
           }
         },
         "ssh_key_setup": {
@@ -6771,28 +6786,48 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "firewall_guidance": {
           "description": "Which ports to open and from where.",
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "session_guidance": {
           "description": "When a dedicated session on the node fits better than an ephemeral cloud sandbox, and how to keep the server's state clean.",
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "teardown_command": {
           "description": "The exact command that destroys the server after agent_node_detach, so nothing bills silently.",
           "type": "string",
           "minLength": 1,
           "maxLength": 400,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         }
       },
       "required": [
@@ -6891,11 +6926,16 @@
           ]
         },
         "setup_label": {
-          "description": "What the link to `setup_url` says, where its site alone does not tell what opens (\"Proxmox API token guide\"): a noun phrase of at most 40 characters. Left out, the link says \"Open \" and the page's site.",
+          "description": "What the link to `setup_url` says, where its site alone does not tell what opens (\"Proxmox API token guide\"): a noun phrase of at most 40 characters, only with a `setup_url`. Left out, the link says \"Open \" and the page's site.",
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$",
+          "allOf": [
+            {
+              "$ref": "#/$defs/shown_as_written"
+            }
+          ]
         },
         "instead": {
           "description": "The entry this one is taken for. `says` is a sentence that stops before that entry's name (\"To give agents a browser of their own instead, use\"); the page and the sheet end it with the name, as the link to its page. `id` is another integration, never this one.",
@@ -7115,6 +7155,20 @@
         "agent_hints"
       ],
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "setup_label"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "setup_url"
+            ]
+          }
+        },
         {
           "if": {
             "type": "object",

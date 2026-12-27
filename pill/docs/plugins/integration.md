@@ -55,7 +55,7 @@ webhook setting can never slip through. Shared fields:
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
 | `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in names `setup_url`, unless two or more of its `auth.providers` link pages of their own (`create_url`, or a step's `url`). A built-in with no `setup_note` and no `setup_steps` draws no setup guide: the page alone says nothing. Where `auth.providers` gives several ways in, leave `setup_note` out if each one's field hints and `create_note` say what to do, or keep it to what holds for every way and name none: it stays on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
-| `setup_label` | Optional: what the link to `setup_url` says, where its site does not tell what opens (a guide, not the page a key is made on): `Proxmox API token guide`, at most 40 characters, only with a `setup_url`. Left out, the link says `Open` and the site. A plugin of your own has its site before the label. |
+| `setup_label` | Optional: what the link to `setup_url` says, where its site does not tell what opens (a guide, not the page a key is made on): `Proxmox API token guide`, at most 40 characters, only with a `setup_url`, and no invisible characters (bidi or zero-width marks). Left out, the link says `Open` and the site. A `setup_url` that is the tool's own page, such as its GitHub repository, draws no link, label or not. Settings draws no setup guide for a plugin of your own yet. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
@@ -2388,7 +2388,8 @@ whole sign-in of its own flow, with the keys above:
   `{ id, says }`: Email's Gmail way recommends Google Workspace. The sheet
   names it above the way's own fields, which stay usable, with a button that
   sets it up. Unlike the manifest's own `instead`, `says` is one whole
-  sentence, of at most 180 characters and ending in a stop. `id` is another
+  sentence, of at most 180 characters and ending in a stop, with no
+  invisible characters (bidi or zero-width marks). `id` is another
   integration, never this one; where the catalog does not show it, nothing
   is recommended.
 - A manifest with only `flow` and `secrets` is drawn as it always was.
@@ -3268,7 +3269,8 @@ attaching.
 ```
 
 Every text is one line: nonblank, no space at either end, no newline or
-control character. `cloud_init_flag` is one flag (`-x` or `--name`, at most
+control character, and no invisible character (bidi or zero-width marks).
+`cloud_init_flag` is one flag (`-x` or `--name`, at most
 64 characters), never a value: the flag that takes the cloud-init text
 itself (`--user-data '<cloud-init text>'`), never one that reads a file or
 stdin, since a run passes words alone. A program with no such flag leaves
