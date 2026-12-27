@@ -334,6 +334,73 @@ fn setup_again_leaves_a_hub_that_runs_alone_and_undoes_what_fails() {
     drop(services);
 }
 
+#[test]
+#[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
+fn setup_disabled_and_enabled_again_is_the_same_hub() {
+    // SAFETY: takes nothing and cannot fail.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "root's units are the whole machine's: run this as a user");
+    let scratch = Scratch::new("kept");
+    let bin = install(&scratch, None);
+    let services = Services(&scratch);
+    let port = free_port();
+    let data = scratch.home().join(".local/share/pill-hub");
+    let kept = data.join("service.disabled.json");
+    let service = |args: &[&str]| {
+        let out = scratch.command(bin.join("pill"), &[&["service"], args].concat()).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only"]), &DARK, (100, 32));
+    terminal.shows("Set up atlas");
+    terminal.types("\x1b[A\x1b[A\r\x15");
+    terminal.types(&format!("127.0.0.1:{port}\r"));
+    terminal.shows(&format!("Address         127.0.0.1:{port}"));
+    terminal.types("\x1b[B\x1b[B\r");
+    terminal.shows("How your devices reach this hub");
+    terminal.types("q");
+    assert!(terminal.ends().success());
+    let was = unit(&scratch, "pill-hub.service");
+    assert!(was.contains("PILL_HUB_LOCAL_NODE=off") && was.contains(&format!("PILL_HUB_CLIENTS=127.0.0.1:{port}")), "{was}");
+
+    // Twice over: from the terminal's words, and from its screen.
+    for by_screen in [false, true] {
+        if by_screen {
+            let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["service"]), &DARK, (80, 24));
+            terminal.shows("Remove service");
+            terminal.types("u");
+            terminal.shows("Your data stays in");
+            terminal.types("y");
+            terminal.shows("The hub isn't running");
+            terminal.types("q");
+            assert!(terminal.ends().success());
+        } else {
+            let (ok, said) = service(&["disable"]);
+            assert!(ok && said.contains("removed. Its data stays"), "{said}");
+        }
+        assert!(unit(&scratch, "pill-hub.service").is_empty());
+        let meta = std::fs::metadata(&kept).unwrap();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777, 0o600);
+        let (ok, said) = service(&["enable"]);
+        assert!(ok && said.contains(&format!("The hub's service is running: Hub only, at 127.0.0.1:{port}.")), "{said}");
+        assert_eq!(unit(&scratch, "pill-hub.service"), was);
+        assert!(!kept.exists(), "its service says it now");
+    }
+
+    // One with a node is made Hub only as it is enabled, and by no word that
+    // would go unheard.
+    service(&["disable"]);
+    let text = std::fs::read_to_string(&kept).unwrap();
+    std::fs::write(&kept, text.replace("true", "false")).unwrap();
+    let (ok, said) = service(&["enable", "--hub-only"]);
+    assert!(ok && said.contains("Hub only, at"), "{said}");
+    let (ok, said) = service(&["enable", "--hub-only"]);
+    assert!(ok && said.contains("Hub only, at"), "{said}");
+    let file = scratch.home().join(".config/systemd/user/pill-hub.service");
+    std::fs::write(&file, was.replace("PILL_HUB_LOCAL_NODE=off", "PILL_HUB_LOCAL_NODE=/no/node")).unwrap();
+    let (ok, said) = service(&["enable", "--hub-only"]);
+    assert!(!ok && said.contains("pill setup --hub-only"), "{said}");
+    drop(services);
+}
+
 /// A machine whose own systemd would be found.
 fn pill_has_systemd() -> bool {
     std::process::Command::new("systemctl").args(["--user", "show-environment"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())

@@ -25,8 +25,17 @@ use crate::{Asked, Given};
 const DAY: i64 = 86_400_000;
 const WALL: i64 = 1_798_000_000_000;
 
-fn given(asked: Asked) -> Given {
+pub(crate) fn given(asked: Asked) -> Given {
     Given { asked, version: "1.0.3", data: None, via: None, hub_only: false, plain: false, json: false, service: None, node: false, ssh: Some("198.51.100.7 50000 203.0.113.10 22".into()) }
+}
+
+/// Has `folder` belong to a user who is not root: who that is.
+pub(crate) fn someone_elses(folder: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::metadata(folder).unwrap().uid() == 0 {
+        std::os::unix::fs::chown(folder, Some(65534), None).unwrap();
+    }
+    crate::host::user_of(std::fs::metadata(folder).unwrap().uid()).expect("a user here").name
 }
 
 fn written(env: &[(&str, &str)]) -> Service {
@@ -769,10 +778,44 @@ fn a_hub_that_is_stopped_is_not_said_to_use_pill_link() {
     app.go_setup();
     app.press("a");
     app.says("Relay           Kept as it is");
-    app.press("↓↓↓↓↓↓↓↓↑\n");
+    // A note, and no address: drawn quiet until it is chosen.
+    let quiet = theme(Depth::True, (0x28, 0x2c, 0x34), (255, 255, 255)).text2().fg.unwrap();
+    let relay = |app: &App| {
+        let y = app.text(80, 24).lines().position(|row| row.contains("Relay")).unwrap();
+        app.cells(80, 24).0[(crate::ui::VALUE, y as u16)].fg
+    };
+    assert_eq!(relay(&app), quiet);
+    app.press("↓↓↓↓↓↓↓↓↑");
+    assert_ne!(relay(&app), quiet);
+    app.press("\n");
     app.says("Relay           https://▏");
     app.press("\x1b↓\n");
     assert!(matches!(&app.asked()[..], [Job::SetUp { form, .. }] if form.relay.is_none()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_folder_typed_as_root_says_whom_the_hub_runs_as() {
+    let root = std::env::temp_dir().join(format!("pill-tui-typed-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let theirs = someone_elses(&root);
+    let mut app = app(Asked::Setup, down());
+    app.host.me.uid = 0;
+    app.host.me.name = "root".into();
+    app.go_setup();
+    app.press("a");
+    app.says("Run as          root");
+    let folder = |app: &mut App, to: &str| {
+        app.press(&format!("{}{}\n", "↑".repeat(10), "↓".repeat(4)));
+        app.says("Data folder     /");
+        app.on(Event::Key(Key::CtrlU));
+        app.press(&format!("{to}\n"));
+    };
+    folder(&mut app, &root.display().to_string());
+    app.says(&format!("Run as          {theirs}"));
+    // No one else's: as it was to be before.
+    folder(&mut app, "/nowhere/hub");
+    app.says("Run as          root");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1064,13 +1107,54 @@ fn stopping_and_removing_the_service_are_asked() {
     let mut app = app(Asked::Service, Ok(hub("connected", &[])));
     app.says("      Hub             Running · 12 days               systemd\n      Node            Running · 12 days               With the hub\n      Starts          With the machine\n      After logout    Keeps running\n\n › r  Restart\n   x  Stop\n   l  Log\n   u  Remove service");
     app.press("x");
-    app.says("Your devices lose access until it starts again.");
+    app.says("      Your devices lose access until it starts again.\n\n ›    Cancel\n   y  Stop");
+    app.done(Done::Agents(Some(2)));
+    app.says("      Your devices lose access until it starts again.\n      2 agents running here will stop.\n\n ›    Cancel\n   y  Stop");
+    app.press("\n");
+    assert_eq!(app.asked(), [Job::Agents]);
+    app.press("u");
+    app.done(Done::Agents(Some(1)));
+    app.says("      Pill stops on atlas. Your data stays in ~/.local/share/pill-hub.\n      1 agent running here will stop.\n");
+    app.press("y");
+    assert_eq!(app.asked(), [Job::Agents, Job::Act(What::Hub, Act::Remove)]);
+}
+
+#[test]
+fn restarting_the_service_stops_no_agent_unasked() {
+    let mut app = app(Asked::Service, Ok(hub("connected", &[])));
+    // Pressed again and again, it is one question.
+    app.press("\n\n\n");
+    assert_eq!(app.asked(), [Job::Agents]);
+    app.says("Hub             Checking");
+    app.done(Done::Agents(Some(2)));
+    app.shows(
+        "
+   ▀  pill.dev        Service
+
+      2 agents running here will stop.
+
+ ›    Cancel
+   y  Restart
+
+      Enter Cancel   ↑↓ Move   Esc Back
+",
+    );
     app.press("\n");
     assert!(app.asked().is_empty());
-    app.press("u");
-    app.says("Pill stops on atlas. Your data stays in ~/.local/share/pill-hub.");
-    app.press("y");
-    assert_eq!(app.asked(), [Job::Act(What::Hub, Act::Remove)]);
+    app.says("Running · 12 days");
+    // Not to be told is not none.
+    app.press("r");
+    app.done(Done::Agents(None));
+    app.says("Any agents running here will stop.");
+    assert_eq!(app.asked(), [Job::Agents]);
+    app.press("↓\n");
+    assert_eq!(app.asked(), [Job::Act(What::Hub, Act::Restart)]);
+    app.done(Done::Acted(What::Hub, Act::Restart, Ok(())));
+    // With none running there is nothing to ask.
+    app.press("\n");
+    app.done(Done::Agents(Some(0)));
+    assert_eq!(app.asked(), [Job::Agents, Job::Act(What::Hub, Act::Restart)]);
+    app.says("Restarting");
 }
 
 const JOIN: &str = "printf '%s' 'pj_4f9c1e7ab25d8036f1c47e92ab0d5836ce71' | pill-node join --join-stdin --hub ws://atlas.tail1a2b3.ts.net:7421";
@@ -1106,6 +1190,56 @@ fn one_paste_fills_the_join_and_the_token_is_never_shown() {
     app.done(Done::Joined(Err((crate::join::Step::Hub, crate::join::Failed::Token))));
     app.says("   !  Hub             This command was used or has expired");
     app.says(" ›    Paste a new one");
+}
+
+#[test]
+fn a_joined_node_that_would_stop_with_a_logout_says_who_can_keep_it() {
+    use crate::join::Step;
+    let joining = || {
+        let mut app = app(Asked::Join, down());
+        app.host.name = "studio".into();
+        app.on(Event::Key(Key::Paste(JOIN.into())));
+        app.press("\n");
+        app.asked();
+        for step in [Step::Hub, Step::Service, Step::Node] {
+            app.done(Done::JoinStep(step));
+        }
+        app
+    };
+    let mut app = joining();
+    app.done(Done::JoinStep(Step::AfterLogout));
+    app.done(Done::Joined(Ok(true)));
+    app.says("   ✓  After logout    Keeps running\n\n ›    Done\n\n      Enter Done   q Quit");
+
+    let mut app = joining();
+    app.done(Done::Joined(Ok(false)));
+    app.shows(
+        "
+   ▀  pill.dev        Join a hub
+
+   ✓  Hub             atlas
+   ✓  Service         systemd
+   ✓  Node            studio                          Connected
+   !  After logout    Needs an administrator
+                      sudo loginctl enable-linger sam
+
+ ›    Done
+   c  Copy command
+
+      Enter Done   ↑↓ Move   q Quit
+",
+    );
+    app.press("↓\n");
+    assert_eq!(app.asked(), [Job::Copy("sudo loginctl enable-linger sam".into())]);
+    // Looked at until it is so.
+    app.after(2000);
+    assert_eq!(app.asked(), [Job::Linger]);
+    app.done(Done::Lingers(false));
+    app.says("Needs an administrator");
+    app.done(Done::Lingers(true));
+    app.says("   ✓  After logout    Keeps running\n\n ›    Done\n\n      Enter Done   q Quit");
+    app.press("\n");
+    assert!(!matches!(app.screen, Screen::Joining(_)));
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use ratatui::style::Style;
 
 use super::home::service_value;
+use super::mode::will_stop;
 use crate::app::{App, Done, Event, Job, Screen};
 use crate::host::{Act, What};
 use crate::keys::Key;
@@ -44,6 +45,11 @@ pub struct View {
     selected: usize,
     /// Asked before it is done, `Cancel` first.
     sure: Option<(Act, bool)>,
+    /// Restart waits to be told how many agents run here: with none it is
+    /// done, else it is asked first.
+    counting: bool,
+    /// What is stopped with them, once it is told.
+    stops: Option<String>,
     doing: Option<Act>,
     failed: Option<String>,
     log: Option<Log>,
@@ -52,7 +58,7 @@ pub struct View {
 impl View {
     pub fn new(app: &App) -> View {
         let what = if app.has_hub() { What::Hub } else { What::Node };
-        View { what, selected: 0, sure: None, doing: None, failed: None, log: None }
+        View { what, selected: 0, sure: None, counting: false, stops: None, doing: None, failed: None, log: None }
     }
 
     /// Its log at once.
@@ -67,12 +73,19 @@ impl View {
         app.jobs.push(Job::Log(self.what));
     }
 
+    fn runs(&self, app: &App) -> bool {
+        match self.what {
+            What::Hub => app.now().is_some() || app.watched.hub_service.running,
+            What::Node => app.watched.node_service.running,
+        }
+    }
+
     fn items(&self, app: &App) -> &'static [Item] {
-        let (written, runs) = match self.what {
-            What::Hub => (app.watched.hub_service.written.is_some(), app.now().is_some() || app.watched.hub_service.running),
-            What::Node => (app.watched.node_service.written.is_some(), app.watched.node_service.running),
+        let written = match self.what {
+            What::Hub => app.watched.hub_service.written.is_some(),
+            What::Node => app.watched.node_service.written.is_some(),
         };
-        match (written, runs) {
+        match (written, self.runs(app)) {
             (false, _) => &[Item::Background],
             (true, true) => &[Item::Restart, Item::Stop, Item::Log, Item::Remove],
             (true, false) => &[Item::Start, Item::Log, Item::Remove],
@@ -86,6 +99,19 @@ impl View {
                 self.failed = done.clone().err();
                 if done.is_ok() && *act == Act::Remove {
                     app.go_home();
+                }
+            }
+            Event::Done(Done::Agents(count)) => {
+                let restarts = matches!(self.sure, Some((Act::Restart, _)));
+                if !restarts {
+                    self.stops = will_stop(*count);
+                }
+                if std::mem::take(&mut self.counting) {
+                    if self.stops.is_some() {
+                        self.sure = Some((Act::Restart, false));
+                    } else {
+                        self.act(app, Act::Restart);
+                    }
                 }
             }
             Event::Done(Done::Log(lines)) => {
@@ -144,14 +170,18 @@ impl View {
     }
 
     fn open(&mut self, app: &mut App, item: Item) {
-        if self.doing.is_some() && item != Item::Log {
+        if (self.doing.is_some() || self.counting) && item != Item::Log {
             return;
         }
         match item {
             Item::Log => self.open_log(app),
-            Item::Stop => self.sure = Some((Act::Stop, false)),
-            Item::Remove => self.sure = Some((Act::Remove, false)),
-            Item::Restart => self.act(app, Act::Restart),
+            Item::Stop => self.ask(app, Act::Stop),
+            Item::Remove => self.ask(app, Act::Remove),
+            Item::Restart => {
+                self.failed = None;
+                self.counting = true;
+                app.jobs.push(Job::Agents);
+            }
             Item::Start => self.act(app, Act::Start),
             Item::Background => {
                 app.first_time = false;
@@ -160,6 +190,15 @@ impl View {
                     What::Node => app.go(Screen::Join(super::join::Form::new(app))),
                 }
             }
+        }
+    }
+
+    /// Asks first, and says what is stopped with it as soon as that is told.
+    fn ask(&mut self, app: &mut App, act: Act) {
+        self.sure = Some((act, false));
+        self.stops = None;
+        if self.runs(app) {
+            app.jobs.push(Job::Agents);
         }
     }
 
@@ -176,9 +215,14 @@ impl View {
         }
         let hub = self.what == What::Hub;
         if let Some((act, yes)) = self.sure {
-            let (title, name) = if act == Act::Stop { ("Service", "Stop") } else { ("Remove service", "Remove service") };
+            let (title, name) = match act {
+                Act::Restart => ("Service", "Restart"),
+                Act::Stop => ("Service", "Stop"),
+                _ => ("Remove service", "Remove service"),
+            };
             c.header(title, "");
             let said = match (act, hub) {
+                (Act::Restart, _) => String::new(),
                 (Act::Stop, true) => "Your devices lose access until it starts again.".to_owned(),
                 (Act::Stop, false) => "Agents can't run here until it starts again.".into(),
                 _ => {
@@ -187,10 +231,14 @@ impl View {
                     format!("Pill stops on {}. Your data stays in {}.", app.host.name, tilde(&data, &app.host.home.display().to_string()))
                 }
             };
-            c.put(NAME, 2, &said, Style::new());
-            c.row(4, &Row { name: "Cancel", selected: !yes, ..Row::default() });
-            c.row(5, &Row { mark: Mark::Key("y"), name, selected: yes, ..Row::default() });
-            c.footer(&[("Enter", if yes { name } else { "Cancel" }), ("Esc", "Back")]);
+            let mut y = 2;
+            for line in [Some(&said), self.stops.as_ref()].into_iter().flatten().filter(|line| !line.is_empty()) {
+                c.put(NAME, y, line, Style::new());
+                y += 1;
+            }
+            c.row(y + 1, &Row { name: "Cancel", selected: !yes, ..Row::default() });
+            c.row(y + 2, &Row { mark: Mark::Key("y"), name, selected: yes, ..Row::default() });
+            c.footer(&[("Enter", if yes { name } else { "Cancel" }), ("↑↓", "Move"), ("Esc", "Back")]);
             return;
         }
         c.header("Service", "");
@@ -204,6 +252,7 @@ impl View {
                 Some(Act::Restart) => "Restarting".into(),
                 Some(Act::Start) => "Starting".into(),
                 Some(Act::Stop | Act::Remove) => "Stopping".into(),
+                None if self.counting => "Checking".into(),
                 None => running,
             };
             let manager = Some(Said::Quiet(app.host.manager_name().into()));

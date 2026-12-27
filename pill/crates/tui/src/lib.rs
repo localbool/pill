@@ -51,6 +51,15 @@ mod given {
         }
         assert_eq!(read(&args("/srv/my pill"), "1").unwrap().data, Some("/srv/my pill".into()));
     }
+
+    #[test]
+    fn hub_only_is_for_a_hub_being_enabled() {
+        let given = |args: &str| read(&args.split(' ').map(Into::into).collect::<Vec<_>>(), "1");
+        assert!(given("service enable --hub-only").unwrap().hub_only && given("service --hub-only enable").unwrap().hub_only);
+        for args in ["service --hub-only", "service restart --hub-only", "service enable --node --hub-only", "status --hub-only"] {
+            assert!(given(args).is_err(), "{args}");
+        }
+    }
 }
 
 use std::path::PathBuf;
@@ -123,11 +132,13 @@ const STATUS: &str = "Says how the hub or the node here stands.
 usage: pill status [--json] [--data <folder>]";
 const SERVICE: &str = "The hub's service on this machine, or the node's.
 
-usage: pill service [status|enable|disable|start|stop|restart|logs] [--hub|--node]
+usage: pill service [status|enable|disable|start|stop|restart|logs] [--hub|--node] [--hub-only]
 
-  enable            run it in the background, and start it now
+  enable            run it in the background, and start it now: as it ran
+                    before it was disabled, if it was
   disable           stop it and remove the service; its data stays
   --node            the node's service, not the hub's
+  --hub-only        with enable: no node on this machine
 
 With no word, at a terminal, its screen.";
 
@@ -203,7 +214,7 @@ fn read(args: &[String], version: &'static str) -> Result<Given, String> {
         let mut value = || with.clone().or_else(|| rest.next().cloned()).filter(|v| !v.is_empty()).ok_or_else(|| format!("{name} needs a value"));
         match (asked, name) {
             (Asked::Setup | Asked::Join, "--from-installer") => {}
-            (Asked::Setup, "--hub-only") => given.hub_only = true,
+            (Asked::Setup | Asked::Service, "--hub-only") => given.hub_only = true,
             (Asked::Setup | Asked::Pair | Asked::Status | Asked::Service, "--data") => given.data = Some(PathBuf::from(value()?)),
             (Asked::Pair, "--via") => {
                 let way = value()?;
@@ -216,6 +227,9 @@ fn read(args: &[String], version: &'static str) -> Result<Given, String> {
             (Asked::Service, "status" | "enable" | "disable" | "start" | "stop" | "restart" | "logs") if given.service.is_none() => given.service = Some(name.to_owned()),
             _ => return Err(format!("{word} is not an option")),
         }
+    }
+    if asked == Asked::Service && given.hub_only && (given.node || given.service.as_deref() != Some("enable")) {
+        return Err("--hub-only goes with pill service enable".into());
     }
     if given.data.as_ref().is_some_and(|data| data.is_relative()) {
         let here = std::env::current_dir().map_err(|err| err.to_string())?;

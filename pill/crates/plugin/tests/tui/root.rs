@@ -233,3 +233,68 @@ fn root_sets_a_hub_up_as_a_user_of_its_own_and_runs_it() {
     assert!(!unit.exists());
     drop(services);
 }
+
+#[test]
+#[ignore = "run as root in a machine to throw away (this file's own words)"]
+fn root_never_runs_a_hub_as_itself_in_another_users_folder() {
+    let (name, uid) = user();
+    let unit = Path::new("/etc/systemd/system/pill-hub.service");
+    assert!(!unit.exists(), "there is a hub here already");
+    let scratch = Scratch::new("theirs");
+    let bin = install(&scratch, None);
+    let services = Services(&scratch);
+    let (data, link, own) = (scratch.0.join("hub"), scratch.0.join("link"), scratch.0.join("own"));
+    std::fs::create_dir(&data).unwrap();
+    // A hub's, by its look: `service enable` goes as far as setting it up.
+    std::fs::write(data.join("record.db"), "").unwrap();
+    for path in [data.clone(), data.join("record.db")] {
+        std::os::unix::fs::chown(path, Some(uid), Some(uid)).unwrap();
+    }
+    // Theirs leads to a folder of root's own, which alone would be allowed.
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("record.db"), "").unwrap();
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    std::os::unix::fs::lchown(&link, Some(uid), Some(uid)).unwrap();
+    let before = |folder: &Path| std::fs::read_dir(folder).unwrap().count();
+    let refused = |terminal: &Terminal, words: &str| {
+        // Wrapped where it is long.
+        let text = terminal.until(words, |text| text.contains(" !  "));
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(line.contains(words) && line.contains("Change settings"), "{text}");
+        assert!(!unit.exists(), "a service was written: {}", std::fs::read_to_string(unit).unwrap_or_default());
+    };
+
+    // Typed on the screen: whose it is, is said there and then.
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only"]), &DARK, (120, 32));
+    terminal.shows("Run as          root");
+    terminal.types(&"\x1b[A".repeat(10));
+    terminal.types(&"\x1b[B".repeat(4));
+    terminal.types("\r\x15");
+    terminal.types(&format!("{}\r", data.display()));
+    terminal.shows(&format!("Run as          {name}"));
+    // Root all the same, by a person's own word, is refused.
+    terminal.types(&"\x1b[B".repeat(10));
+    terminal.types("\x1b[A\x1b[A\r\x15root\r");
+    terminal.shows("Run as          root");
+    terminal.types(&"\x1b[B".repeat(10));
+    terminal.types("\r");
+    refused(&terminal, &format!("belongs to {name}. Set Run as to {name}."));
+    terminal.types("q");
+    terminal.ends();
+
+    // A link, named as it is or with a / after it, on the screen or not.
+    for named in [link.display().to_string(), format!("{}/", link.display())] {
+        let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["setup", "--hub-only", "--data", &named]), &DARK, (120, 32));
+        terminal.shows("Run as          root");
+        terminal.types("\r");
+        refused(&terminal, "is a link.");
+        terminal.types("q");
+        terminal.ends();
+        let out = rooted(&scratch, &bin.join("pill"), &["service", "enable", "--data", &named]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("is a link"), "{said}");
+        assert!(!unit.exists());
+    }
+    assert_eq!((before(&data), before(&own)), (1, 1), "nothing was made in either");
+    drop(services);
+}

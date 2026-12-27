@@ -127,6 +127,7 @@ pub enum Step {
     Hub,
     Service,
     Node,
+    AfterLogout,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,7 +148,10 @@ const CONNECTED: &str = "hub: connected";
 /// the end. Either way a node that ran before is left running. The hub lets the machine in first,
 /// on the token: its key is then in its own folder, so the service's file
 /// never holds a token. With no service the node goes on in this window.
-pub fn join(host: &Host, join: &Join, called_off: &AtomicBool, said: &dyn Fn(Step), window: &dyn Fn(Child)) -> Result<(), (Step, Failed)> {
+///
+/// Joined, says whether the node goes on after a logout: false where only an
+/// administrator can have it so. One that would stop is joined all the same.
+pub fn join(host: &Host, join: &Join, called_off: &AtomicBool, said: &dyn Fn(Step), window: &dyn Fn(Child)) -> Result<bool, (Step, Failed)> {
     let other = |step: Step| move |why: String| (step, Failed::Other(why));
     let program = host.node_program();
     if !program.is_file() {
@@ -187,7 +191,7 @@ pub fn join(host: &Host, join: &Join, called_off: &AtomicBool, said: &dyn Fn(Ste
     if !join.background {
         window(child);
         said(Step::Node);
-        return Ok(());
+        return Ok(true);
     }
     end(child);
     if let Err(why) = host.write_node(&service).and_then(|()| host.act(What::Node, Act::Restart)) {
@@ -206,7 +210,13 @@ pub fn join(host: &Host, join: &Join, called_off: &AtomicBool, said: &dyn Fn(Ste
         }
     }
     said(Step::Node);
-    Ok(())
+    if host.lingering() {
+        if !host.linger() {
+            return Ok(false);
+        }
+        said(Step::AfterLogout);
+    }
+    Ok(true)
 }
 
 /// Runs `command` with `token` on its input until it says the hub let it

@@ -4,6 +4,7 @@ use ratatui::style::Style;
 
 use super::mode::will_stop;
 use crate::app::{App, Done, Event, Job, Screen};
+use crate::aside::keeper;
 use crate::keys::Key;
 use crate::setup::{check_clients, check_folder, check_https, check_name, check_user, Form, Said as Step, Step as At, RELAY};
 use crate::text::wrap;
@@ -30,6 +31,9 @@ pub struct Setup {
     field: Option<(Field, Option<&'static str>)>,
     /// A workspace is here already: its name and owner are its own.
     made: bool,
+    /// Whom it was to run as before its folder was found to be another
+    /// user's.
+    before: Option<String>,
 }
 
 const NODE_LINES: [&str; 2] = ["The hub keeps your projects and connects your devices.", "The node runs agents on this machine."];
@@ -38,12 +42,12 @@ const ONLY_LINES: [&str; 2] = ["Agents run on your other machines or in cloud sa
 impl Setup {
     pub fn new(app: &App) -> Setup {
         let form = Form::of(&app.host, app.manager, &app.given);
-        Setup { made: made(&form, app), advanced: app.given.hub_only, form, at: Item::SetUp, field: None }
+        Setup { made: made(&form, app), advanced: app.given.hub_only, form, at: Item::SetUp, field: None, before: None }
     }
 
     /// As it was, after setting up stopped part way.
     fn again(form: Form, app: &App) -> Setup {
-        Setup { made: made(&form, app), form, advanced: true, at: Item::Runs, field: None }
+        Setup { made: made(&form, app), form, advanced: true, at: Item::Runs, field: None, before: None }
     }
 
     pub fn typing(&self) -> bool {
@@ -84,6 +88,23 @@ impl Setup {
         })
     }
 
+    /// Has the hub run as whoever the folder just typed belongs to, and as
+    /// it was to before once it is no one else's. It is there to be read,
+    /// and to be changed: setting up holds it to the folder again.
+    fn runs_as_its_folder(&mut self, app: &App) {
+        match keeper(app.host.root(), &self.form.folder(&app.host), None) {
+            Ok(Some(theirs)) => {
+                let was = std::mem::replace(&mut self.form.user, theirs.name);
+                self.before.get_or_insert(was);
+            }
+            _ => {
+                if let Some(was) = self.before.take() {
+                    self.form.user = was;
+                }
+            }
+        }
+    }
+
     /// The relay as far as it is known: a hub that is stopped does not say
     /// which it has.
     fn relay(&self, app: &App) -> Option<String> {
@@ -114,7 +135,17 @@ impl Setup {
                                     self.form.relay = Some(text);
                                 }
                             } else if let Some(kept) = self.text(self.at) {
+                                let changed = *kept != text;
                                 *kept = text;
+                                match self.at {
+                                    Item::Data if changed => {
+                                        self.runs_as_its_folder(app);
+                                        // Another hub's.
+                                        self.form.nodes = None;
+                                    }
+                                    Item::User => self.before = None,
+                                    _ => {}
+                                }
                             }
                             self.field = None;
                             self.made = made(&self.form, app);
@@ -185,7 +216,9 @@ impl Setup {
         choice(c, y, Item::Background, "Background", ["On", "Off"], !self.form.background);
         y = c.under(VALUE, y + 1, &wrap(self.background_line(app), VALUES)) + 1;
         if self.advanced {
-            let relay = self.relay(app).unwrap_or_else(|| "Kept as it is".into());
+            let relay = self.relay(app);
+            let unknown = relay.is_none();
+            let relay = relay.unwrap_or_else(|| "Kept as it is".into());
             let mut last = [
                 (Item::Workspace, "Workspace", &self.form.workspace),
                 (Item::Owner, "Owner", &self.form.owner),
@@ -200,7 +233,8 @@ impl Setup {
             for (item, name, value) in last {
                 let selected = self.at == item;
                 let field = self.field.as_ref().filter(|_| selected);
-                c.row(y, &Row { name, value, selected, own_value: field.is_some(), ..Row::default() });
+                let about = item == Item::Relay && unknown;
+                c.row(y, &Row { name, value, about, selected, own_value: field.is_some(), ..Row::default() });
                 if let Some((field, wrong)) = field {
                     c.field(VALUE, y, field);
                     if let Some(wrong) = wrong {
@@ -279,7 +313,7 @@ impl SettingUp {
         if !form.only {
             all.push(At::Node);
         }
-        if form.background && !app.host.mac && !app.host.root() {
+        if form.background && app.host.lingering() {
             all.push(At::AfterLogout);
         }
         let stages = all.into_iter().map(|at| Stage { at, mark: Mark::None, value: String::new() }).collect();
@@ -375,7 +409,7 @@ impl SettingUp {
                 app.go(Screen::Setup(setup));
             }
             (_, 0) => app.go_connection(true, None),
-            _ => app.jobs.push(Job::Copy(linger(app))),
+            _ => app.jobs.push(Job::Copy(app.host.linger_command())),
         }
     }
 
@@ -418,7 +452,7 @@ impl SettingUp {
             c.footer(&[("Enter", ["Try again", "Full log", "Change settings"][self.selected]), ("↑↓", "Move"), ("q", "Quit")]);
         } else if self.admin {
             if self.stages.last().is_some_and(|stage| stage.mark == Mark::Fault) {
-                c.quiet(VALUE, y, &linger(app));
+                c.quiet(VALUE, y, &app.host.linger_command());
                 y += 1;
             }
             c.row(y + 1, &Row { name: "Continue", selected: self.selected == 0, ..Row::default() });
@@ -428,9 +462,5 @@ impl SettingUp {
             c.said(KEY, y + 1, &Said::Busy(String::new()));
         }
     }
-}
-
-fn linger(app: &App) -> String {
-    format!("sudo loginctl enable-linger {}", app.host.me.name)
 }
 

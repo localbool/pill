@@ -84,7 +84,8 @@ pub enum Done {
     Acted(What, Act, Result<(), String>),
     Log(Vec<String>),
     JoinStep(join::Step),
-    Joined(Result<(), (join::Step, join::Failed)>),
+    /// Whether it goes on after a logout, once joined.
+    Joined(Result<bool, (join::Step, join::Failed)>),
     Copied(Copied),
 }
 

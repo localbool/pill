@@ -683,12 +683,18 @@ impl Host {
 
     /// Whether what this user runs goes on after they log out.
     pub fn lingers(&self) -> Option<bool> {
-        if self.mac || self.root() {
+        if !self.lingering() {
             return None;
         }
         let ran = run("loginctl", &["show-user", &self.me.name, "-p", "Linger", "--value"], QUICK, |_| false)?;
         // Logged in nowhere, logind knows them only by their mark.
         Some(ran.out.trim() == "yes" || Path::new("/var/lib/systemd/linger").join(&self.me.name).exists())
+    }
+
+    /// Whether a service here ends with its user's last session unless that
+    /// is asked for: a user's own, under systemd.
+    pub fn lingering(&self) -> bool {
+        !self.mac && !self.root()
     }
 
     /// Asks for it, never for a password: whether it is so now.
@@ -699,20 +705,32 @@ impl Host {
         self.lingers() == Some(true)
     }
 
+    /// What an administrator runs for it.
+    pub fn linger_command(&self) -> String {
+        format!("sudo loginctl enable-linger {}", self.me.name)
+    }
+
     // ------------------------------------------------------------- the folders
 
     /// Makes a data folder only its owner can read. For root and a service
     /// user, never through a link, nor under a folder anyone else could swap
     /// it in: the user is then given it, and nothing in it is opened as root
-    /// again (`aside`).
+    /// again (`aside`). Root with no such user never takes over a folder
+    /// that is someone else's, nor one behind a link.
     pub fn make_data(&self, data: &Path, owner: Option<&User>) -> Result<(), String> {
+        let data = &aside::itself(data);
         let shown = self.shown(data);
         let failed = || format!("Can't write to {shown}");
         let there = match std::fs::symlink_metadata(data) {
-            Ok(meta) if owner.is_some() && meta.is_symlink() => return Err(format!("{shown} is a link. Choose a folder")),
+            Ok(meta) if (owner.is_some() || self.root()) && meta.is_symlink() => return Err(format!("{shown} is a link. Choose a folder")),
             Ok(_) => true,
             Err(_) => false,
         };
+        if owner.is_none() {
+            if let Some(theirs) = aside::keeper(self.root(), data, None)? {
+                return Err(format!("{shown} belongs to {0}. Set Run as to {0}.", theirs.name));
+            }
+        }
         if !there {
             let parent = data.parent().ok_or_else(failed)?;
             if owner.is_some() {
@@ -780,9 +798,13 @@ impl Host {
     /// Whether where nodes are taken was written here, not by a person: a
     /// tailnet address on our port, in our own drop-in or the plist.
     pub fn nodes_ours(&self, written: &Written) -> Option<Ipv4Addr> {
-        let at = written.env.get("PILL_HUB_NODES")?;
-        let ip: Ipv4Addr = at.strip_suffix(&format!(":{NODES_PORT}"))?.parse().ok()?;
-        (is_tailnet(&ip) && (self.mac || self.nodes_drop_in().exists())).then_some(ip)
+        let ip = Host::tailnet_nodes(written.env.get("PILL_HUB_NODES")?)?;
+        (self.mac || self.nodes_drop_in().exists()).then_some(ip)
+    }
+
+    /// The tailnet address in what [`Host::nodes_at`] wrote.
+    pub fn tailnet_nodes(at: &str) -> Option<Ipv4Addr> {
+        at.strip_suffix(&format!(":{NODES_PORT}"))?.parse().ok().filter(is_tailnet)
     }
 }
 
@@ -1118,6 +1140,24 @@ pub(crate) mod tests {
             assert!(host.write_node(&node).is_err(), "run through another program");
             assert_eq!(std::fs::read_to_string(host.unit(What::Node)).unwrap(), wrapped);
         }
+    }
+
+    #[test]
+    fn root_never_takes_over_a_folder_that_is_someone_elses_or_behind_a_link() {
+        let root = scratch("takes-over");
+        let mut host = host(false, &root);
+        let hub = root.join("hub");
+        std::fs::create_dir(&hub).unwrap();
+        std::os::unix::fs::symlink(&hub, root.join("link")).unwrap();
+        // A person's own link to their own folder is theirs to have.
+        assert_eq!(host.make_data(&root.join("link"), None), Ok(()));
+        host.me.uid = 0;
+        for link in ["link", "link/"] {
+            assert!(host.make_data(&root.join(link), None).unwrap_err().ends_with("is a link. Choose a folder"), "{link}");
+        }
+        let theirs = crate::tests::someone_elses(&hub);
+        assert!(host.make_data(&hub, None).unwrap_err().ends_with(&format!("/hub belongs to {theirs}. Set Run as to {theirs}.")));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

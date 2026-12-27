@@ -28,14 +28,18 @@ const FOLDER: &str = "hub-folder";
 const WINDOW: &str = "hub-window";
 /// `<file>`: its end.
 const LOG: &str = "hub-log";
+/// `<data> [<text>]`: how a hub ran whose service is gone, kept there, or
+/// forgotten.
+const KEEP: &str = "hub-keep";
 
 pub const WINDOW_LOG: &str = "pill-hub.window.log";
+const KEPT: &str = "service.disabled.json";
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// The end of a log that is read: far more than is shown.
 const TAIL: u64 = 256 * 1024;
 
 pub fn takes(word: &str) -> bool {
-    [LINE, FOLDER, WINDOW, LOG].contains(&word)
+    [LINE, FOLDER, WINDOW, LOG, KEEP].contains(&word)
 }
 
 /// `pill <word> ...`, for [`takes`]' words.
@@ -45,6 +49,7 @@ pub fn run(args: &[String]) -> ExitCode {
         LINE => line(&path(1)),
         FOLDER => ready(&path(1), args.get(2).is_some(), true),
         LOG => tail(&path(1)).and_then(|end| std::io::stdout().write_all(&end)),
+        KEEP => keep(&path(1), args.get(2).map(String::as_str)),
         _ => Err(window(&path(1), &path(2), args.get(3..).unwrap_or_default())),
     };
     match done {
@@ -251,12 +256,47 @@ fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(end)
 }
 
+/// Has `user` (or whoever this is) keep `text` in `data`, for its owner
+/// alone to read, or take away what was kept: whether it is so.
+pub fn keeps(user: Option<&User>, data: &Path, text: Option<&str>) -> bool {
+    let Some(user) = user else { return keep(data, text).is_ok() };
+    let Ok(mut command) = user.pill(KEEP) else { return false };
+    command.arg(data).args(text);
+    run_command(&mut command, Duration::from_secs(10), |_| false).is_some_and(|ran| ran.ok)
+}
+
+/// What [`keeps`] kept in `data`, read by the same; nothing if there is none.
+pub fn kept(user: Option<&User>, data: &Path) -> String {
+    log_of(user, &data.join(KEPT))
+}
+
+/// Put in place whole: a link there is replaced, and never written through.
+fn keep(data: &Path, text: Option<&str>) -> std::io::Result<()> {
+    let path = data.join(KEPT);
+    let gone = |path: &Path| match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    };
+    let Some(text) = text else { return gone(&path) };
+    let new = data.join(format!(".{KEPT}.new"));
+    gone(&new)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&new)?;
+    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, &path)).inspect_err(|_| drop(gone(&new)))
+}
+
+/// `data` with no `/` at its end: with one there, a link is looked through
+/// and not seen.
+pub fn itself(data: &Path) -> PathBuf {
+    data.components().collect()
+}
+
 /// Whose folder `data` is, for root: they are who opens what is in it. None
 /// when it is root's own, or this is not root.
 pub fn keeper(root: bool, data: &Path, configured: Option<&str>) -> Result<Option<User>, String> {
     if !root {
         return Ok(None);
     }
+    let data = &itself(data);
     let meta = std::fs::symlink_metadata(data).ok();
     if meta.as_ref().is_some_and(std::fs::Metadata::is_symlink) {
         return Err(format!("{} is a link. Name the folder itself with --data", data.display()));
@@ -334,6 +374,14 @@ mod tests {
         std::os::unix::fs::symlink(&data, dir.join("link")).unwrap();
         assert!(ready(&dir.join("link"), false, true).is_err());
         assert!(keeper(true, &dir.join("link"), None).is_err());
+        assert!(keeper(true, &dir.join("link/"), None).is_err(), "nor by a / at its end");
+        // What is kept in it takes a link's place.
+        std::os::unix::fs::symlink(&secret, data.join(KEPT)).unwrap();
+        assert_eq!(kept(None, &data), "");
+        assert!(keeps(None, &data, Some("{}")) && kept(None, &data) == "{}");
+        let meta = std::fs::symlink_metadata(data.join(KEPT)).unwrap();
+        assert!(meta.is_file() && meta.mode() & 0o777 == 0o600);
+        assert!(keeps(None, &data, None) && keeps(None, &data, None) && !data.join(KEPT).exists());
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "root's own");
     }
 

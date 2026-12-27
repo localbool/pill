@@ -1,7 +1,7 @@
 //! Setting this machine's hub up, and changing how it runs: the work behind
 //! the screens, a step at a time.
 
-use std::net::{TcpListener, ToSocketAddrs};
+use std::net::{Ipv4Addr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -27,30 +27,68 @@ pub struct Form {
     /// Where the relay is, once a person said so: none leaves the hub's own
     /// as it is.
     pub relay: Option<String>,
+    /// Where a hub whose service was removed took nodes on the tailnet.
+    pub nodes: Option<Ipv4Addr>,
+}
+
+/// How a hub ran whose service was removed, or that runs in a window: kept
+/// in its folder, so its service comes back the same. For a service user's
+/// hub that user wrote it, so each value is held to what it can be.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Kept {
+    only: bool,
+    clients: Option<String>,
+    nodes: Option<Ipv4Addr>,
+}
+
+impl Kept {
+    fn read(text: &str) -> Kept {
+        let said: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        Kept {
+            only: said["hub_only"] == true,
+            clients: said["address"].as_str().filter(|at| check_clients(at).is_ok()).map(Into::into),
+            nodes: said["nodes_address"].as_str().and_then(Host::tailnet_nodes),
+        }
+    }
+
+    fn of(host: &Host, data: &Path) -> Kept {
+        aside::keeper(host.root(), data, None).map(|user| Kept::read(&aside::kept(user.as_ref(), data))).unwrap_or_default()
+    }
+}
+
+/// Keeps how `service` runs, by whoever it runs as.
+fn keep(service: &HubService, owner: Option<&User>) -> bool {
+    let nodes = service.nodes.as_deref().and_then(Host::tailnet_nodes).and_then(Host::nodes_at);
+    let text = json!({ "hub_only": service.only, "address": service.clients, "nodes_address": nodes });
+    aside::keeps(owner, &service.data, Some(&text.to_string()))
 }
 
 pub const RELAY: &str = "https://pill.link";
 
 impl Form {
-    /// Today's values where there is a hub, else the defaults.
+    /// Today's values where there is a hub, or those its service had when it
+    /// was removed, else the defaults.
     pub fn of(host: &Host, manager: bool, given: &crate::Given) -> Form {
         let written = host.written(What::Hub);
         let said = |name: &str| written.as_ref().and_then(|w| w.env.get(name)).cloned();
         let shown = |path: &Path| tilde(&path.display().to_string(), &host.home.display().to_string());
+        let kept = if written.is_some() { Kept::default() } else { Kept::of(host, &given.data.clone().unwrap_or_else(|| host.hub_data())) };
         Form {
-            only: given.hub_only || said("PILL_HUB_LOCAL_NODE").is_some_and(|node| node == "off"),
+            only: given.hub_only || kept.only || said("PILL_HUB_LOCAL_NODE").is_some_and(|node| node == "off"),
             background: manager,
             workspace: "My hive".into(),
             owner: host.me.name.clone(),
             data: shown(&given.data.clone().or_else(|| said("PILL_HUB_DATA").map(PathBuf::from)).unwrap_or_else(|| host.hub_data())),
-            clients: said("PILL_HUB_CLIENTS").unwrap_or_else(|| CLIENTS.into()),
+            clients: said("PILL_HUB_CLIENTS").or(kept.clients).unwrap_or_else(|| CLIENTS.into()),
             user: Form::runs_as(host, written.as_ref(), given).unwrap_or_else(|| host.me.name.clone()),
             relay: None,
+            nodes: kept.nodes,
         }
     }
 
     /// Whom the hub's service runs as, or did: with the service removed, its
-    /// folder is still that user's, and root is not to take it over.
+    /// folder is still that user's, and root is not to take it over. Only
+    /// what is offered: `provision` holds the answer to it.
     fn runs_as(host: &Host, written: Option<&Written>, given: &crate::Given) -> Option<String> {
         match written {
             Some(written) => written.user.clone(),
@@ -62,10 +100,10 @@ impl Form {
     }
 
     pub fn folder(&self, host: &Host) -> PathBuf {
-        match self.data.strip_prefix('~') {
+        aside::itself(&match self.data.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => host.home.join(rest.trim_start_matches('/')),
             _ => PathBuf::from(&self.data),
-        }
+        })
     }
 
     /// The user the service runs as, when it is not the one setting it up.
@@ -218,7 +256,7 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         say(Said::Done(Step::Service, if form.background { host.manager_name().into() } else { "This window".into() }));
         return failed(Step::Hub, port_taken(&form.clients));
     }
-    let service = HubService { data: data.clone(), clients: form.clients.clone(), only: form.only, user, nodes: written.as_ref().and_then(|w| nodes_today(host, w)) };
+    let service = HubService { data: data.clone(), clients: form.clients.clone(), only: form.only, user, nodes: written.as_ref().map_or(form.nodes, |w| host.nodes_ours(w)).and_then(nodes_today) };
     let same = form.background && ours && was.as_ref() == Some(&service) && health(&address).is_some_and(|health| health.healthy);
     if let Some(was) = was.as_ref().filter(|_| runs && !same) {
         let hub = Hub { user: aside::keeper(host.root(), &was.data, was.user.as_deref()), data: was.data.clone() };
@@ -248,6 +286,8 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         }
     } else {
         let kept = host.kept(&service);
+        // For its service to come back to: it runs all the same without.
+        keep(&service, owner.as_ref());
         if was.is_some() {
             if let Err(why) = host.act(What::Hub, Act::Remove) {
                 return failed(Step::Service, why);
@@ -266,6 +306,10 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         return failed(Step::Hub, if form.background { undo(why) } else { why });
     }
     say(Said::Done(Step::Hub, "Running".into()));
+    if form.background {
+        // Its service says how it runs now.
+        aside::keeps(owner.as_ref(), &data, None);
+    }
     let hub = Hub { data: data.clone(), user: Ok(owner) };
     // Only one a person typed here: the hub's own is not known while it is
     // stopped, and devices paired through it would be cut off from it.
@@ -283,7 +327,7 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         }
         say(Said::Done(Step::Node, "Running".into()));
     }
-    if form.background && !host.root() && !host.mac {
+    if form.background && host.lingering() {
         say(Said::Began(Step::AfterLogout));
         if !host.linger() {
             return say(Said::NeedsAdmin);
@@ -363,8 +407,7 @@ fn change(host: &Host, was: &HubService, new: &HubService) -> Result<(), String>
 /// today, if that is where `pill` had it take them. One it was signed in
 /// with before is not this machine's any more. With Tailscale away it is
 /// left as it is: the hub waits for the address, and runs meanwhile.
-fn nodes_today(host: &Host, written: &Written) -> Option<String> {
-    let ours = host.nodes_ours(written)?;
+fn nodes_today(ours: Ipv4Addr) -> Option<String> {
     if is_here(ours) {
         return Host::nodes_at(ours);
     }
@@ -382,7 +425,7 @@ pub fn set_mode(host: &Host, hub: &Hub, only: bool) -> Result<(), String> {
     let done = match &written {
         Some(written) => {
             let was = current(written, host);
-            change(host, &was, &HubService { only, nodes: nodes_today(host, written), ..was.clone() })
+            change(host, &was, &HubService { only, nodes: host.nodes_ours(written).and_then(nodes_today), ..was.clone() })
         }
         // No service of ours to say it to: the hub's own switch alone.
         None => Ok(()),
@@ -447,12 +490,21 @@ pub fn open_to_machines(host: &Host, hub: &Hub) -> Machines {
 }
 
 /// Starts, stops or removes a service. A hub started or started again is
-/// first told today's tailnet address, where it takes nodes at one.
+/// first told today's tailnet address, where it takes nodes at one. How one
+/// ran that is removed is kept, for `Form::of`.
 pub fn act(host: &Host, what: What, act: Act) -> Result<(), String> {
+    if what == What::Hub && act == Act::Remove {
+        let Some(written) = host.written(What::Hub) else { return host.act(what, act) };
+        let was = current(&written, host);
+        let kept = written.plain && aside::keeper(host.root(), &was.data, written.user.as_deref()).is_ok_and(|owner| keep(&was, owner.as_ref()));
+        host.act(what, act)?;
+        // With its folder gone as well, there is nothing to come back to.
+        return if kept || !was.data.exists() { Ok(()) } else { Err("The service is removed, but its mode and address couldn't be kept".into()) };
+    }
     if what == What::Hub && matches!(act, Act::Start | Act::Restart) {
         if let Some(written) = host.written(What::Hub).filter(|w| w.plain) {
             let was = current(&written, host);
-            let nodes = nodes_today(host, &written);
+            let nodes = host.nodes_ours(&written).and_then(nodes_today);
             // One changed by hand is started as it is.
             if nodes != was.nodes && host.write_hub(&HubService { nodes, ..was }).is_ok() {
                 return host.act(What::Hub, Act::Restart);
@@ -526,6 +578,26 @@ mod tests {
         }
         assert!(check_name("My\nhive").is_err());
         assert!(check_folder("~/x").is_ok() && check_folder("/srv/../etc").is_err() && check_folder("x").is_err());
+    }
+
+    #[test]
+    fn how_a_removed_service_ran_comes_back_and_nothing_else_does() {
+        let root = std::env::temp_dir().join(format!("pill-tui-setup-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let host = crate::host::tests::host(false, &root);
+        let given = crate::tests::given(crate::Asked::Service);
+        let given = crate::Given { data: Some(root.clone()), ..given };
+        let form = Form::of(&host, true, &given);
+        assert_eq!((form.only, form.clients.as_str(), form.nodes), (false, CLIENTS, None));
+        let service = HubService { data: root.clone(), clients: "192.168.1.2:9000".into(), only: true, user: None, nodes: Some("100.101.102.103:7421".into()) };
+        assert!(keep(&service, None));
+        let form = Form::of(&host, true, &given);
+        assert_eq!((form.only, form.clients.as_str(), form.nodes), (true, "192.168.1.2:9000", Some("100.101.102.103".parse().unwrap())));
+        // A line of a unit's own, an address anyone could reach.
+        let kept = Kept::read(r#"{"hub_only":"yes","address":"h:1\nUser=root","nodes_address":"0.0.0.0:7421","data":"/etc"}"#);
+        assert_eq!(kept, Kept::default());
+        assert_eq!(Kept::read("no"), Kept::default());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

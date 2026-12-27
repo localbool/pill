@@ -205,7 +205,9 @@ fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
         terminal
     };
     let mut terminal = join("\r");
+    terminal.shows("✓  After logout    Keeps running");
     terminal.shows("Done");
+    assert!(scratch.home().join(".systemd/lingers").exists(), "it was not asked to go on after a logout");
     terminal.types("q");
     assert!(terminal.ends().success());
     let first = pid(node);
@@ -226,5 +228,56 @@ fn leaving_in_the_middle_of_a_join_puts_the_node_that_ran_back() {
     assert!(terminal.ends().success());
     assert!(!runs(joining), "nothing of the join is left");
     assert!(runs(pid(node)) && pid(node) != first, "the node that ran runs again");
+    drop(services);
+}
+
+#[test]
+fn a_joined_node_that_may_not_outlive_the_login_says_what_would_have_it_so() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        // Root's services are the whole machine's, and end with no login.
+        return;
+    }
+    let scratch = Scratch::new("linger");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(PILL, bin.join("pill")).unwrap();
+    std::fs::write(bin.join("pill-node"), NODE).unwrap();
+    std::fs::set_permissions(bin.join("pill-node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let services = super::setup::Services(&scratch);
+    let state = scratch.home().join(".systemd");
+    std::fs::create_dir_all(&state).unwrap();
+    // As logind answers a user whom polkit does not let.
+    std::fs::write(state.join("linger-refused"), "").unwrap();
+    let me = Command::new("id").arg("-un").output().unwrap();
+    let command = format!("sudo loginctl enable-linger {}", String::from_utf8(me.stdout).unwrap().trim());
+    let paste = "pill-node join pj_0123456789abcdef --hub ws://atlas.tail1a2b3.ts.net:7421";
+    let asked = || std::fs::read_to_string(state.join("loginctl.log")).unwrap_or_default().matches("enable-linger").count();
+
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["join"]), &DARK, (80, 24));
+    terminal.shows("Paste the join command");
+    terminal.types(&format!("\x1b[200~{paste}\x1b[201~"));
+    terminal.shows("pj_•");
+    terminal.types("\r");
+    let text = terminal.shows("!  After logout    Needs an administrator");
+    assert!(text.contains(&command) && text.contains("Connected") && text.contains("Copy command"), "{text}");
+    assert_eq!(asked(), 1, "logind was asked once");
+    // An administrator has it so meanwhile.
+    std::fs::write(state.join("lingers"), "").unwrap();
+    terminal.shows("✓  After logout    Keeps running");
+    terminal.types("q");
+    assert!(terminal.ends().success());
+
+    // In printed lines the same is said.
+    std::fs::remove_file(state.join("lingers")).unwrap();
+    let mut terminal = Terminal::open(scratch.command(bin.join("pill"), &["join", "--plain"]), &DARK, (200, 24));
+    terminal.shows("Join command:");
+    terminal.types(&format!("{paste}\r"));
+    terminal.shows("[y/N]");
+    terminal.types("y\r");
+    terminal.shows(&format!("To keep it running after you log out: {command}"));
+    assert!(terminal.ends().success());
+    assert_eq!(asked(), 2);
     drop(services);
 }

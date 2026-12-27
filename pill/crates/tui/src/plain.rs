@@ -143,7 +143,7 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
                         }
                         *failed.borrow_mut() = Some(why);
                     }
-                    setup::Said::NeedsAdmin => say(&format!("To keep it running after you log out: sudo loginctl enable-linger {}", host.me.name)),
+                    setup::Said::NeedsAdmin => say(&format!("To keep it running after you log out: {}", host.linger_command())),
                     _ => {}
                 },
                 // It is started where none is: nothing runs here to stop.
@@ -153,6 +153,10 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
             if let Some(why) = failed.into_inner() {
                 return Err(why);
             }
+        }
+        // Said, not done: changing it stops the agents that run here.
+        "enable" if given.hub_only && !host.written(what).is_some_and(|written| setup::current(&written, host).only) => {
+            return Err("the hub has a service here already, with a node: pill setup --hub-only changes it".into());
         }
         "enable" | "start" => setup::act(host, what, Act::Start)?,
         "stop" => setup::act(host, what, Act::Stop)?,
@@ -164,7 +168,9 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
         "disable" => "removed. Its data stays",
         _ => "running",
     };
-    say(&format!("The {name}'s service is {now}."));
+    let how = host.written(what).filter(|_| word == "enable" && what == What::Hub).map(|written| setup::current(&written, host));
+    let how = how.map(|hub| format!(": {}, at {}", if hub.only { "Hub only" } else { "Hub + Node" }, crate::text::clean(&hub.clients))).unwrap_or_default();
+    say(&format!("The {name}'s service is {now}{how}."));
     Ok(())
 }
 
@@ -279,11 +285,14 @@ pub fn join(host: &Host, _given: &Given) -> Result<(), String> {
             called_off.store(true, std::sync::atomic::Ordering::Release);
         }
     });
-    crate::join::join(host, &join, &called_off, &|_| {}, &|_| {}).map_err(|(_, why)| match why {
+    let stays = crate::join::join(host, &join, &called_off, &|_| {}, &|_| {}).map_err(|(_, why)| match why {
         Failed::NoAnswer => format!("No answer from {to}"),
         Failed::Token => "This command was used or has expired".into(),
         Failed::Other(why) => why,
     })?;
     say(&format!("{} joined {to}.", host.name));
+    if !stays {
+        say(&format!("To keep it running after you log out: {}", host.linger_command()));
+    }
     Ok(())
 }

@@ -1,5 +1,12 @@
 #!/bin/sh
+mkdir -p "$HOME/.systemd"
+echo "$*" >>"$HOME/.systemd/loginctl.log"
 case "$*" in
-  *enable-linger*) mkdir -p "$HOME/.systemd" && : >"$HOME/.systemd/lingers" ;;
+  *enable-linger*)
+    if [ -f "$HOME/.systemd/linger-refused" ]; then
+      echo "Could not enable linger: Access denied" >&2
+      exit 1
+    fi
+    : >"$HOME/.systemd/lingers" ;;
   *) if [ -f "$HOME/.systemd/lingers" ]; then echo yes; else echo no; fi ;;
 esac

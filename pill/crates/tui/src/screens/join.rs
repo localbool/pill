@@ -319,18 +319,48 @@ pub struct Joining {
     done: Vec<Step>,
     failed: Option<(Step, String, bool)>,
     finished: bool,
+    /// Whether it is asked to go on after a logout; and, once only an
+    /// administrator can have it so, when that was last looked at.
+    lingers: bool,
+    admin: bool,
+    looked: u64,
+    copied: Option<u64>,
+    selected: usize,
 }
 
 impl Joining {
     fn new(form: &Form, app: &App) -> Joining {
         let manager = if form.background { app.host.manager_name() } else { "This window" };
-        Joining { hub: form.hub.clone(), background: form.background, manager, done: Vec::new(), failed: None, finished: false }
+        let lingers = form.background && app.host.lingering();
+        Joining { hub: form.hub.clone(), background: form.background, manager, done: Vec::new(), failed: None, finished: false, lingers, admin: false, looked: 0, copied: None, selected: 0 }
+    }
+
+    /// Joined, and it would stop with a logout as things are.
+    fn needs_admin(&self) -> bool {
+        self.admin && !self.done.contains(&Step::AfterLogout)
     }
 
     pub fn on(&mut self, app: &mut App, event: &Event) {
         match event {
             Event::Done(Done::JoinStep(step)) => self.done.push(*step),
-            Event::Done(Done::Joined(Ok(()))) => self.finished = true,
+            Event::Done(Done::Joined(Ok(stays))) => {
+                self.finished = true;
+                self.admin = !stays;
+            }
+            Event::Done(Done::Lingers(true)) if self.needs_admin() => {
+                self.done.push(Step::AfterLogout);
+                self.selected = 0;
+            }
+            Event::Done(Done::Copied(_)) => self.copied = Some(app.tick + 2000),
+            Event::Tick => {
+                if self.copied.is_some_and(|until| until <= app.tick) {
+                    self.copied = None;
+                }
+                if self.needs_admin() && app.tick.saturating_sub(self.looked) >= 2000 {
+                    self.looked = app.tick;
+                    app.jobs.push(Job::Linger);
+                }
+            }
             Event::Done(Done::Joined(Err((step, why)))) => {
                 let (said, token) = match why {
                     Failed::NoAnswer => (format!("No answer from {}", host_of(&self.hub)), false),
@@ -340,6 +370,9 @@ impl Joining {
                 self.failed = Some((*step, said, token));
             }
             Event::Key(Key::Enter | Key::Esc) if self.failed.is_some() => app.go(Screen::Join(Form::new(app))),
+            Event::Key(Key::Up | Key::Down | Key::Char('k' | 'j')) if self.needs_admin() => self.selected = 1 - self.selected,
+            Event::Key(Key::Char('c')) if self.needs_admin() => app.jobs.push(Job::Copy(app.host.linger_command())),
+            Event::Key(Key::Enter) if self.selected == 1 => app.jobs.push(Job::Copy(app.host.linger_command())),
             Event::Key(Key::Enter | Key::Esc) if self.finished => app.go_home(),
             _ => {}
         }
@@ -347,14 +380,20 @@ impl Joining {
 
     pub fn draw(&self, app: &App, c: &mut Canvas) {
         c.header("Join a hub", "");
-        let steps: &[(Step, &str)] = if self.background { &[(Step::Hub, "Hub"), (Step::Service, "Service"), (Step::Node, "Node")] } else { &[(Step::Hub, "Hub"), (Step::Node, "Node")] };
+        let mut steps = vec![(Step::Hub, "Hub"), (Step::Service, "Service"), (Step::Node, "Node"), (Step::AfterLogout, "After logout")];
+        steps.retain(|(step, _)| match step {
+            Step::Service => self.background,
+            Step::AfterLogout => self.lingers,
+            _ => true,
+        });
         let hub = hub_name(&self.hub);
         let mut y = 2;
         let mut busy = true;
-        for (step, name) in steps {
+        for (step, name) in &steps {
+            let refused = *step == Step::AfterLogout && self.needs_admin();
             let failed = self.failed.as_ref().filter(|(at, ..)| at == step);
             let done = self.done.contains(step);
-            let mark = match (failed.is_some(), done) {
+            let mark = match (failed.is_some() || refused, done) {
                 (true, _) => Mark::Fault,
                 (_, true) => Mark::Ok,
                 _ if busy && self.failed.is_none() => Mark::Busy,
@@ -366,18 +405,25 @@ impl Joining {
                 (None, Step::Hub) => hub.as_str(),
                 (None, Step::Service) if done => self.manager,
                 (None, Step::Node) if done => app.host.name.as_str(),
+                (None, Step::AfterLogout) if done => "Keeps running",
+                (None, Step::AfterLogout) if refused => "Needs an administrator",
                 _ => "",
             };
             // Joined, and still so as far as its service says.
             let lost = self.background && app.watched.node_service.running && !app.watched.node_connected && app.has_node();
             let said = (*step == Step::Node && done).then(|| if lost { Said::Busy("Reconnecting".into()) } else { Said::Plain("Connected".into()) });
-            c.row(y, &Row { mark, name, value, said, own_value: failed.is_some(), ..Row::default() });
-            y = if failed.is_some() { c.why(VALUE, y, value) } else { y + 1 };
+            c.row(y, &Row { mark, name, value, said, own_value: failed.is_some() || refused, ..Row::default() });
+            y = if failed.is_some() || refused { c.why(VALUE, y, value) } else { y + 1 };
         }
         if let Some((_, _, token)) = &self.failed {
             let name = if *token { "Paste a new one" } else { "Try again" };
             c.row(y + 1, &Row { name, selected: true, ..Row::default() });
             c.footer(&[("Enter", name), ("q", "Quit")]);
+        } else if self.needs_admin() {
+            c.quiet(VALUE, y, &app.host.linger_command());
+            c.row(y + 2, &Row { name: "Done", selected: self.selected == 0, primary: true, ..Row::default() });
+            c.row(y + 3, &Row { mark: Mark::Key("c"), name: if self.copied.is_some() { "Copied" } else { "Copy command" }, selected: self.selected == 1, ..Row::default() });
+            c.footer(&[("Enter", ["Done", "Copy command"][self.selected]), ("↑↓", "Move"), ("q", "Quit")]);
         } else if self.finished {
             c.row(y + 1, &Row { name: "Done", selected: true, primary: true, ..Row::default() });
             c.footer(&[("Enter", "Done"), ("q", "Quit")]);
