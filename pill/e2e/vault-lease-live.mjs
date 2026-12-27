@@ -165,7 +165,7 @@ async function setup() {
     PILL_NODE_ID: paired.node,
     PILL_NODE_KEY: paired.key,
     PILL_NODE_DATA: sandbox.nodeData,
-    PILL_ENGINE_PORT: String(await freePort()),
+    PILL_ENGINE_PORT: "0",
     PILL_MACOS_COALITION_POOL: "0",
     PILL_OS_PERMISSIONS_PROBE: "0",
     RUST_LOG: "info",

@@ -12,7 +12,6 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCommand, sleep, startProcess } from "./proc.mjs";
-import { freePort } from "./sandbox.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const PILL_ROOT = resolve(here, "../.."); // pill/
@@ -84,15 +83,18 @@ export const madeId = (out) => out?.result?.output?.row?.id ?? out?.output?.row?
  */
 export const ISOLATED_MAC_ENV = Object.freeze({ PILL_MACOS_COALITION_POOL: "0", PILL_OS_PERMISSIONS_PROBE: "0" });
 
-/** The variables a test hub runs with (over the sandbox's own): `extraEnv` last, so a test may change any. */
-export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, harnessPath = false, enginePort, modelsPort, extraEnv = {} }) {
+/**
+ * The variables a test hub runs with (over the sandbox's own): `extraEnv` last, so a test may change any. Every port
+ * is 0, any free one taken as it is bound: one picked first could be another process's by then.
+ */
+export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, harnessPath = false, extraEnv = {} }) {
   return {
     PILL_HUB_DATA: data,
     PILL_HUB_NODES: "127.0.0.1:0",
     PILL_HUB_CLIENTS: "127.0.0.1:0",
     PILL_HUB_HOOKS: "127.0.0.1:0",
     PILL_HUB_HOOKS_URL: "https://hub.invalid",
-    PILL_HUB_MODELS_LISTEN: `127.0.0.1:${modelsPort}`,
+    PILL_HUB_MODELS_LISTEN: "127.0.0.1:0",
     ...(gateway ? {} : { PILL_HUB_GATEWAY: "off" }),
     // Live harness runs need the person's harness programs (under ~/.local/bin and the like): their folders
     // go on PATH, while HOME stays the sandbox's. The node gives each harness its own home under its folder
@@ -100,7 +102,7 @@ export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, h
     ...(harnessPath ? { PATH: harnessPathEnv() } : {}),
     PILL_HUB_LOCAL_NODE: bundledNode && bins.node ? bins.node : "off",
     PILL_HUB_LOCAL_NODE_NAME: "E2E local node",
-    PILL_ENGINE_PORT: String(enginePort),
+    PILL_ENGINE_PORT: "0",
     // Never asks releases.pill.dev for a release; a lane that tests updates names a check (and its mirror) in extraEnv.
     PILL_HUB_RELEASE_CHECK_MS: "0",
     // Never installs a connected built-in's pinned version on a machine; a lane that tests it opts in through extraEnv.
@@ -116,9 +118,7 @@ export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, h
  */
 export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledNode = false, gateway = false, harnessPath = false, workspace = "pill-e2e", owner = "E2E Owner", extraEnv = {} } = {}) {
   if (!bins?.hub) throw new Error(missingBinariesHint(bins ?? locateBinaries()) ?? "no pill-hub");
-  const enginePort = await freePort();
-  const modelsPort = await freePort();
-  const env = sandbox.env(hubEnvVars({ bins, data, bundledNode, gateway, harnessPath, enginePort, modelsPort, extraEnv }));
+  const env = sandbox.env(hubEnvVars({ bins, data, bundledNode, gateway, harnessPath, extraEnv }));
   const cli = async (args, { input, timeoutMs = 60_000 } = {}) => {
     const r = await runCommand(bins.hub, [...args, "--data", data], { env, input, timeoutMs });
     const json = parse(r.stdout);
@@ -145,7 +145,6 @@ export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledN
     env,
     proc,
     bins,
-    enginePort,
     timings,
     init: initOut,
     owner: existsSync(join(data, "owner")) ? readFileSync(join(data, "owner"), "utf8").trim() : null,
