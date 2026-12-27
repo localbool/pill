@@ -49,7 +49,7 @@ import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
 import { openNewProject } from "../project/newProjectState";
 import { Confirm } from "./Overlay";
-import { reveal } from "./reveal";
+import { reveal, revealing } from "./reveal";
 import { keepAsking, overlayOpen } from "./nameFocus";
 import { beforeFlow, closeTo, discussBrief, go, hashOf, phone, place, replacePlace, settingsAt } from "../route";
 import { shownScreen } from "../shell/shownPlace";
@@ -57,6 +57,8 @@ import { sayAbove, type Above, type Crumb } from "../shell/breadcrumbs";
 import { Crumbs } from "../kit/Crumbs";
 import { nameSettingsPages } from "../shell/settingsPageNames";
 import { ScreenTrail } from "../shell/ScreenTrail";
+import { holdScroll } from "../shell/sidebarScroll";
+import { scrollWithin } from "../shell/scrollWithin";
 import { closeDetail } from "./detail";
 import { harnessId, signInLinkStays } from "./harnessAuth";
 import { accountHeld, hearCapture, heardLink, lineOpened } from "./accountCapture";
@@ -1370,6 +1372,8 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
 const openers = new Map<string, { key: string | null; name: string }>();
 let shownPath: string | null = null;
 let pressing = false;
+/** While Settings' pane is being put back where a page was left (`SettingsPlace`): puts it there again, `row` in sight. */
+let putBackWith: ((row: HTMLElement) => void) | null = null;
 const nameOf = (el: Element) => (el.getAttribute("aria-label") || el.textContent || "").trim();
 const keyOf = (el: Element) => {
   const li = el.closest<HTMLElement>("li[data-provider], li[data-harness]");
@@ -1496,7 +1500,10 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
                   const o = openerOn(path, page);
                   if (!o) return false;
                   o.focus();
-                  return document.activeElement === o;
+                  if (document.activeElement !== o) return false;
+                  // (The focus may have scrolled a page still coming in: that is not where it was left.)
+                  putBackWith?.(o);
+                  return true;
                 };
                 if (up && free && tryOpener()) return;
                 // Gone back up (a crumb of the bar keeps the keyboard as the page above it draws): where the opener is
@@ -1705,19 +1712,52 @@ export function SettingsPlace(): JSX.Element {
     setTimeout(openNewProject, 0);
   });
   // Every page scrolls in this one pane, which stays where the page before was read to: a page starts at its top, and
-  // one gone back up to (a page inside it was on show) stands where it was left. (There the control that opened the page
-  // inside takes the keyboard after this, and is brought into view: `SettingsAt`.)
+  // one gone back up to (a page inside it was on show) stands where it was left. Its rows may still be coming in, so it
+  // is held there as it grows, until a hand scrolls or presses, a search brings a row into view, or its time is up
+  // (`holdScroll`). The control that opened the page inside takes the keyboard meanwhile, and stays in sight.
   let pane: HTMLDivElement | undefined;
   const left = new Map<string, number>();
   let shown: string | null = null;
-  const address = createMemo(() => path().join("/"));
+  let letGo: (() => void) | null = null;
+  // Not while it is held: a page still short clamps the pane, and that is not where it was left.
+  const keep = () => {
+    if (pane && shown !== null && !letGo) left.set(shown, pane.scrollTop);
+  };
+  const stop = () => {
+    letGo?.();
+    letGo = putBackWith = null;
+  };
+  const putBack = (top: number, row?: HTMLElement) => {
+    stop();
+    const box = pane!;
+    const seeRow = () => {
+      if (!row?.isConnected) return;
+      const [r, b] = [row.getBoundingClientRect(), box.getBoundingClientRect()];
+      if (r.bottom <= b.top || r.top >= b.bottom) scrollWithin(row, { block: "center" });
+    };
+    letGo = holdScroll(box, { top, left: 0 }, () => (stop(), keep()), { hands: window, after: seeRow });
+    putBackWith = (o) => putBack(top, o);
+  };
+  // On a desktop or an iPad, Settings with no area named is General.
+  const address = createMemo(() => path().join("/") || (phone() ? "" : "general"));
   createEffect(address, (at) => {
     const back = shown !== null && shown.startsWith(at && `${at}/`);
+    const top = back ? (left.get(at) ?? 0) : 0;
+    stop();
     shown = at;
-    pane?.scrollTo(0, back ? (left.get(at) ?? 0) : 0);
+    // Kept now: a pane that is there already says nothing of it.
+    left.set(at, top);
+    if (back && !untrack(revealing)) putBack(top);
+    else pane?.scrollTo(0, top);
   });
+  createEffect(revealing, (words) => {
+    if (!words || !letGo) return;
+    stop();
+    keep();
+  });
+  onCleanup(stop);
   return (
-    <div ref={(el) => (pane = el)} class={{ main: true, "us-main": true, mm: phone() }} onScroll={(e) => shown !== null && left.set(shown, e.currentTarget.scrollTop)}>
+    <div ref={(el) => (pane = el)} class={{ main: true, "us-main": true, mm: phone() }} onScroll={keep}>
       <Show when={path()[0] === "projects"} fallback={<SettingsAt path={path()} go={goTo} areas={settingsAreaSlots()} settings={list() ?? []} routed />}>
         <Show
           when={project()}

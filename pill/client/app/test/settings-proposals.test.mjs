@@ -409,6 +409,31 @@ const goBack = async (title) => {
   await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === ${J(title)}`, 10_000);
   await wait(1_300);
 };
+/** The first control of the page on show whose words start so (never one in its bar). */
+const rowOf = (words) => `[...document.querySelectorAll('.us-page :is(button, a[href])')].find((b) => !b.closest('.u-bar') && b.getClientRects().length && b.textContent.trim().startsWith(${J(words)}))`;
+/**
+ * Pressed where it stands, into the page inside: where the page was left. Never brought to the middle first (`press`):
+ * the keyboard given back to the row would then scroll the page to that same place, with nothing restored.
+ */
+const pressAsIs = async (row, finger, what) => {
+  const at = await app.run(`(() => { const e = ${row}; if (!e) return null; const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; return { x, y, left: ${TOP}, seen: r.top >= 0 && r.bottom <= innerHeight && e.contains(document.elementFromPoint(x, y)), title: document.querySelector('.us-main .u-bar-t').textContent.trim() }; })()`);
+  assert.ok(at?.seen, `${what}: its row is in view as the page stands: ${J(at)}`);
+  if (finger) {
+    await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+    await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } else for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+  await app.until(`(document.querySelector('.us-main .u-bar-t')?.textContent.trim() ?? ${J(at.title)}) !== ${J(at.title)}`, 10_000);
+  await wait(300);
+  assert.equal(await app.run(TOP), 0, `${what}: the page inside starts at its top`);
+  return at.left;
+};
+/** Back on the page left at `left`: there again, the row that led on with the keyboard and in view. */
+const stands = async (row, left, what) => {
+  const at = await app.run(`(() => { const e = ${row}; const r = e?.getBoundingClientRect(); return { top: ${TOP}, on: !!e && document.activeElement === e, seen: !!r && r.top >= 0 && r.bottom <= innerHeight }; })()`);
+  assert.deepEqual(at, { top: left, on: true, seen: true }, what);
+};
+const LICENSES = `document.querySelector('.us-page button.us-row[data-detail-key="general:licenses"]')`;
+const PROJECTS = `[...document.querySelectorAll('.us-page button.us-row[data-detail-key^="notify-project:"]')]`;
 
 test("a page opened from far down another starts at its top, whatever its area; Back is to where the page was left, on the row that led on", opts, async () => {
   const [cobalt, notes] = ["Cobalt", "Field notes"].map((n) => rows("project").find((p) => p.name === n).id);
@@ -426,20 +451,11 @@ test("a page opened from far down another starts at its top, whatever its area; 
       }
       assert.ok(far >= 4, `${frame}: ${far} pages were left far down`);
       // Into a page inside it, and Back.
-      const row = `document.querySelector('.us-page button.us-row[data-detail-key="general:licenses"]')`;
-      const was = await app.run(TOP);
-      assert.ok(was > 200, `${frame}: General is far down (${was})`);
-      // (The press brings the row to the middle first: where the page then stands is where it is left.)
-      await app.run(`(${row}.addEventListener('click', () => (window.__left = ${TOP}), { capture: true, once: true }), true)`);
-      await press(row, frame !== "desktop");
-      await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'Open Source Licenses'`, 10_000);
-      await wait(300);
-      assert.equal(await app.run(TOP), 0, `${frame}: the licenses start at their top`);
+      const was = await pressAsIs(LICENSES, frame !== "desktop", `${frame}: General`);
+      assert.ok(was > 200, `${frame}: General was far down (${was})`);
       await scrollBy(400);
       await goBack("General");
-      const at = await app.run(`(() => { const r = ${row}.getBoundingClientRect(); return { top: ${TOP}, on: document.activeElement === ${row}, seen: r.top >= 0 && r.bottom <= innerHeight }; })()`);
-      assert.ok(at.on && at.seen, `${frame}: the row that led on has the keyboard, in view: ${J(at)}`);
-      assert.equal(at.top, await app.run(`window.__left`), `${frame}: General stands where it was left`);
+      await stands(LICENSES, was, `${frame}: General`);
     }
     // The phone's list of areas is a page too: Back from an area is to where it was read to.
     await frameAs("phone");
@@ -455,6 +471,91 @@ test("a page opened from far down another starts at its top, whatever its area; 
   } finally {
     await frameAs("desktop");
   }
+});
+
+test("Back is to where the page was left though its rows come in after it: Voice, Notifications, General, Models and Places", opts, async () => {
+  const [last, first] = [`${PROJECTS}.at(-1)`, `${PROJECTS}[0]`];
+  const trips = {
+    desktop: [["voice", "Voice", rowOf("Names and terms")], ["notifications", "Notifications", last], ["notifications", "Notifications", first, 120], ["models", "Models", rowOf("Model prices")], ["places", "Places", rowOf("Providers and")]],
+    iPad: [["general", "General", rowOf("Snooze intervals")], ["notifications", "Notifications", last], ["notifications", "Notifications", first, 120], ["models", "Models", rowOf("Model prices")]],
+    phone: [["voice", "Voice", rowOf("Names and terms")], ["notifications", "Notifications", last], ["models", "Models", rowOf("Model prices")], ["places", "Places", rowOf("Providers and")]],
+  };
+  try {
+    for (const [frame, all] of Object.entries(trips)) {
+      await frameAs(frame);
+      for (const [path, title, row, under] of all) {
+        const what = `${frame}: ${title}${under ? ", its row near the top" : ""}`;
+        await open("skills", "Skills");
+        await open(path, title);
+        await app.until(`!!${row}`, 15_000);
+        await wait(600);
+        // From its foot, or with the row that leads on `under` px down the pane.
+        await scrollBy(under ? await app.run(`Math.round(${TOP} + ${row}.getBoundingClientRect().top - document.querySelector('.us-main').getBoundingClientRect().top - ${under})`) : undefined);
+        const was = await pressAsIs(row, frame !== "desktop", what);
+        assert.ok(was > 0, `${what} was read down`);
+        await goBack(title);
+        await stands(row, was, what);
+      }
+    }
+  } finally {
+    await frameAs("desktop");
+  }
+});
+
+test("a page read to its foot once and opened again is at its top, and Back to it is too, not to where it was the time before", opts, async () => {
+  try {
+    for (const [frame, path, title, row] of [["desktop", "places", "Places", rowOf("Providers and")], ["desktop", "models", "Models", rowOf("Antigravity")], ["iPad", "models", "Models", rowOf("Antigravity")], ["iPad", "general", "General", rowOf("Snooze intervals")], ["phone", "models", "Models", rowOf("Antigravity")]]) {
+      const what = `${frame}: ${title}`;
+      await frameAs(frame, "skills");
+      await open(path, title);
+      await app.until(`!!${row}`, 15_000);
+      await wait(600);
+      assert.ok((await scrollBy()) > 0, `${what} was read down`);
+      await open("skills", "Skills");
+      await open(path, title);
+      await app.until(`!!${row}`, 15_000);
+      assert.equal(await pressAsIs(row, frame !== "desktop", what), 0, `${what} opened at its top`);
+      await goBack(title);
+      await stands(row, 0, what);
+    }
+    // Settings with no area named is General, opened afresh: no step back up to it.
+    for (const frame of ["desktop", "iPad"]) {
+      await frameAs(frame);
+      assert.ok((await scrollBy()) > 0, `${frame}: General was read down`);
+      await open("models", "Models");
+      await app.run(`(location.hash = '#/settings', true)`);
+      await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General'`, 10_000);
+      await wait(1_300);
+      assert.equal(await app.run(TOP), 0, `${frame}: Settings opens at its top`);
+    }
+  } finally {
+    await frameAs("desktop");
+  }
+});
+
+test("a page being put back where it was left gives way to the wheel, and to a row the search brings into view", opts, async () => {
+  const last = `${PROJECTS}.at(-1)`;
+  await open("notifications", "Notifications");
+  await app.until(`!!${last}`, 15_000);
+  await wait(600);
+  await scrollBy();
+  const was = await pressAsIs(last, false, "Notifications");
+  await app.run(`(history.back(), true)`);
+  await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'Notifications' && ${TOP} > 400`, 10_000);
+  await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 900, y: 450, deltaX: 0, deltaY: -300 });
+  await wait(1_500);
+  const at = await app.run(TOP);
+  assert.ok(at > 0 && at < was - 150, `the wheel's scroll stands: ${at}, left at ${was}`);
+  // Picked from a page inside General, a setting of General's is a step back up to it.
+  await open("general", "General");
+  await scrollBy();
+  const far = await pressAsIs(LICENSES, false, "General");
+  await search("time zone");
+  await key("Enter");
+  await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General'`, 10_000);
+  await wait(1_500);
+  const zone = await app.run(`(() => { const r = ${rowOf("Time zone")}.getBoundingClientRect(); return { top: ${TOP}, seen: r.top >= 0 && r.bottom <= innerHeight }; })()`);
+  assert.ok(zone.seen && zone.top < far, `Time zone is in view: ${J(zone)}, General was left at ${far}`);
 });
 
 test("S6 and S7: Sidebar is one section of switches that say what is shown; a short choice is all on its row, one press each", opts, async () => {
