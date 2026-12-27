@@ -9,7 +9,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 
@@ -274,6 +275,183 @@ test("a phone (390): the list and the task take the screen flat, on the header's
     })()`);
     assert.deepEqual(task, { bg: CLEAR, radius: "0px", pad: "0px", edge: 0, wide: true }, J(task));
     assert.deepEqual(await app.run(boxed), []);
+  } finally {
+    await app.close();
+  }
+});
+
+/** An outcome with more tasks than a pane holds, queued, waiting, stuck and closed, one whose title and brief both run long, and one whose title runs past any head. */
+function seedTall(app) {
+  const project = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1" && !o.parent)?.project;
+  assert.ok(project, "the lean seed's project");
+  const name = "Companion app beta";
+  must(app.hub, "outcome.create", { project, title: name });
+  const outcome = rows(app.hub, "outcome").find((o) => o.title === name).id;
+  const file = (title, extra = {}) => must(app.hub, "item.file", { project, outcome, title, closes_on: { kind: "manual" }, ...extra }).result.output.item;
+  const steps = Array.from({ length: 24 }, (_, i) => `${i + 1}. Open screen ${i + 1} on the tablet, turn it both ways, and write down anything that moves, overlaps or is cut off.`);
+  const body = ["Walk every screen of the beta on a tablet before it goes to the first testers.", "", "### Steps", ...steps, "", "### Done when", "Each screen has been seen both ways up, with a note for each fault."].join("\n");
+  const long = file("Walk every screen of the companion app beta on a tablet, in both orientations, beside another app, with the keyboard up and with larger text, and write down each fault found on the way", { body });
+  for (const what of ["sign-in", "home", "search", "settings", "the inbox", "a shared list", "the camera", "offline", "notifications", "the widget", "dark mode", "larger text", "the share sheet", "a slow network", "a full disk", "a first launch"]) file(`Check ${what} on the beta`);
+  must(app.hub, "item.stuck", { item: file("Invite the first testers"), reason: "The tester list has not arrived." });
+  must(app.hub, "item.wait", { item: file("Send the beta out"), on: [{ on: { kind: "item", item: long } }] });
+  for (const t of ["Pick the beta's name", "Draw the beta's icon"]) must(app.hub, "item.close", { item: file(t), proof: { kind: "manual", note: "done" } });
+  const endless = file(Array.from({ length: 40 }, (_, i) => `Walk screen ${i + 1} of the companion app beta on a tablet`).join(", then "), { body });
+  return { project, outcome, long, endless };
+}
+
+/** The open task's head against the panes under it, each pane scrolled half its way. */
+const splitHead = `(async () => {
+  const shown = (e) => !!e && e.getClientRects().length > 0;
+  const main = document.querySelector('.main.s10e.tko'), mh = main.querySelector(':scope > .mh.lh.omh'), sp = main.querySelector(':scope > .sp');
+  const before = mh.getBoundingClientRect();
+  const panes = {};
+  for (const k of ['ls', 'it']) {
+    const p = sp.querySelector(':scope > .pn.' + k);
+    if (!shown(p)) { panes[k] = null; continue; }
+    p.scrollTop = Math.round((p.scrollHeight - p.clientHeight) / 2);
+    panes[k] = p.scrollTop;
+  }
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const m = mh.getBoundingClientRect(), s = sp.getBoundingClientRect(), strip = mh.querySelector('.cnt.oc-strip'), title = mh.querySelector('h1.tt');
+  // What a tap on each count, and on the title's last line, meets: itself, never a pane's words.
+  const own = (e, x, y) => e.contains(document.elementFromPoint(x, y));
+  const t = title.getBoundingClientRect(), line = parseFloat(getComputedStyle(title).lineHeight);
+  return {
+    h: m.height, needs: mh.scrollHeight, rule: getComputedStyle(sp).backgroundImage.includes('linear-gradient'), bottom: m.bottom, top: s.top, room: s.height, moved: Math.abs(m.top - before.top) + Math.abs(m.height - before.height), panes, page: main.scrollTop,
+    strip: shown(strip) ? { bottom: strip.getBoundingClientRect().bottom, cells: [...strip.querySelectorAll('.oc-cell')].map((c) => { const r = c.getBoundingClientRect(); return own(c, r.left + r.width / 2, r.bottom - 4); }) } : null,
+    title: { bottom: t.bottom, lines: Math.round(t.height / line), own: own(title, t.left + 8, t.bottom - 8) },
+  };
+})()`;
+
+/** A phone's page, which scrolls whole under its held bar. */
+const phoneHead = `(async () => {
+  const main = document.querySelector('.main.s10e'), bar = main.querySelector(':scope > .pgh.wrh');
+  const strip = main.querySelector(':scope > .cnt.oc-strip');
+  const under = strip?.nextElementSibling;
+  const gap = under ? under.getBoundingClientRect().top - strip.getBoundingClientRect().bottom : null;
+  const before = bar.getBoundingClientRect();
+  main.scrollTop = Math.round((main.scrollHeight - main.clientHeight) / 2);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const b = bar.getBoundingClientRect();
+  return { h: b.height, needs: bar.scrollHeight, moved: Math.abs(b.top - before.top) + Math.abs(b.height - before.height), scrolled: main.scrollTop, gap, own: bar.contains(document.elementFromPoint(b.left + b.width / 2, b.bottom - 6)) };
+})()`;
+
+test("an open task's head keeps its height over a tall list and a tall task, at every width, each side scrolled", { skip: !live && "CHROME is not set" }, async (t) => {
+  const shots = process.env.SPLIT_SHOTS;
+  if (shots) mkdirSync(shots, { recursive: true });
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const s = seedTall(app);
+    const go = (item) => app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "outcome", id: ${J(s.outcome)}${item ? `, item: ${J(item)}` : ""} } })`);
+    // The sidebar's column folded away or open: a reload reads it.
+    const column = async (shut) => {
+      if ((await app.run(`!!document.querySelector('.app.r27.sb-off')`)) === shut) return;
+      await app.run(`localStorage.${shut ? "setItem('pill.sidebar.collapsed.v1', '1')" : "removeItem('pill.sidebar.collapsed.v1')"}, true`);
+      await app.send("Page.reload", {});
+      await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27${shut ? ".sb-off" : ":not(.sb-off)"}')`, 30_000);
+    };
+    const openRename = async () => {
+      await app.run(`(document.querySelector('.main.tko > .mh .omb.tam').click(), true)`);
+      await app.until(`(() => { const mi = [...document.querySelectorAll('[data-slot=menu-content] .mi')].find((m) => m.textContent.trim() === 'Rename'); if (!mi) return false; mi.click(); return true; })()`, 5_000);
+      await app.until(`!!document.querySelector('.main.tko > .omf textarea.omt')`, 5_000);
+    };
+    // `beside`: the list and the task side by side; else a pane under 600px, the task alone under its own long title.
+    const wide = [
+      { name: "desktop-1440x900", width: 1440, height: 900, beside: true },
+      { name: "ipad-landscape-1376x1032", width: 1376, height: 1032, finger: true, beside: true },
+      { name: "ipad-portrait-834x1194", width: 834, height: 1194, finger: true, beside: false },
+      { name: "ipad-portrait-column-shut-834x1194", width: 834, height: 1194, finger: true, shut: true, beside: true },
+    ];
+    // 600px of window and under is the phone's page: its own bar, no split.
+    const narrow = [
+      { name: "ipad-split-560x900", width: 560, height: 900, finger: true },
+      { name: "phone-390x844", width: 390, height: 844, finger: true },
+    ];
+    for (const mode of shots ? ["ink", "paper"] : ["ink"]) {
+      for (const d of wide) {
+        await t.test(`${d.name} ${mode}`, async () => {
+          await at(app, { width: d.width, height: d.height, finger: !!d.finger, mode });
+          await column(!!d.shut);
+          await go(s.long);
+          await app.until(`!!document.querySelector('.main.tko .pn.it .tkd .ibd .ltxm')`, 15_000);
+          await app.run(openGroups);
+          await app.run(`(document.querySelector('.pn.it .ibd .ltxm[aria-expanded=false]')?.click(), document.querySelectorAll('.pn.ls .lk.sa').forEach((b) => b.click()), true)`);
+          await app.until(`!!document.querySelector('.pn.it .ibd .ltxm[aria-expanded=true]') && document.querySelectorAll('.pn.ls .ar.ot').length >= 17`, 5_000);
+          const m = await app.run(splitHead);
+          if (shots) await app.shot(join(shots, `${d.name}-${mode}.png`));
+          assert.ok(m.h >= m.needs - 1, `the head is as tall as what it holds: ${J(m)}`);
+          // Beside the list the panes start at the head's end, on the counts' rule; alone, 12px under the title on their own.
+          assert.ok(Math.abs(m.top - m.bottom - (d.beside ? 0 : 12)) <= 1, `the panes run up to the rule over them: ${J(m)}`);
+          assert.equal(m.rule, !d.beside, `one rule over the panes: ${J(m)}`);
+          assert.ok(m.title.bottom <= m.top + 1 && m.title.own, `the title is clear of the panes: ${J(m)}`);
+          assert.equal(!!m.strip, d.beside, `the counts stand with the list: ${J(m)}`);
+          if (d.beside) assert.ok(m.strip.bottom <= m.top + 1 && m.strip.cells.length === 4 && m.strip.cells.every(Boolean), `the four counts are clear of the panes: ${J(m)}`);
+          else assert.ok(m.title.lines >= 2, `a title of several lines: ${J(m)}`);
+          assert.ok(m.panes.it > 0 && (d.beside ? m.panes.ls > 0 : m.panes.ls === null), `each side shown scrolls on its own: ${J(m)}`);
+          assert.ok(m.moved <= 0.5 && m.page === 0 && m.room > 200, `the head holds still: ${J(m)}`);
+        });
+      }
+      // What else can stand between the head and the panes, each at its own height over panes scrolled half way: the
+      // offline bar, and the form that renames the outcome (its menu is the wide head's alone).
+      const over = `(() => {
+        const main = document.querySelector('.main.s10e.tko'), sp = main.querySelector(':scope > .sp').getBoundingClientRect(), mh = main.querySelector(':scope > .mh.lh').getBoundingClientRect();
+        for (const p of main.querySelectorAll('.sp > .pn')) p.scrollTop = Math.round((p.scrollHeight - p.clientHeight) / 2);
+        const e = [...main.querySelectorAll(':scope > :is(.sy-off,.omf)')].find((x) => x.getClientRects().length), r = e?.getBoundingClientRect();
+        return e ? { top: r.top - mh.bottom, whole: e.scrollHeight <= e.clientHeight + 1, gap: sp.top - r.bottom, room: sp.height, own: e.contains(document.elementFromPoint(r.left + 12, r.bottom - 4)) } : null;
+      })()`;
+      for (const d of [wide[0], wide[2]]) {
+        await t.test(`${d.name} ${mode}: the offline bar${d.beside ? " and the rename form" : " and a title past eight lines"}`, async () => {
+          await column(false);
+          await at(app, { width: d.width, height: d.height, finger: !!d.finger, mode });
+          await go(s.long);
+          await app.until(`!!document.querySelector('.main.tko .pn.it .tkd .ibd .ltxm')`, 15_000);
+          await app.run(openGroups);
+          await app.run(`(document.querySelector('.pn.it .ibd .ltxm[aria-expanded=false]')?.click(), true)`);
+          await app.run(`__pill.showSync({ phase: "offline", initial: false }).then(() => true)`);
+          await app.until(`!!document.querySelector('.main.tko > .sy-off:not([hidden])')`, 8_000);
+          const bar = await app.run(over);
+          if (shots) await app.shot(join(shots, `${d.name}-offline-${mode}.png`));
+          assert.ok(bar.whole && bar.own && Math.abs(bar.top) <= 1 && Math.abs(bar.gap) <= 1 && bar.room > 200, `the bar whole, between the head and the panes: ${J(bar)}`);
+          await app.run(`__pill.showSync(null).then(() => true)`);
+          await app.until(`!document.querySelector('.main.tko > .sy-off:not([hidden])')`, 8_000);
+          if (d.beside) {
+            await openRename();
+            const form = await app.run(over);
+            if (shots) await app.shot(join(shots, `${d.name}-rename-${mode}.png`));
+            // The page's 12px and the form's own 12px margin (app.css `.omf`): the panes run up to a rule, never to a form.
+            assert.ok(form.whole && form.own && Math.abs(form.gap - 24) <= 1 && form.room > 200, `the form whole over the panes, its gap kept: ${J(form)}`);
+            await app.run(`document.querySelector('.main .omf textarea.omt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+            return;
+          }
+          await go(s.endless);
+          await app.until(`document.querySelector('.main.tko h1.tt .tb')?.textContent.startsWith('Walk screen 1 ')`, 15_000);
+          const title = await app.run(`(() => {
+            const h = document.querySelector('.main.tko h1.tt'), sp = document.querySelector('.main.tko > .sp').getBoundingClientRect();
+            h.scrollTop = 1e6;
+            const got = { h: h.getBoundingClientRect().height, scrolled: h.scrollTop, room: sp.height, clear: sp.top - h.getBoundingClientRect().bottom };
+            h.scrollTop = 0;
+            return got;
+          })()`);
+          if (shots) await app.shot(join(shots, `${d.name}-title-${mode}.png`));
+          assert.ok(title.h <= 214.5 && title.scrolled > 0 && title.clear >= 0 && title.room > 600, `a title past eight lines scrolls, and the task keeps its room: ${J(title)}`);
+        });
+      }
+      for (const d of narrow) {
+        await t.test(`${d.name} ${mode}`, async () => {
+          await at(app, { width: d.width, height: d.height, finger: true, mode });
+          for (const item of [null, s.long]) {
+            await go(item);
+            await app.until(item ? `!!document.querySelector('.main.s10e:not(.nar) .tkd .ibd .ltxm')` : `!!document.querySelector('.main.nar.s10e .oc-ng .gp .fw')`, 15_000);
+            await app.run(item ? `(document.querySelector('.ibd .ltxm[aria-expanded=false]')?.click(), true)` : openGroups);
+            if (item) await app.until(`!!document.querySelector('.ibd .ltxm[aria-expanded=true]')`, 5_000);
+            const m = await app.run(phoneHead);
+            if (shots) await app.shot(join(shots, `${d.name}-${item ? "task" : "list"}-${mode}.png`));
+            assert.ok(m.h >= m.needs - 1 && m.moved <= 0.5 && m.scrolled > 0 && m.own, `the bar holds still, whole, over the page: ${J(m)}`);
+            assert.ok(item ? m.gap === null : m.gap >= -1, `the counts are clear of the list: ${J(m)}`);
+          }
+        });
+      }
+    }
   } finally {
     await app.close();
   }
