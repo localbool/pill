@@ -595,6 +595,17 @@ fn an_exec_line_is_escaped_and_read_back() {
     assert_eq!(entry_text(&places, Some("1.0.1")).unwrap_err().code, Code::Other, "a line's end is in no entry");
 }
 
+#[test]
+fn the_entry_has_the_chinese_only_once_the_app_is_in_it() {
+    assert_eq!(comments(DesktopLocale::En), "Comment=Self-hosted AI workspace\n");
+    for locale in [DesktopLocale::ZhCn, DesktopLocale::ZhTw] {
+        let said = comments(locale);
+        // The plain line is what a desktop in any other language shows, and what `value` reads.
+        assert_eq!(said.lines().collect::<Vec<_>>(), ["Comment=Self-hosted AI workspace", "Comment[zh_CN]=自托管 AI 工作区", "Comment[zh_TW]=自行架設的 AI 工作區"]);
+        assert_eq!(value(&format!("[Desktop Entry]\n{said}"), "Comment"), Some("Self-hosted AI workspace"));
+    }
+}
+
 /// The desktop's own reading of what is written, where it has the tools.
 #[test]
 fn the_entry_is_one_the_desktop_takes() {

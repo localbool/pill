@@ -40,7 +40,11 @@ mod files_native;
 mod host_proof;
 mod hotkey;
 mod hub;
+mod i18n;
 mod media_proxy;
+// The Mac alone has them; made everywhere, so every build checks them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod menu_bar;
 mod notify;
 mod oauth_capture;
 mod page_server;
@@ -716,6 +720,10 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         // The app still runs, and updates at the next quit; its page cannot say how that goes.
         hub::say(&shell.data, &err);
     }
+    if let Err(err) = i18n::allow_ipc(app, port) {
+        // The app still runs; the Menu Bar and the menus stay in the language they are in.
+        hub::say(&shell.data, &err);
+    }
     let in_appimage = offer_appimage(app, &shell, port);
     // The proof's IPC only when the page is offered the hooks that use it.
     // The Menu Bar popover's page and the companion's settings (never the host proof).
@@ -871,6 +879,10 @@ fn show_failure(app: &AppHandle) {
         return;
     }
     let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
+    let failure = match script::failure_words(i18n::current()) {
+        Some(words) => failure.initialization_script(words),
+        None => failure,
+    };
     let failure = refuse_new_windows(failure);
     let failure = permissions::refuse_all(failure);
     match downloads::refuse_all(failure).build() {
@@ -949,6 +961,7 @@ fn main() {
             update::pill_updater_cancel,
             update::pill_updater_restart,
             update::pill_updater_set_channel,
+            i18n::set_app_locale,
             #[cfg(target_os = "linux")]
             appimage::pill_appimage_get_state,
             #[cfg(target_os = "linux")]
@@ -972,7 +985,8 @@ fn main() {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
             let resources = app.path().resource_dir().ok();
-            // Off by default: the tray goes up and the shortcut in only when the person turned them on.
+            // Off by default: the tray goes up and the shortcut in only when the person turned them on. The language
+            // the app was left in is taken up here too.
             tray::init(app.handle(), &data);
             let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
             let updater = update::UpdaterService::new(&data);

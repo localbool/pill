@@ -32,6 +32,8 @@ use tauri::{AppHandle, Manager, Runtime};
 use zbus::message::Type as MessageType;
 use zbus::{Connection, MatchRule, Message, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
+use crate::i18n::{t, T};
+
 use super::live::{LinuxLive, Signal};
 use super::presence::Source;
 use super::{after_request, lock, permission_for, presence_change, tapped, xdg_body, Backend, Notice, Notifier, Permission, Tap};
@@ -227,7 +229,7 @@ async fn notify(conn: &Connection, notice: &Notice, body: &str, replaces: u32) -
     }
     // "default" is what a click on the notification itself invokes; -1 is
     // the server's own timeout.
-    let actions = ["default", "Open"];
+    let actions = ["default", t(T::NotifyOpen)];
     let args = ("Pill", replaces, "", notice.title.as_str(), body, &actions[..], hints, -1i32);
     call(conn, CALL, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify", &args).await
 }

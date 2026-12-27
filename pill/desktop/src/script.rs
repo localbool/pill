@@ -17,6 +17,7 @@
 //! the one there is now, whatever it was signed in with before (a device
 //! the owner has since reset).
 
+use crate::i18n::{DesktopLocale, T};
 use crate::workspace::{Mode, Page};
 
 /// The hub's origin as the page sees it.
@@ -73,6 +74,16 @@ fn script(page: &Page, here_machine: Option<&str>, tray: bool, appimage: bool) -
     let here_machine = here_machine.filter(|_| page.facts.mode == Mode::Local);
     let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| filled(HERE, &[("__PILL_HERE_ID__", &literal(id))])).unwrap_or_default();
     format!("(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n{hub}{here}{bridge}}})();\n")
+}
+
+/// The words of the page saying Pill could not start (`ui/again.js` puts them
+/// in), run before it: none in English, which the page is written in.
+pub fn failure_words(locale: DesktopLocale) -> Option<String> {
+    if locale == DesktopLocale::En {
+        return None;
+    }
+    let words = serde_json::json!({ "lang": locale.lang(), "title": T::CouldNotStart.of(locale), "again": T::TryAgain.of(locale) });
+    Some(format!("Object.defineProperty(window, \"__pillFailureWords\", {{ value: Object.freeze({words}) }});"))
 }
 
 /// `text` with each placeholder of `with` written as its value, in one pass:
@@ -204,6 +215,8 @@ const HERE: &str = r#"  var hereId = __PILL_HERE_ID__;
 /// popover's are refused by the shell.
 /// `updater` (frozen too) says how the app's own update stands and takes it
 /// (`update`): the main window's alone, as `workspace` is.
+/// `setAppLocale` says which language the page is in (`i18n`): `en`, `zh-CN`,
+/// `zh-TW`, or `auto` for the system's. The main window's alone.
 /// `appimage` (frozen too) adds Pill's AppImage to a Linux desktop's menu
 /// (`appimage`): there only where `init_script_main` was told so.
 const BRIDGE: &str = r##"  var tauri = function () {
@@ -460,6 +473,7 @@ const BRIDGE: &str = r##"  var tauri = function () {
         if (p && typeof p.id === "string" && typeof p.kind === "string") cb(p);
       });
     },
+    setAppLocale: function (locale) { return call("set_app_locale", { locale: typeof locale === "string" ? locale.slice(0, 16) : null }); },
     companion: companion,
     workspace: workspace,
     updater: updater
@@ -582,6 +596,7 @@ mod tests {
             "oauthCaptureStart",
             "oauthCaptureCancel",
             "onOauthCapture",
+            "setAppLocale",
         ];
         for method in methods {
             assert_eq!(s.matches(&format!("    {method}: function (")).count(), 1, "{method}");
@@ -610,6 +625,10 @@ mod tests {
         assert!(BRIDGE.contains(r#"var STAGE_FIELDS = ["filename", "stream_url", "bytes_b64"];"#));
         assert!(BRIDGE.contains("call(\"pill_files_stage_drag\", { request: staged(req) })"));
         assert!(BRIDGE.contains("for (var i = 0; i < paths.length && i < 16; i++) out.push(String(paths[i]));"));
+        // The language the page is in.
+        for command in crate::i18n::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
         // `notify` resolves true or false and never rejects; `onDeepLink` hands on a link alone.
         assert!(s.contains(".then(function () { return true; }, function () { return false; })"));
         assert!(s.contains("if (p && typeof p.deep_link === \"string\" && p.deep_link.length > 0) cb(p.deep_link);"));
@@ -721,6 +740,22 @@ mod tests {
         let all: serde_json::Map<String, serde_json::Value> = fields.iter().map(|f| (f.clone(), sample(f))).collect();
         let req: crate::notify::DesktopNotifyRequest = serde_json::from_value(serde_json::Value::Object(all)).unwrap();
         assert!(crate::notify::check(req).is_ok());
+    }
+
+    #[test]
+    fn the_failure_page_is_given_words_only_in_chinese() {
+        assert_eq!(failure_words(DesktopLocale::En), None);
+        for (locale, lang, title, again) in [(DesktopLocale::ZhCn, "zh-Hans", "Pill 无法启动", "重试"), (DesktopLocale::ZhTw, "zh-Hant", "Pill 無法啟動", "再試一次")] {
+            let script = failure_words(locale).unwrap();
+            let json = &script[script.find("Object.freeze(").unwrap() + "Object.freeze(".len()..script.find(") });").unwrap()];
+            assert_eq!(serde_json::from_str::<serde_json::Value>(json).unwrap(), serde_json::json!({ "lang": lang, "title": title, "again": again }));
+        }
+        // The page puts in each of them, and is in English itself.
+        let (page, puts) = (include_str!("../ui/index.html"), include_str!("../ui/again.js"));
+        assert!(page.contains(T::CouldNotStart.of(DesktopLocale::En)) && page.contains(T::TryAgain.of(DesktopLocale::En)));
+        for name in ["window.__pillFailureWords", "words.lang", "words.title", "words.again"] {
+            assert!(puts.contains(name), "{name}");
+        }
     }
 
     #[test]

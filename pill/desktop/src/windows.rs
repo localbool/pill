@@ -28,6 +28,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+use crate::i18n::{t, T};
 use crate::notify::MAIN;
 use crate::workspace::Page;
 
@@ -83,9 +84,9 @@ impl PopoutKind {
     /// Its window's title when the page names none.
     fn default_title(self) -> &'static str {
         match self {
-            PopoutKind::Deliverable => "Deliverable",
-            PopoutKind::Ask => "Inbox Ask",
-            PopoutKind::Thread => "Thread",
+            PopoutKind::Deliverable => t(T::Deliverable),
+            PopoutKind::Ask => t(T::InboxAsk),
+            PopoutKind::Thread => t(T::Thread),
         }
     }
 }

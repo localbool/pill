@@ -13,7 +13,8 @@
 // window and the popover. The `pill_workspace_*` commands (which device Pill
 // is connected to) are the main window's alone (`workspace::capability`), and
 // so are the `pill_updater_*` ones, the app's own update
-// (`update::capability`), and the `pill_appimage_*` ones, which add Pill's
+// (`update::capability`), `set_app_locale`, the language the page is in
+// (`i18n::capability`), and the `pill_appimage_*` ones, which add Pill's
 // AppImage to a Linux desktop's menu (`appimage::capability`, granted only
 // while Pill runs from one). No other page gets IPC.
 fn main() {
@@ -65,6 +66,7 @@ fn main() {
         "pill_updater_cancel",
         "pill_updater_restart",
         "pill_updater_set_channel",
+        "set_app_locale",
         "pill_appimage_get_state",
         "pill_appimage_add",
         "pill_appimage_restart",

@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WindowEvent};
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_imports))]
+use crate::i18n::{t, T};
 use presence::{PresenceState, Source};
 
 /// The one window the app's IPC is given to.
@@ -575,8 +576,8 @@ pub fn check_reply(req: &ReplyRequest) -> Option<Reply> {
     Some(Reply {
         channel: check_reply_channel(&req.channel)?,
         hub_id: check_id("hub_id", req.hub_id.as_deref()?).ok()?,
-        label: reply_words(req.reply_label.as_deref(), REPLY_LABEL_MAX, "Reply"),
-        placeholder: reply_words(req.placeholder.as_deref(), REPLY_PLACEHOLDER_MAX, "Message"),
+        label: reply_words(req.reply_label.as_deref(), REPLY_LABEL_MAX, t(T::NotifyReply)),
+        placeholder: reply_words(req.placeholder.as_deref(), REPLY_PLACEHOLDER_MAX, t(T::NotifyMessage)),
     })
 }
 
@@ -802,6 +803,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn init<R: Runtime>(app: &AppHandle<R>) {
     app.manage(Notifier::new());
     os::init(app);
+}
+
+/// The reply field's words again, in the language the shell is in now
+/// (`i18n`): the Mac's alone, the one system that keeps them.
+#[cfg(target_os = "macos")]
+pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
+    os::redraw(app);
 }
 
 /// Tells the page when the window gains or loses focus.
