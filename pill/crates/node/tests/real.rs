@@ -234,6 +234,8 @@ async fn start(name: &str) -> Option<Real> {
         mcp_servers: Vec::new(),
         model_formats: Default::default(),
         retention: Default::default(),
+        spotlight: Default::default(),
+        spotlight_project_folders: Vec::new(),
         vm: None,
         computer_use: None,
         remote_commands: false,

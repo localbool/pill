@@ -262,6 +262,9 @@ pub struct Shared {
     /// change, and what the hub was last told of the node's folder
     /// ([`crate::retention::Live`]).
     pub retention: crate::retention::Live,
+    /// This Mac's Spotlight exclusions as they are looked at
+    /// ([`crate::spotlight::Live`]).
+    pub spotlight: crate::spotlight::Live,
     /// Each thread's API provider's models, as its last turn said them
     /// (`StartTurn::api_models`), by thread id: `{api_models}` in its runs.
     api_models: Mutex<std::collections::HashMap<String, Vec<String>>>,
@@ -489,7 +492,7 @@ impl Shared {
         // this node's own folder (its installs, profiles and secrets).
         let mcp: Arc<crate::mcp_proxy::McpProxy> = Arc::default();
         mcp.host.set_data(config.data.clone());
-        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(), launched: Mutex::default(), retention: crate::retention::Live::default() })
+        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(), launched: Mutex::default(), retention: crate::retention::Live::default(), spotlight: crate::spotlight::Live::default() })
     }
 
     /// The settings as runs read them: the hub's, with a sandbox server's

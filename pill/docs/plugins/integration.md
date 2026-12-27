@@ -719,7 +719,8 @@ which certificates it trusts, or where a profile lives:
   `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `LOCALDOMAIN`, `HOSTALIASES`,
   `RES_OPTIONS`, `NODE_USE_ENV_PROXY`, `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`,
   `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_ENGINES`,
-  `TELEGRAM_PROXY_*`.
+  `TELEGRAM_PROXY_*`, `SHOPIFY_HTTP_PROXY`, `SHOPIFY_HTTPS_PROXY`,
+  `SHOPIFY_NO_PROXY`.
 - **TLS downgrades:** `NODE_TLS_REJECT_UNAUTHORIZED`, `GIT_SSL_NO_VERIFY`,
   `VAULT_SKIP_VERIFY`, `BAO_SKIP_VERIFY`,
   `CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION`,
@@ -2892,7 +2893,8 @@ ends after `ttl_secs` (two hours unless it says, a day at most) or
 `max_events`, when its thread is archived, or when the thread may no longer
 use the profile. No one is asked for a yes: only what the manifest declares
 runs, on a profile the thread may use already. A hub offers it by the product
-feature `integration_subscriptions` (on Redpill for now).
+feature `integration_subscriptions`, which every hub says unless told to
+leave it out.
 
 There, a trigger runs once on its machine for everyone who listens to it with
 the same parameters: routines, Views and threads. The hub reads each one's

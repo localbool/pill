@@ -824,6 +824,14 @@ pub struct Node {
     /// What it last said its folder holds. None until it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<crate::storage::NodeStorageReport>,
+    /// Which of a Mac's folders are kept out of Spotlight
+    /// (`node.spotlight_configure`). Never set: none.
+    #[serde(default, skip_serializing_if = "crate::spotlight::NodeSpotlightSettings::is_default")]
+    pub spotlight: crate::spotlight::NodeSpotlightSettings,
+    /// How a Mac last said that stands. None until it says, and on any
+    /// other system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spotlight_status: Option<crate::spotlight::NodeSpotlightReport>,
     /// Threads at other places (a cloud sandbox, another machine) may work
     /// on this machine (`node.remote_commands_configure`): run commands on
     /// it (`job.start` with `node`, each still asked of the member unless
@@ -893,11 +901,21 @@ fn default_true() -> bool {
     true
 }
 
+/// Whether a system as a node says it (`macOS 27`) is macOS.
+pub fn is_mac_os(os: &str) -> bool {
+    os.trim_start().get(..3).is_some_and(|start| start.eq_ignore_ascii_case("mac"))
+}
+
 impl Node {
     /// A machine of the workspace's: not revoked, no provider's sandbox and
     /// no Agent-Managed server.
     pub fn is_machine(&self) -> bool {
         !self.revoked && self.sandbox.is_none() && self.agent_managed.is_none()
+    }
+
+    /// Whether it said its system is macOS.
+    pub fn is_mac(&self) -> bool {
+        is_mac_os(&self.os)
     }
 }
 
@@ -5900,7 +5918,19 @@ pub struct QueuedMessage {
     /// send; None from an older record (the app falls back to the sender).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached: Option<bool>,
+    /// The hub's word that a file of a released message has been opened
+    /// (`hub.assistant_attached`), posted as that message's sender's, who
+    /// said nothing by it. Set there alone and kept wherever the message
+    /// goes (steered, put back, carried on), until the member it is posted
+    /// as words it anew, or words of his join it. Left out by an older
+    /// record ([`QueuedMessage::tells_opened_file`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened_file: bool,
 }
+
+/// How the id of the word that a released message's file has been opened
+/// starts, while it waits where it was first queued.
+pub const OPENED_FILE: &str = "opened:";
 
 /// Whether messages joined into one were all written by
 /// `thread.send_attached` ([`QueuedMessage::attached`]): only when each was
@@ -6021,6 +6051,32 @@ pub fn cleaned_parts(parts: Vec<ChannelMessagePart>) -> Vec<ChannelMessagePart> 
 }
 
 impl QueuedMessage {
+    /// Whether it only tells that a released message's file has been opened
+    /// ([`QueuedMessage::opened_file`]): the hub's word, whoever it is
+    /// posted as. One queued by a record from before it was marked is known
+    /// by its id, while nobody has worded it anew.
+    pub fn tells_opened_file(&self) -> bool {
+        self.opened_file || (self.id.starts_with(OPENED_FILE) && self.directed_by.is_none() && !self.local_key)
+    }
+
+    /// As it leaves the queue, marked by itself and no more by its id
+    /// ([`QueuedMessage::tells_opened_file`]): whatever joins it from here,
+    /// `opened_file` alone says what it is.
+    pub fn taken(mut self) -> QueuedMessage {
+        self.opened_file = self.tells_opened_file();
+        self
+    }
+
+    /// Whose word it is to the turn that takes it: its sender's, or the
+    /// hub's where it only tells that the member's file was opened. A
+    /// contact's stays theirs: what is in their file is theirs to answer for.
+    pub fn word(&self) -> &crate::Actor {
+        match &self.by {
+            crate::Actor::Member { .. } if self.tells_opened_file() => &crate::Actor::Hub,
+            by => by,
+        }
+    }
+
     /// The messages it is, apart, oldest first: its parts when it joins
     /// several, else itself as one, its words a preview.
     pub fn channel_parts(&self) -> Vec<ChannelMessagePart> {

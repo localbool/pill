@@ -239,6 +239,9 @@ struct Remote {
     uploads: PathBuf,
     /// Every frame the node was sent that no wait was for.
     frames: Vec<HubFrame>,
+    /// How many of `frames` were looked at for what sets a thread up, each
+    /// taken once ([`Remote::delivered`]).
+    set_up: usize,
     reads: u32,
 }
 
@@ -294,7 +297,7 @@ impl Remote {
             (machine(&places, &node_id)?["microvm"]["available"] == true).then_some(())
         });
         let uploads = data.join("uploads");
-        Remote { _scratch: scratch, hub, client, node, node_id, address, data, uploads, frames: Vec::new(), reads: 0 }
+        Remote { _scratch: scratch, hub, client, node, node_id, address, data, uploads, frames: Vec::new(), set_up: 0, reads: 0 }
     }
 
     fn vm(&self) -> RunsAt {
@@ -396,9 +399,15 @@ impl Remote {
 
     /// The node takes a thread's turn, as a real one does, and what waited
     /// behind its message is steered into it: everything the thread was
-    /// told, nothing waiting on it any more and each of `files` sent.
+    /// told, nothing waiting on it any more and each of `files` sent. What
+    /// sets the thread up is taken on the way, as [`StandIn::until`] does,
+    /// also where it came before this was called.
     async fn delivered(&mut self, thread: &ThreadId, files: &[&str]) -> Vec<String> {
         let deadline = tokio::time::Instant::now() + QUICK;
+        for id in self.frames[self.set_up..].iter().filter_map(sets_up).collect::<Vec<_>>() {
+            self.node.applied(&id).await;
+        }
+        self.set_up = self.frames.len();
         let turn = loop {
             let turn = self.frames.iter().find_map(|frame| match frame {
                 HubFrame::StartTurn(turn) if &turn.thread == thread => Some(turn.id.clone()),
@@ -409,7 +418,11 @@ impl Remote {
             }
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let frame = self.node.next(left).await.unwrap_or_else(|why| panic!("no turn for {thread}: {why}"));
+            if let Some(id) = sets_up(&frame) {
+                self.node.applied(&id).await;
+            }
             self.frames.push(frame);
+            self.set_up = self.frames.len();
         };
         self.node.applied(&turn).await;
         loop {
@@ -429,6 +442,17 @@ impl Remote {
         drop(self.client);
         self.node.close().await;
         self.hub.stop().await;
+    }
+}
+
+/// The id of a frame that sets a thread up, which its node says it took
+/// before the thread's turn comes.
+fn sets_up(frame: &HubFrame) -> Option<String> {
+    match frame {
+        HubFrame::CreateThread(create) => Some(create.id.clone()),
+        HubFrame::Settings(settings) => Some(settings.id.clone()),
+        HubFrame::Tools(tools) => Some(tools.id.clone()),
+        _ => None,
     }
 }
 

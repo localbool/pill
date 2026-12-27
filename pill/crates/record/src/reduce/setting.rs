@@ -1226,6 +1226,8 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::NodeRetentionConfigure(_)
         | Command::NodeStorageRefresh(_)
         | Command::NodeGcRun(_)
+        | Command::NodeSpotlightConfigure(_)
+        | Command::NodeSpotlightRefresh(_)
         | Command::NodeJoinToken(_)
         | Command::TokenRevoke(_)
         | Command::SandboxProviderAdd(_)
@@ -1244,6 +1246,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubNodeVmReported(_)
         | Command::HubNodeCuaReported(_)
         | Command::HubNodeStorageReported(_)
+        | Command::HubNodeSpotlightReported(_)
         | Command::HubFleetProgress(_)
         | Command::HubUpdateChecked(_)
         | Command::HubFleetAutoStart(_)
@@ -3932,6 +3935,8 @@ pub(crate) fn always_asked(command: &Command) -> bool {
                 // keeps, and a cleanup now: the member's.
                 | Command::NodeRetentionConfigure(_)
                 | Command::NodeGcRun(_)
+                // What the member's own search finds on a Mac: theirs.
+                | Command::NodeSpotlightConfigure(_)
                 | Command::WorkspaceSetTarget(_)
                 | Command::ProjectSetTarget(_)
                 | Command::ProjectSetDiscussionTarget(_)
@@ -4091,8 +4096,9 @@ fn role_rows_seen_in(ctx: &Ctx, row: &Thread, mine: &Reaching, picks_up: Option<
 /// names seen first, and a role's removal (`setup::role_remove_checked`:
 /// never a built-in role, a project's hive or workhorse, or one with
 /// threads, a gate or items), a project's repositories as written
-/// (`project::repos_ok`: no key in an address), and a member's own screens
-/// ([`ui_prefs_checked`]). Nothing is written;
+/// (`project::repos_ok`: no key in an address), a member's own screens
+/// ([`ui_prefs_checked`]), and what a Mac keeps out of Spotlight
+/// (`spotlight::changes`). Nothing is written;
 /// anything else is checked by his yes, as before.
 fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command, directed: bool) -> R<()> {
     match command {
@@ -4129,6 +4135,9 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             super::setup::role_create_checked(ctx, a)
         }
         Command::RoleRemove(a) => super::setup::role_remove_checked(ctx, a),
+        // Of a machine that is no Mac, or with a path his yes would refuse.
+        Command::NodeSpotlightConfigure(a) => super::spotlight::changes(ctx, a).map(drop),
+        Command::NodeSpotlightRefresh(a) => super::spotlight::refresh_checked(ctx, a),
         // The ask keeps the command as sent: an address with a key in it is
         // refused now, never kept in one nor shown there.
         Command::ProjectSetRepos(a) => super::project::repos_ok(&a.repos),
@@ -5163,6 +5172,12 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             return Ok(Output::Skipped { reason: "it is set that way already".into() });
         }
     }
+    // A Mac's Spotlight exclusions, the same.
+    if let Command::NodeSpotlightConfigure(a) = command {
+        if !super::spotlight::changes(ctx, a)? {
+            return Ok(Output::Skipped { reason: "it is set that way already".into() });
+        }
+    }
     let at_workspace = project.is_none();
     let workspace_ok = pill_proto::turn_applies_at_workspace(command.name()) && !mine.sealed();
     // The hard floor (`pill_proto::hard_floor_always_asked`) is asked of
@@ -5495,6 +5510,21 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 };
                 (title, retention_text(&had), retention_text(&want))
             }
+            Command::NodeSpotlightConfigure(a) => {
+                let row = ctx.get::<Node>(a.node.as_str())?;
+                let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
+                let had = row.as_ref().map(|n| n.spotlight.clone()).unwrap_or_default();
+                // Checked before it is asked (`proposal_checked`): only one
+                // asked before then can fail here, and it reads as no change.
+                let want = a.applied_to(&had, row.as_ref().and_then(|n| n.spotlight_status.as_ref())).unwrap_or_else(|_| had.clone());
+                let home = row.as_ref().and_then(super::spotlight::home_of);
+                let title = match (had.enabled, want.enabled) {
+                    (true, false) => format!("Stop keeping code and AI folders out of Spotlight on {name}"),
+                    (false, true) => format!("Keep code and AI folders out of Spotlight on {name}"),
+                    _ => format!("Change Spotlight exclusions on {name}"),
+                };
+                (title, spotlight_text(&had, a, home), spotlight_text(&want, a, home))
+            }
             Command::NodeVmStop(a) => {
                 let row = ctx.get::<Node>(a.node.as_str())?;
                 let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
@@ -5800,6 +5830,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
             | Command::NodeSetFolderAccess(_)
             | Command::ProjectSetFolderAccess(_)
             | Command::NodeRetentionConfigure(_)
+            | Command::NodeSpotlightConfigure(_)
             | Command::WorkspaceSetTarget(_)
             | Command::ProjectSetTarget(_)
             | Command::ProjectSetVmNetwork(_)
@@ -6142,6 +6173,29 @@ fn retention_text(retention: &pill_proto::storage::NodeRetentionSettings) -> Str
     ] {
         if let Some(h) = value {
             parts.push(format!("{label} {}", hours(h)));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Which folders a Mac keeps out of Spotlight, in words for the member's
+/// ask. Only a folder the change itself names is named, the rest counted:
+/// the thread raising it reads this back, and another project's folder is
+/// none of its business. A folder is said from the Mac's `home`, where it
+/// is known, however the change and the settings write it.
+fn spotlight_text(spotlight: &pill_proto::spotlight::NodeSpotlightSettings, change: &NodeSpotlightConfigure, home: Option<&str>) -> String {
+    use pill_proto::spotlight::{path_ok, under_home};
+    let named: Vec<String> = [&change.add_extra_paths, &change.remove_extra_paths, &change.add_keep_indexed, &change.remove_keep_indexed].into_iter().flatten().filter_map(|path| path_ok(path).ok()).map(|path| under_home(&path, home)).collect();
+    let mut parts = vec![if spotlight.enabled { "On" } else { "Off" }.to_owned()];
+    for (label, paths) in [("added", &spotlight.extra_paths), ("kept indexed", &spotlight.keep_indexed_paths)] {
+        let (mut said, rest): (Vec<String>, Vec<String>) = paths.iter().map(|path| under_home(path, home)).partition(|path| named.contains(path));
+        match rest.len() {
+            0 => {}
+            n if said.is_empty() => said.push(n.to_string()),
+            n => said.push(format!("{n} more")),
+        }
+        if !said.is_empty() {
+            parts.push(format!("{label}: {}", said.join(", ")));
         }
     }
     parts.join(" · ")
@@ -7176,6 +7230,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         directed_by: None,
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;
@@ -8266,7 +8321,7 @@ mod tests {
         "node.pair", "node.rename", "node.revoke", "node.set_skills", "node.set_mcp_servers", "node.pause", "node.resume", "node.turn_off",
         "node.enable_on_hub", "node.disable_on_hub", "node.vm_configure", "node.vm_stop", "node.cua_configure", "node.remote_commands_configure",
         "node.cua_restart", "node.cua_release_lease", "node.cua_refresh", "node.cua_permission_open", "node.cua_permission_request",
-        "node.retention_configure", "node.storage_refresh", "node.gc_run",
+        "node.retention_configure", "node.storage_refresh", "node.gc_run", "node.spotlight_configure", "node.spotlight_refresh",
         "harness.add", "harness.set", "harness.set_version", "harness.remove", "harness.set_auth", "harness.set_sources", "harness.set_model",
         "harness.set_models", "harness.sign_in", "harness.update",
         "plugin.install", "plugin.attach", "plugin.update", "plugin.remove",

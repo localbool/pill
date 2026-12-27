@@ -3059,7 +3059,7 @@ fn opened_held_id(request: &RequestId, message: &str, part: u32) -> String {
 /// How the id of an opened file's own place in the queue starts
 /// ([`opened_held_id`]). Never [`HELD`]: no file joins it, so it waits for
 /// nothing and is steered in, in its turn, as any message of a line is.
-pub(crate) const OPENED: &str = "opened:";
+pub(crate) const OPENED: &str = pill_proto::OPENED_FILE;
 
 pub(crate) fn set_tier(ctx: &mut Ctx, a: &ContactSetTier) -> R<Output> {
     owner_side(ctx, "changing a contact's access")?;
@@ -3510,11 +3510,12 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
     // A turn taking it now has its words as they were: never changed under
     // it, nor a file it was not given.
     let taking = row.may_take() == Some(id.as_str());
-    match row.queued.iter_mut().find(|m| m.id == id).filter(|_| !taking) {
+    let queued_as = match row.queued.iter_mut().find(|m| m.id == id).filter(|_| !taking) {
         Some(message) => {
             message.attachments.push(a.attachment.clone());
             // Opened now: its words no longer say it is not.
             message.text = super::channel::opened_held_part(&message.text, a.part as usize);
+            id
         }
         None => {
             let opened = QueuedMessage {
@@ -3540,22 +3541,27 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
                 directed_by: None,
                 local_key: super::direct::by_local_key(ctx)?,
                 attached: Some(false),
+                opened_file: true,
             };
             // Its message was taken by a turn already: a turn that runs
             // now takes the file at once, steered in, as a message from the
             // line would be.
             if super::channel::steers_now(&row, &opened.by) {
-                super::run::steer_running(ctx, &row, &opened.id, &opened.text, &opened.by, super::channel::steer_channel(&opened))?;
+                super::channel::steer_message(ctx, &row, &opened)?;
                 return Ok(Output::Done);
             }
+            let opened_as = opened.id.clone();
             row.queued.push(opened);
+            opened_as
         }
-    }
+    };
     super::run::put_queue_changed(ctx, &mut row)?;
+    // `opened_file`: a file that came, on its own or onto its message, is
+    // nobody acting on the thread (the hub's `someone_acted`).
     ctx.emit(
         EventKind::ThreadMessageQueued,
         ctx::row_ref(&row),
-        json!({ "message": id, "waiting": row.queued.len(), "via": line.name, "attachment": a.attachment.id }),
+        json!({ "message": queued_as, "opened_file": true, "waiting": row.queued.len(), "via": line.name, "attachment": a.attachment.id }),
     );
     Ok(Output::Done)
 }
@@ -4734,7 +4740,7 @@ fn land(ctx: &mut Ctx, thread: &ThreadId, text: String, by: Actor) -> R<()> {
         return Ok(());
     }
     let local_key = super::direct::by_local_key(ctx)?;
-    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
+    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;
     ctx.emit(EventKind::ThreadMessageQueued, ctx::row_ref(&row), json!({ "message": message.id, "waiting": row.queued.len() }));

@@ -5299,6 +5299,10 @@ pub const DANGEROUS_ENV: &[&str] = &[
     // Git and gRPC trust, and whether Node's own `fetch` reads the proxy
     // variables, which the node alone says.
     "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "NODE_USE_ENV_PROXY", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+    // Where Shopify CLI's own HTTP agent sends its traffic, and what it
+    // exempts: the node's to say. Three names, never a `SHOPIFY_` prefix: a
+    // profile's store is `SHOPIFY_FLAG_STORE`.
+    "SHOPIFY_HTTP_PROXY", "SHOPIFY_HTTPS_PROXY", "SHOPIFY_NO_PROXY",
 ];
 
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
@@ -15075,6 +15079,21 @@ mod tests {
         }
     }
 
+    /// Where Shopify CLI's traffic goes is the node's alone to say, in any
+    /// case; its other variables, the profile's store among them, are not
+    /// touched.
+    #[test]
+    fn a_shopify_proxy_is_never_a_manifests_or_a_profiles_to_name() {
+        for name in ["SHOPIFY_HTTP_PROXY", "SHOPIFY_HTTPS_PROXY", "SHOPIFY_NO_PROXY"] {
+            for name in [name.to_owned(), name.to_ascii_lowercase(), name.replace("SHOPIFY", "Shopify")] {
+                assert!(is_dangerous_env(&name) && env_reserved(&name), "{name}");
+            }
+        }
+        for name in ["SHOPIFY_FLAG_STORE", "SHOPIFY_CLI_NO_ANALYTICS", "SHOPIFY_CLI_DEVICE_AUTH", "SHOPIFY_HTTP_PROXY_X"] {
+            assert!(!is_dangerous_env(name) && !env_reserved(name), "{name}");
+        }
+    }
+
     /// `runtime.exec_helpers`: a bare program name alone, never a shell, a
     /// launcher, a remote shell, a network client or a package manager,
     /// any case or version suffix.
@@ -16917,7 +16936,7 @@ mod tests {
         }
         assert_eq!(serde_json::from_value::<LocalSigninFault>(json!("a_newer_one")).unwrap(), LocalSigninFault::Unknown);
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE));
-        assert!(crate::features::PRODUCT_FEATURES.iter().any(|feature| feature.id == LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE && feature.stage == crate::features::FeatureStage::Redpill));
+        assert!(crate::features::PRODUCT_FEATURES.iter().any(|feature| feature.id == LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE && feature.stage == crate::features::FeatureStage::Stable));
         for command in [LOCAL_SIGNIN_DETECT_COMMAND, PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND, PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND] {
             assert!(UNRECORDED_SETUP_COMMANDS.contains(&command) && UNRECORDED_INTEGRATION_COMMANDS.contains(&command), "{command}");
         }

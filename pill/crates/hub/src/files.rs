@@ -5640,7 +5640,7 @@ struct PieceWalls {
 }
 
 /// Why a file read in pieces stopped: its machine said another size.
-pub(crate) const FILE_CHANGED: &str = "the file changed while it was read";
+pub const FILE_CHANGED: &str = "the file changed while it was read";
 
 /// Where a file a thread names is read ([`Files::thread_route`]).
 struct ThreadRoute {

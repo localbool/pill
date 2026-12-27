@@ -818,6 +818,14 @@ pub(super) fn unread_with_run_again(steered: &mut SteeredIds, thread: &ThreadId,
     // Whether `thread.send_attached` wrote all of it, as the run again
     // joined it (#44299 N6): a plain steer joined on fails it closed.
     unread.attached = again.attached;
+    // Nor is it less the local key's for what joined it.
+    unread.local_key |= again.local_key;
+    // The word that a file was opened, once the member's own words joined
+    // it, is his message ([`words_join`]).
+    if unread.opened_file && !again.opened_file {
+        unread.by = again.by.clone();
+    }
+    unread.opened_file = again.opened_file;
     unread.mentions = again.mentions.clone();
     // Words added to a joined message: its parts no longer tell them, as
     // the run again found.
@@ -871,7 +879,7 @@ pub(super) fn parked_again(id: &str) -> ParkedAgain {
 /// one the park ended (`last_turn`, the row's last turn now). Else none.
 pub(super) fn parked_unread(kept: Option<&KeptRetry>, last_turn: Option<&str>) -> Option<InFlight> {
     let kept = kept?;
-    let message = kept.unread.clone()?;
+    let message = kept.unread.clone()?.taken();
     (last_turn == Some(kept.turn.as_str())).then_some(InFlight { turn: None, message, requeued: None, held: true, requeues: kept.requeues })
 }
 
@@ -3095,7 +3103,10 @@ impl Runner {
         let unread = self.in_flight.get(&thread).filter(|flight| flight.held).map(|flight| flight.message.clone());
         // Who sent it and where are kept: a contact's words are never
         // run again as the owner's or the hub's.
-        let by = unread.as_ref().map_or(Actor::Hub, |message| message.by.clone());
+        let mut by = unread.as_ref().map_or(Actor::Hub, |message| message.by.clone());
+        // Whether it only tells that a file was opened, until words of the
+        // member's own join it.
+        let mut opened_file = unread.as_ref().is_some_and(|message| message.opened_file);
         let outside = matches!(by, Actor::Outside { .. });
         // What was folded in for it already (a steer its node could not
         // take) goes with it.
@@ -3135,7 +3146,9 @@ impl Runner {
                     attached = Some(false);
                 }
                 steered |= self.holds_others(&thread, &folded);
-                senders.join_all(&self.folded_in(&thread, &folded));
+                let theirs = self.folded_in(&thread, &folded);
+                words_join(&mut opened_file, &mut by, &theirs);
+                senders.join_all(&theirs);
                 self.clear_steered(&thread, &folded.id);
                 if !coalesced {
                     text = format!("{text}\n\n{}", folded.text);
@@ -3158,6 +3171,7 @@ impl Runner {
             for steer in plain {
                 steered |= !matches!(steer.by, Actor::Hub);
                 senders.join(&steer.by);
+                words_join(&mut opened_file, &mut by, &Folded::of([&steer.by]));
                 text = format!("{text}\n\n{}", steer.text);
                 attached = pill_proto::joined_attached(attached, steer.channel.attached);
                 local_key |= steer.channel.local_key;
@@ -3170,8 +3184,8 @@ impl Runner {
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
         let mut message = match &unread {
-            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
+            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {
@@ -3339,7 +3353,7 @@ impl Runner {
             return;
         }
         let Some(kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
-        let Some(message) = kept.unread.clone() else { return };
+        let Some(message) = kept.unread.clone().map(QueuedMessage::taken) else { return };
         let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else { return };
         if turn.to_string() != kept.turn || self.ended_run_wrote(thread, seq, None).await {
             return;

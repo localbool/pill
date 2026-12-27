@@ -1281,7 +1281,9 @@ pub enum TriggersPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggersNoneReason {
-    /// A local tool that keeps nothing between runs (a converter).
+    /// A local tool or action utility with no server-side stream of events
+    /// to follow (a file converter, a linter, a browser an agent drives);
+    /// the files or sign-ins it works with may persist.
     StatelessLocalTool,
     /// Reference reading: nothing in it happens to the member.
     ReferenceLookup,

@@ -43,9 +43,19 @@ pub fn init_script(page: &Page, here_machine: Option<&str>) -> String {
     init_script_in(page, here_machine, false)
 }
 
+/// As `init_script`, for the main window alone: with `appimage`, the bridge has `appimage` too, the applications
+/// menu's (`appimage.rs`). It is offered only while Pill runs from its own AppImage, and is not there at all otherwise.
+pub fn init_script_main(page: &Page, here_machine: Option<&str>, appimage: bool) -> String {
+    script(page, here_machine, false, appimage)
+}
+
 /// As `init_script`, for the main window (`tray` false) or the Menu Bar popover's (`tray` true): the bridge's
 /// `companion.isTray` says which, so the app draws the popover in its own window alone (`main.tsx`).
 pub fn init_script_in(page: &Page, here_machine: Option<&str>, tray: bool) -> String {
+    script(page, here_machine, tray, false)
+}
+
+fn script(page: &Page, here_machine: Option<&str>, tray: bool, appimage: bool) -> String {
     // Every value goes in as a JSON literal: nothing in one can end a string
     // or the script.
     let literal = |text: &str| serde_json::to_string(text).unwrap_or_default();
@@ -58,7 +68,7 @@ pub fn init_script_in(page: &Page, here_machine: Option<&str>, tray: bool) -> St
     };
     let hub = filled(HUB, &[("__PILL_HUB_ENTRY__", &maybe(entry.as_deref())), ("__PILL_DEVICE_TOKEN__", &maybe(page.token.as_ref().map(|token| token.as_str()))), ("__PILL_THEME__", &maybe(page.theme.as_deref()))]);
     let facts = serde_json::to_string(&page.facts).unwrap_or_else(|_| "null".into());
-    let bridge = filled(BRIDGE, &[("__PILL_IS_TRAY__", if tray { "true" } else { "false" }), ("__PILL_WORKSPACE__", &facts)]);
+    let bridge = filled(BRIDGE, &[("__PILL_IS_TRAY__", if tray { "true" } else { "false" }), ("__PILL_WORKSPACE__", &facts), ("__PILL_IN_APPIMAGE__", if appimage { "true" } else { "false" })]);
     // Only the hub here has this machine's node (Ruling 44).
     let here_machine = here_machine.filter(|_| page.facts.mode == Mode::Local);
     let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| filled(HERE, &[("__PILL_HERE_ID__", &literal(id))])).unwrap_or_default();
@@ -194,6 +204,8 @@ const HERE: &str = r#"  var hereId = __PILL_HERE_ID__;
 /// popover's are refused by the shell.
 /// `updater` (frozen too) says how the app's own update stands and takes it
 /// (`update`): the main window's alone, as `workspace` is.
+/// `appimage` (frozen too) adds Pill's AppImage to a Linux desktop's menu
+/// (`appimage`): there only where `init_script_main` was told so.
 const BRIDGE: &str = r##"  var tauri = function () {
     var t = window.__TAURI_INTERNALS__;
     if (!t || typeof t.invoke !== "function") throw new Error("Pill desktop IPC is not available");
@@ -363,7 +375,19 @@ const BRIDGE: &str = r##"  var tauri = function () {
     setChannel: function (channel) { return call("pill_updater_set_channel", { channel: String(channel).slice(0, 32) }); },
     onState: function (cb) { return listen("pill://updater-state", cb); }
   });
-  var api = Object.freeze({
+  // Pill's AppImage in the applications menu (`appimage`): the page names no path.
+  var appimage = Object.freeze({
+    version: 1,
+    getState: function () { return call("pill_appimage_get_state"); },
+    add: function () { return call("pill_appimage_add"); },
+    restart: function () { return call("pill_appimage_restart"); },
+    remove: function () { return call("pill_appimage_remove"); },
+    undoRemove: function () { return call("pill_appimage_undo_remove"); },
+    dismiss: function (mode) { return call("pill_appimage_dismiss", { mode: mode === "never" ? "never" : "later" }); },
+    ackNotice: function () { return call("pill_appimage_ack_notice"); },
+    onState: function (cb) { return listen("pill:appimage-state", cb); }
+  });
+  var methods = {
     version: 2,
     notifyPermission: function () { return call("pill_notify_permission"); },
     notifyRequestPermission: function () { return call("pill_notify_request_permission"); },
@@ -439,7 +463,9 @@ const BRIDGE: &str = r##"  var tauri = function () {
     companion: companion,
     workspace: workspace,
     updater: updater
-  });
+  };
+  if (__PILL_IN_APPIMAGE__) methods.appimage = appimage;
+  var api = Object.freeze(methods);
   try {
     Object.defineProperty(window, "__PILL_DESKTOP__", { value: api, writable: false, configurable: false, enumerable: false });
   } catch (e) {}
@@ -560,7 +586,7 @@ mod tests {
         for method in methods {
             assert_eq!(s.matches(&format!("    {method}: function (")).count(), 1, "{method}");
         }
-        let api = &BRIDGE[BRIDGE.find("var api = Object.freeze({").unwrap()..];
+        let api = &BRIDGE[BRIDGE.find("var methods = {").unwrap()..];
         assert_eq!(api.matches(": function (").count(), methods.len(), "no other method is offered");
         // `launchUrl`: the link `main` was opened again for (`?launch=`), once; else nothing.
         assert!(s.contains("var link = q.get(\"launch\");") && s.contains("if (!link) return null;"));
@@ -645,6 +671,35 @@ mod tests {
         assert!(updater.contains(&format!("listen(\"{}\", cb)", crate::update::STATE_EVENT)));
         // A channel's name is all the page gives: no address, no version, no file.
         assert!(!updater.contains("url") && !updater.contains("http"));
+    }
+
+    #[test]
+    fn the_applications_menu_offers_its_methods_and_its_event_alone() {
+        let start = BRIDGE.find("var appimage = Object.freeze({").unwrap();
+        let end = BRIDGE[start..].find("\n  });\n").unwrap() + start;
+        let appimage = &BRIDGE[start..end];
+        assert!(appimage.contains("    version: 1,"));
+        let methods = ["getState", "add", "restart", "remove", "undoRemove", "dismiss", "ackNotice", "onState"];
+        for m in methods {
+            assert_eq!(appimage.matches(&format!("    {m}: function (")).count(), 1, "{m}");
+        }
+        assert_eq!(appimage.matches(": function (").count(), methods.len(), "no other method is offered");
+        #[cfg(target_os = "linux")]
+        {
+            for command in crate::appimage::COMMANDS {
+                assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+            }
+            assert_eq!(appimage.matches("call(\"").count(), crate::appimage::COMMANDS.len());
+            assert!(appimage.contains(&format!("listen(\"{}\", cb)", crate::appimage::STATE_EVENT)));
+        }
+        // The page gives no path: what is copied, and where to, is the shell's to say.
+        assert!(!appimage.contains("path") && !appimage.contains("url"));
+        // There where the main window was told so, and nowhere else.
+        let page = page(7420, Some("abc123"), local());
+        assert!(super::init_script_main(&page, None, true).contains("if (true) methods.appimage = appimage;"));
+        for without in [super::init_script_main(&page, None, false), super::init_script(&page, None), super::init_script_in(&page, None, true)] {
+            assert!(without.contains("if (false) methods.appimage = appimage;"));
+        }
     }
 
     #[test]
@@ -762,6 +817,8 @@ mod tests {
             "id": ID,
             "some": init_script(7420, Some("abc123"), Some(ID)),
             "none": init_script(7420, Some("abc123"), None),
+            "appimage": super::init_script_main(&page(7420, Some("abc123"), local()), None, true),
+            "popover": init_script_in(7420, Some("abc123"), None, true),
             "signedOut": init_script(7420, None, Some(ID)),
             "entry": hub_entry(7420),
             "connected": super::init_script(&Page { theme: Some("light".into()), ..page(7420, Some("abc123"), connected()) }, Some(ID)),
@@ -1089,6 +1146,23 @@ const resolvesTo = async (w, want, what) => {
     ["pill_updater_get_state", {}], ["pill_updater_check", { channel: "redpill" }], ["pill_updater_check", { channel: null }], ["pill_updater_download", {}],
     ["pill_updater_cancel", {}], ["pill_updater_restart", {}], ["pill_updater_set_channel", { channel: "stable" }],
   ]), "the updater's commands: " + JSON.stringify(w.calls));
+  // The applications menu: there in the AppImage's main window alone, each its own command, no path given.
+  for (const other of [s.some, s.none, s.popover, s.connected]) check(!("appimage" in run(other, page()).__PILL_DESKTOP__), "no applications menu elsewhere");
+  w = run(s.appimage, page());
+  const menu = w.__PILL_DESKTOP__.appimage;
+  check(Object.isFrozen(w.__PILL_DESKTOP__) && Object.isFrozen(menu) && menu.version === 1, "the applications menu is frozen");
+  await menu.getState();
+  await menu.add("/etc/passwd");
+  await menu.restart();
+  await menu.remove();
+  await menu.undoRemove();
+  await menu.dismiss("never");
+  await menu.dismiss("anything");
+  await menu.ackNotice();
+  check(JSON.stringify(w.calls.map((c) => [c.cmd, c.args])) === JSON.stringify([
+    ["pill_appimage_get_state", {}], ["pill_appimage_add", {}], ["pill_appimage_restart", {}], ["pill_appimage_remove", {}], ["pill_appimage_undo_remove", {}],
+    ["pill_appimage_dismiss", { mode: "never" }], ["pill_appimage_dismiss", { mode: "later" }], ["pill_appimage_ack_notice", {}],
+  ]), "the applications menu's commands: " + JSON.stringify(w.calls));
   // Placeholders in what the other device says of itself: the script runs, and the way back is there.
   w = run(s.hostile, page());
   ws = w.__PILL_DESKTOP__.workspace;

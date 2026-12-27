@@ -1643,10 +1643,15 @@ mod ceilings {
     // 608_000 -> 612_000).
     // A View's status badge (+1, see the worker's note): home 557, owner 600.
     // Rebased onto main `053cba86`: home measured 569_029 B -> next 500 B (569_500).
-    pub const HOME_TOOLS: usize = 557;
-    pub const HOME_BYTES: usize = 569_500;
-    pub const OWNER_TOOLS: usize = 600;
-    pub const OWNER_BYTES: usize = 614_000;
+    // A Mac's Spotlight exclusions (`node_spotlight_configure`,
+    // `node_spotlight_refresh`, +2 home/owner, member settings, deferred,
+    // never core): home 559, owner 602. Measured with them on main
+    // `7afd3ad918`: home 570_339 B, owner 615_024 B, each to the next 500 B
+    // (569_500 -> 570_500, 614_000 -> 615_500).
+    pub const HOME_TOOLS: usize = 559;
+    pub const HOME_BYTES: usize = 570_500;
+    pub const OWNER_TOOLS: usize = 602;
+    pub const OWNER_BYTES: usize = 615_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
@@ -2733,6 +2738,19 @@ fn lazy_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     Some((rank, 0))
 }
 
+/// How early `node::lazy_tools::note_rank` says it in an opening (said again
+/// here, as [`lazy_rank`] is): on a tiered list a Hive's check-in tools just
+/// before `HIVE_CHECK_IN_BEFORE`, in their order; any other as [`lazy_rank`].
+fn lazy_note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
+    use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED};
+    if tier == Core::Hive && tiered {
+        if let Some(at) = HIVE_CHECK_IN_FIRST_REACHED.iter().position(|declared| pill_hub::tools::tool_name(declared) == name) {
+            return Some((1, HIVE_FIRST_REACHED.iter().position(|declared| *declared == HIVE_CHECK_IN_BEFORE).unwrap(), at));
+        }
+    }
+    lazy_rank(name, tier).map(|(rank, at)| (rank, at, HIVE_CHECK_IN_FIRST_REACHED.len()))
+}
+
 /// The tier `node::lazy_tools::tier` reads from a project thread's list:
 /// the Hive's when it is offered `HIVE_TIER_MARKER`, else a worker's.
 fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
@@ -2754,12 +2772,13 @@ fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
 /// The names said, in that order, and the bytes they take.
 fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     let stays_lazy: Vec<String> = pill_proto::command::note_lazy(tier).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
-    let mut ranked: Vec<((u8, usize), usize, usize, &str)> = Vec::new();
+    let tiered = list.iter().any(|tool| tool.name == TOOL_FIND);
+    let mut ranked = Vec::new();
     for (at, tool) in list.iter().enumerate() {
         if stays_lazy.contains(&tool.name) {
             continue;
         }
-        let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
+        let Some(rank) = lazy_note_rank(&tool.name, tier, tiered) else { continue };
         let size = lazy_said(tool, tier);
         if size <= LAZY_PER_TOOL_MAX {
             ranked.push((rank, size, at, tool.name.as_str()));
@@ -2867,6 +2886,63 @@ fn lazy_first_reached_fit_the_opening() {
             }
         }
     }
+}
+
+/// Hill-Climb 25A: a Hive's check-in, listed `CHECK_IN_LISTED` on the tiered
+/// surface, is told the schemas of the three it reads first
+/// (`HIVE_CHECK_IN_FIRST_REACHED`), each whole, within the budget: they take
+/// the room `job_start` is given in any other Hive's opening, and every
+/// other tool that one says is still said. So too with a command-line
+/// integration or in a cloud sandbox. On the full surface, where every Hive
+/// is listed them, they stay lazy.
+///
+/// 43 B are left (16,341 B said). Growth past that in any schema said evicts `item_file`,
+/// the last taken, and fails here: trim on purpose, never bump a constant.
+#[test]
+fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
+    use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED, HIVE_NOTE_LAZY};
+    let trio: Vec<String> = HIVE_CHECK_IN_FIRST_REACHED.iter().map(|name| pill_hub::tools::tool_name(name)).collect();
+    assert_eq!(trio, ["project_set_check_in_ledger", "project_check_in_state", "outcome_hand_over"]);
+    // Drift: each is one a check-in is listed, and ranked nowhere else.
+    for (declared, name) in HIVE_CHECK_IN_FIRST_REACHED.iter().zip(&trio) {
+        assert!(CHECK_IN_LISTED.contains(&name.as_str()), "`{name}` is not listed to a check-in");
+        assert!(!HIVE_FIRST_REACHED.contains(declared) && !HIVE_NOTE_LAZY.contains(declared), "`{declared}` is ranked twice, or left lazy");
+        assert_eq!(lazy_rank(name, Core::Hive), None, "`{name}` is ranked for Pi");
+    }
+    assert!(HIVE_FIRST_REACHED.contains(&HIVE_CHECK_IN_BEFORE));
+
+    let hive = AssistantCaller::Hive;
+    let (plain, _) = lazy_opening(&tiered(&hive), Core::Hive);
+    assert!(plain.iter().any(|name| name == "job_start") && !plain.iter().any(|name| trio.contains(name)), "{plain:?}");
+    let mut wanted: Vec<String> = plain.into_iter().filter(|name| name != "job_start").collect();
+    let before = wanted.iter().position(|name| *name == pill_hub::tools::tool_name(HIVE_CHECK_IN_BEFORE)).unwrap();
+    wanted.splice(before..before, trio.iter().cloned());
+
+    for (kind, promoted, runs_a_cli) in [
+        ("check-in", CHECK_IN_LISTED.to_vec(), false),
+        ("check-in with a CLI integration", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
+        ("check-in in a cloud sandbox", [CHECK_IN_LISTED, SANDBOX_FILES_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
+    ] {
+        let listing = Listing { promoted, omitted: if runs_a_cli { CHECK_IN_CLI_OMITTED } else { &[] }, ..Listing::default() };
+        let list = listed_for_as(held_to(every_tool(), &hive), &hive, ToolSurface::Tiered, &listing);
+        assert_eq!(lazy_tier(true, &list), Core::Hive);
+        for tool in list.iter().filter(|tool| CHECK_IN_LISTED.contains(&tool.name.as_str())) {
+            eprintln!("LAZY-SIZE {kind}: {} {} said {} desc={}", tool.name, lazy_input(tool), lazy_said(tool, Core::Hive), described(tool));
+        }
+        let (said, used) = lazy_opening(&list, Core::Hive);
+        eprintln!("LAZY {kind}: {} tools, {used} B of {LAZY_BUDGET}: {}", said.len(), said.join(", "));
+        assert_eq!(said, wanted, "{kind}: {used} B");
+        assert!(used <= LAZY_BUDGET, "{kind}: {used}");
+        for name in &trio {
+            let tool = list.iter().find(|tool| tool.name == *name).unwrap();
+            assert_eq!(lazy_said(tool, Core::Hive), lazy_input(tool), "{kind}: `{name}` is said whole");
+        }
+    }
+
+    let full = listed_for_with(held_to(every_tool(), &hive), &hive, ToolSurface::Full, CHECK_IN_LISTED);
+    assert!(trio.iter().all(|name| full.iter().any(|tool| tool.name == *name)), "every Hive holds them there");
+    let (said, _) = lazy_opening(&full, Core::Hive);
+    assert!(!said.iter().any(|name| trio.contains(name)), "{said:?}");
 }
 
 /// The tools a Hive coordinates by: its handoffs, merge posts and

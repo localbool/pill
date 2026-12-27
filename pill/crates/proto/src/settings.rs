@@ -822,6 +822,9 @@ pub fn settings() -> Vec<Setting> {
         // A machine's disk: how its retention sweep runs, a fresh look at
         // what its folder holds, and a cleanup now.
         system("Disk cleanup", Some("Places"), &["node.retention_configure", "node.storage_refresh", "node.gc_run"]),
+        // A Mac's Spotlight: which folders are kept out of it, and a fresh
+        // look at them.
+        system("Spotlight", Some("Places"), &["node.spotlight_configure", "node.spotlight_refresh"]),
         system("Where new runs start", Some("Places"), &["workspace.set_target"]),
         system(
             "Node on the hub's machine", Some("Places"),
@@ -1224,6 +1227,8 @@ pub fn hub_acts_first(command: &crate::Command) -> bool {
             // runs a pill.dev without them, since nothing would be sent.
             | C::NodeStorageRefresh(_)
             | C::NodeGcRun(_)
+            // A Mac's fresh look at its Spotlight exclusions: the same.
+            | C::NodeSpotlightRefresh(_)
             // A join token minted and, over SSH, a server dialled: unless
             // the profile lets its servers attach unasked
             // (`setting::by_thread`), the member says yes first.
@@ -2937,6 +2942,28 @@ mod tests {
         let reported = specs.iter().find(|spec| spec.name == "hub.node_storage_reported").expect("hub.node_storage_reported");
         assert_eq!(reported.caller, crate::Caller::Hub);
         assert!(!offered_to_threads("hub.node_storage_reported", crate::Caller::Hub));
+    }
+
+    /// A Mac's Spotlight is a setting on Places, as its disk cleanup is.
+    #[test]
+    fn spotlight_is_a_setting_on_places() {
+        let specs = registry();
+        let setting = settings().into_iter().find(|s| s.name == "Spotlight").expect("a Spotlight setting");
+        assert_eq!((setting.scope, setting.tab), (SettingScope::System, Some("Places")));
+        for name in ["node.spotlight_configure", "node.spotlight_refresh"] {
+            let spec = specs.iter().find(|spec| spec.name == name).unwrap_or_else(|| panic!("no {name}"));
+            assert_eq!(spec.caller, crate::Caller::Member, "{name}");
+            assert!(is_setting(name) && thread_may_send(name) && !turn_applies_at_workspace(name), "{name}");
+        }
+        use crate::command::*;
+        let node: crate::NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
+        let refresh = Command::NodeSpotlightRefresh(OnNode { node: node.clone() });
+        assert!(hub_acts_first(&refresh) && hub_finishes(&refresh));
+        let configure = Command::NodeSpotlightConfigure(serde_json::from_value(json!({"node": node, "enabled": true})).unwrap());
+        assert!(!hub_acts_first(&configure), "kept for a machine that is away");
+        let reported = specs.iter().find(|spec| spec.name == "hub.node_spotlight_reported").expect("hub.node_spotlight_reported");
+        assert_eq!(reported.caller, crate::Caller::Hub);
+        assert!(!offered_to_threads("hub.node_spotlight_reported", crate::Caller::Hub));
     }
 
     #[test]

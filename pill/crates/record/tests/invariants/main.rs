@@ -15,4 +15,5 @@ mod retention;
 mod scenarios;
 mod smoke;
 mod status_from_events;
+mod spotlight;
 mod storage;

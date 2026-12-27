@@ -864,6 +864,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 directed_by: None,
                 local_key,
                 attached: Some(false),
+                opened_file: false,
             };
             row.queued.push(message.clone());
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
@@ -4178,6 +4179,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 directed_by: directed,
                 local_key,
                 attached: Some(false),
+                opened_file: false,
             };
             let id = message.id.clone();
             row.queued.push(message);
@@ -9682,6 +9684,7 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         execution_target: None,
         local_key: crate::reduce::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     row.queued.push(message.clone());
     // A Hive thread waiting in the queue: what it was told may
@@ -15966,6 +15969,7 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         directed_by: None,
         local_key: crate::reduce::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     row.queued.push(message.clone());
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;

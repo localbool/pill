@@ -28,7 +28,7 @@ import { connectionOf, integrationRows, setAccess, useMachines } from "./api";
 import { acrossSays, writeAcross } from "./accessWrite";
 import type { AccessWrite } from "./accessWrite";
 import type { Answer } from "./api";
-import { LEVEL_WORD, accessOf, accessSays, least, machineName, policyFor, profileMachine, rankOf, shownProfileName } from "./catalog";
+import { LEVEL_WORD, OTHER_BROWSERS, accessOf, accessSays, isUnifiedChild, least, machineName, policyFor, profileMachine, rankOf, shownProfileName } from "./catalog";
 import type { AccessPolicyRow, Level, Place, ProfileRow } from "./types";
 
 /** "No access", as a choice's value. */
@@ -169,12 +169,13 @@ export interface AccessSheetProps {
    * The integrations shown under this one, connected too (Dia under Your Browser): one sheet for all of them. "Every
    * profile" and its level are written to each; a profile's own level, to its own integration.
    */
-  companions?: ReadonlyArray<{ integration: string; levels: readonly Level[]; profiles: readonly ProfileRow[] }>;
+  companions?: readonly Backing[];
 }
 
-/** One integration a place's sheet writes: its id, the levels it offers, its profiles. */
+/** One integration a place's sheet writes: its id, its name as one browser among several, the levels it offers, its profiles. */
 export interface Backing {
   integration: string;
+  name: string;
   levels: readonly Level[];
   profiles: readonly ProfileRow[];
 }
@@ -242,7 +243,7 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
 
   // A tool with no profiles: the place may use it, at a level, or not at all.
   // Your Browser's sheet with Dia under it (`companions`): every integration it writes, its own first.
-  const backs = (): Backing[] => [{ integration: props.integration, levels: props.levels, profiles: props.profiles }, ...(props.companions ?? [])];
+  const backs = (): Backing[] => [{ integration: props.integration, name: props.name, levels: props.levels, profiles: props.profiles }, ...(props.companions ?? [])];
   const many = () => (props.companions?.length ?? 0) > 0;
   const policyOf = (b: Backing) => policyFor(rows.policies(), props.place.place, b.integration);
   /** "Every profile" is on only where every one of them gives the whole of itself. */
@@ -255,8 +256,13 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
   const writeAll = async (all: boolean, max: Level): Promise<Wrote> =>
     acrossSays(await writeAcross(wholeWrites(props.place.place, backs(), policyOf, all, max), setAccess), (r) => plainWords(r, "Not saved"));
   const named = () => backs().flatMap((b) => b.profiles.map((p) => ({ b, p })));
-  /** A Dia connected before profiles were kept: the whole of it, at a level or not at all, as one row. */
+  /**
+   * One with no profile (a Dia connected before they were kept, Your Browser with none paired yet): the whole of it, at
+   * a level or not at all, as one row.
+   */
   const bare = () => backs().filter((b) => !b.profiles.length);
+  /** That row's words: Dia by its name; Your Browser as the browsers paired later, never as itself inside its own sheet. */
+  const bareSays = (b: Backing) => (isUnifiedChild(b.integration) ? { name: b.name } : { name: OTHER_BROWSERS, line: "None paired yet" });
   const setBare = async (b: Backing, v: string) => wroteOf(await setAccess(bareWrite(props.place.place, b, v)));
   const machines = useMachines();
   /** Under a browser's name, its machine: its account label only says both again ("Chrome on Mac Studio"). */
@@ -292,7 +298,7 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
                     }}
                   </For>
                   <For each={bare()} keyed={(b) => b.integration}>
-                    {(b) => <LChoice name="Dia" value={bareLevel(policyOf(b()), b())} options={[{ value: NONE, name: "No access" }, ...([...b().levels] as Level[]).map(levelOption)]} onChange={(v) => setBare(b(), v)} />}
+                    {(b) => <LChoice name={bareSays(b()).name} line={bareSays(b()).line} value={bareLevel(policyOf(b()), b())} options={[{ value: NONE, name: "No access" }, ...([...b().levels] as Level[]).map(levelOption)]} onChange={(v) => setBare(b(), v)} />}
                   </For>
                 </LRows>
               }

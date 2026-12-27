@@ -55,19 +55,26 @@ fn a_profiles_matcher_takes_its_own_servers_and_the_bare_ones_only_when_it_was_a
     let catalog = Catalog::of([acme.clone()]);
     let work = profile("work");
     let alone = Matcher::new(&acme, Some(&work), true, &catalog);
-    for server in ["acme", "acme_mail", "acme_work", "acme_work_mail"] {
+    for server in ["acme_mail", "acme_work_mail"] {
         assert!(alone.matches(&mcp(server), None), "{server}");
     }
-    for server in ["acme_home", "acme_home_mail"] {
+    // No server of a bundle has its name with no member after it.
+    for server in ["acme", "acme_work", "acme_home", "acme_home_mail"] {
         assert!(!alone.matches(&mcp(server), None), "{server}");
     }
+    let one = entry("acme", &[], bound());
+    let single = Matcher::new(&one, Some(&work), true, &catalog);
+    for server in ["acme", "acme_work"] {
+        assert!(single.matches(&mcp(server), None), "{server}");
+    }
+    assert!(!single.matches(&mcp("acme_home"), None));
+    let its = Matcher::new(&one, Some(&work), false, &catalog);
+    assert!(its.matches(&mcp("acme_work"), None) && !its.matches(&mcp("acme"), None));
     // A secondary profile, another kept: the bare server (its sibling's
     // calls go by it too) and a run that named no profile stay.
     let secondary = Matcher::new(&acme, Some(&work), false, &catalog);
-    for server in ["acme_work", "acme_work_mail"] {
-        assert!(secondary.matches(&mcp(server), None), "{server}");
-    }
-    for server in ["acme", "acme_mail", "acme_home"] {
+    assert!(secondary.matches(&mcp("acme_work_mail"), None));
+    for server in ["acme", "acme_mail", "acme_work", "acme_home"] {
         assert!(!secondary.matches(&mcp(server), None), "{server}");
     }
     assert!(!secondary.matches("integration_exec", Some(&json!({ "integration": "acme" }))));
@@ -341,9 +348,7 @@ fn a_profiles_matcher_takes_its_own_new_and_legacy_names_never_a_prefix_sharing_
     let catalog = Catalog::of([gws.clone()]);
     let names = |slug: &str| -> (Vec<String>, Vec<String>) {
         let (own, legacy) = (integration_server_name("google-workspace", Some(slug), true), legacy_integration_server_name("google-workspace", Some(slug), true));
-        let now = std::iter::once(own.clone()).chain(members.iter().map(|member| bundle_member_name(&own, member))).collect();
-        let before = std::iter::once(legacy.clone()).chain(members.iter().map(|member| legacy_bundle_member_name(&legacy, member))).collect();
-        (now, before)
+        (members.iter().map(|member| bundle_member_name(&own, member)).collect(), members.iter().map(|member| legacy_bundle_member_name(&legacy, member)).collect())
     };
     for (a, b) in [("acme-corporation-us", "acme-corporation-eu"), ("marketing-team-shared-inbox-01", "marketing-team-shared-inbox-02")] {
         let (a_now, a_before) = names(a);
@@ -360,6 +365,15 @@ fn a_profiles_matcher_takes_its_own_new_and_legacy_names_never_a_prefix_sharing_
             }
             for server in b_now.iter().chain(&b_before) {
                 assert!(!matcher.matches(&mcp(server), None), "{a}: never its sibling's {server}");
+            }
+            assert_eq!(kept_by_an_older_hub(&matcher, &gws, a, false), matcher, "{a}: kept with its name of no member, let go");
+        }
+        // One server alone has the profile's own name, now and before.
+        let one = entry("google-workspace", &[], bound());
+        let single = Matcher::new(&one, Some(&profile(a)), false, &Catalog::of([one.clone()]));
+        for (slug, taken) in [(a, true), (b, false)] {
+            for server in [integration_server_name(&one.id, Some(slug), true), legacy_integration_server_name(&one.id, Some(slug), true)] {
+                assert_eq!(single.matches(&mcp(&server), None), taken, "{a}: {server}");
             }
         }
     }
@@ -485,20 +499,25 @@ fn the_server_a_tools_name_calls_is_read_in_either_form() {
 /// apart so (a lone or default profile's); never a sibling profile's.
 #[test]
 fn a_profiles_matcher_takes_its_servers_named_apart_by_their_ids_tail_never_a_siblings() {
-    let members = ["gmail", "drive"];
-    for id in ["google-workspace", "dev.acme.a-custom-plugin-with-a-long-catalog-id"] {
-        let gws = entry(id, &members, bound());
+    let (bundle, alone): ([&str; 2], [&str; 0]) = (["gmail", "drive"], []);
+    for (id, members) in ["google-workspace", "dev.acme.a-custom-plugin-with-a-long-catalog-id"].into_iter().flat_map(|id| [(id, &bundle[..]), (id, &alone[..])]) {
+        let gws = entry(id, members, bound());
         let catalog = Catalog::of([gws.clone()]);
         let (work, home) = (profile("work"), profile("home"));
-        let (own, own_apart) = every_name(id, &members, Some("work"), work.id.as_str());
-        let (_, bare_apart) = every_name(id, &members, None, work.id.as_str());
-        let (theirs, theirs_apart) = every_name(id, &members, Some("home"), home.id.as_str());
-        let (_, their_bare_apart) = every_name(id, &members, None, home.id.as_str());
+        let (own, own_apart) = every_name(id, members, Some("work"), work.id.as_str());
+        let (_, bare_apart) = every_name(id, members, None, work.id.as_str());
+        let (theirs, theirs_apart) = every_name(id, members, Some("home"), home.id.as_str());
+        let (_, their_bare_apart) = every_name(id, members, None, home.id.as_str());
         assert_eq!(own_apart.len(), 2 + 2 * members.len());
+        // A bundle's first two of each name no member, so no server.
+        let none = if members.is_empty() { 0 } else { 2 };
         for include_bare in [false, true] {
             let matcher = Matcher::new(&gws, Some(&work), include_bare, &catalog);
-            for server in own.iter().chain(&own_apart).chain(&bare_apart) {
+            for server in own[none..].iter().chain(&own_apart[none..]).chain(&bare_apart[none..]) {
                 assert!(matcher.matches(&mcp(server), None), "{id}: its own {server}");
+            }
+            for server in own[..none].iter().chain(&own_apart[..none]).chain(&bare_apart[..none]) {
+                assert!(!matcher.matches(&mcp(server), None), "{id}: no server's {server}");
             }
             for server in theirs.iter().chain(&theirs_apart).chain(&their_bare_apart) {
                 assert!(!matcher.matches(&mcp(server), None), "{id}: never its sibling's {server}");
@@ -794,6 +813,7 @@ fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
         documents: false,
         sweep: true,
         threads: Vec::new(),
+        in_flight: Vec::new(),
         done: Default::default(),
         attempts: 0,
         reconciled: true,
@@ -839,4 +859,235 @@ fn a_stuck_let_go_stops_holding_the_record_stage_past_its_cap() {
     // Kept on disk without the count while none was needed; read back with it.
     let kept = serde_json::to_value(&clean).unwrap();
     assert!(kept.get("let_go_attempts").is_none(), "{kept}");
+}
+
+/// A server is told by its name in any case and with a harness's `_` for a
+/// `-` (`better_stack`): the bare one, a profile's under it and one held;
+/// so is another integration's under its name, which stays. The `_` a
+/// profile's name follows is the hub's own, so a server added by hand that
+/// only begins alike stays too.
+#[test]
+fn a_server_is_matched_in_any_case_and_with_an_underscore_for_a_dash() {
+    let stack = entry("better-stack", &["log-drain"], bound());
+    let catalog = Catalog::of([stack.clone(), entry("better-stack-logs", &[], None), entry("better-stack_extra", &[], None)]);
+    let whole = Matcher::new(&stack, None, true, &catalog);
+    for server in ["better-stack", "better_stack", "Better-Stack", "BETTER_STACK", "better-stack_acme-us", "better_stack_acme_us", "Better_Stack_Acme-US", "better_stack_log_drain"] {
+        assert!(whole.matches(&mcp(server), None), "{server}");
+        assert!(whole.matches(&format!("mcp__{server}__search"), None), "as a harness names it: {server}");
+    }
+    for server in ["better-stack-logs", "better_stack_logs", "Better_Stack_Logs_work", "better-stack_extra", "better_stack_extra", "BETTER-STACK_EXTRA_work", "better-stack-notes", "betterstack", "better"] {
+        assert!(!whole.matches(&mcp(server), None), "{server}");
+    }
+    assert!(whole.matches("codemode", Some(&json!({ "code": "await tools.better_stack.query({})" }))));
+
+    let acme = profile("acme-us");
+    let own = Matcher::new(&stack, Some(&acme), false, &catalog);
+    for server in ["better-stack_acme-us_log-drain", "better_stack_acme_us_log_drain", "Better_Stack_ACME_us_Log-Drain"] {
+        assert!(own.matches(&mcp(server), None), "{server}");
+    }
+    let single = entry("better-stack", &[], bound());
+    let its = Matcher::new(&single, Some(&acme), false, &catalog);
+    for server in ["better-stack_acme-us", "better_stack_acme_us", "Better_Stack_ACME_us"] {
+        assert!(its.matches(&mcp(server), None), "{server}");
+    }
+    for server in ["better-stack", "better_stack", "better_stack_acme_eu", "better_stack_log_drain"] {
+        assert!(!own.matches(&mcp(server), None) && !its.matches(&mcp(server), None), "{server}");
+    }
+
+    // A profile named as another integration is but for the `_`: its own
+    // name, just as the hub gives it, is its own; the other's stays.
+    let logs = profile("logs");
+    let scope = Scope { held: Held { profiles: vec![logs.clone()], connections: Vec::new(), nodes: Vec::new() }, ..Scope::whole("better-stack") };
+    for matcher in [Matcher::for_scope(&stack, &scope, &catalog), Matcher::new(&single, Some(&logs), false, &catalog)] {
+        assert!(matcher.matches(&mcp("better-stack_logs"), None));
+        for server in ["better-stack-logs", "Better-Stack-Logs"] {
+            assert!(!matcher.matches(&mcp(server), None), "{server}");
+        }
+    }
+}
+
+/// A purge kept by an earlier hub (its names as they were given, in an
+/// order that is not theirs once `-` reads as `_`) matches as a new one.
+#[test]
+fn a_matcher_kept_before_names_were_folded_matches_the_same_servers() {
+    let kept = |value: Value| -> Matcher { serde_json::from_value(value).unwrap() };
+    let own = kept(json!({ "integration_id": "acme", "exact": ["Acme_Z", "acme_a-z", "acme_a_b", "acme_c-d"], "prefix": null, "excluded": [], "profile": ["work"] }));
+    for server in ["acme_z", "Acme_Z", "acme_a-z", "acme_a_z", "acme_a_b", "acme_a-b", "acme_c_d", "ACME_C-D"] {
+        assert!(own.matches(&mcp(server), None), "{server}");
+    }
+    for server in ["acme", "acme_a", "acme_a_z_b"] {
+        assert!(!own.matches(&mcp(server), None), "{server}");
+    }
+    let whole = kept(json!({ "integration_id": "better-stack", "exact": ["better-stack"], "prefix": "better-stack_", "excluded": ["better-stack_Extra"], "profile": null, "include_bare": true }));
+    for server in ["better_stack", "better-stack_work", "Better_Stack_work"] {
+        assert!(whole.matches(&mcp(server), None), "{server}");
+    }
+    // Another's it was never told of, whose own name has a `-` there, stays.
+    for server in ["better_stack_extra", "better-stack_extra_work", "better-stack-logs"] {
+        assert!(!whole.matches(&mcp(server), None), "{server}");
+    }
+}
+
+/// The servers a hub gives `slug`'s profile of the bundle `entry` beside
+/// another's, one for each member.
+fn bundle_servers(entry: &Entry, slug: &str) -> Vec<String> {
+    let name = integration_server_name(&entry.id, Some(slug), true);
+    entry.manifest.runtime.remote_mcp_servers.iter().map(|member| bundle_member_name(&name, &member.id)).collect()
+}
+
+/// Whether `matcher` takes the calls of `server`, by every way they are
+/// told: each spelling of its name in a call, a subagent's step and a script.
+/// Every way must say the same.
+fn takes_server(matcher: &Matcher, server: &str) -> bool {
+    let mut told = Vec::new();
+    for named in [server.to_owned(), server.replace('-', "_"), server.to_uppercase()] {
+        told.push(matcher.matches(&mcp(&named), None));
+        told.push(matcher.matches(&format!("mcp__{named}__search"), None));
+        told.push(matcher.matches(&format!("{named}: search"), None));
+        for code in [format!("await tools.{named}.search({{}})"), format!("await tools['{named}'].search({{}})"), format!("await mcp__{named}__search({{}})")] {
+            told.push(matcher.matches("codemode", Some(&json!({ "code": code }))));
+        }
+    }
+    assert!(told.iter().all(|taken| *taken == told[0]), "{server}: {told:?}");
+    told[0]
+}
+
+/// `matcher` as an older hub kept it: with the names of `slug`'s profile of
+/// the bundle `entry` that have no member after them.
+fn kept_by_an_older_hub(matcher: &Matcher, entry: &Entry, slug: &str, include_bare: bool) -> Matcher {
+    let mut kept = serde_json::to_value(matcher).unwrap();
+    let exact = kept["exact"].as_array_mut().unwrap();
+    exact.push(json!(integration_server_name(&entry.id, Some(slug), true)));
+    if include_bare {
+        exact.push(json!(integration_server_name(&entry.id, None, false)));
+    }
+    serde_json::from_value(kept).unwrap()
+}
+
+/// A profile of a bundle whose slug ends as one of its members is named
+/// (`work-calendar` beside `work`): its own name with no member after it,
+/// which no server has, reads as its sibling's server (`<base>_work_calendar`)
+/// once `-` is `_`. Neither's purge takes a call or script of the other's,
+/// and each takes all of its own; so does a purge an older hub kept, which
+/// still holds that name.
+#[test]
+fn a_bundles_profile_named_as_a_siblings_server_takes_none_of_its_calls() {
+    let gws = crate::integrations::catalog().get("google-workspace").expect("Google Workspace").clone();
+    let catalog = Catalog::of([gws.clone()]);
+    let members: Vec<String> = gws.manifest.runtime.remote_mcp_servers.iter().map(|member| member.id.clone()).collect();
+    assert!(members.len() > 1 && members.iter().any(|member| member == "calendar"), "{members:?}");
+    for member in &members {
+        let slugs = ["work".to_owned(), format!("work-{member}")];
+        for (own, other) in [(&slugs[0], &slugs[1]), (&slugs[1], &slugs[0])] {
+            let fresh = Matcher::new(&gws, Some(&profile(own)), false, &catalog);
+            for matcher in [kept_by_an_older_hub(&fresh, &gws, own, false), fresh] {
+                for server in bundle_servers(&gws, own) {
+                    assert!(takes_server(&matcher, &server), "{own}'s own: {server}");
+                }
+                for server in bundle_servers(&gws, other).into_iter().chain(bundle_servers(&gws, "default")) {
+                    assert!(!takes_server(&matcher, &server), "{own} takes a sibling's: {server}");
+                }
+            }
+        }
+    }
+}
+
+/// A profile whose slug is a member's (`calendar`), beside the default one,
+/// whose Calendar server has that very name: neither takes the other's, a
+/// purge an older hub kept neither. Alone, its calls went by the bare
+/// name: that one is its own then, and stays in a kept purge.
+#[test]
+fn a_bundles_profile_named_as_a_member_leaves_the_default_profiles_server() {
+    let gws = crate::integrations::catalog().get("google-workspace").expect("Google Workspace").clone();
+    let catalog = Catalog::of([gws.clone()]);
+    let (own, bare) = (bundle_servers(&gws, "calendar"), bundle_servers(&gws, "default"));
+    assert!(bare.contains(&"google-workspace_calendar".to_owned()), "{bare:?}");
+    for (slug, include_bare, taken, left) in [("calendar", false, &own, &bare), ("default", true, &bare, &own)] {
+        let fresh = Matcher::new(&gws, Some(&profile(slug)), include_bare, &catalog);
+        for matcher in [kept_by_an_older_hub(&fresh, &gws, slug, include_bare), fresh] {
+            assert!(taken.iter().all(|server| takes_server(&matcher, server)), "{slug}'s own");
+            for server in left {
+                assert!(!takes_server(&matcher, server), "{slug} takes a sibling's: {server}");
+            }
+        }
+    }
+    let alone = Matcher::new(&gws, Some(&profile("calendar")), true, &catalog);
+    for matcher in [kept_by_an_older_hub(&alone, &gws, "calendar", true), alone] {
+        for server in own.iter().chain(&bare) {
+            assert!(takes_server(&matcher, server), "alone: {server}");
+        }
+    }
+}
+
+/// What an older hub kept of a profile of one server alone is all its own:
+/// nothing of it is let go, its name told apart by its id neither.
+#[test]
+fn a_kept_matcher_of_one_server_keeps_every_name() {
+    let stack = entry("better-stack", &[], bound());
+    for (slug, include_bare) in [("acme-us", false), ("acme-us", true), ("default", true)] {
+        let matcher = Matcher::new(&stack, Some(&profile(slug)), include_bare, &Catalog::of([stack.clone()]));
+        let kept: Matcher = serde_json::from_value(serde_json::to_value(&matcher).unwrap()).unwrap();
+        assert_eq!(kept, matcher, "{slug}");
+        assert!(kept.matches(&mcp(&integration_server_name(&stack.id, Some(slug), true)), None), "{slug}");
+    }
+}
+
+/// So it is where its name was cut at 64 characters within the slug, as a
+/// long catalog id's was: what is left of the slug names no bundle's member.
+/// A bundle's of the same id lets go of its two names of no member alone.
+#[test]
+fn a_kept_matcher_of_a_long_id_keeps_a_name_cut_within_its_slug() {
+    let named = [("dev.acme.a-custom-plugin-with-a-long-catalog-id", "acme-corporation-us"), ("com.example.internal-analytics-warehouse", "production-readonly-europe")];
+    let lengths = (32..=pill_proto::INTEGRATION_ID_MOST).map(|len| format!("dev.acme.{}", "x".repeat(len - 9)));
+    let ids = named.map(|(id, slug)| (id.to_owned(), slug)).into_iter().chain(lengths.map(|id| (id, "production-readonly-europe-account")));
+    for (id, slug) in ids {
+        let (now, before) = (integration_server_name(&id, Some(slug), true), legacy_integration_server_name(&id, Some(slug), true));
+        assert!(before.len() == 64 && now != before, "{id}: cut at 64: {before}");
+        for include_bare in [false, true] {
+            let one = entry(&id, &[], bound());
+            let matcher = Matcher::new(&one, Some(&profile(slug)), include_bare, &Catalog::of([one.clone()]));
+            let kept: Matcher = serde_json::from_value(serde_json::to_value(&matcher).unwrap()).unwrap();
+            assert_eq!(kept, matcher, "{id}");
+            for server in [&now, &before] {
+                assert!(kept.matches(&mcp(server), None), "{id}: its own {server}");
+            }
+        }
+        let bundle = entry(&id, &["mail", "drive"], bound());
+        let matcher = Matcher::new(&bundle, Some(&profile(slug)), false, &Catalog::of([bundle.clone()]));
+        let mut older = serde_json::to_value(&matcher).unwrap();
+        older["exact"].as_array_mut().unwrap().extend([json!(now), json!(before)]);
+        assert_eq!(serde_json::from_value::<Matcher>(older).unwrap(), matcher, "{id}: a bundle's");
+    }
+}
+
+/// A script that runs `integration_exec` is one profile's by the profile it
+/// names, never by the integration alone: a sibling's, and one whose
+/// profile the script works out, stay. One naming none is the bare one's.
+#[test]
+fn a_profiles_matcher_takes_a_script_by_the_profile_its_run_names() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    let whole = Matcher::new(&acme, None, true, &catalog);
+    let run = |matcher: &Matcher, code: &str| matcher.matches("codemode", Some(&json!({ "code": code })));
+    for (code, of_work, of_bare) in [
+        ("integration_exec({ integration: 'acme', profile: 'work', args: [] })", true, false),
+        (r#"integration_exec({ "integration": "acme", "profile": "Work" })"#, true, false),
+        (r#"run("{\"tool\":\"integration_exec\",\"integration\":\"acme\",\"profile\":\"work\"}")"#, true, false),
+        ("const a = { integration: 'acme', profile: 'work' }; integration_exec(a)", true, false),
+        ("integration_exec({ integration: 'acme', profile: 'home' })", false, false),
+        ("integration_exec({ integration: 'acme', profile: 'home' }); integration_exec({ integration: 'github', profile: 'work' })", false, false),
+        ("integration_exec({ integration: 'acme', profile: 'home' }); integration_exec({ integration: 'acme' })", false, true),
+        ("integration_exec({ integration: 'acme', profile: 'default' })", false, true),
+        ("integration_exec({ integration: 'acme', profile_note: 'work' })", false, true),
+        ("integration_exec({ integration: 'acme', profile: pick() })", false, false),
+        ("integration_exec({ integration: 'acme', profile })", false, false),
+        ("tools.acme.search({}); integration_exec({ integration: 'acme', profile: 'home' })", false, true),
+        ("tools.acme_work.search({})", true, false),
+        ("tools.acme_home.search({})", false, false),
+    ] {
+        assert_eq!((run(&work, code), run(&bare, code)), (of_work, of_bare), "{code}");
+        assert!(run(&whole, code), "the whole integration's: {code}");
+    }
 }

@@ -38,6 +38,7 @@ import type { Wrote } from "./Form";
 import { LActs, LDanger, LLink, LPage, LRow, LRows, LSection } from "./DetailParts";
 import { OpenOnRow } from "./OpenOnRow";
 import { DesktopCompanionSection, companionOffered } from "./DesktopCompanionSection";
+import { DesktopIntegrationSection, appImageOffered } from "./DesktopIntegrationSection";
 import { Sheet as KitSheet } from "../kit/Sheet";
 import { Search as KitSearch } from "../kit/Search";
 import { Page } from "../kit/Page";
@@ -743,6 +744,8 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
             <AppLockRow />
           </LRows>
         </LSection>
+        {/* Pill's AppImage in the applications menu: while Pill runs from one alone. */}
+        <DesktopIntegrationSection />
         {/* The desktop app's Menu Bar and global shortcut, both off until turned on: in a desktop shell alone. */}
         <DesktopCompanionSection />
         <LSection name="About">
@@ -789,7 +792,7 @@ export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }
 export function generalIndex(list: Row[] = []): PageFind[] {
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
-    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed() }),
+    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), appimage: appImageOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed() }),
     // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),

@@ -192,6 +192,8 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("node.retention_configure", "Change disk cleanup on {}", "a machine"),
     ("node.storage_refresh", "Check disk use again on {}", "a machine"),
     ("node.gc_run", "Run disk cleanup on {}", "a machine"),
+    ("node.spotlight_configure", "Change Spotlight exclusions on {}", "a machine"),
+    ("node.spotlight_refresh", "Check Spotlight exclusions again on {}", "a machine"),
     ("thread.cua_stop", "Stop the computer use of {}", "a thread"),
     ("workspace.set_target", "Change where new runs start", ""),
     ("workspace.set_folder_access", "Change folder access on every machine", ""),

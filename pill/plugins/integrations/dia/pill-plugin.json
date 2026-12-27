@@ -16,10 +16,10 @@
   },
   "tags": ["browser", "dia", "logged-in", "profiles", "tabs", "automation", "forms", "screenshots", "accounts", "macos"],
   "setup_url": "https://github.com/pill-tech/pill-dia-mcp#setup",
-  "setup_note": "Requires Dia Browser (/Applications/Dia.app) and Node.js 20.10+ on this Mac. Connect runs a read-only profile check that never restarts Dia, and macOS asks for Automation access.",
+  "setup_note": "For Dia, you need a Mac with the app in Applications and Node.js 20.10 or newer.",
   "setup_steps": [
-    { "text": "Install Dia in Applications on this Mac, and Node.js 20.10 or newer where Pill finds it (Homebrew or the nodejs.org installer; a version manager alone may not be on its path).", "url": "https://www.diabrowser.com" },
-    { "text": "Open Dia, then Connect: it lists your Dia profiles once. When macOS asks whether Pill may control Dia, allow it. If Connect times out while macOS is asking, allow it and Connect again." }
+    { "text": "Install Dia in Applications, and Node.js from Homebrew or nodejs.org. Pill may not find one installed by a version manager.", "url": "https://www.diabrowser.com" },
+    { "text": "Open Dia, then Connect. When macOS asks whether Pill may control Dia, allow it. If Connect times out first, Connect again." }
   ],
   "tips": [
     { "title": "Agent windows", "text": "Agents are instructed to open a Dia window of their own behind yours, per profile, and to close it when done, leaving your windows, tabs and selected profile alone unless you ask. Only closing your windows is refused outright." },

@@ -522,6 +522,7 @@ fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> 
         directed_by: None,
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;

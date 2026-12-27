@@ -1,0 +1,118 @@
+/* A Mac's Spotlight (settings/NodeSpotlight.tsx), on Storage's own rules (node-storage.css: the note, the facts, the
+   fold, the buttons). Here: the folders under it, a checklist in groups. Tokens alone, no colour of its own. */
+
+/* The folded row is as high with its facts as before its Mac has looked, so nothing under it moves as the first look
+   lands. */
+html[data-u-at] .us-page .nsp .us-rows > .nsp-fold > .us-row {
+  min-height: 52px;
+}
+html[data-u-at="phone"] .us-page .nsp .us-rows > .nsp-fold > .us-row {
+  min-height: 56px;
+}
+
+/* So is the head, with nothing beside its name: a note that comes as the switch is pressed never pushes it down. */
+.nsp .nsto-note {
+  min-height: 1lh;
+}
+
+/* ── the list: each group its name over its folders ───────────────────────────────────────────────────────────── */
+.nsp-gr + .nsp-gr {
+  margin-top: 12px;
+}
+/* The first name stands clear of the facts over it, which are of its size and colour. The phone's panels are already. */
+html:not([data-u-at="phone"]) .nsp-list > .nsp-gr:first-child {
+  padding-top: 8px;
+}
+.nsp-g {
+  margin: 0 0 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+html[data-u-at] .us-page .nsp .us-checks > li > .us-row {
+  min-height: 32px;
+  padding-block: 5px;
+}
+/* A finger's: one line is as high as ever, and two paths of two lines each stand apart. */
+@media (pointer: coarse) {
+  html[data-u-at] .us-page .nsp .us-checks > li > .us-row {
+    min-height: 48px;
+    padding-block: 8px;
+  }
+}
+html[data-u-at="phone"] .us-page .nsp .us-checks > li > .us-row {
+  min-height: 48px;
+  padding-block: 8px;
+}
+/* The phone's groups are panels of their own: the name stands over its panel, on the words' edge in it. */
+html[data-u-at="phone"] .nsp-g {
+  margin-inline-start: 16px;
+  margin-bottom: 8px;
+}
+
+/* A path is read whole, in its own order whichever way the page reads. */
+.nsp-p {
+  color: var(--u-text);
+  font: var(--u-t-code);
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+.nsp-p:is([dir=rtl] *) {
+  text-align: right;
+}
+/* One kept indexed, or not there to be excluded, is as quiet as its words, wherever it came from. */
+.nsp [data-dim] .nsp-p {
+  color: var(--u-text-2);
+}
+/* The words at a row's end are the second colour, its check the first; one excluded in macOS before Pill is quieter. */
+.nsp .us-checks .us-row-v:not(.fault) {
+  color: var(--u-text-2);
+}
+.nsp .us-checks [data-quiet] > .us-row-e {
+  color: var(--u-text-2);
+}
+/* The room its words will take is kept while it has none, so a path never wraps anew as its row is pressed. */
+.nsp-room {
+  visibility: hidden;
+}
+/* One macOS refused has no check, a control or not, nor has a folder that is not there. */
+.nsp .us-checks :is([aria-checked="mixed"], [data-mark="mixed"], [data-mark="false"]) > .us-row-e > .ic {
+  visibility: hidden;
+}
+/* How many failed stands as far from how many are excluded as the facts do from each other. */
+.nsp .nsp-bad {
+  margin-inline-end: 4px;
+}
+/* Remove is a press, never a mark: quieter than the checks it stands among until it is reached for. */
+.nsp .nsp-x {
+  color: var(--u-text-2);
+}
+.nsp .nsp-x:is(:hover, :active) {
+  color: var(--u-text);
+}
+/* Remove's mark ends where the checks do and what is said before it where their words do, its press a whole tap wide. */
+.nsp .nsp-x {
+  margin-block: -8px;
+  margin-inline: calc((16px - var(--u-tap)) / 2);
+}
+.nsp .nsp-x > .u-ic {
+  width: 16px;
+  height: 16px;
+  translate: 4px;
+}
+.nsp .nsp-x:is([dir=rtl] *) > .u-ic {
+  translate: -4px;
+}
+.nsp-more {
+  padding: 12px 0 0;
+}
+html[data-u-at="phone"] .nsp-more {
+  padding-inline-start: 16px;
+}
+
+/* The list stands between the rows and the buttons, open or not, so the kit's rule for the two side by side misses. */
+.nsp > :is(.nsto-rules, .us-none) + .us-acts {
+  margin-top: 12px;
+}
+.nsp > .us-none.fault {
+  padding: 12px 0 0;
+}

@@ -69,30 +69,37 @@ export function useAct(fallback: string, say?: (reason: string) => string) {
   // The revision the hub applied the last write that held at (its answer's `rev`): a row of the device's that is still
   // below it has not had that write's echo yet (settings/writeLane.ts).
   let applied = 0;
-  /** `from`: the row a whole list was edited from; the hub refuses the change if that row moved on since. */
-  const act = async (name: string, args: Record<string, unknown>, from?: { kind: string; row: Row }) => {
+  /**
+   * `from`: the row a whole list was edited from; the hub refuses the change if that row moved on since. Says what came
+   * of this write alone (`why`, `rev`): two may be out at once, and `why()` and `rev()` are of the last answered.
+   */
+  const run = async (name: string, args: Record<string, unknown>, from?: { kind: string; row: Row }): Promise<{ ok: boolean; why: string; rev: number }> => {
     setWhy("");
     setRejected("");
     setBusy(true);
     try {
       const expect = from ? [{ row: { kind: from.kind, id: str(from.row.id ?? from.row.name) }, rev: Number(from.row.rev ?? 0) }] : undefined;
       const a = await send(name, args, expect ? { expect } : undefined).answer;
-      if (a.ok) applied = Number((a as { rev?: unknown }).rev ?? 0) || 0;
-      if (!a.ok) {
-        setRejected(str(a.rejected?.why));
-        const reason = str((a as { reason?: unknown }).reason);
-        setWhy(a.rejected?.why === "expect" ? "Changed elsewhere. Try again." : (say ? say(reason) : plainWords(reason, fallback)) || fallback);
+      const rev = Number((a as { rev?: unknown }).rev ?? 0) || 0;
+      if (a.ok) {
+        applied = rev;
+        return { ok: true, why: "", rev };
       }
-      return a.ok;
+      setRejected(str(a.rejected?.why));
+      const reason = str((a as { reason?: unknown }).reason);
+      const said = a.rejected?.why === "expect" ? "Changed elsewhere. Try again." : (say ? say(reason) : plainWords(reason, fallback)) || fallback;
+      setWhy(said);
+      return { ok: false, why: said, rev: 0 };
     } catch {
       // Never reached the hub, or its answer was lost: said, not left busy.
       setWhy(fallback);
-      return false;
+      return { ok: false, why: fallback, rev: 0 };
     } finally {
       setBusy(false);
     }
   };
-  return { why, busy, act, setWhy, rejected, rev: () => applied };
+  const act = async (name: string, args: Record<string, unknown>, from?: { kind: string; row: Row }): Promise<boolean> => (await run(name, args, from)).ok;
+  return { why, busy, act, run, setWhy, rejected, rev: () => applied };
 }
 
 export function Why(props: { why: string }): JSX.Element {

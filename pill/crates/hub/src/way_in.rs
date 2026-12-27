@@ -1678,6 +1678,11 @@ impl WayIn {
         if matches!(envelope.actor, Actor::Thread { .. }) && matches!(envelope.command, Command::SnippetSave(_) | Command::SnippetRemove(_)) && !self.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) {
             return Err(Rejected::not_allowed(crate::tools::SNIPPETS_NOT_OFFERED));
         }
+        // A Mac's Spotlight exclusions, the same: with no page for them, the
+        // member would be asked to turn on what he could not turn off.
+        if matches!(envelope.actor, Actor::Thread { .. }) && matches!(envelope.command, Command::NodeSpotlightConfigure(_) | Command::NodeSpotlightRefresh(_)) && !self.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE) {
+            return Err(Rejected::not_allowed(crate::tools::SPOTLIGHT_NOT_OFFERED));
+        }
         // An MCP server tried on its host node by the hub, and what it
         // found kept: a caller's own finding is refused.
         if matches!(envelope.command, Command::McpServerTest(_)) {
@@ -6426,7 +6431,7 @@ impl WayIn {
                 }
                 let _ = crate::mirror(&self.record, &self.keys).await;
                 // Its line, and the tokens of the threads it ran.
-                self.outbox.drop_node(&on.node, "this node is no longer paired");
+                self.outbox.drop_node(&on.node, pill_proto::wire::NODE_REMOVED);
                 for (thread, _) in self.transcripts.threads_on(&on.node) {
                     let _ = self.tokens.forget(&thread);
                 }

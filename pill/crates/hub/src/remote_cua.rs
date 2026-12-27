@@ -820,6 +820,8 @@ mod tests {
             folder_access: None,
             retention: Default::default(),
             storage: None,
+            spotlight: Default::default(),
+            spotlight_status: None,
             agent_managed: None,
             threads_dir: None,
             rev: pill_proto::Revision(1),

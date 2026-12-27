@@ -13,7 +13,9 @@
 // window and the popover. The `pill_workspace_*` commands (which device Pill
 // is connected to) are the main window's alone (`workspace::capability`), and
 // so are the `pill_updater_*` ones, the app's own update
-// (`update::capability`). No other page gets IPC.
+// (`update::capability`), and the `pill_appimage_*` ones, which add Pill's
+// AppImage to a Linux desktop's menu (`appimage::capability`, granted only
+// while Pill runs from one). No other page gets IPC.
 fn main() {
     // A build with Rust's static C runtime (`-C target-feature=+crt-static`)
     // links the whole of it, UCRT included: tauri-build's own static
@@ -63,6 +65,13 @@ fn main() {
         "pill_updater_cancel",
         "pill_updater_restart",
         "pill_updater_set_channel",
+        "pill_appimage_get_state",
+        "pill_appimage_add",
+        "pill_appimage_restart",
+        "pill_appimage_remove",
+        "pill_appimage_undo_remove",
+        "pill_appimage_dismiss",
+        "pill_appimage_ack_notice",
     ])))
     .expect("tauri-build");
 }

@@ -695,6 +695,9 @@ const awayFacts = (machines: readonly Machine[], id: string, now: number): Fact[
   return [{ name: "Machine", value: machineName(machines, id) }, ...(seen ? [{ name: "Last seen", value: cap(ago(seen, now)) }] : [])];
 };
 
+/** The machines a state is about, as one row, named up to four: "Machine", or "Machines" for several. */
+const machinesRow = (hosts: readonly string[]): Fact => ({ name: hosts.length > 1 ? "Machines" : "Machine", value: nameAll(hosts, "machines") });
+
 /** "3 minutes ago", "2 hours ago", "yesterday". */
 export function ago(at: number, now: number): string {
   const s = Math.max(0, Math.round((now - at) / 1000));
@@ -994,15 +997,18 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   const pair = e.auth === "extension_pair";
   const hosts = eachMachine(e) && profiles.length ? [...new Set(profiles.map((p) => profileMachine(k, p)))] : k.default_node_id ? [k.default_node_id] : [];
   const lost = e.tier === "remote" ? undefined : hosts.find((id) => awayWhy(machines, id, now));
-  if (lost) return { word: STATUS_WORD.attention, fault: true, why: awayWhy(machines, lost, now), status: "Not answering", facts: awayFacts(machines, lost, now) };
+  if (lost) return { word: STATUS_WORD.attention, fault: true, why: awayWhy(machines, lost, now), status: "Not answering", facts: awayFacts(machines, lost, now), hosts: [machineName(machines, lost)], ...((pair || isUnifiedChild(e.id)) && profiles.length ? { about: profiles.filter((p) => profileMachine(k, p) === lost).map((p) => p.name) } : {}) };
+  // Browsers are named, up to four of them, however many are connected: the member has to know which to open or pair.
+  const names = (ps: readonly ProfileRow[], many: string) => (pair ? nameAll : said)(ps.map((p) => p.name), many);
+  const many = pair ? "browsers" : "profiles";
   // Which of several profiles a state is about; with one, the page is about it already.
-  const affects = (ps: readonly ProfileRow[]): Pick<Health, "facts"> => (profiles.length > 1 ? { facts: [{ name: "Affects", value: said(ps.map((p) => p.name), "profiles") }] } : {});
+  const affects = (ps: readonly ProfileRow[]): Pick<Health, "facts"> => (profiles.length > 1 ? { facts: [{ name: "Affects", value: names(ps, many) }] } : {});
   const out = profiles.filter((p) => p.auth_state === "expired");
   if (out.length)
     return {
       word: STATUS_WORD.attention,
       fault: true,
-      why: `${said(out.map((p) => p.name), "profiles")} ${out.length === 1 ? "is" : "are"} ${pair ? "no longer paired" : "signed out"}.`,
+      why: `${names(out, many)} ${out.length === 1 ? "is" : "are"} ${pair ? "no longer paired" : "signed out"}.`,
       fix: pair ? "Pair again" : "Sign in again",
       status: pair ? "Not paired" : "Signed out",
       ...affects(out),
@@ -1010,25 +1016,26 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   // A browser that did not answer, as the last poll or test here heard it: never a field of the row.
   const mute = pair ? profiles.filter((p) => online(p) === false) : [];
   if (mute.length) {
-    const on = said([...new Set(mute.map((p) => machineName(machines, profileMachine(k, p))))], "machines");
-    return { word: STATUS_WORD.attention, fault: true, why: `${said(mute.map((p) => p.name), "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, line: MUTE_SAYS, facts: [...(affects(mute).facts ?? []), { name: "Machine", value: on }], fix: "Test connection", status: "Not answering" };
+    const hosts = [...new Set(mute.map((p) => machineName(machines, profileMachine(k, p))))];
+    const on = nameAll(hosts, "machines");
+    return { word: STATUS_WORD.attention, fault: true, why: `${names(mute, "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, line: MUTE_SAYS, facts: [...(affects(mute).facts ?? []), machinesRow(hosts)], fix: "Test connection", status: "Not answering", about: mute.map((p) => p.name), hosts };
   }
   const revoked = profiles.filter((p) => p.auth_state === "permission_revoked");
   if (revoked.length) return { word: STATUS_WORD.attention, fault: true, why: `${said(revoked.map((p) => p.name), "profiles")} lost a permission on its machine.`, fix: "Allow again", status: "Not allowed", ...affects(revoked) };
   // Its tool is gone from its machine (IH-1): a fault, never "Connected". Install it again, then test.
   const missing = profiles.filter((p) => authStateOf(p) === "missing_binary");
-  if (missing.length) return { word: STATUS_WORD.attention, fault: true, why: said(missing.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.missing_binary, ...affects(missing) };
+  if (missing.length) return { word: STATUS_WORD.attention, fault: true, why: names(missing, many), status: AUTH_STATE_WORD.missing_binary, ...affects(missing) };
   const shut = profiles.some((p) => p.auth_state === "locked") || vaultShut(k, now);
   // Where the hub does not offer the unlock per lease, nothing here can unlock it: not usable, so never counted as ready.
   const rests = perLease && isLeaseVault(e);
   if (shut && !rests) return { word: STATUS_WORD.disconnected, fault: false, why: LOCKED_SAYS, status: VAULT_LOCKED.word, notYet: true };
   // Two checks in a row did not reach it: still usable, so quiet, but never said to be connected and well.
   const away = profiles.filter((p) => authStateOf(p) === "unreachable");
-  if (away.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(away.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unreachable, ...affects(away) };
+  if (away.length) return { word: STATUS_WORD.disconnected, fault: false, why: names(away, many), status: AUTH_STATE_WORD.unreachable, ...affects(away) };
   // Not checked yet (a sign-in left before it was done, moved in from Git, or a state this client does not know): said
   // as that, never "Connected", with the sign-in that puts it right beside Test connection.
   const unchecked = profiles.filter((p) => authStateOf(p) === "unchecked");
-  if (unchecked.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(unchecked.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unchecked, fix: notYetWords(flowOf(e, k)).fix, notYet: true, ...affects(unchecked) };
+  if (unchecked.length) return { word: STATUS_WORD.disconnected, fault: false, why: names(unchecked, many), status: AUTH_STATE_WORD.unchecked, fix: notYetWords(flowOf(e, k)).fix, notYet: true, ...affects(unchecked) };
   // A vault stands locked (NI-W4), every profile of it signed in: connected, and usable. It is unlocked for one lease at a
   // time in Inbox, with its credential typed there and never kept, and locks again once the item is fetched. Nothing here
   // offers an unlock. With no profile left it is not signed in, as below.
@@ -1232,14 +1239,17 @@ export function accessOf(policy: AccessPolicyRow | undefined, profiles: readonly
     .filter((x): x is { p: ProfileRow; level: Level } => !!x);
 }
 
-/** How a place may use it, in words: "Every profile, read-only", "Work and Personal, standard", "No access". */
-export function accessSays(policy: AccessPolicyRow | undefined, profiles: readonly ProfileRow[]): string {
+/**
+ * How a place may use it, in words: "Every profile, read-only", "Work and Personal, standard", "No access". `on`: a
+ * profile's machine, by name, where two may share a name (`accessNames`).
+ */
+export function accessSays(policy: AccessPolicyRow | undefined, profiles: readonly ProfileRow[], on?: (p: ProfileRow) => string): string {
   if (!policy || (!policy.all_profiles && !(policy.profiles ?? []).length)) return "No access";
   if (!profiles.length) return policy.all_profiles ? `Allowed, ${lowLevel(policy.max_capability_tier ?? "standard")}` : "No access";
   if (policy.all_profiles) return `Every profile, ${lowLevel(policy.max_capability_tier ?? "standard")}`;
   const a = accessOf(policy, profiles);
   if (!a.length) return "No access";
-  return a.every((x) => x.level === a[0]!.level) ? `${said(a.map((x) => x.p.name), "profiles")}, ${lowLevel(a[0]!.level)}` : count(a.length, "profile");
+  return a.every((x) => x.level === a[0]!.level) ? `${said(on ? [...new Set(accessNames(a, profiles, on))] : a.map((x) => x.p.name), "profiles")}, ${lowLevel(a[0]!.level)}` : count(a.length, "profile");
 }
 
 /**
@@ -1448,22 +1458,61 @@ export const shownProfileName = (integration: string, p: Pick<ProfileRow, "name"
 /** A backend's profiles, each by the name the unified page says it by: read once, so no sentence says "Default". */
 export const shownProfiles = <P extends Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>>(integration: string, ps: readonly P[]): P[] => ps.map((p) => ({ ...p, name: shownProfileName(integration, p) }));
 
+/** A backend's name as one browser among Your Browser's: "Dia", never "Dia Browser"; Your Browser is itself, never "Your". */
+export const backendName = (e: Pick<Entry, "id" | "name">): string => (isUnifiedChild(e.id) ? e.name.replace(/ Browser$/, "") : e.name);
+
+/**
+ * Profiles as a sentence names them: two of one name (Dia on two Macs) by their machines too, "Dia on Mac Studio", so
+ * none reads "Dia and Dia"; any other by its own name. `on`: a profile's machine, by name.
+ */
+export function namedApart<P extends Pick<ProfileRow, "name">>(ps: readonly P[], on: (p: P) => string): P[] {
+  const alike = (p: P) => ps.filter((x) => x.name === p.name).length > 1;
+  return ps.map((p) => (alike(p) && on(p) ? { ...p, name: `${p.name} on ${on(p)}` } : p));
+}
+
+/** Your Browser with no browser paired yet, beside Dia: the browsers paired later, as its setup sheet calls them. */
+export const OTHER_BROWSERS = "Other browsers";
+/** A row's browsers inside a sentence: "other browsers"; any browser keeps its name. */
+export const browsersIn = (name: string): string => (name === OTHER_BROWSERS ? "other browsers" : name);
+
+/**
+ * The profiles a place may use, as a sentence names them: two of one name (Dia on two Macs) are that name where the
+ * place has both at one level, else the one it has by its machine ("Dia on MacBook").
+ */
+function accessNames(may: ReadonlyArray<{ p: ProfileRow; level: Level }>, profiles: readonly ProfileRow[], on: (p: ProfileRow) => string): string[] {
+  const apart = new Map(namedApart(profiles, on).map((p) => [p.id, p.name]));
+  const both = (a: { p: ProfileRow; level: Level }) => profiles.every((q) => q.name !== a.p.name || may.some((b) => b.p.id === q.id && b.level === a.level));
+  return may.map((a) => (both(a) ? a.p.name : (apart.get(a.p.id) ?? a.p.name)));
+}
+
 /**
  * A place's access across several backends, in `accessSays`'s own words: "Every profile, standard" only where every one
  * of them gives the whole of itself at that level; else the profiles it may use ("Chrome and Brave, standard"), or how
- * many where they differ. A Dia with no profile row counts as "Dia".
+ * many where they differ. One with no profile row counts by its own name (a Dia from before profiles: "Dia"; Your
+ * Browser with none paired yet: "Other browsers"), and one name at one level is said once (Dia on two Macs). `on`: a
+ * profile's machine, by name, which tells a Dia on one of two Macs apart (`accessNames`).
  */
-export function accessAcross(parts: ReadonlyArray<{ policy: AccessPolicyRow | undefined; profiles: readonly ProfileRow[] }>): string {
+export function accessAcross(parts: ReadonlyArray<{ e: Pick<Entry, "id" | "name">; policy: AccessPolicyRow | undefined; profiles: readonly ProfileRow[]; on?: (p: ProfileRow) => string }>): string {
   const tier = (q: AccessPolicyRow | undefined) => (q?.max_capability_tier ?? "standard") as Level;
   if (parts.length && parts.every((x) => x.policy?.all_profiles && tier(x.policy) === tier(parts[0]!.policy))) return `Every profile, ${lowLevel(tier(parts[0]!.policy))}`;
-  const may = parts.flatMap((x) => (x.profiles.length ? accessOf(x.policy, x.profiles).map((a) => ({ name: a.p.name, level: a.level })) : x.policy?.all_profiles ? [{ name: "Dia", level: tier(x.policy) }] : []));
+  const may = parts.flatMap((x) => {
+    if (!x.profiles.length) return x.policy?.all_profiles ? [{ name: isUnifiedChild(x.e.id) ? backendName(x.e) : browsersIn(OTHER_BROWSERS), level: tier(x.policy) }] : [];
+    const has = accessOf(x.policy, x.profiles);
+    const names = accessNames(has, x.profiles, x.on ?? (() => ""));
+    return has.map((a, i) => ({ name: names[i]!, level: a.level }));
+  });
   if (!may.length) return "No access";
-  if (may.every((a) => a.level === may[0]!.level)) return `${said(may.map((a) => a.name), "profiles")}, ${lowLevel(may[0]!.level)}`;
+  const once = (names: readonly string[]) => [...new Set(names)];
+  // "other browsers" keeps its small letter but where it starts the words.
+  const start = (says: string) => (says.startsWith(browsersIn(OTHER_BROWSERS)) ? cap(says) : says);
+  if (may.every((a) => a.level === may[0]!.level)) return start(`${said(once(may.map((a) => a.name)), "profiles")}, ${lowLevel(may[0]!.level)}`);
   // Browsers at different levels (Chrome at Standard, Dia at Read-only): which has which, each level once, its
   // browsers named ("Brave and Chrome, standard; Dia, read-only"); more than two levels, how many (Review 1 M3).
   const levels = [...new Set(may.map((a) => a.level))];
-  if (levels.length > 2) return count(may.length, "profile");
-  return levels.map((lv) => `${said(may.filter((a) => a.level === lv).map((a) => a.name), "profiles")}, ${lowLevel(lv)}`).join("; ");
+  // One name at two levels (Dia on two Macs) would not say which is which: how many too.
+  const at = levels.map((lv) => once(may.filter((a) => a.level === lv).map((a) => a.name)));
+  if (levels.length > 2 || once(at.flat()).length < at.flat().length) return count(may.length, "profile");
+  return start(levels.map((lv, i) => `${said(at[i]!, "profiles")}, ${lowLevel(lv)}`).join("; "));
 }
 
 /**
@@ -1488,21 +1537,99 @@ export function combinedHealth(states: readonly Health[]): Health {
   return said.find((s) => s.fault) ?? said.find((s) => s.notYet) ?? said.find((s) => s.word === STATUS_WORD.disconnected) ?? said[0] ?? { word: "", fault: false, why: "" };
 }
 
+/** The states whose words are the names of the profiles in them: each backend's names are said together. */
+const NAMED_STATES: ReadonlyArray<[string, (p: ProfileRow) => boolean]> = [
+  [AUTH_STATE_WORD.unchecked, (p) => authStateOf(p) === "unchecked"],
+  [AUTH_STATE_WORD.unreachable, (p) => authStateOf(p) === "unreachable"],
+  [AUTH_STATE_WORD.missing_binary, (p) => authStateOf(p) === "missing_binary"],
+];
+
+/** The row that says which browsers a state is about; none where it is about no browser yet. */
+const affects = (names: string): Fact[] => (names ? [{ name: "Affects", value: names }] : []);
+
+/** One backend as `healthAcross` reads it: its state, and its profiles as a sentence names them (`namedApart`). */
+export interface HealthSide {
+  e: Entry;
+  ps: readonly ProfileRow[];
+  named?: readonly ProfileRow[];
+  h: Health;
+}
+
+/**
+ * A backend's browsers among `ps`, by name. With no profile of its own, a Dia from before profiles is still "Dia"; a
+ * paired browser is its profile, so there is none to name yet (as `sideRows` lists them).
+ */
+const browsersOf = (s: Pick<HealthSide, "e">, ps: readonly ProfileRow[]): string[] =>
+  ps.length ? ps.map((p) => shownProfileName(s.e.id, p)) : s.e.auth === "extension_pair" ? [] : [backendName(s.e)];
+
+/** Whether a state is its machine's, which is away: it names that machine, and nothing of a browser. */
+const machineAway = (h: Health): boolean => !h.line && !!h.facts?.some((f) => f.name === "Machine");
+
+/**
+ * A backend's rows (`Health.facts`) as the page says them. Its one browser is named where the page lists others: the
+ * backend alone leaves that out, its own page being about it already. A machine that is away names itself instead.
+ */
+function factsOf(s: HealthSide, many: boolean): readonly Fact[] {
+  const facts = s.h.facts ?? [];
+  if (!many || machineAway(s.h) || !s.h.word || s.h.word === STATUS_WORD.connected || facts.some((f) => f.name === "Affects")) return facts;
+  return [...affects(nameAll(browsersOf(s, s.named ?? s.ps), "browsers")), ...facts];
+}
+
+/** A state with its rows, or as it was with none. */
+const withFacts = (h: Health, facts: readonly Fact[]): Health => (facts.length ? { ...h, facts } : h);
+
+/**
+ * Several backends' one state, its line and its rows: the worst (`combinedHealth`), "Affects" naming every browser in
+ * that state across them ("Brave, Chrome and Dia", never Your Browser's alone while Dia is Unchecked too); a state each
+ * backend says its own way keeps each one's rows, said once where they are the same.
+ */
+export function healthAcross(sides: readonly HealthSide[]): Health {
+  const worst = combinedHealth(sides.map((s) => s.h));
+  const same = sides.filter((s) => s.h.word && s.h.word === worst.word && s.h.fault === worst.fault && s.h.status === worst.status);
+  const many = sides.reduce((n, s) => n + Math.max(1, s.ps.length), 0) > 1;
+  if (!same.length) return worst;
+  if (same.length < 2) return withFacts(worst, factsOf(same[0]!, many));
+  const named = NAMED_STATES.find(([w]) => w === worst.status)?.[1];
+  if (named) {
+    const names = same.flatMap((s) => browsersOf(s, (s.named ?? s.ps).filter(named)));
+    const why = nameAll([...new Set(names)], "browsers");
+    return withFacts({ ...worst, why }, affects(why));
+  }
+  const whys = [...new Set(same.map((s) => s.h.why).filter(Boolean))];
+  const each = same.map((s) => factsOf(s, many));
+  let facts = each.filter((f, i) => each.findIndex((g) => JSON.stringify(g) === JSON.stringify(f)) === i).flat();
+  // One browser closed, another on a machine that is away: that machine's rows name no browser, so beside the closed
+  // one's the state would read as its alone. Every browser is named once, then every machine.
+  const away = same.map((s) => machineAway(s.h));
+  if (away.includes(true) && away.includes(false)) {
+    const names = same.flatMap((s) => s.h.about ?? browsersOf(s, s.named ?? s.ps));
+    const hosts = [...new Set(same.flatMap((s) => s.h.hosts ?? []))];
+    // When the one away was last seen says which it is: the other is there.
+    const seen = same.flatMap((s) => (machineAway(s.h) ? (s.h.facts ?? []).filter((f) => f.name === "Last seen").map((f) => ({ ...f, line: s.h.facts?.find((m) => m.name === "Machine")?.value })) : []));
+    facts = [...affects(nameAll([...new Set(names)], "browsers")), machinesRow(hosts), ...seen];
+  }
+  // The line is one backend's own ("Closed, or its extension is off."): never said of another that did not say it.
+  const { line, about: _, hosts: _on, ...rest } = worst;
+  return withFacts({ ...rest, ...(line && same.every((s) => s.h.line === line) ? { line } : {}), why: whys.join(" ") }, facts);
+}
+
 /** One backend's connection under a unified entry: its entry, connection, profiles and state. */
 export interface Backend {
   e: Entry;
   k: ConnectionRow;
   ps: ProfileRow[];
+  /** `ps` as a sentence names them (`namedApart`), which its `state` was read with. */
+  named?: ProfileRow[];
   state: Health;
 }
 
 /**
- * The profiles of several backends, as a cell says them: "Chrome and Dia", "Dia", "3 profiles". A connected Dia with no
+ * The profiles of several backends, as a cell says them, each name once: "Chrome and Dia", "Dia" (on two Macs too), "3 profiles". A connected Dia with no
  * profile row yet (made before profiles) still reads as "Dia".
  */
 export function backendsProfilesSay(members: readonly Backend[]): string {
-  const names = members.flatMap((b) => (b.ps.length ? b.ps.map((p) => shownProfileName(b.e.id, p)) : unifiedParentOf(b.e.id) ? [b.e.name.replace(/ Browser$/, "")] : []));
-  return said(names, "profiles");
+  const names = members.flatMap((b) => (b.ps.length ? b.ps.map((p) => shownProfileName(b.e.id, p)) : unifiedParentOf(b.e.id) ? [backendName(b.e)] : []));
+  return said([...new Set(names)], "profiles");
 }
 
 /** Where several backends run, in words: every machine any of them is on, once ("Mac Studio", "2 machines"). */
@@ -1513,7 +1640,8 @@ export function backendsRunOn(members: readonly Backend[], machines: readonly Ma
 
 /**
  * Backends folded into the entries they are shown as, in the order the first of each came: one row for Your Browser
- * whether Chrome, Dia or both are connected. Each keeps its members; the row's state is their worst.
+ * whether Chrome, Dia or both are connected. Each keeps its members; the row's state is their worst, naming every
+ * browser in it (`healthAcross`).
  */
 export function foldBackends(catalog: readonly Entry[], items: readonly Backend[]): Array<Backend & { members: Backend[] }> {
   const out: Array<Backend & { members: Backend[] }> = [];
@@ -1530,7 +1658,7 @@ export function foldBackends(catalog: readonly Entry[], items: readonly Backend[
     }
     was.members.push(b);
     was.ps = was.members.flatMap((m) => m.ps);
-    was.state = combinedHealth(was.members.map((m) => m.state));
+    was.state = healthAcross(was.members.map((m) => ({ e: m.e, ps: m.ps, named: m.named, h: m.state })));
     // The parent's own connection, where it has one, is the row's.
     if (was.members.some((m) => m.e.id === id)) was.k = was.members.find((m) => m.e.id === id)!.k;
   }

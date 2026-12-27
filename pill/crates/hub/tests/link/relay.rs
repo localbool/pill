@@ -12,7 +12,9 @@
 //!   it, after as much as over a socket; screens still proving themselves
 //!   are capped; made-up pairing tries lock no real screen out;
 //! - a new relay address is a new connection; a move takes the key with the
-//!   snapshot and the machine left behind lets go of it, and of the relay.
+//!   snapshot and the machine left behind lets go of it, and of the relay;
+//! - a relay that goes away, and each try to reach it after, is on the hub's
+//!   log, with no key, token or address.
 //!
 //! Run with `cargo test -p pill-hub --test link relay::`.
 
@@ -550,4 +552,37 @@ async fn turned_off_and_on_again_quickly_the_hub_still_connects_anew() {
     client.done("workspace.set_connection", json!({ "relay": true }));
     let status = until("a fresh connection", || Some(relay_status(&mut client)).filter(|s| s["state"] == "connected" && s["connected_since"].as_i64().is_some_and(|t| t > before))).await;
     assert!(status["connected_since"].as_i64().unwrap() > before, "{status}");
+}
+
+/// The relay gone: the hub's log says why its connection ended and each try
+/// that failed after, and never the relay's address, the hub's id or key, or
+/// a pairing token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_goes_away_is_said_on_the_hubs_log_with_no_secret() {
+    let relay = relay().await;
+    let scratch = Scratch::new("relay-gone-log");
+    let (_hub, mut client, key) = hub_on(&scratch, &relay, &[]).await;
+    let (_device, token) = a_device(&mut client, "Pixel");
+    let _line = welcomed(&relay, &key, &token).await;
+    let hub_id = relay_status(&mut client)["hub_id"].as_str().expect("the hub's id at the relay").to_owned();
+    let addr = relay.addr().to_string();
+    relay.shutdown().await.expect("the relay stops");
+    let log = scratch.dir.join("hub.log");
+    let said = |opens: &str| -> Vec<String> { std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with(opens)).map(str::to_owned).collect() };
+    const ENDED: &str = "pill-hub: the relay connection ended: ";
+    const UNREACHED: &str = "pill-hub: the relay was not reached: ";
+    let unreached = until("two tries that failed on the log", || Some(said(UNREACHED)).filter(|lines| lines.len() >= 2)).await;
+    let ended = said(ENDED);
+    assert_eq!(ended.len(), 1, "one connection, ended once: {ended:?}");
+    for field in ["code=", " reason=\"", " uptime_ms=", " replaced_streak=0"] {
+        assert!(ended[0].contains(field), "{field}: {}", ended[0]);
+    }
+    for line in ended.iter().chain(&unreached) {
+        for secret in [hub_id.as_str(), &key.to_string(), &token, &addr] {
+            assert!(!line.contains(secret), "{line}");
+        }
+    }
+    for line in &unreached {
+        assert!(line.contains("error=\"") && line.contains(" backoff_ms="), "{line}");
+    }
 }

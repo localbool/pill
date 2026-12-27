@@ -32,6 +32,9 @@ export function generalDrawn(list: Row[]) {
   };
 }
 
+/** The section that adds Pill's AppImage to a Linux desktop's menu (`DesktopIntegrationSection.tsx`): by this name wherever it is opened from. */
+export const APPLICATIONS = "Applications";
+
 /** Which of Agents' rows the page draws, as `generalDrawn` says General's. */
 export function agentsDrawn(list: Row[]) {
   return {

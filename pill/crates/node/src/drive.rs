@@ -64,6 +64,9 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // A fresh look at the node's folder changes nothing: answered each
         // time it is asked, off the line, never kept in the inbox.
         HubFrame::StorageRefresh(_) => None,
+        // Nor is one at its Spotlight exclusions, which are the settings'
+        // to change: kept nowhere, answered each time.
+        HubFrame::SpotlightRefresh(_) => None,
         // A read changes nothing: it is answered each time it is asked.
         HubFrame::ReadSession(_) | HubFrame::LookAround(_) => None,
         HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) => None,
@@ -136,6 +139,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::VmStop(_)
         | HubFrame::Cua(_)
         | HubFrame::StorageRefresh(_)
+        | HubFrame::SpotlightRefresh(_)
         | HubFrame::RunGc(_)
         | HubFrame::CuaWatch(_)
         | HubFrame::Terminal(_)
@@ -339,6 +343,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::WarmHarness(_) => "WarmHarness",
         HubFrame::Cua(_) => "Cua",
         HubFrame::StorageRefresh(_) => "StorageRefresh",
+        HubFrame::SpotlightRefresh(_) => "SpotlightRefresh",
         HubFrame::RunGc(_) => "RunGc",
         HubFrame::CuaWatch(_) => "CuaWatch",
         HubFrame::Terminal(_) => "Terminal",
@@ -536,6 +541,12 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
             let result = crate::retention::refresh(&node).await;
             answer_unnoted(&node, order.id, result);
         });
+        return;
+    }
+    // A fresh look at a Mac's Spotlight exclusions: made by the task that
+    // makes them all, which says how they stand once it is done.
+    if let HubFrame::SpotlightRefresh(order) = frame {
+        answer_unnoted(node, order.id, crate::spotlight::refresh(node));
         return;
     }
     // The threads a screen has open: live frames go only to those.
@@ -1275,7 +1286,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         }),
         HubFrame::Cua(_) | HubFrame::CuaWatch(_) => Ok(()),
         // Taken above, off the line (a fresh look before the inbox).
-        HubFrame::StorageRefresh(_) | HubFrame::RunGc(_) => Ok(()),
+        HubFrame::StorageRefresh(_) | HubFrame::SpotlightRefresh(_) | HubFrame::RunGc(_) => Ok(()),
         // Taken by the line itself as it comes (`crate::terminals`).
         HubFrame::Terminal(_) => Ok(()),
         HubFrame::CuaTargets(_) | HubFrame::CuaRpcReq(_) | HubFrame::CuaRpcCancel(_) | HubFrame::CuaRpcReply(_) | HubFrame::CuaEntry(_) | HubFrame::CuaRemoteTurnEnded(_) => Ok(()),
@@ -5958,7 +5969,11 @@ async fn take_settings(node: &Arc<Node>, order: Settings) -> anyhow::Result<()> 
     // model's format): a standby started under the settings before is never
     // asked under these.
     let ends_standbys = crate::ask::settings_end_standbys(&before, &order);
-    if !take_settings_in(&node.shared, order).await? {
+    let changed = take_settings_in(&node.shared, order).await?;
+    // Which of a Mac's folders are kept out of Spotlight: looked at with the
+    // first settings after a welcome too, though they changed nothing.
+    crate::spotlight::settings_taken(node);
+    if !changed {
         return Ok(());
     }
     // The member's retention settings: taken by the sweep now, and kept for

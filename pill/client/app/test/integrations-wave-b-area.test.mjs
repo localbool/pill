@@ -843,7 +843,9 @@ test("a project's Integrations: each connection it can use and how, the legacy r
   const part = project.slice(project.indexOf("export function ProjectIntegrations("), project.indexOf("// ------------------------------------------------------------ pause, stop, archive"));
   assert.ok(part.includes('<LSection name="Integrations" id="ps-int" class="pji"'));
   assert.ok(part.includes('const policy = policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id);'));
-  assert.ok(part.includes("const says = accessSays(policy, profiles);"));
+  assert.ok(part.includes("const says = accessSays(policy, profiles, on);"));
+  // Your Browser's and Dia's alone: a Dia on one of two Macs is told by its machine (`accessNames`).
+  assert.ok(part.includes("const on = unifiedIds(shownAs(e.id)).length > 1 ? (p: ProfileRow) => machineName(machines(), profileMachine(k, p)) : undefined;"));
   // Dia is a browser of Your Browser: one row, what each may do said together (`accessAcross`).
   assert.ok(part.includes("was.says = accessAcross(was.parts);"));
   assert.ok(part.includes('says === "No access" ? []'));

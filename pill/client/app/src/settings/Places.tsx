@@ -26,6 +26,7 @@ import type { Wrote } from "./Form";
 import { UsedBy, useReachRows, usedByWords } from "./Reach";
 import { accessTokens } from "./resourceReach";
 import { LReachSection } from "./LReach";
+import { NodeSpotlight } from "./NodeSpotlight";
 import { NodeStorage } from "./NodeStorage";
 import { placeLane, sentValue, writeRow } from "./writeLane";
 import { Cmd, Confirm, clock, plural, since, useSecond } from "./Overlay";
@@ -880,6 +881,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <Show when={hasFeature("disk_retention_ui")}>
           <NodeStorage node={n()} online={online(n())} hubUp={hubUp()} hub={n().id === localId()} />
         </Show>
+        <Show when={hasFeature("spotlight_exclusions_ui") && /^mac/i.test(osOf())}>
+          <NodeSpotlight node={n()} online={online(n())} hubUp={hubUp()} />
+        </Show>
         <LSection name="Screen and files">
           <LRows>
             <LRow name="Computer use" value={cuaState(n(), online(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
@@ -1377,6 +1381,7 @@ export const placesArea: AreaDef = {
     { words: "screen permissions accessibility recording preview cursor", name: "Computer use", path: ["computer-use"] },
     { words: "drives folders permissions disk volumes", name: "File access", path: ["file-access"] },
     { words: `${remoteWhat()} shell job machine cloud sandbox always approval standing`, name: "Remote commands", path: ["remote-commands"] },
+    ...(hasFeature("spotlight_exclusions_ui") ? [{ words: "spotlight exclusions index search finder code ai folders", name: "Spotlight", path: [] }] : []),
     { words: "where new runs start default place", name: "Where new runs start", path: [] },
     ...sandboxesIndex().map((e) => ({ ...e, path: ["sandboxes", ...e.path.filter((x) => x !== "sandboxes")] })),
   ],

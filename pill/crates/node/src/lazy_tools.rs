@@ -212,6 +212,25 @@ fn rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     Some((rank, 0))
 }
 
+/// [`rank`] as an opening ranks a tool ([`note`]), never as Pi's bare tools
+/// are: on a tiered list (`tiered`: it holds `tool_find`) a Hive's check-in
+/// is told its own first tools
+/// (`pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED`) just before
+/// `HIVE_CHECK_IN_BEFORE`, in their order. Only a check-in's tiered list
+/// holds them; a full one holds them for every Hive, so there they stay
+/// lazy. Every other tool keeps [`rank`]'s order.
+fn note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
+    use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED};
+    if tier == Core::Hive
+        && tiered
+        && let Some(at) = HIVE_CHECK_IN_FIRST_REACHED.iter().position(|declared| declared.replace('.', "_") == name)
+    {
+        let before = HIVE_FIRST_REACHED.iter().position(|declared| *declared == HIVE_CHECK_IN_BEFORE).unwrap_or(HIVE_FIRST_REACHED.len());
+        return Some((1, before, at));
+    }
+    rank(name, tier).map(|(rank, at)| (rank, at, HIVE_CHECK_IN_FIRST_REACHED.len()))
+}
+
 /// A tool's input schema as an opening of a thread of `tier` says it, in
 /// compact JSON, and whether it was said slim: the schema `tools/list`
 /// serves for it (so the two never differ), or, to a Hive alone and when
@@ -240,7 +259,7 @@ struct Candidate<'a> {
     /// Its input schema, as [`said_schema`] says it.
     input: String,
     slim: bool,
-    rank: (u8, usize),
+    rank: (u8, usize, usize),
 }
 
 /// What an opening says of the thread's tools for a harness that loads them
@@ -248,7 +267,7 @@ struct Candidate<'a> {
 /// for first (`in_project`: the turn names its project), read from the
 /// thread's own list (`tools`, as the tool server lists it), within
 /// [`BUDGET`], each as [`said_schema`] says it (a Hive's large one slim). Picked by
-/// [`rank`] and, among the core lists, smallest first, so a large schema
+/// [`note_rank`] and, among the core lists, smallest first, so a large schema
 /// never keeps several small everyday ones out; one over [`PER_TOOL_MAX`],
 /// [`rank`]ed none, or a Hive's in
 /// [`HIVE_NOTE_LAZY`](pill_proto::command::HIVE_NOTE_LAZY), stays lazy. Said in the order the server lists them.
@@ -261,13 +280,14 @@ pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -
         return None;
     }
     let tier = tier(in_project, tools);
+    let tiered = tools.iter().any(|tool| tool.name == "tool_find");
     let stays_lazy = pill_proto::command::note_lazy(tier);
     let mut schemas: Vec<Candidate> = Vec::new();
     for (at, tool) in tools.iter().enumerate() {
         if stays_lazy.iter().any(|declared| declared.replace('.', "_") == tool.name) {
             continue;
         }
-        let Some(rank) = rank(&tool.name, tier) else { continue };
+        let Some(rank) = note_rank(&tool.name, tier, tiered) else { continue };
         let (input, slim) = said_schema(tool, tier)?;
         if input.len() <= PER_TOOL_MAX {
             schemas.push(Candidate { at, name: &tool.name, input, slim, rank });
@@ -1049,6 +1069,116 @@ mod tests {
             pi_bare_tools(true, &live_tiered(Core::Hive)),
             ["board_read", "board_post", "board_reply", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "thread_answer_peer"]
         );
+    }
+
+    /// What a Hive's check-in is listed beside its core on the tiered surface
+    /// (`hub::tools::CHECK_IN_LISTED`), measured as [`LIVE_SIZES`]
+    /// (`LAZY-SIZE check-in` lines, on main at `4e31c960c`, 2026-12-27).
+    const LIVE_CHECK_IN_SIZES: &[(&str, usize, usize, usize)] = &[
+        ("hold_release", 118, 118, 195),
+        ("item_batch", 1_577, 1_577, 209),
+        ("outcome_hand_over", 268, 268, 383),
+        ("project_check_in_state", 599, 599, 333),
+        ("project_set_check_in_ledger", 1_832, 1_832, 140),
+        ("project_set_check_in_policy", 2_204, 917, 303),
+        ("thread_member_messages", 545, 545, 383),
+    ];
+
+    /// `tools` with the check-in's own listed too, by name after the
+    /// meta-tools, as the hub lists them.
+    fn with_check_in(mut tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
+        tools.extend(LIVE_CHECK_IN_SIZES.iter().map(live));
+        tools.sort_by_key(|tool| (!PI_HUB_META.contains(&tool.name.as_str()), tool.name.clone()));
+        tools
+    }
+
+    /// The check-in's first tools, as the record declares them.
+    fn check_in_first() -> Vec<String> {
+        pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.iter().map(|name| name.replace('.', "_")).collect()
+    }
+
+    /// Hill-Climb 25A: a tiered Hive's check-in is told the schemas it read
+    /// first, whole: its ledger, its state and an outcome handed over. They
+    /// take the room `job_start` is given in any other Hive's opening, which
+    /// says everything else it did. 46 B are left at these sizes; the hub's
+    /// `a_check_ins_opening_says_its_ledger_state_and_hand_over_whole` weighs
+    /// the schemas served now.
+    #[test]
+    fn a_check_in_is_told_its_ledger_state_and_hand_over_whole() {
+        let tools = with_check_in(live_tiered(Core::Hive));
+        let said = note("antigravity", "pill", true, &tools).unwrap();
+        let trio = check_in_first();
+        assert_eq!(trio, ["project_set_check_in_ledger", "project_check_in_state", "outcome_hand_over"]);
+        for name in &trio {
+            let served = serde_json::to_string(&crate::tools::input_schema(tools.iter().find(|tool| tool.name == *name).unwrap())).unwrap();
+            assert!(said.lines().any(|line| line == format!("- `{name}`: {served}")), "`{name}` is said whole: {said}");
+        }
+        let mut wanted: Vec<&str> = HIVE_TIERED_SAID.iter().copied().filter(|name| *name != "job_start").chain(trio.iter().map(String::as_str)).collect();
+        wanted.sort_unstable();
+        let mut names = names_said(&said);
+        names.sort_unstable();
+        assert_eq!(names, wanted);
+        assert_eq!(schemas_said(&said), 16_338);
+        assert!(schemas_said(&said) <= BUDGET);
+
+        // In their order, just before `item_stuck`, after all before it.
+        let first = pill_proto::command::HIVE_FIRST_REACHED;
+        let stuck = first.iter().position(|name| *name == pill_proto::command::HIVE_CHECK_IN_BEFORE).expect("ranked itself");
+        let ranks: Vec<_> = [first[stuck - 1].replace('.', "_")].into_iter().chain(trio).chain([first[stuck].replace('.', "_")]).map(|name| note_rank(&name, Core::Hive, true).unwrap()).collect();
+        assert!(ranks.is_sorted_by(|a, b| a < b), "{ranks:?}");
+    }
+
+    /// The check-in's ranks are its tiered opening's alone. An opening of any
+    /// other Hive is, byte for byte, the schemas it said before them; one of
+    /// Home, a worker or a full-surface Hive says the same with the check-in's
+    /// tools listed as without.
+    #[test]
+    fn the_check_ins_ranks_change_no_other_opening() {
+        let tools = live_tiered(Core::Hive);
+        let lines: Vec<String> = tools
+            .iter()
+            .filter(|tool| HIVE_TIERED_SAID.contains(&tool.name.as_str()))
+            .map(|tool| format!("- `{}`: {}", tool.name, said_schema(tool, Core::Hive).unwrap().0))
+            .collect();
+        let before = format!(
+            "Complete input schemas of your most used `pill` tools (the largest without their optional fields' words, which their schema files say): call them with `call_mcp_tool` (server `pill`) directly, without reading their schema files.\n{}\n\nWhat `tool_find` says, with the index of your other `pill` tools (run one with `tool_run`):\n{}",
+            lines.join("\n"),
+            tools[0].description
+        );
+        assert_eq!(note("antigravity", "pill", true, &tools).unwrap(), before);
+
+        for (tier, surface, tools) in [
+            (Core::Hive, "full", live_full(Core::Hive)),
+            (Core::Home, "full", live_full(Core::Home)),
+            (Core::Home, "tiered", live_tiered(Core::Home)),
+            (Core::Worker, "full", live_full(Core::Worker)),
+            (Core::Worker, "tiered", live_tiered(Core::Worker)),
+        ] {
+            let in_project = tier != Core::Home;
+            assert_eq!(note("antigravity", "pill", in_project, &with_check_in(tools.clone())), note("antigravity", "pill", in_project, &tools), "{tier:?} {surface}");
+        }
+    }
+
+    /// Pi's bare tools never move with a check-in: the same are named, in the
+    /// same order, however much room is left for more.
+    #[test]
+    fn a_pi_check_in_is_given_what_any_pi_hive_is() {
+        let roomy: Vec<ToolSpec> = live_tiered(Core::Hive).iter().map(|tool| sized(&tool.name, 100)).collect();
+        let few: Vec<ToolSpec> = ["board_read", "item_stuck", "outcome_propose"].iter().map(|name| sized(name, 100)).collect();
+        for tools in [live_tiered(Core::Hive), live_full(Core::Hive), roomy, few] {
+            assert_eq!(tier(true, &tools), Core::Hive);
+            assert_eq!(pi_eager_tools(true, &with_check_in(tools.clone())), pi_eager_tools(true, &tools));
+        }
+        for name in check_in_first() {
+            assert_eq!(rank(&name, Core::Hive), None, "{name}");
+        }
+    }
+
+    /// The budgets every opening and Pi's bare list are weighed by: changed
+    /// only on purpose, never to make a schema fit.
+    #[test]
+    fn the_budgets_are_as_they_were() {
+        assert_eq!((BUDGET, PER_TOOL_MAX, PI_EAGER_BUDGET, pill_proto::command::LAZY_SLIM_OVER), (16 * 1024, 6 * 1024, 12 * 1024, 2 * 1024));
     }
 
     /// Slim is the Hive's alone: Home, the owner's assistant (the same

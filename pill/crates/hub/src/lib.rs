@@ -771,11 +771,11 @@ impl Hub {
             .map_err(|err| err.to_string())?;
         let (pill_router, routing) = workspace.map(|ws| (ws.pill_router, ws.routing)).unwrap_or_default();
         settings.formats(settings::formats_of(&accounts, &models, pill_router.as_ref(), &routing));
-        let (places, nodes) = record
-            .read(|store| Ok::<_, pill_record::StoreError>((store.all::<pill_proto::Place>()?, store.all::<pill_proto::Node>()?)))
+        let (places, nodes, projects) = record
+            .read(settings::tool_rows)
             .await
             .map_err(|err| err.to_string())?;
-        settings.tools(settings::tools_of(&places, &nodes));
+        settings.tools(settings::tools_of(&places, &nodes, &projects));
         // The one way in for commands, and the hub's commands as the tools
         // a thread's harness may call.
         // The hub's own side of places: its machine, its tokens, sandbox
@@ -940,6 +940,7 @@ impl Hub {
             let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
+            let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -953,6 +954,8 @@ impl Hub {
                 let catalog = if appearance { catalog } else { catalog.without_appearance() };
                 // Nor of Views' badges and icons of their own, which no screen draws.
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
+                // Nor a Mac's Spotlight exclusions, where their page is not.
+                let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }

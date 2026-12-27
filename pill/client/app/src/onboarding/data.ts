@@ -2,9 +2,9 @@
 // harnesses and connection ways Pill ships, and the prompt a person hands to an agent they already run. Pure, so the
 // tests read it with no page. The tour's workspace is a sample and says so on screen; nothing in it is sent anywhere.
 
-/** The setup guide's screens, as the address names them (`#/onboarding/<step>`). Welcome is `#/onboarding`. */
-export type OnboardingStep = "welcome" | "how" | "join" | "assistant" | "harnesses" | "permissions" | "devices" | "agent" | "ready";
-export const ONBOARDING_STEPS: readonly OnboardingStep[] = ["welcome", "how", "join", "assistant", "harnesses", "permissions", "devices", "agent", "ready"];
+export { BEAT_COUNT, ONBOARDING_STEPS } from "./address";
+export type { OnboardingStep } from "./address";
+import type { OnboardingStep } from "./address";
 
 /** The steps the top bar lists, in order. The tour's welcome and its ideas are one step; the agent mode has none. */
 export type NavStep = "how" | "assistant" | "harnesses" | "devices" | "ready";
@@ -24,7 +24,6 @@ export const BEATS: ReadonlyArray<{ h: string; lede: string }> = [
   { h: "Roles for strengths, not job titles", lede: "Each role runs on the model that does that job best. Start with two: Hive plans, Workhorse builds." },
   { h: "Plug in anything", lede: "Nothing comes pre-installed. Ask for what you need and an agent connects it." },
 ];
-export const BEAT_COUNT = BEATS.length;
 
 export const FACTS: readonly string[] = ["We ship on Fridays", "Prices are shown with tax", "Dana signs off on copy"];
 

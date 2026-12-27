@@ -33,6 +33,7 @@ const PUSHED = /Sign in to .+ to use it/;
 
 test("the tour's roles: Computer use on Codex, Reviewer on Claude Code, Creative on Antigravity; the shipped harness ids", async () => {
   const d = await load("onboarding/data");
+  assert.equal(d.BEATS.length, d.BEAT_COUNT, "each idea of the tour has its address (address.ts)");
   const on = Object.fromEntries(d.ROLES.filter((r) => !r.core).map((r) => [r.id, r.on]));
   assert.deepEqual(on, { reviewer: "claude-code", "computer-use": "codex", creative: "antigravity" });
   assert.deepEqual(d.ROLES.map((r) => r.id), ["hive", "workhorse", "reviewer", "computer-use", "creative"]);

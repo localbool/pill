@@ -28,7 +28,7 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { openIntegrations, openSetup } from "./launch";
@@ -262,7 +262,13 @@ export function ProfilePage(props: { id: string; profile: string; go: GoTo }): J
   const catalog = useCatalog();
   const rows = integrationRows();
   const entry = createMemo(() => entryOf(catalog(), props.id));
-  const profile = createMemo(() => (entry() ? profileBySlug(rows.profiles(), entry()!.id, props.profile) : undefined));
+  // By the name its row in the list and this page's title say it by: a Dia made as "Default", or named after its machine,
+  // is "Dia" in every line and button here too.
+  const profile = createMemo(() => {
+    const p = entry() && profileBySlug(rows.profiles(), entry()!.id, props.profile);
+    const name = p ? shownProfileName(entry()!.id, p) : "";
+    return p && name !== p.name ? { ...p, name } : p;
+  });
   return (
     <Show
       when={entry() && profile()}

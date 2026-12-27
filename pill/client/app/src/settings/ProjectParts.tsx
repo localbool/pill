@@ -52,11 +52,11 @@ import { newIntegration } from "./briefs";
 import { openSystem } from "./state";
 import { go, settingsAt } from "../route";
 import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
-import { integrationRows, useCatalog } from "./integrations/api";
+import { integrationRows, useCatalog, useMachines } from "./integrations/api";
 import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME } from "../chat/SharedLinks";
 import { cardsOnHub } from "../chat/cardsData";
-import { accessSays, entryOf, policyFor, withReason, accessAcross, shownAs, shownProfiles } from "./integrations/catalog";
-import type { Entry } from "./integrations/types";
+import { accessSays, entryOf, machineName, policyFor, profileMachine, withReason, accessAcross, shownAs, shownProfiles, unifiedIds } from "./integrations/catalog";
+import type { Entry, ProfileRow } from "./integrations/types";
 import { openIntegrations } from "./integrations/launch";
 import { gitLeft, gitState } from "./integrations/Area";
 import type { Badge, Kept, PlaceLine } from "./projectPlaces";
@@ -337,6 +337,7 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
   const connections = useRows("connection", () => ({ kind: "connection", order: [{ field: "name" }] }));
   // Wave B: a connection this project's policy lets it use, and how.
   const catalog = useCatalog();
+  const machines = useMachines();
   const ints = integrationRows();
   // A Git account moved to its forge's profile is shown once, as that forge's row; one moved onto a forge the catalog
   // lacks (an Other forge) has no such row, so it stays listed here.
@@ -348,8 +349,10 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
       if (!e) return [];
       const profiles = shownProfiles(e.id, ints.profiles().filter((p) => p.integration_id === k.integration_id));
       const policy = policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id);
-      const says = accessSays(policy, profiles);
-      return says === "No access" ? [] : [{ e, says, profiles, policy }];
+      // Your Browser's and Dia's: a Dia on one of two Macs is told by its machine.
+      const on = unifiedIds(shownAs(e.id)).length > 1 ? (p: ProfileRow) => machineName(machines(), profileMachine(k, p)) : undefined;
+      const says = accessSays(policy, profiles, on);
+      return says === "No access" ? [] : [{ e, says, profiles, policy, on }];
     }),
   );
   // Dia is a browser of Your Browser: the two are one row here, what each may do said once.

@@ -135,6 +135,9 @@ const KEPT_OFF: readonly string[] = [
   // (`node.retention_configure`) is kept: it stands whenever it arrives.
   "node.gc_run",
   "node.storage_refresh",
+  // A Mac's Spotlight exclusions looked at afresh: the same. Which folders are excluded (`node.spotlight_configure`) is
+  // kept.
+  "node.spotlight_refresh",
   // A pull request refreshed, approved, sent back or merged on its forge (NI-W2): each acts on the pull request as the
   // member sees it now (its head commit, its open ask). Replayed after a reload, a merge could land commits pushed since.
   "integration.pr_refresh",

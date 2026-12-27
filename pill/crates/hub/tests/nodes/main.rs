@@ -18,6 +18,7 @@ mod job_receipts;
 mod job_wakes;
 mod machine_reach_dispatch;
 mod node_lanes;
+mod node_spotlight;
 mod node_storage;
 mod pin_place_auth;
 mod places;

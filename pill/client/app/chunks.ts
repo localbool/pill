@@ -35,6 +35,8 @@ const GROUPS = [
   { name: "integrations", test: oneOf("settings/integrations/roster.gen.ts", "settings/integrations/icons.gen.ts") },
   // The thread pane, and what draws a file in it.
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
+  // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
+  { name: "appimage", test: oneOf("shell/appImageShell.ts") },
   // What the frame mounts over any screen, and the screens a press on the sidebar opens, Settings among them.
   {
     name: "frame",
@@ -129,6 +131,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     sheets: [
       "design/detail-pages.css",
       "settings/node-storage.css",
+      "settings/node-spotlight.css",
       "design/agent-managed.css",
       "design/stripe-link.css",
     ],
@@ -182,6 +185,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "views", sheets: { from: ["design/views.css", "design/context-menu.css"] } },
   { name: "cards", sheets: ["design/cards.css"] },
   { name: "top", sheets: { from: ["design/context-menu.css"] } },
+  { name: "appimage", sheets: ["design/appimage.css"] },
   { name: "runs", sheets: ["runs/runs2.css", "deliverables/DeliverableOverlay.css"] },
   { name: "home", sheets: ["design/composer-superpowers.css", "design/composer-model.css", "design/inline-composer.css", "glance/glance.css"] },
   { name: "search", sheets: ["thread/move-resume.css", "search/search.css", "design/files-explorer.css"] },

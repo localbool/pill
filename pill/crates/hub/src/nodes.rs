@@ -256,6 +256,8 @@ struct Inner {
     /// Reports of what a machine's folder holds, kept one at a time in
     /// order.
     storage_line: std::sync::OnceLock<mpsc::UnboundedSender<pill_proto::command::NodeStorageReported>>,
+    /// How each Mac's Spotlight exclusions stand, as `storage_line` is.
+    spotlight_line: std::sync::OnceLock<mpsc::UnboundedSender<pill_proto::command::NodeSpotlightReported>>,
     /// OS permissions nodes say they lack or wait on, put to the owner as
     /// asks one at a time in order ([`crate::os_permission_asks`]).
     os_permission_line: std::sync::OnceLock<mpsc::UnboundedSender<(NodeId, pill_proto::wire::OsPermissionAlert)>>,
@@ -1832,6 +1834,7 @@ impl Nodes {
                 vm_line: std::sync::OnceLock::new(),
                 cua_line: std::sync::OnceLock::new(),
                 storage_line: std::sync::OnceLock::new(),
+                spotlight_line: std::sync::OnceLock::new(),
                 os_permission_line: std::sync::OnceLock::new(),
                 lines: std::sync::OnceLock::new(),
                 cua_threads: Mutex::default(),
@@ -3104,6 +3107,33 @@ impl Inner {
         let _ = line.send(pill_proto::command::NodeStorageReported { node: node.clone(), report });
     }
 
+    /// How a Mac said its Spotlight exclusions stand on `conn` goes on its
+    /// row, in the order it said it: nothing of a connection older than its
+    /// newest ([`Inner::says_still`]).
+    fn spotlight_reported(&self, node: &NodeId, conn: Option<u64>, report: pill_proto::spotlight::NodeSpotlightReport) {
+        let Some(record) = self.record.get() else { return };
+        let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.says_still(node, conn) {
+            return;
+        }
+        let line = self.spotlight_line.get_or_init(|| {
+            let (tx, mut rx) = mpsc::unbounded_channel::<pill_proto::command::NodeSpotlightReported>();
+            let record = record.clone();
+            tokio::spawn(async move {
+                let mut n: u64 = 0;
+                while let Some(said) = rx.recv().await {
+                    n += 1;
+                    let id = report_id("node-spotlight", &said.node, n, crate::files::process_nonce());
+                    if let Err(err) = record.hub(id, pill_proto::Command::HubNodeSpotlightReported(said)).await {
+                        eprintln!("pill-hub: what a Mac said of its Spotlight exclusions was not kept: {err}");
+                    }
+                }
+            });
+            tx
+        });
+        let _ = line.send(pill_proto::command::NodeSpotlightReported { node: node.clone(), report });
+    }
+
     /// Whether the node's present connection speaks of its storage.
     fn speaks_storage(&self, node: &NodeId) -> bool {
         self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|now| now.features.iter().any(|f| f == pill_proto::storage::NODE_STORAGE_GC_FEATURE))
@@ -3342,6 +3372,13 @@ impl Inner {
             (Some(report), true) => self.cua_reported(&node, Some(conn), report),
             (_, false) => self.cua_reported(&node, Some(conn), pill_proto::cua::ComputerUseStatus { available: false, last_error: Some(TOO_OLD_FOR_CUA.into()), ..Default::default() }),
             (None, true) => {}
+        }
+
+        // A Mac whose Pill is from before Spotlight exclusions cannot say so
+        // itself: its page says to update it, whatever a newer version said
+        // before it.
+        if hello.sandbox.is_none() && hello.os.as_deref().is_some_and(pill_proto::is_mac_os) && !features.iter().any(|f| f == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE) {
+            self.spotlight_reported(&node, Some(conn), pill_proto::spotlight::NodeSpotlightReport::needs_update());
         }
 
         // Welcomed: the last piece the hub holds for each of its threads.
@@ -4615,6 +4652,8 @@ impl Inner {
         // It listens for no sign-in's return: one given it as its line was
         // put, before it ever showed connected, goes too.
         self.oauth_capture_gone(node);
+        // Nor of Spotlight, until a hello of its says it does.
+        self.settings.note_spotlight(node, false);
         let owed = self.nodes_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
         let was_shown = !self.shown_away(node);
         if !was_shown && !owed {
@@ -4851,6 +4890,7 @@ impl Inner {
             }
             self.files.note_features(node, features, sandbox);
             self.note_hub_skills(node, features);
+            self.settings.note_spotlight(node, features.iter().any(|f| f == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
             let mark = match row {
                 Some(read) => welcome_mark(self.files.managed_mark(node), read),
                 None => ManagedMark::Machine,
@@ -4953,6 +4993,7 @@ impl Inner {
         let took = self.outbox.take(node, conn);
         if noted && !self.outbox.holds_line(node) {
             self.note_hub_skills(node, &[]);
+            self.settings.note_spotlight(node, false);
             self.files.forget_features(node);
             let before = self.managed_let_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).cloned();
             match before {
@@ -5009,6 +5050,7 @@ impl Inner {
         let (now, bound) = (self.clock.now(), self.outbox.is_sandbox_link(link));
         self.gap_closes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id, closes| closes.live(now) && (bound || id != link));
         self.note_hub_skills(link, &[]);
+        self.settings.note_spotlight(link, false);
         self.oauth_capture_gone(link);
         self.files.forget_node(link);
         if self.links_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link) {
@@ -5575,6 +5617,12 @@ impl Inner {
             NodeFrame::Storage(report) => {
                 if self.speaks_storage(node) {
                     self.storage_reported(node, report);
+                }
+            }
+            // How a Mac's Spotlight exclusions stand: the same.
+            NodeFrame::Spotlight(report) => {
+                if self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|now| now.features.iter().any(|f| f == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE)) {
+                    self.spotlight_reported(node, conn, report);
                 }
             }
             // A standalone terminal's answer, or its live output for the
@@ -10757,7 +10805,7 @@ mod silent_cut_tests {
         world.nodes.serve_skills(std::sync::Weak::new(), grants.clone());
         let inner = &world.nodes.inner;
         let node: NodeId = pill_proto::IdGen::new().id(1);
-        let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::HUB_SKILLS_FEATURE].iter().map(|f| (*f).to_owned()).collect();
+        let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::HUB_SKILLS_FEATURE, pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE].iter().map(|f| (*f).to_owned()).collect();
         let (older, _older_rx) = inner.outbox.line();
         let (newer, _newer_rx) = inner.outbox.line();
         assert_eq!(inner.note_and_put(&node, 1, older, Some(Noted { os: None, features: &said, sandbox: false, row: None })), Put::Put, "the first replaces none");
@@ -10765,11 +10813,11 @@ mod silent_cut_tests {
         // The older one is turned away: its line is no longer the node's,
         // and what the newer one noted stays.
         assert!(!inner.let_go_turned_away(&node, 1, true), "its line was no longer the node's");
-        assert!(inner.files.takes_agent_reads(&node) && grants.speaks(&node), "the newer connection's features stay");
+        assert!(inner.files.takes_agent_reads(&node) && grants.speaks(&node) && inner.settings.speaks_spotlight(&node), "the newer connection's features stay");
         assert!(inner.outbox.connected(&node));
         // The newer one is turned away too: nothing is left.
         assert!(inner.let_go_turned_away(&node, 2, true), "its line was the node's");
-        assert!(!inner.files.holds(&node) && !grants.speaks(&node), "nothing of either hello is kept");
+        assert!(!inner.files.holds(&node) && !grants.speaks(&node) && !inner.settings.speaks_spotlight(&node), "nothing of either hello is kept");
         // A line dropped from outside (a revoke's cut) before the turn-away
         // is let go of all the same.
         let (cut, _cut_rx) = inner.outbox.line();

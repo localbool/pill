@@ -449,8 +449,13 @@ pub fn brief_row(collection: RowCollection, row: Value) -> Value {
             for key in ["id", "project", "outcome", "thread", "title", "state", "holder", "rank"] {
                 take(&row, &mut out, key);
             }
-            if let Some(claim) = row.get("claim").filter(|c| c.is_object()) {
-                out.insert("claim".into(), json!({ "thread": claim["thread"], "lease_until": claim["lease_until"] }));
+            if let Some(claim) = row.get("claim").and_then(Value::as_object) {
+                // With no thread where the caller does not see the one that
+                // has it (`reads::scrub_item_threads`).
+                let mut told = Map::new();
+                take(claim, &mut told, "thread");
+                told.insert("lease_until".into(), claim.get("lease_until").cloned().unwrap_or(Value::Null));
+                out.insert("claim".into(), Value::Object(told));
             }
             // Said stuck: the only sign of it (no item state says so).
             if let Some(stuck) = row.get("stuck").filter(|s| s.is_object()) {
@@ -1388,6 +1393,10 @@ mod tests {
         assert_eq!(brief["body_preview"].as_str().unwrap().chars().count(), 163);
         assert_eq!(brief["body_preview_truncated"], true);
         assert_eq!(brief["claim"], json!({ "thread": "thr_1", "lease_until": 5 }));
+        // A claim whose thread is not told says so by leaving it out.
+        for claim in [json!({ "lease_until": 5, "epoch": 2 }), json!({ "thread": null, "lease_until": 5 })] {
+            assert_eq!(brief_row(RowCollection::Items, json!({ "id": "itm_1", "claim": claim }))["claim"], json!({ "lease_until": 5 }));
+        }
         assert!(brief.get("body").is_none() && brief.get("rev").is_none() && brief.get("sources").is_none());
         // Off by leaving it out, said off; no note, none said.
         assert_eq!(brief["auto_dispatch"], json!(false));
