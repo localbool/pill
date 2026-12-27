@@ -56,7 +56,8 @@ pub enum Job {
     Agents,
     Mode { only: bool },
     Act(What, Act),
-    Log(What),
+    /// `data`: a folder of the hub's other than the one it is looked for in.
+    Log { what: What, data: Option<PathBuf> },
     Join(join::Join),
     Copy(String),
 }
@@ -65,7 +66,7 @@ impl Job {
     /// Whether it is seen through before `pill` ends: work that would leave
     /// a service stopped, a change half made or a link behind.
     pub fn is_seen_through(&self) -> bool {
-        !matches!(self, Job::Log(_) | Job::Tailscale | Job::AskAddress(_) | Job::Refresh | Job::Agents | Job::Linger | Job::Copy(_) | Job::Serve)
+        !matches!(self, Job::Log { .. } | Job::Tailscale | Job::AskAddress(_) | Job::Refresh | Job::Agents | Job::Linger | Job::Copy(_) | Job::Serve)
     }
 }
 
@@ -245,6 +246,7 @@ impl App {
             Screen::Pair(pair) => pair.drawn(tick),
             Screen::Home(home) => home.drawn(tick),
             Screen::Welcome(welcome) => welcome.drawn(tick),
+            Screen::Advanced(advanced) => advanced.drawn(tick),
             _ => {}
         }
     }

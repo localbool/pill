@@ -2,6 +2,7 @@
 
 use super::ask::{will_stop, Question};
 use super::home::service_value;
+use super::start::Starting;
 use crate::app::{App, Done, Event, Job, Screen};
 use crate::host::{Act, What};
 use crate::keys::Key;
@@ -51,12 +52,14 @@ pub struct View {
     doing: Option<Act>,
     failed: Option<String>,
     log: Option<Log>,
+    /// The start that failed whose log it is: that is gone back to.
+    of: Option<Box<Starting>>,
 }
 
 impl View {
     pub fn new(app: &App) -> View {
         let what = if app.has_hub() { What::Hub } else { What::Node };
-        View { what, selected: 0, sure: None, counting: false, stops: None, doing: None, failed: None, log: None }
+        View { what, selected: 0, sure: None, counting: false, stops: None, doing: None, failed: None, log: None, of: None }
     }
 
     pub fn face(&self) -> u8 {
@@ -70,9 +73,22 @@ impl View {
         view
     }
 
+    /// The log of a start that failed, in the folder it was for: `pill` goes on
+    /// looking for the hub where it did.
+    pub fn log_of(app: &mut App, start: Starting) -> View {
+        let mut view = View { what: What::Hub, of: Some(Box::new(start)), ..View::new(app) };
+        view.open_log(app);
+        view
+    }
+
     fn open_log(&mut self, app: &mut App) {
         self.log = Some(Log { lines: Vec::new(), up: None, asked: app.tick });
-        app.jobs.push(Job::Log(self.what));
+        self.ask_log(app);
+    }
+
+    fn ask_log(&self, app: &mut App) {
+        let data = self.of.as_ref().map(|start| start.folder(app));
+        app.jobs.push(Job::Log { what: self.what, data });
     }
 
     fn runs(&self, app: &App) -> bool {
@@ -125,7 +141,7 @@ impl View {
                 self.selected = self.selected.min(self.items(app).len() - 1);
                 if let Some(log) = self.log.as_mut().filter(|log| log.up.is_none() && app.tick.saturating_sub(log.asked) >= 1000) {
                     log.asked = app.tick;
-                    app.jobs.push(Job::Log(self.what));
+                    self.ask_log(app);
                 }
             }
             Event::Key(key) => self.key(app, key),
@@ -139,7 +155,10 @@ impl View {
                 Key::Up => log.up = Some((log.up.unwrap_or(0) + 1).min(log.lines.len())),
                 Key::Down => log.up = log.up.map(|up| up.saturating_sub(1)).filter(|up| *up > 0),
                 Key::End => log.up = None,
-                Key::Esc => self.log = None,
+                Key::Esc => match self.of.take() {
+                    Some(start) => app.go(Screen::Starting(*start)),
+                    None => self.log = None,
+                },
                 _ => {}
             }
             return;

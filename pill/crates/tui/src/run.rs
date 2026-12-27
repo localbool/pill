@@ -1,6 +1,7 @@
 //! The screen's loop, and the work it asks for run beside it.
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::app::{hub_of, App, Copied, Done, Event, Job, Watched};
+use crate::app::{data_of, hub_of, App, Copied, Done, Event, Job, Watched};
 use crate::host::{Host, What};
 use crate::hub::{Hub, Way};
 use crate::keys::{Key, Reader};
@@ -117,6 +118,9 @@ const SERVICES_EVERY: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Watch {
     every_ms: AtomicU64,
+    /// The folder the hub is looked for in, once one is known: `Given::data`
+    /// as the screens have it now.
+    data: Mutex<Option<PathBuf>>,
     poked: Mutex<Option<Poke>>,
     bell: Condvar,
     gone: AtomicBool,
@@ -132,11 +136,22 @@ impl Watch {
         self.bell.notify_all();
     }
 
-    fn run(self: Arc<Self>, host: Host, given: Given, to: Sender<Event>) {
+    /// Has the hub looked for in `data`, and at once where that is news.
+    fn look_in(&self, data: &Option<PathBuf>) {
+        let mut now = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if *now != *data {
+            now.clone_from(data);
+            drop(now);
+            self.poke(Poke::Work);
+        }
+    }
+
+    fn run(self: Arc<Self>, host: Host, mut given: Given, to: Sender<Event>) {
         let mut followed: Option<Instant> = None;
         let mut last: Option<(Instant, Watched)> = None;
         let mut why = None;
         while !self.gone.load(Ordering::Acquire) {
+            given.data.clone_from(&self.data.lock().unwrap_or_else(|e| e.into_inner()));
             let fresh = last.as_ref().filter(|(at, _)| at.elapsed() < SERVICES_EVERY && why != Some(Poke::Work)).map(|(_, was)| was);
             let services_at = last.as_ref().filter(|_| fresh.is_some()).map_or_else(Instant::now, |(at, _)| *at);
             let watched = look_after(&host, &given, fresh);
@@ -250,10 +265,11 @@ impl Worker {
                 let result = setup::act(&self.host, what, act);
                 done(Done::Acted(what, act, result));
             }
-            Job::Log(what) => {
+            Job::Log { what, data } => {
                 let service = self.host.service(what, 0);
                 let data = match what {
-                    What::Hub => crate::app::data_of(&self.given, &self.host, &service),
+                    What::Hub if data.is_some() => data.unwrap_or_default(),
+                    What::Hub => data_of(&self.given, &self.host, &service),
                     What::Node => service.written.as_ref().and_then(|w| w.env.get("PILL_NODE_DATA")).map_or_else(|| self.host.node_data(), Into::into),
                 };
                 done(Done::Log(self.host.log(what, &data, 500)));
@@ -313,6 +329,7 @@ pub fn run(host: Host, given: Given) -> Result<Vec<String>, String> {
     let watch = Arc::new(Watch::default());
     let mut app = App::new(host.clone(), given.clone(), manager, watched, now_ms());
     app.begin();
+    watch.look_in(&app.given.data);
     watch.every_ms.store(app.watch_every_ms(), Ordering::Release);
     std::thread::spawn({
         let (watch, host, given, to) = (watch.clone(), host.clone(), given.clone(), to.clone());
@@ -345,6 +362,14 @@ pub fn run(host: Host, given: Given) -> Result<Vec<String>, String> {
     }
     ended.map_err(|err| err.to_string())?;
     if app.first_time && app.now().is_some() {
+        let service = &app.watched.hub_service;
+        let data = data_of(&app.given, &host, service);
+        // It ended with this window, and `pill` alone would not find it: no
+        // service says where it is.
+        if service.written.is_none() && data != data_of(&given, &host, service) {
+            let data = crate::text::clean(&data.display().to_string());
+            return Ok(vec![format!("  pill setup --data {}    Start it again", crate::text::shell_word(&data))]);
+        }
         return Ok(vec!["  pill                 Dashboard".into(), "  pill pair            Pair a device".into()]);
     }
     Ok(Vec::new())
@@ -399,6 +424,7 @@ fn show(app: &mut App, screen: &mut Screen, theme: &Theme, events: &Receiver<Eve
             }
         }
         app.on(Event::Tick);
+        watch.look_in(&app.given.data);
         if term::suspended() {
             screen.suspend()?;
         }

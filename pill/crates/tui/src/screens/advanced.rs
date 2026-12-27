@@ -3,7 +3,7 @@
 
 use super::ask::{will_stop, Question};
 use super::start::{background_line, begin, Then};
-use crate::app::{App, Done, Event, Job, Screen};
+use crate::app::{App, Done, Event, Job, Screen, GUARD_MS};
 use crate::aside::keeper;
 use crate::hub::Way;
 use crate::keys::Key;
@@ -59,6 +59,8 @@ pub struct Advanced {
     asks: Option<Question>,
     switching: bool,
     failed: Option<String>,
+    /// When it was first in sight.
+    seen: Option<u64>,
 }
 
 impl Advanced {
@@ -72,9 +74,10 @@ impl Advanced {
     }
 
     /// As it was, after setting up stopped part way, at what is to be
-    /// changed for it to go on.
-    pub fn again(form: Form, via: Way, then: Then, fix: Option<Fix>, app: &App) -> Advanced {
-        let mut screen = Advanced::of(form, via, then, app);
+    /// changed for it to go on. `anew` as [`begin`] was given it: a folder
+    /// with no hub, typed now, is still the first time.
+    pub fn again(form: Form, via: Way, then: Then, anew: bool, fix: Option<Fix>, app: &App) -> Advanced {
+        let mut screen = Advanced { anew, ..Advanced::of(form, via, then, app) };
         screen.at = match fix {
             Some(Fix::Address) => Item::Clients,
             Some(Fix::Folder) => Item::Data,
@@ -101,7 +104,17 @@ impl Advanced {
         if app.now().is_some() {
             was.only = app.hub_only();
         }
-        Advanced { made: made(&form, app), was, form, via, then, anew: then == Then::Pair, at: Item::Mode, field: None, before: None, before_kept: None, agents: None, counting: false, asks: None, switching: false, failed: None }
+        Advanced { made: made(&form, app), was, form, via, then, anew: then == Then::Pair, at: Item::Mode, field: None, before: None, before_kept: None, agents: None, counting: false, asks: None, switching: false, failed: None, seen: None }
+    }
+
+    pub fn drawn(&mut self, tick: u64) {
+        self.seen.get_or_insert(tick);
+    }
+
+    /// Whether Enter changes a choice: one pressed before the screen could be
+    /// read (as the installer was still at work) is not taken for that.
+    fn open(&self, tick: u64) -> bool {
+        self.seen.is_some_and(|seen| tick.saturating_sub(seen) >= GUARD_MS)
     }
 
     pub fn face(&self) -> u8 {
@@ -246,6 +259,7 @@ impl Advanced {
             Key::Char('j') if !self.first() => app.go(Screen::Join(super::join::Form::new(app))),
             Key::Enter => match self.at {
                 Item::Start => self.start(app),
+                Item::Mode | Item::Connection | Item::Background if !self.open(app.tick) => {}
                 Item::Mode | Item::Connection | Item::Background => self.change(app, true, true),
                 Item::Join => app.go(Screen::Join(super::join::Form::new(app))),
                 at => {
@@ -336,7 +350,7 @@ impl Advanced {
         }
         self.failed = None;
         if app.now().is_none() {
-            return begin(app, self.form.clone(), self.via, self.then, false);
+            return begin(app, self.form.clone(), self.via, self.then, self.anew, false);
         }
         // Counted again: some may have begun since.
         self.counting = true;
@@ -350,7 +364,7 @@ impl Advanced {
             self.switching = true;
             app.jobs.push(Job::Mode { only: self.form.only });
         } else {
-            begin(app, self.form.clone(), self.via, self.then, sure);
+            begin(app, self.form.clone(), self.via, self.then, self.anew, sure);
         }
     }
 

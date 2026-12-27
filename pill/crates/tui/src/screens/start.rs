@@ -1,6 +1,8 @@
 //! Welcome, where one key is the whole setup, and what that key does: its
 //! three promises tick off in place, and the code to scan follows.
 
+use std::path::PathBuf;
+
 use super::ask::{will_stop, Question};
 use super::pair::Pair;
 use crate::app::{App, Copied, Done, Event, Job, Screen, GUARD_MS};
@@ -18,6 +20,8 @@ const PATIENCE_MS: u64 = 20_000;
 /// How long after it was turned off and on the hub may still be heard to say
 /// how it was before that.
 const SETTLES_MS: u64 = 1500;
+/// How long a hub that is up is waited for to be heard of.
+const HEARD_MS: u64 = 5000;
 const LINE: &str = "A private workspace for AI agents, on your own machine";
 const DEVICES: &str = "Your devices";
 
@@ -85,7 +89,7 @@ impl Welcome {
             _ => return,
         };
         match pressed {
-            's' if *key == Key::Enter => begin(app, self.form.clone(), Way::Relay, Then::Pair, false),
+            's' if *key == Key::Enter => begin(app, self.form.clone(), Way::Relay, Then::Pair, true, false),
             'a' => app.go_advanced(),
             'j' => app.go(Screen::Join(super::join::Form::new(app))),
             _ => {}
@@ -204,14 +208,15 @@ pub enum Then {
     Home,
 }
 
-/// Starts setting up. `sure`: agents at work here may be stopped by it.
-pub fn begin(app: &mut App, form: Form, via: Way, then: Then, sure: bool) {
+/// Starts setting up. `anew`: `pill` was opened with no hub here, whatever the
+/// folder now named has. `sure`: agents at work here may be stopped by it.
+pub fn begin(app: &mut App, form: Form, via: Way, then: Then, anew: bool, sure: bool) {
     app.first_time |= then == Then::Pair;
     if then == Then::Pair {
         app.begun.push(form.folder(&app.host));
     }
     app.jobs.push(Job::SetUp { form: form.clone(), sure });
-    app.go(Screen::Starting(Starting { form, via, then, up: false, runs: false, admin: false, passed: false, looked: 0, turned: None, again: None, connected: None, offline: None, pair: None, failed: None, stops: None, copied: None }));
+    app.go(Screen::Starting(Starting::new(form, via, then, anew)));
 }
 
 /// What keeps pill.link from being used, once that is worth a word.
@@ -245,8 +250,9 @@ pub struct Starting {
     form: Form,
     via: Way,
     then: Then,
-    /// The hub is set up and answers.
-    up: bool,
+    anew: bool,
+    /// Since when the hub is set up and answers.
+    up: Option<u64>,
     /// All of `Always on` is so.
     runs: bool,
     /// It would stop with a logout, and only an administrator can have it
@@ -269,6 +275,15 @@ pub struct Starting {
 }
 
 impl Starting {
+    fn new(form: Form, via: Way, then: Then, anew: bool) -> Starting {
+        Starting { form, via, then, anew, up: None, runs: false, admin: false, passed: false, looked: 0, turned: None, again: None, connected: None, offline: None, pair: None, failed: None, stops: None, copied: None }
+    }
+
+    /// Where its hub's data is.
+    pub fn folder(&self, app: &App) -> PathBuf {
+        self.form.folder(&app.host)
+    }
+
     pub fn face(&self) -> u8 {
         match (&self.failed, &self.stops) {
             (Some(_), _) => FAILED,
@@ -319,12 +334,18 @@ impl Starting {
     fn said(&mut self, app: &mut App, said: &Said) {
         match said {
             Said::Began(_) => {}
-            Said::Done(Step::Hub, _) => app.blinked = Some(app.tick),
+            Said::Done(Step::Hub, _) => {
+                app.blinked = Some(app.tick);
+                // It is looked for where it is from here on: one with no
+                // service has nothing else that says so. Not before it runs,
+                // or a start that failed would hide the hub that is here.
+                app.given.data = Some(self.folder(app));
+            }
             Said::Done(..) => {}
             Said::Failed { why, fix, log, .. } => self.failed = Some(Failed { why: why.clone(), fix: *fix, log: log.clone() }),
             Said::Stops(agents) => self.stops = will_stop(*agents).map(|stops| (Question::default(), stops)),
-            Said::NeedsAdmin => (self.up, self.admin) = (true, true),
-            Said::Finished => (self.up, self.runs) = (true, true),
+            Said::NeedsAdmin => (self.up, self.admin) = (Some(app.tick), true),
+            Said::Finished => (self.up, self.runs) = (Some(app.tick), true),
         }
         self.tick(app);
     }
@@ -333,12 +354,10 @@ impl Starting {
         if self.copied.is_some_and(|(until, _)| until <= app.tick) {
             self.copied = None;
         }
-        if !self.up {
-            return;
-        }
+        let Some(up) = self.up else { return };
         if self.then == Then::Home {
-            // One in a folder just named is there once it is heard of.
-            if app.has_hub() {
+            // Once it is heard of; one that is not says why on Home.
+            if app.now().is_some() || app.tick.saturating_sub(up) >= HEARD_MS {
                 app.go_home();
             }
             return;
@@ -406,7 +425,7 @@ impl Starting {
     fn key(&mut self, app: &mut App, key: &Key) {
         if let Some((question, _)) = &mut self.stops {
             match question.key(key) {
-                Some(true) => begin(app, self.form.clone(), self.via, self.then, true),
+                Some(true) => begin(app, self.form.clone(), self.via, self.then, self.anew, true),
                 Some(false) => self.advanced(app),
                 None => {}
             }
@@ -414,10 +433,10 @@ impl Starting {
         }
         if let Some(Failed { log, .. }) = &self.failed {
             match key {
-                Key::Enter | Key::Char('r') => begin(app, self.form.clone(), self.via, self.then, false),
+                Key::Enter | Key::Char('r') => begin(app, self.form.clone(), self.via, self.then, self.anew, false),
                 Key::Char('l') if !log.is_empty() => {
-                    app.given.data = Some(self.form.folder(&app.host));
-                    let log = super::service::View::log(app);
+                    let start = Starting { failed: self.failed.take(), ..Starting::new(self.form.clone(), self.via, self.then, self.anew) };
+                    let log = super::service::View::log_of(app, start);
                     app.go(Screen::Service(log));
                 }
                 Key::Char('a') | Key::Esc => self.advanced(app),
@@ -439,7 +458,7 @@ impl Starting {
     }
 
     fn advanced(&self, app: &mut App) {
-        let screen = super::advanced::Advanced::again(self.form.clone(), self.via, self.then, self.failed.as_ref().and_then(|failed| failed.fix), app);
+        let screen = super::advanced::Advanced::again(self.form.clone(), self.via, self.then, self.anew, self.failed.as_ref().and_then(|failed| failed.fix), app);
         app.go(Screen::Advanced(screen));
     }
 
@@ -502,7 +521,7 @@ impl Starting {
     /// How the hub is reached, once it is up.
     fn reach(&self) -> (Mark, String) {
         match (self.via, &self.offline) {
-            _ if !self.up || self.then == Then::Home => (Mark::None, String::new()),
+            _ if self.up.is_none() || self.then == Then::Home => (Mark::None, String::new()),
             (Way::Relay, Some(Offline::Trying)) => (Mark::Fault, "Can't reach pill.link. Trying again".into()),
             (Way::Relay, Some(Offline::Replaced)) => (Mark::Fault, "Another hub with this key took over".into()),
             (Way::Relay, Some(Offline::Refused(why))) => (Mark::Fault, why.clone()),
