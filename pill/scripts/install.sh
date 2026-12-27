@@ -2120,23 +2120,25 @@ KEYS
 # How this looks at a terminal (design/headless-tui/setup): bold, dim and
 # reversed, with colour alone where there is some, and no sign the terminal's
 # locale cannot show. The capsule is three rows of half cells, orange over
-# cream, for the header to stand beside: none where it cannot be drawn. The
+# cream, for the header to stand beside: none where it cannot be drawn. Its
+# orange is Pill's own where the terminal has every colour, else the nearest
+# of 256. The default row is turned round with NO_COLOR too: that is none. The
 # terminal's own background is left as it is: this does not know it.
 tty_looks() {
-  local orange cream
-  bold="" dim="" back="" green="" off="" tick="*" dot="," capsule=("" "" "")
+  local orange="5;202" cream="5;253" esc=$'\033['
+  bold="" dim="" back="" unback="" green="" off="" tick="*" dot="," capsule=("" "" "")
   case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]*8*) tick=$'\342\234\223' dot=$' \302\267' ;; esac
-  if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
-    bold=$'\033[1m' dim=$'\033[2m' back=$'\033[1;7m' green=$'\033[32m' off=$'\033[0m'
-    if [ "$dot" != , ]; then
-      orange=$'\033[38;5;202m' cream=$'\033[38;5;253m'
-      capsule=(
-        "$orange"$'\342\226\204\033[48;5;202m  \033[49m\342\226\204'"$off  "
-        "$orange"$'\033[48;5;253m\342\226\200\342\226\200\342\226\200\342\226\200'"$off  "
-        "$cream"$'\342\226\200\033[48;5;253m  \033[49m\342\226\200'"$off  "
-      )
-    fi
-  fi
+  [ "${TERM:-dumb}" != dumb ] || return 0
+  back="${esc}1;7m" unback="${esc}0m"
+  [ -z "${NO_COLOR:-}" ] || return 0
+  bold="${esc}1m" dim="${esc}2m" green="${esc}32m" off="${esc}0m"
+  [ "$dot" != , ] || return 0
+  case "${COLORTERM:-}" in truecolor | 24bit) orange="2;255;64;25" cream="2;218;213;200" ;; esac
+  capsule=(
+    "${esc}38;${orange}m"$'\342\226\204'"${esc}48;${orange}m  ${esc}49m"$'\342\226\204'"$off  "
+    "${esc}38;${orange}m${esc}48;${cream}m"$'\342\226\200\342\226\200\342\226\200\342\226\200'"$off  "
+    "${esc}38;${cream}m"$'\342\226\200'"${esc}48;${cream}m  ${esc}49m"$'\342\226\200'"$off  "
+  )
 }
 
 # What is being done, said at a terminal until it is done (waited): on a
@@ -2448,7 +2450,7 @@ desktop_install() {
 # its name alone. An empty third is left out, for a narrow terminal.
 choice() {
   local on="" out=""
-  if [ "$1" = "$4" ]; then on="$back" out="$off"; fi
+  if [ "$1" = "$4" ]; then on="$back" out="$unback"; fi
   if [ -z "$3" ]; then printf '  %s %s  %-22s%s\n' "$on" "$1" "$2" "$out" >/dev/tty
   else printf '  %s %s  %-22s%s  %s%s%s\n' "$on" "$1" "$2" "$out" "$dim" "$3" "$off" >/dev/tty; fi
 }

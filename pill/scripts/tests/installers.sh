@@ -2271,15 +2271,27 @@ PY
 "
 e="$(printf '\033')" up="$(printf '\342\226\200')" low="$(printf '\342\226\204')"
     grep -qxF "  ${e}[38;5;202m${low}${e}[48;5;202m  ${e}[49m${low}${e}[0m" "$un/tty" && grep -qxF "  ${e}[38;5;202m${e}[48;5;253m${up}$up${up}$up${e}[0m  ${e}[1mpill.dev${e}[0m" "$un/tty" && grep -qF "  ${e}[38;5;253m${up}${e}[48;5;253m  ${e}[49m${up}${e}[0m  ${e}[2mv9.9.9" "$un/tty" && ok "  ... the capsule beside the name" || bad "  ... $(cat "$un/tty")"
+    # Pill's own orange and cream where the terminal has every colour.
+    for c in truecolor 24bit; do
+      tty_env=(TERM=xterm LC_ALL=C.UTF-8 "COLORTERM=$c")
+      exits "install.sh at a terminal with COLORTERM=$c" 0 un_tty "$tmp/uni-ttyc" "$q" "3
+"
+      o="2;255;64;25m" k="2;218;213;200m"
+      grep -qxF "  ${e}[38;$o${low}${e}[48;$o  ${e}[49m${low}${e}[0m" "$un/tty" && grep -qxF "  ${e}[38;$o${e}[48;$k${up}$up${up}$up${e}[0m  ${e}[1mpill.dev${e}[0m" "$un/tty" && grep -qF "  ${e}[38;$k${up}${e}[48;$k  ${e}[49m${up}${e}[0m  ${e}[2mv9.9.9" "$un/tty" && ! grep -qF '8;5;' "$un/tty" && ok "  ... the capsule in Pill's own colours" || bad "  ... $(cat "$un/tty")"
+    done
+    tty_env=(TERM=xterm LC_ALL=C.UTF-8 COLORTERM=yes)
+    exits "install.sh at a terminal with 256 colours" 0 un_tty "$tmp/uni-ttyc" "$q" "3
+"
+    grep -qF "${e}[38;5;202m" "$un/tty" && ! grep -qF '8;2;' "$un/tty" && ok "  ... the nearest of 256" || bad "  ... $(cat "$un/tty")"
     grep -qF "  ${e}[32m$(printf '\342\234\223')${e}[0m  Verified                 ${e}[2mSignature" "$un/tty" && grep -qF "  ${e}[1;7m 2  Server                ${e}[0m  ${e}[2mAlways on" "$un/tty" && grep -qF "   1  Desktop app             ${e}[2mPill in" "$un/tty" && grep -qF "   3  Join an existing hub    ${e}[2mLets your" "$un/tty" && grep -qF "Downloading Pill 9.9.9 $(printf '\302\267 1 MB\033[0m\r\033[K')" "$un/tty" && ok "  ... a tick, the default row alone turned round, and what is waited for taken back" || bad "  ... $(cat "$un/tty")"
     tty_env=(TERM=xterm LC_ALL=C.UTF-8 NO_COLOR=1)
     exits "install.sh at a terminal with NO_COLOR" 0 un_tty "$tmp/uni-ttyc" "$q" "3
 "
-    ! grep -q "$(printf '\033')" "$un/tty" && ok "  ... no escape at all" || bad "  ... $(cat "$un/tty")"
+    [ "$(grep -c "$e" "$un/tty")" = 1 ] && ok "  ... no escape but the default row's, turned round and bold" || bad "  ... $(cat "$un/tty")"
     dot="$(printf '\302\267')" tick="$(printf '\342\234\223')"
     printf '%s\n' "  Checking the release" "" "  pill.dev" "  v9.9.9 $dot Signature verified" "" \
       "   1  Desktop app             Pill in its own window on this computer" \
-      "   2  Server                  Always on, opened from your phone or browser" \
+      "  ${e}[1;7m 2  Server                ${e}[0m  Always on, opened from your phone or browser" \
       "   3  Join an existing hub    Lets your hub run agents on this machine" "" \
       "  Press Enter for Server, or type 1 or 3: 3" "" "  Downloading Pill 9.9.9 $dot 1 MB" \
       "  $tick  Downloaded               Pill 9.9.9 $dot 1 MB" "  $tick  Verified                 Signature and checksum" >"$un/want"
