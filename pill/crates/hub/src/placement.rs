@@ -424,6 +424,14 @@ pub struct ProviderQueue {
     pub threads_sleeping: usize,
 }
 
+impl ProviderQueue {
+    /// Nothing a check-in acts on: nothing waits for it, and it is neither
+    /// cooling, skipped nor over its budget, however much runs there.
+    pub fn quiet(&self) -> bool {
+        self.queued == 0 && self.pinned_queued == 0 && self.spool_waiting == 0 && self.cooling_s.is_none() && !self.skipped_after_failures && !self.over_budget
+    }
+}
+
 /// The sandbox job queue in all and on each provider: live, never
 /// written to the record ([`Scheduler::digest_summary`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -471,6 +479,18 @@ impl QueueDigest {
     /// provider's segment, after its trouble) only while threads have
     /// sandboxes.
     pub fn line(&self) -> String {
+        self.said(|_| true)
+    }
+
+    /// [`QueueDigest::line`] for a digest short of room: only the providers
+    /// that are not [`ProviderQueue::quiet`] are named, the rest counted
+    /// (`, +7 quiet`, or ` — 8 quiet` with none to name).
+    pub fn tight_line(&self) -> String {
+        self.said(|p| !p.quiet())
+    }
+
+    /// The line, naming the providers `names` picks and counting the rest.
+    fn said(&self, names: impl Fn(&ProviderQueue) -> bool) -> String {
         let held = if self.cap_blocked > 0 { format!(", {} held by workspace cap", self.cap_blocked) } else { String::new() };
         let mut line = format!("Sandbox queue: total {}/{} ({} queued{held}, longest wait {}s)", self.running, cap_of(self.max).words(), self.queued, self.longest_wait_s);
         if self.spool_waiting > 0 || self.spool_packing > 0 {
@@ -480,9 +500,10 @@ impl QueueDigest {
             }
         }
         line.push_str(&thread_vms_said(self.thread_vms, self.threads_sleeping));
-        let providers: Vec<String> = self
+        let mut providers: Vec<String> = self
             .providers
             .iter()
+            .filter(|p| names(p))
             .map(|p| {
                 let mut said = format!("{} {}/{} ({} queued", p.name, p.running, cap_of(p.max).words(), p.queued);
                 if p.pinned_queued > 0 {
@@ -509,6 +530,11 @@ impl QueueDigest {
                 said
             })
             .collect();
+        match self.providers.len() - providers.len() {
+            0 => {}
+            left if providers.is_empty() => providers.push(format!("{left} quiet")),
+            left => providers.push(format!("+{left} quiet")),
+        }
         if !providers.is_empty() {
             line.push_str(" — ");
             line.push_str(&providers.join(", "));
@@ -5156,6 +5182,23 @@ mod tests {
         assert_eq!(queued_a.line(), "Sandbox queue: total 1/4 (2 queued, longest wait 7s) — A 1/1 (2 queued, longest wait 9s, 3 spool-queued)");
         let json = serde_json::to_value(&waiting).unwrap();
         assert_eq!((json["spool_waiting"].as_u64(), json["spool_packing"].as_u64(), json["spool_longest_wait_s"].as_u64()), (Some(5), Some(2), Some(12)));
+    }
+
+    /// Short of room, the line names only the providers with something
+    /// waiting or in trouble and counts the rest; what it says in all, and
+    /// of each it names, is as the whole line says it.
+    #[test]
+    fn the_tight_line_names_only_providers_that_are_not_quiet() {
+        let provider = |n: u8, name: &str| ProviderQueue { id: id(n), name: name.into(), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9 };
+        let queue = |providers: Vec<ProviderQueue>| QueueDigest { running: 9, max: 50, thread_vms: 12, threads_sleeping: 27, providers, ..QueueDigest::default() };
+        let quiet = queue(vec![provider(1, "A"), provider(2, "B"), provider(3, "C")]);
+        assert_eq!(quiet.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — 3 quiet");
+        assert!(quiet.line().contains("A 3/12") && quiet.line().contains("C 3/12") && !quiet.line().contains("quiet"), "{}", quiet.line());
+        let one = queue(vec![provider(1, "A"), ProviderQueue { queued: 2, longest_wait_s: 9, ..provider(2, "B") }, provider(3, "C")]);
+        assert_eq!(one.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — B 3/12 (2 queued, longest wait 9s) · thread VMs 4 live, 9 asleep, +2 quiet");
+        let troubled = queue(vec![ProviderQueue { cooling_s: Some(30), ..provider(1, "A") }]);
+        assert_eq!(troubled.tight_line(), troubled.line(), "none quiet: the same line");
+        assert_eq!(queue(Vec::new()).tight_line(), queue(Vec::new()).line());
     }
 
     fn shaped(a: Ask, key: &str) -> Ask {

@@ -2372,7 +2372,11 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     // app reads it whole. Its Markdown digest, rendered again
     // within what room the cap leaves it, keeps the hub's lines
     // (`pill_record::render_within`).
-    let refit = |most: usize| pill_record::render_within(&digest, &hub_lines, most);
+    // Rendered again, it names only the sandbox providers with something
+    // waiting or in trouble: the room is the digest's own sections'.
+    let tight_line = sandbox_queue.as_ref().map(|queue| queue.tight_line());
+    let tight_lines: Vec<&str> = tight_line.iter().chain(token_signal.iter()).map(String::as_str).collect();
+    let refit = |most: usize| pill_record::render_within(&digest, &tight_lines, most);
     Ok(match sight.thread {
         Some(_) => capped_check_in_state(state, THREAD_PAGE_CAP, Some(&refit)),
         None => state,
@@ -7502,12 +7506,17 @@ const CHECK_IN_MARKDOWN_FLOOR: usize = 1_800;
 
 /// The lists of a check-in state kept oldest first: their oldest rows go
 /// first. Every other list (the ledger's commitments among them, in the
-/// order Hive gave) loses its last.
-const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks", "ledger.efficiency_marks"];
+/// order Hive gave) loses its last, but for [`CHECK_IN_MARKS`].
+const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks"];
+
+/// The ledger's efficiency marks. One set again is updated where it stands,
+/// so their order says nothing of their age: the declined go first, then
+/// the one updated longest ago ([`first_mark_to_go`]).
+const CHECK_IN_MARKS: &str = "ledger.efficiency_marks";
 
 /// The ledger's lists, as a capped check-in state gives up whole rows of
 /// them for its Markdown digest.
-const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments", "ledger.efficiency_marks"];
+const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments", CHECK_IN_MARKS];
 
 /// The sandbox queue's rows, one a provider: the first a capped check-in
 /// state gives up (the queue's own counts stay).
@@ -7520,14 +7529,17 @@ const CHECK_IN_PROVIDERS: &str = "sandbox_queue.providers";
 /// 2. what it says twice goes: the digest's own `ledger` and `scorecards`,
 ///    and its `rules_page`, whole or not at all as the Markdown says it
 ///    (its bytes in `more`: with no Rules line, `wiki_read` has it); then
-///    the sandbox providers with nothing waiting and no trouble
-///    ([`quiet_provider`]);
+///    what says nothing: the digest's and its delta's `*_count`s of 0 and
+///    empty lists (`note` says so); then the sandbox providers with nothing
+///    waiting and no trouble ([`quiet_provider`]);
 /// 3. the lists `digest_markdown` already says: the digest's, then its
-///    delta's, then the top-level `scorecards` (every `*_count` kept);
+///    delta's, then the top-level `scorecards` (every `*_count` but 0
+///    kept);
 /// 4. only while the Markdown digest would have less than
 ///    [`CHECK_IN_MARKDOWN_FLOOR`] bytes: the sandbox providers left, then
-///    whole ledger rows (holds, asks and efficiency marks oldest first,
-///    commitments from the end); a ledger's words are never cut;
+///    whole ledger rows (holds and asks oldest first, efficiency marks
+///    declined first and then by `updated_at`, commitments from the end); a
+///    ledger's words are never cut;
 /// 5. the Markdown digest fit to the room left: rendered again within it
 ///    (`refit`, each section keeping its first entries and saying `+N
 ///    more`), or, with no digest to render, cut at a line;
@@ -7549,18 +7561,19 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
             more.insert("digest.rules_page_bytes".into(), json!(rules["body"].as_str().map_or(0, str::len)));
         }
     }
-    if json_bytes(&told(&answer, &more, cap)) > cap {
+    let zeros = json_bytes(&told(&answer, &more, cap, false)) > cap && drop_zeros(&mut answer);
+    if json_bytes(&told(&answer, &more, cap, zeros)) > cap {
         drop_quiet_providers(&mut answer, &mut more);
     }
     let markdown = answer.get("digest_markdown").and_then(Value::as_str).unwrap_or_default().to_owned();
     if !markdown.is_empty() {
         for (pointer, prefix) in [("/digest", "digest"), ("/digest/delta", "digest.delta")] {
-            if json_bytes(&told(&answer, &more, cap)) <= cap {
+            if json_bytes(&told(&answer, &more, cap, zeros)) <= cap {
                 break;
             }
             drop_lists(&mut answer, pointer, prefix, &mut more);
         }
-        if json_bytes(&told(&answer, &more, cap)) > cap {
+        if json_bytes(&told(&answer, &more, cap, zeros)) > cap {
             if let Some(cards) = answer.as_object_mut().and_then(|map| map.remove("scorecards")) {
                 let left = cards.as_array().map_or(0, Vec::len);
                 if left > 0 {
@@ -7569,14 +7582,14 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
             }
         }
     }
-    if json_bytes(&told(&answer, &more, cap)) <= cap {
-        return told(&answer, &more, cap);
+    if json_bytes(&told(&answer, &more, cap, zeros)) <= cap {
+        return told(&answer, &more, cap, zeros);
     }
     // The room the Markdown digest has, as JSON says its words.
     let room_for = |answer: &Value, more: &serde_json::Map<String, Value>| {
         let mut probe = answer.clone();
         probe["digest_markdown"] = json!("");
-        cap.saturating_sub(json_bytes(&told(&probe, more, cap)))
+        cap.saturating_sub(json_bytes(&told(&probe, more, cap, zeros)))
     };
     let wanted = string_bytes(&markdown).min(CHECK_IN_MARKDOWN_FLOOR);
     while !markdown.is_empty() && room_for(&answer, &more) < wanted {
@@ -7598,7 +7611,7 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
                 true => drop(probe.as_object_mut().and_then(|map| map.remove("digest_markdown"))),
                 false => probe["digest_markdown"] = json!(text),
             }
-            let over = json_bytes(&told(&probe, &tried, cap)).saturating_sub(cap);
+            let over = json_bytes(&told(&probe, &tried, cap, zeros)).saturating_sub(cap);
             if over == 0 {
                 answer = probe;
                 more = tried;
@@ -7615,21 +7628,21 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
             drop_markdown(&mut answer, &mut more, &markdown);
         }
     }
-    if json_bytes(&told(&answer, &more, cap)) > cap {
+    if json_bytes(&told(&answer, &more, cap, zeros)) > cap {
         for key in ["digest", "scorecards", "sandbox_queue"] {
             if let Some(part) = answer.get_mut(key) {
                 cut_long_words(part, CHECK_IN_STATE_WORDS_MOST);
             }
         }
     }
-    while json_bytes(&told(&answer, &more, cap)) > cap {
+    while json_bytes(&told(&answer, &more, cap, zeros)) > cap {
         let Some(path) = longest_list(&answer) else { break };
         pop_row(&mut answer, &path, &mut more);
     }
-    if json_bytes(&told(&answer, &more, cap)) > cap {
+    if json_bytes(&told(&answer, &more, cap, zeros)) > cap {
         drop_markdown(&mut answer, &mut more, &markdown);
     }
-    told(&answer, &more, cap)
+    told(&answer, &more, cap, zeros)
 }
 
 /// The Markdown digest left out whole, its bytes counted in `more`.
@@ -7642,20 +7655,38 @@ fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, 
 /// `answer` as it is sent: with `more` and its `note` when anything was
 /// left off. A partial ledger list says it must not be written back whole:
 /// `project_set_check_in_ledger` replaces the commitments and asks it is
-/// given, and an empty `efficiency_marks` clears every active mark.
-fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize) -> Value {
+/// given, and an empty `efficiency_marks` clears every active mark. With
+/// `zeros`, the digest's zero counts and empty lists were left out
+/// ([`drop_zeros`]): said, so none is read as unknown.
+fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize, zeros: bool) -> Value {
     let mut out = answer.clone();
     if more.is_empty() {
+        if zeros {
+            out["note"] = json!(format!("cut to fit {cap} B: in `digest`, a `*_count` left out is 0 and a list left out is empty"));
+        }
         return out;
     }
-    let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole)");
-    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks", "ledger.efficiency_marks"].into_iter().filter(|list| more.contains_key(*list)).collect();
+    let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole{})", if zeros { ", 0 if left out" } else { "" });
+    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks", CHECK_IN_MARKS].into_iter().filter(|list| more.contains_key(*list)).collect();
     if !partial.is_empty() {
         note.push_str(&format!(". {} here are partial: never write them back whole", partial.join(" and ")));
     }
     out["more"] = Value::Object(more.clone());
     out["note"] = json!(note);
     out
+}
+
+/// The `*_count`s of 0 and the empty lists directly in the digest, and in
+/// its delta, taken out: whether there were any.
+fn drop_zeros(answer: &mut Value) -> bool {
+    let mut any = false;
+    for pointer in ["/digest", "/digest/delta"] {
+        let Some(map) = answer.pointer_mut(pointer).and_then(Value::as_object_mut) else { continue };
+        let before = map.len();
+        map.retain(|key, value| !(value.as_array().is_some_and(Vec::is_empty) || (key.ends_with("_count") && value.as_u64() == Some(0))));
+        any |= map.len() < before;
+    }
+    any
 }
 
 /// Each non-empty list directly in the object at `pointer` taken out, its
@@ -7689,15 +7720,24 @@ fn drop_quiet_providers(answer: &mut Value, more: &mut serde_json::Map<String, V
     }
 }
 
+/// Which of the ledger's efficiency marks goes first: a declined one before
+/// any still active, then the one updated longest ago, then the first kept.
+fn first_mark_to_go(marks: &[Value]) -> usize {
+    let (declined, updated_at) = (json!(pill_proto::CheckInEfficiencyStatus::Declined), |mark: &Value| mark["updated_at"].as_i64());
+    marks.iter().enumerate().min_by_key(|(at, mark)| (mark["status"] != declined, updated_at(mark), *at)).map_or(0, |(at, _)| at)
+}
+
 /// One whole row of the list at dotted `path` taken out (its oldest, or
 /// its last by priority), counted in `more`.
 fn pop_row(answer: &mut Value, path: &str, more: &mut serde_json::Map<String, Value>) {
     let pointer = format!("/{}", path.replace('.', "/"));
     let Some(list) = answer.pointer_mut(&pointer).and_then(Value::as_array_mut).filter(|list| !list.is_empty()) else { return };
-    match CHECK_IN_STATE_OLDEST_FIRST.contains(&path) {
-        true => drop(list.remove(0)),
-        false => drop(list.pop()),
-    }
+    let at = match path {
+        CHECK_IN_MARKS => first_mark_to_go(list),
+        _ if CHECK_IN_STATE_OLDEST_FIRST.contains(&path) => 0,
+        _ => list.len() - 1,
+    };
+    list.remove(at);
     let left = more.get(path).and_then(Value::as_u64).unwrap_or(0) + 1;
     more.insert(path.to_owned(), json!(left));
 }
@@ -15474,9 +15514,10 @@ mod check_in_state_cap {
             "ledger": &digest.ledger,
             "scorecards": &digest.scorecards,
             "digest": digest,
-            "sandbox_queue": queue,
+            "sandbox_queue": &queue,
         });
-        let refit = |most: usize| pill_record::render_within(digest, &[line.as_str()], most);
+        let tight = queue.tight_line();
+        let refit = |most: usize| pill_record::render_within(digest, &[tight.as_str()], most);
         let capped = capped_check_in_state(whole.clone(), THREAD_PAGE_CAP, Some(&refit));
         assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B: {capped}", json_bytes(&capped));
         (whole, capped)
@@ -15516,7 +15557,8 @@ mod check_in_state_cap {
         let quiet = |change: fn(&mut crate::placement::ProviderQueue)| {
             let mut row = provider(1);
             change(&mut row);
-            quiet_provider(&json!(row))
+            assert_eq!(quiet_provider(&json!(row)), row.quiet(), "the Markdown's line and the rows agree: {row:?}");
+            row.quiet()
         };
         assert!(quiet(|_| ()));
         assert!(!quiet(|p| p.queued = 1));
@@ -15575,34 +15617,234 @@ mod check_in_state_cap {
         }
     }
 
+    /// An efficiency mark with a note as long as the record keeps one.
+    fn mark(n: usize, status: pill_proto::CheckInEfficiencyStatus, updated_at: i64) -> pill_proto::CheckInEfficiencyMark {
+        let note: String = "split the hot lane so reviews stop waiting on one sandbox ".repeat(3).chars().take(pill_proto::CHECK_IN_EFFICIENCY_NOTE_MOST).collect();
+        pill_proto::CheckInEfficiencyMark { key: format!("sandbox.queue-{n}"), status, note: note.trim_end().to_owned(), expires_at: status.lasts_ms().map(|lasts| updated_at + lasts), updated_at }
+    }
+
+    /// The marks `kept` are those `whole` holds with the first to go gone:
+    /// the declined, then those updated longest ago. In the order it had.
+    fn assert_marks_kept(whole: &Value, capped: &Value) {
+        let marks = whole["ledger"]["efficiency_marks"].as_array().unwrap();
+        let kept = capped["ledger"]["efficiency_marks"].as_array().unwrap();
+        let left = capped["more"].get("ledger.efficiency_marks").and_then(Value::as_u64).unwrap_or(0) as usize;
+        assert_eq!(left + kept.len(), marks.len(), "{capped}");
+        let mut order: Vec<&Value> = marks.iter().collect();
+        order.sort_by_key(|mark| (mark["status"] != "declined", mark["updated_at"].as_i64()));
+        let gone = &order[..left];
+        let expected: Vec<&Value> = marks.iter().filter(|mark| !gone.contains(mark)).collect();
+        assert_eq!(kept.iter().collect::<Vec<_>>(), expected, "whole, in order: {capped}");
+        assert_eq!(left > 0, capped["note"].as_str().unwrap().contains("ledger.efficiency_marks"), "{capped}");
+    }
+
     /// Long efficiency marks give way too, the oldest first: one ready item
     /// asked for alone (`actionable_only`) is still said, and marks left off
     /// are never to be written back (`[]` would clear them).
     #[test]
     fn long_efficiency_marks_never_crowd_out_the_one_ready_item() {
-        use pill_proto::{CheckInEfficiencyMark, CheckInEfficiencyStatus};
         let mut digest = digest(1, 2);
         let at = digest.at;
-        digest.ledger.efficiency_marks = (0..4)
-            .map(|n| CheckInEfficiencyMark {
-                key: format!("sandbox.queue-{n}"),
-                status: CheckInEfficiencyStatus::Proposed,
-                note: "split the hot lane so reviews stop waiting on one sandbox ".repeat(5).trim_end().to_owned(),
-                expires_at: Some(at + 86_400_000),
-                updated_at: at + n,
-            })
-            .collect();
+        digest.ledger.efficiency_marks = (0..12).map(|n| mark(n, pill_proto::CheckInEfficiencyStatus::Proposed, at + n as i64)).collect();
         let (whole, capped) = answered(&digest, (0..3).map(provider).collect());
         let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
         assert!(said.contains(item(0).as_str()), "the ready item by id: {said}");
         assert_eq!(capped["more"]["sandbox_queue.providers"], 3);
-        let kept = rows(&capped, "/ledger/efficiency_marks");
-        assert!(kept < 4, "{capped}");
-        assert_eq!(capped["more"]["ledger.efficiency_marks"], 4 - kept);
-        let marks = whole["ledger"]["efficiency_marks"].as_array().unwrap();
-        assert_eq!(capped["ledger"]["efficiency_marks"].as_array().unwrap()[..], marks[4 - kept..], "the newest stay, whole");
+        assert!(rows(&capped, "/ledger/efficiency_marks") < 12, "{capped}");
+        assert_marks_kept(&whole, &capped);
         let note = capped["note"].as_str().unwrap();
         assert!(note.contains("ledger.efficiency_marks") && note.contains("never write them back whole"), "{note}");
+    }
+
+    /// A mark set again is updated where it stands, so the first kept may be
+    /// the newest: the declined go first, whatever their age, then the one
+    /// updated longest ago, a tie by place.
+    #[test]
+    fn marks_go_declined_first_and_then_by_when_they_were_updated() {
+        use pill_proto::CheckInEfficiencyStatus::{Applied, Declined, Investigating, Proposed};
+        let marks = [(Proposed, 90), (Declined, 95), (Applied, 10), (Investigating, 50), (Declined, 20), (Proposed, 10)];
+        let mut answer = json!({ "ledger": { "efficiency_marks": marks.iter().enumerate().map(|(n, (status, at))| json!(mark(n, *status, *at))).collect::<Vec<_>>() } });
+        let mut more = serde_json::Map::new();
+        let mut gone = Vec::new();
+        for left in 1..=marks.len() {
+            let before: Vec<String> = keys(&answer);
+            pop_row(&mut answer, CHECK_IN_MARKS, &mut more);
+            let after = keys(&answer);
+            gone.extend(before.into_iter().filter(|key| !after.contains(key)));
+            assert_eq!(more[CHECK_IN_MARKS], left);
+        }
+        assert_eq!(gone, [4, 1, 2, 5, 3, 0].map(|n| format!("sandbox.queue-{n}")));
+        pop_row(&mut answer, CHECK_IN_MARKS, &mut more);
+        assert_eq!(more[CHECK_IN_MARKS], marks.len(), "none left to go");
+
+        fn keys(answer: &Value) -> Vec<String> {
+            answer["ledger"]["efficiency_marks"].as_array().unwrap().iter().map(|mark| mark["key"].as_str().unwrap().to_owned()).collect()
+        }
+    }
+
+    /// Over the cap, a count of 0 and an empty list go before anything that
+    /// says something, and `note` says how to read one left out; under it,
+    /// each is said.
+    #[test]
+    fn zero_counts_and_empty_lists_go_once_over_the_cap() {
+        let empty = |state: &mut Value| {
+            let digest = state["digest"].as_object_mut().unwrap();
+            for n in 0..20 {
+                digest.insert(format!("quiet_section_{n}"), json!([]));
+                digest.insert(format!("quiet_section_{n}_count"), json!(0));
+            }
+            digest.insert("delta".into(), json!({ "since_rev": 0, "closed": [], "closed_count": 0, "unblocked": ["An item"], "unblocked_count": 1, "failed_turns": 0 }));
+        };
+        let mut small = state(1, 3);
+        empty(&mut small);
+        assert!(json_bytes(&small) <= THREAD_PAGE_CAP, "{} B", json_bytes(&small));
+        assert_eq!(capped_check_in_state(small.clone(), THREAD_PAGE_CAP, None), small);
+        // Without its copies of the ledger and scorecards it is 300 B over,
+        // less than they take: nothing else goes.
+        let mut over = state(1, 3);
+        empty(&mut over);
+        over["digest_markdown"] = json!("");
+        let mut bare = over.clone();
+        bare["digest"].as_object_mut().unwrap().retain(|key, _| key != "ledger" && key != "scorecards");
+        over["digest_markdown"] = json!("x".repeat(THREAD_PAGE_CAP + 300 - json_bytes(&bare)));
+        let capped = capped_check_in_state(over.clone(), THREAD_PAGE_CAP, None);
+        assert!(capped.get("more").is_none(), "no row was left off: {capped}");
+        assert_eq!(capped["note"], "cut to fit 3800 B: in `digest`, a `*_count` left out is 0 and a list left out is empty");
+        assert_eq!(capped["digest"], json!({ "ready": over["digest"]["ready"], "ready_count": 1, "stale": over["digest"]["stale"], "stale_count": 1, "free_slots": 3, "delta": { "since_rev": 0, "unblocked": ["An item"], "unblocked_count": 1, "failed_turns": 0 } }));
+        assert_eq!((&capped["digest_markdown"], &capped["ledger"]), (&over["digest_markdown"], &over["ledger"]));
+        // Rows go too: `more` counts only those, never an empty list.
+        let mut wide = state(40, 200);
+        empty(&mut wide);
+        let capped = capped_check_in_state(wide, THREAD_PAGE_CAP, None);
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP);
+        assert!(capped["more"].as_object().unwrap().iter().all(|(key, left)| !key.contains("quiet_section") && left.as_u64() > Some(0)), "{capped}");
+        assert!(capped["note"].as_str().unwrap().contains("`*_count` are whole, 0 if left out"), "{capped}");
+        assert_eq!(capped["digest"]["ready_count"], 40);
+    }
+
+    /// Eight roles, as a project's Hive has them.
+    fn eight_roles() -> Vec<pill_record::RoleRoom> {
+        ["hive", "workhorse", "reviewer", "gate-auditor", "computer-use", "writer", "design", "triager"]
+            .iter()
+            .enumerate()
+            .map(|(n, name)| pill_record::RoleRoom { role: format!("rol_01M9X{n:021}").parse().unwrap(), name: (*name).into(), active: 4, at_once: Some(15), free: Some(11), ready: 0, actionable: 0 })
+            .collect()
+    }
+
+    fn stalled(n: usize) -> pill_record::StalledClaim {
+        let mut claim = pill_record::StalledClaim::named(item(60 + n), format!("Stalled wave item {n}: bound the read that spills to disk"));
+        claim.role = Some("workhorse".into());
+        claim.thread = Some(format!("thr_01M9X{:021}", 60 + n).parse().unwrap());
+        claim.idle_ms = Some(9_000_000);
+        claim.lease_left_ms = 600_000;
+        claim
+    }
+
+    /// The ledger rows an answer names and leaves off, of `list`.
+    fn ledger_kept(capped: &Value, list: &str, of: usize) -> usize {
+        let kept = rows(capped, &format!("/ledger/{list}"));
+        let left = capped["more"].get(format!("ledger.{list}")).and_then(Value::as_u64).unwrap_or(0) as usize;
+        assert_eq!(kept + left, of, "{list}: {capped}");
+        kept
+    }
+
+    /// Shaped as a live project's (8 roles, 19 stalled claims, 8 idle
+    /// providers, 3 holds, 3 commitments, 3 asks, and marks set again out
+    /// of order): the idle providers are one count, the stalled claims and
+    /// changes are named, and the ledger keeps rows of its own.
+    #[test]
+    fn a_live_shaped_state_gives_idle_providers_room_to_its_claims_and_ledger() {
+        use pill_proto::CheckInEfficiencyStatus::{Declined, Investigating, Proposed};
+        let mut digest = digest(1, 3);
+        let at = digest.at;
+        digest.roles = eight_roles();
+        digest.free_slots = 88;
+        digest.stalled = (0..10).map(stalled).collect();
+        digest.stalled_count = 19;
+        digest.delta = Some(pill_record::Delta { since_rev: 11_000_000, closed: (0..6).map(|n| format!("Closed wave item {n} `{}`", item(40 + n))).collect(), closed_count: 6, ..Default::default() });
+        digest.ledger.efficiency_marks = vec![mark(0, Proposed, at - 10), mark(1, Declined, at - 5), mark(2, Investigating, at - 900), mark(3, Declined, at - 800)];
+        let (whole, capped) = answered(&digest, (0..8).map(provider).collect());
+        assert!(whole["digest_markdown"].as_str().unwrap().contains("Home Sandbox Heavy 7 3/12"), "uncapped, each provider is named");
+        let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+        assert!(said.contains(" — 8 quiet") && !said.contains("Home Sandbox Heavy"), "{said}");
+        assert!(said.contains(item(0).as_str()), "the ready item by id: {said}");
+        assert!((0..10).any(|n| said.contains(item(60 + n).as_str())), "a stalled claim by id: {said}");
+        assert!((20..23).any(|n| said.contains(item(n).as_str())), "a hold by id: {said}");
+        assert_eq!(capped["more"]["sandbox_queue.providers"], 8);
+        let kept: usize = [("holds", 3), ("commitments", 3), ("pending_asks", 3), ("efficiency_marks", 4)].into_iter().map(|(list, of)| ledger_kept(&capped, list, of)).sum();
+        assert!(kept >= 3, "{kept} ledger rows: {capped}");
+        assert_marks_kept(&whole, &capped);
+        let note = capped["note"].as_str().unwrap();
+        for list in ["commitments", "pending_asks", "efficiency_marks"] {
+            let path = format!("ledger.{list}");
+            assert_eq!(note.contains(&path), capped["more"].get(&path).is_some(), "{note}");
+        }
+        let digest = capped["digest"].as_object().unwrap();
+        assert_eq!((&digest["stalled_count"], &digest["ready_count"]), (&json!(19), &json!(1)));
+        assert!(!digest.iter().any(|(key, value)| key.ends_with("_count") && value == 0), "{capped}");
+    }
+
+    /// As reported live on `1.0.2-redpill.3`: a project with one item to
+    /// recover, one stalled claim, one ask to refresh and five due things
+    /// was answered with every list empty and each of those sections
+    /// `+1 more`. Each is named by id, and the ledger keeps rows, for a read
+    /// with nothing ready and one paged to three ready items alike.
+    #[test]
+    fn the_one_item_to_recover_is_named_beside_long_informational_sections() {
+        let words = "the review waits on the sandbox run and the merge train lane before it can move again";
+        let ask = "ask_01M9X000000000000000000091";
+        for ready in [0, 3] {
+            let mut digest = digest(ready, 3);
+            digest.roles = eight_roles();
+            digest.free_slots = 88;
+            digest.stalled = vec![stalled(0)];
+            digest.stalled_count = 1;
+            digest.asks_to_refresh = vec![pill_record::OpenAsk { ask: ask.parse().unwrap(), title: "Which custody provider should hold the cold wallet keys".into(), age_ms: 50_000_000 }];
+            digest.asks_to_refresh_count = 1;
+            digest.due = (0..5).map(|n| format!("Routine {n} `rtn_01M9X{n:021}` was due 2h10m ago")).collect();
+            digest.due_count = 5;
+            if ready > 0 {
+                digest.ready_conflicted_count = 1;
+                digest.ready_page = Some(Default::default());
+                let page = digest.ready_page.as_mut().unwrap();
+                (page.ready_total_matching, page.ready_limit) = (ready, ready);
+            }
+            digest.delta = Some(pill_record::Delta { since_rev: 11_000_000, closed: (0..6).map(|n| format!("Closed wave item {n} `{}`", item(40 + n))).collect(), closed_count: 6, ..Default::default() });
+            digest.scorecards = (0..10)
+                .map(|n| pill_proto::CheckInScorecard {
+                    thread: format!("thr_01M9X{n:021}").parse().unwrap(),
+                    at: digest.at - n * 600_000,
+                    duration_ms: 123_456,
+                    tool_calls: 42,
+                    read_calls: 17,
+                    free_slots_before: 12,
+                    free_slots_after: 3,
+                    dispatches: 9,
+                    reclaims: 1,
+                    closes: 2,
+                    asks_raised: 1,
+                    outcome: "completed".into(),
+                })
+                .collect();
+            let digest = digest.with_named_rows(
+                vec![(item(95), "Rebuild the order book snapshot after the matching engine restarts".into())],
+                (0..5).map(|n| (format!("dev/area-{n}"), format!("post {n}: {words}"))).collect(),
+                (0..6).map(|n| (format!("out_01M9X{n:021}").parse().unwrap(), format!("Outcome {n}: {words}"))).collect(),
+                (0..8).map(|n| (format!("playbook-{n}"), (0..5).map(|step| format!("step {step} of the flow")).collect())).collect(),
+            );
+            let (whole, capped) = answered(&digest, (0..8).map(provider).collect());
+            assert!(whole["digest_markdown"].as_str().unwrap().len() > 4_500, "{whole}");
+            let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+            for (label, id) in [("Needs recovery", item(95).to_string()), ("Stalled or warm claims", item(60).to_string()), ("Asks to refresh", ask.into()), ("Due", "rtn_01M9X000000000000000000000".into())] {
+                let line = said.lines().find(|line| line.trim_start().starts_with(label)).unwrap_or_else(|| panic!("no {label} line: {said}"));
+                assert!(line.contains(&id), "{label} by id with {ready} ready: {said}");
+            }
+            assert!(ready == 0 || (0..ready).any(|n| said.contains(item(n).as_str())), "a ready item by id: {said}");
+            let kept: usize = ["holds", "commitments", "pending_asks"].into_iter().map(|list| ledger_kept(&capped, list, 3)).sum();
+            assert!(kept > 0, "the ledger keeps rows: {capped}");
+            let counts = ["needs_recovery_count", "stalled_count", "asks_to_refresh_count", "due_count"].map(|key| capped["digest"][key].as_u64());
+            assert_eq!(counts, [Some(1), Some(1), Some(1), Some(5)], "{capped}");
+        }
     }
 
     /// One under the cap is answered as it is.
