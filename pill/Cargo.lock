@@ -2952,6 +2952,7 @@ version = "1.0.1"
 dependencies = [
  "pill-platform",
  "pill-proto",
+ "pill-workspace-hack",
  "regex",
  "rusqlite",
  "serde_json",
@@ -3057,6 +3058,7 @@ dependencies = [
  "rand_core 0.6.4",
  "regex-automata",
  "regex-syntax",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_core",
