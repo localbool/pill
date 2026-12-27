@@ -979,7 +979,7 @@ function RowMenu(props: {
           </Show>
           <Show when={props.noAutoSettle !== undefined}>
             {/* A tick when it is kept out; toggled, a toast says which way. */}
-            <MenuCheckboxItem class="mi chk" value="no-auto-settle" checked={!!props.noAutoSettle} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
+            <MenuCheckboxItem class="mi chk" value="no-auto-settle" closeOnSelect checked={!!props.noAutoSettle} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
               <span>Don’t auto settle</span>
               <MenuItemIndicator class="mt chk-i">
                 <Ic i="i-check" class="ic s" />
