@@ -98,6 +98,7 @@ fn release(version: &str, seq: u64, files: &[(&str, Vec<u8>)]) -> Release {
         node_version: String::new(),
         schema_version: 0,
         notes: String::new(),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: name.clone(),
             os: this_os().into(),

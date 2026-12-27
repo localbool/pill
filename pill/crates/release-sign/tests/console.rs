@@ -19,6 +19,7 @@ use pill_release::trust::{Check, TrustState};
 use pill_release::webauthn::{authenticator_data_for_tests, client_data_for_tests, sign_parts_for_tests, WebAuthnKey};
 use pill_release_sign::{check_bind, check_releases_url, router, App, Config, TTL};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 
 const RP: &str = "release-sign.pill.dev";
@@ -489,6 +490,65 @@ async fn a_drafts_provenance_bundle_is_checked_and_published_with_it() {
     assert_eq!(bundled(&calls), 4, "and, to publish, the sums again and each file: {calls}");
     for file in ["slsa-provenance.sigstore.json", "SHA256SUMS"] {
         assert!(calls.contains(&format!("/v1.2.3/{file} ")), "{file}: {calls}");
+    }
+}
+
+/// This repository's own installer, baking in `root`'s keys.
+fn installer(name: &str, root: &Root) -> String {
+    let mut text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts").join(name)).unwrap();
+    for (block, keys) in [("RELEASE", root.allowed_signers("pill-release")), ("WEBAUTHN", root.webauthn_keys().unwrap())] {
+        let begin = format!("# BEGIN PILL {block} KEYS\n");
+        let from = text.find(&begin).unwrap() + begin.len();
+        let to = text.find(&format!("# END PILL {block} KEYS\n")).unwrap();
+        text.replace_range(from..to, &keys);
+    }
+    text
+}
+
+/// The installers `release.yml` puts in the draft are signed for by the tap
+/// that signs the manifest, and published to both places pill.dev reads.
+#[tokio::test]
+async fn a_drafts_installers_are_signed_for_and_published_with_it() {
+    let site = site("installers");
+    let key = test::webauthn_primary();
+    let dist = site.dir.join("gh/dist");
+    let names = ["install.sh", "install.ps1"];
+    for name in names {
+        std::fs::write(dist.join(name), installer(name, &root_with(&key))).unwrap();
+    }
+    assert!(Command::new(pill_release()).args(["sums", "--dist"]).arg(&dist).status().unwrap().success());
+    // Shown before the tap, by name and sum, after the artifacts.
+    let said = site.prepare(json!({})).await;
+    let files = said["summary"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4, "{said}");
+    for (file, name) in files[2..].iter().zip(["install.ps1", "install.sh"]) {
+        let bytes = std::fs::read(dist.join(name)).unwrap();
+        assert_eq!(file, &json!({ "name": name, "size": bytes.len(), "sha256": pill_release::trust::hex(&Sha256::digest(&bytes)) }));
+    }
+    // Checked again to be signed: what is asked from here on is counted below.
+    std::fs::remove_file(site.dir.join("calls")).unwrap();
+    let session = &site.signed(&key).await;
+    assert_eq!(site.release("publish", json!({ "session": session, "dry_run": false })).await.0, 200);
+    let said = site.wait(session, "publishing").await;
+    assert_eq!(said["stage"], "published", "{said}");
+
+    // What was signed names both, by the sums CI made of them.
+    let (bytes, sig) = (std::fs::read(site.dir.join("up/manifest.json")).unwrap(), std::fs::read_to_string(site.dir.join("up/manifest.json.sig")).unwrap());
+    let state = TrustState::with_channel_root("stable", root_with(&key)).unwrap();
+    let manifest = state.verify(&bytes, &[sig], &Check { channel: "stable", now: 0, current: None, allow_downgrade: false }).unwrap();
+    let sums = std::fs::read_to_string(dist.join("SHA256SUMS")).unwrap();
+    assert_eq!(manifest.installers.len(), 2);
+    assert_eq!(manifest.artifacts.len(), 2, "neither is an artifact");
+    for name in names {
+        assert!(sums.contains(&format!("{}  {name}\n", manifest.installers[name])), "{name}: {sums}");
+    }
+    let calls = site.calls();
+    for name in names {
+        for folder in ["v1.2.3", "channels/stable"] {
+            assert_eq!(calls.lines().filter(|l| l.starts_with("aws s3 cp ") && l.contains(&format!("/dist/{name} s3://releases-pill-dev/{folder}/{name} "))).count(), 1, "{folder}/{name}: {calls}");
+        }
+        // Its provenance, asked for by `sign`, then by `publish`.
+        assert_eq!(calls.lines().filter(|l| l.starts_with("attestation verify") && l.contains(&format!("/dist/{name} "))).count(), 2, "{name}: {calls}");
     }
 }
 

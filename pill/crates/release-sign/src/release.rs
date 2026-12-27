@@ -459,7 +459,14 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     if manifest.version != version || manifest.channel != keys::STABLE_CHANNEL || manifest.commit != commit || manifest.manifest_seq != seq || manifest.protocol_range != protocol || manifest.min_native_version != wanted.min_native_version || manifest.artifacts.is_empty() {
         return Err("pill-release made another manifest than the one asked for".into());
     }
-    let files: Vec<Value> = manifest.artifacts.iter().map(|a| json!({ "name": a.name, "size": a.size, "sha256": a.sha256 })).collect();
+    // Everything the tap signs for: the artifacts, then the installers
+    // pill.dev serves, which the manifest names apart from them.
+    let mut files: Vec<Value> = manifest.artifacts.iter().map(|a| json!({ "name": a.name, "size": a.size, "sha256": a.sha256 })).collect();
+    for (name, sha256) in &manifest.installers {
+        let path = dist.join(name);
+        let size = std::fs::metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?.len();
+        files.push(json!({ "name": name, "size": size, "sha256": sha256 }));
+    }
     let summary = json!({ "commit": commit, "seq": seq, "expires_at": manifest.expires_at, "protocol_range": manifest.protocol_range, "min_native_version": manifest.min_native_version, "files": files, "notes": notes });
     Ok(Open { dir, manifest: bytes, feed, summary, manifest_by: None, feed_by: None, tries: 0 })
 }

@@ -79,6 +79,7 @@ fn publish_release(mirror: &Path, version: &str) {
         node_version: String::new(),
         schema_version: 0,
         notes: String::new(),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: name.clone(),
             os: "linux".into(),

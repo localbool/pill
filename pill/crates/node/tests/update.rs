@@ -99,6 +99,7 @@ fn release_of(version: &str, seq: u64, tarball: Vec<u8>, tweak: impl FnOnce(&mut
         node_version: String::new(),
         schema_version: 0,
         notes: String::new(),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: name.clone(),
             os: this_os().into(),

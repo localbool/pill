@@ -316,6 +316,7 @@ fn publish(mirror: &Path, version: &str, seq: u64, node: &[u8], archive: bool) {
         node_version: String::new(),
         schema_version: 0,
         notes: format!("{version} for the test"),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: name.clone(),
             os: "linux".into(),

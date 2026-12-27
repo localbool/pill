@@ -1406,6 +1406,7 @@ mod tests {
             node_version: String::new(),
             schema_version: 0,
             notes: String::new(),
+            installers: Default::default(),
             artifacts: vec![Artifact {
                 name: format!("pill-v{version}-linux-x86_64.tar.gz"),
                 os: "linux".into(),
@@ -1491,6 +1492,7 @@ mod tests {
             node_version: node_version.into(),
             schema_version: 0,
             notes: String::new(),
+            installers: Default::default(),
             artifacts: vec![],
         };
         let text = manifest.render();
@@ -1793,6 +1795,7 @@ mod tests {
             notes: String::new(),
             interrupts_threads: None,
             node_version: String::new(),
+            installers: Default::default(),
             artifacts: vec![artifact],
         };
         Release { manifest, bytes: Vec::new(), signatures: Vec::new() }
@@ -2214,6 +2217,7 @@ mod tests {
             node_version: String::new(),
             schema_version: 0,
             notes: String::new(),
+            installers: Default::default(),
             artifacts: vec![],
         };
         releases.held.lock().unwrap().insert("0.2.0".into(), Release { manifest, bytes: vec![], signatures: vec![] });

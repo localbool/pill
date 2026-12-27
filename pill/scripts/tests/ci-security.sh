@@ -34,14 +34,16 @@
 # Then the installers pill.dev serves (install.sh, install.ps1): release.yml
 # takes them from the released commit alone and before the sums are made, and
 # mirror.yml's own steps are run against stand-ins, so one that is not the
-# tag's commit's or does not pass its checks mirrors nothing, and pill.dev's
-# move after the channel, on stable alone.
+# tag's commit's, is not the one the signed manifest names, or does not pass
+# its checks mirrors nothing, and pill.dev's move after the channel, on stable
+# alone.
 #
 # The workflows are read by a small YAML reader below, which stops at any
 # YAML it does not know (anchors, tags, a key twice, any whitespace but plain
 # spaces and line feeds), and every key of a workflow, a job and a step must
 # be one GitHub documents, in its own case, so nothing it misreads or does not
-# know passes. Needs python3, its standard library alone.
+# know passes. Needs python3, its standard library alone, and jq, which
+# mirror.yml's steps run.
 #
 #   bash pill/scripts/tests/ci-security.sh
 set -uo pipefail
@@ -1045,7 +1047,7 @@ sys.exit(1 if failed else 0)
 PY
 
 cat >"$tmp/installers.py" <<'PY'
-import hashlib, os, subprocess, sys, tempfile
+import hashlib, json, os, subprocess, sys, tempfile
 import rules
 
 repo, names, failed = sys.argv[1], ("install.sh", "install.ps1"), 0
@@ -1108,9 +1110,14 @@ esac
 }
 
 
-def mirrored(channel="stable", move="true", carried=names, change=None):
+def summed(name):
+    return hashlib.sha256(f"echo {name}\n".encode()).hexdigest()
+
+
+def mirrored(channel="stable", move="true", carried=names, signed=None, change=None):
     """(whether both steps pass, what was uploaded in turn) for a release
-    whose commit holds both installers, `carried` of them released too."""
+    whose commit holds both installers, `carried` of them released too, and
+    whose manifest's `installers` is `signed` (None: it has none)."""
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as t:
         def write(path, text, mode=0o644):
             path = os.path.join(t, path)
@@ -1129,9 +1136,10 @@ def mirrored(channel="stable", move="true", carried=names, change=None):
         # The default branch, checked out, has moved on since the tag.
         for name in names:
             write(f"pill/scripts/{name}", f"echo newer {name}\n")
-        for name in ("manifest.json", "manifest.json.sig", *carried):
+        for name in ("manifest.json.sig", *carried):
             write(f"dist/{name}", f"echo {name}\n")
-        write("dist/SHA256SUMS", "".join(f"{hashlib.sha256(f'echo {n}{chr(10)}'.encode()).hexdigest()}  {n}\n" for n in carried))
+        write("dist/manifest.json", json.dumps({"version": "1.7.0", **({} if signed is None else {"installers": signed})}))
+        write("dist/SHA256SUMS", "".join(f"{summed(n)}  {n}\n" for n in carried))
         write("runner/names", "")
         if change:
             change(write)
@@ -1154,11 +1162,12 @@ def mirrored(channel="stable", move="true", carried=names, change=None):
 
 FOREVER, LIVE, TEXT = "public, max-age=31536000, immutable", "public, max-age=60, must-revalidate", "text/plain; charset=utf-8"
 own, live = [f"v1.7.0/{n}|{FOREVER}|{TEXT}" for n in names], [f"channels/stable/{n}|{LIVE}|{TEXT}" for n in names]
-for carried in (names, ()):
-    good, up, err = mirrored(carried=carried)
+both = {n: summed(n) for n in names}
+for carried, signed, said in ((names, both, "released and signed for"), (names, None, "released, by an older manifest"), ((), None, "of the commit alone")):
+    good, up, err = mirrored(carried=carried, signed=signed)
     pointers = [i for i, line in enumerate(up) if line.split("|")[0] in ("v1.7.0/manifest.json", "channels/stable.json", "channels/stable.json.sig")]
     placed = good and len(pointers) == 3 and set(own) <= set(up[:pointers[0]]) and up[pointers[-1] + 1:] == live
-    check(f"mirror.yml: the installers {'released' if carried else 'of the commit alone'}, then the channel, then pill.dev's", placed, (up, err))
+    check(f"mirror.yml: the installers {said}, then the channel, then pill.dev's", placed, (up, err))
 for said, how in (("a channel that stays", {"move": "false"}), ("another channel", {"channel": "beta"})):
     good, up, err = mirrored(**how)
     check(f"mirror.yml: {said} leaves pill.dev's as they are", good and set(own) <= set(up) and not any(line.startswith("channels/stable/") for line in up), (up, err))
@@ -1168,6 +1177,15 @@ for said, how in (
     ("one listed that the release does not hold", {"carried": (), "change": lambda write: write("dist/SHA256SUMS", gone)}),
     ("one pill-release refuses", {"change": lambda write: write("pill-release-refuses", "")}),
     ("one with other keys", {"change": lambda write: write("keys-refuses", "")}),
+    ("one signed for as other bytes", {"signed": {**both, "install.sh": "0" * 64}}),
+    ("the other signed for as other bytes", {"signed": {**both, "install.ps1": summed("install.sh")}}),
+    ("one the signed manifest does not name", {"signed": {"install.sh": both["install.sh"]}}),
+    ("a manifest that signs for a third", {"signed": {**both, "other.sh": "0" * 64}}),
+    ("those signed for that the release does not hold", {"carried": (), "signed": both}),
+    ("one signed for that the release does not hold", {"carried": ("install.sh",), "signed": both}),
+    ("a manifest whose installers are null", {"change": lambda write: write("dist/manifest.json", '{"installers": null}')}),
+    ("a manifest whose installers are false", {"change": lambda write: write("dist/manifest.json", '{"installers": false}')}),
+    ("a manifest that cannot be read", {"change": lambda write: write("dist/manifest.json", "echo no\n")}),
 ):
     good, up, err = mirrored(**how)
     check(f"mirror.yml: {said} mirrors nothing", not good and not up, (up, err))

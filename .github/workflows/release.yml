@@ -1879,7 +1879,8 @@ jobs:
           path: ${{ runner.temp }}/tools
       # What pill.dev/install.sh and pill.dev/install.ps1 serve once this is
       # published, from the released commit: summed, attested and drafted with
-      # the rest, and left out of the manifest.
+      # the rest. The manifest records them by SHA-256 in its `installers`,
+      # not among its artifacts, and `publish` uploads them apart from those.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit_sha }}

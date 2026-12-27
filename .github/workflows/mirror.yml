@@ -285,6 +285,8 @@ jobs:
           set -euo pipefail
           installers="$RUNNER_TEMP/installers"
           mkdir -p "$installers"
+          # What the signed manifest says each is; an older release's, nothing.
+          signed="$(jq -cS 'if has("installers") then .installers else {} end' dist/manifest.json)"
           for name in install.sh install.ps1; do
             git show "$TAG_SHA:pill/scripts/$name" >"$installers/$name" || { echo "::error::$TAG_SHA has no pill/scripts/$name"; exit 1; }
             if [ -e "dist/$name" ]; then
@@ -292,8 +294,18 @@ jobs:
             elif [ -f dist/SHA256SUMS ] && grep -qxF "$name" <(cut -c67- dist/SHA256SUMS); then
               echo "::error::$TAG's SHA256SUMS lists $name, and the release does not hold it"
               exit 1
+            elif [ "$signed" != '{}' ]; then
+              echo "::error::$TAG's signed manifest names its installers, and the release does not hold $name"
+              exit 1
             fi
           done
+          # Both are mirrored, so both are signed for, and nothing else is:
+          # pill.dev serves one only as the signed manifest has it.
+          if [ "$signed" != '{}' ]; then
+            sum() { sha256sum "$installers/$1" | cut -d' ' -f1; }
+            ours="$(jq -cnS --arg sh "$(sum install.sh)" --arg ps1 "$(sum install.ps1)" '{"install.sh": $sh, "install.ps1": $ps1}')"
+            [ "$signed" = "$ours" ] || { echo "::error::$TAG's signed manifest names the installers $signed, and its commit's are $ours"; exit 1; }
+          fi
           # Their size, form, last line and keys, as publish checks them; then
           # the keys once more against the root built in, and bash's reading.
           pr="$PWD/pill/target/release/pill-release"

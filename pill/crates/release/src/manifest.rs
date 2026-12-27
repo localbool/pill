@@ -7,6 +7,8 @@
 //! `install.sh` reads it with `sed` and `grep`, after `ssh-keygen -Y
 //! verify` has checked those same bytes, with no JSON parser of its own.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -17,6 +19,11 @@ pub const MANIFEST_SCHEMA: u32 = 1;
 /// The namespace a release manifest is signed under: a signature made for
 /// anything else (a commit, a root) never passes for one.
 pub const MANIFEST_NAMESPACE: &str = "pill-release";
+
+/// The installers a manifest may sign for: the scripts `pill.dev/install.sh`
+/// and `pill.dev/install.ps1` serve.
+pub const INSTALL_SH: &str = "install.sh";
+pub const INSTALL_PS1: &str = "install.ps1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -63,6 +70,13 @@ pub struct Manifest {
     /// A hub-only release carries the previous one forward. Empty: unknown.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub node_version: String,
+    /// The SHA-256 (lowercase hex) of each installer a stable release
+    /// carries, by name ([`INSTALL_SH`], [`INSTALL_PS1`]): `pill.dev` serves
+    /// one only when it is the bytes signed for here. Empty (a `redpill`
+    /// release, or one from before the field), it is left out, and the
+    /// manifest is byte for byte what it was before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installers: BTreeMap<String, String>,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -114,6 +128,11 @@ pub struct Artifact {
     pub mirrors: Vec<String>,
 }
 
+/// A SHA-256 as a manifest writes one: 64 lowercase hex digits.
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 impl Manifest {
     /// Reads a manifest's bytes. Only after its signature is checked.
     pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
@@ -127,8 +146,16 @@ impl Manifest {
                 return Err(Error::Malformed(format!("min_native_version: `{min}` is not an app's version (MAJOR.MINOR.PATCH alone)")));
             }
         }
+        for (name, sha256) in &manifest.installers {
+            if name != INSTALL_SH && name != INSTALL_PS1 {
+                return Err(Error::Malformed(format!("installers: `{name}` is not {INSTALL_SH} or {INSTALL_PS1}")));
+            }
+            if !is_sha256(sha256) {
+                return Err(Error::Malformed(format!("installers: {name}: its SHA-256 is not 64 lowercase hex digits")));
+            }
+        }
         for artifact in &manifest.artifacts {
-            if artifact.sha256.len() != 64 || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            if !is_sha256(&artifact.sha256) {
                 return Err(Error::Malformed(format!("{}: its SHA-256 is not 64 lowercase hex digits", artifact.name)));
             }
             if artifact.name.is_empty() || artifact.name.contains(['/', '\\', '"']) || artifact.name.starts_with('.') {
@@ -162,6 +189,9 @@ impl Manifest {
         }
         if !self.node_version.is_empty() {
             out.push_str(&format!("  \"node_version\": {},\n", s(&self.node_version)));
+        }
+        if !self.installers.is_empty() {
+            out.push_str(&format!("  \"installers\": {},\n", serde_json::to_string(&self.installers).unwrap_or_default()));
         }
         out.push_str("  \"artifacts\": [\n");
         for (i, artifact) in self.artifacts.iter().enumerate() {
@@ -256,6 +286,7 @@ mod tests {
             notes: "Line \"one\"\nline two".into(),
             interrupts_threads: None,
             node_version: String::new(),
+            installers: Default::default(),
             artifacts: vec![Artifact {
                 name: tarball_name("0.2.0", "linux", "x86_64"),
                 os: "linux".into(),
@@ -349,6 +380,51 @@ mod tests {
             m.min_native_version = Some(bad.into());
             let err = Manifest::parse(m.render().as_bytes()).unwrap_err();
             assert!(err.to_string().contains("min_native_version"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn installers_round_trip_on_one_line_and_stay_out_when_there_are_none() {
+        let text = sample().render();
+        assert!(!text.contains("installers"));
+        assert!(Manifest::parse(text.as_bytes()).unwrap().installers.is_empty());
+
+        let mut m = sample();
+        m.installers = [(INSTALL_SH.to_owned(), "a1".repeat(32)), (INSTALL_PS1.to_owned(), "b2".repeat(32))].into();
+        let with = m.render();
+        assert_eq!(Manifest::parse(with.as_bytes()).unwrap(), m);
+        // The line pill.dev's worker and mirror.yml read, right before the
+        // artifacts, and nothing else moved.
+        let map = format!("{{\"install.ps1\":\"{}\",\"install.sh\":\"{}\"}}", "b2".repeat(32), "a1".repeat(32));
+        assert_eq!(with, text.replace("  \"artifacts\": [\n", &format!("  \"installers\": {map},\n  \"artifacts\": [\n")));
+        // install.sh reads what it did, and no line of it as an artifact's.
+        assert_eq!(install_sh_field(&with, "installers"), Some(map));
+        for field in ["channel", "version", "manifest_seq", "expires_at"] {
+            assert_eq!(install_sh_field(&with, field), install_sh_field(&text, field), "{field}");
+        }
+        assert_eq!(with.lines().filter(|l| l.contains("\"sha256\":")).count(), 1);
+    }
+
+    #[test]
+    fn an_installer_of_another_name_or_a_bad_digest_is_refused() {
+        let good = "a1".repeat(32);
+        let short = &good[1..];
+        let long = format!("{good}0");
+        for (name, sha256, why) in [
+            ("../install.sh", good.as_str(), "is not install.sh or install.ps1"),
+            ("foo.sh", &good, "is not install.sh or install.ps1"),
+            ("Install.sh", &good, "is not install.sh or install.ps1"),
+            ("", &good, "is not install.sh or install.ps1"),
+            ("install.sh", &good.to_uppercase(), "64 lowercase hex digits"),
+            ("install.sh", short, "64 lowercase hex digits"),
+            ("install.sh", &long, "64 lowercase hex digits"),
+            ("install.ps1", &"g1".repeat(32), "64 lowercase hex digits"),
+            ("install.ps1", "", "64 lowercase hex digits"),
+        ] {
+            let mut m = sample();
+            m.installers.insert(name.into(), sha256.into());
+            let err = Manifest::parse(m.render().as_bytes()).unwrap_err().to_string();
+            assert!(err.contains(why), "{name:?} {sha256:?}: {err}");
         }
     }
 

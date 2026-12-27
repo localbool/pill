@@ -161,6 +161,7 @@ fn publish(mirror: &Path, version: &str, seq: u64, real: &Path, dies_after_s: Op
         node_version: String::new(),
         schema_version: 21,
         notes: String::new(),
+        installers: Default::default(),
         artifacts: vec![Artifact {
             name: name.clone(),
             os: os.into(),
