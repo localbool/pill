@@ -757,8 +757,10 @@ pub(super) fn gateway_no_room(error: &str) -> Option<NoRoom> {
 /// ([`FILE_DECODE_AGAIN`]), a reply its content safety filters blocked
 /// ([`CONTENT_BLOCKED_AGAIN`]), a turn never answered ([`SILENCE_AGAIN`]),
 /// Pill's gateway relay or its sign-in away ([`GATEWAY_RELAY_AGAIN`],
-/// [`GATEWAY_AUTH_AGAIN`]), and a lease moved off ([`LEASE_ROTATED_AGAIN`]).
-pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 10] {
+/// [`GATEWAY_AUTH_AGAIN`]), a lease moved off ([`LEASE_ROTATED_AGAIN`]) or
+/// lapsed on its node ([`LEASE_EXPIRED_AGAIN`]), and an MCP server that
+/// failed to start ([`MCP_INIT_AGAIN`]).
+pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 12] {
     [
         config.retry_text.as_str(),
         config.transient_again.as_str(),
@@ -770,6 +772,8 @@ pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 10]
         GATEWAY_RELAY_AGAIN,
         GATEWAY_AUTH_AGAIN,
         LEASE_ROTATED_AGAIN,
+        LEASE_EXPIRED_AGAIN,
+        MCP_INIT_AGAIN,
     ]
 }
 
@@ -1200,8 +1204,10 @@ pub(crate) fn gateway_transient_auth_refusal(error: &str) -> bool {
 }
 
 /// How a passing fault a turn is run again from ([`Runner::resume_transient`])
-/// came about: said as such in the cut's reason, and waited for so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// came about: said as such in the cut's reason, and waited for so. Kept on
+/// disk with the end it was run again from ([`KeptResume`]), by these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ResumeKind {
     /// Its model's provider ([`transient_resume`]).
     Provider,
@@ -1236,6 +1242,16 @@ pub(crate) enum ResumeKind {
     /// rotation after another, hours apart, and a run that wrote anything of
     /// its own ran on a good lease.
     LeaseRotated,
+    /// Its node's own Cloud Code proxy refused an Antigravity lease that
+    /// lapsed there before the hub's renewal reached it
+    /// ([`crate::grant_broker::is_local_lease_expired`]): no fault of the
+    /// provider's. The hub drops the lapsed lease first, so the run again is
+    /// leased afresh.
+    LeaseExpired,
+    /// An MCP server failed to start as its harness did, for a passing
+    /// reason ([`mcp_init_failure`], [`transient_mcp_init`]): its transport
+    /// cut, refused or timed out, no fault of the provider's.
+    McpInit,
     /// Its harness never answered: the node's turn-silence watchdog ended
     /// it with nothing out of it at all ([`never_answered`]).
     Silence,
@@ -1268,6 +1284,14 @@ pub(crate) const GATEWAY_AUTH_AGAIN: &str = "Your last turn failed before it fin
 /// What a turn whose node's Antigravity lease was moved off under it
 /// ([`ResumeKind::LeaseRotated`]) is told likewise: no provider is blamed.
 pub(crate) const LEASE_ROTATED_AGAIN: &str = "Your last turn failed before it finished: its node's Antigravity lease moved to another account, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn whose node's Antigravity lease lapsed before the hub renewed
+/// it ([`ResumeKind::LeaseExpired`]) is told likewise: no provider is blamed.
+pub(crate) const LEASE_EXPIRED_AGAIN: &str = "Your last turn failed before it finished: its node's Antigravity lease lapsed before renewal, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn an MCP server failed to start for ([`ResumeKind::McpInit`]) is
+/// told likewise: no provider is blamed.
+pub(crate) const MCP_INIT_AGAIN: &str = "Your last turn failed before it finished: an MCP server failed to start, and it now runs on a fresh process. Carry on from where it stopped. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
 
 /// Whether a turn's error (lowercase) is its harness's watchdog ending a
 /// prompt nothing at all came back on (`Antigravity didn't respond for 10
@@ -1349,7 +1373,7 @@ pub(crate) fn rotated_step(kept: Option<KeptResume>, seq: u64, wrote: Option<boo
     if in_a_row >= MAX_TRANSIENT_RESUMES || kept.total_rotations >= MAX_ROTATED_RESUMES {
         return None;
     }
-    Some(KeptResume { seq, rotations: in_a_row + 1, total_rotations: kept.total_rotations + 1, ..kept })
+    Some(KeptResume { seq, rotations: in_a_row + 1, total_rotations: kept.total_rotations + 1, kind: Some(ResumeKind::LeaseRotated), ..kept })
 }
 
 /// How long the `attempt`th run again in a row after a passing provider
@@ -1406,8 +1430,9 @@ pub(crate) const CONTENT_BLOCKED_AGAIN: &str = "Your last turn failed before it 
 
 /// What a turn run again for `kind` is told, when its harness read its
 /// message already: a file, a blocked reply, a turn never answered, Pill's
-/// gateway away or a lease moved off as what it was; only a fault of its
-/// provider's as a passing error ([`crate::config::Config::transient_again`]).
+/// gateway away, a lease moved off or lapsed, or an MCP server that failed to
+/// start as what it was; only a fault of its provider's as a passing error
+/// ([`crate::config::Config::transient_again`]).
 /// Every kind is named, so a new one is never told as its provider's fault
 /// unless that is chosen here.
 pub(super) fn run_again_words(kind: ResumeKind, config: &crate::config::Config) -> &str {
@@ -1418,6 +1443,8 @@ pub(super) fn run_again_words(kind: ResumeKind, config: &crate::config::Config) 
         ResumeKind::GatewayRelay => GATEWAY_RELAY_AGAIN,
         ResumeKind::GatewayAuth => GATEWAY_AUTH_AGAIN,
         ResumeKind::LeaseRotated => LEASE_ROTATED_AGAIN,
+        ResumeKind::LeaseExpired => LEASE_EXPIRED_AGAIN,
+        ResumeKind::McpInit => MCP_INIT_AGAIN,
         ResumeKind::Provider | ResumeKind::PoisonedHistory => &config.transient_again,
     }
 }
@@ -1573,10 +1600,10 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 }
 
 /// What [`transient_resume`] runs a turn again for, or `None` when it does
-/// not, read in this order: an MCP server's start ([`ResumeKind::Provider`]),
+/// not, read in this order: an MCP server's start ([`ResumeKind::McpInit`]),
 /// the node's own Cloud Code proxy refusing a lease that lapsed there, in
 /// the headline ([`crate::grant_broker::is_local_lease_expired`]:
-/// [`ResumeKind::Provider`]), Pill's own relay away
+/// [`ResumeKind::LeaseExpired`]), Pill's own relay away
 /// ([`ResumeKind::GatewayRelay`]), the hub's vetoes,
 /// the session's own history refused in the harness's headline
 /// ([`ResumeKind::PoisonedHistory`]), a file or image the provider could
@@ -1610,7 +1637,7 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     }
     let first = error.lines().next().unwrap_or_default();
     if mcp_init_failure(first) {
-        return transient_mcp_init(&error).then_some(ResumeKind::Provider);
+        return transient_mcp_init(&error).then_some(ResumeKind::McpInit);
     }
     // The node's own Cloud Code proxy refusing a lease that lapsed before
     // the hub's renewal reached it, said in the headline: a passing fault
@@ -1619,7 +1646,7 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     // so the turn run again is leased afresh. Said lower down only, the
     // headline's own cause (a limit, a refusal, a ban) is read below.
     if crate::grant_broker::is_local_lease_expired(first) {
-        return Some(ResumeKind::Provider);
+        return Some(ResumeKind::LeaseExpired);
     }
     // Pill's own relay away for a moment (a hub disconnect or restart):
     // run again on a fresh process, never held as a limit.
@@ -3249,9 +3276,11 @@ impl Runner {
     /// its provider could not decode ([`FILE_DECODE_AGAIN`]), a reply its
     /// content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]), a turn
     /// never answered ([`SILENCE_AGAIN`]), Pill's gateway relay or its
-    /// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), and a
-    /// lease moved off ([`LEASE_ROTATED_AGAIN`]).
-    pub(super) fn run_again_prompts(&self) -> [&str; 10] {
+    /// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), a
+    /// lease moved off ([`LEASE_ROTATED_AGAIN`]) or lapsed on its node
+    /// ([`LEASE_EXPIRED_AGAIN`]), and an MCP server that failed to start
+    /// ([`MCP_INIT_AGAIN`]).
+    pub(super) fn run_again_prompts(&self) -> [&str; 12] {
         run_again_prompts_of(&self.config)
     }
 

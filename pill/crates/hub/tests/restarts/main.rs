@@ -16,5 +16,6 @@ mod local_lifeline;
 mod ran_ahead;
 mod reconcile_told;
 mod reconcile_unhanded;
+mod resume_kind_restart;
 mod startup_gate;
 mod stuck_turns;

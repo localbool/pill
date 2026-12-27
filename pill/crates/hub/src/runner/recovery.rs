@@ -222,7 +222,9 @@ pub(super) struct CrashLimits {
 ///
 /// `marks_end`: the thread is run again from the end at `seq` the way a
 /// passing provider fault is (B69), so `seq` is kept as that end
-/// ([`KeptResume::seq`]) and a reconcile knows it ends nothing. A cut, a
+/// ([`KeptResume::seq`]) and a reconcile knows it ends nothing; what an
+/// earlier end was run again for ([`KeptResume::kind`]) is not this one's,
+/// and goes. A cut, a
 /// node back without its turn or a turn ended while its node was away is
 /// taken up through its own paths, and leaves it as it was.
 pub(super) fn crash_step(kept: Option<KeptResume>, seq: u64, progress: Option<u64>, limits: CrashLimits, now: u64, marks_end: bool) -> CrashStep {
@@ -238,6 +240,7 @@ pub(super) fn crash_step(kept: Option<KeptResume>, seq: u64, progress: Option<u6
     next.total_crashes = next.total_crashes.saturating_add(1);
     if marks_end {
         next.seq = seq;
+        next.kind = None;
     }
     next.last_crash_at = now;
     CrashStep::Resume(next)
@@ -434,9 +437,11 @@ pub(super) fn leading_carry_on(text: &str, prompts: &[String]) -> Option<usize> 
 /// refused sign-in, a file its provider could not decode
 /// ([`FILE_DECODE_AGAIN`]), a blocked reply ([`CONTENT_BLOCKED_AGAIN`]), a
 /// turn never answered ([`SILENCE_AGAIN`]), Pill's gateway relay or its
-/// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]) and a
-/// lease moved off ([`LEASE_ROTATED_AGAIN`]) are told.
-pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 9] {
+/// sign-in away ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), a lease
+/// moved off ([`LEASE_ROTATED_AGAIN`]) or lapsed on its node
+/// ([`LEASE_EXPIRED_AGAIN`]) and an MCP server that failed to start
+/// ([`MCP_INIT_AGAIN`]) are told.
+pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 11] {
     [
         config.carry_on.clone(),
         config.transient_again.clone(),
@@ -447,6 +452,8 @@ pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 9] {
         GATEWAY_RELAY_AGAIN.to_owned(),
         GATEWAY_AUTH_AGAIN.to_owned(),
         LEASE_ROTATED_AGAIN.to_owned(),
+        LEASE_EXPIRED_AGAIN.to_owned(),
+        MCP_INIT_AGAIN.to_owned(),
     ]
 }
 
@@ -1666,9 +1673,11 @@ impl Runner {
     /// ([`FILE_DECODE_AGAIN`]), a blocked reply
     /// ([`CONTENT_BLOCKED_AGAIN`]), a turn never answered
     /// ([`SILENCE_AGAIN`]), Pill's gateway relay or its sign-in away
-    /// ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]) and a lease moved
-    /// off ([`LEASE_ROTATED_AGAIN`]) are told.
-    pub(super) fn carry_ons(&self) -> [String; 9] {
+    /// ([`GATEWAY_RELAY_AGAIN`], [`GATEWAY_AUTH_AGAIN`]), a lease moved off
+    /// ([`LEASE_ROTATED_AGAIN`]) or lapsed on its node
+    /// ([`LEASE_EXPIRED_AGAIN`]) and an MCP server that failed to start
+    /// ([`MCP_INIT_AGAIN`]) are told.
+    pub(super) fn carry_ons(&self) -> [String; 11] {
         carry_ons_of(&self.config)
     }
 

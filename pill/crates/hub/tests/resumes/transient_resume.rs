@@ -1752,6 +1752,11 @@ async fn shown_streaming(node: &mut StandIn, thread: &ThreadId, seq: u64, said: 
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq + 2)).await;
 }
 
+/// Told to carry on after an MCP server failed to start, blaming no provider.
+fn carries_on_after_mcp(turn: &StartTurn) -> bool {
+    turn.message.text.contains("MCP server failed to start") && turn.message.text.contains("Carry on") && !turn.message.text.contains("provider")
+}
+
 /// An MCP server cut off as its harness started, before it did anything:
 /// the turn runs again with the message it was handed, as it came, never
 /// told to carry on with what it never read. For each passing cause.
@@ -1817,7 +1822,13 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 5, failed(&streamed(&said))))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, 5)).await;
     let again = a_turn(&mut node).await;
-    assert!(carries_on(&again), "{:?}", again.message.text);
+    assert!(carries_on_after_mcp(&again), "{:?}", again.message.text);
+    // Why is said on the turn that was cut: the server's, whose own words
+    // follow, never its provider's.
+    let events = client.events();
+    let ends = events_of(&events, "thread.turn_ended", &thread);
+    assert!(ends.iter().any(|end| end.to_string().contains("an MCP server failed to start (") && end.to_string().contains("1 of 3")), "why is said: {ends:?}");
+    assert!(!ends.iter().any(|end| end.to_string().contains("its model's provider")), "no provider blamed: {ends:?}");
     node.applied(&again.id).await;
     shown(&mut node, &tid, 6, ended(TurnOutcome::Completed)).await;
     let row = at_rest(&mut client, &thread);
@@ -1834,7 +1845,7 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 11, failed(&streamed(&said))))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, 11)).await;
     let again = a_turn(&mut node).await;
-    assert!(carries_on(&again), "{:?}", again.message.text);
+    assert!(carries_on_after_mcp(&again), "{:?}", again.message.text);
 }
 
 /// An MCP server that is not there, cannot be read or refuses the sign-in

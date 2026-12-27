@@ -2363,12 +2363,13 @@ impl Runner {
             (kept.map_or(0, |kept| kept.total_rotations), super::retry::rotated_step(kept, seq, wrote))
         } else {
             let count = kept.map_or(0, |kept| kept.count);
-            (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq)))
+            (count, (count < most_runs).then(|| transient_resume_kept(kept, count + 1, seq, kind)))
         };
         let said: String = error.chars().take(300).collect();
         // Pill's own relay to the hub's gateway away for a moment (a hub
         // disconnect or restart) is said as that, never blamed on the
-        // provider; so is a sign-in through the gateway refused meanwhile.
+        // provider; so are a sign-in through the gateway refused meanwhile,
+        // a lease its node lost and an MCP server that failed to start.
         let fault = match kind {
             ResumeKind::GatewayRelay => "a local gateway relay fault",
             ResumeKind::GatewayAuth => "a sign-in through Pill's gateway refused while it was away",
@@ -2376,6 +2377,8 @@ impl Runner {
             ResumeKind::FileDecode => "a file or image its model's provider could not decode",
             ResumeKind::ContentBlocked => "a reply its model's content safety filters blocked",
             ResumeKind::LeaseRotated => "its node's Antigravity lease moved to another account",
+            ResumeKind::LeaseExpired => "its node's Antigravity lease lapsing before renewal",
+            ResumeKind::McpInit => "an MCP server failing to start",
             ResumeKind::Silence => "its harness never answering",
             ResumeKind::Provider => "a passing provider error",
         };
@@ -2400,6 +2403,8 @@ impl Runner {
             ResumeKind::FileDecode => format!("its model's provider could not decode a file or image it opened ({said}); it runs again on a fresh session without that file ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::ContentBlocked => format!("its model's content safety filters blocked the reply ({said}); it runs again once on a fresh process"),
             ResumeKind::LeaseRotated => format!("its node's Antigravity lease moved to another account ({said}); it runs again at once on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::LeaseExpired => format!("its node's Antigravity lease lapsed before renewal ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
+            ResumeKind::McpInit => format!("an MCP server failed to start ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Silence => format!("its harness never answered ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
             ResumeKind::Provider => format!("its model's provider hit a passing error ({said}); it runs again on a fresh process ({attempt} of {MAX_TRANSIENT_RESUMES})"),
         };
@@ -2413,8 +2418,9 @@ impl Runner {
                 // fresh session never saw it, and should not reopen it as
                 // it is. So is a blocked reply, to be worded differently. One
                 // never answered blames no provider, nor does Pill's own
-                // gateway relay or its sign-in away, or a lease its node
-                // was moved off: each is told as what it was.
+                // gateway relay or its sign-in away, a lease its node was
+                // moved off or that lapsed there, or an MCP server that
+                // failed to start: each is told as what it was.
                 let text = run_again_words(kind, &self.config).to_owned();
                 self.cut_as(thread, seq, Some(reason), text).await
             }
@@ -2446,7 +2452,7 @@ impl Runner {
                 // A rotated-out lease too: the node holds the new one
                 // already, and a fresh process reads it.
                 ResumeKind::PoisonedHistory | ResumeKind::FileDecode | ResumeKind::ContentBlocked | ResumeKind::LeaseRotated => Duration::ZERO,
-                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence => resume_wait(attempt, least, most, thread.as_str()),
+                ResumeKind::Provider | ResumeKind::GatewayRelay | ResumeKind::Silence | ResumeKind::LeaseExpired | ResumeKind::McpInit => resume_wait(attempt, least, most, thread.as_str()),
             };
             if !wait.is_zero() {
                 // Bound to this end and the claims the thread holds now:
@@ -2462,6 +2468,8 @@ impl Runner {
                 ResumeKind::FileDecode => "had a file or image refused by the provider",
                 ResumeKind::ContentBlocked => "had its reply blocked by the model's content safety filters",
                 ResumeKind::LeaseRotated => "ran on an Antigravity lease its node was moved off",
+                ResumeKind::LeaseExpired => "ran on an Antigravity lease that lapsed before renewal",
+                ResumeKind::McpInit => "could not start an MCP server",
                 ResumeKind::Silence => "was never answered by its harness",
                 ResumeKind::Provider => "failed on a passing provider error",
             };
@@ -4203,15 +4211,7 @@ impl Runner {
                     // Taken up after a crash or a cut (HC-R2), it is
                     // told to pick up as it was.
                     let crashed = view.outcome == Some(TurnOutcome::Interrupted) || view.error.as_deref().is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error));
-                    let kind = match view.error.as_deref() {
-                        Some(error) if transient_resume(error) => ResumeKind::of(error),
-                        Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
-                        Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
-                        // A refused sign-in is run again on this count only
-                        // when Pill's gateway was away.
-                        Some(error) if gateway_transient_auth_refusal(error) => ResumeKind::GatewayAuth,
-                        _ => ResumeKind::Provider,
-                    };
+                    let kind = reconcile_resume_kind(view.resumed.and_then(|kept| kept.kind), view.error.as_deref());
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
                     let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new() };
                     self.again.insert(row.id.clone(), message);
@@ -5672,13 +5672,33 @@ pub(super) fn carry_on_takes_turn_end_wake(stale_work: &mut crate::stale_work::R
     true
 }
 
+/// What a thread's turn was run again for from the end its node shows, once
+/// a restart lost the carry-on that said so: as it was kept with that end
+/// (`kept_kind`, [`KeptResume::kind`]), never read again from its words. One
+/// an earlier hub kept says none, and is read from that end's `error`, in
+/// the order its end was as it was told ([`Runner::take_mark`]): a
+/// refused sign-in is run again on this count only when Pill's gateway was
+/// away, whatever passing words come with it.
+pub(super) fn reconcile_resume_kind(kept_kind: Option<ResumeKind>, error: Option<&str>) -> ResumeKind {
+    if let Some(kind) = kept_kind {
+        return kind;
+    }
+    match error {
+        Some(error) if gateway_transient_auth_refusal(error) => ResumeKind::GatewayAuth,
+        Some(error) if transient_resume(error) => ResumeKind::of(error),
+        Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
+        Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
+        _ => ResumeKind::Provider,
+    }
+}
+
 /// What is kept on disk for a run again after a passing fault, the
-/// `attempt`th in a row, from the end at `seq`: the count and end of runs
-/// again, and whatever else `kept` held (HC-R2's crash counters: crashes
-/// with no progress, the progress mark, the last crash and the total), so
-/// a passing fault never resets a crash budget.
-pub(super) fn transient_resume_kept(kept: Option<KeptResume>, attempt: u8, seq: u64) -> KeptResume {
-    KeptResume { count: attempt, seq, ..kept.unwrap_or_default() }
+/// `attempt`th in a row, from the end at `seq`, for `kind`: the count, end
+/// and kind of runs again, and whatever else `kept` held (HC-R2's crash
+/// counters: crashes with no progress, the progress mark, the last crash and
+/// the total), so a passing fault never resets a crash budget.
+pub(super) fn transient_resume_kept(kept: Option<KeptResume>, attempt: u8, seq: u64, kind: ResumeKind) -> KeptResume {
+    KeptResume { count: attempt, seq, kind: Some(kind), ..kept.unwrap_or_default() }
 }
 
 /// Whether a handoff's first turn failed for its native resume (NH-3,

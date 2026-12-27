@@ -324,6 +324,17 @@ pub struct KeptResume {
     pub rotations: u8,
     #[serde(default)]
     pub total_rotations: u8,
+    /// What it was last run again for, from the end at `seq`: a hub
+    /// restarted before that run began tells it so again. `None` after a
+    /// crash, where an earlier hub kept none, and for a kind this hub does
+    /// not know (one a newer hub kept), which loses nothing else here.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_resume_kind_lossy")]
+    pub(crate) kind: Option<crate::runner::ResumeKind>,
+}
+
+/// [`KeptResume::kind`], `None` for one that is no kind this hub knows.
+fn deserialize_resume_kind_lossy<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<crate::runner::ResumeKind>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(from)?.and_then(|kind| serde_json::from_value(kind).ok()))
 }
 
 /// A turn to take up again (HC-R2 C6): the record's turn (`turn`), a piece
@@ -12394,7 +12405,7 @@ mod tests {
         assert_eq!((view.ended_seq, view.outcome, view.ended_how), (3, Some(TurnOutcome::Interrupted), Some(TurnEnd::Cut)));
         assert_eq!((view.user_stopped_turn.clone(), view.pending_recovery.clone()), (None, None));
         let pending = PendingRecovery { turn: "turn-1".into(), seq: 1, at: 42, why: "its node could not be reached".into(), held: true, text: Some("Continue where you left off.".into()), ..Default::default() };
-        let kept = KeptResume { count: 0, seq: 3, crash_count: 2, progress_seq: 2, last_crash_at: 41, total_crashes: 5, rotations: 1, total_rotations: 4 };
+        let kept = KeptResume { count: 0, seq: 3, crash_count: 2, progress_seq: 2, last_crash_at: 41, total_crashes: 5, rotations: 1, total_rotations: 4, kind: Some(crate::runner::ResumeKind::LeaseRotated) };
         store.set_durable(&thread, Meta::UserStopped(Some("turn-0".into()))).await;
         store.set_durable(&thread, Meta::PendingRecovery(Some(Box::new(pending.clone())))).await;
         store.set_durable(&thread, Meta::Resumed(Some(kept))).await;
@@ -12417,8 +12428,14 @@ mod tests {
         assert_eq!(view.pending_recovery, None, "cleared for good");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
-        let old: KeptResume = serde_json::from_str(r#"{"count":2,"seq":9}"#).unwrap();
-        assert_eq!(old, KeptResume { count: 2, seq: 9, ..Default::default() });
+        // One an earlier hub kept, with no kind, and one a newer hub kept, of
+        // a kind this one does not know: the counts stand either way.
+        for json in [r#"{"count":2,"seq":9}"#, r#"{"count":2,"seq":9,"kind":null}"#, r#"{"count":2,"seq":9,"kind":"future_kind"}"#, r#"{"count":2,"seq":9,"kind":{"of":"future"}}"#] {
+            let old: KeptResume = serde_json::from_str(json).unwrap();
+            assert_eq!(old, KeptResume { count: 2, seq: 9, ..Default::default() }, "{json}");
+            assert!(!serde_json::to_string(&old).unwrap().contains("kind"), "none is left out");
+        }
+        assert!(serde_json::to_string(&kept).unwrap().contains(r#""kind":"lease_rotated""#));
     }
 
     /// HM-8b follow-up: a turn's end is read by its own end mark's piece,

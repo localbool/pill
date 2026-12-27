@@ -2227,10 +2227,10 @@ fn the_silence_run_again_prompt_is_one_of_the_hubs_own() {
     assert!(is_hub_carry_on(&hubs("again-1", SILENCE_AGAIN), &carry_ons_of(&config)));
 }
 
-/// Pill's own gateway relay or its sign-in away, or an Antigravity lease
-/// moved off, is told as that when its turn runs again, never blamed on its
-/// model's provider, and each prompt is one of the hub's own everywhere the
-/// others are.
+/// Pill's own gateway relay or its sign-in away, an Antigravity lease moved
+/// off or lapsed on its node, or an MCP server that failed to start, is told
+/// as that when its turn runs again, never blamed on its model's provider,
+/// and each prompt is one of the hub's own everywhere the others are.
 #[test]
 fn a_fault_of_pills_own_is_never_told_as_its_providers() {
     let config = crate::config::Config::at("/nowhere");
@@ -2240,6 +2240,8 @@ fn a_fault_of_pills_own_is_never_told_as_its_providers() {
         (ResumeKind::GatewayRelay, GATEWAY_RELAY_AGAIN, "Pill's gateway relay was briefly unavailable"),
         (ResumeKind::GatewayAuth, GATEWAY_AUTH_AGAIN, "Pill's gateway auth was briefly unavailable"),
         (ResumeKind::LeaseRotated, LEASE_ROTATED_AGAIN, "its node's Antigravity lease moved to another account"),
+        (ResumeKind::LeaseExpired, LEASE_EXPIRED_AGAIN, "its node's Antigravity lease lapsed before renewal"),
+        (ResumeKind::McpInit, MCP_INIT_AGAIN, "an MCP server failed to start"),
     ] {
         let text = run_again_words(kind, &config);
         assert_eq!(text, said, "{kind:?}");
@@ -2473,7 +2475,7 @@ fn pills_own_mcp_proxy_away_runs_the_turn_again() {
         // Pill's own `pill` too, which no engine leaves out.
         for server in ["better-stack", "pill"] {
             let said = error(server, cause);
-            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::Provider), "{said}");
+            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::McpInit), "{said}");
             assert!(!retryable(&said) && !signin_refused(&said) && !is_unplanned_crash(&said), "{said}");
             assert!(!outage_stop(&said) && !limit_stop(&said) && stop_kind_of(&said).is_none(), "{said}");
             assert!(crate::grant_broker::outcome_of(&said).is_none() && !crate::grant_broker::invalid_argument(&said), "{said}");
@@ -2806,15 +2808,15 @@ fn a_refused_history_reads_permanent_statuses_as_the_engine_does() {
 #[test]
 fn a_refused_history_beside_another_passing_cause_runs_again_as_that_cause() {
     const BELOW: &str = "messages.4: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01A";
-    for said in [
-        format!("502 Bad Gateway\n{BELOW}"),
-        format!("Internal server error\n{BELOW}"),
-        format!("stream error: unexpected EOF\n{BELOW}"),
-        format!("upstream connect error or disconnect/reset before headers.\n{BELOW}"),
-        format!("{MCP_EOF}\n{BELOW}"),
+    for (said, kind) in [
+        (format!("502 Bad Gateway\n{BELOW}"), ResumeKind::Provider),
+        (format!("Internal server error\n{BELOW}"), ResumeKind::Provider),
+        (format!("stream error: unexpected EOF\n{BELOW}"), ResumeKind::Provider),
+        (format!("upstream connect error or disconnect/reset before headers.\n{BELOW}"), ResumeKind::Provider),
+        (format!("{MCP_EOF}\n{BELOW}"), ResumeKind::McpInit),
     ] {
         assert!(transient_resume(&said), "runs again: {said}");
-        assert_eq!(ResumeKind::of(&said), ResumeKind::Provider, "waits as its other cause: {said}");
+        assert_eq!(ResumeKind::of(&said), kind, "waits as its other cause: {said}");
     }
     // Below a provider fault's own headline, it is watched as that outage too
     // (Review 2, m1); an MCP server's start never is.
@@ -4389,12 +4391,13 @@ fn a_reboot_stagger_keeps_a_run_agains_epoch() {
 #[test]
 fn a_run_again_after_a_passing_fault_keeps_the_crash_counters() {
     use crate::transcripts::KeptResume;
-    let crashed = KeptResume { count: 1, seq: 4, crash_count: 2, progress_seq: 3, last_crash_at: 1_800_000_000_000, total_crashes: 3, rotations: 1, total_rotations: 2 };
-    let kept = transient_resume_kept(Some(crashed), 2, 7);
+    let crashed = KeptResume { count: 1, seq: 4, crash_count: 2, progress_seq: 3, last_crash_at: 1_800_000_000_000, total_crashes: 3, rotations: 1, total_rotations: 2, kind: None };
+    let kept = transient_resume_kept(Some(crashed), 2, 7, ResumeKind::McpInit);
     assert_eq!((kept.count, kept.seq), (2, 7), "the run again's count and end");
     assert_eq!((kept.crash_count, kept.progress_seq, kept.last_crash_at, kept.total_crashes), (2, 3, 1_800_000_000_000, 3), "the crash counters kept");
     assert_eq!((kept.rotations, kept.total_rotations), (1, 2), "the rotations too");
-    assert_eq!(transient_resume_kept(None, 1, 7), KeptResume { count: 1, seq: 7, ..KeptResume::default() }, "none before: a fresh count");
+    assert_eq!(kept.kind, Some(ResumeKind::McpInit), "what it was run again for");
+    assert_eq!(transient_resume_kept(None, 1, 7, ResumeKind::Provider), KeptResume { count: 1, seq: 7, kind: Some(ResumeKind::Provider), ..KeptResume::default() }, "none before: a fresh count");
 }
 
 /// Only words that say the context was too long count as a handoff's
@@ -5541,8 +5544,9 @@ fn a_lease_waits_reason_is_one_safe_short_line_and_its_kind_is_named() {
 /// before renewal (HTTP 401).`, answered `401`) and newer ones (`… before
 /// renewal.`, answered `410`), as agy streams it: never a sign-in refused,
 /// never the account's `unauthorized`, never held as a limit, and the turn
-/// runs again on a fresh process as a provider's passing fault. Its lease is
-/// invalidated first on a failed end alone, never a stopped or cut one.
+/// runs again on a fresh process as that, no fault of its provider's. Its
+/// lease is invalidated first on a failed end alone, never a stopped or cut
+/// one.
 #[test]
 fn a_lease_lapsed_on_the_node_runs_again_and_is_never_the_accounts_refusal() {
     const LEGACY: &str = concat!(
@@ -5561,7 +5565,7 @@ fn a_lease_lapsed_on_the_node_runs_again_and_is_never_the_accounts_refusal() {
     for error in [LEGACY, GONE, BARE_LEGACY, BARE, shouted.as_str()] {
         assert!(crate::grant_broker::is_local_lease_expired(error), "{error}");
         assert!(!signin_refused(error), "no sign-in refused: {error}");
-        assert_eq!(transient_resume_kind(error), Some(ResumeKind::Provider), "runs again: {error}");
+        assert_eq!(transient_resume_kind(error), Some(ResumeKind::LeaseExpired), "runs again: {error}");
         assert!(transient_resume(error), "{error}");
         assert!(!retryable(error), "no limit held: {error}");
         assert_eq!(crate::grant_broker::outcome_of(error), None, "never the account's: {error}");
@@ -5634,7 +5638,75 @@ fn runs_again_off_rotated_out_leases_are_bounded_apart_from_other_faults() {
     assert_eq!(rotated_step(kept, 99, Some(true)), None, "spent in all");
     // The others' counts stand.
     let before = KeptResume { count: 2, seq: 4, crash_count: 1, progress_seq: 3, last_crash_at: 7, total_crashes: 2, ..Default::default() };
-    assert_eq!(rotated_step(Some(before), 8, Some(true)), Some(KeptResume { seq: 8, rotations: 1, total_rotations: 1, ..before }));
+    assert_eq!(rotated_step(Some(before), 8, Some(true)), Some(KeptResume { seq: 8, rotations: 1, total_rotations: 1, kind: Some(ResumeKind::LeaseRotated), ..before }));
+    // What an earlier end was run again for is not this one's.
+    let provider = KeptResume { kind: Some(ResumeKind::Provider), ..before };
+    assert_eq!(rotated_step(Some(provider), 8, None).and_then(|kept| kept.kind), Some(ResumeKind::LeaseRotated));
+}
+
+/// A run again whose carry-on a restart lost is told again as what it was
+/// kept as, whatever its end's words say now; one an earlier hub kept with no
+/// kind is read from them, in the order a turn's end is: a sign-in refused
+/// through Pill's gateway first, as it was when it was run again.
+#[test]
+fn a_run_again_lost_with_a_restart_is_told_as_the_kind_it_was_kept_as() {
+    const REFUSED: &str = "Authentication failed \u{2014} sign in to Claude again. Not logged in \u{b7} Please run /login";
+    const INVALID: &str = "Request contains an invalid argument.";
+    const LAPSED: &str = "Antigravity ended the turn on a provider error: \u{26a0} request failed (code 502): Antigravity leased token expired before renewal.";
+    const ROTATED: &str = "Antigravity ended the turn on a provider error: \u{26a0} request failed (code 502): Antigravity leased grant rotated on node.";
+    const MCP: &str = "Antigravity ended the turn on a provider error: The MCP server 'docs' failed to initialize: EOF";
+    const UNDECODED: &str = "Antigravity ended the turn on a provider error: The provided file is malformed or corrupted and could not be decoded.";
+    const BLOCKED: &str = "content_blocked: Antigravity ended the turn on a provider error: the reply was blocked";
+    for kind in [
+        ResumeKind::Provider,
+        ResumeKind::GatewayRelay,
+        ResumeKind::GatewayAuth,
+        ResumeKind::PoisonedHistory,
+        ResumeKind::FileDecode,
+        ResumeKind::ContentBlocked,
+        ResumeKind::LeaseRotated,
+        ResumeKind::LeaseExpired,
+        ResumeKind::McpInit,
+        ResumeKind::Silence,
+    ] {
+        for error in [None, Some(INVALID), Some(REFUSED), Some(LAPSED)] {
+            assert_eq!(reconcile_resume_kind(Some(kind), error), kind, "{error:?}");
+        }
+    }
+
+    // Both a gateway's refused sign-in and Pill's own relay away.
+    let both = format!("{REFUSED}\nthe hub's gateway could not be reached");
+    assert!(gateway_transient_auth_refusal(&both) && local_gateway_relay_fault(&both), "{both}");
+    assert_eq!(transient_resume_kind(&both), Some(ResumeKind::GatewayRelay), "its other reading");
+    for (error, kind) in [
+        (Some(both.as_str()), ResumeKind::GatewayAuth),
+        (Some(REFUSED), ResumeKind::GatewayAuth),
+        (Some("the hub's gateway could not be reached"), ResumeKind::GatewayRelay),
+        (Some(LAPSED), ResumeKind::LeaseExpired),
+        (Some(ROTATED), ResumeKind::LeaseRotated),
+        (Some(MCP), ResumeKind::McpInit),
+        (Some(UNDECODED), ResumeKind::FileDecode),
+        (Some(BLOCKED), ResumeKind::ContentBlocked),
+        (Some(INVALID), ResumeKind::Provider),
+        (Some("something else"), ResumeKind::Provider),
+        (None, ResumeKind::Provider),
+    ] {
+        assert_eq!(reconcile_resume_kind(None, error), kind, "{error:?}");
+    }
+}
+
+/// A crash run again from its own end forgets what an earlier end was run
+/// again for; one taken up through its own paths leaves that end, and what
+/// it was run again for, as they were.
+#[test]
+fn a_crash_never_carries_an_earlier_ends_kind() {
+    use crate::transcripts::KeptResume;
+    let limits = CrashLimits { in_a_row: 3, in_all: 9 };
+    let kept = KeptResume { count: 1, seq: 4, kind: Some(ResumeKind::LeaseRotated), ..Default::default() };
+    let CrashStep::Resume(marked) = crash_step(Some(kept), 9, None, limits, 7, true) else { panic!("taken up") };
+    assert_eq!((marked.count, marked.seq, marked.kind), (1, 9, None));
+    let CrashStep::Resume(beside) = crash_step(Some(kept), 9, None, limits, 7, false) else { panic!("taken up") };
+    assert_eq!((beside.count, beside.seq, beside.kind), (1, 4, Some(ResumeKind::LeaseRotated)));
 }
 
 /// #44174 Review 1 P2-3: the lease leased for a node back to a restarted
