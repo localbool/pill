@@ -12,7 +12,7 @@
 //   acc-timeout    its time ran out                    acc-closed     the page closed (a phone's or tablet's app)
 //   acc-in-use     1455 taken here, no machine         acc-web        a browser, and no machine that listens
 //   acc-off        a hub that does not offer it: as it was
-// PagerDuty's sheet (its address pinned to 51130; the four sign-in calls answered in the page):
+// PagerDuty's sheet (its loopback address, 51130, with no line straight to the hub; the four sign-in calls answered in the page):
 //   int-idle, int-listening, int-late, int-help, int-help-miss, int-finishing, int-refused, int-closed (a phone's or
 //   tablet's app), int-in-use, int-none (a browser), int-machine (a machine of the member's listens, by the hub's word: a
 //   desktop's alone), int-hub-help (a return to the hub), int-bounce-late, int-bounce-help (to the app's page), int-off

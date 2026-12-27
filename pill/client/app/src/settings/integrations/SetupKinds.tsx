@@ -19,15 +19,16 @@ import { PLACE_WORDS } from "../../kit/permission";
 import { qrSvg } from "../../qr";
 import { Ic } from "../../ui";
 import { asSentence } from "../../shell/refusals";
-import { hubSaidFeatures, hubTakesSignInCodes } from "../../sync";
+import { hubConnectsRedirects, hubHeard, hubSaidFeatures, hubTakesSignInCodes } from "../../sync";
 import { LRow, LRows } from "../DetailParts";
 import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
+import { APP_ORIGIN, OAUTH_BOUNCE_PATH, connectedBounceOrigin } from "./oauthBounce";
 import { NOT_APPROVED, couldNotFinish, membersApp, pasteMissWords, remoteFinishWords, remoteStartWords } from "./remoteWords";
 import { Inputs, SettingUp, SlowSetup, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
@@ -39,6 +40,7 @@ import { sameSources } from "./profileImport";
 import type { ImportSource } from "./profileImport";
 import type { Act, FlowPhase, Setup } from "./SetupSheet";
 import type { Entry, RawWay, SetupStepItem } from "./types";
+import type { ConnectedBy, ConnectedRoute } from "./catalog";
 import { hasFeature } from "../../features";
 import { getPlatform } from "../../platform";
 import { NotWorking, PasteHelp, helpTitle } from "../CaptureStatus";
@@ -161,20 +163,45 @@ function Address(props: { text: string }): JSX.Element {
   );
 }
 
-/** A value the member puts into the vendor's page, whole however narrow the sheet, with its Copy at the end. */
-function CopyRow(props: { value: string; label: string; say: (words: string) => void }): JSX.Element {
+/** An address up to its host's own slash, and its path; one with no path, or that is none, whole. */
+export const addressHalves = (text: string): [string, string] => {
+  const m = /^([a-z][a-z\d+.-]*:\/\/[^/]+\/)(.+)$/i.exec(text);
+  return m ? [m[1]!, m[2]!] : [text, ""];
+};
+
+/**
+ * A value the member puts into the vendor's page, whole however narrow the sheet, with its Copy at the end. An address
+ * that takes two lines breaks after its host, as it is read against the vendor's page. `held`: which value it is, is not
+ * known yet: the row keeps its room, and shows none.
+ */
+function CopyRow(props: { value: string; label: string; say: (words: string) => void; held?: boolean }): JSX.Element {
   return (
-    <div class="um-int-copy-row">
+    <div class="um-int-copy-row" data-held={props.held ? "" : undefined} aria-busy={props.held ? "true" : undefined}>
       <code dir="ltr">
-        <Address text={props.value} />
+        <Address text={addressHalves(props.value)[0]} />
+        <Show when={addressHalves(props.value)[1]}>
+          {(path) => (
+            <span class="um-int-addr-p">
+              <Address text={path()} />
+            </span>
+          )}
+        </Show>
       </code>
       <CopyButton text={() => props.value} label={props.label} say={props.say} />
     </div>
   );
 }
 
+/** A row for each address an older hub may send, which does not say which (`redirectsUnsaid`). */
+const unsaidRows = (uris: () => readonly string[], say: (words: string) => void): JSX.Element => (
+  <For each={uris()}>{(uri) => <CopyRow value={uri} label={uris().length === 1 ? "Copy redirect URI" : `Copy redirect URI ${uri}`} say={say} />}</For>
+);
+
 /** A step's `copy` where the value is the redirect address the hub sends for this sign-in: filled in as it is drawn. */
 const REDIRECT = "{redirect_uri}";
+
+/** A page that makes the member's app with that address on it (Slack's manifest, carried in the link): put in as it is opened. */
+const carrying = (url: string | undefined, redirect: string | undefined): string | undefined => (redirect ? url?.replaceAll(encodeURIComponent(REDIRECT), encodeURIComponent(redirect)) : url);
 
 /** The pages a way's inputs are made on. */
 const pagesOf = (w: RawWay): string[] => [...(w.fields ?? []), ...(w.secrets ?? [])].flatMap((d) => (d.create_url ? [d.create_url] : []));
@@ -199,14 +226,16 @@ const guideOf = (x: Setup): readonly SetupStepItem[] => {
 /**
  * What the member does at the vendor before signing in, numbered: the manifest's `setup_steps`, each holding what it
  * asks for, the value to paste there and the page to open. Read and done in one place, with only the fields after it.
- * A step whose words end with its value (for whoever reads the manifest alone) says it once here, in its row.
+ * A step whose words end with its value (for whoever reads the manifest alone) says it once here, in its row. `held`: the
+ * redirect address is not settled yet, so its row shows none, and a page that carries it does not open. `unsaid`: the
+ * addresses it may be, where the hub does not say which (`redirectsUnsaid`).
  */
-function SetupGuide(props: { x: Setup; redirects?: readonly string[] }): JSX.Element {
+function SetupGuide(props: { x: Setup; redirect?: string; held?: boolean; unsaid?: readonly string[] }): JSX.Element {
   const x = props.x;
-  const values = (s: SetupStepItem): readonly string[] => (s.copy === REDIRECT ? (props.redirects ?? []) : s.copy ? [s.copy] : []);
+  const value = (s: SetupStepItem): string | undefined => (s.copy === REDIRECT ? props.redirect : s.copy);
   const words = (s: SetupStepItem): string => {
-    const end = values(s).find((v) => s.text.endsWith(v));
-    return end ? s.text.slice(0, -end.length).trimEnd() : s.text;
+    const end = value(s);
+    return end && s.text.endsWith(end) ? s.text.slice(0, -end.length).trimEnd() : s.text;
   };
   return (
     <ol class="um-int-steps um-int-guide">
@@ -215,13 +244,15 @@ function SetupGuide(props: { x: Setup; redirects?: readonly string[] }): JSX.Ele
           <li>
             <div>
               <span>{words(s)}</span>
-              <For each={values(s)}>{(v) => <CopyRow value={v} label={s.copy === REDIRECT ? "Copy redirect URI" : `Copy ${v}`} say={x.say} />}</For>
+              <Show when={value(s)} fallback={<Show when={s.copy === REDIRECT}>{unsaidRows(() => props.unsaid ?? [], x.say)}</Show>}>
+                {(v) => <CopyRow value={v()} label={s.copy === REDIRECT ? "Copy redirect URI" : `Copy ${v()}`} say={x.say} held={props.held && s.copy === REDIRECT} />}
+              </Show>
               <Show
-                when={fillUrl(s.url, x.values(), selectVars(x.way, x.values()))}
+                when={fillUrl(carrying(s.url, props.redirect), x.values(), selectVars(x.way, x.values()))}
                 fallback={<Show when={waitsOn(s.url, x.way.fields ?? [], x.values())}>{(says) => <p class="um-int-say">{says()}</p>}</Show>}
               >
                 {(href) => (
-                  <a class="um-int-link" href={href()} target="_blank" rel="noopener noreferrer">
+                  <a class="um-int-link" href={props.held && s.url?.includes(encodeURIComponent(REDIRECT)) ? undefined : href()} target="_blank" rel="noopener noreferrer">
                     <span dir="ltr">
                       <Address text={readsAs(href()).slice(0, -1)} />
                       {/* The mark is held to the address's last letter: never on a line of its own. */}
@@ -263,12 +294,13 @@ const wasConnected = (x: Setup): boolean => !!x.again?.health_last_ok_at;
 
 /**
  * Whether a page makes the member's app with nothing left to register on it: a Desktop client, which takes any loopback
- * address (Google's), or an app pre-filled with the address pinned (Slack's manifest, carried in the link).
+ * address (Google's), or an app pre-filled with it (Slack's manifest, carried in the link: `REDIRECT`, or one pinned).
  */
 const readyMade = (url: string, redirect: string | undefined): boolean => {
   if (/[?&]clientType=desktop(?:&|$)/.test(url)) return true;
   try {
-    return !!redirect && decodeURIComponent(url).includes(redirect);
+    const page = decodeURIComponent(url);
+    return page.includes(REDIRECT) || (!!redirect && page.includes(redirect));
   } catch {
     return false;
   }
@@ -1299,13 +1331,67 @@ interface Catching {
 }
 
 /**
- * The loopback port a hosted sign-in or a program's own comes back to, as far as the sheet can tell before it starts:
- * the one its manifest pins, else the one an address is pasted back from (`any`: the hub moves it where the vendor's
- * client may be sent to another). None where the hub takes the return itself, or a port the hub lets no caller name.
+ * How a way's sign-in comes back, by how this screen is connected: a program's own, or a hosted server's through a client
+ * the member made. None for a hosted server's any other (one the hub registers, or an address its manifest pins), nor on
+ * an older hub for one whose manifest names no address: that hub does not say which it will send.
  */
-export function listenAt(way: RawWay, cli: boolean, hubOrigin: string | undefined): { host: "127.0.0.1" | "localhost"; port: number; any?: boolean } | null {
+export function routeOf(way: RawWay, cli: boolean, by: ConnectedBy): ConnectedRoute | null {
+  if (cli) return brokered(way) ? null : cliRoute(way, by, REMOTE_MCP_CALLBACK_PATH);
+  const spec = way.remote_mcp_oauth;
+  if (by.older && !spec?.fallback_redirect_uri) return null;
+  return spec?.client_id && !spec.redirect_uri ? connectedRoute(by, spec.fallback_redirect_uri, REMOTE_MCP_CALLBACK_PATH) : null;
+}
+
+/**
+ * `read`, kept while the hub is not `heard`: what it last gave when it was, or gives now where it never was. `since`: put
+ * right by what changed on this device meanwhile.
+ */
+export function lastHeard<T>(heard: () => boolean, read: () => T, since: (was: T) => T): () => T {
+  let last: { was: T } | undefined;
+  return () => {
+    if (heard() || !last) last = { was: read() };
+    return since(last.was);
+  };
+}
+
+/**
+ * The addresses the member's own client may be sent back to on an older hub, for a hosted server whose manifest names
+ * none (a plugin of their own): that hub does not say which it will send, so each is to be allowed. Its own callback, on a
+ * line straight to it, and the loopback address pasted back. None anywhere else (`routeOf`, or the address pinned).
+ */
+export function redirectsUnsaid(way: RawWay, cli: boolean, by: ConnectedBy): string[] {
+  const spec = way.remote_mcp_oauth;
+  if (cli || !by.older || !spec?.client_id || spec.redirect_uri || spec.fallback_redirect_uri) return [];
+  const pages = pagesOf(way);
+  if (!pages.length || pages.some((u) => readyMade(u, undefined))) return [];
+  return [...(by.hub ? [`${by.hub}${REMOTE_MCP_CALLBACK_PATH}`] : []), REMOTE_MCP_PASTE_REDIRECT];
+}
+
+/**
+ * The redirect address a sheet shows by itself, under the fields (`Redirects`, which says when), for a sign-in that comes
+ * back by `route`: `made`, the profile has signed in before; `hasGuide`, its way has steps; `moved`, the address changed as
+ * they signed in.
+ */
+export function redirectShown(way: RawWay, cli: boolean, route: ConnectedRoute | null, at: { made: boolean; hasGuide: boolean; moved: boolean }): string | undefined {
+  const pages = pagesOf(way);
+  if (route && at.moved) return route.uri;
+  // A Desktop client takes any loopback address as it is: Google's page has no field to put one in (`readyMade`).
+  if (route) return (cli || pages.length) && !(pages.some((u) => readyMade(u, undefined)) && (cli || !at.made)) ? route.uri : undefined;
   const pinned = cli ? undefined : way.remote_mcp_oauth?.redirect_uri;
-  const to = pinned ?? (cli ? cliRedirect(way, hubOrigin, REMOTE_MCP_CALLBACK_PATH) : hubOrigin ? "" : REMOTE_MCP_PASTE_REDIRECT);
+  if (!pinned || (at.made && at.hasGuide)) return undefined;
+  return way.remote_mcp_oauth?.client_id && pages.length && !pages.some((u) => readyMade(u, pinned)) ? pinned : undefined;
+}
+
+/**
+ * The loopback port a hosted sign-in or a program's own comes back to, as far as the sheet can tell before it starts:
+ * the one its manifest names, else the one an address is pasted back from (`any`: the hub moves it where the vendor's
+ * client may be sent to another). None where the hub or the app's own page takes the return, or a port the hub lets no
+ * caller name.
+ */
+export function listenAt(way: RawWay, cli: boolean, by: ConnectedBy): { host: "127.0.0.1" | "localhost"; port: number; any?: boolean } | null {
+  const route = routeOf(way, cli, by);
+  const pinned = (cli ? undefined : way.remote_mcp_oauth?.redirect_uri) ?? (route?.mode === "paste" && route.uri !== REMOTE_MCP_PASTE_REDIRECT ? route.uri : undefined);
+  const to = pinned ?? (route ? (route.mode === "paste" ? route.uri : "") : by.hub ? "" : REMOTE_MCP_PASTE_REDIRECT);
   const m = /^http:\/\/(127\.0\.0\.1|localhost):(\d{4,5})(?:\/|$)/.exec(to);
   if (!m || Number(m[2]) < 1024 || to.endsWith(REMOTE_MCP_CALLBACK_PATH)) return null;
   return { host: m[1] as "127.0.0.1" | "localhost", port: Number(m[2]), ...(pinned ? {} : { any: true }) };
@@ -1367,6 +1453,24 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
    */
   const auto = createMemo(() => captureOffered() === true);
   const [catching, setCatching] = createSignal<Catching | null>(null, { ownedWrite: true });
+  /**
+   * The app can open a sign-in's page itself and take its return by the page's own link (a phone's `oauthLink`); null until
+   * it has said whether it can.
+   */
+  const link = getPlatform().oauthLink;
+  const [linked, setLinked] = createSignal<boolean | null>(link ? null : false, { ownedWrite: true });
+  const linkSaid: Promise<unknown> = link ? link.ready().then(setLinked, () => setLinked(false)) : Promise.resolve();
+  /** That page could not be opened, so the address is this device's loopback now, not the one the member registered. */
+  const [moved, setMoved] = createSignal(false, { ownedWrite: true });
+  /** The page this app opened so was closed with no return. */
+  const [shut, setShut] = createSignal(false, { ownedWrite: true });
+  /**
+   * How this screen is connected, which the hub picks the address by. While the line is dialled again it is as it last was:
+   * the address the member is copying never turns to another for a moment, nor does one sent then.
+   */
+  const by = lastHeard(hubHeard, (): ConnectedBy => ({ hub: hubCallbackOrigin(), bounce: connectedBounceOrigin(linked() !== false), ...(hubConnectsRedirects() ? {} : { older: true }) }), (was) => (link && linked() === false ? { ...was, bounce: undefined } : was));
+  /** The address goes by what the app has not said yet: none is shown, or put in a link, until it has. */
+  const held = (): boolean => linked() === null && routeOf(x.way, cli, by())?.mode === "bounce";
   /** Its return is taken, by whichever way it came: only the end of it is waited on. */
   const [landed, setLanded] = createSignal(false, { ownedWrite: true });
   const note = (more: Partial<Catching>) => void setCatching((was) => was && { ...was, ...more });
@@ -1377,6 +1481,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     if (!s) return captureStands({ own: "starting" });
     const c = catching();
     if (c) return captureStands({ ...c, port: c.at.port, elsewhere: browsesElsewhere() });
+    if (shut()) return captureStands({ own: "cancelled" });
     // Come back to the hub itself or to the app's own page, it is waited on as one listened for; to a fixed address that
     // nothing here can listen on, it is pasted.
     return captureStands({ own: s.callback_mode === "paste" ? "unavailable" : "listening" });
@@ -1494,6 +1599,24 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     boundStarting();
     return pageIsUp(await catcher.started) && getPlatform().oauthCaptureOpens === true;
   };
+  /** The vendor's page over the app, where its return is the app's own page's link: true, for this app opens it itself. */
+  const linkHere = (w: RemoteMcpOauthWait, s: RemoteMcpOauthStarted): boolean => {
+    const link = getPlatform().oauthLink;
+    if (s.callback_mode !== "bounce" || !linked() || !link) return false;
+    setShut(false);
+    void link.open(s.authorize_url).then((end) => {
+      if (flow !== w) return;
+      if (end.status === "caught") return void handOver(w, `${APP_ORIGIN}${OAUTH_BOUNCE_PATH}?${end.query}`);
+      if (end.status === "cancelled") return void (setShut(true), clock.now());
+      // It could not be opened so: the next try comes back to this device's loopback, and the sheet says that address.
+      setLinked(false);
+      setMoved(true);
+      drop();
+      x.to("failed", `${who}'s page could not be opened here. Add the redirect URI below to your app, then try again.`);
+      takeBack();
+    });
+    return true;
+  };
   /** The vendor's page once more: over the app, listening afresh, where the device opens it itself. */
   let opening = false;
   const openAgain = async () => {
@@ -1509,6 +1632,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const openOnce = async () => {
     const [s, c, w] = [started(), catching(), flow];
     pageOpened();
+    if (s && w && linkHere(w, s)) return;
     if (s && c && w && getPlatform().oauthCaptureOpens === true) {
       const was = catcher;
       catcher = undefined;
@@ -1586,6 +1710,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setSending(false);
       setTesting(false);
       setCatching(null);
+      setShut(false);
       setLanded(false);
       setLate(false);
       setOpened(false);
@@ -1622,7 +1747,12 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       let redirectPort: number | undefined;
       /** Why this device is not to listen: its port is taken here, or it has no catcher. Never asked of it twice. */
       let without: OwnWord | undefined;
-      const wants = auto() ? listenAt(x.way, cli, hubCallbackOrigin()) : null;
+      if (linked() === null) {
+        await linkSaid;
+        if (!x.live(gen)) return;
+      }
+      const at = by();
+      const wants = auto() ? listenAt(x.way, cli, at) : null;
       if (wants) {
         await freed;
         const found = await portFor(getPlatform(), wants);
@@ -1633,7 +1763,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       // The one copy goes into the start, and is let go here before the hub has answered.
       const startSecrets = secrets ?? {};
       secrets = undefined;
-      const sent = remoteMcpOauthStart({ integration: x.entry.id, profile: made.id, provider: x.provider || undefined, fields, secrets: startSecrets, tier: x.level(), origin: hubCallbackOrigin(), redirectPort });
+      const sent = remoteMcpOauthStart({ integration: x.entry.id, profile: made.id, provider: x.provider || undefined, fields, secrets: startSecrets, tier: x.level(), origin: at.hub, redirectPort, ...(routeOf(x.way, cli, at) ? { own: { bounce: at.bounce } } : {}) });
       const a = await sent;
       if (!x.live(gen)) return void (a.ok && remoteMcpOauthCancel(a.output.flow_id));
       if (!a.ok) {
@@ -1641,8 +1771,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         return takeBack();
       }
       const s = a.output;
-      const at = auto() && s.callback_mode === "paste" ? loopbackOf(s.authorize_url, s.redirect_uri) : null;
-      if (at) setCatching({ at, own: without });
+      const loop = auto() && s.callback_mode === "paste" ? loopbackOf(s.authorize_url, s.redirect_uri) : null;
+      if (loop) setCatching({ at: loop, own: without });
       // Read before the page is tried, which uses the press up. Tried either way: a browser told to allow Pill's pages,
       // or the Android app, opens it with no press.
       const heldBack = !auto() && !opensUnpressed();
@@ -1652,9 +1782,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const w: RemoteMcpOauthWait = waitRemoteMcpOauth(s.flow_id, undefined, s.expires_in_secs, (hub) => hearHub(w, hub, true));
       flow = w;
       unlisten = onRemoteMcpCallback(w.poke);
-      if (at) unlisten = both(unlisten, onFlowCapture(s.flow_id, (said) => hearHub(w, said.state, false)));
+      if (loop) unlisten = both(unlisten, onFlowCapture(s.flow_id, (said) => hearHub(w, said.state, false)));
       // Listening, or known not to be, before the page opens.
-      const up = !!at && !without && (await catchHere(w, at, s));
+      const up = linkHere(w, s) || (!!loop && !without && (await catchHere(w, loop, s)));
       if (!x.live(gen)) return;
       if (heldBack) watchOpening(() => x.live(gen));
       if (!up) openOut(s.authorize_url);
@@ -1771,7 +1901,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   /** The steps, then the address where none of them holds it. */
   const guide = () => (
     <>
-      <SetupGuide x={x} redirects={redirects()} />
+      <SetupGuide x={x} redirect={routeOf(x.way, cli, by())?.uri ?? redirect()} held={held()} unsaid={unsaid()} />
       <Show when={!stepsOf(x.entry, x.way).some((s) => s.copy === REDIRECT)}>
         <Redirects />
       </Show>
@@ -1787,38 +1917,40 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     return d ? noun(d.label ?? d.name) : "";
   };
   /**
-   * Where the client the member makes must let the vendor send them back: the address the manifest pins, which is the
-   * one the hub sends; else the hub's own callback on a line straight to it, and the loopback address pasted back from
-   * anywhere else. None where the member makes no client (the hub registers its own, or the vendor hands its one out:
-   * Personio, ShipHero): there is nowhere to put it. Nor where the page makes the app with nothing left to register
-   * (`readyMade`), or the app is made already with the address pinned on it. One the hub works out (Zoho Cliq, Email)
-   * changes with the screen the member signs in from, so it is shown each time.
+   * Where the client the member makes must let the vendor send them back: the one address the hub sends, which the
+   * manifest pins, or which goes by how this screen is connected (`routeOf`). None where the member makes no client (the
+   * hub registers its own, or the vendor hands its one out: Personio, ShipHero): there is nowhere to put it. Nor where the page makes the app with nothing left to register
+   * (`readyMade`), or the app is made already with the address pinned on it. One that goes by the screen the member signs
+   * in from is shown each time, an app made ready with another's included; so is one that changed as they
+   * signed in (`moved`), which their app does not have yet.
    */
-  const redirects = (): string[] => {
-    if (made && hasGuide && !cli && !!x.way.remote_mcp_oauth?.redirect_uri) return [];
-    // A Desktop client takes any loopback address as it is: Google's page has no field to put one in (`readyMade`).
-    if (cli && pagesOf(x.way).some((u) => readyMade(u, undefined))) return [];
-    // A program's own sign-in: the one address the hub sends (`oauth_pkce::redirect_for`), never one it does not.
-    if (cli) return brokered(x.way) ? [] : [cliRedirect(x.way, hubCallbackOrigin(), REMOTE_MCP_CALLBACK_PATH)];
-    const spec = x.way.remote_mcp_oauth;
-    const pages = pagesOf(x.way);
-    if (!spec?.client_id || !pages.length || pages.some((u) => readyMade(u, spec.redirect_uri))) return [];
-    if (spec.redirect_uri) return [spec.redirect_uri];
-    const hub = hubCallbackOrigin();
-    return [...(hub ? [`${hub}${REMOTE_MCP_CALLBACK_PATH}`] : []), REMOTE_MCP_PASTE_REDIRECT];
-  };
-  const Redirects = () => (
-    <Show when={redirects().length}>
+  const redirect = (): string | undefined => redirectShown(x.way, cli, routeOf(x.way, cli, by()), { made, hasGuide, moved: moved() });
+  const unsaid = (): string[] => redirectsUnsaid(x.way, cli, by());
+  const Unsaid = () => (
+    <Show when={unsaid().length}>
       <div class="um-int-f" data-k="redirect">
-        <span class="um-int-k">{redirects().length === 1 ? "Redirect URI" : "Redirect URIs"}</span>
-        <For each={redirects()}>{(r) => <CopyRow value={r} label={redirects().length === 1 ? "Copy redirect URI" : `Copy redirect URI ${r}`} say={x.say} />}</For>
-        <Show when={redirects().length > 1}>
+        <span class="um-int-k">{unsaid().length === 1 ? "Redirect URI" : "Redirect URIs"}</span>
+        {unsaidRows(unsaid, x.say)}
+        <Show when={unsaid().length > 1}>
           <p class="u-field-h">Allow each in your app's settings.</p>
         </Show>
         <Show when={made && hasGuide}>
           <p class="u-field-h">Add it to your app if it is not listed there.</p>
         </Show>
       </div>
+    </Show>
+  );
+  const Redirects = () => (
+    <Show when={redirect()} fallback={<Unsaid />}>
+      {(uri) => (
+        <div class="um-int-f" data-k="redirect">
+          <span class="um-int-k">Redirect URI</span>
+          <CopyRow value={uri()} label="Copy redirect URI" say={x.say} held={held()} />
+          <Show when={made && hasGuide}>
+            <p class="u-field-h">Add it to your app if it is not listed there.</p>
+          </Show>
+        </div>
+      )}
     </Show>
   );
   x.use({

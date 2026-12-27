@@ -339,6 +339,9 @@ export interface OtaState {
   rolledBackFrom: string | null;
 }
 
+/** How a sign-in the app opened by its page's link ended (`PlatformBridge.oauthLink`). `query`: as the browser sent it, with no `?`. */
+export type OauthLinkEnd = { status: "caught"; query: string } | { status: "cancelled" } | { status: "error" };
+
 /** What the screens ask of the device. Every method resolves (never rejects) with a plain "no" where unsupported. */
 export interface PlatformBridge {
   readonly kind: PlatformKind;
@@ -490,6 +493,15 @@ export interface PlatformBridge {
   /** Stops it; its port is free once this resolves. False for one that ended already. */
   oauthCaptureCancel(id: string): Promise<{ cancelled: boolean }>;
   onOauthCapture(listener: (event: OauthCaptureEvent) => void): Unlisten;
+  /**
+   * A sign-in that comes back to the app's own page, `https://app.pill.link/oauth/callback`, whose link this app takes
+   * itself (the iOS and Android apps that can): its page opened over the app, its return never a page in the browser.
+   * `ready`: whether the system gives this app that link (iOS 17.4; Android, once it has verified it). `open` ends once.
+   */
+  oauthLink?: {
+    ready(): Promise<boolean>;
+    open(authorizeUrl: string): Promise<OauthLinkEnd>;
+  };
 
   /**
    * The Home Screen and Lock Screen widgets (iOS and Android): the snapshot they draw (`platform/widgetSnapshot.ts`),

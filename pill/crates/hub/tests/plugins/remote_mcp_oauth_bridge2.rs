@@ -1378,6 +1378,8 @@ struct Tenants {
     /// A key of a document and the address it names instead: `issuer` is the
     /// protected resource's sign-in server.
     bent: Mutex<Option<(&'static str, String)>>,
+    /// Whether it says it names itself in each return (RFC 9207).
+    names_iss: std::sync::atomic::AtomicBool,
 }
 
 impl Tenants {
@@ -1417,7 +1419,8 @@ impl Tenants {
                     "revocation_endpoint": named("revocation_endpoint", format!("{origin}/token.php?request=revoke")),
                     "registration_endpoint": named("registration_endpoint", format!("{origin}/register")),
                     "token_endpoint_auth_methods_supported": ["client_secret_post"],
-                    "code_challenge_methods_supported": ["S256"]
+                    "code_challenge_methods_supported": ["S256"],
+                    "authorization_response_iss_parameter_supported": self.names_iss.load(Ordering::SeqCst)
                 }),
                 &[],
             ),
@@ -1761,6 +1764,195 @@ async fn attio_resource_origin_audience_is_taken_from_start_to_renewal() {
     run_out();
     assert_eq!(mcp.fresh_sign_in(&key, &[ATTIO_MCP], "attio", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
     assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()));
+}
+
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a client the member made is sent the one
+/// address the sheet showed them, by how their screen is connected: the hub's
+/// own callback on a public name; the app's own page where that name is one no
+/// vendor takes (`https://hub.tail`), or there is none; else its manifest's
+/// loopback address. The page's return is finished whole, `iss` with it, and
+/// refused without it where the server says it names itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_own_client_comes_back_by_the_route_its_screen_is_connected_by() {
+    use pill_hub::{Config, Hub, ManualClock};
+    const SECRET: &str = "the-apps-secret-0123456789";
+    const LOOPBACK: &str = "http://localhost:51134/callback";
+    const PAGE: &str = "https://app.pill.link/oauth/callback";
+    const APP: &str = "https://app.pill.link";
+    for offered in [true, false] {
+        let scratch = Scratch::new(if offered { "bridge2-routes" } else { "bridge2-routes-off" });
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        config.features_override = offered.then(|| "oauth_loopback_capture".to_owned());
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let vendor = Arc::new(Tenants::default());
+        vendor.names_iss.store(true, Ordering::SeqCst);
+        hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        member.created("integration.connect", json!({ "integration_id": "bamboohr" }));
+        let work = member.created("integration.profile_add", json!({ "integration_id": "bamboohr", "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": { "subdomain": "acme", "client_id": "the-app" } }));
+        let key = token_key("bamboohr", Some(&work));
+        let mut start = |more: Value| {
+            let mut args = json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": SECRET }, "connected_redirect": true });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let started = member.done("integration.remote_mcp_oauth_start", args)["output"].clone();
+            let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+            assert_eq!(started["redirect_uri"].as_str(), Some(param(&authorize, "redirect_uri").as_str()), "shown as it is sent");
+            (started["callback_mode"].as_str().unwrap().to_owned(), param(&authorize, "redirect_uri"), started["flow_id"].clone(), param(&authorize, "state"))
+        };
+        let page = if offered { ("bounce", PAGE) } else { ("paste", LOOPBACK) };
+        for (what, more, (mode, uri)) in [
+            ("a public name", json!({ "callback_origin": "https://hub.example.com", "bounce_origin": APP }), ("hub", "https://hub.example.com/oauth/remote-mcp/callback")),
+            ("a tailnet's public name", json!({ "callback_origin": "https://studio.fox-bear.ts.net" }), ("hub", "https://studio.fox-bear.ts.net/oauth/remote-mcp/callback")),
+            ("this machine", json!({ "callback_origin": "http://127.0.0.1:8790" }), ("hub", "http://localhost:8790/oauth/remote-mcp/callback")),
+            ("a private name", json!({ "callback_origin": "https://hub.tail", "bounce_origin": APP }), page),
+            ("no line of its own", json!({ "bounce_origin": APP }), page),
+            ("a private name, and no page to come back to", json!({ "callback_origin": "https://hub.tail" }), ("paste", LOOPBACK)),
+            ("another's page", json!({ "bounce_origin": "https://evil.example.com" }), ("paste", LOOPBACK)),
+            ("nothing said", json!({}), ("paste", LOOPBACK)),
+        ] {
+            let (said, sent, ..) = start(more);
+            assert_eq!((said.as_str(), sent.as_str()), (mode, uri), "{what}, offered: {offered}");
+        }
+        if !offered {
+            continue;
+        }
+        // The page's return, as the browser sent it: without `iss` refused,
+        // and with it finished, traded for the very address it was sent.
+        let (.., flow, state) = start(json!({ "callback_origin": "https://hub.tail", "bounce_origin": APP }));
+        let refused = member.cmd("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PAGE}?code=code-one&state={state}") })).unwrap_err().to_string();
+        assert!(!refused.contains("code-one") && !refused.contains(&state), "{refused}");
+        assert_eq!(kept(&hub, &key), None, "{refused}");
+        let mut args = json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": SECRET }, "bounce_origin": APP, "connected_redirect": true });
+        let started = member.done("integration.remote_mcp_oauth_start", args.take())["output"].clone();
+        let state = param(started["authorize_url"].as_str().unwrap(), "state");
+        let done = member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("{PAGE}?code=code%2Ftwo&state={state}&iss=https%3A%2F%2Facme.bamboohr.com") }))["output"].clone();
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(kept(&hub, &key).as_deref(), Some("at-acme.bamboohr.com"));
+        let traded = vendor.sent_to("acme.bamboohr.com").into_iter().rfind(|sent| sent.contains("grant_type=authorization_code")).unwrap();
+        assert!(traded.contains("code=code%2Ftwo") && traded.contains("redirect_uri=https%3A%2F%2Fapp.pill.link%2Foauth%2Fcallback"), "{traded}");
+    }
+}
+
+/// A vendor for any hosted server: whichever address is asked for its tools
+/// signs in at its own origin.
+#[derive(Default)]
+struct AnyVendor(Mutex<std::collections::BTreeMap<String, String>>);
+
+impl Transport for AnyVendor {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let rest = request.url.strip_prefix("https://").unwrap_or_default();
+        let origin = format!("https://{}", &rest[..rest.find('/').unwrap_or(rest.len())]);
+        Ok(match (request.method, &request.url[origin.len()..]) {
+            ("GET", "/.well-known/oauth-protected-resource") => Vendor::json(200, json!({ "resource": self.0.lock().unwrap().get(&origin), "authorization_servers": [origin] }), &[]),
+            ("GET", "/.well-known/oauth-authorization-server") => Vendor::json(
+                200,
+                json!({
+                    "issuer": origin,
+                    "authorization_endpoint": format!("{origin}/authorize"),
+                    "token_endpoint": format!("{origin}/token"),
+                    "response_types_supported": ["code"],
+                    "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"],
+                    "code_challenge_methods_supported": ["S256"]
+                }),
+                &[],
+            ),
+            ("POST", _) => {
+                self.0.lock().unwrap().insert(origin.clone(), request.url.clone());
+                HttpResponse { status: 401, headers: vec![("www-authenticate".into(), format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource\""))], body: Vec::new() }
+            }
+            _ => HttpResponse { status: 404, ..HttpResponse::default() },
+        })
+    }
+}
+
+/// Review 1 P1-1: an app from before a member's own client came back by how
+/// the screen is connected says nothing of it, on an updated hub. For each of
+/// the nine it is served the one address it shows, in Slack's link too, and
+/// its sign-in is sent that very address by every route. An app that says it
+/// shows the address is sent the route's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_from_before_is_sent_the_address_it_shows_for_every_members_own_client() {
+    use pill_hub::{Config, Hub, ManualClock};
+    const NINE: [(&str, &str); 9] = [
+        ("asana", "http://localhost:51137/callback"),
+        ("bamboohr", "http://localhost:51134/callback"),
+        ("box", "http://localhost:51135/callback"),
+        ("front", "http://localhost:51134/callback"),
+        ("hubspot", "http://localhost:51129/callback"),
+        ("pagerduty", "http://localhost:51130/callback"),
+        ("slack", "http://localhost:51125/callback"),
+        ("xero", "http://localhost:51122/"),
+        ("zoom", "http://127.0.0.1:51138/callback"),
+    ];
+    const APP: &str = "https://app.pill.link";
+    let scratch = Scratch::new("bridge2-older-app");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    config.features_override = Some("oauth_loopback_capture".to_owned());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    hub.way.remote_mcp_oauth_flows().set_transport(Arc::new(AnyVendor::default()));
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let mut catalog = |args: Value| member.try_get("read", json!({ "name": "integration.catalog", "args": args })).unwrap()["entries"].as_array().unwrap().clone();
+    let (before, now) = (catalog(json!({ "draws": ["telegram_auth"] })), catalog(json!({ "draws": ["telegram_auth", "connected_redirect"] })));
+    let entry = |all: &[Value], id: &str| all.iter().find(|entry| entry["id"] == id).unwrap_or_else(|| panic!("{id} is listed")).clone();
+    assert!(!before.iter().any(|entry| entry["auth"]["remote_mcp_oauth"]["fallback_redirect_uri"].is_string()), "none is served with an address no older app reads");
+    let listed: Vec<&str> = now.iter().filter(|entry| entry["auth"]["remote_mcp_oauth"]["fallback_redirect_uri"].is_string()).filter_map(|entry| entry["id"].as_str()).collect();
+    assert_eq!(listed, NINE.map(|(id, _)| id), "every one of them is tried here");
+    for (id, uri) in NINE {
+        let shown = entry(&before, id);
+        assert_eq!(shown["auth"]["remote_mcp_oauth"]["redirect_uri"], uri, "{id}: pinned, as it was");
+        let text = shown.to_string();
+        assert!(!text.contains("{redirect_uri}") && !text.contains("%7Bredirect_uri%7D"), "{id}: {text}");
+        assert!(entry(&now, id)["auth"]["remote_mcp_oauth"].get("redirect_uri").is_none(), "{id}");
+        if id == "slack" {
+            let link = shown["auth"]["fields"][0]["create_url"].as_str().unwrap();
+            assert!(link.contains("new_app=1") && link.contains("http%3A%2F%2Flocalhost%3A51125%2Fcallback"), "{link}");
+        }
+        member.created("integration.connect", json!({ "integration_id": id }));
+        let client = match id {
+            "slack" => "123456789012.1234567890123",
+            _ => "91E5715B1199038080D6D0296EBC1648",
+        };
+        let mut fields = json!({ "client_id": client });
+        match id {
+            "bamboohr" => fields["subdomain"] = json!("acme"),
+            "pagerduty" => fields["region"] = json!("us"),
+            _ => {}
+        }
+        let work = member.created("integration.profile_add", json!({ "integration_id": id, "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": fields }));
+        let secrets = if matches!(id, "xero" | "zoom") { json!({}) } else { json!({ "client_secret": "the-apps-secret-0123456789" }) };
+        let mut start = |more: &Value, says: bool| {
+            let mut args = json!({ "integration_id": id, "profile_id": work, "secrets": secrets });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            if says {
+                args["connected_redirect"] = json!(true);
+            }
+            let started = member.done("integration.remote_mcp_oauth_start", args)["output"].clone();
+            let sent = param(started["authorize_url"].as_str().unwrap(), "redirect_uri");
+            assert_eq!(started["redirect_uri"], sent.as_str(), "{id}");
+            member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": started["flow_id"] }));
+            (started["callback_mode"].as_str().unwrap().to_owned(), sent)
+        };
+        for (more, mode) in [
+            (json!({ "callback_origin": "https://hub.example.com" }), "hub"),
+            (json!({ "callback_origin": "http://127.0.0.1:8790" }), "hub"),
+            (json!({ "callback_origin": "https://hub.tail" }), "paste"),
+            (json!({ "bounce_origin": APP }), "bounce"),
+            (json!({}), "paste"),
+        ] {
+            assert_eq!(start(&more, false), ("paste".to_owned(), uri.to_owned()), "{id}, an app from before: {more}");
+            assert_eq!(start(&more, true).0, mode, "{id}, one that shows it: {more}");
+        }
+    }
 }
 
 /// One company's subdomain is one sign-in, end to end through the hub's own

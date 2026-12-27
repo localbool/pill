@@ -135,7 +135,7 @@ export const MINUTES = /few minutes/;
  */
 export const KINDS = [
   { id: "helm", kind: "none", press: /^Add$/, name: "Helm" },
-  { id: "whoop", kind: "oauth_pkce", press: /^Continue in browser$/, name: "WHOOP", next: /Waiting for you to approve at/ },
+  { id: "whoop", kind: "oauth_pkce, run by the hub, its own MCP server", press: /^Continue to /, name: "WHOOP", next: /Waiting for /, stops: true },
   { id: "firebase", kind: "oauth_pkce, a code pasted back", press: /^Continue in browser$/, name: "Firebase", next: /Waiting for sign-in page/, stops: true },
   { id: "zoho-cliq", kind: "oauth_pkce, run by the hub", press: /^Continue to /, name: "Zoho Cliq", next: /Waiting for /, stops: true },
   { id: "github", kind: "device_code", press: /^Get a code$/, name: "GitHub", next: /Getting a code from GitHub/, stops: true },

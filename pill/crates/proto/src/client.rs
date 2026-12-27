@@ -128,7 +128,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `extension_pair_node`: see [`EXTENSION_PAIR_NODE_FEATURE`].
 ///
 /// `terminal_clipboard`: see [`crate::terminal::TERMINAL_CLIPBOARD_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE];
+///
+/// `integration_connected_redirect`: see [`INTEGRATION_CONNECTED_REDIRECT_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -182,6 +184,13 @@ pub const DELIVERABLES_PAGED_FEATURE: &str = "deliverables_paged";
 /// answers for the machine its connection names, so a client names one only
 /// to a hub that did.
 pub const EXTENSION_PAIR_NODE_FEATURE: &str = "extension_pair_node";
+
+/// The feature that says a hub sends an integration's sign-in back to the
+/// app's own page (`bounce_origin` of `integration.remote_mcp_oauth_start`)
+/// for a client the member made and for a program's own sign-in too. A hub
+/// that did not say so passes over it there and sends its loopback address,
+/// so a client shows, and asks for, the page's address only on one that did.
+pub const INTEGRATION_CONNECTED_REDIRECT_FEATURE: &str = "integration_connected_redirect";
 
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
@@ -3568,6 +3577,13 @@ mod tests {
     fn a_hub_says_it_reads_a_browsers_checklist_on_a_named_machine() {
         assert!(CLIENT_FEATURES.contains(&EXTENSION_PAIR_NODE_FEATURE));
         assert_eq!(EXTENSION_PAIR_NODE_FEATURE, "extension_pair_node", "as the app's `frames.ts` says it");
+    }
+
+    /// A hub says it sends the member's own client back to the app's page.
+    #[test]
+    fn a_hub_says_it_sends_a_members_own_client_back_to_the_apps_page() {
+        assert!(CLIENT_FEATURES.contains(&INTEGRATION_CONNECTED_REDIRECT_FEATURE));
+        assert_eq!(INTEGRATION_CONNECTED_REDIRECT_FEATURE, "integration_connected_redirect", "as the app's `frames.ts` says it");
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of

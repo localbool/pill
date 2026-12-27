@@ -22,6 +22,8 @@ as needed, no directive named twice, script-src exactly 'self'
 sandbox host page (sandbox/frame.html) there under exactly its own policy; the
 page a sign-in's browser comes back to (oauth/callback.html) there under a
 policy that pins its one script and its style by the hashes of what it holds;
+the two files that give that page's link to the phone apps (.well-known/), and
+no other dotfile, naming Pill's own apps and that one address alone, sent as JSON;
 index.html with no inline script or handler; no 404.html (Pages then serves
 index.html for every unknown path, as a single-page app needs); and nothing
 over Pages' per-file limit.
@@ -164,6 +166,22 @@ BOUNCE_HEADERS = {
     "pragma": "no-cache",
     "connection-allowlist": "()",
 }
+# The files by which iOS and Android hand the sign-in return page's link to
+# Pill's own app (mobile/ios App.entitlements, mobile/android's manifest), as
+# pill.link's do for pairing. Exactly this: one app more, or one path more,
+# would hand sign-in codes, or the whole app's links, elsewhere.
+WELL_KNOWN = ".well-known"
+APPLE_FILE = WELL_KNOWN + "/apple-app-site-association"
+ANDROID_FILE = WELL_KNOWN + "/assetlinks.json"
+LINK_PATHS = ("/" + APPLE_FILE, "/" + ANDROID_FILE)
+APPLE_APP = "3GZZD2DPDP.dev.pill.app"
+ANDROID_APP = "dev.pill.app"
+# The signing certificates pill.link names for it (Play's and the direct builds').
+ANDROID_CERTS = {
+    "99:C3:3B:6A:4E:22:79:B9:46:E4:36:10:CA:B8:95:73:25:EA:5A:EA:7B:9A:73:67:47:BD:12:AE:4A:25:4E:A8",
+    "93:22:6D:40:A9:A5:21:18:91:4E:73:02:95:D9:D0:43:03:4D:59:00:39:A4:E0:74:7F:A2:5D:24:4F:BF:0F:6F",
+    "EE:90:F9:5A:7E:6C:66:AC:06:C5:E5:E3:01:9E:B5:9F:31:5A:89:2B:8D:39:56:17:87:72:BA:07:43:B3:80:4B",
+}
 # A `<script>` with no `src` (`data-src=` is not one): inline, which the app's
 # policy refuses to run. And an inline handler (`onload=`) on any element.
 INLINE_SCRIPT = re.compile(r"<script\b(?![^>]*(?<![\w-])src\s*=)[^>]*>", re.IGNORECASE)
@@ -224,7 +242,7 @@ ASSET_PATH = "/assets/test.js"
 # that turns it off, its key and its markup), so it is never stored, as the hub serves it (front.rs).
 BOOT_GUARD = "/boot-guard.js"
 NEVER_STORED = ("/", "/index.html", "/site.webmanifest", BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS
-CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS
+CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS + LINK_PATHS
 
 
 class DeployError(Exception):
@@ -429,6 +447,42 @@ def bounce_csp(root, wrong):
     return BOUNCE_CSP.format(**hashes)
 
 
+def link_files(root, wrong):
+    """What is wrong with the two files that give the sign-in return page's
+    link to the phone apps, each said in `wrong`."""
+    held = {}
+    for rel in (APPLE_FILE, ANDROID_FILE):
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                held[rel] = json.load(f)
+        except FileNotFoundError:
+            wrong.append(f"{rel} is missing (pill/client/app/public/{rel}): a sign-in would come back to the browser, never to the app that waits for it")
+        except (OSError, ValueError) as e:
+            wrong.append(f"{rel} can't be read as JSON ({type(e).__name__})")
+    apple = held.get(APPLE_FILE)
+    if apple is not None:
+        try:
+            details = apple["applinks"]["details"]
+            claims = [(d["appIDs"], [{k: v for k, v in c.items() if k != "comment"} for c in d["components"]], set(d)) for d in details]
+            exact = claims == [([APPLE_APP], [{"/": BOUNCE_PATHS[1]}], {"appIDs", "components"})] and apple["webcredentials"] == {"apps": [APPLE_APP]} and set(apple) == {"applinks", "webcredentials"}
+        except (AttributeError, KeyError, TypeError):
+            exact = False
+        if not exact:
+            wrong.append(f"{APPLE_FILE} does not give {BOUNCE_PATHS[1]}, and it alone, to {APPLE_APP}, and it alone (applinks and webcredentials)")
+    android = held.get(ANDROID_FILE)
+    if android is not None:
+        try:
+            exact = len(android) == 1 and android[0]["relation"] == ["delegate_permission/common.handle_all_urls"]
+            target = android[0]["target"]
+            exact = exact and (target["namespace"], target["package_name"]) == ("android_app", ANDROID_APP)
+            certs = target["sha256_cert_fingerprints"]
+            exact = exact and len(certs) == len(ANDROID_CERTS) and set(certs) == ANDROID_CERTS
+        except (AttributeError, IndexError, KeyError, TypeError):
+            exact = False
+        if not exact:
+            wrong.append(f"{ANDROID_FILE} does not name {ANDROID_APP} alone, by exactly the certificates it is signed with")
+
+
 def check(root, project="pill-app"):
     """Everything wrong with dist/ for Pages, as lines; none when it can go.
     Its headers are checked at each address the deployment is served at."""
@@ -456,13 +510,16 @@ def check(root, project="pill-app"):
             rel = os.path.relpath(full, root)
             if os.path.islink(full):
                 wrong.append(f"{rel} is a symlink: refused, so nothing outside dist/ is published")
-            elif name.startswith(".") and name not in SKIP_NAMES:
+            elif name.startswith(".") and name not in SKIP_NAMES and rel != WELL_KNOWN:
                 wrong.append(f"{rel}: a dotfile, refused")
+            elif os.path.dirname(rel).split(os.sep)[0] == WELL_KNOWN and rel.replace(os.sep, "/") not in (APPLE_FILE, ANDROID_FILE):
+                wrong.append(f"{rel}: not one of the two files published under {WELL_KNOWN}/")
             elif rel in ("_worker.js", "_routes.json"):
                 wrong.append(f"{rel}: Pages Functions are not deployed by this script")
         if "404.html" in filenames:
             wrong.append(f"{os.path.relpath(os.path.join(dirpath, '404.html'), root)}: Pages would serve it for unknown paths instead of index.html")
     bounce = bounce_csp(root, wrong)
+    link_files(root, wrong)
     headers = os.path.join(root, "_headers")
     if not os.path.isfile(headers):
         wrong.append("_headers is missing (pill/client/app/public/_headers)")
@@ -514,6 +571,9 @@ def check(root, project="pill-app"):
             for page in NEVER_STORED:
                 if "no-store" not in served[page].get("cache-control", ""):
                     wrong.append(f"_headers: {at(page)} may be stored (its Cache-Control lacks no-store)")
+            for page in LINK_PATHS:
+                if served[page].get("content-type") != "application/json":
+                    wrong.append(f"_headers {at(page)}: content-type is {served[page].get('content-type')!r}, not 'application/json' (a phone reads it as nothing else)")
             for page in SANDBOX_PATHS:
                 if host == APP_HOST:
                     rule = named.get(page)
@@ -646,7 +706,7 @@ def collect(root):
             # BLAKE2b-128 where wrangler uses BLAKE3, which the standard library lacks: Pages takes either as an
             # opaque key; only switching between the two tools uploads everything again.
             key = hashlib.blake2b((b64 + ext.lstrip(".")).encode(), digest_size=16).hexdigest()
-            ctype = TYPES.get(ext.lower()) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+            ctype = "application/json" if rel in LINK_PATHS else TYPES.get(ext.lower()) or mimetypes.guess_type(name)[0] or "application/octet-stream"
             files[rel] = {"key": key, "b64": b64, "type": ctype, "size": len(raw)}
     return files
 

@@ -960,7 +960,7 @@ test("an app the member makes says what to tick by level, a step of its own righ
   assert.deepEqual([field.permissions.read_only.length, field.permissions.standard.length], [4, 8]);
   const picks = ({ read_only, standard }) => ({ label: "Give it these permissions", more: [], read_only, standard });
   assert.deepEqual(drawn(zoom), ["step", picks(field.permissions), "step"], "the app's page and its field, then its scopes as step 2");
-  assert.match(field.create_note, /http:\/\/127\.0\.0\.1:51138\/callback as its redirect URL .* the ones in step 2\.$/, "the address to add, whole, and where the scopes are");
+  assert.match(field.create_note, /the address Pill shows as its redirect URL .* the ones in step 3\.$/, "which address to add, and where the scopes are");
   // Under the guide, whose first step opens that page: no step of the fields' own, the scopes still listed.
   // The same where its app is made already, and the guide is not drawn.
   const bare = { ...zoom, fields: [{ ...field, create_url: undefined }] };
@@ -1792,7 +1792,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
   const { failureCopy } = await load(`${DIR}/failureCopy`);
   const { couldNotFinish } = await load(`${DIR}/remoteWords`);
   const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F, "./remoteWords": { couldNotFinish } }, { tail: "export { OauthKind };" });
-  for (const [id, who, way] of [["whoop", "WHOOP", shipped("whoop").setup], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
+  for (const [id, who, way] of [["gcp", "Google Cloud", { flow: "oauth_pkce", login_args: ["login"] }], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
     let parts;
     let run;
     SOLID.createRoot((dispose) => {
@@ -1806,7 +1806,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
     // As the sheet reads each failure (`run`, then `words`): the program ended (its exit code or signal alone is left
     // out first), refused, crashed.
     const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
-    for (const reason of ["whoop-ai-mcp ended with exit code 1", "whoop-ai-mcp was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
+    for (const reason of ["gcloud ended with exit code 1", "gcloud was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
     for (const reason of ["", '{"error":"access_denied"}', "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)"]) assert.doesNotMatch(said(reason), /closed|approv/i, reason);
     assert.equal(said(""), unfinished);
     assert.equal(said("`login` failed: os error 111"), unfinished);

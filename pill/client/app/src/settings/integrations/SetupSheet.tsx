@@ -47,6 +47,7 @@ import {
   bareExit,
   killed,
   catalogWaits,
+  waitsForHubsWay,
   ownerStep,
   ownerStepComplete,
   nodeCapabilities,
@@ -594,7 +595,9 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
     const ways = e.setup.providers ?? [];
     const unlisted = (way?: string) => !!way && !(ways.length > 1 && ways.some((w) => w.id === way));
     const way = req.again ? again()?.provider : req.provider;
-    if (req.again && !way) return false;
+    // One this hub may not sign in as the bundled entry says waits for its word, whoever signs in.
+    if (!catalog.loaded() && waitsForHubsWay(e.id)) return true;
+    if (req.again && !way) return rising();
     return rising() || (!catalog.loaded() && (unlisted(way) || (!req.again && catalogWaits(e.id))));
   };
   // Once the frame is drawn it stays, on the entry it was drawn with: a list that reloads as the sign-in makes its rows,

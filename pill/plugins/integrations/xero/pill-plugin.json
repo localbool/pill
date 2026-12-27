@@ -27,11 +27,11 @@
   "setup_url": "https://developer.xero.com/documentation/guides/remote-mcp/overview",
   "setup_note": "Create an app in Xero with Pill's redirect URI, paste its Client ID, then sign in.",
   "setup_steps": [
+    { "text": "In Xero's developer portal, create a new \"Mobile or desktop apps, or AI assistants\" app for this profile alone." },
     {
-      "text": "In Xero's developer portal, create a \"Mobile or desktop apps, or AI assistants\" app for this profile alone (\"Just my organisation\", or \"Multiple organisations\" with PKCE), with this redirect URI: http://localhost:51122/",
+      "text": "Choose \"Just my organisation\" (or \"Multiple organisations\" with PKCE), with this redirect URI:",
       "copy": "{redirect_uri}"
     },
-    { "text": "For a Read-only profile, use a new app or one never granted write access." },
     { "text": "Paste the app's Client ID below, click Continue to Xero, and pick the organisation to share." }
   ],
   "tips": [
@@ -97,13 +97,13 @@
         "code": true,
         "create_url": "https://developer.xero.com/app/manage",
         "create_label": "Create an app in Xero",
-        "create_note": "One app per profile. Choose \"Mobile or desktop apps, or AI assistants\", add http://localhost:51122/ as the redirect URI, then copy the Client ID."
+        "create_note": "One app per profile. Choose \"Mobile or desktop apps, or AI assistants\", add the redirect URI Pill shows, then copy the Client ID."
       }
     ],
     "remote_mcp_oauth": {
       "registration": "byo_client",
       "client_id": "{client_id}",
-      "redirect_uri": "http://localhost:51122/",
+      "fallback_redirect_uri": "http://localhost:51122/",
       "token_endpoint_auth_method": "none",
       "scopes": {
         "read_only": [

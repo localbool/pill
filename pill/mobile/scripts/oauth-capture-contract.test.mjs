@@ -44,7 +44,7 @@ function body(src, name) {
 }
 
 test("both plugins offer the methods and the event, and the README says them", () => {
-  for (const m of ["oauthCaptureStart", "oauthCaptureCancel", "oauthAuthSessionStart"]) {
+  for (const m of ["oauthCaptureStart", "oauthCaptureCancel", "oauthAuthSessionStart", "oauthLinkReady"]) {
     match(swiftPlugin, new RegExp(`CAPPluginMethod\\(name: "${m}", returnType: CAPPluginReturnPromise\\)`), `iOS registers ${m}`);
     match(swiftPlugin, new RegExp(`@objc func ${m}\\(_ call: CAPPluginCall\\)`), `iOS implements ${m}`);
     match(kotlinPlugin, new RegExp(`@PluginMethod\\s+fun ${m}\\(call: PluginCall\\)`), `Android implements ${m}`);
@@ -53,7 +53,7 @@ test("both plugins offer the methods and the event, and the README says them", (
   for (const [side, src] of [["iOS", swiftPlugin], ["Android", kotlinPlugin]]) {
     match(src, /notifyListeners\("oauthCapture"/, `${side} tells how it ended`);
     for (const word of ["listening", "port_in_use", "error", "caught", "cancelled"]) match(src, new RegExp(`"${word}"`), `${side} says ${word}`);
-    for (const arg of ["host", "port", "path", "state", "ttl_ms", "authorize_url", "callback_scheme"]) match(src, new RegExp(`"${arg}"`), `${side} reads ${arg}`);
+    for (const arg of ["host", "port", "path", "state", "ttl_ms", "authorize_url", "callback_scheme", "callback_url"]) match(src, new RegExp(`"${arg}"`), `${side} reads ${arg}`);
   }
   match(README, /`oauthCapture` `\{ id, kind, query\?, detail\? \}`/);
   match(swift, /case caught, timeout, cancelled, error\b/);
@@ -85,7 +85,7 @@ test("the app asks for nothing more: no new local network reason, Bonjour servic
   noMatch(read("ios/App/App/PrivacyInfo.xcprivacy"), /LocalNetwork/);
   noMatch(manifest, /ACCESS_LOCAL_NETWORK|NEARBY_WIFI|FOREGROUND_SERVICE"\s*\/>|QUERY_ALL_PACKAGES/);
   // Custom Tabs are found by their service alone.
-  match(manifest, /<queries>\s*<intent>\s*<action android:name="android\.support\.customtabs\.action\.CustomTabsService" \/>\s*<\/intent>\s*<\/queries>/);
+  match(manifest, /<queries>\s*<intent>\s*<action android:name="android\.support\.customtabs\.action\.CustomTabsService" \/>\s*<\/intent>[\s\S]*<\/queries>/);
 });
 
 test("state is compared in constant time, and nothing compares it otherwise", () => {
@@ -181,10 +181,44 @@ test("the page the browser is left on is the desktop's, with its headers and lim
 
 test("a sign-in's links stay native: never the page's, on either side", () => {
   for (const src of [swift, kotlin]) for (const link of ["pill://oauth-callback", "pill://oauth-done"]) assert.ok(src.includes(`"${link}"`), link);
-  match(swiftCode(swiftPlugin), /if OauthLink\.isReturn\(text\) \{ return \}\s*DispatchQueue\.main\.async \{ PillLinks\.shared\.open\(text\) \}/);
+  match(swiftCode(swiftPlugin), /if OauthLink\.isReturn\(text\) \{ return DispatchQueue\.main\.async \{ self\.signInLinkCame\(text, url\) \} \}\s*DispatchQueue\.main\.async \{ PillLinks\.shared\.open\(text\) \}/);
   match(swiftCode(kotlinPlugin), /if \(OauthLink\.isReturn\(url\)\) return signInReturned\(url\)[\s\S]*?notifyListeners\(/);
   match(kotlinPlugin, /launchUrl = linkFrom\(launch\)\?\.takeUnless \{ OauthLink\.isReturn\(it\) \}/);
   match(manifest, /<data android:scheme="pill" \/>/);
+});
+
+test("the app's own page's link is one address, on both sides and in the files that give it, and neither app asks for it yet", () => {
+  const page = "https://app.pill.link/oauth/callback";
+  match(swift, /appHost = "app\.pill\.link"\n\s*public static let appPath = "\/oauth\/callback"/);
+  match(kotlin, /APP_ORIGIN = "https:\/\/app\.pill\.link"\n\s*private const val APP_PATH = "\/oauth\/callback"/);
+  assert.ok(read("../client/app/src/platform/native.ts").includes(`const OAUTH_LINK = "${page}";`));
+  // Not until a stable release has the two files below live at app.pill.link: an iPhone keeps a missing one for days, and
+  // Android 11 and older then verify no link at all, pill.link's with it. itm_01MAVNBR8JZCPH9V8K64T8JY6Z turns it on:
+  // `applinks:` and `webcredentials:app.pill.link`, `oauthLinkReady` from iOS 17.4, and Android's own verified filter.
+  const domains = [...read("ios/App/App/App.entitlements").matchAll(/<string>((?:applinks|webcredentials):[^<]*)<\/string>/g)].map((m) => m[1]);
+  assert.deepEqual(domains, ["applinks:pill.link"]);
+  match(read("ios/PillNativePlugin/PillNativePlugin.swift"), /@objc func oauthLinkReady\(_ call: CAPPluginCall\) \{\s*call\.resolve\(\["ready": false\]\)\s*\}/, "iOS offers it to no sign-in");
+  match(body(kotlinPlugin, "oauthLinkReady"), /opens == context\.packageName/, "Android only once the system gives it the link");
+  // What takes it stays, for then.
+  match(swiftCode(swiftPlugin), /callback: \.https\(host: OauthLink\.appHost, path: OauthLink\.appPath\)/);
+  // iOS says "cancelled" of a page it never showed, too: told apart by the reason it gives.
+  match(swiftCode(swiftPlugin), /else if OauthLink\.isClosed\(error as NSError\?, domain: ASWebAuthenticationSessionError\.errorDomain, cancelled: ASWebAuthenticationSessionError\.Code\.canceledLogin\.rawValue\)/);
+  const filters = [...manifest.matchAll(/<intent-filter android:autoVerify="true">([\s\S]*?)<\/intent-filter>/g)].map((m) => [...m[1].matchAll(/<data android:(\w+)="([^"]*)"/g)].map((d) => `${d[1]}=${d[2]}`));
+  assert.deepEqual(filters, [["scheme=https", "host=pill.link", "pathPrefix=/pair"]]);
+  noMatch(manifest, /android:host="app\.pill\.link"/, "in no other filter either");
+  // What the page's own host will say of it: the same app and address, and nothing more.
+  const apple = JSON.parse(read("../client/app/public/.well-known/apple-app-site-association"));
+  assert.deepEqual(apple.applinks.details.map((d) => [d.appIDs, d.components.map((c) => c["/"])]), [[["3GZZD2DPDP.dev.pill.app"], ["/oauth/callback"]]]);
+  assert.deepEqual(apple.webcredentials.apps, ["3GZZD2DPDP.dev.pill.app"]);
+  const android = JSON.parse(read("../client/app/public/.well-known/assetlinks.json"));
+  assert.deepEqual(android.map((a) => a.target.package_name), ["dev.pill.app"]);
+  // A return no sign-in here waits for was begun in the browser: given back to it, by name on Android, and once.
+  match(body(swiftPlugin, "signInLinkCame"), /if authLink\?\(text\) == true \{ return \}\s*guard OauthLink\.browsers\(text\) != nil, linkGivenBack != text else \{ return \}\s*linkGivenBack = text\s*UIApplication\.shared\.open\(url\)/);
+  match(body(kotlinPlugin, "giveBack"), /if \(link == linkGivenBack\) return[\s\S]*\.setPackage\(browser\)/);
+  // Only to a browser: the app Android says it came from is whatever that app says it is.
+  match(body(kotlinPlugin, "giveBack"), /for \(browser in OauthLink\.handBackTo\(from, default, browsers, context\.packageName\)\)/);
+  match(body(kotlinPlugin, "browsersHere"), /fromParts\([\s\S]*CATEGORY_BROWSABLE[\s\S]*queryIntentActivities\(anyPage, PackageManager\.MATCH_ALL\)/);
+  match(manifest, /<queries>[\s\S]*<action android:name="android\.intent\.action\.VIEW" \/>\s*<category android:name="android\.intent\.category\.BROWSABLE" \/>\s*<data android:scheme="https" \/>[\s\S]*<\/queries>/, "it may ask which apps are browsers");
 });
 
 test("the sign-in page opens in the system's browser, and iOS keeps listening through an app switch", () => {

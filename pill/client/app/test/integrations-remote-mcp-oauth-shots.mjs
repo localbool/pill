@@ -148,7 +148,7 @@ const STUB = `(() => {
       case "integration.owner_step_start":
         return { ok: true, output: { kind: "integration_owner_step_started", session_id: "ostep_shots" } };
       case "integration.owner_step_poll": {
-        const error = globalThis.__rmStepErr || "whoop-ai-mcp ended with exit code 1";
+        const error = globalThis.__rmStepErr || "gcloud ended with exit code 1";
         const code = /ended with exit code (\\d+)$/.exec(error);
         return { ok: true, output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: globalThis.__rmStepState || "failed", seq: 1, chunks: [], exit_code: code ? Number(code[1]) : null, error } };
       }
@@ -500,12 +500,11 @@ const stepEnds = (app, error = "", state = "") => app.run(`(() => { globalThis._
  */
 async function programs(app, tag) {
   const unclear = "Zendesk did not say what access it gave, so Pill did not keep the sign-in. Try again.";
-  const unfinished = "WHOOP's sign-in could not finish. Try again.";
-  const whoop = [["Client ID", "shots-client"], ["Client secret", "shots-secret-not-real"]];
+  const unfinished = "Google Cloud's sign-in could not finish. Try again.";
   for (const [name, id, fields, press, says, never, detail, ends = ""] of [
     ["g-unclear", "zendesk", [["Subdomain", "acme"], ["Client identifier", "pill"]], /^Continue to /, unclear, ["the sign-in server", NOT_APPROVED], "did not say what it granted"],
-    ["h-oauth-failed", "whoop", whoop, /^Continue in browser$/, unfinished, ["closed the page", "exit code", NOT_APPROVED]],
-    ["h-oauth-signal", "whoop", whoop, /^Continue in browser$/, unfinished, ["ended by a signal", "window was closed", "closed the page", NOT_APPROVED], "", "whoop-ai-mcp was ended by a signal"],
+    ["h-oauth-failed", "gcp", [], /^Continue in browser$/, unfinished, ["closed the page", "exit code", NOT_APPROVED]],
+    ["h-oauth-signal", "gcp", [], /^Continue in browser$/, unfinished, ["ended by a signal", "window was closed", "closed the page", NOT_APPROVED], "", "gcloud was ended by a signal"],
   ]) {
     await stepEnds(app, ends);
     await setStub(app, { reason: "the sign-in server did not say what it granted: that sign-in is not kept. Sign in again" });

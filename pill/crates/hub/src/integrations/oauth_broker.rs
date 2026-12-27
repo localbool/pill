@@ -341,7 +341,7 @@ fn own_client((client_id, client_secret): (String, String), given: Overrides, en
     if let Some(only) = given.env.filter(|only| *only != env) {
         return Err(format!("this hub's own client signs in to {only} alone, and this profile names {env}"));
     }
-    let (own_mode, own) = redirect_for(OauthRedirect::Auto, origin)?;
+    let (own_mode, own) = redirect_for(OauthRedirect::Auto, origin, None, None);
     let (state, vendor_redirect, returns_to, mode) = match given.redirect {
         // Through the broker's address all the same.
         Some(redirect) if redirect == registered => {

@@ -1405,24 +1405,60 @@ export const CLI_PASTE_REDIRECT = "http://127.0.0.1:51180/";
 /** Top-level names no vendor takes a web redirect to (`oauth_pkce::PRIVATE_TLDS`). */
 const PRIVATE_TLDS = ["tail", "local", "internal", "lan", "home", "corp", "intranet", "private", "localdomain", "localhost", "test", "invalid", "example", "arpa"];
 
+/** The address a program's own sign-in, or a client the member made, comes back to, and how (`connected_redirect`). */
+export interface ConnectedRoute {
+  mode: "hub" | "bounce" | "paste";
+  uri: string;
+}
+
+/** Where this screen is connected: `hub`, the hub's own address on a line straight to it; `bounce`, the origin of the app's own page where this screen can have its return. */
+export interface ConnectedBy {
+  hub?: string;
+  bounce?: string;
+  /** The hub is from before it went by any of this (`hubConnectsRedirects`): it sends a way's `fallback` alone, pinned. */
+  older?: boolean;
+}
+
 /**
- * The one address a program's own sign-in sends the vendor back to, as the hub works it out (`oauth_pkce::redirect_for`):
- * the loopback address pasted back where the way pins it (`loopback`, Google's Desktop clients) or the screen gives no
- * origin the hub's callback can sit on, else the hub's own callback, where its name is a public one.
+ * The one address a client the member made is to allow, as the hub works it out (`remote_mcp_oauth::connected_redirect`):
+ * the hub's own callback where a vendor takes its name, else the app's own page, else the loopback address pasted back
+ * (`fallback`, where the manifest names one). `fallback`'s host is what the vendor calls this machine, so the hub's
+ * callback on this machine is written with it too.
  */
-export function cliRedirect(w: RawWay | undefined, hubOrigin: string | undefined, callbackPath: string): string {
-  const pin = w?.oauth_redirect ?? w?.oauth?.redirect;
-  if (pin === "loopback" || !hubOrigin) return CLI_PASTE_REDIRECT;
-  if (hubOrigin.startsWith("http://")) return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(hubOrigin) ? `${hubOrigin}${callbackPath}` : CLI_PASTE_REDIRECT;
+export function connectedRoute(by: ConnectedBy, fallback: string | undefined, callbackPath: string): ConnectedRoute {
+  if (by.older && fallback) return { mode: "paste", uri: fallback };
+  const hub = hubCallback(by.hub, fallback, callbackPath);
+  if (hub) return { mode: "hub", uri: hub };
+  if (by.bounce) return { mode: "bounce", uri: `${by.bounce}/oauth/callback` };
+  return { mode: "paste", uri: fallback ?? CLI_PASTE_REDIRECT };
+}
+
+/** A program's own sign-in's (`oauth_pkce::redirect_for`): as above, but for a way that pins the loopback address (Google's Desktop clients). */
+export function cliRoute(w: RawWay | undefined, by: ConnectedBy, callbackPath: string): ConnectedRoute {
+  if ((w?.oauth_redirect ?? w?.oauth?.redirect) === "loopback") return { mode: "paste", uri: CLI_PASTE_REDIRECT };
+  return connectedRoute(by, w?.oauth_fallback ?? w?.oauth?.fallback_redirect_uri, callbackPath);
+}
+
+/** Whether `:port` is one an address may have (1 to 65535), as the hub takes it; so is none. */
+const isPort = (port: string | undefined): boolean => !port || (Number(port.slice(1)) >= 1 && Number(port.slice(1)) <= 65_535);
+
+/** The hub's own callback on `hubOrigin`, where a vendor takes it. */
+function hubCallback(hubOrigin: string | undefined, fallback: string | undefined, callbackPath: string): string | undefined {
+  if (!hubOrigin) return undefined;
+  if (hubOrigin.startsWith("http://")) {
+    const m = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.exec(hubOrigin);
+    const named = fallback && /^http:\/\/([^:/]+)/.exec(fallback)?.[1];
+    if (!m || !isPort(m[2]) || (named && m[1] === "[::1]")) return undefined;
+    return `http://${named || m[1]}${m[2] ?? ""}${callbackPath}`;
+  }
   // As the hub's `callback_redirect` takes an https origin: a DNS name alone (no user, path or trailing dot), each label
   // letters, digits and inner hyphens, its top-level label not all digits (never an IPv4 address).
   const m = /^https:\/\/([^/?#@:\s]+)(:\d{1,5})?$/.exec(hubOrigin);
-  if (!m) return CLI_PASTE_REDIRECT;
+  if (!m || !isPort(m[2])) return undefined;
   const labels = (m[1] ?? "").toLowerCase().split(".");
   const dns = labels.length >= 2 && labels.every((l) => l.length > 0 && l.length <= 63 && /^[a-z0-9-]+$/.test(l) && !l.startsWith("-") && !l.endsWith("-"));
   const tld = labels.at(-1) ?? "";
-  if (!dns || /^\d+$/.test(tld)) return CLI_PASTE_REDIRECT;
-  return PRIVATE_TLDS.includes(tld) ? CLI_PASTE_REDIRECT : `${hubOrigin}${callbackPath}`;
+  return !dns || /^\d+$/.test(tld) || PRIVATE_TLDS.includes(tld) ? undefined : `${hubOrigin}${callbackPath}`;
 }
 
 // ------------------------------------------------------------------ one entry, two backends (Your Browser and Dia)

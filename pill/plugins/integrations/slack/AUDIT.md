@@ -138,3 +138,9 @@ Pill prefers an audited open-source tool over a hosted server. The one it shippe
 ## Re-audit
 
 Re-check the endpoints and both metadata documents when Slack changes its MCP documentation: watch for the root document naming `https://mcp.slack.com/mcp` exactly (the origin rule would then go unused, harmlessly), a `registration_endpoint` or CIMD (which would let `registration` drop the member's own app), `client_secret_basic` or `none` appearing, and any new scope in `scopes_supported` (add it to the manifest, the pre-filled `create_url`, and the right level). Confirm `readOnlyHint` annotations in a signed-in `tools/list`: if they appear, Read-only can move to `read_only_enforcement: "both"`. The daily `integrations-cve-audit` workflow has nothing to pin here.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51125/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. Slack takes `https://`, and plain `http` for this machine alone. An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it. The pre-filled app manifest carries `{redirect_uri}` (`%7Bredirect_uri%7D` in the link), which the sheet fills in as it opens the page.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

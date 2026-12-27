@@ -1336,6 +1336,15 @@ pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 /// to update that machine; any other runs there as it always has.
 pub const INTEGRATION_RUN_FOLDER_FEATURE: &str = "integration_run_folder";
 
+/// The feature that says a node writes a profile's kept secret to a file
+/// under the profile's own `HOME`, for a program that reads it there and
+/// nowhere else ([`IntegrationRunSpec::home_secret_files`]:
+/// `.whoop-mcp/tokens.json`), and takes the file away with the secret. A
+/// node without it is never handed that sign-in: an older one would put it
+/// in the program's environment, and leave the program to open a sign-in of
+/// its own on that machine. The hub says to update that machine.
+pub const INTEGRATION_HOME_SECRET_FILES_FEATURE: &str = "integration_home_secret_files";
+
 /// The feature that says a node pipes an agent's run its own standard input
 /// ([`IntegrationOp::Exec`]'s `stdin`, at most [`EXEC_STDIN_MOST`] bytes),
 /// then closes it: `gh api --input -`, `gh pr create --body-file -`,
@@ -1769,6 +1778,14 @@ pub struct IntegrationRunSpec {
     /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_home: bool,
+    /// Those of [`Self::secret_envs`] the node writes to a `0600` file under
+    /// the profile's own [`ISOLATED_HOME`] (variable, path from there,
+    /// [`home_secret_files_check`]), kept out of the program's environment:
+    /// `whoop-ai-mcp`'s `.whoop-mcp/tokens.json`. Written anew before each
+    /// run and gone with its secret. Never where `HOME` is the person's.
+    /// Only to a node with [`INTEGRATION_HOME_SECRET_FILES_FEATURE`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub home_secret_files: BTreeMap<String, String>,
     /// The profile signs in to AWS IAM Identity Center (`auth.aws_sso`):
     /// the node mints the role's short-lived credentials into
     /// [`AWS_SSO_CREDENTIAL_ENVS`] before the program runs, and runs the
@@ -2409,6 +2426,12 @@ impl IntegrationRunSpec {
     /// it: a run that starts in a folder it names.
     pub fn needs_run_folder_feature(&self) -> bool {
         self.run_folder.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_HOME_SECRET_FILES_FEATURE`] may
+    /// run it.
+    pub fn needs_home_secret_files_feature(&self) -> bool {
+        !self.home_secret_files.is_empty()
     }
 }
 
@@ -3603,6 +3626,12 @@ impl IntegrationOp {
     pub fn needs_run_folder_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_run_folder_feature)
     }
+
+    /// Whether only a node with [`INTEGRATION_HOME_SECRET_FILES_FEATURE`] may
+    /// be sent it.
+    pub fn needs_home_secret_files_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_home_secret_files_feature)
+    }
 }
 
 /// Secrets on their way to the machine that keeps them, by variable: never
@@ -3866,6 +3895,14 @@ pub fn os_kind_of(said: &str) -> Option<&'static str> {
 /// taken to.
 pub fn home_is_the_profiles(said: &str) -> bool {
     os_kind_of(said) == Some("linux")
+}
+
+/// Whether a machine of the system it said (`macOS 27`, `Ubuntu 24.04`) can
+/// keep a secret in a profile's own home
+/// ([`IntegrationRunSpec::home_secret_files`]): a Mac or a Linux one. A program
+/// on Windows finds its home from `USERPROFILE`, the person's own.
+pub fn keeps_home_secret_files(said: &str) -> bool {
+    matches!(os_kind_of(said), Some("linux" | "macos"))
 }
 
 /// What a member reads where an integration does not run on a machine's
@@ -7642,6 +7679,24 @@ pub fn secret_config_flag_token(flag: &str) -> Result<String, String> {
         return Err(format!("{flag:?} is not a config file flag (`--name`, `--name=` or `-c`)"));
     }
     Ok(token.to_owned())
+}
+
+/// Whether a run's `home_secret_files` may be written: each one of its
+/// secrets, none a file made for the run alone too, at a file of its own in a
+/// folder of its own under the profile's `HOME` (`.whoop-mcp/tokens.json`,
+/// [`profile_file_check`]).
+pub fn home_secret_files_check(run: &IntegrationRunSpec) -> Result<(), String> {
+    let mut paths = std::collections::BTreeSet::new();
+    for (var, path) in &run.home_secret_files {
+        if !run.secret_envs.contains(var) || run.file_secret_envs.contains(var) {
+            return Err(format!("{var} is not a secret a file in the profile's home is written from"));
+        }
+        profile_file_check(path)?;
+        if !path.contains('/') || !paths.insert(path.to_ascii_lowercase()) {
+            return Err(format!("{path:?} is not a file of its own in a folder of the profile's home"));
+        }
+    }
+    Ok(())
 }
 
 /// A secret config file's own shape, as the hub plans it and the node
@@ -16253,6 +16308,29 @@ mod tests {
         let wire = serde_json::to_value(&plain).unwrap();
         assert!(wire.get("isolate_home").is_none(), "left out when off");
         assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().isolate_home, "off when an older hub leaves it out");
+    }
+
+    /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a run that reads a secret from a
+    /// file in its profile's home goes only to a node that writes one, names
+    /// the variable alone, and never a path out of a folder of its own.
+    #[test]
+    fn a_home_secret_file_needs_its_own_feature_and_names_a_file_of_the_profiles_own() {
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_HOME_SECRET_FILES_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_HOME_SECRET_FILES_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "whoop".into(), profile: "default".into(), program: "whoop-ai-mcp".into(), secret_envs: v(&["WHOOP_TOKENS"]), ..IntegrationRunSpec::default() };
+        let at = |path: &str| IntegrationRunSpec { home_secret_files: [("WHOOP_TOKENS".to_owned(), path.to_owned())].into(), ..plain.clone() };
+        let homed = at(".whoop-mcp/tokens.json");
+        assert!(homed.needs_home_secret_files_feature() && !plain.needs_home_secret_files_feature() && !homed.needs_isolate_home_feature());
+        assert!(IntegrationOp::Probe { run: homed.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() }.needs_home_secret_files_feature());
+        let wire = serde_json::to_value(&homed).unwrap();
+        assert_eq!(wire["home_secret_files"], json!({ "WHOOP_TOKENS": ".whoop-mcp/tokens.json" }));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), homed);
+        assert!(serde_json::to_value(&plain).unwrap().get("home_secret_files").is_none(), "left out when there is none");
+        assert_eq!(home_secret_files_check(&homed), Ok(()));
+        for bad in ["tokens.json", "../tokens.json", ".whoop-mcp/../../x", "/etc/passwd", "a//b", ""] {
+            assert!(home_secret_files_check(&at(bad)).is_err(), "{bad:?}");
+        }
+        assert!(home_secret_files_check(&IntegrationRunSpec { secret_envs: Vec::new(), ..homed.clone() }).is_err(), "a secret of the profile's alone");
+        assert!(home_secret_files_check(&IntegrationRunSpec { file_secret_envs: v(&["WHOOP_TOKENS"]), ..homed }).is_err(), "one place or the other");
     }
 
     /// Wave AMN-1b: a run with a secret config file goes only to a node

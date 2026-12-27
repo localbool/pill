@@ -81,7 +81,7 @@
         "code": true,
         "create_url": "https://app.frontapp.com/settings/developers",
         "create_label": "Open Front developer settings",
-        "create_note": "Create an app with the Front MCP feature, add http://localhost/callback as its redirect URI, then copy the Client ID and secret."
+        "create_note": "Create an app with the Front MCP feature, add the redirect URI Pill shows, then copy the Client ID and secret."
       }
     ],
     "secrets": [
@@ -96,7 +96,7 @@
       "registration": "byo_client",
       "client_id": "{client_id}",
       "client_secret": "{client_secret}",
-      "redirect_uri": "http://localhost:51134/callback"
+      "fallback_redirect_uri": "http://localhost:51134/callback"
     }
   },
   "agent_hints": {

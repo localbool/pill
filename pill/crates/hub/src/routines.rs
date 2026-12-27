@@ -433,6 +433,10 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
     if run.needs_isolate_home_feature() && !pill_proto::integrations_exec::home_is_the_profiles(os) && !says(pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' own home folders: update it");
     }
+    // It would run signed out, or open a sign-in of its own there.
+    if run.needs_home_secret_files_feature() && !(pill_proto::integrations_exec::keeps_home_secret_files(os) && says(pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE)) {
+        return Some("the machine that keeps its integration cannot keep its sign-in in a home folder of its own: update it, or choose a Mac or a Linux machine");
+    }
     if run.needs_egress_cidrs_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations could reach a service by its addresses: update it");
     }
@@ -3841,6 +3845,18 @@ mod tests {
         assert_eq!(trigger_update_wait(&homed, "Ubuntu 24.04", saying(&[])), None, "an older Linux machine gives every run one");
         assert!(trigger_update_wait(&homed, "", saying(&[])).is_some(), "a machine of unknown system is never taken to");
         assert_eq!(trigger_update_wait(&plain, "macOS 27", saying(&[])), None, "a run that asks for none waits for nothing new");
+    }
+
+    /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a trigger whose program reads its
+    /// sign-in from the profile's own home waits for a machine that keeps one.
+    #[test]
+    fn trigger_update_wait_holds_a_home_secret_file_for_a_machine_that_keeps_one() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_HOME_SECRET_FILES_FEATURE as HOMED};
+        let run = IntegrationRunSpec { integration_id: "whoop".into(), profile: "default".into(), program: "whoop-ai-mcp".into(), secret_envs: vec!["WHOOP_TOKENS".into()], home_secret_files: [("WHOOP_TOKENS".to_owned(), ".whoop-mcp/tokens.json".to_owned())].into(), ..IntegrationRunSpec::default() };
+        assert_eq!(trigger_update_wait(&run, "Ubuntu 24.04", |said| said == HOMED), None, "placed");
+        assert!(trigger_update_wait(&run, "Ubuntu 24.04", |_| false).is_some(), "an older one");
+        assert_eq!(trigger_update_wait(&run, "macOS 27", |said| said == HOMED), None, "a Mac that keeps one");
+        assert!(trigger_update_wait(&run, "Windows 11", |said| said == HOMED).is_some(), "its program would not find it there");
     }
 
     /// A held trigger whose run names address ranges waits for a machine that

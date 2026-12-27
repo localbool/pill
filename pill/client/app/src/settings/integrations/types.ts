@@ -108,16 +108,19 @@ export interface RawWay {
   extension_pair?: RawExtensionPair;
   account_from?: string;
   /**
-   * A hosted MCP server's own sign-in (`auth.remote_mcp_oauth`): the member's own client, where it pins its redirect, and
-   * what holds a Read-only grant to reading (left out: `tool_annotations`, the hub's default).
+   * A hosted MCP server's own sign-in (`auth.remote_mcp_oauth`): the member's own client, where it pins its redirect or
+   * has a loopback address of its own to fall back to, and what holds a Read-only grant to reading (left out:
+   * `tool_annotations`, the hub's default).
    */
-  remote_mcp_oauth?: { registration?: string; client_id?: string; redirect_uri?: string; read_only_enforcement?: "tool_annotations" | "oauth_scopes" | "both" };
+  remote_mcp_oauth?: { registration?: string; client_id?: string; redirect_uri?: string; fallback_redirect_uri?: string; read_only_enforcement?: "tool_annotations" | "oauth_scopes" | "both" };
   /** A hosted MCP server's API key (`auth.remote_mcp_api_key`): `allow_custom_host`, its server is the member's own. */
   remote_mcp_api_key?: { allow_custom_host?: boolean };
   /** `oauth_pkce`'s endpoints, as a plugin's own manifest gives them (the built-ins' roster says `hub_signin` instead). */
-  oauth?: { authorize_url?: string; discovery_url?: string; broker_url?: string; token_env?: string; client_id?: string; redirect?: string };
+  oauth?: { authorize_url?: string; discovery_url?: string; broker_url?: string; token_env?: string; client_id?: string; redirect?: string; fallback_redirect_uri?: string };
   /** The roster's word for `oauth.redirect`: `loopback` pins the pasted-back loopback address, `broker` is Pill's own client (`oauth.broker_url`). */
   oauth_redirect?: string;
+  /** The roster's word for `oauth.fallback_redirect_uri`. */
+  oauth_fallback?: string;
   login_args?: string[];
   /** `oauth_pkce`: the program waits for the code its page shows (`gcloud`); the member pastes it into the live sign-in. */
   login_stdin_code?: boolean;

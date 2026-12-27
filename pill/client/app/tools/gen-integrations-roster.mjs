@@ -225,6 +225,7 @@ function way(a) {
     w.hub_signin = true;
     // Where its browser comes back, pinned (`auth.oauth.redirect`): the sheet shows the one address sent.
     if (a.oauth.redirect) w.oauth_redirect = a.oauth.redirect;
+    if (a.oauth.fallback_redirect_uri) w.oauth_fallback = a.oauth.fallback_redirect_uri;
     // Pill's broker keeps its client (`auth.oauth.broker_url`): the member allows no address anywhere.
     if (a.oauth.broker_url) w.oauth_redirect = "broker";
   }
@@ -239,7 +240,7 @@ function way(a) {
   // A hosted server signed in to with the member's own client: that it is one, and the redirect address its app must
   // allow, which the sheet shows to copy; and of any hosted server, what holds its Read-only to reading. Never its
   // endpoints, scopes or secret.
-  const oauth = pick(a.remote_mcp_oauth, ["registration", "client_id", "redirect_uri", "read_only_enforcement"]);
+  const oauth = pick(a.remote_mcp_oauth, ["registration", "client_id", "redirect_uri", "fallback_redirect_uri", "read_only_enforcement"]);
   if (Object.keys(oauth).length) w.remote_mcp_oauth = oauth;
   // A hosted server at the member's own address (`allow_custom_host`): its page says "Your server", never a host.
   if (a.remote_mcp_api_key?.allow_custom_host === true) w.remote_mcp_api_key = { allow_custom_host: true };

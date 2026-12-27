@@ -46,3 +46,9 @@ None yet. `search_crm_objects` is documented and can sort (https://developers.hu
 ## Re-audit
 
 Re-read the protected resource and authorization server metadata when HubSpot changes its MCP docs, and switch to dynamic registration if HubSpot starts offering it.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51129/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. HubSpot takes `https://`, and `http://localhost` but no IP address, so the hub's own callback on this machine is sent as `http://localhost:<port>/oauth/remote-mcp/callback`. A connector takes several, the first its default (https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-a-custom-mcp-connector). An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

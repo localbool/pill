@@ -32,6 +32,8 @@ const TOKEN = "ab".repeat(32);
 const STREAM = `https://hub.example.com/files/stream/${TOKEN}`;
 const CAPTURE = { host: "127.0.0.1", port: 1455, path: "/cb", state: "s", ttl_ms: 60_000 };
 
+const SIGN_IN = "https://auth.example.com/authorize?state=s";
+
 /** What an app that has a method answers it, where the page reads the answer. */
 const ANSWERS = {
   vaultGet: { value: "tok" },
@@ -57,6 +59,8 @@ const ANSWERS = {
   hubBridgeInfo: { port: 40124, token: TOKEN },
   oauthCaptureStart: { status: "listening", id: "c1", port: 1455 },
   oauthCaptureCancel: { cancelled: true },
+  oauthLinkReady: { ready: true },
+  oauthAuthSessionStart: { status: "caught", query: "code=c&state=s" },
   widgetsSync: { ok: true },
   widgetsClear: { ok: true },
   otaGetState: { enabled: true, channel: "stable", nativeVersion: MIN, bundledVersion: MIN, activeVersion: MIN, usingOta: false, checking: false, staged: STAGED, lastCheckedAt: 1, lastError: null, rolledBackFrom: null },
@@ -148,6 +152,9 @@ const FALLBACK = {
   hubBridgeInfo: [async (b) => (await b.plainWay?.()) ?? null, null],
   oauthCaptureStart: [(b) => b.oauthCaptureStart(CAPTURE), { status: "unavailable" }],
   oauthCaptureCancel: [(b) => b.oauthCaptureCancel("c1"), { cancelled: false }],
+  // Not ready, so its sign-in comes back to loopback, and the page asks no app from before it to open one by its link.
+  oauthLinkReady: [async (b) => (await b.oauthLink?.ready()) ?? false, false],
+  oauthAuthSessionStart: [async (b) => (await b.oauthLink?.open(SIGN_IN)) ?? { status: "error" }, { status: "error" }],
   widgetsSync: [async (b) => (await b.widgets?.sync("{}")) ?? false, false],
   widgetsClear: [(b) => b.widgets.clear(), false],
   otaGetState: [(b) => b.otaGetState(), off],
@@ -159,7 +166,7 @@ const FALLBACK = {
   clipboardRead: [async (b) => (await b.clipboard?.read()) ?? null, null],
 };
 /** `fallback_safe`, and called by nothing in the web app: a case is needed as soon as one is. */
-const UNUSED = ["oauthAuthSessionStart"];
+const UNUSED = [];
 
 test("the contract holds for this web client, and every fallback it claims has a case here", () => {
   assert.deepEqual(check().problems, []);

@@ -88,7 +88,7 @@ test("a sign-in that finishes by itself may still take a code (Fly.io), and neve
   assert.deepEqual([types.mayPasteCode(undefined), types.mayPasteCode({ flow: "oauth_pkce", login_complete_args: ["login", "{code}"] }), types.mayPasteCode({ flow: "device_code", login_complete_args: [] })], [false, false, false]);
 });
 
-test("the roster marks Email's Google and Outlook ways, Google Analytics, Search Console, QuickBooks, Zendesk and Zoho Cliq, and no other way", () => {
+test("the roster marks Email's Google and Outlook ways, Google Analytics, Search Console, QuickBooks, WHOOP, Zendesk and Zoho Cliq, and no other way", () => {
   const email = rosterOf("dev.pill.emails");
   const marked = email.auth.providers.filter((w) => w.hub_signin).map((w) => w.id);
   assert.deepEqual(marked, ["google_oauth", "outlook_oauth"]);
@@ -106,7 +106,7 @@ test("the roster marks Email's Google and Outlook ways, Google Analytics, Search
   // Every other built-in way is drawn as it was.
   const all = ROSTER.split("\n").filter((l) => l.trim().startsWith('{"id":"')).map((l) => JSON.parse(l.trim().replace(/,$/, "")));
   const others = all.flatMap((m) => [m.auth, ...(m.auth.providers ?? [])].filter((w) => w.hub_signin).map((w) => `${m.id}:${w.id ?? ""}`));
-  assert.deepEqual(others.sort(), ["dev.pill.emails:google_oauth", "dev.pill.emails:outlook_oauth", "dev.pill.google-analytics:", "dev.pill.google-search-console:", "dev.pill.quickbooks:", "dev.pill.zendesk:", "dev.pill.zoho-cliq:"].sort());
+  assert.deepEqual(others.sort(), ["dev.pill.emails:google_oauth", "dev.pill.emails:outlook_oauth", "dev.pill.google-analytics:", "dev.pill.google-search-console:", "dev.pill.quickbooks:", "dev.pill.whoop:", "dev.pill.zendesk:", "dev.pill.zoho-cliq:"].sort());
   // A program that runs its own browser sign-in (vdirsyncer's Google) is not one.
   assert.ok(!rosterOf("dev.pill.vdirsyncer").auth.providers.find((w) => w.id === "google").hub_signin);
 });
@@ -153,7 +153,7 @@ test("Google Analytics and Search Console: a stdio_mcp server signed in through 
     assert.equal(m.auth.test_mcp_tool.name, tool, folder);
     // What the sheet draws: the client's ID and secret (sealed, asked for), the loopback address, the hub's sign-in.
     assert.equal(types.hubSignIn(r.auth), true, folder);
-    assert.equal(types.cliRedirect(r.auth, "https://hub.example.com", "/oauth/remote-mcp/callback"), "http://127.0.0.1:51180/", folder);
+    assert.equal(types.cliRoute(r.auth, { hub: "https://hub.example.com", bounce: "https://app.pill.link" }, "/oauth/remote-mcp/callback").uri, "http://127.0.0.1:51180/", folder);
     assert.deepEqual(r.auth.fields.map((f) => [f.name, f.label, f.create_url]), [["client_id", "OAuth client ID", PERSONAL]], folder);
     assert.deepEqual(r.auth.secrets.map((s) => [s.name, s.label, s.kind ?? "text", s.required]), [["client_secret", "OAuth client secret", "text", true]], folder);
     assert.equal(new RegExp(r.auth.fields[0].pattern).test(r.auth.fields[0].placeholder), true, folder);
@@ -186,14 +186,17 @@ test("the sheet runs the hub's sign-in for such a way, the program added first a
   assert.ok(install > 0 && install < connection && connection < start && start < tested, "install, connection, sign-in, test");
   assert.match(kind, /if \(cli\) \{\n\s+const added = await x\.install\(\);/, "the program put on its machine at every sign-in, a sign-in again too");
   assert.match(kind, /if \(cli && !x\.conn\(\)\?\.default_node_id && x\.host\(\)\) \{\n\s+const placed = await updateConnection\(\{ connection: k\.id, default_node: x\.host\(\) \}\);/, "a profile moved from a hosted sign-in gets its machine");
-  assert.match(kind, /if \(cli\) return brokered\(x\.way\) \? \[\] : \[cliRedirect\(x\.way, hubCallbackOrigin\(\), REMOTE_MCP_CALLBACK_PATH\)\];/, "the one address the hub sends, alone");
-  assert.match(kind, /redirects\(\)\.length === 1 \? "Redirect URI" : "Redirect URIs"/, "one address, said as one");
+  assert.match(KINDS, /if \(cli\) return brokered\(way\) \? null : cliRoute\(way, by, REMOTE_MCP_CALLBACK_PATH\);/, "the one address the hub sends");
+  assert.match(kind, /<span class="um-int-k">Redirect URI<\/span>/, "one address, said as one");
+  // More than one is a hosted server's alone, on an older hub that does not say which it sends (`redirectsUnsaid`).
+  assert.equal(kind.match(/Redirect URIs/g).length, 1);
+  assert.match(KINDS, /export function redirectsUnsaid\([^)]*\): string\[\] \{\n\s+const spec = way\.remote_mcp_oauth;\n\s+if \(cli \|\| !by\.older \|\| /, "never a program's own");
   assert.match(kind, /<Show when=\{!cli\}>\s*<div class="um-int-f" data-k="whose">/, "no closed-server line for Pill's own program");
 });
 
 test("a Desktop client is shown its steps and no redirect address; every other client of the member's own keeps one", () => {
   // A line of its own, over the address the hub sends: Google's page for a Desktop client has no field to put one in.
-  assert.match(KINDS, /if \(cli && pagesOf\(x\.way\)\.some\(\(u\) => readyMade\(u, undefined\)\)\) return \[\];\n\s*\/\/[^\n]*\n\s*if \(cli\) return brokered\(x\.way\) \? \[\] : \[cliRedirect\(/);
+  assert.match(KINDS, /if \(route\) return \(cli \|\| pages\.length\) && !\(pages\.some\(\(u\) => readyMade\(u, undefined\)\) && \(cli \|\| !at\.made\)\) \? route\.uri : undefined;/);
   assert.doesNotMatch(KINDS, /Allow this in your app's settings/);
   const desktop = (w) => [...(w.fields ?? []), ...(w.secrets ?? [])].some((d) => /[?&]clientType=desktop(?:&|$)/.test(d.create_url ?? ""));
   const ways = ROSTER.split("\n").filter((l) => l.trim().startsWith('{"id":"')).map((l) => JSON.parse(l.trim().replace(/,$/, ""))).flatMap((m) => [m.auth, ...(m.auth.providers ?? [])].filter((w) => w.hub_signin).map((w) => [`${m.id}:${w.id ?? ""}`, desktop(w)]));
@@ -214,16 +217,31 @@ test("the redirect shown is the one the hub sends: loopback where pinned or wher
   const google = rosterOf("dev.pill.emails").auth.providers.find((w) => w.id === "google_oauth");
   const outlook = rosterOf("dev.pill.emails").auth.providers.find((w) => w.id === "outlook_oauth");
   assert.equal(google.oauth_redirect, "loopback", "Google's Desktop clients take loopback alone");
-  assert.equal(types.cliRedirect(google, "https://hub.example.com", PATH), "http://127.0.0.1:51180/");
-  assert.equal(types.cliRedirect(outlook, "https://hub.example.com", PATH), "https://hub.example.com/oauth/remote-mcp/callback");
-  for (const origin of ["https://hub.tail", "https://hub.local", "https://box.internal", "https://single"]) assert.equal(types.cliRedirect(outlook, origin, PATH), "http://127.0.0.1:51180/", origin);
-  assert.equal(types.cliRedirect(outlook, "http://127.0.0.1:8790", PATH), "http://127.0.0.1:8790/oauth/remote-mcp/callback", "on this machine");
-  assert.equal(types.cliRedirect(outlook, undefined, PATH), "http://127.0.0.1:51180/");
-  assert.equal(types.cliRedirect(outlook, "http://192.168.1.4:8790", PATH), "http://127.0.0.1:51180/", "a screen the callback cannot sit on: pasted back");
-  for (const origin of ["https://192.168.1.4", "https://10.0.0.1:8443", "https://pill.example.com.", "https://pill..example.com", "https://-bad.example.com", "https://user@hub.example.com", "https://hub.example.com/path"]) {
-    assert.equal(types.cliRedirect(outlook, origin, PATH), "http://127.0.0.1:51180/", `${origin}: the hub's callback cannot sit there`);
+  const APP = "https://app.pill.link";
+  const PASTED = { mode: "paste", uri: "http://127.0.0.1:51180/" };
+  const PAGE = { mode: "bounce", uri: "https://app.pill.link/oauth/callback" };
+  assert.deepEqual(types.cliRoute(google, { hub: "https://hub.example.com", bounce: APP }, PATH), PASTED);
+  assert.deepEqual(types.cliRoute(outlook, { hub: "https://hub.example.com", bounce: APP }, PATH), { mode: "hub", uri: "https://hub.example.com/oauth/remote-mcp/callback" });
+  assert.equal(types.cliRoute(outlook, { hub: "https://studio.fox-bear.ts.net" }, PATH).mode, "hub", "a tailnet's public name");
+  for (const hub of ["https://hub.tail", "https://hub.local", "https://box.internal", "https://single"]) {
+    assert.deepEqual(types.cliRoute(outlook, { hub }, PATH), PASTED, hub);
+    assert.deepEqual(types.cliRoute(outlook, { hub, bounce: APP }, PATH), PAGE, `${hub}: the app's page, where this screen has its return`);
   }
-  assert.equal(types.cliRedirect(outlook, "https://hub.example.com:8443", PATH), "https://hub.example.com:8443/oauth/remote-mcp/callback", "a port of its own");
+  assert.equal(types.cliRoute(outlook, { hub: "http://127.0.0.1:8790" }, PATH).uri, "http://127.0.0.1:8790/oauth/remote-mcp/callback", "on this machine");
+  assert.deepEqual(types.cliRoute(outlook, {}, PATH), PASTED);
+  assert.deepEqual(types.cliRoute(outlook, { bounce: APP }, PATH), PAGE, "through a relay, or in a phone's app");
+  assert.deepEqual(types.cliRoute(outlook, { hub: "http://192.168.1.4:8790" }, PATH), PASTED, "a screen the callback cannot sit on: pasted back");
+  for (const hub of ["https://192.168.1.4", "https://10.0.0.1:8443", "https://pill.example.com.", "https://pill..example.com", "https://-bad.example.com", "https://user@hub.example.com", "https://hub.example.com/path"]) {
+    assert.deepEqual(types.cliRoute(outlook, { hub }, PATH), PASTED, `${hub}: the hub's callback cannot sit there`);
+  }
+  assert.equal(types.cliRoute(outlook, { hub: "https://hub.example.com:8443" }, PATH).uri, "https://hub.example.com:8443/oauth/remote-mcp/callback", "a port of its own");
+  // A vendor held to a loopback address of its own, and to the name it takes this machine by (`remote_mcp_oauth::connected_redirect`).
+  const whoop = rosterOf("dev.pill.whoop").auth;
+  assert.equal(whoop.oauth_fallback, "http://localhost:3000/callback");
+  assert.deepEqual(types.cliRoute(whoop, { hub: "https://hub.tail" }, PATH), { mode: "paste", uri: "http://localhost:3000/callback" });
+  assert.equal(types.cliRoute(whoop, { hub: "http://127.0.0.1:8790" }, PATH).uri, "http://localhost:8790/oauth/remote-mcp/callback");
+  assert.equal(types.connectedRoute({ hub: "http://localhost:8790" }, "http://127.0.0.1:51138/callback", PATH).uri, "http://127.0.0.1:8790/oauth/remote-mcp/callback");
+  assert.equal(types.connectedRoute({ hub: "http://[::1]:8790" }, "http://localhost:51122/", PATH).mode, "paste", "no name of its own there");
 });
 
 test("an expired program sign-in shows the hub's own reason alone, never a test's output", () => {

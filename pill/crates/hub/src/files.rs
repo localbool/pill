@@ -419,6 +419,13 @@ pub struct Files {
     /// Which nodes said they start a run in the folder it names
     /// ([`pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]).
     integration_run_folder: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they write a kept secret to a file in the profile's
+    /// own home
+    /// ([`pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE`]).
+    integration_home_secret_files: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes run on a system where a program finds that home
+    /// ([`pill_proto::integrations_exec::keeps_home_secret_files`]).
+    integration_home_secret_system: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes run on a system that gives every profile a `HOME` of its
     /// own whatever they said ([`Files::note_system`]).
     integration_own_home: Mutex<HashMap<NodeId, bool>>,
@@ -603,6 +610,8 @@ impl Files {
             integration_secret_config_file: Mutex::new(HashMap::new()),
             integration_isolate_home: Mutex::new(HashMap::new()),
             integration_run_folder: Mutex::new(HashMap::new()),
+            integration_home_secret_files: Mutex::new(HashMap::new()),
+            integration_home_secret_system: Mutex::new(HashMap::new()),
             integration_own_home: Mutex::new(HashMap::new()),
             integration_aws_sso: Mutex::new(HashMap::new()),
             integration_telegram_auth: Mutex::new(HashMap::new()),
@@ -989,6 +998,8 @@ impl Files {
     pub fn note_system(&self, node: &NodeId, os: &str) {
         let own = pill_proto::integrations_exec::home_is_the_profiles(os);
         self.integration_own_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), own);
+        let finds = pill_proto::integrations_exec::keeps_home_secret_files(os);
+        self.integration_home_secret_system.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), finds);
     }
 
     /// What a node said it can do, at its welcome: whether it answers the
@@ -1112,6 +1123,8 @@ impl Files {
         self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), isolate_home);
         let run_folder = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE);
         self.integration_run_folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), run_folder);
+        let home_secret_files = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE);
+        self.integration_home_secret_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), home_secret_files);
         let aws_sso = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE);
         self.integration_aws_sso.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), aws_sso);
         let telegram_auth = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE);
@@ -1216,6 +1229,8 @@ impl Files {
         drop_from(&self.integration_secret_config_file, node);
         drop_from(&self.integration_isolate_home, node);
         drop_from(&self.integration_run_folder, node);
+        drop_from(&self.integration_home_secret_files, node);
+        drop_from(&self.integration_home_secret_system, node);
         drop_from(&self.integration_own_home, node);
         drop_from(&self.integration_aws_sso, node);
         drop_from(&self.integration_telegram_auth, node);
@@ -1298,6 +1313,8 @@ impl Files {
             || has(&self.integration_secret_config_file, node)
             || has(&self.integration_isolate_home, node)
             || has(&self.integration_run_folder, node)
+            || has(&self.integration_home_secret_files, node)
+            || has(&self.integration_home_secret_system, node)
             || has(&self.integration_own_home, node)
             || has(&self.agent_reads, node)
             || has(&self.agent_writes, node)
@@ -4303,6 +4320,19 @@ impl Files {
         self.integration_run_folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` may be handed a secret its program reads from a file in
+    /// the profile's own home, or why not, in words the sheet shows: it said,
+    /// at its last welcome, that it writes one
+    /// ([`pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE`]),
+    /// and its system is one where the program finds it
+    /// ([`Files::note_system`]). One that is away is not judged here: it is
+    /// sent nothing, and told as away.
+    pub fn keeps_home_secret_files(&self, node: &NodeId) -> Result<(), String> {
+        let said = |map: &Mutex<HashMap<NodeId, bool>>| map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied();
+        let Some(writes) = said(&self.integration_home_secret_files) else { return Ok(()) };
+        home_secret_files_gate(writes, said(&self.integration_home_secret_system).unwrap_or(false), &self.name_of(node))
+    }
+
     /// Whether `node` said, at its last welcome, that it signs a profile in
     /// to AWS IAM Identity Center itself
     /// ([`pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE`]).
@@ -4722,6 +4752,11 @@ impl Files {
         // what the tool made with its throwaway one.
         if op.needs_run_folder_feature() && !self.starts_integrations_in_a_folder(node) {
             return Err(crate::integrations::run_folder_update(&self.name_of(node)));
+        }
+        // An older node would start the program signed out, to open a
+        // sign-in of its own on that machine.
+        if op.needs_home_secret_files_feature() {
+            self.keeps_home_secret_files(node)?;
         }
         // An older node would run the CLI's own `aws sso login`, whose cache
         // is the person's `~/.aws`, and hand the program no credentials.
@@ -9229,6 +9264,19 @@ pub fn isolate_home_gate(op: &pill_proto::integrations_exec::IntegrationOp, isol
     Ok(())
 }
 
+/// Whether a node that writes a kept secret to a file in the profile's own
+/// home (`writes`), on a system where its program finds it (`finds`), or not,
+/// may be handed one ([`Files::keeps_home_secret_files`]).
+pub fn home_secret_files_gate(writes: bool, finds: bool, machine: &str) -> Result<(), String> {
+    if !finds {
+        return Err(format!("{machine} cannot run this integration: choose a Mac or a Linux machine for it"));
+    }
+    if !writes {
+        return Err(format!("{machine} needs a newer Pill for this integration: update Pill on that machine, then try again"));
+    }
+    Ok(())
+}
+
 /// Whether a node that said `integration_owner_step_terminal` (or not) may
 /// be sent `op`, or, for one from before (or one that cannot open a
 /// terminal), that it must be updated
@@ -9359,7 +9407,7 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, home_secret_files_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
 
     /// A sign-in already on a machine: looked for, used and canceled only on
     /// a node that said it can; one from before is told to update.
@@ -9631,6 +9679,32 @@ mod integration_gate_tests {
         }
         let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(isolate_home_gate(&bare, false, "Studio").is_ok(), "a run that asks for none needs nothing new");
+    }
+
+    /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a sign-in its program reads from the
+    /// profile's own home is handed only to a machine that writes it there and
+    /// gives every profile a home of its own; one that is away is not judged.
+    #[test]
+    fn a_home_secret_file_is_handed_only_to_a_machine_that_keeps_one() {
+        use pill_proto::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE;
+        assert_eq!(home_secret_files_gate(true, true, "Studio"), Ok(()));
+        assert_eq!(home_secret_files_gate(false, true, "Studio").unwrap_err(), "Studio needs a newer Pill for this integration: update Pill on that machine, then try again");
+        for writes in [true, false] {
+            assert_eq!(home_secret_files_gate(writes, false, "Studio").unwrap_err(), "Studio cannot run this integration: choose a Mac or a Linux machine for it");
+        }
+        let dir = std::env::temp_dir().join(format!("pill-files-home-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = crate::keys::Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), crate::keys::Kek::random().unwrap()).unwrap();
+        let files = super::Files::new(crate::outbox::Outbox::default(), std::sync::Arc::new(keys));
+        let node: pill_proto::NodeId = "nod_01M90GF409V5KE71TTKBFF69GW".parse().unwrap();
+        assert_eq!(files.keeps_home_secret_files(&node), Ok(()), "away: told so by the order itself");
+        for (os, features, kept) in [("Ubuntu 24.04", true, true), ("Ubuntu 24.04", false, false), ("macOS 27", true, true), ("macOS 27", false, false), ("Windows 11", true, false), ("", true, false)] {
+            files.note_system(&node, os);
+            files.note_features(&node, &if features { vec![INTEGRATION_HOME_SECRET_FILES_FEATURE.to_owned()] } else { vec![] }, false);
+            assert_eq!(files.keeps_home_secret_files(&node).is_ok(), kept, "{os}, {features}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: a sign-in that waits for a key at

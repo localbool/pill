@@ -23,19 +23,16 @@
   "setup_note": "Asana asks for your own MCP app: create one with Pill's redirect URL, allow your workspace, then copy its Client ID and Client secret and sign in.",
   "setup_steps": [
     {
-      "text": "Open https://app.asana.com/0/my-apps and choose Create new app. Pick MCP app as the type, not API app."
+      "text": "In Asana's developer console, choose Create new app and pick MCP app, not API app."
     },
     {
-      "text": "Under OAuth, add this redirect URL: http://localhost:51137/callback"
+      "text": "Under OAuth, add this redirect URL:", "copy": "{redirect_uri}"
     },
     {
-      "text": "Under Manage distribution, choose Specific workspaces and add yours, or choose Any workspace. Save changes. Without this, Asana says the app is not available to your workspace."
+      "text": "Under Manage distribution, add your workspace under Specific workspaces, or choose Any workspace, then save."
     },
     {
-      "text": "Copy the app's Client ID and Client secret into Pill."
-    },
-    {
-      "text": "Press Connect, pick your workspace and approve. If the browser then lands on a localhost page that does not load, copy its whole address and paste it into Pill."
+      "text": "Paste its Client ID and Client secret below, then click Continue to Asana."
     }
   ],
   "tips": [
@@ -84,7 +81,7 @@
         "code": true,
         "create_url": "https://app.asana.com/0/my-apps",
         "create_label": "Create an MCP app in Asana",
-        "create_note": "Create new app, then MCP app. Under Manage distribution, allow your workspace and save. Under OAuth, add the redirect URL http://localhost:51137/callback and copy both values."
+        "create_note": "Create new app, then MCP app. Under Manage distribution, allow your workspace and save. Under OAuth, add the redirect URL Pill shows and copy both values."
       }
     ],
     "secrets": [
@@ -101,7 +98,7 @@
       "registration": "byo_client",
       "client_id": "{client_id}",
       "client_secret": "{client_secret}",
-      "redirect_uri": "http://localhost:51137/callback",
+      "fallback_redirect_uri": "http://localhost:51137/callback",
       "token_endpoint_auth_method": "client_secret_post",
       "read_only_enforcement": "tool_annotations"
     }

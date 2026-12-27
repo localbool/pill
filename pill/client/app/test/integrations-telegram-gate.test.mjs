@@ -101,8 +101,8 @@ test("what the screens read waits for the welcome and for the catalog, both", as
   asBefore(before, "said, and the catalog not in yet");
   assert.equal(after.providers.length, 2);
   // It says it draws the sign-in, in the hub's own word for it: a hub gives an app that does not say so the old way in.
-  assert.deepEqual(globalThis.__tgGate.asked[0], ["integration.catalog", { draws: ["telegram_auth"] }]);
-  assert.match(readFileSync(resolve(here, "../../../crates/hub/src/integrations.rs"), "utf8"), /CATALOG_DRAWS_TELEGRAM_AUTH: &str = "telegram_auth";/);
+  assert.deepEqual(globalThis.__tgGate.asked[0], ["integration.catalog", { draws: ["telegram_auth", "connected_redirect"] }]);
+  assert.match(readFileSync(resolve(here, "../../../crates/hub/src/integrations.rs"), "utf8"), /CATALOG_DRAWS_TELEGRAM_AUTH: &str = "telegram_auth";[\s\S]*CATALOG_DRAWS_CONNECTED_REDIRECT: &str = "connected_redirect";/);
 });
 
 test("the sheet sends no way's id where there is one way in", () => {

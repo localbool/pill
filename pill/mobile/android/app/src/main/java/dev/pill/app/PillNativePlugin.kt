@@ -284,7 +284,9 @@ class PillNativePlugin : Plugin() {
         // Reopened from Recents, the activity gets its old launch intent again: not a new link or share.
         if (launch != null && (launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             // A sign-in's return, come after the app that waited for it was gone: nobody's now, and never the page's link.
+            // One begun in the browser goes back to its tab there.
             launchUrl = linkFrom(launch)?.takeUnless { OauthLink.isReturn(it) }
+            linkFrom(launch)?.let(OauthLink::browsers)?.let { link -> main.post { giveBack(link) } }
             // DEBUG only: the widget gallery opens natively, never as a link for the page (no-op in release).
             if (WidgetDebug.open(context, launchUrl)) launchUrl = null
         }
@@ -1193,8 +1195,8 @@ class PillNativePlugin : Plugin() {
     private val main = Handler(Looper.getMainLooper())
 
     /**
-     * The sign-in whose page is in the browser: a capture (`id`), or a call waiting for `pill://oauth-callback` with its
-     * `state`. Main thread only.
+     * The sign-in whose page is in the browser: a capture (`id`), or a call waiting for `pill://oauth-callback` or the
+     * app's own page's link with its `state`. Main thread only.
      */
     private class SignIn(val id: String? = null, val call: PluginCall? = null, val state: String? = null) {
         var browser: SignInBrowser? = null
@@ -1264,14 +1266,23 @@ class PillNativePlugin : Plugin() {
         Thread { call.resolve(JSObject().put("cancelled", oauthCapture.cancel(id))) }.start()
     }
 
+    /** Whether the system gives this app the links of the page a sign-in may come back to: once it has verified them. */
+    @PluginMethod
+    fun oauthLinkReady(call: PluginCall) {
+        val link = Intent(Intent.ACTION_VIEW, Uri.parse(OauthLink.APP_CALLBACK)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val opens = context.packageManager.resolveActivity(link, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        call.resolve(JSObject().put("ready", opens == context.packageName))
+    }
+
     /**
-     * A provider's page in a Custom Tab, for one that comes back to `pill://oauth-callback`: the browser's own sign-ins,
-     * and no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Any app
+     * A provider's page in a Custom Tab, for one that comes back to `pill://oauth-callback` (`callback_scheme`) or to the
+     * app's own page (`callback_url`, [OauthLink.APP_CALLBACK] alone): the browser's own sign-ins, and no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Any app
      * can open that link, so only one with the `state` the page was opened with is the return; another is passed over.
      */
     @PluginMethod
     fun oauthAuthSessionStart(call: PluginCall) {
-        if (call.getString("callback_scheme") != OauthLink.SCHEME) return signInFailed(call, "not a scheme of this app")
+        val onPage = call.getString("callback_url") == OauthLink.APP_CALLBACK
+        if (!onPage && call.getString("callback_scheme") != OauthLink.SCHEME) return signInFailed(call, "not a scheme of this app")
         val page = OauthLink.authorizeUrl(call.getString("authorize_url"))
         val state = page?.let { OauthLink.stateOf(it) } ?: return signInFailed(call, "not a sign-in page")
         main.post { openSignIn(page, ++signInTurn, SignIn(call = call, state = state)) { failure -> if (failure != null) signInFailed(call, failure) } }
@@ -1347,13 +1358,52 @@ class PillNativePlugin : Plugin() {
         notifyListeners("oauthCapture", data)
     }
 
-    /** Main thread. A `pill://oauth-…` link: only `oauth-callback`, with the waiting call's `state`, is a return. */
+    /**
+     * Main thread. A `pill://oauth-…` link, or the app's own page's: only one with the waiting call's `state` is a return.
+     * Another to that page was begun in the browser, and goes back there.
+     */
     private fun signInReturned(url: String) {
-        val waiting = signIn ?: return
-        val query = OauthLink.returned(url, waiting.state ?: return) ?: return
+        val waiting = signIn
+        val query = waiting?.state?.let { OauthLink.returned(url, it) }
+        if (waiting == null || query == null) {
+            OauthLink.browsers(url)?.let(::giveBack)
+            return
+        }
         signIn = null
         waiting.over()
         waiting.call?.resolve(JSObject().put("status", "caught").put("query", query))
+    }
+
+    /** The return last given back to the browser, so one that comes here again is let go of. Main thread only. */
+    private var linkGivenBack: String? = null
+
+    /**
+     * Main thread. Opens a return in the browser it came from, else the default one, each by its name: the system would
+     * bring an unnamed one straight back here. The app it came from is only what whoever started this one says
+     * (`EXTRA_REFERRER`), so it is taken for a browser only where the system knows it as one.
+     */
+    private fun giveBack(link: String) {
+        if (link == linkGivenBack) return
+        linkGivenBack = link
+        val from = activity.referrer?.takeIf { it.scheme == "android-app" }?.host
+        val (browsers, default) = browsersHere()
+        for (browser in OauthLink.handBackTo(from, default, browsers, context.packageName)) {
+            val open = Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser)
+            if (runCatching { activity.startActivity(open) }.isSuccess) return
+        }
+    }
+
+    /**
+     * The apps that open any web page (`https`, whatever its host: an app that takes one site's links alone is none), and the
+     * default one of them.
+     */
+    private fun browsersHere(): Pair<Set<String>, String?> {
+        val anyPage = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val packages = context.packageManager
+        val all = runCatching { packages.queryIntentActivities(anyPage, PackageManager.MATCH_ALL) }.getOrDefault(emptyList())
+        val default = runCatching { packages.resolveActivity(anyPage, PackageManager.MATCH_DEFAULT_ONLY) }.getOrNull()?.activityInfo?.packageName
+        val names = all.mapTo(mutableSetOf()) { it.activityInfo.packageName }
+        return names to (default?.takeIf { it in names } ?: CustomTabsClient.getPackageName(context, null))
     }
 
     private fun signInTimedOut(over: SignIn) {

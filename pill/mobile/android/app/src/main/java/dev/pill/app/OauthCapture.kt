@@ -450,6 +450,11 @@ object OauthLink {
     const val SCHEME = "pill"
     const val CALLBACK = "pill://oauth-callback"
     const val DONE = "pill://oauth-done"
+    /** The app's own page a sign-in may come back to, whose verified link this app takes: a host in any case, a path in this one alone. */
+    private const val APP_ORIGIN = "https://app.pill.link"
+    private const val APP_PATH = "/oauth/callback"
+    /** It whole, as the page asks for it and a provider is given it. */
+    const val APP_CALLBACK = APP_ORIGIN + APP_PATH
     private const val MAX = 16 * 1024
 
     /** A provider's sign-in page, when it is one: https, with a host and no user or password. */
@@ -463,14 +468,48 @@ object OauthLink {
     fun stateOf(authorizeUrl: String): String? =
         OauthCapture.stateOf(authorizeUrl.substringBefore('#').substringAfter('?', ""))?.takeIf { it.isNotEmpty() }
 
-    /** The query of `pill://oauth-callback?…` when it is that sign-in's return, as it came; null for anything else. */
+    /**
+     * The query of `pill://oauth-callback?…` or `https://app.pill.link/oauth/callback?…` when it is that sign-in's return,
+     * as it came; null for anything else.
+     */
     fun returned(link: String, state: String): String? {
         if (link.length > MAX || !OauthCapture.isPrintable(link)) return null
-        return queryAfter(link, CALLBACK)?.takeIf { OauthCapture.isReturn(it, state) }
+        return (queryAfter(link, CALLBACK) ?: appQuery(link))?.takeIf { OauthCapture.isReturn(it, state) }
     }
 
-    /** A sign-in's return, for this native side alone: never handed to the page as a link. */
-    fun isReturn(link: String): Boolean = queryAfter(link, CALLBACK) != null || queryAfter(link, DONE) != null
+    /**
+     * A sign-in's return, for this native side alone: never handed to the page as a link. One to the app's own page is that
+     * very address, the only one the system brings here: no other host, port or path.
+     */
+    fun isReturn(link: String): Boolean =
+        queryAfter(link, CALLBACK) != null || queryAfter(link, DONE) != null || isAppPage(link.substringBefore('#').substringBefore('?'))
+
+    /** Whether [address], its query and fragment aside, is the app's own page: the host in any case, the path in this one alone. */
+    private fun isAppPage(address: String): Boolean =
+        address.endsWith(APP_PATH) && DeepLink.asciiLower(address.removeSuffix(APP_PATH)) == APP_ORIGIN
+
+    /**
+     * The apps a return begun in this device's browser may be opened in, best first: the one it came from, else the default
+     * one. Each only where it is one of [browsers], the apps that open any web page: whoever starts this app names the one it
+     * came from as it likes, and the return holds a code.
+     */
+    fun handBackTo(cameFrom: String?, default: String?, browsers: Set<String>, own: String): List<String> =
+        listOfNotNull(cameFrom, default).distinct().filter { it != own && it in browsers }
+
+    /**
+     * A return to the app's own page that no sign-in here waits for: one begun in this device's browser, whose tab hears it
+     * from that page. The link to open there, as it came; null for any other.
+     */
+    fun browsers(link: String): String? =
+        link.takeIf { it.length <= MAX && OauthCapture.isPrintable(it) && !appQuery(it).isNullOrEmpty() }
+
+    /** The query of a link to the app's own page, and to it exactly. */
+    private fun appQuery(link: String): String? {
+        val whole = link.substringBefore('#')
+        val address = whole.substringBefore('?')
+        if (address.length == whole.length || !isAppPage(address)) return null
+        return whole.substringAfter('?')
+    }
 
     /** The query after [head], a slash and the fragment aside; null when the link is not [head]. */
     private fun queryAfter(link: String, head: String): String? {

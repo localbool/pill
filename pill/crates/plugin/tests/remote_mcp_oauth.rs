@@ -675,7 +675,7 @@ fn pagerduty_signs_in_with_the_members_own_app_and_holds_read_only_by_scopes() {
     assert_eq!(client.client_id.as_deref(), Some(id));
     assert_eq!(client.client_secret.as_deref(), Some("hunter2"));
     assert_eq!(client.redirect_uri, "http://localhost:51130/callback");
-    assert!(pagerduty.setup_steps[1].text.contains(&client.redirect_uri), "the setup step prints the redirect the member registers");
+    assert_eq!(pagerduty.setup_steps[1].copy.as_deref(), Some("{redirect_uri}"), "the setup step gives the redirect the member registers");
     assert_eq!(client.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::ClientSecretPost));
     assert!(!format!("{client:?}").contains("hunter2"), "the secret never shows");
     // No client ID, one its pattern refuses, or no client secret, and the sign-in does not start.
@@ -796,17 +796,17 @@ fn zoom_signs_in_with_the_members_public_client_and_holds_read_only_by_scopes() 
     let standard = zoom.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
     assert_eq!(standard[..4], read_only[..]);
     assert_eq!(standard[4..], ["meeting:write:meeting", "meeting:update:meeting", "meeting:delete:meeting", "meeting:update:in_meeting_controls"]);
-    // One setup step ends with the address and offers it to copy; the
+    // One setup step asks for the address and offers it to copy; the
     // scopes are the field's, listed under the steps.
-    let asks: Vec<_> = zoom.setup_steps.iter().filter(|step| step.text.ends_with(redirect)).collect();
+    let asks: Vec<_> = zoom.setup_steps.iter().filter(|step| step.copy.as_deref() == Some("{redirect_uri}")).collect();
     assert_eq!(asks.len(), 1, "{:?}", zoom.setup_steps);
-    assert_eq!(asks[0].copy.as_deref(), Some("{redirect_uri}"));
+    assert!(asks[0].text.ends_with("Redirect URL:"), "{:?}", asks[0]);
     assert!(standard.iter().all(|scope| zoom.setup_steps.iter().all(|step| !step.text.contains(scope.as_str()))), "{:?}", zoom.setup_steps);
-    // The one field carries the address too, for a client that draws no
-    // setup step, and the scopes by level: the very ones the sign-in asks
+    // The one field says where the address is, for a client that draws no
+    // setup step, and has the scopes by level: the very ones the sign-in asks
     // for, at every level.
     let field = &zoom.auth.fields[0];
-    assert!(field.create_note.as_deref().is_some_and(|note| note.contains(&format!("{redirect} "))), "{:?}", field.create_note);
+    assert!(field.create_note.as_deref().is_some_and(|note| note.contains("the address Pill shows")), "{:?}", field.create_note);
     let ticked = field.permissions.as_ref().expect("the scopes to add to the app");
     for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
         assert_eq!(ticked.at(tier).to_vec(), zoom.remote_mcp_oauth_scopes(None, tier).unwrap_or_default(), "{}: what the sheet lists is what the sign-in asks for", tier.as_str());
@@ -871,26 +871,19 @@ fn xero_signs_in_with_the_members_pkce_app_and_holds_read_only_by_scopes() {
     // Xero mints every access token for its identity server's audience.
     assert_eq!(client.token_audiences, vec!["https://identity.xero.com/resources"]);
     assert!(xero.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 9).is_err(), "no client id, no sign-in");
-    // Every setup line that names the redirect lets it stand on its own:
-    // never followed by a full stop that a copy would take with it.
-    let redirect = "http://localhost:51122/";
-    let note = xero.auth.fields.iter().find(|f| f.name == "client_id").and_then(|f| f.create_note.clone()).unwrap();
-    for text in xero.setup_steps.iter().map(|step| step.text.clone()).chain([note]) {
-        if let Some(at) = text.find(redirect) {
-            assert!(!text[at + redirect.len()..].starts_with('.'), "{text}");
-        }
-    }
-    assert!(xero.setup_steps[0].text.contains("\"Just my organisation\"") && xero.setup_steps[0].text.contains("\"Multiple organisations\""));
-    assert!(xero.setup_steps[0].text.contains(redirect));
+    // The page the app is made on, then what goes into it.
+    assert_eq!(xero.setup_steps[0].copy, None);
+    assert!(xero.setup_steps[1].text.contains("\"Just my organisation\"") && xero.setup_steps[1].text.contains("\"Multiple organisations\""));
+    assert_eq!(xero.setup_steps[1].copy.as_deref(), Some("{redirect_uri}"));
     // Read-only is held by scopes: the hub reads the JWT `scope` claim
     // Xero's token answer leaves out, so an app once granted writes is
-    // refused, and setup says to use one never granted them.
+    // refused: setup asks for a new one for each profile, and a tip says why.
     assert_eq!(xero.runtime.capability_tiers, vec![CapabilityTier::ReadOnly, CapabilityTier::Standard]);
     let spec = xero.auth.remote_mcp_oauth.as_ref().expect("remote_mcp_oauth");
     assert_eq!(spec.read_only_enforcement, Some(ReadOnlyEnforcement::OauthScopes));
     assert_eq!(spec.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::None));
     assert_eq!(spec.token_audiences, vec!["https://identity.xero.com/resources"]);
-    assert_eq!(spec.redirect_uri.as_deref(), Some(redirect));
+    assert_eq!((spec.redirect_uri.as_deref(), spec.fallback_redirect_uri.as_deref()), (None, Some("http://localhost:51122/")));
     assert!(matches!(spec.scopes, OauthScopes::Levels(_)), "a list per level");
     let read_only = xero.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
     assert_eq!(
@@ -919,8 +912,8 @@ fn xero_signs_in_with_the_members_pkce_app_and_holds_read_only_by_scopes() {
     assert_eq!(reports.len(), 4);
     assert!(reports.iter().all(|s| s.ends_with(".read")), "reports have no write scope");
     let caveat = |text: &str| text.contains("never granted write access") || text.contains("ever granted write access");
-    assert!(xero.setup_steps.iter().any(|step| caveat(&step.text)), "setup says a Read-only profile needs an app never granted writes");
-    assert!(xero.tips.iter().any(|tip| caveat(&tip.text)));
+    assert!(xero.setup_steps[0].text.contains("create a new ") && xero.setup_steps[0].text.contains("for this profile alone"), "an app never granted writes, so for a Read-only profile too");
+    assert!(xero.tips.iter().any(|tip| tip.title == "Read-only needs a fresh app" && caveat(&tip.text)));
     assert!(xero.tips.iter().any(|tip| tip.title == "Paid developer plan" && tip.text.contains("per app") && tip.text.contains("its own paid plan")));
 }
 
@@ -1151,6 +1144,62 @@ fn dropbox_signs_in_offline_on_its_own_port_and_reads_alone_on_read_only() {
         let pinned = read(&folder).and_then(|m| m.auth.remote_mcp_oauth).and_then(|spec| spec.redirect_uri);
         assert!(pinned.is_none_or(|uri| !uri.contains(":51136")), "{} also pins port 51136", folder.display());
     }
+}
+
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a client the member registers anywhere
+/// takes the route their screen is connected by, and keeps a loopback address
+/// of its own to fall back to; one handed out with a fixed list, or a Desktop
+/// client, stays pinned. Each setup asks for the address by its placeholder,
+/// never for one written out.
+#[test]
+fn the_members_own_apps_take_a_connected_route_and_keep_their_loopback_address() {
+    let spec = |folder: &str| shipped(folder).auth.remote_mcp_oauth.unwrap();
+    for (folder, fallback) in [
+        ("asana", "http://localhost:51137/callback"),
+        ("bamboohr", "http://localhost:51134/callback"),
+        ("box", "http://localhost:51135/callback"),
+        ("front", "http://localhost:51134/callback"),
+        ("hubspot", "http://localhost:51129/callback"),
+        ("pagerduty", "http://localhost:51130/callback"),
+        ("slack", "http://localhost:51125/callback"),
+        ("xero", "http://localhost:51122/"),
+        ("zoom", "http://127.0.0.1:51138/callback"),
+    ] {
+        let manifest = shipped(folder);
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        let spec = spec(folder);
+        assert_eq!((spec.redirect_uri.as_deref(), spec.fallback_redirect_uri.as_deref(), spec.client_id.as_deref()), (None, Some(fallback), Some("{client_id}")), "{folder}");
+        let said: Vec<String> = manifest.setup_steps.iter().map(|step| step.text.clone()).chain(manifest.auth.fields.iter().flat_map(|field| [field.create_note.clone(), field.create_url.clone()]).flatten()).chain(manifest.setup_note.clone()).collect();
+        assert!(said.iter().all(|text| !text.contains("localhost") && !text.contains("127.0.0.1")), "{folder}: {said:?}");
+        let asks = manifest.setup_steps.iter().filter(|step| step.copy.as_deref() == Some("{redirect_uri}")).count();
+        let carried = said.iter().filter(|text| text.contains("%7Bredirect_uri%7D")).count();
+        assert_eq!((asks, carried), if folder == "slack" { (0, 1) } else { (1, 0) }, "{folder}: asked for once");
+    }
+    assert_eq!(spec("personio").redirect_uri.as_deref(), Some("http://localhost:5000/callback"), "on Personio's own list");
+    assert_eq!(spec("google-workspace").redirect_uri.as_deref(), Some("http://127.0.0.1:51126/"), "a Desktop client");
+    for pinned in ["personio", "google-workspace"] {
+        assert_eq!(spec(pinned).fallback_redirect_uri, None, "{pinned}");
+    }
+}
+
+/// A fallback is a loopback address a program may listen on, for the member's
+/// own client alone, beside no pinned address, and a built-in's alone.
+#[test]
+fn a_fallback_redirect_is_a_loopback_address_of_a_built_ins_own_client() {
+    use pill_plugin::integration::check_fallback_redirect_uri;
+    for ok in ["http://localhost:51122/", "http://127.0.0.1:1024/callback", "http://localhost:65535/a/b"] {
+        assert_eq!(check_fallback_redirect_uri("x", ok), Ok(()), "{ok}");
+    }
+    for bad in ["https://localhost:51122/", "http://localhost/callback", "http://localhost:80/", "http://localhost:1023/", "http://localhost:65536/", "http://localhost:051122/", "http://localhost:51122", "http://[::1]:51122/", "http://example.com:51122/", "http://localhost:51122/?a=b", "http://localhost:51122/#a", "http://u@localhost:51122/", "http://localhost:{port}/", ""] {
+        assert!(check_fallback_redirect_uri("x", bad).is_err(), "{bad}");
+    }
+    let xero = |change: &dyn Fn(&mut Value)| {
+        let mut manifest = serde_json::to_value(shipped("xero")).unwrap();
+        change(&mut manifest);
+        serde_json::from_value::<IntegrationManifest>(manifest).unwrap().check(None, true).unwrap_err().join("; ")
+    };
+    assert!(xero(&|m| m["auth"]["remote_mcp_oauth"]["redirect_uri"] = json!("http://localhost:51122/")).contains("name one"));
+    assert!(xero(&|m| m["built_in"] = json!(false)).contains("fallback_redirect_uri is a built-in's alone"));
 }
 
 // ------------------------------------------------ one network host rule

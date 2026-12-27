@@ -2128,6 +2128,35 @@ test("the device's clipboard by the app: a sensitive write said so; a read's wor
   }
 });
 
+test("a sign-in that comes back by the app's own link: offered where the phone's app can take it, each answer checked", async () => {
+  const PAGE = "https://auth.example.com/authorize?state=s";
+  let answer;
+  const asked = [];
+  const plugin = { oauthLinkReady: async () => ({ ready: true }), oauthAuthSessionStart: async (r) => (asked.push(r), answer) };
+  const phone = native.createNativeBridge("ios", plugin);
+  assert.equal(await phone.oauthLink.ready(), true);
+  for (const [said, read] of [
+    [{ status: "caught", query: "code=a%2Fb&state=s&iss=https%3A%2F%2Fx" }, { status: "caught", query: "code=a%2Fb&state=s&iss=https%3A%2F%2Fx" }],
+    [{ status: "cancelled" }, { status: "cancelled" }],
+    [{ status: "error", detail: "another sheet is open" }, { status: "error" }],
+    [{ status: "caught" }, { status: "error" }],
+    [{ status: "caught", query: "code=c#x" }, { status: "error" }],
+    [{ status: "caught", query: "code=c&state=s\r\n" }, { status: "error" }],
+    [{ status: "caught", query: "x".repeat(8193) }, { status: "error" }],
+    [null, { status: "error" }],
+  ]) {
+    answer = said;
+    assert.deepEqual(await phone.oauthLink.open(PAGE), read, JSON.stringify(said)?.slice(0, 60));
+  }
+  assert.deepEqual(asked[0], { authorize_url: PAGE, callback_url: "https://app.pill.link/oauth/callback" });
+  for (const said of [{ ready: false }, { ready: "true" }, {}, Object.assign(new Error("not implemented"), { code: "UNIMPLEMENTED" })]) {
+    const b = native.createNativeBridge("android", { ...plugin, oauthLinkReady: async () => { if (said instanceof Error) throw said; return said; } });
+    assert.equal(await b.oauthLink.ready(), false);
+  }
+  // An app from before it, a browser and the desktop: none.
+  for (const none of [native.createNativeBridge("ios", null), native.createNativeBridge("android", { oauthAuthSessionStart: plugin.oauthAuthSessionStart }), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(none.oauthLink, undefined);
+});
+
 test("a sign-in's return caught on the device: the desktop's own bridge, each answer checked; no catcher anywhere else", async () => {
   const req = { host: "localhost", port: 1455, path: "/auth/callback", state: "s", ttl_ms: 600_000 };
   const asked = [];
