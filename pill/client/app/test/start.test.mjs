@@ -122,14 +122,16 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     // The composer reads the same when the accounts change: given a moment to.
     await new Promise((r) => setTimeout(r, 500));
     const threadsBefore = rows(app.hub, "thread").length;
-    // Every thread.create the composer sends, counted: a double Enter must send one.
+    // Every thread.create the composer sends, counted: it knows nothing can run, so it must send none.
     await app.run(`(() => { const p = __pill.the(); const was = p.send.bind(p); window.__creates = 0; p.send = (n, a, o) => (n === 'thread.create' && window.__creates++, was(n, a, o)); return true; })()`);
-    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Plan my week') : (t.value = 'Plan my week')); t.dispatchEvent(new Event('input', { bubbles: true })); const k = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(); k(); return true; })()`);
-    const banner = await app.until(`document.querySelector('.sub-setup span')?.textContent`, 15_000);
-    assert.match(banner, /^Connect (a harness|a provider or account|a harness and a provider or account) to run this$/);
-    assert.equal(await app.run(`window.__creates`), 1, "a double Enter sends one thread.create");
-    // Given time to make a thread it should not: none is made, and the exact words are still in the composer.
+    await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Plan my week') : (t.value = 'Plan my week')); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    const twoEnters = `(() => { const t = document.querySelector('#msg'); const k = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(); k(); return true; })()`;
+    const CONNECT = /^Connect (a harness|a provider or account|a harness and a provider or account) to run this$/;
+    await app.run(twoEnters);
+    assert.match(await app.until(`document.querySelector('.sub-setup span')?.textContent`, 15_000), CONNECT);
+    // Given time to make a thread it should not: none is asked for or made, and the exact words are still in the composer.
     await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(await app.run(`window.__creates`), 0, "nothing to run on: no thread.create is sent");
     assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week");
     assert.ok(!(await app.run(`location.hash.includes('/t/')`)), "still on Home");
     assert.equal(rows(app.hub, "thread").length, threadsBefore, "no dead thread");
@@ -140,6 +142,26 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     await app.run(click(`header.sh .sh-back`));
     await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
     assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week", "the draft outlives the setup window");
+
+    step("sent before the app knows what can run: a double Enter asks the hub once, and its refusal keeps the draft too");
+    // What new work runs on (`settings.defaults`) held back from here to the end of the late answers below: a composer
+    // drawn meanwhile does not know that nothing can run, and leaves the last word to the hub.
+    await app.run(`(() => { const p = __pill.the(); window.__wasRead = p.read.bind(p); p.read = (n, ...a) => (n === 'settings.defaults' ? new Promise(() => {}) : window.__wasRead(n, ...a)); return true; })()`);
+    await app.run(`__pill.go({ project: null, screen: { kind: "usage" } })`);
+    await app.until(`!document.querySelector('#msg')`, 15_000);
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    await app.until(`document.querySelector('#msg')?.value === 'Plan my week'`, 15_000);
+    assert.equal(await app.run(`!!document.querySelector('.sub-setup')`), false, "a new composer, no banner yet");
+    // It reads whether the hub is set up as it is drawn: given a moment to.
+    await new Promise((r) => setTimeout(r, 500));
+    await app.run(twoEnters);
+    assert.match(await app.until(`document.querySelector('.sub-setup span')?.textContent`, 15_000), CONNECT);
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(await app.run(`window.__creates`), 1, "a double Enter sends one thread.create");
+    assert.equal(await app.run(`document.querySelector('#msg').value`), "Plan my week");
+    assert.ok(!(await app.run(`location.hash.includes('/t/')`)), "still on Home");
+    assert.equal(rows(app.hub, "thread").length, threadsBefore, "no dead thread");
+    assert.equal(await app.run(`document.querySelector('.cmpw[data-refused]')?.textContent ?? ''`), "", "no error beside the banner");
 
     step("a late yes to a Home send: the words go, but nothing the member has since is taken or opened");
     // The hub's answer held back 1.5 s; what reaches the thread is counted, nothing else is sent to the hub.
@@ -194,7 +216,7 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     await app.run(`(() => { __pill.briefs.set(null); return true; })()`);
     await app.run(`(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, '') : (t.value = '')); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
 
-    await app.run(`(() => { __pill.the().send = window.__wasSend; return true; })()`);
+    await app.run(`(() => { const p = __pill.the(); p.send = window.__wasSend; p.read = window.__wasRead; return true; })()`);
     await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
 
     step("first thread");
