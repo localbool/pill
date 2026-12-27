@@ -624,7 +624,8 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
 /// strings, keys and depth within theirs, the actions the card declares (a
 /// card kept in Pill need declare none) and its schema, the same
 /// per-card minute and day limits) and handed to the card's thread, so the
-/// app's frame can never do more than a pill.link page. As there, the rate
+/// app's frame can never do more than a pill.link page. As there, a public
+/// card that declares no actions is refused before the rate is taken, which
 /// is taken before anything of the payload is checked, so one that does not
 /// fit counts too, and the schema check (one compile, one validation) runs
 /// off the runtime.
@@ -634,6 +635,9 @@ pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Mill
     };
     if card.status(now) == CardStatus::Revoked {
         return Err("this card was revoked".into());
+    }
+    if actions.is_empty() && card.visibility == CardVisibility::PublicLink {
+        return Err(super::schema::NO_ACTIONS.into());
     }
     match cards.limiter.take(&card.id, now) {
         Ok(()) => {}

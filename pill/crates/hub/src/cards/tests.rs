@@ -622,7 +622,10 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
         assert_eq!(refused.status, 404, "{}", text(&refused));
         assert!(text(&refused).contains("takes no actions"));
     }
-    assert!(app::action(&cards, &quiet, json!({ "action": "vote" }), NOW, None).await.unwrap_err().contains("no actions"), "nor from the app's frame");
+    // Nor from the app's frame, and past a minute's worth none took its rate.
+    for _ in 0..=ACTIONS_PER_MINUTE {
+        assert_eq!(app::action(&cards, &quiet, json!({ "action": "vote" }), NOW, None).await.unwrap_err(), schema::NO_ACTIONS);
+    }
     // Declared: that name, and no other.
     let c = with_page(&cards, 2, interactive_page(AGENT_PAGE), "index", AGENT_PAGE).await;
     for bad in [&br#"{"action":"pay"}"#[..], br#"{"choice":"yes"}"#, br#"{"action":["vote"]}"#, br#"{"action":{"vote":1}}"#] {
@@ -631,7 +634,8 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
     assert!(woken.try_recv().is_err(), "nothing woke a thread");
     assert_eq!(cards.serve(post(&c.token, "/action", "application/json", br#"{"action":"vote","choice":"yes"}"#)).await.status, 202);
     assert_eq!(woken.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
-    // Kept in Pill, where only the member presses, a card need declare none.
+    // Kept in Pill, where only the member presses, a card need declare none
+    // (the same card: its rate is all still there).
     let mut inside = quiet.clone();
     inside.visibility = CardVisibility::InAppOnly;
     app::action(&cards, &inside, json!({ "choice": "yes" }), NOW, None).await.unwrap();
