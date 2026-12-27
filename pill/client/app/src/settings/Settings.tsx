@@ -1704,8 +1704,20 @@ export function SettingsPlace(): JSX.Element {
     // Once the address has moved: a sheet open as it moves would close with it (K18).
     setTimeout(openNewProject, 0);
   });
+  // Every page scrolls in this one pane, which stays where the page before was read to: a page starts at its top, and
+  // one gone back up to (a page inside it was on show) stands where it was left. (There the control that opened the page
+  // inside takes the keyboard after this, and is brought into view: `SettingsAt`.)
+  let pane: HTMLDivElement | undefined;
+  const left = new Map<string, number>();
+  let shown: string | null = null;
+  const address = createMemo(() => path().join("/"));
+  createEffect(address, (at) => {
+    const back = shown !== null && shown.startsWith(at && `${at}/`);
+    shown = at;
+    pane?.scrollTo(0, back ? (left.get(at) ?? 0) : 0);
+  });
   return (
-    <div class={{ main: true, "us-main": true, mm: phone() }}>
+    <div ref={(el) => (pane = el)} class={{ main: true, "us-main": true, mm: phone() }} onScroll={(e) => shown !== null && left.set(shown, e.currentTarget.scrollTop)}>
       <Show when={path()[0] === "projects"} fallback={<SettingsAt path={path()} go={goTo} areas={settingsAreaSlots()} settings={list() ?? []} routed />}>
         <Show
           when={project()}

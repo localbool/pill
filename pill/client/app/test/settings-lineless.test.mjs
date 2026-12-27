@@ -329,8 +329,9 @@ async function coldGeneral(app, mode, before = "", area = "general") {
   return { frames: frames.length, first, drift, moved: drift.length ? frames.filter((f, i) => i === 0 || J(f.rows) !== J(frames[i - 1].rows)).slice(0, 4) : [] };
 }
 
-// Both ways General ends: with the mode's own row, and on a hub that offers the Appearance area, without it.
-for (const [hub, features] of [["the mode's own row", "-appearance_customization"], ["the Appearance area", "appearance_customization"]])
+/** Both ways General ends: with the mode's own row, and on a hub that offers the Appearance area, without it. */
+const GENERAL_ENDS = [["the mode's own row", "-appearance_customization"], ["the Appearance area", "appearance_customization"]];
+for (const [hub, features] of GENERAL_ENDS)
   test("General on a cold load (Paper, then Ink; the desktop and the phone; then with a resource): every synced row is on the first frame of rows, and none moves after it: " + hub, async (t) => {
     const app = await withHubEnv({ PILL_HUB_FEATURES: features }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
     try {
@@ -484,34 +485,35 @@ const RACE = (stage) => `(() => {
   };
 })();`;
 
-test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, the catch-up's first part still coming, or the line dropped in it), or before the workspace's row: its flat bars until then, GPU box on the first frame of rows, and none moves", async (t) => {
-  // The mode's own row, on any release track.
-  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
-  try {
-    await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
-    const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
-    assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
-    const bad = [];
-    const check = async (width, stage) => {
-      const at = `[${width} ${stage}]`;
-      const g = await coldGeneral(app, "ink", `${NO_LIMIT}\n${RACE(stage)}`);
-      const race = await app.run(`({ ...window.__race, limits: window.__limits })`);
-      if (!race.released || !race.emptied || !race.limits) bad.push(`${at} the race was not run: ${J(race)}`);
-      if (stage === "drop" && race.phase !== "reconnecting") bad.push(`${at} the line was not down: ${J(race)}`);
-      if (race.rows || race.bars !== race.frames) bad.push(`${at} drawn before what it waits on was in: ${J(race)}`);
-      const missing = [...SYNCED, "GPU box", "Working", "Settled outcomes", "Appearance"].filter((n) => !g.first.includes(n));
-      if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
-      if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
-    };
-    for (const stage of ["disk", "core", "drop", "workspace"]) await check(1440, stage);
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
-    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    for (const stage of ["disk", "core", "drop", "workspace"]) await check(390, stage);
-    assert.deepEqual(bad, [], bad.join("\n"));
-  } finally {
-    await app.close();
-  }
-});
+for (const [hub, features] of GENERAL_ENDS)
+  test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, the catch-up's first part still coming, or the line dropped in it), or before the workspace's row: its flat bars until then, GPU box on the first frame of rows, and none moves: " + hub, async (t) => {
+    const app = await withHubEnv({ PILL_HUB_FEATURES: features }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+    try {
+      await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
+      const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
+      assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
+      const bad = [];
+      const check = async (width, stage) => {
+        const at = `[${width} ${stage}]`;
+        const g = await coldGeneral(app, "ink", `${NO_LIMIT}\n${RACE(stage)}`);
+        const race = await app.run(`({ ...window.__race, limits: window.__limits })`);
+        if (!race.released || !race.emptied || !race.limits) bad.push(`${at} the race was not run: ${J(race)}`);
+        if (stage === "drop" && race.phase !== "reconnecting") bad.push(`${at} the line was not down: ${J(race)}`);
+        if (race.rows || race.bars !== race.frames) bad.push(`${at} drawn before what it waits on was in: ${J(race)}`);
+        const missing = [...SYNCED, "GPU box", "Working", "Settled outcomes", ...(features[0] === "-" ? ["Appearance"] : []), "Snooze intervals"].filter((n) => !g.first.includes(n));
+        if (features[0] !== "-" && g.first.includes("Appearance")) bad.push(`${at} the mode's row is drawn beside its area: ${J(g.first)}`);
+        if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
+        if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
+      };
+      for (const stage of ["disk", "core", "drop", "workspace"]) await check(1440, stage);
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      for (const stage of ["disk", "core", "drop", "workspace"]) await check(390, stage);
+      assert.deepEqual(bad, [], bad.join("\n"));
+    } finally {
+      await app.close();
+    }
+  });
 
 /** Put in the open page: every ask of the worker to watch Resources' list or a resource's row held 400 ms (the rest
  *  sent at once), and a sampler from now to 1500 ms after General's first frame: whether its flat bars are ever on a

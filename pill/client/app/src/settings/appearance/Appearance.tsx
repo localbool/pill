@@ -5,7 +5,7 @@
 // Drawn only where the choices have a page (`appearanceListed`): on a hub that does not keep them, its address is
 // General's. While a hub that does is still out of reach, what is synced is shown and waits, and this device's is changed.
 
-import { Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { CODE_STEPS, READING_STEPS, TEXT_STEPS } from "../../appearance/device";
 import { CODE_FACES, READING_FACES, SPECIMEN, UI_FACES } from "../../appearance/faces";
@@ -25,7 +25,7 @@ import type { Theme } from "../../theme";
 import { LActs, LPage, LRow, LRows, LSection } from "../DetailParts";
 import { LChoice, LSwitch } from "../Form";
 import type { AreaDef, GoTo } from "../Settings";
-import { Builder, BuilderTools, DraftChip, builderTitle, fromTop, keyOf, themeAt } from "./Builder";
+import { Builder, BuilderTools, DraftChip, builderTitle, keyOf, themeAt } from "./Builder";
 import { Preview } from "./Preview";
 import { ExportSheet, ImportSheet } from "./ThemeFiles";
 import { choose, deleteTheme, deviceIsDefault, duplicateTheme, matchCode, readTerminal, resetAll, resetDevice, resetSynced, syncedIsDefault, syncedLive, terminalSize, themesFull, themesNow } from "./acts";
@@ -73,11 +73,6 @@ function AppearancePage(props: { go: GoTo }): JSX.Element {
   const [importing, setImporting] = createSignal(false);
   const [out, setOut] = createSignal<ThemeDraft | null>(null);
   readTerminal();
-  let pin: HTMLDivElement | undefined;
-  // (Back from the builder, the control that opened it takes the keyboard after this, and is brought into view.)
-  onSettled(() => {
-    fromTop(pin!);
-  });
   const tiles = createMemo((): Tile[] => [...PALETTES.map((x) => ({ palette: x })), ...(p().custom_themes ?? []).map((t) => ({ palette: paletteOfCustom(t), own: t.id }))]);
   const pick = (id: string) => (setTryPalette(null), void choose({ theme: id === "pill" ? null : id }));
   const more = (id: string, act: string) => {
@@ -90,7 +85,7 @@ function AppearancePage(props: { go: GoTo }): JSX.Element {
   const keys = keysHere() ? { less: apple ? "⌘−" : "Ctrl+−", more: apple ? "⌘+" : "Ctrl++" } : undefined;
   return (
     <LPage class="ap-page">
-      <div class="ap-pin" ref={(el) => (pin = el)}>
+      <div class="ap-pin">
         <Preview palette={tryPalette() ?? palette()} accent={tryAccent() === undefined ? accent() : tryAccent()} shade={shade()} wrap={p().code_wrap === true} />
       </div>
       <LSection find="Theme" name={t("appearance.appearance.theme")} note={t("appearance.appearance.synced")}>

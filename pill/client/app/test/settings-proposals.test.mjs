@@ -1,7 +1,7 @@
 // The Settings redesign, pressed as a person would on the real app: a real hub, the demo's stand-in node and the
 // realistic workspace. S1: the column stands still, and every row ends one way. S2: machines are one list. S3: a mark
 // for each area and project. S4: search, on a desktop, an iPad and a phone, with nothing at a find's end. S5: a long
-// page's sections. S6: Sidebar's switches. S7: short choices on the row. S8: an integration's access. S10: a search
+// page's sections, and where a page opens and is come back to. S6: Sidebar's switches. S7: short choices on the row. S8: an integration's access. S10: a search
 // handed to an agent, only where the hub offers it. S11: Sign in on a harness's row. And a choice taken offers no Undo.
 //
 //   CHROME=… node --test test/settings-proposals.test.mjs   (needs pill/target/release/pill-hub and a vite build)
@@ -381,6 +381,78 @@ test("S5: a long page lists its sections, a press goes to one; a short page list
   await wait(600);
   assert.equal(await app.run(`window.__late`), 0, "the page before's sections were drawn under this one");
   assert.equal(await app.run(`document.querySelectorAll('.us-side-sub').length`), 0);
+});
+
+test("S5: the section being read is heavier than the rest, and none moves as another is", opts, async () => {
+  const cobalt = rows("project").find((p) => p.name === "Cobalt").id;
+  await open(`projects/${cobalt}`, "Cobalt");
+  await app.until(`document.querySelectorAll('.us-side-sub[aria-current]').length === 1`, 10_000);
+  const look = `[...document.querySelectorAll('.us-side-sub')].map((b) => ({ name: b.textContent.trim(), on: b.hasAttribute('aria-current'), weight: getComputedStyle(b).fontWeight, top: b.offsetTop, height: b.offsetHeight }))`;
+  const names = (await app.run(look)).map((b) => b.name);
+  let stood = null;
+  for (const name of names) {
+    await app.run(`([...document.querySelectorAll('.us-side-sub')].find((b) => b.textContent.trim() === ${J(name)}).click(), true)`);
+    await app.until(`document.querySelector('.us-side-sub[aria-current]')?.textContent.trim() === ${J(name)}`, 5_000);
+    const now = await app.run(look);
+    assert.deepEqual(now.map((b) => b.weight), now.map((b) => (b.on ? "600" : "500")), name);
+    const at = now.map((b) => [b.name, b.top, b.height]);
+    assert.deepEqual(at, (stood ??= at), `${name}: a name moved`);
+  }
+});
+
+// Every page of Settings scrolls in one pane: each starts at its top, and Back is to where the page was left.
+const TOP = `Math.round(document.querySelector('.us-main').scrollTop)`;
+/** The pane scrolled `by` px (or to its foot), its place told once the page has had a frame to hear of it. */
+const scrollBy = (by = 99_999) => app.run(`(async () => { document.querySelector('.us-main').scrollTo(0, ${by}); await new Promise((r) => setTimeout(r, 150)); return ${TOP}; })()`);
+const goBack = async (title) => {
+  await app.run(`(history.back(), true)`);
+  await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === ${J(title)}`, 10_000);
+  await wait(1_300);
+};
+
+test("a page opened from far down another starts at its top, whatever its area; Back is to where the page was left, on the row that led on", opts, async () => {
+  const [cobalt, notes] = ["Cobalt", "Field notes"].map((n) => rows("project").find((p) => p.name === n).id);
+  try {
+    for (const frame of ["desktop", "iPad", "phone"]) {
+      await frameAs(frame);
+      // From one page to every other, each time from its foot.
+      let far = 0;
+      for (const [path, title] of [["general", "General"], [`projects/${cobalt}`, "Cobalt"], [`projects/${notes}`, "Field notes"], ["agents", "Agents"], ["models", "Models"], ["models/prices", "Model prices"], ["notifications", "Notifications"], ["voice", "Voice"], ["places", "Places"], ["integrations", "Integrations"], ["updates", "Updates"], ["memory", "Memory"], ["devices", "Devices"], ["general", "General"]]) {
+        await open(path, title);
+        assert.equal(await app.run(TOP), 0, `${frame}: ${title} starts at its top`);
+        if ((await scrollBy()) > 200) far++;
+      }
+      assert.ok(far >= 4, `${frame}: ${far} pages were left far down`);
+      // Into a page inside it, and Back.
+      const row = `document.querySelector('.us-page button.us-row[data-detail-key="general:licenses"]')`;
+      const was = await app.run(TOP);
+      assert.ok(was > 200, `${frame}: General is far down (${was})`);
+      // (The press brings the row to the middle first: where the page then stands is where it is left.)
+      await app.run(`(${row}.addEventListener('click', () => (window.__left = ${TOP}), { capture: true, once: true }), true)`);
+      await press(row, frame !== "desktop");
+      await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'Open Source Licenses'`, 10_000);
+      await wait(300);
+      assert.equal(await app.run(TOP), 0, `${frame}: the licenses start at their top`);
+      await scrollBy(400);
+      await goBack("General");
+      const at = await app.run(`(() => { const r = ${row}.getBoundingClientRect(); return { top: ${TOP}, on: document.activeElement === ${row}, seen: r.top >= 0 && r.bottom <= innerHeight }; })()`);
+      assert.ok(at.on && at.seen, `${frame}: the row that led on has the keyboard, in view: ${J(at)}`);
+      assert.equal(at.top, await app.run(`window.__left`), `${frame}: General stands where it was left`);
+    }
+    // The phone's list of areas is a page too: Back from an area is to where it was read to.
+    await frameAs("phone");
+    assert.equal(await app.run(TOP), 0, "the list starts at its top");
+    const list = await scrollBy(300);
+    assert.ok(list > 100, `the list scrolls (${list})`);
+    await app.run(`([...document.querySelectorAll('.us-root button.us-row')].find((b) => b.textContent.includes('Devices')).click(), true)`);
+    await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'Devices'`, 10_000);
+    await wait(300);
+    assert.equal(await app.run(TOP), 0, "Devices starts at its top");
+    await goBack("Settings");
+    assert.equal(await app.run(TOP), list, "the list stands where it was left");
+  } finally {
+    await frameAs("desktop");
+  }
 });
 
 test("S6 and S7: Sidebar is one section of switches that say what is shown; a short choice is all on its row, one press each", opts, async () => {

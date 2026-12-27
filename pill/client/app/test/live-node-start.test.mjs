@@ -13,7 +13,7 @@ import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFil
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { alive, liveNode } from "./integrations-live-node.mjs";
+import { alive, hubEnvOver, liveNode, withHubEnv } from "./integrations-live-node.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "pill-live-node-start-"));
 // liveNode's own folder (`pill-live-node-`) lands here: os.tmpdir() reads TMPDIR on every call.
@@ -151,4 +151,27 @@ test("a node there is no file left to start (EMFILE: no streams, its error a tur
     return proc;
   };
   assert.match(await standingIn(childProcess, "spawn", noFiles, () => why(nobody, silent, { startMs: 30_000 })), /^pill-node did not start: spawn EMFILE \(node nod_live; pid none; /);
+});
+
+test("hub settings given from outside stay under a test's own: each of its own wins, its features said last, and null is none at all", async () => {
+  const J = JSON.stringify;
+  assert.deepEqual(hubEnvOver(undefined, { PILL_HUB_FEATURES: "terminal" }), { PILL_HUB_FEATURES: "terminal" });
+  assert.deepEqual(hubEnvOver("", {}), {});
+  assert.deepEqual(hubEnvOver(J({ PILL_HUB_REDPILL: "1" }), { PILL_HUB_FEATURES: "-appearance_customization" }), { PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "-appearance_customization" });
+  assert.deepEqual(hubEnvOver(J({ PILL_HUB_FEATURES: "redpill,terminal", PILL_HUB_LOCAL_NODE: "a" }), { PILL_HUB_FEATURES: "none,capsules", PILL_HUB_LOCAL_NODE: "b" }), { PILL_HUB_FEATURES: "redpill,terminal,none,capsules", PILL_HUB_LOCAL_NODE: "b" });
+  assert.deepEqual(hubEnvOver(J({ PILL_HUB_FEATURES: "terminal" }), { PILL_HUB_REDPILL: "1" }), { PILL_HUB_FEATURES: "terminal", PILL_HUB_REDPILL: "1" });
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  const outer = J({ PILL_HUB_REDPILL: "1" });
+  try {
+    process.env.PILL_DEMO_HUB_ENV = outer;
+    const told = () => process.env.PILL_DEMO_HUB_ENV;
+    assert.deepEqual(JSON.parse(await withHubEnv({ PILL_HUB_FEATURES: "terminal" }, told)), { PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "terminal" });
+    assert.equal(told(), outer, "put back");
+    assert.equal(await withHubEnv(null, told), undefined);
+    await assert.rejects(withHubEnv({}, async () => { throw new Error("did not open"); }), /did not open/);
+    assert.equal(told(), outer, "put back after a failure too");
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
 });

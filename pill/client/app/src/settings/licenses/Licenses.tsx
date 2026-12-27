@@ -4,7 +4,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { LPage, LRow, LRows, LSection } from "../DetailParts";
-import { fromTop } from "../appearance/Builder";
 import { Search } from "../../kit/Search";
 import { Fail, Skeleton } from "../../kit/States";
 import { toast } from "../../kit/Toast";
@@ -45,14 +44,10 @@ function Waiting(): JSX.Element {
 }
 
 function LicenseList(props: { q: string; onFilter: (q: string) => void; open: (id: string) => void }): JSX.Element {
-  let top!: HTMLDivElement;
-  // Read from its top: General is left at its foot, where About is. Back from a text, the row pressed takes the keyboard
-  // after this, and is brought into view by it.
-  onSettled(() => fromTop(top));
   const sections = createMemo(() => licenseSections(props.q, appNotices() ?? []));
   return (
     <LPage class="lic-list">
-      <div ref={(el) => (top = el)} class="lic-find">
+      <div class="lic-find">
         <Search label={t("settings.licenses.searchLicenses")} value={props.q} onInput={props.onFilter} />
       </div>
       <Show when={sections().length} fallback={<p class="us-none" role="status">{t("settings.settings.nothingFound")}</p>}>
@@ -77,7 +72,6 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
   const [failed, setFailed] = createSignal(false);
   const [busy, setBusy] = createSignal(true);
   let gone = false;
-  let top!: HTMLDivElement;
   onCleanup(() => (gone = true));
   const load = () =>
     (props.text.text === undefined ? readLicense(props.text.file) : Promise.resolve(props.text.text)).then(
@@ -93,10 +87,7 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
         setBusy(false);
       },
     );
-  onSettled(() => {
-    fromTop(top);
-    void load();
-  });
+  onSettled(() => void load());
   const again = () => {
     if (busy()) return;
     setBusy(true);
@@ -106,7 +97,7 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
   return (
     <LPage class="lic-page">
       <LSection name={sectionName(props.text.group)} note={props.text.license} action={{ label: t("settingsInline.form.copy"), name: t("settings.licenses.copy", { name: props.text.name }), disabled: body() === null, onPress: () => void copy() }}>
-        <div ref={(el) => (top = el)} class="lic-body">
+        <div class="lic-body">
           <Show
             when={body()}
             fallback={

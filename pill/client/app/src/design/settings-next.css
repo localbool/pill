@@ -233,7 +233,7 @@ html[data-u-at="phone"] .us-root .us-row:has(> .us-row-l) {
 }
 
 /* ── S5. A long page's sections, under its row ─────────────────────────────────────────────────────────────────
-   Quiet names on the row's own text edge, the one being read in full ink. Drawn only while the page is long. (At two
+   Quiet names on the row's own text edge, the one being read in full ink and heavier (in some palettes the two inks stand close). Drawn only while the page is long. (At two
    classes, as `.u-seg.u-seg`: the boards' own button ink weighs the same as one.) */
 .us-side-on {
   display: grid;
@@ -253,6 +253,7 @@ html[data-u-at="phone"] .us-root .us-row:has(> .us-row-l) {
 }
 .us-side-sub.us-side-sub[aria-current] {
   color: var(--u-text);
+  font-weight: 600;
 }
 .us-side-sub:focus-visible {
   outline: 2px solid var(--u-text);

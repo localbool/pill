@@ -34,10 +34,19 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** What builds the three, from pill/ (pill-node is a workspace of its own), into the target folder looked in above. */
 const BUILD = ["-p pill-hub", "--manifest-path crates/node/Cargo.toml --bin pill-node --target-dir target", "-p pill-sync --example stand_in_node"].map((args) => `env -u CARGO_TARGET_DIR cargo build --release ${args}`).join(" && ");
 
-/** `open()` with the hub settings `env` given to the demo it starts (`PILL_DEMO_HUB_ENV`), or none of them for `null`. */
+/** The hub settings `env` over those given from outside (`had`, as `PILL_DEMO_HUB_ENV` has them): each of its own wins,
+ *  and its features are said after the outer ones, which the hub reads left to right. */
+export function hubEnvOver(had, env) {
+  const outer = JSON.parse(had || "{}");
+  const features = [outer.PILL_HUB_FEATURES, env.PILL_HUB_FEATURES].filter(Boolean).join(",");
+  return { ...outer, ...env, ...(features ? { PILL_HUB_FEATURES: features } : {}) };
+}
+
+/** `open()` with the hub settings `env` given to the demo it starts (`PILL_DEMO_HUB_ENV`), over any given from outside
+ *  (`hubEnvOver`); for `null`, none at all: the hub as it ships. */
 export async function withHubEnv(env, open) {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  if (env) process.env.PILL_DEMO_HUB_ENV = J(env);
+  if (env) process.env.PILL_DEMO_HUB_ENV = J(hubEnvOver(had, env));
   else delete process.env.PILL_DEMO_HUB_ENV;
   try {
     return await open();

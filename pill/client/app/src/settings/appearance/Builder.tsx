@@ -21,7 +21,6 @@ import { Menu } from "../../kit/Menu";
 import type { MenuLine } from "../../kit/Menu";
 import { toast } from "../../kit/Toast";
 import { mode } from "../../theme";
-import { scrollPane } from "../../shell/scrollWithin";
 import { Ic } from "../../ui";
 import { LChoice, LWords } from "../Form";
 import { LPage, LRows, LSection } from "../DetailParts";
@@ -74,14 +73,6 @@ export const DraftChip = (props: { of: string }): JSX.Element => (
 );
 
 const anyLow = (t: ThemeDraft): boolean => lowIn(t, "dark") + lowIn(t, "light") > 0;
-
-/**
- * Every page of Settings scrolls in the one pane, which stays where the page before was read to: this one starts at its
- * top. Nothing is returned: `scrollTo` answers a promise in Chromium, which `onSettled` would take for its cleanup.
- */
-export function fromTop(el: HTMLElement): void {
-  scrollPane(el)?.scrollTo(0, 0);
-}
 
 /** From this width of the page's column the colors stand beside the preview, and every one of Save's choices in the bar. */
 export const WIDE = 900;
@@ -243,10 +234,7 @@ export function Builder(props: { of: string }): JSX.Element {
   const now = createMemo((was?: ThemeDraft): ThemeDraft => themeAt(props.of) ?? was ?? fresh());
   createEffect(now, (theme) => void setOpen({ key: props.of, theme }));
   let controls: HTMLDivElement | undefined;
-  onSettled(() => {
-    fromTop(controls!);
-    return followWidth(controls!.parentElement!);
-  });
+  onSettled(() => followWidth(controls!.parentElement!));
   const of = props.of;
   onCleanup(() => setOpen((o) => (o?.key === of ? null : o)));
   const rows = createMemo(() => rowsOf(now(), shade()));
