@@ -736,6 +736,20 @@ impl Snap {
             })
     }
 
+    /// The held project that keeps a thread's wakes back.
+    fn holds_thread(&self, thread: &Thread) -> Option<&Project> {
+        self.held(thread.project.as_ref()).filter(|project| !self.thread_kept(project, thread))
+    }
+
+    /// The held project that keeps an item's wakes back: its own, or that of
+    /// the thread at work on it (its lease runs, and it is not archived).
+    fn holds_item_wake(&self, item: &Item) -> Option<&Project> {
+        let own = self.held(item.project.as_ref()).filter(|project| !self.item_kept(project, item));
+        let claim = item.claim.as_ref().filter(|claim| claim.lease_until > self.now);
+        let claimer = claim.and_then(|claim| self.threads.get(&claim.thread)).filter(|t| t.state != ThreadState::Archived);
+        own.or_else(|| self.holds_thread(claimer?))
+    }
+
     fn running_at(&self, place: &PlaceId) -> usize {
         self.threads
             .values()
@@ -4342,13 +4356,8 @@ fn held_projects_start_nothing(before: &Snap, after: &Snap) {
         match &wake.target {
             WakeTarget::Item { item } => {
                 let item = &after.items[item];
-                if let Some(project) = after.held(item.project.as_ref()) {
-                    assert!(
-                        after.item_kept(project, item),
-                        "a wake fired on {} while {} is held and it is not kept",
-                        item.id,
-                        project.name
-                    );
+                if let Some(project) = after.holds_item_wake(item) {
+                    panic!("a wake fired on {} while {} is held and keeps it back", item.id, project.name);
                 }
             }
             WakeTarget::Thread { thread } => {
@@ -4391,7 +4400,8 @@ fn held_projects_start_nothing(before: &Snap, after: &Snap) {
 }
 
 /// What the hub does on a tick is done: nothing that was due is left
-/// waiting, unless its project holds it back.
+/// waiting, unless its project holds it back, or for an item's wake, that of
+/// the thread at work on the item.
 fn the_tick_left_nothing_due(after: &Snap, did: &Did) {
     let Did::Ticked(_) = did else { return };
     let now = after.now;
@@ -4400,18 +4410,8 @@ fn the_tick_left_nothing_due(after: &Snap, did: &Did) {
             continue;
         }
         let held_back = match &wake.target {
-            WakeTarget::Item { item } => {
-                let item = &after.items[item];
-                after
-                    .held(item.project.as_ref())
-                    .is_some_and(|project| !after.item_kept(project, item))
-            }
-            WakeTarget::Thread { thread } => {
-                let thread = &after.threads[thread];
-                after
-                    .held(thread.project.as_ref())
-                    .is_some_and(|project| !after.thread_kept(project, thread))
-            }
+            WakeTarget::Item { item } => after.holds_item_wake(&after.items[item]).is_some(),
+            WakeTarget::Thread { thread } => after.holds_thread(&after.threads[thread]).is_some(),
         };
         assert!(held_back, "{id} was due and did not fire");
     }
@@ -5777,6 +5777,46 @@ fn a_members_steer_gives_back_the_word_a_turn_let_go_of() {
         let (then, now) = (&before.threads[&steer.thread], &after.threads[&steer.thread]);
         assert!(then.let_go_turn.is_some() && then.let_go_turn == then.turn, "{ops:?}: the premise: its running turn let go");
         assert!(now.let_go_turn.is_none() && now.directed_by.is_some(), "{ops:?}: his word again");
+    }
+}
+
+/// A history the random ones found: an item moved to another project keeps
+/// its claimer, whose own project is then paused. Its due wake waits for that
+/// project, and fires as it resumes.
+#[test]
+fn a_due_item_wake_waits_for_its_claimers_paused_project() {
+    let file = |behind| Op::File { by: 0, outcome: 0, thing: None, title: 0, closes: 0, claim: false, behind };
+    let mut lab = Lab::new();
+    let mut before = Snap::of(&lab.w);
+    for op in [
+        Op::Wake { item: 27, minutes: 121 },
+        Op::Pass(22),
+        Op::Close { item: 0, by: 94, version: 0 },
+        file(Some(12)),
+        Op::Claim { thread: 29, item: 68, minutes: 0 },
+        file(None),
+        Op::Move { item: 233, outcome: 39 },
+        Op::Pause { project: 12, stop: false, outcome: None, item: None },
+        Op::Tick,
+        Op::Resume { project: 12 },
+    ] {
+        let did = lab.step(op, &before);
+        let after = Snap::of(&lab.w);
+        check(&lab, &before, &after, &did);
+        if matches!(op, Op::Resume { .. }) {
+            let waited = before.wakes.values().find(|wake| {
+                let WakeTarget::Item { item } = &wake.target else { return false };
+                let item = &before.items[item];
+                let claimer = item.claim.as_ref().map(|claim| &before.threads[&claim.thread]);
+                wake.state == WakeState::Pending
+                    && wake.due_at.is_some_and(|due| due <= before.now)
+                    && before.held(item.project.as_ref()).is_none()
+                    && claimer.is_some_and(|claimer| before.holds_thread(claimer).is_some())
+            });
+            let waited = waited.expect("the premise: a due wake only its item's claimer's project holds back");
+            assert_eq!(after.wakes[&waited.id].state, WakeState::Fired, "it fires on resume");
+        }
+        before = after;
     }
 }
 
