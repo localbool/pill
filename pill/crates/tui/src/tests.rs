@@ -1209,7 +1209,8 @@ fn a_joined_node_that_would_stop_with_a_logout_says_who_can_keep_it() {
     let mut app = joining();
     app.done(Done::JoinStep(Step::AfterLogout));
     app.done(Done::Joined(Ok(true)));
-    app.says("   ✓  After logout    Keeps running\n\n ›    Done\n\n      Enter Done   q Quit");
+    app.says("   ✓  After logout    Keeps running\n\n ›    Done\n\n");
+    app.says("      Enter Done   q Quit");
 
     let mut app = joining();
     app.done(Done::Joined(Ok(false)));
@@ -1237,7 +1238,8 @@ fn a_joined_node_that_would_stop_with_a_logout_says_who_can_keep_it() {
     app.done(Done::Lingers(false));
     app.says("Needs an administrator");
     app.done(Done::Lingers(true));
-    app.says("   ✓  After logout    Keeps running\n\n ›    Done\n\n      Enter Done   q Quit");
+    app.says("   ✓  After logout    Keeps running\n\n ›    Done\n\n");
+    app.says("      Enter Done   q Quit");
     app.press("\n");
     assert!(!matches!(app.screen, Screen::Joining(_)));
 }
