@@ -1279,6 +1279,11 @@ pub struct Client {
     /// The parts of a catch-up it was told were whole, in order, each with
     /// how many changes had come by then.
     pub parts_seen: Vec<(Option<pill_proto::client::Part>, usize, u64)>,
+    /// Each count of items in no outcome it was sent, in order: on a
+    /// `caught_up` (which part it ended) or on a batch.
+    pub other_said: Vec<(OtherOn, BTreeMap<ProjectId, u32>)>,
+    /// What those make: how many each project has now, none at zero.
+    pub other_items: Option<BTreeMap<ProjectId, u32>>,
     /// The frame count when the first `warm` and the first `pieces` came.
     pub first_warm: Option<u64>,
     /// Each health row it was sent, with when it came.
@@ -1287,6 +1292,13 @@ pub struct Client {
     /// Threads whose row it holds cut to what a list draws.
     pub slim: HashSet<RowRef>,
     pings: u64,
+}
+
+/// The frame a client was told counts of items in no outcome on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherOn {
+    CaughtUp(Option<pill_proto::client::Part>),
+    Batch,
 }
 
 /// A row as a catch-up in parts sends it: a thread cut to what a list
@@ -1420,6 +1432,8 @@ impl Client {
             close: None,
             parts,
             parts_seen: Vec::new(),
+            other_said: Vec::new(),
+            other_items: None,
             first_warm: None,
             health: Vec::new(),
             first_pieces: None,
@@ -1562,7 +1576,22 @@ impl Client {
                 self.member = Some(welcome.member.clone());
                 self.welcomed = Some(welcome.clone());
             }
-            FeedFrame::Rows(rows) => self.take_rows(rows),
+            FeedFrame::Rows(rows) => {
+                if let Some(counts) = &rows.other_items {
+                    self.other_said.push((OtherOn::Batch, counts.clone()));
+                    match &mut self.other_items {
+                        Some(held) => {
+                            held.extend(counts.clone());
+                            held.retain(|_, count| *count > 0);
+                        }
+                        None => self.broken.push("counts came on a batch before any catch-up said them all".into()),
+                    }
+                    if rows.to.is_none() {
+                        self.broken.push("counts came on a catch-up's rows".into());
+                    }
+                }
+                self.take_rows(rows)
+            }
             FeedFrame::CaughtUp(caught_up) => {
                 // A collection taken afresh counts as held from nothing: a
                 // client that had rows of another record goes back.
@@ -1571,6 +1600,10 @@ impl Client {
                     self.broken.push(format!("caught up at {} with the copy at {had}", caught_up.rev));
                 }
                 self.parts_seen.push((caught_up.part, self.changes.len(), self.frames));
+                if let Some(counts) = &caught_up.other_items {
+                    self.other_said.push((OtherOn::CaughtUp(caught_up.part), counts.clone()));
+                    self.other_items = Some(counts.clone());
+                }
                 if !self.parts && caught_up.part.is_some() {
                     self.broken.push("a part of a catch-up came to a client that asked for it whole".into());
                 }

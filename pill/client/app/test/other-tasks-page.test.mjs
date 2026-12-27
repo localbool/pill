@@ -126,10 +126,11 @@ test("wiring: the project's row is Other and opens it; Other asks the hub for no
   assert.doesNotMatch(project, /Not in an outcome/);
   assert.match(project, /<OutcomeRow name="Other" t=\{other\(\)\} onOpen=\{\(\) => open\(OTHER_OUTCOME\)\} \/>/);
   assert.doesNotMatch(project, /kind: "board"/, "the row no longer opens the board");
+  assert.match(project, /usePage\("items", \(\) => \(itemsPageNoOutcome\(\) && hubOtherCount\(\) !== 0 \? \{ project: props\.id, noOutcome: true \} : null\), \{ pages: 4 \}\)/, "Other's own pages, unless the hub counts none (null, not said, still reads them)");
 
   const outcome = source("outcome/Outcome.tsx");
-  assert.match(outcome, /if \(isOther\(\)\) return \{ project: p \};\s*return real\(\) \? \{ project: p, outcome: props\.id \} : null;/, "Other pages the project, never `outcome: \"other\"` (nor an id the hub cannot parse)");
-  assert.match(outcome, /untrack\(isOther\) \? \{ pages: 4, held: allOwed \} : \{ held: own \}/);
+  assert.match(outcome, /if \(isOther\(\)\) return itemsPageNoOutcome\(\) \? \{ project: p, noOutcome: true \} : \{ project: p \};\s*return real\(\) \? \{ project: p, outcome: props\.id \} : null;/, "Other pages its own tasks, or (an older hub) the project's; never `outcome: \"other\"` (nor an id the hub cannot parse)");
+  assert.match(outcome, /untrack\(isOther\) \? \{ pages: 4, held: otherOwed \} : \{ held: own \}/);
   assert.match(outcome, /const real = \(\) => !isOther\(\) && isOutcomeId\(props\.id\);/);
   assert.match(outcome, /useRow\("outcome", \(\) => \(real\(\) \? props\.id : null\)\)/, "no outcome row is asked for Other");
   assert.match(outcome, /: \{ project: project\(\), screen: \{ kind: "none" \} \}\);/, "with nothing behind it, the phone's Back goes up to the project");
@@ -150,11 +151,14 @@ test("wiring: the project's row is Other and opens it; Other asks the hub for no
   // Narrow, the open task's header carries the task's menu; wide, the outcome's (P2-3).
   assert.match(outcome, /<TaskMenu id=\{opened\(\)!\} class="omb tbm" \/>\s*\{outcomeMenu\("tam"\)\}/);
   assert.match(source("design/copy-id.css"), /\.s10e \.lh>:is\(\.tac,\.tam\)\{display:none\}\s*@container mn \(min-width:600px\)\{\s*\.s10e \.lh>:is\(\.tbc,\.tbm\)\{display:none\}\s*\.s10e \.lh>:is\(\.tac,\.tam\)\{display:grid\}/);
-  // The sidebar's Other row (every surface's way in, a phone's drawer too): the device's copy, never a page read.
+  // The sidebar's Other row (every surface's way in, a phone's drawer too): the hub's count, else (an older hub, and
+  // only then) what the device's copy holds; never a page read.
   const sb = source("shell/Sidebar.tsx");
   const outs = sb.slice(sb.indexOf("function Outcomes("), sb.indexOf("function ProjectHead("));
-  assert.match(outs, /useList\(\(\) => \(\{ kind: "item", where: \{ project: props\.project, outcome: null, state: "open" \} \}\)\)/);
-  assert.match(outs, /useList\(\(\) => \(\{ kind: "item", where: \{ project: props\.project, outcome: null, state: "later" \} \}\)\)/);
+  assert.match(outs, /const hubOtherCount = useOtherItemCount\(\(\) => props\.project\);/);
+  assert.match(outs, /hubOtherCount\(\) === null \? \{ kind: "item", where: \{ project: props\.project, outcome: null, state \} \} : null/);
+  assert.match(outs, /useList\(\(\) => otherHeld\("open"\)\);\s*const otherLater = useList\(\(\) => otherHeld\("later"\)\);/);
+  assert.match(outs, /const otherCount = \(\) => hubOtherCount\(\) \?\? otherOpen\(\)\.length \+ otherLater\(\)\.length;/);
   assert.doesNotMatch(outs, /usePage\("items"/, "the always-drawn sidebar reads no task pages");
   assert.match(outs, /other: otherCount\(\)/, "Other keeps the Outcomes half for a project with no outcome");
   assert.match(outs, /onClick=\{\(\) => go\(\{ project: props\.project, screen: \{ kind: "outcome", id: OTHER_OUTCOME \} \}\)\}/, "to Other itself, never the project's own screen (a phone's drawer)");

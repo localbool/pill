@@ -214,6 +214,7 @@ function engine() {
     onStatus: (fn) => void e.fns.push(fn),
     // Each line that opens again (`sync.ts` bumps its link from it); nothing here opens one.
     onLineOpen: () => {},
+    watchOtherItemCounts: () => {},
     // Each catch-up of the copy (`sync.ts` counts them for its `caughtUps`); nothing here catches up.
     onCaughtUp: () => {},
     // A ready edge of the line (`sync.ts`'s `watchReady` waits on it from the start); nothing here ever gets ready.

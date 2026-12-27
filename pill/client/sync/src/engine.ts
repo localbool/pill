@@ -10,8 +10,8 @@ import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
 import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
-import { BINARY_BYTES, COLLECTIONS, FEATURES, HEALTH_KEY, KINDS, MIN_VERSION, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
-import type { AnyRow, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
 import { NARROW_FRAGMENT, Pacer, RECEIPT_FROM, TOO_LARGE_FOR_RELAY, relayCost } from "./pace.js";
@@ -153,6 +153,35 @@ async function healthy(url: string): Promise<HubHealth> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The project whose tasks in no outcome a row is one of (the sidebar's "Other"): an open item, or one put off for later. Null: none. */
+function otherProjectOf(row: Row | null | undefined): string | null {
+  if (!row || row.outcome || (row.state !== "open" && row.state !== "later")) return null;
+  return typeof row.project === "string" && row.project ? row.project : null;
+}
+
+/** An item in no outcome drawn elsewhere: the project whose "Other" it leaves, and the one it comes to. */
+interface OtherMove {
+  was: string | null;
+  is: string | null;
+}
+
+/** Whether what a frame, or the device's copy, says is counts by project at all: an object, never a list. */
+function saysCounts(said: unknown): said is Record<string, number> {
+  return typeof said === "object" && said !== null && !Array.isArray(said);
+}
+
+/** Counts by project as they are kept: only those above zero (one left out has none). */
+function otherCountsOf(said: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(said).filter(([, n]) => Number.isInteger(n) && n > 0));
+}
+
+function sameCounts(a: Record<string, number> | null, b: Record<string, number> | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
 }
 
 /**
@@ -694,6 +723,28 @@ export class Engine {
   private madeN = 0;
   /** The rows as the page should draw them where a waiting command touches them. `null`: not there. */
   private overlay = new Map<Place, Row | null>();
+  /**
+   * How many open items each project has in no outcome, as the hub said (`other_item_counts`): only projects with any.
+   * Null: it does not say, or has not yet. Of the copy's own revision: moved with the batch that moves the rows.
+   */
+  private hubOtherItemCounts: Record<string, number> | null = null;
+  /**
+   * The counts a catch-up going said, kept until it ends: they came before the items it brings, and an item a waiting
+   * command moves (closed here offline, and by the hub as it was sent again) may be out of them already, which would be
+   * taken off twice (`tookOtherCounts`).
+   */
+  private otherCountsNext: Record<string, number> | null = null;
+  /**
+   * While they wait: the items the waiting commands moved, by place, each from where the counts held have it. The
+   * catch-up may bring a moved item's going before its end; what the command drew stands against those counts till then,
+   * or the count would go back up. One drawn back where they have it (its command refused) is moved no longer.
+   */
+  private otherMovesHeld = new Map<Place, OtherMove>();
+  /** The counts moved since the last save. */
+  private otherCountsDirty = false;
+  /** What the page is to be told of the counts may have moved; and what it was last told. */
+  private otherCountsOwed = false;
+  private otherCountsTold: Record<string, number> | null = null;
   /** The waiting commands that draw a task gone ahead of the hub (closed or dropped here): by id, the task's project (`rebuildOverlay`). */
   private taking = new Map<string, string>();
   /** Reads of a project's closed tasks not sent yet (`askClosedItems`): the page's number, and the commands each waits on. */
@@ -916,6 +967,7 @@ export class Engine {
         this.wsSeedThreads = saved.wsSeedThreads;
         this.wsJobsBounded = saved.wsJobsBounded === true;
         this.wsSeedJobs = saved.wsSeedJobs;
+        if (saysCounts(saved.otherItemCounts)) this.hubOtherItemCounts = otherCountsOf(saved.otherItemCounts);
         // The rest not read: the collections it is in are at nothing, so any hub sends them whole, and the save after
         // that takes what the device held of them off it. Until then the device keeps it all, revisions too.
         const { threads: at } = saved.have;
@@ -941,6 +993,7 @@ export class Engine {
       this.outboxRead = false;
       this.outboxPending = true;
       this.copy.clear();
+      this.hubOtherItemCounts = null;
     }
     this.launched.done();
     // The last page's commands, left on the device when its copy could not be read: read again at once (and taken).
@@ -957,6 +1010,7 @@ export class Engine {
     // Whatever was subscribed before the copy was read is answered now.
     this.refreshAll();
     this.touched.clear();
+    this.tellOtherCounts();
     this.status();
     if (first) this.sinceStart = { places: new Set(), reset: new Set(), cleared: false };
     this.wholeRead = first ? this.readRest(t0) : this.isWhole(t0);
@@ -1632,6 +1686,11 @@ export class Engine {
         this.binaryLine = this.features.includes(BINARY_BYTES);
         this.jobsLine = this.workingSetActive && this.features.includes(WORKING_SET_JOBS_FEATURE);
         this.forgetJobsAsked();
+        // A hub that says no counts keeps none current: those kept go. What a catch-up cut short said waits for the
+        // next one's (`tookOtherCounts`).
+        if (!this.features.includes(OTHER_ITEM_COUNTS)) {
+          this.standOtherCounts(null);
+        }
         this.line.takesBytes = this.binaryLine;
         if (this.board !== null && isProjectId(this.board)) this.line.send({ t: "board", project: this.board, ...this.boardSub() });
         // A new line knows nothing of this device's focus or push registration: both said again.
@@ -1673,6 +1732,7 @@ export class Engine {
           break;
         }
         this.noteSinceStart(frame);
+        if (saysCounts(frame.other_items) && this.hubOtherItemCounts) this.setOtherCounts(otherCountsOf({ ...this.hubOtherItemCounts, ...frame.other_items }));
         // A collection sent whole after a move, or on a line that fell behind: no moment's catch-up, so it is said as
         // any other. One after a drop is said too: the lists it empties are drawn before it ends.
         if (frame.to === undefined && frame.reset?.length) this.emptied();
@@ -1696,6 +1756,7 @@ export class Engine {
       case "caught_up":
         // The rows kept from before that it did not send go with what it brought.
         this.changed(this.copy.caughtUp(frame.rev, frame.part), frame.part !== undefined);
+        this.tookOtherCounts(frame);
         this.prog.wireBytes += size.wire;
         this.prog.partsDone++;
         this.prog.partRows = 0;
@@ -2353,8 +2414,79 @@ export class Engine {
     }
     this.overlay = next;
     this.taking = taking;
+    this.otherCountsOwed = true;
     for (const place of old.keys()) if (!next.has(place) || next.get(place) !== old.get(place)) this.touched.add(place);
     for (const place of next.keys()) if (!old.has(place)) this.touched.add(place);
+  }
+
+  /** The counts of items in no outcome are these now: kept at the next save, and told at the next flush. */
+  private setOtherCounts(counts: Record<string, number> | null) {
+    if (sameCounts(this.hubOtherItemCounts, counts)) return;
+    this.hubOtherItemCounts = counts;
+    this.otherCountsDirty = this.otherCountsOwed = true;
+    this.schedule();
+  }
+
+  /** The counts are these from now on, and none wait for a catch-up's end: nor does what was held against those before. */
+  private standOtherCounts(counts: Record<string, number> | null) {
+    if (this.otherCountsNext) this.otherCountsOwed = true;
+    this.otherCountsNext = null;
+    this.otherMovesHeld.clear();
+    this.setOtherCounts(counts);
+  }
+
+  /**
+   * A `caught_up`: the counts it says stand in place of those held. Said on the first part, before the items of the
+   * catch-up: with a command on an item waiting they stand only at its end (`otherCountsNext`), when the copy's items
+   * are of the same revision and what the command draws is counted once. With none held to show till then (a copy from
+   * before the counts were kept) they stand at once.
+   */
+  private tookOtherCounts(frame: CaughtUp) {
+    if (saysCounts(frame.other_items)) {
+      const said = otherCountsOf(frame.other_items);
+      if (frame.part && this.hubOtherItemCounts && this.waiting.some((w) => w.name.startsWith("item."))) {
+        // One cut short may have taken a moved item's row already: what was held of it stands on.
+        this.otherCountsNext = said;
+        // Those of now, before any row of the catch-up.
+        this.otherMoves();
+      } else this.standOtherCounts(said);
+    }
+    if (!frame.part && this.otherCountsNext) this.standOtherCounts(this.otherCountsNext);
+  }
+
+  /**
+   * The items in no outcome that the waiting commands draw elsewhere than the counts held have them: the project each
+   * leaves, and comes to. That is where the copy holds the item, or, while a catch-up's counts wait for its end, where
+   * it was held as they began to (`otherMovesHeld`): the copy may be past the counts held by then.
+   */
+  private otherMoves(): OtherMove[] {
+    const out = this.otherCountsNext ? this.otherMovesHeld : new Map<Place, OtherMove>();
+    for (const place of new Set([...out.keys(), ...this.overlay.keys()])) {
+      const [kind, key] = splitPlace(place);
+      if (kind !== "item") continue;
+      const held = out.get(place);
+      const was = held ? held.was : otherProjectOf(this.copy.get(kind, key));
+      const is = otherProjectOf(this.read(kind, key));
+      if (was !== is) out.set(place, { was, is });
+      else out.delete(place);
+    }
+    return [...out.values()];
+  }
+
+  /** The counts as the page should draw them: the hub's, with what the waiting commands move. Null when the hub says none. */
+  private otherItemCounts(): Record<string, number> | null {
+    if (!this.hubOtherItemCounts) return null;
+    const moves = this.otherMoves();
+    if (!moves.length) return this.hubOtherItemCounts;
+    const counts = { ...this.hubOtherItemCounts };
+    const add = (project: string, n: number) => {
+      counts[project] = (Object.hasOwn(counts, project) ? counts[project]! : 0) + n;
+    };
+    for (const { was, is } of moves) {
+      if (was) add(was, -1);
+      if (is) add(is, 1);
+    }
+    return otherCountsOf(counts);
   }
 
   /** The row as the page should draw it. */
@@ -2502,6 +2634,11 @@ export class Engine {
       }
       case "items_page": {
         const q = message.query;
+        // Never sent to a hub that reads no such field: it would answer the whole project's items as if they were these.
+        if (q.noOutcome && this.features && !this.features.includes(ITEMS_PAGE_NO_OUTCOME)) {
+          this.post({ op: "reply", req: message.req, failed: "this hub does not page the items in no outcome alone" });
+          break;
+        }
         this.ask(message.req, (req) => ({
           t: "get",
           req,
@@ -2509,6 +2646,7 @@ export class Engine {
           ...(q.project ? { project: q.project } : {}),
           ...(q.homeOnly ? { home_only: true } : {}),
           ...(q.outcome ? { outcome: q.outcome } : {}),
+          ...(q.noOutcome ? { no_outcome: true } : {}),
           ...(q.after ? { after: q.after } : {}),
           ...(q.limit !== undefined ? { limit: q.limit } : {}),
         }));
@@ -2935,6 +3073,7 @@ export class Engine {
     this.wsSeedThreads = this.wsSeedJobs = null;
     this.unread.clear();
     this.bloated = false;
+    this.standOtherCounts(null);
     this.saveWhole = true;
     for (const held of this.lists.values()) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
     this.rebuildOverlay();
@@ -3651,6 +3790,18 @@ export class Engine {
       this.touchedThreads.clear();
     }
     this.send(out);
+    // After the rows they go with, in the same turn.
+    this.tellOtherCounts();
+  }
+
+  /** Tells the page the counts of items in no outcome, when they are not what it was last told. */
+  private tellOtherCounts(): void {
+    if (!this.otherCountsOwed) return;
+    this.otherCountsOwed = false;
+    const counts = this.otherItemCounts();
+    if (sameCounts(this.otherCountsTold, counts)) return;
+    this.otherCountsTold = counts;
+    this.post({ op: "other_item_counts", counts });
   }
 
   private send(values: Value[]) {
@@ -3889,6 +4040,7 @@ export class Engine {
       workingSetActive: this.workingSetActive,
       threadsPageFilters: this.features?.includes(THREADS_PAGE_FILTERS) === true,
       threadsPageScopes: this.features?.includes(THREADS_PAGE_SCOPES) === true,
+      itemsPageNoOutcome: this.features?.includes(ITEMS_PAGE_NO_OUTCOME) === true,
       waiting: this.waiting.filter((w) => w.doneAt === undefined).length,
       updateAvailable: this.updateAvailable,
       updating: this.updating,
@@ -3981,12 +4133,13 @@ export class Engine {
         this.threads.dirty.clear();
         this.threads.dropped.clear();
         this.memberDirty = false;
+        this.otherCountsDirty = false;
         this.saveWhole = false;
         return;
       }
       // An outbox not read yet (its read at the start or by a takeover failed) is read now, before anything is written.
       await this.tryAdopt();
-      if (!this.saveWhole && !this.copy.unsaved && this.threads.dirty.size === 0 && this.threads.dropped.size === 0 && !this.memberDirty && this.retiredKinds.size === 0) return;
+      if (!this.saveWhole && !this.copy.unsaved && this.threads.dirty.size === 0 && this.threads.dropped.size === 0 && !this.memberDirty && !this.otherCountsDirty && this.retiredKinds.size === 0) return;
       const t0 = now();
       // A run about to be written over one on the device not read yet: the device's is read first, and joined to it.
       const unread = [...this.threads.dirty].filter((t) => t in this.savedTails);
@@ -4083,6 +4236,9 @@ export class Engine {
     if (this.wsJobsBounded || this.features) delta.wsJobsBounded = this.wsJobsBounded;
     if (this.wsSeedJobs !== undefined) delta.wsSeedJobs = this.wsSeedJobs;
     if (!this.unread.has("open")) delta.jobsKept = this.copy.kind("job").size;
+    // As the hub said them: what a waiting command moves is worked out again from the outbox.
+    if (this.otherCountsDirty || all) delta.otherItemCounts = this.hubOtherItemCounts;
+    this.otherCountsDirty = false;
     // A whole save writes the outbox too: after a database made afresh under the page (deleted, evicted), the commands
     // waiting are on the device again, so a relaunch still sends them. Only an outbox read whole is written over: one
     // never read (its read failed) may hold commands memory does not.
@@ -4107,6 +4263,7 @@ export class Engine {
     this.overlay.clear();
     this.taking.clear();
     this.copy.clear();
+    this.standOtherCounts(null);
     if (this.sinceStart) this.sinceStart.cleared = true;
     this.held.clear();
     this.cancelCheckpoint();

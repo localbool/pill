@@ -309,7 +309,7 @@ async fn a_client_is_let_in_by_its_devices_token_and_sees_a_piece_before_it_is_w
         }
     }
     let revision = client.get("status", json!({}))["revision"].as_u64().expect("the record's revision");
-    assert!(caught.is_some_and(|up| up.rev.0 > 0 && up.rev.0 <= revision), "{caught:?} {revision}");
+    assert!(caught.as_ref().is_some_and(|up| up.rev.0 > 0 && up.rev.0 <= revision), "{caught:?} {revision}");
     eprintln!("a client with nothing was sent {rows} rows, the thread among them");
 
     // A command from the client goes in by the one way in: the message

@@ -363,6 +363,9 @@ export class Pill {
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
+  /** How many open items each project has in no outcome, as the worker last said (`other_item_counts`); null: the hub does not say. */
+  private otherCounts: Record<string, number> | null = null;
+  private otherCountListeners = new Set<(counts: Readonly<Record<string, number>> | null) => void>();
   private usageListeners = new Set<(tick: Omit<UsageTickFrame, "t">) => void>();
   private cuaListeners = new Set<(frame: Omit<CuaPipFrame, "t">) => void>();
   private terminalListeners = new Set<(event: TerminalEvent) => void>();
@@ -712,6 +715,10 @@ export class Pill {
       case "board_gap":
         this.boardMoved(message.project, message.to, message.rev);
         for (const fn of this.boardListeners.get(message.project) ?? []) fn({ kind: "gap", project: message.project, rev: message.rev, from: message.from, to: message.to });
+        break;
+      case "other_item_counts":
+        this.otherCounts = message.counts;
+        for (const fn of [...this.otherCountListeners]) fn(message.counts);
         break;
       case "usage_tick":
         for (const fn of this.usageListeners) fn(message.tick);
@@ -1515,6 +1522,35 @@ export class Pill {
   }
 
   /**
+   * Whether the hub narrows a page of items to those in no outcome (`ItemsPageQuery` `noOutcome`): its welcome said
+   * `items_page_no_outcome`. False until welcomed with it.
+   */
+  get itemsPageNoOutcome(): boolean {
+    return this.status.itemsPageNoOutcome === true;
+  }
+
+  /**
+   * How many open items (those put off for later too) `project` has in no outcome, as the hub counts them, whether or
+   * not this device holds them, with what its waiting commands change. Null when the hub does not say (one from before
+   * `other_item_counts`, or before its first catch-up): count what the device holds.
+   */
+  otherItemCount(project: string): number | null {
+    const counts = this.otherCounts;
+    return counts ? (Object.hasOwn(counts, project) ? counts[project]! : 0) : null;
+  }
+
+  /** Every project's `otherItemCount`, one left out has none; null, as there. */
+  get otherItemCounts(): Readonly<Record<string, number>> | null {
+    return this.otherCounts;
+  }
+
+  /** Each time any project's `otherItemCount` changes: every project's, one left out has none; null, as there. */
+  watchOtherItemCounts(fn: (counts: Readonly<Record<string, number>> | null) => void): () => void {
+    this.otherCountListeners.add(fn);
+    return () => void this.otherCountListeners.delete(fn);
+  }
+
+  /**
    * A page of threads the working set does not hold (`threads_page`): a project's (Home's alone with `homeOnly`; every
    * place when neither), of `bucket` (`settled`: archived discussions; `agent`: workers, check-ins, routine runs;
    * `listed`: discussions not archived, as a list orders them; `all`), after a page's `nextCursor`. Its rows (thread rows
@@ -1534,8 +1570,8 @@ export class Pill {
 
   /**
    * A page of open items the working set does not hold (`items_page`): a project's (Home's alone with `homeOnly`; every
-   * project's when neither), of `outcome`
-   * when named, in their order (`rank`, then the oldest made), each with its links to things, taken into the copy.
+   * project's when neither), of `outcome` when named or in none with `noOutcome` (`itemsPageNoOutcome`), in their order
+   * (`rank`, then the oldest made), each with its links to things, taken into the copy.
    */
   itemsPage(query: ItemsPageQuery = {}): Promise<PageResult> {
     return this.request({ op: "items_page", req: this.nextReq++, query }) as Promise<PageResult>;

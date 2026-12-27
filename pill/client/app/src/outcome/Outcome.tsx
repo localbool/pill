@@ -25,7 +25,7 @@ import { backLabelFor, liveNames } from "../shell/backLabel";
 import { wideBack, wideDetailBack } from "../shell/wideBack";
 import { keepListScroll } from "../shell/listScroll";
 import { Menu, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
-import { link, paging, status, the, usePage, usePicks, useRow, useRows, useRowsLoaded, useRowsOf, workingSetActive } from "../sync";
+import { itemsPageNoOutcome, link, paging, status, the, useOtherItemCount, usePage, usePicks, useRow, useRows, useRowsLoaded, useRowsOf, workingSetActive } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { dragProps } from "../attach/drag";
@@ -455,9 +455,9 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
   const listed = (i: Row) => (isOther() ? !str(i.outcome) : ids().has(str(i.outcome)));
   const owedHere = (i: Row) => i.state === "open" || i.state === "later";
   const mine = createMemo(() => all().filter((i) => listed(i) && owedHere(i)));
-  // Every task the project owes: what "Other" pages against, as the project's page does (its tasks in no outcome come
-  // from the project's own pages, the hub having no page of them alone).
-  const allOwed = () => all().filter(owedHere).length;
+  // What "Other" pages against: its own tasks, which the hub pages alone; on an older hub, which has no page of them
+  // alone, every task the project owes (they come from the project's own pages, as on the project's page).
+  const otherOwed = () => (itemsPageNoOutcome() ? mine().length : all().filter(owedHere).length);
   // On a working set (Wave S3b) the outcome's open tasks are read a page at a time as it opens, then "Load more". The
   // hub's page holds this outcome's own tasks alone (never its parts'), so it counts against them alone; each open part
   // reads its own first page beside it, so an outcome opened by its link lists its parts' tasks too. A task it waits on
@@ -469,10 +469,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       const p = project();
       if (!p) return null;
       // Never `outcome: "other"`, nor an id the hub cannot parse: the hub reads `outcome` as an outcome's id.
-      if (isOther()) return { project: p };
+      if (isOther()) return itemsPageNoOutcome() ? { project: p, noOutcome: true } : { project: p };
       return real() ? { project: p, outcome: props.id } : null;
     },
-    untrack(isOther) ? { pages: 4, held: allOwed } : { held: own },
+    untrack(isOther) ? { pages: 4, held: otherOwed } : { held: own },
   );
   // Through a memo: the parts' rows change on every hub update, and an effect runs again on every run of its compute.
   const partsKey = createMemo(() => {
@@ -499,12 +499,16 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       };
     },
   );
+  const hubOtherCount = useOtherItemCount(() => (isOther() ? project() : null));
   /** Open tasks in all: those held, and those of this outcome the hub still holds past the pages read. */
   const openCount = () => {
-    // "Other" pages the whole project: what the hub holds past the pages is not all in no outcome.
-    if (isOther()) return mine().length;
+    // "Other" on a hub that counts it: that count, current with every change.
+    const said = hubOtherCount();
+    if (said !== null) return said;
+    // On an older hub "Other" pages the whole project: what the hub holds past the pages is not all in no outcome.
+    if (isOther() && !itemsPageNoOutcome()) return mine().length;
     const st = itemsPage.state();
-    const unread = itemsPage.hasMore() && st.total !== null ? Math.max(0, st.total - Math.max(st.loaded, own())) : 0;
+    const unread = itemsPage.hasMore() && st.total !== null ? Math.max(0, st.total - Math.max(st.loaded, isOther() ? mine().length : own())) : 0;
     return mine().length + unread;
   };
   // Items no longer owed are not held on the device: asked for, newest first, when the page opens, and again when a line

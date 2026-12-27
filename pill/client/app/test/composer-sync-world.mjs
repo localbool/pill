@@ -307,6 +307,7 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       onStatus: (fn) => (told.add(fn), () => told.delete(fn)),
       onCaughtUp: (fn) => (caught.add(fn), () => caught.delete(fn)),
       onLineOpen: (fn) => (opened.add(fn), () => opened.delete(fn)),
+      watchOtherItemCounts: () => () => {},
       onRows: (fn) => (come.add(fn), () => come.delete(fn)),
       onSent: (fn) => (sentTo.add(fn), () => sentTo.delete(fn)),
       send(name, args) {

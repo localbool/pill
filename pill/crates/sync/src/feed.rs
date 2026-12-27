@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::client::{
     join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
     GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
-    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, WORKING_SET_FEATURE,
+    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, OTHER_ITEM_COUNTS_FEATURE, WORKING_SET_FEATURE,
 };
 use pill_proto::vault::{guarded_command, told_once_command, wipe_bytes, wipe_json, WipedIntake};
 use pill_proto::version::{intersect_features, negotiate, Range};
@@ -1350,7 +1350,7 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
     // naming it: core; what a first screen draws (the asks, and the threads
     // of the project on screen); the rest of the threads; the rest.
     let chunk = if parts.is_some() { config.parts_chunk_bytes } else { config.chunk_bytes }.max(1);
-    let (at, steps) = {
+    let (at, steps, mut other_items) = {
         let mirror = locked(&inner.mirror);
         let mut snapshots = locked(&inner.snapshots);
         let on_screen = parts.clone().flatten();
@@ -1502,7 +1502,10 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
         }
         drop(snapshots);
         conn.begin_catching(mirror.rev);
-        (mirror.rev, steps)
+        // How many items each project has in no outcome, of the same state of the copy: the batches held from here on
+        // say what changes after it.
+        let other_items = conn.lock().other_item_counts.then(|| mirror.other_item_counts());
+        (mirror.rev, steps, other_items)
     };
 
     // How many rows follow, said on the first frame of the catch-up and of
@@ -1563,7 +1566,8 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
                 }
             }
         }
-        let caught_up = inner.frame(&FeedFrame::CaughtUp(CaughtUp { rev: at, part: step.part }));
+        // The counts go with the first alone, so a screen has them before any item.
+        let caught_up = inner.frame(&FeedFrame::CaughtUp(CaughtUp { rev: at, part: step.part, other_items: other_items.take() }));
         let queued = if step.part.is_none() { conn.push_caught_up(caught_up).await } else { conn.push_wait(caught_up).await };
         if !queued {
             return;
@@ -2100,6 +2104,7 @@ where
         }
     }
     *conn.features.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = features.clone();
+    conn.lock().other_item_counts = conn.has_feature(OTHER_ITEM_COUNTS_FEATURE);
     conn.push_kept(inner.frame(&FeedFrame::Welcome(Welcome {
         member: who.member.clone(),
         rev: locked(&inner.mirror).rev,
@@ -3020,8 +3025,8 @@ fn copy_json(mirror: &Mirror, member: &MemberId, req: u64, what: &Wanted, after:
                 .map(|page| ("threads_page", page))
         }
         Wanted::NoticesPage { project, home_only, limit, .. } => mirror.notices_page(project.as_ref(), *home_only, after, *limit).map(|page| ("notices_page", page)),
-        Wanted::ItemsPage { project, home_only, outcome, limit, .. } => {
-            mirror.items_page(project.as_ref(), *home_only, outcome.as_ref(), after, *limit).map(|page| ("items_page", page))
+        Wanted::ItemsPage { project, home_only, outcome, no_outcome, limit, .. } => {
+            mirror.items_page(project.as_ref(), *home_only, outcome.as_ref(), *no_outcome, after, *limit).map(|page| ("items_page", page))
         }
         _ => Err("that is not read from the copy".into()),
     };

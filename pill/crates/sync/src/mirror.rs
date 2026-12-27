@@ -22,7 +22,7 @@
 //! bound; a client behind that is answered from the record instead.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
@@ -377,6 +377,13 @@ pub(crate) struct ItemFacts {
     pub claim: Option<ThreadId>,
 }
 
+impl ItemFacts {
+    /// The project whose "Other" it is in: a project's item in no outcome.
+    fn other_of(&self) -> Option<&ProjectId> {
+        self.project.as_ref().filter(|_| self.outcome.is_none())
+    }
+}
+
 /// What a working set needs to know of a job.
 #[derive(Clone, Debug)]
 pub(crate) struct JobFacts {
@@ -548,6 +555,12 @@ pub(crate) struct Mirror {
     /// so it says nothing of what was read.
     pub needs_you_seen: HashMap<MemberId, Revision>,
     pub items: HashMap<ItemId, ItemFacts>,
+    /// How many of `items` each project has in no outcome
+    /// ([`ItemFacts::other_of`]): only projects with any.
+    other_items: BTreeMap<ProjectId, u32>,
+    /// The projects whose count moved since the batch being taken began
+    /// ([`Mirror::apply`]), with what it was then.
+    other_was: BTreeMap<ProjectId, u32>,
     pub jobs: HashMap<JobId, JobFacts>,
     /// The jobs of each thread ([`JobFacts::threads`]).
     jobs_by_thread: HashMap<ThreadId, HashSet<JobId>>,
@@ -650,6 +663,8 @@ impl Mirror {
             notices: HashMap::new(),
             needs_you_seen: HashMap::new(),
             items: HashMap::new(),
+            other_items: BTreeMap::new(),
+            other_was: BTreeMap::new(),
             jobs: HashMap::new(),
             jobs_by_thread: HashMap::new(),
             live_jobs: HashSet::new(),
@@ -671,6 +686,7 @@ impl Mirror {
         self.notices.clear();
         self.needs_you_seen.clear();
         self.items.clear();
+        self.other_items.clear();
         self.jobs.clear();
         self.jobs_by_thread.clear();
         self.live_jobs.clear();
@@ -684,6 +700,8 @@ impl Mirror {
             self.collections[n].floor = rev;
             self.touch(n);
         }
+        // What the copy was loaded with is no batch's change.
+        self.other_was.clear();
         self.rev = rev;
     }
 
@@ -822,16 +840,16 @@ impl Mirror {
                 Some(Fact::Notice(notice.id.clone()))
             }
             AnyRow::Item(item) => {
-                self.items.insert(
-                    item.id.clone(),
-                    ItemFacts {
-                        project: item.project.clone(),
-                        outcome: item.outcome.clone(),
-                        rank: item.rank.clone(),
-                        created: item.created_rev,
-                        claim: item.claim.as_ref().filter(|_| item.state.owed()).map(|claim| claim.thread.clone()),
-                    },
-                );
+                let facts = ItemFacts {
+                    project: item.project.clone(),
+                    outcome: item.outcome.clone(),
+                    rank: item.rank.clone(),
+                    created: item.created_rev,
+                    claim: item.claim.as_ref().filter(|_| item.state.owed()).map(|claim| claim.thread.clone()),
+                };
+                let is = facts.other_of().cloned();
+                let was = self.items.insert(item.id.clone(), facts).and_then(|was| was.other_of().cloned());
+                self.count_other(was, is);
                 Some(Fact::Item(item.id.clone()))
             }
             AnyRow::ItemThing(link) => Some(Fact::ItemThing(link.item.clone())),
@@ -872,6 +890,33 @@ impl Mirror {
             }
             _ => None,
         }
+    }
+
+    /// An item left the "Other" of project `was` for that of `is` (none: it
+    /// was, or is, in no project's).
+    fn count_other(&mut self, was: Option<ProjectId>, is: Option<ProjectId>) {
+        if was == is {
+            return;
+        }
+        for (project, comes) in [(was, false), (is, true)] {
+            let Some(project) = project else { continue };
+            let count = self.other_items.get(&project).copied().unwrap_or(0);
+            self.other_was.entry(project.clone()).or_insert(count);
+            match if comes { count.saturating_add(1) } else { count.saturating_sub(1) } {
+                0 => {
+                    self.other_items.remove(&project);
+                }
+                now => {
+                    self.other_items.insert(project, now);
+                }
+            }
+        }
+    }
+
+    /// How many open items each project has in no outcome: a project left
+    /// out has none ([`pill_proto::client::CaughtUp::other_items`]).
+    pub(crate) fn other_item_counts(&self) -> BTreeMap<ProjectId, u32> {
+        self.other_items.clone()
     }
 
     /// Lets go of what is known of a job, and gives it.
@@ -915,7 +960,8 @@ impl Mirror {
                 self.notices.remove(notice);
             }
             Fact::Item(item) => {
-                self.items.remove(item);
+                let was = self.items.remove(item).and_then(|was| was.other_of().cloned());
+                self.count_other(was, None);
             }
             Fact::ItemThing(_) => {}
             Fact::Job(job) => {
@@ -943,6 +989,7 @@ impl Mirror {
         let from = self.rev;
         let mut common = Vec::new();
         let mut own: HashMap<String, Own> = HashMap::new();
+        self.other_was.clear();
         for change in changes {
             let key = change.row_ref();
             let taken = match change {
@@ -955,7 +1002,14 @@ impl Mirror {
             }
         }
         self.rev = self.rev.max(to);
-        Batch { from, to: self.rev, common, own, packing: self.packing, shared: OnceLock::new() }
+        // Only the projects whose count is not what it was before the batch: zero, when none is left.
+        let mut other_items = std::mem::take(&mut self.other_was);
+        other_items.retain(|project, count| {
+            let was = std::mem::replace(count, self.other_items.get(project).copied().unwrap_or(0));
+            was != *count
+        });
+        let other_items = (!other_items.is_empty()).then_some(other_items);
+        Batch { from, to: self.rev, common, own, other_items, packing: self.packing, shared: OnceLock::new(), shared_counts: OnceLock::new() }
     }
 
     /// How each collection of a client that has `have` is brought up to
@@ -1522,16 +1576,21 @@ impl Mirror {
 
     /// One page of open items ([`pill_proto::client::Wanted::ItemsPage`]):
     /// of `project` (Home's alone with `home_only`; every project's when
-    /// neither), of `outcome` within them when one is named, in their order
-    /// (`rank`, then the oldest made), each followed by its links to things.
+    /// neither), of `outcome` within them when one is named, or those in no
+    /// outcome with `no_outcome` (never both), in their order (`rank`, then
+    /// the oldest made), each followed by its links to things.
     pub(crate) fn items_page(
         &self,
         project: Option<&ProjectId>,
         home_only: bool,
         outcome: Option<&OutcomeId>,
+        no_outcome: bool,
         after: Option<&PageKey>,
         limit: Option<u32>,
     ) -> Result<PageOut, String> {
+        if no_outcome && outcome.is_some() {
+            return Err("name either an outcome or no_outcome, not both".into());
+        }
         if after.is_some_and(|after| !matches!(after, PageKey::Item(..))) {
             return Err("that cursor is no cursor of this page".into());
         }
@@ -1543,7 +1602,7 @@ impl Mirror {
                 (None, true) => facts.project.is_none(),
                 (None, false) => true,
             })
-            .filter(|(_, facts)| outcome.is_none_or(|outcome| facts.outcome.as_ref() == Some(outcome)))
+            .filter(|(_, facts)| if no_outcome { facts.outcome.is_none() } else { outcome.is_none_or(|outcome| facts.outcome.as_ref() == Some(outcome)) })
             .map(|(item, facts)| (PageKey::Item(facts.rank.clone(), facts.created, item.to_string()), item))
             .collect();
         let total = u32::try_from(keyed.len()).unwrap_or(u32::MAX);
@@ -1859,10 +1918,16 @@ pub(crate) struct Batch {
     common: Vec<Arc<str>>,
     /// What one member's alone are besides ([`kept_for`]), by member.
     own: HashMap<String, Own>,
+    /// The projects whose count of open items in no outcome it changed, and
+    /// what each is now ([`pill_proto::client::Rows::other_items`]): none in
+    /// most batches.
+    other_items: Option<BTreeMap<ProjectId, u32>>,
     packing: Packing,
     /// The message, made once for every client whose member has none of
     /// `own`: in most batches, all of them.
     shared: OnceLock<Bytes>,
+    /// The same with `other_items`, for the clients that take them.
+    shared_counts: OnceLock<Bytes>,
 }
 
 /// One member's own changes in a batch, and the message with them, made
@@ -1871,23 +1936,46 @@ pub(crate) struct Batch {
 struct Own {
     changes: Vec<Arc<str>>,
     packed: OnceLock<Bytes>,
+    /// The same with [`Batch::other_items`].
+    packed_counts: OnceLock<Bytes>,
 }
 
 impl Batch {
     /// A batch with no changes from `from` to `to`: for tests.
     #[cfg(test)]
     pub(crate) fn empty(from: Revision, to: Revision) -> Batch {
-        Batch { from, to, common: Vec::new(), own: HashMap::new(), packing: Packing::default(), shared: OnceLock::new() }
+        Batch { from, to, common: Vec::new(), own: HashMap::new(), other_items: None, packing: Packing::default(), shared: OnceLock::new(), shared_counts: OnceLock::new() }
     }
 
     /// The batch as one message for `member`'s screens: the same bytes for
     /// every client, but for a member with changes of their own in it. One
-    /// with none is told only that the revision moved.
-    pub(crate) fn frame(&self, member: &MemberId) -> Bytes {
-        let packed = |parts: &[&[Arc<str>]]| pack(&rows_json(Some(self.from), Some(self.to), &[], parts, false), self.packing);
+    /// with none is told only that the revision moved. `with_counts`: the
+    /// client takes the counts of items in no outcome
+    /// ([`pill_proto::client::OTHER_ITEM_COUNTS_FEATURE`]); one that does not
+    /// is sent the bytes it always was, as is one that does when the batch
+    /// changed none.
+    pub(crate) fn frame(&self, member: &MemberId, with_counts: bool) -> Bytes {
+        let counts = self.other_items.as_ref().filter(|_| with_counts);
+        let packed = |parts: &[&[Arc<str>]]| {
+            let mut json = rows_json(Some(self.from), Some(self.to), &[], parts, false);
+            if let Some(counts) = counts {
+                // Before the frame's closing brace: its last field.
+                json.pop();
+                json.extend_from_slice(br#","other_items":"#);
+                json.extend_from_slice(&serde_json::to_vec(counts).unwrap_or_else(|_| b"{}".to_vec()));
+                json.push(b'}');
+            }
+            pack(&json, self.packing)
+        };
         match self.own.get(member.as_str()).filter(|own| !own.changes.is_empty()) {
-            Some(own) => own.packed.get_or_init(|| packed(&[&self.common, &own.changes])).clone(),
-            None => self.shared.get_or_init(|| packed(&[&self.common])).clone(),
+            Some(own) => {
+                let made = if counts.is_some() { &own.packed_counts } else { &own.packed };
+                made.get_or_init(|| packed(&[&self.common, &own.changes])).clone()
+            }
+            None => {
+                let made = if counts.is_some() { &self.shared_counts } else { &self.shared };
+                made.get_or_init(|| packed(&[&self.common])).clone()
+            }
         }
     }
 }
@@ -2038,7 +2126,7 @@ mod tests {
         for (who, own, others) in [(&ann, "ann-words", "ben-words"), (&ben, "ben-words", "ann-words")] {
             assert!(mirror.keeps_for(who));
             for told in [
-                serde_json::to_string(&rows_of(&batch.frame(who)).changes).unwrap(),
+                serde_json::to_string(&rows_of(&batch.frame(who, false)).changes).unwrap(),
                 said(mirror.whole(open, who)),
                 said(mirror.delta(open, who, Revision(1), false)),
                 said(mirror.whole_split(open, who, true, &|_, _| false).concat()),
@@ -2047,21 +2135,117 @@ mod tests {
             ] {
                 assert!(told.contains(own) && !told.contains(others), "{told}");
             }
-            assert_eq!(batch.frame(who).as_ptr(), batch.frame(who).as_ptr(), "made once for each member");
+            assert_eq!(batch.frame(who, false).as_ptr(), batch.frame(who, false).as_ptr(), "made once for each member");
         }
         assert!(!mirror.keeps_for(&anyone()) && mirror.whole(open, &anyone()).is_empty());
-        let none = rows_of(&batch.frame(&anyone()));
+        let none = rows_of(&batch.frame(&anyone(), false));
         assert_eq!((none.changes.len(), none.to), (1, Some(Revision(3))), "what every member's are given, and that the revision moved");
 
         let batch = mirror.apply(vec![gone(&ann, 4)], Revision(4));
-        assert_eq!(rows_of(&batch.frame(&ann)).changes, vec![gone(&ann, 4)]);
-        assert!(rows_of(&batch.frame(&ben)).changes.is_empty());
+        assert_eq!(rows_of(&batch.frame(&ann, false)).changes, vec![gone(&ann, 4)]);
+        assert!(rows_of(&batch.frame(&ben, false)).changes.is_empty());
         assert!(said(mirror.delta(open, &ann, Revision(3), false)).contains("gone") && mirror.delta(open, &ben, Revision(3), false).is_empty());
         assert_eq!(crate::feed::as_json_for_tests(vec![gone(&ann, 4)], &ben), Vec::<String>::new());
         assert!(!mirror.keeps_for(&ann) && mirror.keeps_for(&ben));
 
         let batch = mirror.apply(vec![Change::Put { row: seen(&ann, &thread(1), 5) }], Revision(5));
-        assert_eq!(batch.frame(&ann).as_ptr(), batch.frame(&ben).as_ptr(), "no draft in it: one message for all");
+        assert_eq!(batch.frame(&ann, false).as_ptr(), batch.frame(&ben, false).as_ptr(), "no draft in it: one message for all");
+
+        // A draft beside a task in no outcome: the member's own message, with the counts and without.
+        let project = ProjectId::from_ulid(ulid_of(1));
+        let task = serde_json::json!({
+            "id": ItemId::from_ulid(ulid_of(100)), "project": project, "outcome": null, "title": "An item", "state": "open",
+            "holder": { "kind": "none" }, "closes_on": { "kind": "manual" }, "rank": "000001", "rev": 6, "created_rev": 6,
+        });
+        let task = Change::Put { row: AnyRow::from_json(RowKind::Item, &task.to_string()).unwrap() };
+        let batch = mirror.apply(vec![task.clone(), draft(&ann, "ann-again", 7)], Revision(7));
+        let counts = Some(BTreeMap::from([(project, 1)]));
+        for (who, changes) in [(&ann, vec![task.clone(), draft(&ann, "ann-again", 7)]), (&ben, vec![task])] {
+            let (with, without) = (rows_of(&batch.frame(who, true)), rows_of(&batch.frame(who, false)));
+            assert_eq!((&with.changes, &with.other_items), (&changes, &counts), "its own changes, and every project's count that moved");
+            assert_eq!((&without.changes, &without.other_items), (&changes, &None));
+            assert_eq!(batch.frame(who, true).as_ptr(), batch.frame(who, true).as_ptr(), "made once for each member");
+        }
+    }
+
+    /// The count of open items each project has in no outcome is what a count
+    /// of the copy's items gives, whatever came and went, and a batch says
+    /// the projects it changed alone: folded into what was said before, it
+    /// gives the same. A client that takes no counts is sent the same bytes
+    /// whether a batch changed any or not.
+    #[test]
+    fn the_counts_of_items_in_no_outcome_follow_the_items() {
+        let project = |n: u64| ProjectId::from_ulid(ulid_of(n));
+        let outcome = OutcomeId::from_ulid(ulid_of(9));
+        let id = |n: u64| ItemId::from_ulid(ulid_of(100 + n));
+        let row = |n: u64, place: Option<u64>, held: bool, rev: u64| {
+            let row = serde_json::json!({
+                "id": id(n), "project": place.map(project), "outcome": held.then_some(&outcome), "title": "An item", "state": if n.is_multiple_of(3) { "later" } else { "open" },
+                "holder": { "kind": "none" }, "closes_on": { "kind": "manual" }, "rank": "000001", "rev": rev, "created_rev": 1,
+            });
+            AnyRow::from_json(RowKind::Item, &row.to_string()).unwrap_or_else(|e| panic!("{row}: {e}"))
+        };
+        let counted = |mirror: &Mirror| {
+            let mut counts: BTreeMap<ProjectId, u32> = BTreeMap::new();
+            for facts in mirror.items.values().filter(|facts| facts.outcome.is_none()) {
+                if let Some(project) = &facts.project {
+                    *counts.entry(project.clone()).or_default() += 1;
+                }
+            }
+            counts
+        };
+        let mut mirror = Mirror::new(Packing::default(), 1_000);
+        mirror.load(vec![row(1, Some(1), false, 1), row(2, Some(1), true, 1), row(3, None, false, 1), row(4, Some(2), false, 1)], Revision(1));
+        assert_eq!(mirror.other_item_counts(), BTreeMap::from([(project(1), 1), (project(2), 1)]), "never Home's");
+        let mut told = mirror.other_item_counts();
+
+        // A run of changes from a fixed seed: put in some project or none, in an outcome or not, or gone.
+        let mut seed = 7u64;
+        let mut next = |most: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % most
+        };
+        let (mut said, mut quiet) = (0, 0);
+        for rev in 2..600u64 {
+            let changes: Vec<Change> = (0..=next(3))
+                .map(|_| {
+                    let n = next(12);
+                    match next(4) {
+                        0 => Change::Gone { row: RowRef::new(RowKind::Item, id(n).to_string()), rev: Revision(rev) },
+                        _ => Change::Put { row: row(n, [None, Some(1), Some(2), Some(3)][next(4) as usize], next(2) == 0, rev) },
+                    }
+                })
+                .collect();
+            let before = mirror.other_item_counts();
+            let batch = mirror.apply(changes, Revision(rev));
+            let now = mirror.other_item_counts();
+            assert_eq!(now, counted(&mirror), "at {rev}");
+            assert!(now.values().all(|count| *count > 0), "none kept at zero");
+            let (with, without) = (batch.frame(&anyone(), true), batch.frame(&anyone(), false));
+            assert_eq!(rows_of(&without).other_items, None);
+            match rows_of(&with).other_items {
+                Some(counts) => {
+                    said += 1;
+                    assert!(!counts.is_empty());
+                    for (project, count) in &counts {
+                        assert_eq!(now.get(project).copied().unwrap_or(0), *count);
+                        assert_ne!(before.get(project).copied().unwrap_or(0), *count, "a count it did not change");
+                    }
+                    told.extend(counts);
+                    told.retain(|_, count| *count > 0);
+                    assert_eq!(rows_of(&with), Rows { other_items: rows_of(&with).other_items, ..rows_of(&without) }, "nothing else differs");
+                    assert_eq!(with.as_ptr(), batch.frame(&anyone(), true).as_ptr(), "made once");
+                }
+                None => {
+                    quiet += 1;
+                    assert_eq!(with.as_ptr(), without.as_ptr(), "one message for all");
+                }
+            }
+            assert_eq!(told, now, "at {rev}");
+        }
+        assert!(said > 50 && quiet > 50, "{said} {quiet}");
+        mirror.load(vec![row(1, Some(3), false, 700)], Revision(700));
+        assert_eq!(mirror.other_item_counts(), BTreeMap::from([(project(3), 1)]), "made afresh");
     }
 
     fn ulid_of(n: u64) -> ulid::Ulid {
@@ -2148,7 +2332,7 @@ mod tests {
         assert!(whole.contains("Blocked +1 555 000 9999") && whole.contains("image/png"), "{whole}");
         assert_eq!(leaks(&whole), Vec::<&str>::new(), "{whole}");
         let batch = mirror.apply(vec![Change::Put { row: request.clone() }, Change::Put { row: audit.clone() }], Revision(9));
-        let rows = rows_of(&batch.frame(&anyone()));
+        let rows = rows_of(&batch.frame(&anyone(), false));
         let sent = serde_json::to_string(&rows.changes).unwrap();
         assert_eq!(leaks(&sent), Vec::<&str>::new(), "{sent}");
         let caught_up: Vec<String> = crate::feed::as_json_for_tests(vec![Change::Put { row: request }, Change::Put { row: audit }], &anyone());
@@ -2194,10 +2378,10 @@ mod tests {
             profile.rev = Revision(7);
         }
         let batch = mirror.apply(vec![Change::Put { row: changed.clone() }], Revision(7));
-        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone(), false)).changes).unwrap();
         assert!(sent.contains("hubot"), "{sent}");
         let batch = mirror.apply(vec![Change::Gone { row: changed.row_ref(), rev: Revision(8) }], Revision(8));
-        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone(), false)).changes).unwrap();
         assert!(sent.contains("ipf_01ARZ3NDEKTSV4RRFFQ69G5F01") && sent.contains("gone"), "{sent}");
         assert!(mirror.delta(core, &anyone(), Revision(6), false).iter().any(|change| change.contains("ipf_01ARZ3NDEKTSV4RRFFQ69G5F01")), "a screen behind catches up from the copy");
     }
@@ -2234,10 +2418,10 @@ mod tests {
             skill.rev = Revision(4);
         }
         let batch = mirror.apply(vec![Change::Put { row: changed }], Revision(4));
-        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone(), false)).changes).unwrap();
         assert!(sent.contains("skl_01ARZ3NDEKTSV4RRFFQ69G5F01") && sent.contains("\"version\":2"), "{sent}");
         let batch = mirror.apply(vec![Change::Gone { row: rows[1].row_ref(), rev: Revision(5) }], Revision(5));
-        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone(), false)).changes).unwrap();
         assert!(sent.contains("mcp_01ARZ3NDEKTSV4RRFFQ69G5F01") && sent.contains("gone"), "{sent}");
         assert!(mirror.delta(core, &anyone(), Revision(3), false).iter().any(|change| change.contains("skl_01ARZ3NDEKTSV4RRFFQ69G5F01")), "a screen behind catches up from the copy");
     }
@@ -2259,14 +2443,14 @@ mod tests {
         // Every row goes to every client, whoever it names. That a row the
         // copy never held is gone is told to no one connected: none of
         // them can have it. It is kept for a client that catches up.
-        let rows = rows_of(&batch.frame(&anyone()));
+        let rows = rows_of(&batch.frame(&anyone(), false));
         assert_eq!((rows.from, rows.to), (Some(Revision(4)), Some(Revision(6))));
         assert_eq!(
             rows.changes,
             vec![Change::Put { row: seen(&a, &thread(1), 5) }, Change::Put { row: ask(2, Some(&a), 6) }]
         );
         // The message is made once, however many clients it goes to.
-        assert_eq!(batch.frame(&anyone()).as_ptr(), batch.frame(&anyone()).as_ptr());
+        assert_eq!(batch.frame(&anyone(), false).as_ptr(), batch.frame(&anyone(), false).as_ptr());
         assert_eq!(mirror.delta(2, &anyone(), Revision(4), false).len(), 2);
 
         let whole = rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(2, &anyone())], false);

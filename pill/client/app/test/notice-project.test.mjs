@@ -29,6 +29,7 @@ const copy = {
   status: { line: "open", caughtUp: true },
   onStatus() {},
   onLineOpen() {},
+  watchOtherItemCounts() {},
   onCaughtUp() {},
   until: () => new Promise(() => {}),
   row: (_kind, id) => watched.get(id)?.row,

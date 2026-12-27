@@ -15,7 +15,7 @@ import { backLabelFor, liveNames } from "../shell/backLabel";
 import { shownScreen } from "../shell/shownPlace";
 import { isPopoutWindow } from "../shell/popoutDesktop";
 import { rootBack } from "../shell/wideBack";
-import { status, usePage, useRow, useRows } from "../sync";
+import { itemsPageNoOutcome, status, useOtherItemCount, usePage, useRow, useRows } from "../sync";
 import { Composer } from "../thread/Composer";
 import { dragProps } from "../attach/drag";
 import { stand } from "../outcome/stand";
@@ -56,6 +56,10 @@ export function Project(props: { id: string }): JSX.Element {
   // On a working set (Wave S3b) the project's open tasks are read a page at a time: four on their own as the page opens,
   // so each outcome's counts are whole for most projects, then "Load more".
   const itemsPage = usePage("items", () => ({ project: props.id }), { pages: 4, held: () => owed().length });
+  const hubOtherCount = useOtherItemCount(() => props.id);
+  // The tasks in no outcome on pages of their own, on a hub that has them: past the project's first pages when its
+  // outcomes hold more than those, they would not be read at all. None to read while the hub counts none.
+  usePage("items", () => (itemsPageNoOutcome() && hubOtherCount() !== 0 ? { project: props.id, noOutcome: true } : null), { pages: 4 });
   const top = createMemo(() => outcomes().filter((o) => !o.parent && o.state === "open"));
   const later = createMemo(() => outcomes().filter((o) => !o.parent && o.state === "later"));
   // Each outcome's own id and its parts' ids, all the way down.
@@ -70,8 +74,12 @@ export function Project(props: { id: string }): JSX.Element {
     const me = status()?.member ?? null;
     return tally(owed().filter((i) => ids.has(str(i.outcome))), (i) => stand(i, me));
   };
-  /** The tasks in no outcome. */
-  const other = createMemo(() => tallyOf(new Set([""])));
+  /** The tasks in no outcome: as many as the hub counts, when it says, whether or not they are read yet. */
+  const other = createMemo(() => {
+    const held = tallyOf(new Set([""]));
+    const said = hubOtherCount();
+    return said === null ? held : { ...held, open: Math.max(said, held.active) };
+  });
   const discuss = () => go({ project: props.id, screen: { kind: "new" } });
   const open = (id: string) => go({ project: props.id, screen: { kind: "outcome", id } });
   const name = () => str(project()?.name);
@@ -117,7 +125,7 @@ export function Project(props: { id: string }): JSX.Element {
         <WaitingOnYou project={props.id} />
         <WorkingNow project={props.id} />
         <Show
-          when={top().length || later().length || owed().length}
+          when={top().length || later().length || owed().length || (hubOtherCount() ?? 0) > 0}
           fallback={
             <div class="pj-none">
               <p class="nil">No outcomes yet</p>

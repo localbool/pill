@@ -274,6 +274,8 @@ export interface First {
   /** How many jobs the last whole catch-up of a working set sent, and how many the copy held when last saved. */
   wsSeedJobs?: number;
   jobsKept?: number;
+  /** How many open items each project had in no outcome, as the hub last said (`other_item_counts`). Left out: it did not. */
+  otherItemCounts?: Record<string, number>;
 }
 
 /** What the second read gives. */
@@ -307,6 +309,8 @@ export interface Delta {
   wsJobsBounded?: boolean;
   wsSeedJobs?: number | null;
   jobsKept?: number;
+  /** Null: not known (a hub that does not say them), taken off the device. */
+  otherItemCounts?: Record<string, number> | null;
   /**
    * With a whole save: the commands waiting, written in place of those on the device, in the same transaction. A
    * database deleted or evicted under the page (`IdbDisk` refuses the next delta, so the engine saves whole) holds
@@ -936,7 +940,7 @@ export class IdbDisk implements Disk {
       const meta = tx.objectStore("meta");
       // Only the `FIRST` kinds' deltas, by key range: the other kinds' are the second read's, and read only there.
       const bases: Bases = new Map();
-      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, outbox, anyDelta, ...read] = (await readAll(tx, [
+      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, otherItemCounts, outbox, anyDelta, ...read] = (await readAll(tx, [
         watch.done(base.getAllKeys()),
         watch.done(meta.get(CHUNKED_HAVE)),
         watch.done(meta.get("have")),
@@ -951,11 +955,12 @@ export class IdbDisk implements Disk {
         watch.done(meta.get("wsJobsBounded")),
         watch.done(meta.get("wsSeedJobs")),
         watch.done(meta.get("jobsKept")),
+        watch.done(meta.get("otherItemCounts")),
         watch.done(tx.objectStore("outbox").getAll()),
         watch.done(deltaStore.getAllKeys(null, 1)),
         ...FIRST.flatMap((kind) => [watch.done(deltaStore.getAllKeys(range(kind))), watch.done(deltaStore.getAll(range(kind)))]),
         ...FIRST.map((kind) => readBases(base, baseRange(kind), bases, watch.progress)),
-      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Waiting[], string[], ...unknown[]];
+      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Record<string, number> | undefined, Waiting[], string[], ...unknown[]];
       const chunkedHave = chunkedKept && vouched(chunkedKept, baseKeys);
       const stale = chunksStale(chunkedHave, fullHave, wsHave);
       // A working set's revisions are kept apart (`wsHave`): a client from before working sets finds none, and takes
@@ -989,6 +994,7 @@ export class IdbDisk implements Disk {
         ...(typeof wsJobsBounded === "boolean" && !stale ? { wsJobsBounded } : {}),
         ...(typeof wsSeedJobs === "number" && !stale ? { wsSeedJobs } : {}),
         ...(typeof jobsKept === "number" && !stale ? { jobsKept } : {}),
+        ...(otherItemCounts && typeof otherItemCounts === "object" && !stale ? { otherItemCounts } : {}),
       };
     }, watch);
   }
@@ -1150,8 +1156,8 @@ export class IdbDisk implements Disk {
     if (delta.tails) meta.put(delta.tails, "tails");
     if (delta.slim) meta.put(delta.slim, "slim");
     // What was said of the copy an older client has since written over is not of that client's.
-    if (stale) for (const name of ["wsJobsBounded", "wsSeedJobs", "jobsKept"]) meta.delete(name);
-    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsSeedJobs", "jobsKept"] as const) {
+    if (stale) for (const name of ["wsJobsBounded", "wsSeedJobs", "jobsKept", "otherItemCounts"]) meta.delete(name);
+    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsSeedJobs", "jobsKept", "otherItemCounts"] as const) {
       if (delta[name] === null) meta.delete(name);
       else if (delta[name] !== undefined) meta.put(delta[name], name);
     }

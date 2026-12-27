@@ -184,6 +184,11 @@ export interface ItemsPageQuery {
   project?: string;
   homeOnly?: boolean;
   outcome?: string;
+  /**
+   * Those in no outcome alone; never with `outcome`. Asked only of a hub that said `items_page_no_outcome`
+   * (`Status.itemsPageNoOutcome`): on another the read fails here, as that hub would answer the whole project's.
+   */
+  noOutcome?: boolean;
   after?: string;
   limit?: number;
 }
@@ -394,6 +399,11 @@ export interface Status {
    */
   threadsPageScopes?: boolean;
   /**
+   * The hub narrows a page of items to those in no outcome (`ItemsPageQuery` `noOutcome`): its welcome said
+   * `items_page_no_outcome`. False until welcomed with it.
+   */
+  itemsPageNoOutcome?: boolean;
+  /**
    * The line is through a relay that agreed fragments past 16 KiB (`PLK2`): a new pill.link, which holds 4 MiB a
    * stream, so more may be in flight on it (`pace.ts` `RELAY_IN_FLIGHT_WIDE`, the app's reads ahead).
    */
@@ -448,6 +458,12 @@ export type ToPage =
   | { op: "status"; status: Status }
   /** The copy caught up again after the line moved to another way, `Status.caughtUp` true all along: told as any catch-up's end. */
   | { op: "caught_up" }
+  /**
+   * How many open items each project has in no outcome (one left out: none), as the hub counts them, with what this
+   * device's waiting commands change of it. Null: the hub does not say, and a screen counts what the device holds. Said
+   * when any changes, after the values it goes with.
+   */
+  | { op: "other_item_counts"; counts: Record<string, number> | null }
   | { op: "reply"; req: number; value?: unknown; failed?: string }
   /** A watched board changed: which of its channels, at which revision. */
   | { op: "board"; project: string; rev: number; channels: string[]; schedules?: boolean; tasks?: boolean }

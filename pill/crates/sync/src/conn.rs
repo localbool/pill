@@ -155,6 +155,10 @@ pub(crate) struct State {
     /// (see `stalled`). Counted, so one catch-up's end leaving does not
     /// clear it for a later one still queued behind it.
     pub catch_up_unsent: u32,
+    /// It takes the counts of items in no outcome
+    /// ([`pill_proto::client::OTHER_ITEM_COUNTS_FEATURE`]), as its welcome
+    /// said: here, under the one lock its batches are queued with.
+    pub other_item_counts: bool,
 }
 
 /// How many threads let go are remembered.
@@ -240,7 +244,7 @@ impl State {
                 held.pop_front();
                 continue;
             }
-            let bytes = batch.frame(member);
+            let bytes = batch.frame(member, self.other_item_counts);
             if !self.queue.is_empty() && (self.queue.len() + 1 > frames_most || self.bytes + bytes.len() > bytes_most) {
                 return queued;
             }
@@ -405,6 +409,7 @@ impl Conn {
                 left: VecDeque::new(),
                 lagged: 0,
                 catch_up_unsent: 0,
+                other_item_counts: false,
             }),
             readable: Notify::new(),
             room: Notify::new(),
@@ -750,7 +755,7 @@ impl Conn {
                 Do::Nothing => {}
                 Do::Send => {
                     state.rows = RowsState::Live { at: batch.to };
-                    let bytes = batch.frame(&self.member);
+                    let bytes = batch.frame(&self.member, state.other_item_counts);
                     state.push(Entry { bytes, kind: Kind::Rows { from: batch.from }, born: None });
                     wake = true;
                 }

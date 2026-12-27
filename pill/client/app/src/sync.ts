@@ -449,6 +449,9 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
     setLink((n) => n + 1);
     paging.relink();
   });
+  // Said before this could listen, or of the hub before this one: as it stands now, then each time it changes.
+  setOtherItemCounts(() => pill?.otherItemCounts ?? null);
+  pill.watchOtherItemCounts((counts) => setOtherItemCounts(() => counts));
   pill.onCaughtUp(() => setCaughtUps((n) => n + 1));
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
@@ -531,6 +534,26 @@ export { lineReady };
 /** Whether the copy is a bounded working set (`workingSetActive`): false on an older hub, and before the welcome. */
 export function workingSetActive(): boolean {
   return status()?.workingSetActive === true;
+}
+
+/** Whether the hub pages a project's items in no outcome alone (`ItemsPageQuery` `noOutcome`): false on an older one, and before the welcome. */
+export function itemsPageNoOutcome(): boolean {
+  return status()?.itemsPageNoOutcome === true;
+}
+
+/** Every project's open items in no outcome, counted by the hub (`Pill.watchOtherItemCounts`); null: it does not say. */
+const [otherItemCounts, setOtherItemCounts] = createSignal<Readonly<Record<string, number>> | null>(null, { ownedWrite: true });
+
+/**
+ * How many open items (those put off for later too) a project has in no outcome, its "Other", as the hub counts them
+ * whether or not this device holds them. Null with no project, and on a hub that does not say: count what is held.
+ */
+export function useOtherItemCount(project: () => string | null | undefined): Accessor<number | null> {
+  return createMemo(() => {
+    const p = project();
+    const counts = p ? otherItemCounts() : null;
+    return p && counts ? (Object.hasOwn(counts, p) ? counts[p]! : 0) : null;
+  });
 }
 
 // The engine's own status (`pill.status`), never the page's quieted signal: reads wait for the line to be ready.

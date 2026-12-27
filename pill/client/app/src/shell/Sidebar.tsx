@@ -19,7 +19,7 @@ import type { PointerReorder } from "../attach/drag";
 import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
 import { startWith } from "../attach/Chips";
-import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
+import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { useMoreKept } from "./moreKept";
@@ -2409,11 +2409,14 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
   const open = useRows("outcome", () => ({ kind: "outcome", where: { project: props.project, parent: null, state: "open" }, order: [{ field: "rank" }, { field: "created_rev" }] }));
   // Put off for later: in the same list, after the ranked ones, in their own order; never ranked or reordered here.
   const later = useRows("outcome", () => ({ kind: "outcome", where: { project: props.project, parent: null, state: "later" }, order: [{ field: "rank" }, { field: "created_rev" }] }));
-  // "Other": the project's owed tasks in no outcome, as the device's copy holds them (never a page read here: the
-  // sidebar is always drawn, so it counts what is held, and the "Other" page reads the rest).
-  const otherOpen = useList(() => ({ kind: "item", where: { project: props.project, outcome: null, state: "open" } }));
-  const otherLater = useList(() => ({ kind: "item", where: { project: props.project, outcome: null, state: "later" } }));
-  const otherCount = () => otherOpen().length + otherLater().length;
+  // "Other": the project's owed tasks in no outcome, as the hub counts them, held here or not (never a page read here:
+  // the sidebar is always drawn, and the "Other" page reads the tasks). A hub that does not say (an older one) leaves
+  // it to what the device's copy holds; the lists are watched for that alone.
+  const hubOtherCount = useOtherItemCount(() => props.project);
+  const otherHeld = (state: "open" | "later") => (hubOtherCount() === null ? { kind: "item", where: { project: props.project, outcome: null, state } } : null);
+  const otherOpen = useList(() => otherHeld("open"));
+  const otherLater = useList(() => otherHeld("later"));
+  const otherCount = () => hubOtherCount() ?? otherOpen().length + otherLater().length;
   const done = useRows("outcome", () => ({ kind: "outcome", where: { project: props.project, parent: null, state: "done" }, order: [{ field: "created_rev", desc: true }] }));
   const { limit, setLimit, doneLimit, setDoneLimit, showDone, setShowDone } = heldFolds(() => props.project);
   // Reset pagination when switching projects: only then, never when the same project's place is read again (nor when

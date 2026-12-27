@@ -130,7 +130,11 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `terminal_clipboard`: see [`crate::terminal::TERMINAL_CLIPBOARD_FEATURE`].
 ///
 /// `integration_connected_redirect`: see [`INTEGRATION_CONNECTED_REDIRECT_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE];
+///
+/// `other_item_counts`: see [`OTHER_ITEM_COUNTS_FEATURE`].
+///
+/// `items_page_no_outcome`: see [`ITEMS_PAGE_NO_OUTCOME_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -191,6 +195,20 @@ pub const EXTENSION_PAIR_NODE_FEATURE: &str = "extension_pair_node";
 /// that did not say so passes over it there and sends its loopback address,
 /// so a client shows, and asks for, the page's address only on one that did.
 pub const INTEGRATION_CONNECTED_REDIRECT_FEATURE: &str = "integration_connected_redirect";
+
+/// The feature that says how many open items of each project are in no
+/// outcome (the sidebar's "Other"), which a working set does not hold all
+/// of: every project's on the first [`CaughtUp`] of a catch-up
+/// ([`CaughtUp::other_items`]), then those that changed on each batch
+/// ([`Rows::other_items`]). Sent only on a line where both said this; any
+/// other is sent the frames as they were.
+pub const OTHER_ITEM_COUNTS_FEATURE: &str = "other_item_counts";
+
+/// The feature that says a hub narrows a page of [`Wanted::ItemsPage`] to
+/// the items in no outcome (`no_outcome`). A hub that did not say so reads
+/// no such field and answers the whole project's page, so a client asks it
+/// only of one that did.
+pub const ITEMS_PAGE_NO_OUTCOME_FEATURE: &str = "items_page_no_outcome";
 
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
@@ -1068,6 +1086,10 @@ pub enum Wanted {
     /// order (`rank`, then the oldest made), as [`Wanted::ThreadsPage`].
     /// Answered by [`FeedFrame::ItemsPage`], each item with its links to
     /// things (`item_thing`).
+    ///
+    /// On a line where both said [`ITEMS_PAGE_NO_OUTCOME_FEATURE`],
+    /// `no_outcome` narrows it to the items in no outcome; with an
+    /// `outcome` too it is answered `failed`.
     ItemsPage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
@@ -1075,6 +1097,8 @@ pub enum Wanted {
         home_only: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<crate::ids::OutcomeId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_outcome: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2009,15 +2033,27 @@ pub struct Rows {
     /// on the first `rows` frame of each part only. Never on a batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_total: Option<u32>,
+    /// How many open items each project has in no outcome as of `to`, of
+    /// the projects whose count this batch changed alone (zero: none left).
+    /// Never on a catch-up's frames, and only on a line where both said
+    /// [`OTHER_ITEM_COUNTS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_items: Option<BTreeMap<ProjectId, u32>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaughtUp {
     pub rev: Revision,
     /// What is whole at `rev`, in a catch-up taken in parts. Empty: every
     /// collection, and the catch-up is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<Part>,
+    /// How many open items each project has in no outcome as of `rev`, in
+    /// place of all said before: a project left out has none. On the first
+    /// `caught_up` of a catch-up alone, and only on a line where both said
+    /// [`OTHER_ITEM_COUNTS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_items: Option<BTreeMap<ProjectId, u32>>,
 }
 
 /// The parts of a catch-up taken in parts, in the order they come. Each
@@ -2845,6 +2881,7 @@ mod tests {
                 slim: false,
                 catch_up_total: None,
                 part_total: None,
+                other_items: None,
             }),
             FeedFrame::Rows(Rows {
                 from: None,
@@ -2854,6 +2891,7 @@ mod tests {
                 slim: true,
                 catch_up_total: None,
                 part_total: None,
+                other_items: None,
             }),
             FeedFrame::Rows(Rows {
                 from: None,
@@ -2863,9 +2901,10 @@ mod tests {
                 slim: false,
                 catch_up_total: Some(10_175),
                 part_total: Some(9_500),
+                other_items: None,
             }),
-            FeedFrame::CaughtUp(CaughtUp { rev: Revision(12), part: None }),
-            FeedFrame::CaughtUp(CaughtUp { rev: Revision(12), part: Some(Part::First) }),
+            FeedFrame::CaughtUp(CaughtUp { rev: Revision(12), part: None, other_items: None }),
+            FeedFrame::CaughtUp(CaughtUp { rev: Revision(12), part: Some(Part::First), other_items: None }),
             FeedFrame::Behind(Behind { from: Revision(10) }),
             FeedFrame::Done(Done { id: "c1".into(), rev: Revision(13), output: Output::Done, again: true }),
             FeedFrame::Refused(Refused {
@@ -3322,6 +3361,7 @@ mod tests {
                 "after": "[\"000001\",22100,\"itm_01JD0000000000000000000022\"]", "limit": 100})),
             ("client-get-items", json!({"t": "get", "req": 34, "what": "items", "items": ["itm_01JD0000000000000000000022"]})),
             ("client-get-items_page-home", json!({"t": "get", "req": 35, "what": "items_page", "home_only": true, "limit": 50})),
+            ("client-get-items_page-no-outcome", json!({"t": "get", "req": 38, "what": "items_page", "project": PRJ, "no_outcome": true, "limit": 50})),
             ("client-get-notices_page", json!({"t": "get", "req": 32, "what": "notices_page", "project": PRJ, "after": "[1794873600000,22200,\"ntc_01JD0000000000000000000020\"]", "limit": 50})),
             ("client-get-board_read", json!({"t": "get", "req": 17, "what": "board_read", "name": "board.read", "args": {"channel": "dev/hub", "after": 48100u64, "limit": 50}})),
             ("hub-welcome", json!({"t": "welcome", "member": MEM, "rev": 22221, "batch_ms": 100, "screenful": 400, "warm_most": 64,
@@ -3342,6 +3382,9 @@ mod tests {
             ("hub-rows-batch", json!({"t": "rows", "from": 22221, "to": 22230, "changes": [
                 {"change": "put", "row": {"kind": "thread", "row": thread_row}},
                 {"change": "gone", "row": {"kind": "item", "id": ITM}, "rev": 22230}]})),
+            // The projects whose tasks in no outcome this batch changed the count of (`other_item_counts`): zero, none left.
+            ("hub-rows-batch-other-items", json!({"t": "rows", "from": 22221, "to": 22230, "changes": [
+                {"change": "gone", "row": {"kind": "item", "id": ITM}, "rev": 22230}], "other_items": {PRJ: 0}})),
             ("hub-rows-catch-up-slim", json!({"t": "rows", "reset": ["threads"], "changes": [{"change": "put", "row": {"kind": "thread", "row": {
                 "id": THR, "project": PRJ, "title": "Plan the launch", "role": null, "state": "running",
                 "origin": {"kind": "member", "member": MEM}, "parent": null, "pinned": false, "snoozed_until": null,
@@ -3359,6 +3402,7 @@ mod tests {
                 "rev": 22229, "created_rev": 100}}}], "slim": true})),
             ("hub-caught_up", json!({"t": "caught_up", "rev": 22221})),
             ("hub-caught_up-part", json!({"t": "caught_up", "rev": 22221, "part": "first"})),
+            ("hub-caught_up-other-items", json!({"t": "caught_up", "rev": 22221, "part": "core", "other_items": {PRJ: 2}})),
             ("hub-behind", json!({"t": "behind", "from": 22229})),
             ("hub-done", json!({"t": "done", "id": "01JD0000000000000000000010", "rev": 22230, "output": {"kind": "created", "row": {"kind": "thread", "id": THR}}, "again": true})),
             ("hub-refused", json!({"t": "refused", "id": "01JD0000000000000000000011", "reason": "thr_… does not exist",
@@ -3550,6 +3594,44 @@ mod tests {
         assert_eq!(routine.as_ref().map(RoutineId::to_string).as_deref(), Some("rtn_01JD0000000000000000000024"));
         assert_eq!(origin_thread.as_ref().map(ToString::to_string).as_deref(), Some("thr_01JD0000000000000000000001"));
         assert_eq!(serde_json::to_string(&frame).unwrap(), text, "and back the same");
+    }
+
+    /// A page of the items in no outcome is asked for under a feature of its
+    /// own, and the field rides the `get` only when set: a page without it
+    /// is the same frame as before.
+    #[test]
+    fn a_page_of_items_says_no_outcome_only_when_asked() {
+        assert!(CLIENT_FEATURES.contains(&ITEMS_PAGE_NO_OUTCOME_FEATURE));
+        assert_eq!(ITEMS_PAGE_NO_OUTCOME_FEATURE, "items_page_no_outcome", "as the app's `frames.ts` says it");
+        for (text, said) in [
+            (r#"{"t":"get","req":1,"what":"items_page","project":"prj_01JD0000000000000000000002"}"#, false),
+            (r#"{"t":"get","req":2,"what":"items_page","project":"prj_01JD0000000000000000000002","no_outcome":true,"limit":50}"#, true),
+        ] {
+            let frame: ClientFrame = serde_json::from_str(text).unwrap();
+            let ClientFrame::Get(GetRequest { what: Wanted::ItemsPage { no_outcome, outcome, .. }, .. }) = &frame else { panic!("{frame:?}") };
+            assert_eq!((*no_outcome, outcome.is_none()), (said, true));
+            assert_eq!(serde_json::to_string(&frame).unwrap(), text, "and back the same");
+        }
+    }
+
+    /// The counts of items in no outcome ride `caught_up` and a batch only
+    /// when said: a frame without them is the same bytes as before, and an
+    /// empty snapshot (no project has any) is still said.
+    #[test]
+    fn the_counts_of_items_in_no_outcome_are_left_out_unless_said() {
+        assert_eq!(OTHER_ITEM_COUNTS_FEATURE, "other_item_counts", "as the app's `frames.ts` says it");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|f| **f == OTHER_ITEM_COUNTS_FEATURE).count(), 1);
+        let plain = FeedFrame::CaughtUp(CaughtUp { rev: Revision(7), part: None, other_items: None });
+        assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"t":"caught_up","rev":7}"#);
+        let none = FeedFrame::CaughtUp(CaughtUp { rev: Revision(7), part: Some(Part::Core), other_items: Some(BTreeMap::new()) });
+        assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"t":"caught_up","rev":7,"part":"core","other_items":{}}"#);
+        let batch = FeedFrame::Rows(Rows { from: Some(Revision(7)), to: Some(Revision(8)), ..Rows::default() });
+        assert_eq!(serde_json::to_string(&batch).unwrap(), r#"{"t":"rows","from":7,"to":8,"changes":[]}"#);
+        let project = ProjectId::parse("prj_01JD0000000000000000000002").unwrap();
+        let batch = FeedFrame::Rows(Rows { from: Some(Revision(7)), to: Some(Revision(8)), other_items: Some(BTreeMap::from([(project, 0)])), ..Rows::default() });
+        let text = serde_json::to_string(&batch).unwrap();
+        assert_eq!(text, r#"{"t":"rows","from":7,"to":8,"changes":[],"other_items":{"prj_01JD0000000000000000000002":0}}"#);
+        assert_eq!(serde_json::from_str::<FeedFrame>(&text).unwrap(), batch);
     }
 
     /// A thread's jobs are asked for by its id, under a feature of their own.

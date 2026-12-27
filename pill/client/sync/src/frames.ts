@@ -117,7 +117,18 @@ export const EXTENSION_PAIR_NODE = "extension_pair_node";
  * so the page's address is shown, and asked for, only on a hub that did.
  */
 export const INTEGRATION_CONNECTED_REDIRECT = "integration_connected_redirect";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT];
+/**
+ * The feature that says how many open items of each project are in no outcome (the sidebar's "Other"), which a working
+ * set does not hold all of: every project's on a catch-up's first `caught_up`, then those that changed on each batch
+ * (`other_items`). A hub that did not say it sends none, and a screen counts what the device holds.
+ */
+export const OTHER_ITEM_COUNTS = "other_item_counts";
+/**
+ * The feature a hub says when it narrows a page of `items_page` to the items in no outcome (`no_outcome`). A hub that
+ * did not say so answers the whole project's: a screen asks it only of one that did (`Status.itemsPageNoOutcome`).
+ */
+export const ITEMS_PAGE_NO_OUTCOME = "items_page_no_outcome";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -407,8 +418,8 @@ export type Get =
     }
   /** A page of notices, newest first, as `threads_page`. */
   | { t: "get"; req: number; what: "notices_page"; project?: string; home_only?: boolean; after?: string; limit?: number }
-  /** A page of open items a working set does not hold: `project`'s (Home's alone with `home_only`; every project's when neither), of `outcome` when named, in their order (`rank`, then the oldest made), each with its `item_thing` links. */
-  | { t: "get"; req: number; what: "items_page"; project?: string; home_only?: boolean; outcome?: string; after?: string; limit?: number }
+  /** A page of open items a working set does not hold: `project`'s (Home's alone with `home_only`; every project's when neither), of `outcome` when named (those in none with `no_outcome`, to a hub that said `items_page_no_outcome` alone), in their order (`rank`, then the oldest made), each with its `item_thing` links. */
+  | { t: "get"; req: number; what: "items_page"; project?: string; home_only?: boolean; outcome?: string; no_outcome?: boolean; after?: string; limit?: number }
   /** Open items by id (200 at most), each with its `item_thing` links: answered by `got`. */
   | { t: "get"; req: number; what: "items"; items: string[] }
   | { t: "get"; req: number; what: "folder"; node?: string | null; place?: string | null; project?: string | null; path: string; after?: string | null; limit?: number | null }
@@ -627,10 +638,18 @@ export interface Rows {
   catch_up_total?: number;
   /** How many rows the part of a catch-up this frame starts sends: on each part's first `rows` frame only. */
   part_total?: number;
+  /** How many open items each project has in no outcome as of `to`, of those whose count this batch changed alone (0: none left). */
+  other_items?: Record<string, number>;
 }
 /** `part`: what is whole in a catch-up taken in parts. None: everything, and the catch-up is over. */
 export type Part = "core" | "first" | "threads";
-export interface CaughtUp { t: "caught_up"; rev: Rev; part?: Part }
+export interface CaughtUp {
+  t: "caught_up";
+  rev: Rev;
+  part?: Part;
+  /** How many open items each project has in no outcome as of `rev`, in place of all said before (one left out: none). On a catch-up's first `caught_up` alone. */
+  other_items?: Record<string, number>;
+}
 
 /**
  * The fields of a thread row a list draws: what a thread row holds when a
@@ -1070,7 +1089,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   close: ["thread"],
   page: ["req", "thread", "before", "after", "around", "limit"],
   detail: ["req", "thread", "seq"],
-  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
+  get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
   board: ["project", "scope", "after", "rev"],
@@ -1085,8 +1104,8 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   pair_waiting: ["request", "expires_at"],
   secret_intake_reply: ["ok", "spec", "kept", "error"],
   read_got: ["req", "answer"],
-  rows: ["from", "to", "reset", "changes", "slim", "catch_up_total", "part_total"],
-  caught_up: ["rev", "part"],
+  rows: ["from", "to", "reset", "changes", "slim", "catch_up_total", "part_total", "other_items"],
+  caught_up: ["rev", "part", "other_items"],
   behind: ["from"],
   done: ["id", "rev", "output", "again"],
   refused: ["id", "reason", "rejected"],
