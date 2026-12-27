@@ -341,6 +341,24 @@ function clientBox(el: Element | null | undefined): { left: number; top: number;
   return { left, top, right: left + el.clientWidth, bottom: top + el.clientHeight };
 }
 
+type Box = Edges & { width: number; height: number };
+/**
+ * What a box the browser tells of `table` (the grid, under its own CSS `zoom`), or of anything in it, is multiplied by to
+ * be in the viewport's px, as its scroller's box is: 1, or the zoom in WebKit 18 and before (iOS 16 to 18), which tells
+ * every edge there over the zoom (itm_01MAH8C9VPPNSSMJ5YATQEPF5Q). Known by the table's own width, which `offsetWidth`
+ * gives unzoomed everywhere. Reads nothing at 100%.
+ */
+function boxScale(table: HTMLElement | null | undefined): number {
+  const z = Number(table?.style.zoom) || 1;
+  if (!table || z === 1) return 1;
+  const own = table.offsetWidth;
+  const told = table.getBoundingClientRect().width;
+  return own > 0 && Math.abs(told - own) < Math.abs(told - own * z) ? z : 1;
+}
+const scaledBox = (b: Box, k: number): Box => (k === 1 ? b : { left: b.left * k, top: b.top * k, right: b.right * k, bottom: b.bottom * k, width: b.width * k, height: b.height * k });
+/** The box of `el`, `table` or something in it, in the viewport's px in every browser. */
+const boxOf = (el: Element, table: HTMLElement | null | undefined): Box => scaledBox(el.getBoundingClientRect(), boxScale(table));
+
 /** The axes a cell sticks along (`freezeCss`: a frozen pane's, but a merge that runs past it): no scroll moves it there. */
 function sticksAlong(cell: Element): { across: boolean; down: boolean } {
   const s = getComputedStyle(cell);
@@ -349,15 +367,12 @@ function sticksAlong(cell: Element): { across: boolean; down: boolean } {
 }
 
 /**
- * How far the grid's scroller moves for a cell (`el`, or the one an open editor is in) to show whole, clear of the column
- * and row heads and the frozen panes, all of which stick over the scroller's own box, and inside the window. A cell that
- * sticks itself is already where it shows on that axis: it never moves the grid. One larger than the room on an axis shows
- * from its start with `toStart`, else moves nothing on it.
+ * What of the grid's scroller nothing sticks over: its own box less the column and row heads and the frozen panes, inside
+ * the window. `k`: the grid's `boxScale`.
  */
-function clearOffset(el: HTMLElement, table: HTMLElement | null | undefined, frozen: { rows: number; cols: number }, toStart = true): { x: number; y: number } {
-  const port = clientBox(table?.parentElement);
-  const cell = el.closest<HTMLElement>("td[data-cell]");
-  if (!table || !port || !cell) return { x: 0, y: 0 };
+function clearRoom(table: HTMLElement, frozen: { rows: number; cols: number }, k: number): Edges | null {
+  const port = clientBox(table.parentElement);
+  if (!port) return null;
   const clear = { left: port.left, top: port.top, right: Math.min(port.right, window.innerWidth), bottom: Math.min(port.bottom, window.innerHeight) };
   // Each head's own box, where it sticks now (a hidden row's is empty): the corner's covers both ways, a frozen row's
   // head reaches further down, a frozen column's further across.
@@ -365,12 +380,35 @@ function clearOffset(el: HTMLElement, table: HTMLElement | null | undefined, fro
   for (const head of heads) {
     const b = table.querySelector(head)?.getBoundingClientRect();
     if (!b?.width || !b.height) continue;
-    clear.left = Math.max(clear.left, b.right);
-    clear.top = Math.max(clear.top, b.bottom);
+    clear.left = Math.max(clear.left, b.right * k);
+    clear.top = Math.max(clear.top, b.bottom * k);
   }
-  const by = moveInto(cell.getBoundingClientRect(), clear, toStart);
+  return clear;
+}
+
+/**
+ * How far the grid's scroller moves for a cell (`el`, or the one an open editor is in) to show whole in its `clearRoom`. A
+ * cell that sticks itself is already where it shows on that axis: it never moves the grid. One larger than the room on an
+ * axis shows from its start with `toStart`, else moves nothing on it.
+ */
+function clearOffset(el: HTMLElement, table: HTMLElement | null | undefined, frozen: { rows: number; cols: number }, toStart = true): { x: number; y: number } {
+  const cell = el.closest<HTMLElement>("td[data-cell]");
+  const k = boxScale(table);
+  const clear = table && cell && clearRoom(table, frozen, k);
+  if (!clear) return { x: 0, y: 0 };
+  const by = moveInto(scaledBox(cell.getBoundingClientRect(), k), clear, toStart);
   const on = sticksAlong(cell);
   return { x: on.across ? 0 : by.x, y: on.down ? 0 : by.y };
+}
+
+/** Whether any of `cell` shows in the grid's `clearRoom` (along an axis it sticks on, it always does). */
+function showsClear(cell: HTMLElement | null, table: HTMLElement | null | undefined, frozen: { rows: number; cols: number }): boolean {
+  const k = boxScale(table);
+  const clear = table && cell && clearRoom(table, frozen, k);
+  if (!clear) return false;
+  const b = scaledBox(cell.getBoundingClientRect(), k);
+  const on = sticksAlong(cell);
+  return (on.across || (b.right > clear.left && b.left < clear.right)) && (on.down || (b.bottom > clear.top && b.top < clear.bottom));
 }
 const VALIGNS = [
   { id: "v-top", label: "Top", icon: "i-v-top" },
@@ -1284,13 +1322,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const f = untrack(frozen);
     return !canWatchReveal() || r < f.rows || c < f.cols;
   };
-  const focusGridCell = (r: number, c: number) =>
+  /** `still`: a cell larger than the room stays where it stands, as one pressed does. */
+  const focusGridCell = (r: number, c: number, still = false) =>
     queueMicrotask(() => {
       const el = cellEl(r, c);
       if (!el) return;
-      if (asBefore(r, c)) return oldCall(el, () => el.focus());
+      if (asBefore(r, c)) return oldCall(el, () => el.focus(), still);
       el.focus({ preventScroll: true });
-      watchReveal(el, "focus");
+      watchReveal(el, "focus", undefined, still);
     });
   const scrollToCell = (r: number, c: number) =>
     queueMicrotask(() => {
@@ -1301,9 +1340,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     });
   /**
    * The cell a pointer pressed last (`r:c`, as `data-cell`), or let a fill go on, until a key is pressed anywhere or
-   * something else takes the grid to a cell (Find, a note, Compare). Larger than the room the heads and panes leave, it
-   * stays where it was pressed: a press far along a wide cell never takes the grid from under the pointer. Any other cell,
-   * and an editor's, shows from its start: an arrow onto a wide cell would else leave its words under the frozen columns.
+   * something else takes the grid to a cell (Find, or by `scrollJumpTo` a note, Compare or a zoom). Larger than the room
+   * the heads and panes leave, it stays where it was pressed: a press far along a wide cell never takes the grid from under
+   * the pointer. Any other cell, and an editor's, shows from its start: an arrow onto a wide cell would else leave its
+   * words under the frozen columns.
    */
   let pressed: string | null = null;
   const press = (r: number, c: number) => (pressed = `${r}:${c}`);
@@ -1357,7 +1397,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   type Stand = Map<Element, Spot>;
   /** The cells asked into view in one task, read from the frame drawn next: where each sits in the grid's scroller, and
    *  how much of it shows through every scroller and the window. `caret`: the cell (`r:c`) of an editor it came under.
-   *  `still`: it was the cell pressed as it was asked for (a drag has pressed the next by the time the frame is read).
+   *  `still`: it was the cell pressed as it was asked for (a drag has pressed the next by the time the frame is read), or
+   *  one a menu's command gave the focus back to.
    *  `before`: where the scrollers were last known to stand before `at`. */
   type RevealItem = { el: HTMLElement; how: RevealHow; still: boolean };
   type RevealBatch = { wrap: Element; ios: IntersectionObserver[]; items: RevealItem[]; port: Map<Element, IntersectionObserverEntry>; view: Map<Element, IntersectionObserverEntry>; left: number; epoch: number; scrolled: boolean; unsure: boolean; before: Stand; at: Stand; caret: string | null };
@@ -1433,7 +1474,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const spotOf = (e: Element): Spot => {
     const at = { left: e.scrollLeft, top: e.scrollTop };
     if (!grid || e !== grid.parentElement) return at;
-    const t = grid.getBoundingClientRect();
+    const t = boxOf(grid, grid);
     return { ...at, ends: { x: t.width - e.clientWidth, y: t.height - e.clientHeight } };
   };
   const standOf = (wrap: Element) => {
@@ -1462,7 +1503,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * scrollbars left out, or by what sticks over it. Asked as `scrolledSince` is, and only of a field once it says so.
    */
   const cutOff = (el: HTMLElement, wrap: Element) => {
-    const a = el.getBoundingClientRect();
+    const a = boxOf(el, grid);
     const b = clientBox(wrap);
     return !!b && a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right && !!underPanes(el);
   };
@@ -1498,8 +1539,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     window.removeEventListener("wheel", onAnyWheel, true);
     window.removeEventListener("keydown", unpress, true);
   });
-  /** `caret`: the cell a field is typed in, `r:c`. */
-  function watchReveal(el: HTMLElement, how: RevealHow, caret?: string) {
+  /** `caret`: the cell a field is typed in, `r:c`. `still`: as `focusGridCell`'s. */
+  function watchReveal(el: HTMLElement, how: RevealHow, caret?: string, still = false) {
     const wrap = grid?.parentElement;
     if (!wrap) return revealNow(el, how);
     let b = revealing;
@@ -1543,7 +1584,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       }
       revealing = b = batch;
     }
-    b.items.push({ el, how, still: how !== "field" && el.dataset.cell === pressed });
+    b.items.push({ el, how, still: still || el.dataset.cell === pressed });
     if (caret) b.caret = caret;
     for (const io of b.ios) io.observe(el);
   }
@@ -1558,11 +1599,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   function settleReveal(b: RevealBatch) {
     // The margins at the zoom drawn, floored at 100% (scrollMargins): too large below it, never too small.
     const z = Math.max(1, untrack(zoom) / 100);
+    // The frame's own boxes, as `boxOf` has them.
+    const k = boxScale(grid);
     // In view to the browser in the frame read, which counts what lies under a head or a frozen pane as shown.
     const inView = (el: HTMLElement) => {
       const port = b.port.get(el);
       const view = b.view.get(el);
-      return !!port && !!view && cellInView(port.boundingClientRect, port.rootBounds, scrollMargins(el, z), view.intersectionRatio);
+      return !!port && !!view && cellInView(scaledBox(port.boundingClientRect, k), port.rootBounds, scrollMargins(el, z), view.intersectionRatio);
     };
     // One in view to the browser may yet lie under one: read here, the frame's layout still standing.
     const hidden = ({ el, still }: RevealItem) => {
@@ -1647,9 +1690,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (to.left !== wrap.scrollLeft || to.top !== wrap.scrollTop) wrap.scrollTo(to.left, to.top);
   }
   /** The old call for a cell of the grid, `scroll`, run at once: held where it sticks, then clear of what sticks over it. */
-  function oldCall(el: HTMLElement, scroll: () => void) {
+  function oldCall(el: HTMLElement, scroll: () => void, still = false) {
     holding(el, scroll);
-    clearOfPanes(el, el.dataset.cell !== pressed);
+    clearOfPanes(el, !still && el.dataset.cell !== pressed);
   }
   /** The scroll the old call made: `scrollIntoView` to the nearest edge (a focus's too, in Gecko), or a focus's own. */
   function revealNow(el: HTMLElement, how: RevealHow) {
@@ -1658,9 +1701,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     });
     markOwnScroll();
   }
-  /** Selects a stretch made from `anchor`, kept for the next one (as `pick` will hold it: a merge it lands in, whole). */
-  const stretchTo = (made: Sel, anchor: { r: number; c: number }) => {
+  /**
+   * Selects a stretch made from `anchor`, kept for the next one (as `pick` will hold it: a merge it lands in, whole).
+   * `pointer`: made by one, so the cell `pick` reveals counts as pressed: the far corner, which a merge taken in may have
+   * pushed past the cell under the pointer. A key's shows from its start.
+   */
+  const stretchTo = (made: Sel, anchor: { r: number; c: number }, pointer = false) => {
     const next = anchorToMerge(made, liveMerges());
+    if (pointer) press(next.r1, next.c1);
     shiftFrom = { anchor, made: next };
     void pick(next);
   };
@@ -1678,7 +1726,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const a = untrack(activeAt);
     const el = a && a.r >= untrack(frozen).rows ? cellEl(a.r, a.c) : null;
     if (!el) return;
-    const b = el.getBoundingClientRect();
+    const b = boxOf(el, grid);
     if (b.top < top - 0.5 || b.top >= oldFoot - 0.5 || b.bottom > oldFoot + 0.5) return;
     const past = b.bottom + scrollMargins(el, Math.max(1, untrack(zoom) / 100)).bottom - newFoot;
     if (past <= 0.5) return;
@@ -1904,17 +1952,19 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const cornerCell = () => (handle.isConnected ? (handle.closest("td") as HTMLElement | null) : null) ?? (grid?.querySelector(`[data-cell="${cornerAt}"]`) as HTMLElement | null);
     // The source's box on screen now (a scroll or zoom moves it): its top-left cell to the cell the handle is on.
     const sourceBox = (): FillBox | null => {
-      const end = cornerCell()?.getBoundingClientRect();
-      if (!end) return null;
-      const first = (grid?.querySelector(`[data-cell="${from.r0}:${from.c0}"]`) as HTMLElement | null)?.getBoundingClientRect() ?? end;
+      const [a, z] = [grid?.querySelector(`[data-cell="${from.r0}:${from.c0}"]`), cornerCell()];
+      if (!z) return null;
+      const end = boxOf(z, grid);
+      const first = a ? boxOf(a, grid) : end;
       return { left: Math.min(first.left, end.left), top: Math.min(first.top, end.top), right: Math.max(first.right, end.right), bottom: Math.max(first.bottom, end.bottom) };
     };
     // The point held inside the cells in view: over a head, past the grid's edge or off it, the edge cell is aimed at.
     const inCells = (x: number, y: number) => {
       if (!wrap || !grid) return { x, y };
       const w = clientBox(wrap)!;
-      const t = grid.getBoundingClientRect();
-      const corner = grid.querySelector(".dlv-corner")?.getBoundingClientRect();
+      const t = boxOf(grid, grid);
+      const head = grid.querySelector(".dlv-corner");
+      const corner = head && boxOf(head, grid);
       const left = Math.max(w.left, t.left, corner?.right ?? -Infinity) + 1;
       const top = Math.max(w.top, t.top, corner?.bottom ?? -Infinity) + 1;
       const right = Math.min(w.right, t.right) - 1;
@@ -1929,7 +1979,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         if (!el || el.closest(".dlv-fill-handle")) continue;
         const td = el.closest("td[data-cell]") as HTMLElement | null;
         if (!td || !grid?.contains(td)) continue;
-        const b = td.getBoundingClientRect();
+        const b = boxOf(td, grid);
         if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return td;
       }
       return null;
@@ -3125,8 +3175,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       return;
     }
     const z = Math.max(0.25, untrack(zoom) / 100);
-    const h = (el: Element | null | undefined) => (el ? el.getBoundingClientRect().height / z : 0);
-    const w = (el: Element | null | undefined) => (el ? el.getBoundingClientRect().width / z : 0);
+    const k = boxScale(t);
+    const h = (el: Element | null | undefined) => (el ? (el.getBoundingClientRect().height * k) / z : 0);
+    const w = (el: Element | null | undefined) => (el ? (el.getBoundingClientRect().width * k) / z : 0);
     const head = { w: w(t.querySelector("thead th.dlv-corner")), h: h(t.querySelector("thead tr")) };
     // A line's width as drawn: 1px at the zoom, cut down to whole device pixels (what a cell's box has past its padding).
     const v = t.querySelector<HTMLElement>("tbody td>.dlv-cell-v");
@@ -3134,7 +3185,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // The padding taken off as it is laid out, cut down to 1/64px at the zoom: at 90% its 6px are 5.390625, and taken as
     // 5.4 the line came out 1/64px short, which put a file's own border a device pixel off the gridline it covers.
     const pad = (px: number) => Math.floor(px * z * 64 + 1e-6) / 64;
-    const line = v && cell ? (cell.getBoundingClientRect().right - v.getBoundingClientRect().right - pad(parseFloat(getComputedStyle(cell).paddingRight))) / z : 1;
+    const line = v && cell ? ((cell.getBoundingClientRect().right - v.getBoundingClientRect().right) * k - pad(parseFloat(getComputedStyle(cell).paddingRight))) / z : 1;
     // The panes' rule, 2px at the zoom, in whole device pixels: a part of one is drawn on some cells and not on others.
     const dot = z * (window.devicePixelRatio || 1);
     setFreezeAt({
@@ -3574,9 +3625,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // (and its rounded corners) never slide under a scrollbar. The formula bar's within the surface's canvas.
     const clip = cell ? clientBox(grid?.parentElement) : (el.closest(".dlv-canvas") ?? el.closest(".dlv"))?.getBoundingClientRect();
     const area = clipArea(win, clip);
-    const box = el.getBoundingClientRect();
+    const k = cell ? boxScale(grid) : 1;
+    const box = scaledBox(el.getBoundingClientRect(), k);
     const z = cell ? Number((el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom) || untrack(zoom) / 100 : 1;
-    const at = zoomHintPlace(hintPlace(box, field.getBoundingClientRect(), area), z);
+    const at = zoomHintPlace(hintPlace(box, scaledBox(field.getBoundingClientRect(), k), area), z);
     if (at.up) el.setAttribute("data-up", "");
     if (at.dx) el.style.setProperty("--ss-hint-dx", `${at.dx}px`);
     el.style.setProperty("--ss-hint-room", `${at.room}px`);
@@ -3697,7 +3749,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const head = handle.parentElement;
     if (!head) return;
     const z = untrack(zoom) / 100;
-    const box = head.getBoundingClientRect();
+    const box = boxOf(head, grid);
     const from = kind === "col" ? e.clientX : e.clientY;
     const base = (kind === "col" ? box.width : box.height) / z;
     try {
@@ -3736,11 +3788,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** A double-click on a column's edge: as wide as its widest text drawn. */
   function autoFit(c: number) {
     const z = untrack(zoom) / 100;
+    const k = boxScale(grid);
     const widths: number[] = [];
     grid?.querySelectorAll<HTMLElement>(`td[data-cell$=":${c}"] .dlv-cell-v`).forEach((el) => {
       const r = document.createRange();
       r.selectNodeContents(el);
-      widths.push(r.getBoundingClientRect().width / z);
+      widths.push((r.getBoundingClientRect().width * k) / z);
     });
     setSize("col", c, autoFitWidth(widths));
     commitSize("col", c);
@@ -3993,9 +4046,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     run(id);
     const a = activeAt();
     if (!a || id === "find" || id === "find-replace" || id === "sheet-rename") return;
-    // A zoom has brought its cell into view itself: a scroll made since is someone's, and the focus leaves it.
+    // A zoom has brought its cell into view itself: a scroll made since is someone's, and the focus leaves it. After any
+    // other, a cell larger than the room stays where it was scrolled to, while any of it shows.
     if (id.startsWith("zoom-")) requestAnimationFrame(() => cellEl(a.r, a.c)?.focus({ preventScroll: true }));
-    else requestAnimationFrame(() => focusGridCell(a.r, a.c));
+    else requestAnimationFrame(() => focusGridCell(a.r, a.c, showsClear(cellEl(a.r, a.c), grid, untrack(frozen))));
   };
 
   // ------------------------------------------------------------------------------------------ the status bar
@@ -4954,7 +5008,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                     // Shift+click stretches the selection from its anchor, which stays where it is.
                                     const anchor = shiftAnchor(s);
                                     dragFrom = anchor;
-                                    stretchTo(extendSel(anchor, r, c, liveMerges()), anchor);
+                                    stretchTo(extendSel(anchor, r, c, liveMerges()), anchor, true);
                                     focus = (grid?.querySelector(`[data-cell="${anchor.r}:${anchor.c}"]`) as HTMLElement | null) ?? focus;
                                   } else {
                                     dragFrom = { r, c };
@@ -4968,8 +5022,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                   // A drag stretches from where it began, as Shift does: over a merge the range takes it in
                                   // whole and the cell pressed stays the active one (so Shift+Arrow goes on from it).
                                   if (!dragFrom || !(e.buttons & 1)) return;
-                                  press(r, c);
-                                  stretchTo(extendSel(dragFrom, r, c, liveMerges()), dragFrom);
+                                  stretchTo(extendSel(dragFrom, r, c, liveMerges()), dragFrom, true);
                                 }}
                                 onDblClick={() => startInline(r, c)}
                               >

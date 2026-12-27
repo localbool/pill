@@ -50,7 +50,7 @@
 //
 //   PLAYWRIGHT_DIR=<folder with node_modules/playwright> node test/webkit-qa/sheet-cell-edit-perf.mjs \
 //     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots|freeze] [--engines chromium,webkit,firefox]
-//     [--views desktop,ipad (tablet,phone: --mode reveal, shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--steps caret,clipboard,wide,... (--mode reveal)] [--shots <folder>]
+//     [--views desktop,ipad (tablet,phone: --mode reveal, shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--steps caret,clipboard,wide,wide-merged,zoom,... (--mode reveal)] [--zooms 75,100,150 (its zoom step)] [--shots <folder>]
 //
 // Needs a built app (dist/, or --dist) and the hub and stand-in node in pill/target/release (sheet-cell-edit-perf-boat.sh).
 
@@ -289,12 +289,14 @@ async function startDemo() {
   // The same table with its first two rows and columns frozen (the file's own panes), for the reveal steps' frozen edges.
   const { zipEntries, zipOf } = await import("../zip.mjs");
   const pane = `<sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="2" topLeftCell="C3" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>`;
-  const withHead = (head) => zipOf(zipEntries(workbook(table)).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<sheetData>", `${head}<sheetData>`), "utf8") } : e)));
+  const withHead = (head, foot = "") => zipOf(zipEntries(workbook(table)).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<sheetData>", `${head}<sheetData>`).replace("</sheetData>", `</sheetData>${foot}`), "utf8") } : e)));
   const frozen = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 frozen.xlsx", mime, bytes: withHead(pane) });
   // And with wide columns (WIDE_COLS), with no panes and with those.
   const cols = `<cols>${Object.entries(WIDE_COLS).map(([c, chars]) => `<col min="${+c + 1}" max="${+c + 1}" width="${chars}" customWidth="1"/>`).join("")}</cols>`;
   const wide = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 wide.xlsx", mime, bytes: withHead(cols) });
   const wideFrozen = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 wide frozen.xlsx", mime, bytes: withHead(pane + cols) });
+  // C6:C9 merged beside the widest column, D.
+  const wideMerged = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 wide merged.xlsx", mime, bytes: withHead(cols, '<mergeCells count="1"><mergeCell ref="C6:C9"/></mergeCells>') });
   // A long sheet and a short one, for what shrinks the grid under a reveal: a zoom out, and Find's jump onto the other.
   const rowsOf = (n, name) => Array.from({ length: n }, (_, r) => Array.from({ length: 8 }, (_, c) => (c === 0 ? `${name} ${r + 1}` : (r * 37 + c * 101) % 9000)));
   const tall = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 ledger.xlsx", mime, bytes: workbookOf({ Long: rowsOf(200, "Entry"), Short: rowsOf(30, "Total") }) });
@@ -314,13 +316,19 @@ async function startDemo() {
     for (const [id, o] of Object.entries(BESIDE)) keep(id, await panesBook(o, (sheet) => [...mergedPlain(o.plain)(sheet), ...outlined(o.merges)(sheet)]));
     keep("filled", await panesBook(FILLED, filled));
   }
-  return { port, dir, file: { ...file, editable, frozen, wide, wideFrozen, tall, held, bordered, merged, ...books }, demo };
+  return { port, dir, file: { ...file, editable, frozen, wide, wideFrozen, wideMerged, tall, held, bordered, merged, ...books }, demo };
 }
 
 // --------------------------------------------------------------------------------------------------------- in the page
 
 const INIT = `(() => {
   globalThis.__PILL_TEST__ = true;
+  // A box in the viewport's px, as this harness reads every one (\`mine\`): WebKit 18 tells those in a zoomed grid over the zoom.
+  Element.prototype.__box = function () {
+    const b = this.getBoundingClientRect(), t = this.closest('table.dlv-grid'), z = (t && Number(t.style.zoom)) || 1;
+    if (z === 1 || Math.abs(t.getBoundingClientRect().width / t.offsetWidth - z) < 0.02) return b;
+    return Object.fromEntries(['left', 'top', 'right', 'bottom', 'width', 'height'].map((k) => [k, b[k] * z]));
+  };
   // Chromium: every long animation frame kept, read per edit.
   const L = (window.__loaf = []);
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) L.push({ start: e.startTime, dur: e.duration, block: e.blockingDuration, render: e.renderStart, styleLayout: e.styleAndLayoutStart, scripts: (e.scripts || []).map((s) => ({ dur: s.duration, inv: String(s.invoker || '').slice(0, 80), src: String(s.sourceFunctionName || '').slice(0, 60), forced: s.forcedStyleAndLayoutDuration })) }); }).observe({ type: 'long-animation-frame', buffered: false }); } catch {}
@@ -557,6 +565,8 @@ const launchFor = (pw, engine, view) => {
   return pw[engine].launch(engine === "firefox" ? { firefoxUserPrefs: { "ui.primaryPointerCapabilities": pointer, "ui.allPointerCapabilities": pointer } } : {});
 };
 
+/** The harness's own code, its boxes read by `__box` (INIT); the app's are its own to read. */
+const mine = (expr) => expr.replaceAll(".getBoundingClientRect()", ".__box()");
 async function openPage(browser, view, scheme = "dark") {
   // Firefox has no `isMobile` to ask for: its coarse pointer is the browser's own setting (`launchFor`).
   const mobile = browser.browserType().name() === "firefox" ? {} : { isMobile: view.coarse };
@@ -565,11 +575,11 @@ async function openPage(browser, view, scheme = "dark") {
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e?.message ?? e).slice(0, 300)));
-  const run = (expr) => page.evaluate(expr);
+  const run = (expr) => page.evaluate(mine(expr));
   const until = async (expr, ms = 30_000) => {
     const end = Date.now() + ms;
     for (;;) {
-      const v = await page.evaluate(expr).catch(() => null);
+      const v = await page.evaluate(mine(expr)).catch(() => null);
       if (v) return v;
       if (Date.now() > end) throw new Error(`not in time: ${expr.slice(0, 200)}`);
       await sleep(80);
@@ -1438,7 +1448,8 @@ const LATER = { ...SOON, "frames-5": "await frame(); await frame(); await sleep(
  * as the grid still coasts, shown once it rests, and a scroll after that let stand; scrolls made just after an act,
  * never undone (`stands`); an editor closed by Escape at each moment from its opening on, WebKit's scroll to its caret
  * never taking the grid away; a copy and a paste right after Escape (`reached`: they come to the cell, in Firefox);
- * how often an arrow lays the page out, in Chromium; and cells wider than the room (`wideSteps`).
+ * how often an arrow lays the page out, in Chromium; cells wider than the room (`wideSteps`, `mergedStretch`); and the
+ * arrows at each of `ZOOMS` (`zoomed`).
  */
 async function everywhere(browser, view, demo, scheme, steps, prefix = "") {
   const beside = view.id === "desktop" || view.id === "ipad";
@@ -1675,6 +1686,65 @@ async function everywhere(browser, view, demo, scheme, steps, prefix = "") {
   });
 
   for (const [name, file] of [["wide", demo.file.wide], ["wide-frozen", demo.file.wideFrozen]]) await using(name, file, (o) => wideSteps(o, name, root, view));
+  await using("wide-merged", demo.file.wideMerged, (o) => mergedStretch(o));
+  await zoomed(browser, view, demo, scheme, steps, prefix);
+}
+
+/** The zooms `zoomed` reads at (`--zooms`). */
+const ZOOMS = arg("zooms", "75,100,150").split(",").map(Number);
+/**
+ * At each of `ZOOMS`, the workbook Expanded, with no panes and with two rows and two columns frozen: the arrows from A1 to
+ * the far corner and back. After each its cell shows whole and clear (`missed`), and the grid never moves for one that
+ * stood whole, clear and its scroll margins in before the key (`needless`). With panes, scrolled both ways, each frozen head
+ * and cell stands on the edge of the one before it (`gap`, px): what `measureFreeze` measured, as it is drawn. WebKit 18
+ * tells the boxes this is all read from over the zoom (itm_01MAH8C9VPPNSSMJ5YATQEPF5Q).
+ */
+async function zoomed(browser, view, demo, scheme, steps, prefix) {
+  if (STEPS.length && !STEPS.includes("zoom")) return;
+  for (const [name, file] of [["plain", demo.file.editable], ["frozen", demo.file.frozen]])
+    for (const pct of ZOOMS) {
+      const at = `${prefix}zoom${pct}-${name}`;
+      const p = await openPage(browser, view, scheme);
+      try {
+        await openExpanded(p, demo, scheme, file);
+        if (name === "frozen") await p.until(STUCK(EXPANDED), 15_000);
+        if (pct !== 100) await zoomTo(p, pct);
+        await p.run(DRIVE(EXPANDED));
+        const page = (code) => p.run(`(async () => { const { wrap, td, frame, sleep, rest, port, at, read } = window.__sheet; ${code} })()`);
+        await p.page.mouse.click(...(await page(`wrap().scrollTo(0, 0); await rest(); const b = td('0:0').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]`)));
+        await page(`await rest()`);
+        let [r, c] = [0, 0];
+        for (const [key, dr, dc, n] of [["ArrowDown", 1, 0, 38], ["ArrowRight", 0, 1, 16], ["ArrowUp", -1, 0, 38], ["ArrowLeft", 0, -1, 16]]) {
+          const missed = [], needless = [];
+          for (let i = 0; i < n; i++) {
+            const k = `${(r += dr)}:${(c += dc)}`;
+            // The cell's margins (sheet-po2b.css) at the zoom: 48px before it across, 24px after it both ways.
+            const [stood, from] = await page(`const z = ${pct / 100}, p = port(), b = td(${J(k)}).getBoundingClientRect(); return [read(${J(k)})[4] === 'clear=111' && b.left - 48 * z >= p.left && b.right + 24 * z <= p.right && b.bottom + 24 * z <= p.bottom, at().join('/')]`);
+            await p.page.keyboard.press(key);
+            const [words, to, on] = await page(`await rest(); return [read(${J(k)}), at().join('/'), document.activeElement?.dataset?.cell ?? null]`);
+            if (on !== k || !words.includes("inView=true") || !words.includes("clear=111")) missed.push(`${k}[${words.slice(1).join(" ")} focus=${on}]`);
+            if (stood && to !== from) needless.push(`${k}:${from}>${to}`);
+          }
+          steps[`${at}-${key}`] = [`inView=${missed.length === 0 && needless.length === 0}`, `missed=${missed.length} of ${n}`, `needless=${needless.length}`, ...missed.slice(0, 4), ...needless.slice(0, 4)];
+        }
+        if (name === "frozen") {
+          const gap = await page(`
+            wrap().scrollTo(90, 130); await rest();
+            const w = wrap(), box = (s) => w.querySelector(s).getBoundingClientRect(), off = [];
+            const [corner, r0, r1, c0, c1] = ['.dlv-corner', 'tr[data-r="0"]>th', 'tr[data-r="1"]>th', 'thead th[data-col="0"]', 'thead th[data-col="1"]'].map(box);
+            off.push(r0.top - corner.bottom, r1.top - r0.bottom, c0.left - corner.right, c1.left - c0.right);
+            const [a, b] = [box('td[data-cell="0:0"]'), box('td[data-cell="1:1"]')];
+            off.push(a.top - r0.top, a.left - c0.left, b.top - r1.top, b.left - c1.left);
+            return Math.max(...off.map(Math.abs));`);
+          steps[`${at}-panes`] = [`inView=${gap <= 0.5}`, `gap=${Math.round(gap * 1000) / 1000}`];
+        }
+        if (p.errors.length) throw new Error(p.errors[0]);
+      } catch (e) {
+        steps[`${at}-error`] = [String(e?.message ?? e).slice(0, 300)];
+      } finally {
+        await p.ctx.close();
+      }
+    }
 }
 
 /**
@@ -1682,8 +1752,10 @@ async function everywhere(browser, view, demo, scheme, steps, prefix = "") {
  * them all and back: each shows whole, a wider one from its start. Then a press (a tap, on a touch screen) near the end of
  * each wide one, its end just in view: the grid stays, and an arrow away and back shows it from its start. A drag down the
  * widest column at several speeds, its far end in view: the grid stays at every frame (#58625 P2-1: it went 198px, the
- * last cell's reveal carried out once the next was pressed). And the fill handle let go down that column. Staying is
- * within `MARGIN`: the browser's own reveal brings in what of the cell's scroll margin is out of view (5px here).
+ * last cell's reveal carried out once the next was pressed). Then the widest reached with a key, its far end scrolled to:
+ * a menu's command (a right-click's Copy, View's Gridlines) leaves the grid there, and one run with the cell out of sight
+ * shows it from its start. And the fill handle let go down that column, and double-clicked. Staying is within `MARGIN`:
+ * the browser's own reveal brings in what of the cell's scroll margin is out of view (5px here).
  */
 const MARGIN = 24;
 async function wideSteps({ p, page, pick, note }, name, root, view) {
@@ -1757,6 +1829,38 @@ async function wideSteps({ p, page, pick, note }, name, root, view) {
   const dragged = missed.filter((m) => m === "drag").length;
   note(`${name}-drag`, [`inView=${dragged === 0}`, `jumped=${dragged} of ${drags.length}`, `most=${drags.join(" ")}`]);
 
+  // Reached with a key, which lets go of the cell pressed; its row in view beside it.
+  const reach = async () => {
+    await pick("5:2");
+    await p.page.keyboard.press("ArrowRight");
+    await settle();
+    return farEnd("5:3");
+  };
+  const gridlinesItem = async () => (root === EXPANDED ? fromView(p, "Gridlines") : viewMenu(p, "Gridlines"));
+  const stays = async (what, run) => {
+    const [x, y] = await reach();
+    const from = await page(`return at()[0]`);
+    await run(x, y);
+    await p.until(`!document.querySelector('[role=menu]')`, 5000);
+    await settle();
+    const [to, on] = await page(`await sleep(300); return [at()[0], document.activeElement === td('5:3')]`);
+    note(`${name}-${what}`, [`inView=${Math.abs(to - from) <= MARGIN && on}`, `jump=${Math.round(to - from)}`, `focused=${on}`]);
+  };
+  await stays("menu-copy", async (x, y) => {
+    await p.page.mouse.click(x, y, { button: "right" });
+    const [ix, iy] = await p.until(`(() => { const e = [...document.querySelectorAll('[role=menu] [role^=menuitem]')].find((x) => x.getClientRects().length && (x.querySelector('.dlv-mi-t') ?? x).textContent.trim() === 'Copy'); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`, 5000);
+    await sleep(250);
+    await p.page.mouse.click(ix, iy);
+  });
+  await stays("menu-bar", gridlinesItem);
+  await reach();
+  await page(`wrap().scrollTo(wrap().scrollWidth, wrap().scrollHeight); await rest();`);
+  await gridlinesItem();
+  await settle();
+  const back = await page(`await sleep(300); return at()`);
+  const shown = await p.run(REVEAL_READ(root));
+  note(`${name}-menu-away`, [`inView=${shown.active === "5:3" && (shown.clear === "start" || shown.clear === "111")}`, `clear=${shown.clear}`, `scroll=${back.map(Math.round).join("/")}`]);
+
   const [x, y] = await farEnd("5:3");
   await p.page.mouse.click(x, y);
   await settle();
@@ -1773,6 +1877,53 @@ async function wideSteps({ p, page, pick, note }, name, root, view) {
   await settle();
   const jump = Math.round((await page(`await sleep(200); return at()[0]`)) - from);
   note(`${name}-fill`, [`inView=${Math.abs(jump) <= MARGIN}`, `jump=${jump}`]);
+
+  // Double-clicked: filled down to where the column beside it ends, the last row shown, the grid no further across.
+  await p.page.mouse.click(...(await farEnd("9:3")));
+  await settle();
+  const [dx, dy] = await page(`const h = td('9:3').querySelector('.dlv-fill-handle').getBoundingClientRect(); return [h.left + h.width / 2, h.top + h.height / 2]`);
+  const stood = await page(`return at()[0]`);
+  await p.page.mouse.dblclick(dx, dy);
+  await p.until(`window.__sheet.td('39:3').getAttribute('aria-selected') === 'true'`, 10_000);
+  await settle();
+  const [far, words] = await page(`await sleep(300); const b = td('39:3').getBoundingClientRect(); return [at()[0], b.bottom <= port().bottom + 1]`);
+  note(`${name}-fill-double`, [`inView=${Math.abs(far - stood) <= MARGIN && words}`, `jump=${Math.round(far - stood)}`]);
+}
+
+/**
+ * C5 stretched to D7 with a pointer, C6:C9 merged and D wider than the room, its far end in view: the range takes the merge
+ * in whole, so D9 is its far corner, and the grid stays (it went to D9's start, 191-241px). By Shift+click, and by a drag, the
+ * grid scrolled under it (a phone shows no more of the two columns at once); then Shift+ArrowDown shows D10 from its start.
+ */
+async function mergedStretch({ p, page, pick, note }) {
+  const settle = () => page(`await rest()`);
+  const farEnd = `wrap().scrollBy(td('6:3').getBoundingClientRect().right - port().right + 30, 0); await rest(); const b = td('6:3').getBoundingClientRect(); return [b.right - 45, b.top + b.height / 2, at()[0]];`;
+  const done = async (what, from) => {
+    await p.until(`window.__sheet.td('8:3').getAttribute('aria-selected') === 'true'`, 5000);
+    await settle();
+    const [to, picked] = await page(`await sleep(200); return [at()[0], ['4:2', '5:2', '8:3'].every((k) => td(k).getAttribute('aria-selected') === 'true') && td('9:3').getAttribute('aria-selected') !== 'true']`);
+    note(`wide-merged-${what}`, [`inView=${Math.abs(to - from) <= MARGIN && picked}`, `jump=${Math.round(to - from)}`, `picked=${picked}`]);
+  };
+  await pick("4:2");
+  const [x, y, from] = await page(farEnd);
+  await p.page.keyboard.down("Shift");
+  await p.page.mouse.click(x, y);
+  await done("shift-click", from);
+  await p.page.keyboard.press("ArrowDown");
+  await p.page.keyboard.up("Shift");
+  await settle();
+  const key = await page(`await sleep(200); const b = td('9:3').getBoundingClientRect(), k = wrap().querySelector('.dlv-corner').getBoundingClientRect(); return [td('9:3').getAttribute('aria-selected') === 'true', b.left - k.right]`);
+  note("wide-merged-shift-arrow", [`inView=${key[0] && key[1] >= -1 && key[1] <= 60}`, `start=${Math.round(key[1])}`]);
+
+  const [px, py] = await page(`return middle('4:2')`);
+  await p.page.mouse.move(px, py);
+  await p.page.mouse.down();
+  await settle();
+  const [tx, ty, held] = await page(farEnd);
+  await p.page.mouse.move(tx, ty - 1);
+  await p.page.mouse.move(tx, ty);
+  await done("drag", held);
+  await p.page.mouse.up();
 }
 /** How many times Find jumps onto a sheet with frozen panes: the miss it had came about 1 time in 48. */
 const FINDS = 12;

@@ -261,8 +261,8 @@ test("E1 (enter-fold): a scroller that grows shorter keeps the active cell it sh
     // Where the scroller stands as the scroll is marked the grid's own: past it, never before it (#72595 M2).
     let marked = null;
     const wrap = { scrollTop: 100 };
-    const make = new Function("untrack", "activeAt", "frozen", "cellEl", "scrollMargins", "zoom", "markOwnScroll", `${code}\nreturn keepActiveShown;`);
-    make((f) => f(), () => at, () => ({ rows: frozenRows, cols: 0 }), () => ({ getBoundingClientRect: () => cell }), () => ({ bottom: 24 }), () => 100, () => (own++, (marked = wrap.scrollTop)))(wrap, top, was, foot);
+    const make = new Function("untrack", "activeAt", "frozen", "cellEl", "scrollMargins", "zoom", "grid", "boxOf", "markOwnScroll", `${code}\nreturn keepActiveShown;`);
+    make((f) => f(), () => at, () => ({ rows: frozenRows, cols: 0 }), () => ({ getBoundingClientRect: () => cell }), () => ({ bottom: 24 }), () => 100, {}, (el) => el.getBoundingClientRect(), () => (own++, (marked = wrap.scrollTop)))(wrap, top, was, foot);
     assert.equal(marked, own ? wrap.scrollTop : null, "marked once scrolled, where it ends");
     return { by: wrap.scrollTop - 100, own };
   };

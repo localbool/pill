@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadMany } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(resolve(here, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
@@ -127,7 +128,7 @@ const span = (start, end) => {
   assert.ok(a >= 0 && b > a, `${start.slice(0, 40)}… is in the source`);
   return src.slice(a, b);
 };
-const revealBlock = () => span("  const cellEl = ", "  /** Selects a stretch made from");
+const revealBlock = () => span("  const cellEl = ", "  /**\n   * Selects a stretch made from");
 
 /**
  * A helper's own source in the reveal block (`  const name = ` or `  function name(`), up to the next line at its
@@ -173,7 +174,7 @@ test("N1b: the grid's focus never scrolls, and nothing scrolls or reads geometry
   // that coasted has come to rest (`stillAt`).
   const reads = ["spotOf", "standOf", "scrolledSince", "cutOff", "holding", "stillAt"];
   const quiet = reads.reduce((code, name) => code.replace(helper(name), ""), block);
-  for (const read of ["getBoundingClientRect", "getComputedStyle", "offsetTop", "offsetHeight", "clientHeight", "scrollTop", "scrollLeft", "getClientRects"]) assert.ok(!quiet.includes(read), `no ${read} read in the reveal`);
+  for (const read of ["getBoundingClientRect", "boxOf(", "offsetWidth", "getComputedStyle", "offsetTop", "offsetHeight", "clientHeight", "scrollTop", "scrollLeft", "getClientRects"]) assert.ok(!quiet.includes(read), `no ${read} read in the reveal`);
   const watch = helper("watchReveal");
   const inFrame = watch.slice(watch.indexOf("new ResizeObserver("), watch.indexOf("revealIos.add(ro)"));
   assert.match(inFrame, /batch\.at = stood = standOf\(wrap\);/, "the frame's own stand, read in its resize observer");
@@ -181,7 +182,7 @@ test("N1b: the grid's focus never scrolls, and nothing scrolls or reads geometry
   for (const name of ["focusEditor", "revealNow"]) assert.match(helper(name), /\bholding\(el, \(\) =>/, `${name}: held`);
   // Those at once end clear of the heads and the panes too, as every watched one does (`settleReveal`, below).
   for (const name of ["focusGridCell", "scrollToCell"]) assert.match(helper(name), /if \(asBefore\(r, c\)\) return oldCall\(el, \(\) =>/, `${name}: held, then cleared`);
-  assert.match(helper("oldCall"), /holding\(el, scroll\);\s*clearOfPanes\(el, el\.dataset\.cell !== pressed\);/);
+  assert.match(helper("oldCall"), /holding\(el, scroll\);\s*clearOfPanes\(el, !still && el\.dataset\.cell !== pressed\);/);
   // One way alone clears a cell of what sticks over it.
   assert.equal((src.match(/\bclearOffset\(/g) ?? []).length, 2, "clearOffset: defined, and called by underPanes");
   assert.equal(quiet.split("standOf(").length - 1, 2, "read there, and after a scroll of the grid's own");
@@ -260,9 +261,15 @@ test("scrollMargins: the cell's computed scroll margins, at the zoom drawn", () 
 
 /** Where a cell is drawn unless a test says otherwise: well in view. */
 const SEEN = { box: { top: 100, left: 100, bottom: 122, right: 200 }, shown: 1 };
-/** A grid of fake cells and a fake IntersectionObserver that answers once a test says the frame was drawn. */
-function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, loose = {}, offset = null, bars = 0 } = {}) {
+/** `b` as a browser tells it over a zoom `z`: every edge of it divided. */
+const over = (b, z) => ({ ...b, ...Object.fromEntries(["left", "top", "right", "bottom", "width", "height"].filter((k) => k in b).map((k) => [k, b[k] / z])) });
+/**
+ * A grid of fake cells and a fake IntersectionObserver that answers once a test says the frame was drawn. Its boxes are the
+ * viewport's px at any `zoom` (in %); with `own`, those in the table are told in its own px, as WebKit 18 tells them.
+ */
+function revealRig({ zoom = 100, own = false, io = true, frozen = { rows: 0, cols: 0 }, fingers = false, loose = {}, offset = null, bars = 0 } = {}) {
   const calls = [];
+  const tell = (b) => (own ? over(b, zoom / 100) : b);
   // The page's nodes: the grid's scroller, a panel around it, and a scroller elsewhere (a thread's list).
   class FakeNode {
     constructor(kids = []) {
@@ -324,7 +331,7 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
         isConnected: true,
         closest() { return this; },
         contains(n) { return n === this; },
-        getBoundingClientRect: () => boxNow(k, r, c),
+        getBoundingClientRect: () => tell(boxNow(k, r, c)),
         focus: (o) => calls.push(["focus", k, o ?? null]),
         scrollIntoView(o) {
           calls.push(["scrollIntoView", k, o]);
@@ -351,7 +358,7 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
       isConnected: true,
       focus: (o) => calls.push(["focus", k, o ?? null]),
       closest: () => cell(r, c),
-      getBoundingClientRect: () => boxNow(k, r, c),
+      getBoundingClientRect: () => tell(boxNow(k, r, c)),
       setSelectionRange: (a, b) => calls.push(["caret", k, a, b]),
       scrollIntoView: (o) => (calls.push(["scrollIntoView", k, o]), toEdge(k, r, c)),
       scrollIntoViewIfNeeded: (o) => (calls.push(["scrollIntoViewIfNeeded", k, o]), toEdge(k, r, c)),
@@ -389,12 +396,14 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
   const grid = {
     parentElement: wrap,
     // The table alone: as far as it goes past the scroller, 3200 across and 3500 down, unless a test says less.
-    getBoundingClientRect: () => (rig.reads++, { ...rig.table }),
+    getBoundingClientRect: () => (rig.reads++, tell({ ...rig.table })),
+    get offsetWidth() { rig.reads++; return Math.round(rig.table.width / (zoom / 100)); },
+    style: { zoom: zoom === 100 ? "" : String(zoom / 100) },
     querySelector: (s) => {
       const m = /data-cell="(\d+):(\d+)"/.exec(s);
       if (m) return cell(+m[1], +m[2]);
       const box = sticks(s);
-      return box && { getBoundingClientRect: () => box };
+      return box && { getBoundingClientRect: () => tell(box) };
     },
   };
   // Where each cell is drawn: its box, the scrollport's, and how much of it shows; in view unless a test says not.
@@ -422,12 +431,19 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
   };
   const env = {
     grid,
-    zoom: () => 100,
+    zoom: () => zoom,
     frozen: () => frozen,
     fingers,
     // Read off the rig's own boxes, unless a test says how far the cell is from clear.
     ...(offset ? { clearOffset: () => offset } : {}),
     liveMerges: () => [],
+    // What picks a stretch, fills or runs a menu's command, each to its reveal alone.
+    anchorToMerge: (x) => x,
+    pick: (s) => (rig.picked.push(s), api.scrollToCell(s.r1, s.c1)),
+    proj: { client: () => ({ call: async () => rig.fillTo }) },
+    range: () => rig.source,
+    runFill: async (_from, t) => env.pick(t),
+    run: (id) => rig.ran.push(id),
     // The panes stick at the flush it asks for.
     measureFreeze: () => (rig.measured++, queueMicrotask(() => (rig.stuck = true))),
     active: () => 1,
@@ -451,7 +467,12 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
   };
   // With the landings (a note's jump, Find's onto another sheet, a zoom), the rows drawn those of the sheet in view.
   const landings = span("  let jumpScroll: ", "  /**\n   * The note last gone to");
-  const body = `${strip(`${span("type RevealHow = ", "/** A cell read from the engine:")}\n${span("function clientBox(", "const VALIGNS = [").replace("function clearOffset(", offset ? "function itsOwn(" : "$&")}\n${revealBlock()}\n${landings}`)}\nrowsDrawn(1);\nreturn { focusGridCell, scrollToCell, focusEditor, dropCaret, revealIos, scrollJumpTo, press };`;
+  const acts = [
+    span("  /**\n   * Selects a stretch made from", "  /**\n   * The grid's scroller grew shorter"),
+    span("  async function fillToEnd(", "  // -----"),
+    span("  const runFromMenu = ", "  // -----"),
+  ].join("\n");
+  const body = `${strip(`${span("type RevealHow = ", "/** A cell read from the engine:")}\n${span("function clientBox(", "const VALIGNS = [").replace("function clearOffset(", offset ? "function itsOwn(" : "$&")}\n${revealBlock()}\n${landings}\nlet shiftFrom = null;\n${acts}`)}\nrowsDrawn(1);\nreturn { focusGridCell, scrollToCell, focusEditor, dropCaret, revealIos, scrollJumpTo, press, stretchTo, fillToEnd, runFromMenu };`;
   const api = new Function(...Object.keys(env), body)(...Object.values(env));
   /** A frame laid out: the resize observers told, where the scrollers stand read. */
   const layout = () => {
@@ -469,7 +490,7 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
     for (const o of observers.filter((x) => x.live && x.targets.length)) {
       const entries = o.targets.map((t) => {
         const w = where.get(t.dataset.cell ?? t.key) ?? SEEN;
-        return { target: t, boundingClientRect: w.box, rootBounds: o.root ? port : { top: 0, left: 0, bottom: 900, right: 1440 }, intersectionRatio: w.shown };
+        return { target: t, boundingClientRect: tell(w.box), rootBounds: o.root ? port : { top: 0, left: 0, bottom: 900, right: 1440 }, intersectionRatio: w.shown };
       });
       read.push([o, entries]);
     }
@@ -494,7 +515,7 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false, 
     at.delete(k);
     return cell(r, c);
   };
-  const rig = { api, calls, cell, input, redraw, replaceWrap, where, draw, layout, frame, tick, observers, sizes, cleanups, last: null, lands: null, readAt: null, from: null, selection: null, filtered: new Set(), active: null, table: { width: 4000, height: 4000 }, measured: 0, stuck: false, now: 0, wait, reads: 0, scroll, wrap, panel, elsewhere, doc, listeners };
+  const rig = { api, calls, cell, input, redraw, replaceWrap, where, draw, layout, frame, tick, observers, sizes, cleanups, last: null, lands: null, readAt: null, from: null, selection: null, picked: [], ran: [], source: null, fillTo: null, filtered: new Set(), active: null, table: { width: 4000, height: 4000 }, measured: 0, stuck: false, now: 0, wait, reads: 0, scroll, wrap, panel, elsewhere, doc, listeners };
   return rig;
 }
 
@@ -1203,7 +1224,7 @@ test("a landing ends clear of the heads and panes", async () => {
 test("a zoom and Find's jump onto another sheet go through the landing, never a watched reveal", () => {
   assert.match(src, /setZoom\(Number\(cmd\.slice\(5\)\)\);\s*(?:\/\/[^\n]*\s*)*const a = activeAt\(\);\s*if \(a\) scrollJumpTo\(a\.r, a\.c\);\s*return;/);
   // The menu's focus, a frame later, never scrolls: a scroll made since the zoom is someone's.
-  assert.match(src, /if \(id\.startsWith\("zoom-"\)\) requestAnimationFrame\(\(\) => cellEl\(a\.r, a\.c\)\?\.focus\(\{ preventScroll: true \}\)\);\s*else requestAnimationFrame\(\(\) => focusGridCell\(a\.r, a\.c\)\);/);
+  assert.match(src, /if \(id\.startsWith\("zoom-"\)\) requestAnimationFrame\(\(\) => cellEl\(a\.r, a\.c\)\?\.focus\(\{ preventScroll: true \}\)\);\s*else requestAnimationFrame\(\(\) => focusGridCell\(a\.r, a\.c, showsClear\(cellEl\(a\.r, a\.c\), grid, untrack\(frozen\)\)\)\);/);
   const find = span("  async function runFind(", "  /**\n   * The workbook searched for");
   assert.match(find, /const redrawn = m\.sheet !== active\(\) \|\| growTo !== null;/);
   assert.match(find, /if \(redrawn\) \{\s*(?:\/\/[^\n]*\s*)*const cell = anchorToMerge\(at, untrack\(liveMerges\)\);\s*const picked = pick\(at, null\);\s*scrollJumpTo\(cell\.r0, cell\.c0\);\s*return picked;\s*\}\s*unpress\(\);\s*await pick\(at\);\s*scrollToCell\(m\.r, m\.c\);/, "the pick scrolls to nothing of its own, and the jump comes after it (a pick forgets one)");
@@ -1598,18 +1619,28 @@ test("moving an open editor clear of the panes is the grid's own scroll: the nex
 test("clearOffset: clear of the corner, the frozen rows and columns and the window; a cell that sticks never moves its axis", () => {
   const code = strip(`${span("type RevealHow = ", "/** A cell read from the engine:")}\n${span("function clientBox(", "const VALIGNS = [")}`);
   const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
-  const at = (cell, { frozen = { rows: 0, cols: 0 }, style = {}, hidden = [], innerHeight = 900, toStart } = {}) => {
+  // Every case at each zoom, its boxes told in the viewport's px and in the table's own: the same answer.
+  const at = (cell, o) => {
+    const [first, ...rest] = [75, 90, 100, 125, 150].flatMap((pct) => [false, true].map((own) => [pct, own, offsetAt(cell, pct / 100, own, o)]));
+    for (const [pct, own, by] of rest) for (const k of ["x", "y"]) assert.ok(Math.abs(by[k] - first[2][k]) < 1e-9, `${k} at ${pct}%${own ? ", told in the table's own px" : ""}: ${by[k]}, not ${first[2][k]}`);
+    return first[2];
+  };
+  const offsetAt = (cell, zoom, own, { frozen = { rows: 0, cols: 0 }, style = {}, hidden = [], innerHeight = 900, toStart } = {}) => {
+    const tell = (b) => (own ? over(b, zoom) : b);
     // The scroller at 100,50 to 900,650; a head row 30 tall and row heads 40 wide; frozen rows 24 tall, columns 80 wide.
     const table = {
       parentElement: { getBoundingClientRect: () => box(100, 50, 900, 650), clientLeft: 0, clientTop: 0, clientWidth: 800, clientHeight: 600 },
+      style: { zoom: zoom === 1 ? "" : String(zoom) },
+      offsetWidth: Math.round(2107 / zoom),
+      getBoundingClientRect: () => tell(box(100, 50, 2207, 1550)),
       querySelector: (s) => {
         const row = /tr\[data-r="(\d+)"\]>th/.exec(s);
         const col = /th\[data-col="(\d+)"\]/.exec(s);
         const b = row ? (hidden.includes(+row[1]) ? box(0, 0, 0, 0) : box(100, 80 + 24 * row[1], 140, 104 + 24 * row[1])) : col ? box(140 + 80 * col[1], 50, 220 + 80 * col[1], 80) : box(100, 50, 140, 80);
-        return { getBoundingClientRect: () => b };
+        return { getBoundingClientRect: () => tell(b) };
       },
     };
-    const el = { closest: () => ({ getBoundingClientRect: () => cell }) };
+    const el = { closest: () => ({ getBoundingClientRect: () => tell(cell) }) };
     const run = new Function("window", "getComputedStyle", `${code}\nreturn clearOffset;`)({ innerWidth: 1440, innerHeight }, () => ({ position: "relative", left: "auto", top: "auto", ...style }));
     return run(el, table, frozen, ...(toStart === undefined ? [] : [toStart]));
   };
@@ -2142,7 +2173,10 @@ test("a cell pressed as its reveal is asked for stays where it is, though a drag
 test("what presses a cell, and what lets go of it", () => {
   const cell = cellBody();
   assert.match(cell, /if \(e\.button !== 0\) return;[^]*?press\(r, c\);[^]*?removeAllRanges/, "a button down on it, once it is no reference nor an editor's");
-  assert.match(cell, /if \(!dragFrom \|\| !\(e\.buttons & 1\)\) return;\s*press\(r, c\);\s*stretchTo\(/, "a drag on to it");
+  assert.match(cell, /if \(!dragFrom \|\| !\(e\.buttons & 1\)\) return;\s*stretchTo\(extendSel\(dragFrom, r, c, liveMerges\(\)\), dragFrom, true\);/, "a drag on to it: the far corner it reveals");
+  assert.match(cell, /if \(e\.shiftKey && s\) \{[^}]*stretchTo\(extendSel\(anchor, r, c, liveMerges\(\)\), anchor, true\);/, "a Shift+click's too");
+  assert.match(src, /if \(next !== cur\) stretchTo\(next, anchor\);/, "never a Shift+Arrow's");
+  assert.match(src, /press\(last, Math\.max\(from\.c0, from\.c1\)\);\s*await runFill\(from, \{ \.\.\.from, r1: last \}\);/, "the fill handle double-clicked: the last cell filled");
   assert.match(src, /press\(r, c\);\s*void pick\(\{ r0: r, c0: c, r1: r, c1: c \}\);/, "a right-click or a long press that picks it");
   assert.match(src, /press\(to\.r1, to\.c1\);\s*void runFill\(from, t,/, "the fill handle let go on it");
   assert.match(src, /unpress\(\);\s*await pick\(at\);\s*scrollToCell\(m\.r, m\.c\);/, "Find's jump on its own sheet");
@@ -2213,5 +2247,282 @@ test("a grid put back to the table's end as the fill handle leaves it drops noth
     assert.equal(await arrow([34, 842], [34, 821], 0, "told", way), true, `long after its own; moved ${way[0]}, told ${way[1]}`);
     assert.equal(await arrow([34, 842], [34, 760], 0, "told", way), false, `someone's, long after its own; moved ${way[0]}, told ${way[1]}`);
     if (way[1] !== "before" && way[0] !== "before") assert.equal(await arrow([34, 842], [34, 760], 0, true, way), false, `someone's after its own; told ${way[1]}`);
+  }
+});
+
+// ------------------------------------------------------------------------------------- the grid zoomed, in WebKit 18
+
+// WebKit 18 and before tell every edge of a box in a zoomed table over the zoom (itm_01MAH8C9VPPNSSMJ5YATQEPF5Q), as measured in
+// WebKit 18.2: `getBoundingClientRect`, a range's, and an intersection observer's. Its scroller's own are the viewport's.
+const ZOOMS = [75, 90, 100, 125, 150];
+const boxes = new Function("window", "getComputedStyle", `${strip(`${span("type RevealHow = ", "/** A cell read from the engine:")}\n${span("function clientBox(", "const VALIGNS = [")}`)}\nreturn { boxScale, boxOf, scaledBox, showsClear };`);
+const { boxScale, boxOf, scaledBox } = boxes({ innerWidth: 1440, innerHeight: 900 }, () => ({}));
+
+test("boxOf: a box in the zoomed grid in the viewport's px, whichever way the browser tells it; at 100% nothing more is read", () => {
+  const seen = { left: 432, top: 370.5, right: 577.5, bottom: 408, width: 145.5, height: 37.5 };
+  for (const pct of [50, ...ZOOMS, 200]) {
+    for (const own of [false, true]) {
+      const z = pct / 100;
+      let reads = 0;
+      const tell = (b) => (own ? over(b, z) : b);
+      const table = { style: { zoom: z === 1 ? "" : String(z) }, get offsetWidth() { reads++; return Math.round(2107.5 / z); }, getBoundingClientRect: () => (reads++, tell({ left: -75, top: -117, right: 2032.5, bottom: 1420.5, width: 2107.5, height: 1537.5 })) };
+      assert.equal(boxScale(table), own ? z : 1, `${pct}%, ${own}`);
+      assert.equal(reads, z === 1 ? 0 : 2);
+      const b = boxOf({ getBoundingClientRect: () => tell(seen) }, table);
+      for (const k of Object.keys(seen)) assert.ok(Math.abs(b[k] - seen[k]) < 1e-9, `${k} at ${pct}%`);
+    }
+  }
+  assert.equal(scaledBox(seen, 1), seen, "none made where there is nothing to scale");
+  assert.equal(boxScale({ style: { zoom: "1.5" }, offsetWidth: 0, getBoundingClientRect: () => ({ width: 0 }) }), 1, "a grid not laid out tells nothing");
+  assert.equal(boxScale(null), 1);
+});
+
+test("every box read in the zoomed grid is put in the viewport's px", () => {
+  const code = src.split("\n").filter((l) => /getBoundingClientRect|boundingClientRect/.test(l) && !/^\s*(\*|\/\/|\/\*)/.test(l));
+  const plain = code.filter((l) => !/scaledBox\(|\* k\b/.test(l)).map((l) => l.trim());
+  assert.deepEqual(plain, [
+    "const r = el.getBoundingClientRect();", // clientBox: the scroller's
+    "const told = table.getBoundingClientRect().width;", // boxScale itself
+    "const b = table.querySelector(head)?.getBoundingClientRect();", // clearRoom: scaled as it is used
+    "const r = wrap.getBoundingClientRect();",
+    "const box = wrap.getBoundingClientRect();",
+    'const clip = cell ? clientBox(grid?.parentElement) : (el.closest(".dlv-canvas") ?? el.closest(".dlv"))?.getBoundingClientRect();',
+  ]);
+});
+
+test("measureFreeze: the panes' offsets and the line are the same whichever way the boxes are told, at every zoom", () => {
+  const code = strip(span("  const measureFreeze = () => {", "  createEffect(\n    () => [frozen(), sheetSizes(), zoom()"));
+  for (const pct of ZOOMS) {
+    const z = pct / 100;
+    // Laid out as WebKit does it: sizes in whole 1/64px at the zoom, a line in whole device pixels, one at least.
+    const cut = (px) => Math.floor(px * z * 64 + 1e-6) / 64;
+    const line = Math.max(1, Math.floor(z * 2)) / 2;
+    const size = { corner: cut(46) + line, head: cut(24) + line, rows: [cut(24) + line, cut(40) + line], cols: [cut(96) + line, cut(130) + line] };
+    const measured = [false, true].map((own) => {
+      const el = (width, height, right = width) => ({ getBoundingClientRect: () => (own ? over({ width, height, right }, z) : { width, height, right }) });
+      const cell = el(size.cols[0], size.rows[0], 700);
+      const words = { ...el(10, 10, 700 - line - cut(6)), parentElement: cell };
+      const grid = {
+        ...el(2107.5, 1537.5),
+        offsetWidth: Math.round(2107.5 / z),
+        style: { zoom: z === 1 ? "" : String(z) },
+        querySelector: (s) => {
+          const [, row] = /tr\[data-r="(\d+)"\]/.exec(s) ?? [], [, col] = /th\[data-col="(\d+)"\]/.exec(s) ?? [];
+          return row ? el(2000, size.rows[row]) : col ? el(size.cols[col], size.head) : s.includes("corner") ? el(size.corner, size.head) : s === "thead tr" ? el(2000, size.head) : words;
+        },
+      };
+      let at = null;
+      const env = {
+        grid,
+        frozen: () => ({ rows: 2, cols: 2 }),
+        zoom: () => pct,
+        untrack: (f) => f(),
+        boxScale,
+        window: { devicePixelRatio: 2 },
+        getComputedStyle: () => ({ paddingRight: "6px" }),
+        setFreezeAt: (v) => (at = v),
+        freezeOffsets: (f, head, h, w) => ({ tops: [head.h, head.h + h(0)], lefts: [head.w, head.w + w(0)] }),
+      };
+      new Function(...Object.keys(env), `${code}\nmeasureFreeze();`)(...Object.values(env));
+      return at;
+    });
+    for (const at of measured) {
+      const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what} at ${pct}%: ${a}, not ${b}`);
+      near(at.tops[0], size.head / z, "the first row's top");
+      near(at.tops[1], (size.head + size.rows[0]) / z, "the second's");
+      near(at.lefts[0], size.corner / z, "the first column's left");
+      near(at.lefts[1], (size.corner + size.cols[0]) / z, "the second's");
+      assert.equal(at.line, Math.round((line / z) * 1e4) / 1e4, `the line at ${pct}%`);
+    }
+    assert.deepEqual(measured[0].line, measured[1].line);
+  }
+});
+
+test("a reveal at any zoom, its boxes told either way: nothing for a cell clear in view, the least move for one covered or cut off", async () => {
+  for (const zoom of ZOOMS) {
+    for (const own of [false, true]) {
+      const say = (what) => `${what} at ${zoom}%${own ? ", told in the table's own px" : ""}`;
+      const after = async (box, frozen = { rows: 0, cols: 0 }, ask = (g) => g.api.scrollToCell(9, 5)) => {
+        const g = revealRig({ zoom, own, frozen });
+        g.where.set("9:5", box);
+        Object.assign(g.wrap, { top: 600, left: 700 });
+        g.readAt = { top: 600, left: 700 };
+        ask(g);
+        await g.tick();
+        g.draw();
+        return { by: [g.wrap.left - 700, g.wrap.top - 600], calls: g.calls.filter((c) => /^scroll/.test(c[0])) };
+      };
+      // Within the scroller by either reading of the box, but only where it truly is.
+      for (const [what, box, frozen] of [["clear in the middle", at(300, 400)], ["low in the grid", at(430, 400)], ["just past the panes", at(72, 300), PANES]]) assert.deepEqual((await after(box, frozen)).calls, [], say(what));
+      assert.deepEqual((await after(at(30, 300), PANES)).by, [0, -42], say("under the frozen rows"));
+      assert.deepEqual((await after(at(200, 60), PANES)).by, [-180, 0], say("under the frozen columns"));
+      assert.deepEqual((await after(at(10, 300))).by, [0, -14], say("under the column heads"));
+      assert.ok((await after(at(490, 300))).by[1] >= 14, say("past the foot"));
+      // Wider than the room: from its start, but where it was pressed.
+      assert.deepEqual((await after(WIDE, PANES)).by, [-540, 0], say("a wide cell"));
+      assert.deepEqual((await after(WIDE, PANES, (g) => (g.api.press(9, 5), g.api.scrollToCell(9, 5)))).by, [0, 0], say("a wide cell pressed"));
+    }
+  }
+});
+
+test("at any zoom, its boxes told either way: a grid put back to its table's end is no one's scroll, and a field cut off is known by its box", async () => {
+  for (const zoom of ZOOMS) {
+    for (const own of [false, true]) {
+      const say = (what) => `${what} at ${zoom}%${own ? ", told in the table's own px" : ""}`;
+      for (const [to, shown] of [[821, true], [760, false]]) {
+        const g = revealRig({ zoom, own });
+        g.table = { width: 1747, height: 1321 };
+        Object.assign(g.wrap, { left: 34, top: 842 });
+        g.layout();
+        g.where.set("38:4", at(200, 300));
+        g.api.scrollToCell(38, 4);
+        await g.tick();
+        g.draw();
+        g.where.set("39:5", { box: { top: 400, left: 780, bottom: 436, right: 852 }, shown: 0.2 });
+        g.api.scrollToCell(39, 5);
+        await g.tick();
+        g.wrap.top = to;
+        g.scroll(g.wrap);
+        g.draw();
+        assert.equal(g.calls.some((c) => c[0] === "scrollIntoView" && c[1] === "39:5"), shown, say(shown ? "put back" : "scrolled further"));
+      }
+      // WebKit's scroll to an editor's caret: undone where it leaves the field cut off at the foot, kept where it went from sight.
+      for (const [top, stands] of [[309, false], [200, true]]) {
+        const g = revealRig({ zoom, own });
+        const el = g.input(39, 5, "42");
+        g.where.set(el.key, { box: { top: 488, left: 100, bottom: 512, right: 220 }, shown: 0.5 });
+        g.wrap.top = 300;
+        g.api.focusEditor(el, 39, 5);
+        await g.tick();
+        g.draw(undefined, () => {
+          g.wrap.top = top;
+          g.scroll(g.wrap);
+        });
+        if (stands) assert.equal(g.wrap.top, top, say("someone's scroll"));
+        else assert.deepEqual(g.from, [300, 0], say("a caret's scroll undone"));
+      }
+    }
+  }
+});
+
+test("keepActiveShown: the active cell the shrunken grid cut off is brought back by as much, whichever way its box is told", () => {
+  const code = strip(span("  function keepActiveShown(", "  const onGridKey = "));
+  for (const zoom of ZOOMS) {
+    for (const own of [false, true]) {
+      const z = zoom / 100;
+      const run = (box) => {
+        const wrap = { scrollTop: 200 };
+        const grid = { style: { zoom: z === 1 ? "" : String(z) }, offsetWidth: Math.round(2000 / z), getBoundingClientRect: () => ({ width: own ? 2000 / z : 2000 }) };
+        const el = { getBoundingClientRect: () => (own ? over(box, z) : box) };
+        const env = { grid, boxOf, activeAt: () => ({ r: 9, c: 5 }), frozen: () => ({ rows: 0, cols: 0 }), zoom: () => zoom, untrack: (f) => f(), cellEl: () => el, scrollMargins: () => ({ bottom: 24 }), markOwnScroll: () => {} };
+        new Function("wrap", ...Object.keys(env), `${code}\nkeepActiveShown(wrap, 100, 700, 650);`)(wrap, ...Object.values(env));
+        return Math.round((wrap.scrollTop - 200) * 1e6) / 1e6;
+      };
+      const row = (top) => ({ left: 300, right: 400, top, bottom: top + 24, width: 100, height: 24 });
+      assert.equal(run(row(660)), 58, `cut off at ${zoom}%, ${own}`);
+      assert.equal(run(row(500)), 0, `in view at ${zoom}%, ${own}`);
+      assert.equal(run(row(720)), 0, `already past the old foot at ${zoom}%, ${own}`);
+    }
+  }
+});
+
+test("a column's size dragged or fitted starts from the size drawn, whichever way its box is told", () => {
+  const code = strip(`${span("  function startResize(", "  /** A double-click on a column's edge:")}\n${span("  function autoFit(", "  // -----")}`);
+  for (const zoom of ZOOMS) {
+    for (const own of [false, true]) {
+      const z = zoom / 100;
+      const tell = (width) => ({ getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, height: 0, width: own ? width / z : width }) });
+      const set = [];
+      const env = {
+        grid: { ...tell(2000), style: { zoom: z === 1 ? "" : String(z) }, offsetWidth: Math.round(2000 / z), querySelectorAll: () => [{}] },
+        zoom: () => zoom, untrack: (f) => f(), boxOf, boxScale, sizes: () => new Map(), sheet: () => ({ name: "S" }), RESIZE_SLOP_PX: 3, resizeCommits: () => true, commitSize: () => {},
+        setSize: (_kind, _i, px) => set.push(Math.round(px * 1e6) / 1e6),
+        autoFitWidth: ([w]) => w,
+        document: { createRange: () => ({ selectNodeContents: () => {}, ...tell(80 * z) }) },
+      };
+      const on = {};
+      const handle = { parentElement: tell(120 * z), classList: { add: () => {} }, addEventListener: (t, f) => (on[t] = f) };
+      const { startResize, autoFit } = new Function(...Object.keys(env), `${code}\nreturn { startResize, autoFit };`)(...Object.values(env));
+      startResize("col", 3, { button: 0, clientX: 500, preventDefault: () => {}, stopPropagation: () => {}, currentTarget: handle });
+      on.pointermove({ clientX: 500 + 30 * z });
+      autoFit(3);
+      assert.deepEqual(set, [150, 80], `at ${zoom}%, ${own}`);
+    }
+  }
+});
+
+// ------------------------------------------------------------------------ a wide cell stays (itm_01MAT5JVZ8G05T624Z1SDP91HZ)
+
+const START = -540;
+test("a menu's command leaves a wide cell where it was scrolled to while any of it shows; else it is revealed as ever", async () => {
+  const menu = async (box, { r = 9, id = "copy", zoom, own, frozen = PANES } = {}) => {
+    const g = revealRig({ frozen, zoom, own });
+    g.where.set(`${r}:5`, box);
+    g.active = { r, c: 5 };
+    // Reached with a key: nothing is pressed.
+    g.api.press(r, 5);
+    g.scroll(g.elsewhere, "keydown");
+    const across = await wideAfter(g, () => (g.api.runFromMenu(id), g.frame()));
+    assert.deepEqual(g.ran, [id]);
+    return { across, down: g.wrap.top, focused: g.calls.some((c) => c[0] === "focus" && c[1] === `${r}:5`) };
+  };
+  for (const [zoom, own] of [[100, false], [150, false], [150, true], [75, true]]) {
+    assert.deepEqual(await menu(WIDE, { zoom, own }), { across: 0, down: 0, focused: true }, `its far end in view, at ${zoom}%, ${own}`);
+    assert.equal((await menu(WIDE, { r: 1, zoom, own })).across, 0, "in a frozen row");
+    // Its last pixels under the frozen columns, none past them: brought out, from its start.
+    assert.equal((await menu({ box: { top: 200, left: -900, bottom: 224, right: 230 }, shown: 0.2 }, { zoom, own })).across, -1140, "only under the panes");
+  }
+  // One that fits is brought clear as ever; and one in the way of the rows comes out from under them, across unmoved.
+  assert.equal((await menu(at(200, 100))).across, -140, "one that fits, under the frozen columns");
+  const under = await menu({ box: { ...WIDE.box, top: 60, bottom: 84 }, shown: 0.6 });
+  assert.deepEqual([under.across, under.down], [0, -12], "partly under the frozen rows");
+  // The next key's cell shows from its start again.
+  const g = revealRig({ frozen: PANES });
+  g.where.set("9:5", WIDE);
+  g.active = { r: 9, c: 5 };
+  await wideAfter(g, () => (g.api.runFromMenu("copy"), g.frame()));
+  assert.equal(await wideAfter(g, () => g.api.focusGridCell(9, 5)), START, "for that focus alone");
+});
+
+test("showsClear: any of a cell past the heads and the panes; along an axis it sticks on, it always shows", () => {
+  const style = { position: "relative", left: "auto", top: "auto" };
+  const { showsClear } = boxes({ innerWidth: 1440, innerHeight: 900 }, () => style);
+  const b = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const table = { style: { zoom: "" }, parentElement: { getBoundingClientRect: () => b(0, 0, 800, 500), clientLeft: 0, clientTop: 0, clientWidth: 800, clientHeight: 500 }, querySelector: (s) => ({ getBoundingClientRect: () => (s.includes("corner") ? b(0, 0, 40, 24) : s.includes("data-r=") ? b(0, 24, 40, 48) : b(40, 0, 140, 24)) }) };
+  const shows = (box) => showsClear({ getBoundingClientRect: () => box }, table, { rows: 1, cols: 1 });
+  assert.equal(shows(b(-300, 200, 150, 224)), true);
+  assert.equal(shows(b(-300, 200, 139, 224)), false, "under the frozen column");
+  assert.equal(shows(b(801, 200, 1900, 224)), false, "past the right");
+  assert.equal(shows(b(200, 20, 300, 44)), false, "under the frozen row");
+  assert.equal(shows(b(200, 501, 300, 525)), false, "past the foot");
+  Object.assign(style, { position: "sticky", top: "24px" });
+  assert.equal(shows(b(200, 24, 300, 48)), true, "a frozen row's own cell");
+  assert.equal(shows(b(801, 24, 1900, 48)), false, "scrolled out sideways");
+  assert.equal(showsClear(null, table, { rows: 0, cols: 0 }), false);
+});
+
+test("a pointer's stretch over a merge into a wide column presses the far corner it reveals; a Shift+Arrow's shows from its start", async () => {
+  const [{ extendSel }] = await loadMany(["deliverables/office/sheetEditorModel"]);
+  // C6:C9 merged, D wide: C5 stretched to D7 takes the merge in whole, and D9 is its far corner.
+  const anchor = { r: 4, c: 2 };
+  const made = extendSel(anchor, 6, 3, [{ r0: 5, c0: 2, r1: 8, c1: 2 }]);
+  assert.deepEqual([made.r1, made.c1], [8, 3]);
+  for (const [pointer, across] of [[true, 0], [false, START]]) {
+    const g = revealRig({ frozen: PANES });
+    for (const r of [6, 8]) g.where.set(`${r}:3`, WIDE);
+    assert.equal(await wideAfter(g, () => g.api.stretchTo(made, anchor, pointer)), across, pointer ? "Shift+click, or a drag" : "Shift+Arrow");
+    assert.deepEqual(g.picked, [made]);
+  }
+});
+
+test("the fill handle double-clicked on a wide cell leaves the grid where it is across", async () => {
+  for (const [from, last] of [[{ r0: 5, c0: 5, r1: 5, c1: 5 }, 8], [{ r0: 5, c0: 5, r1: 6, c1: 4 }, 9]]) {
+    const g = revealRig({ frozen: PANES });
+    g.where.set(`${last}:${from.c1}`, WIDE);
+    g.where.set(`${last}:5`, WIDE);
+    Object.assign(g, { source: { ...from, c0: Math.min(from.c0, from.c1), c1: Math.max(from.c0, from.c1) }, fillTo: last });
+    const across = await wideAfter(g, () => void g.api.fillToEnd());
+    assert.equal(g.picked.length, 1, "filled");
+    assert.equal(across, 0);
   }
 });
