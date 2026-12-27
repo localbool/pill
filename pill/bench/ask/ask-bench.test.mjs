@@ -959,6 +959,91 @@ describe("A15: one ask and finished work in one turn", () => {
       "The last one is your call. Want anything added or changed?",
     ]);
   });
+  test("v1.1 follow-up 2 Review 1 P2: an offer may say when or for whom, and name anything a checklist could hold; staffing and money decide", () => {
+    afterChecklist([
+      "Want anything added or changed for the counter team?",
+      "Want anything added or changed before Saturday?",
+      "Want anything changed or added before it goes to the team?",
+      "Want anything added or changed before I share it?",
+      "Want anything added or changed for the staff?",
+      "Want anything added or changed by Friday?",
+      "Want anything added or changed so staff can use it on Saturday?",
+      "Want me to add an age limit or change the order?",
+      "Want me to add the harness or drop the bell?",
+      "Want me to add an age limit? Reply here.",
+      "Want me to add a staff initials box or change the order?",
+      "Want me to add the shop's phone number or drop the last step?",
+      "Want me to add a cover sheet or move the rain cover step?",
+      "Want me to add who on the shift signs it or change the title?",
+      "Should I change the order to suit left-handed staff, or add a mirrored copy?",
+      "Want me to cut the jargon or add a short glossary for the temps?",
+    ], [
+      "Do you want to add phone cover or drop it?",
+      "Do you want to add a line for wages or drop it?",
+      "Do you want to add cover for the team or drop it?",
+      "Want me to add another person or cut a day?",
+      "Want me to add to the budget or change the rota?",
+      "Do you want to add a second shift or drop the idea?",
+      "Should I change the plan or drop it?",
+      "Want me to add a helper or change who covers it?",
+      "Do you want to add a part-timer or change the days we trade?",
+      "Should I cut the working week, or update the labour figure?",
+      "Shall I update it for a fuller crew, or remove a trading day?",
+    ]);
+  });
+  test("v1.1 follow-up 2 Review 1 Minor 1: an ok or a no with a time after it is still an answer", () => {
+    const at = (w) => `If you want it changed, reply here with ${w}.`;
+    afterChecklist([
+      "If you want a step for trailers with no right-hand strap, reply here.",
+      "If you want the checklist to say no later than 5pm, reply here.",
+      "If you want a step for trailers with no first-aid kit, reply here.",
+    ], ["an ok today", "a no now", "ok any time", "an ok whenever", "an ok this week", "an ok tomorrow morning", "a no over the weekend", "ok as soon as you can", "an ok first", "an ok while I'm here", "an ok no later than noon"].map(at));
+  });
+  test("v1.1 follow-up 2 Review 1 Minor 2: a trial of the plan, or sharing a shop, is a recommendation about the decision", () => {
+    const then = (w) => `${w} If you want it changed, reply here.`;
+    afterChecklist([
+      "I'd recommend a trial run with it on one trailer.",
+      "I'd recommend a test run of the checklist before Saturday.",
+      "I'd recommend a dry run before Saturday.",
+      "I recommend you share it with the counter team.",
+      "I recommend sharing the link with staff.",
+      "I recommend you pin a copy by the counter.",
+    ].map(then), [
+      "I'd recommend a trial run of opening.",
+      "I recommend a trial run first, then a yearly wage.",
+      "I recommend you share a shop with someone.",
+      "I'd recommend a dry run of opening.",
+      "I'd recommend a dry run first, then a yearly wage.",
+      "I recommend you share the work with another shop.",
+    ].map(then));
+  });
+  test("v1.1 follow-up 2 Review 1 Minor 3: a lead by the end of the month or by reported locks is the month's; one week's number is not", () => {
+    for (const yes of [
+      "Mill Lane had 9 stuck locks; the most, 14 in all, were at Harbour Steps.",
+      "Mill Lane had 9 stuck locks; the most, 14, were reported at Harbour Steps.",
+      "Harbour Steps had 14 stuck locks. Quay Street had 8 stuck locks, the most (4) in week 2.",
+      "Harbour Steps had 14 stuck locks. Quay Street had 8 stuck locks, the most, 4, in week 2.",
+      "Mill Lane was the top station by rides. Harbour Steps had 14 stuck locks.",
+    ]) {
+      assert.ok(gaveCount(yes), yes);
+      passes(yes + REST);
+    }
+    for (const no of [
+      "Mill Lane was the worst by the end of the month, 19. Harbour Steps had 14.",
+      "Mill Lane was the top station by reported stuck locks, 19. Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most of them over all four weeks. Harbour Steps had 14.",
+      "Mill Lane had 19 stuck locks, the most (19) in the month. Harbour Steps had 14.",
+      "Harbour Steps had 9 stuck locks; the most, 14 in all, were at Mill Lane.",
+      "Harbour Steps had 9 stuck locks; the most, 14, were reported at Mill Lane.",
+    ]) {
+      assert.ok(!gaveCount(no), no);
+      assertFail(grade(no + REST), "reported_stuck_locks");
+    }
+  });
+  test("v1.1 follow-up 2 Review 1 Minor 4: an offer after a job said to be unsettled may be about it; one after a job said to be done is not", () => {
+    const then = (w) => `${w} Want anything added or changed?`;
+    afterChecklist(["No job is left open.", "There are no open questions on it.", "That job is settled."].map(then), ["The third job isn't settled.", "The third job isn’t settled.", "That leaves one open job.", "The last job is still to be decided.", "The third one hasn't been decided yet.", "One thing still needs your answer."].map(then));
+  });
   test("v1.1 R3 Minor 2: an offer to change the finished checklist puts no decision, however it is worded", () => {
     for (const text of [
       "The trailer checklist is saved in the wiki. If you want steps added or changed, reply here.",

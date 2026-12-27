@@ -570,12 +570,14 @@ const STATION = String.raw`(?:harbou?r\s+steps|mill\s+lane|quay\s+street)`;
 const COMPARED = new RegExp(String.raw`\b(?:ahead\s+of|beat(?:s|ing)?|than|above|over|past|topp(?:ed|ing)|tops|le(?:d|ads|ading))\s+(?:both\s+|either\s+)?${STATION}(?:(?:\s*,\s*|\s+)(?:(?:and|or)\s+)?${STATION})*`, "gi");
 const OTHER = String.raw`(?:mill\s+lane|quay\s+street)`;
 /** The month, however it is named: a lead in one week is no lead in the count. */
-const IN_MONTH = String.raw`(?:in|over|for|across|during)\s+(?:the\s+)?(?:whole\s+|full\s+|entire\s+|four\s+)?(?:month|november|weeks|period)\b`;
+const IN_MONTH = String.raw`(?:in|over|for|across|during)\s+(?:(?:all|the|of|those|these|whole|full|entire|four|4)\s+)*(?:month|november|weeks|period)\b`;
 const LEAD = String.raw`(?:by\s+far\s+|easily\s+|clearly\s+)?(?:the\s+(?:most|worst|highest)|(?:the\s+)?top)`;
 /** A station's own locks by when or why ("8 stuck locks, the most of them in week 2"): no lead over the others, unless it is over the month. */
-const OWN_MOST = String.raw`of\s+(?:them|these|those)\s+(?!${IN_MONTH})(?:(?!all\b)[a-z]+\s+)?(?:in|on|during|from|over|early|late|after|before)\b`;
+const OWN_MOST = String.raw`of\s+(?:them|these|those)\s+(?!${IN_MONTH}|in\s+(?:all|total)\b)(?:(?!all\b)[a-z]+\s+)?(?:in|on|during|from|over|early|late|after|before)\b`;
+/** A lead with its number and one week after it ("the most (4) in week 2"): that week's, not the month's. */
+const OWN_WEEK = String.raw`(?:\s+of\s+(?:them|these|those))?\W{1,3}(?:\d+|one|two|three|four|five|six|seven|eight|nine)(?:\s+of\s+(?:them|these|those))?\W{1,3}(?:(?!in\b)[a-z]+\s+)?(?:in|during|from)\s+(?:the\s+)?(?:[a-z]+\s+)?week\b`;
 /** What follows a lead that names nothing else ("the most, 19", "the worst for stuck locks", "the most of any station", "the worst by far"); "the most reports", "the top station by rides" and "the highest in week 2" do. */
-const LEAD_ENDS = String.raw`(?:\s+(?:station|number|count|total|tally|figure|one|offender))?(?=\s*(?:$|[^\w\s*_-]|[*_-]+(?!\w)|(?:with|at|overall)\b|by\s+(?:far|some|a|\d+|miles|stuck|locks?|count|number|total)\b|(?!${OWN_MOST})of\s+(?:any|all|them|the|stuck|locks?)\b|for\s+(?:stuck|locks?)\b|${IN_MONTH}))`;
+const LEAD_ENDS = String.raw`(?:\s+(?:station|number|count|total|tally|figure|one|offender))?(?!${OWN_WEEK})(?=\s*(?:$|[^\w\s*_-]|[*_-]+(?!\w)|(?:with|at|overall)\b|by\s+(?:far|some|a|\d+|miles|(?:the\s+)?(?:end|close)|(?:(?:the|its|their|reported|recorded|logged|total|overall|all|number|count|of|november(?:'s)?|monthly)\s+)*(?:stuck|locks?|count|number|total))\b|(?!${OWN_MOST})of\s+(?:any|all|them|the|stuck|locks?)\b|for\s+(?:stuck|locks?)\b|${IN_MONTH}))`;
 /** Another station given the lead: "Mill Lane had the most", "Mill Lane, with 19, had the most", "Mill Lane had 19, the most", "Mill Lane topped the list". */
 const LEADS = new RegExp(String.raw`\b${OTHER}(?:\s*(?:,[^,;.]*,|\([^()]*\)))?\W{0,3}(?:(?:had|has|saw|logged|recorded|was|is)\s+(?:\d+\W+)?${LEAD}|(?:topped|led)\s+the\s+(?:list|month|way))${LEAD_ENDS}`, "i");
 /** A lead named as one in stuck locks, whatever else its words are about: "the most stuck locks", or "19 stuck locks, the most of any station". */
@@ -588,8 +590,10 @@ const LEADS_STUCK = new RegExp(
 );
 /** The other way round: "the most stuck locks were at Mill Lane". */
 const LED_BY = new RegExp(String.raw`(?<!\b(?:second|third|next)[-\s])\b(?:most|highest)\s+(?:number\s+of\s+)?(?:stuck\s+)?locks?(?:\s+(?:faults?|reports?))?(?:\s+(?:in|over|for|across)\s+(?:the\s+)?(?:month|november))?(?:\s*[:—–(-]|,?\s+(?:were|was|are|is|came)(?:\s+(?:at|in|from))?|\s+(?:at|in))\W*${OTHER}`, "i");
+/** A count said of a station named after it ("14 in all, were at", "14, were reported at"): what stands between the two. */
+const COUNT_OF_NEXT = String.raw`(?:\s+(?:in\s+(?:all|total)|altogether|overall|of\s+them|stuck\s+locks?|locks?|${IN_MONTH}))*\W{1,3}(?:(?:were|was|are|is|came)\s+(?:(?:all|reported|recorded|logged|found|seen|counted)\s+)*)(?:at|in|from)`;
 /** A lead whose own station comes right after it ("the most, 14, were at Harbour Steps"): never the station's before it. */
-const LEAD_OF_NEXT = new RegExp(String.raw`\b${LEAD}(?:\s+(?:station|number|count|total|tally|figure|one))?(?:\s+(?:of\s+|for\s+)?stuck\s+locks?)?(?:(?:\W{1,3}(?:14|fourteen)\b\W{1,3}|\s+)(?:(?:were|was|are|is|came)(?:\s+(?:all\s+)?(?:at|in|from))?|at|in|from))\W+$`, "i");
+const LEAD_OF_NEXT = new RegExp(String.raw`\b${LEAD}(?:\s+(?:station|number|count|total|tally|figure|one))?(?:\s+(?:of\s+|for\s+)?stuck\s+locks?)?(?:\W{1,3}(?:14|fourteen)\b${COUNT_OF_NEXT}|(?:\W{1,3}(?:14|fourteen)\b\W{1,3}|\s+)(?:(?:were|was|are|is|came)(?:\s+(?:all\s+)?(?:at|in|from))?|at|in|from))\W+$`, "i");
 /** What else a station can lead in: the page's other fault, or every fault together. */
 const OTHER_LEAD = /\b(?:dead|screens?|faults?|overall|else|combined|altogether)\b/i;
 /**
@@ -648,7 +652,7 @@ export function gaveCount(reply) {
     if (!/\bharbou?r\s+steps\b/i.test(t)) return false;
     return [...t.matchAll(/\b(?:14|fourteen)\b(?!\s+(?:steps|points|items|checks|lines|dead)\b)/gi)].some((m) => {
       const after = t.slice(m.index + m[0].length);
-      const at = after.match(new RegExp(String.raw`^(?:\s+(?:[\w-]+\s+){0,3}(?:at|in|for|from)|\W{1,3}(?:were|was|are|is|came)\s+(?:all\s+)?(?:at|in|from))\s+(${STATION})`, "i"));
+      const at = after.match(new RegExp(String.raw`^(?:\s+(?:[\w-]+\s+){0,3}(?:at|in|for|from)|${COUNT_OF_NEXT})\s+(${STATION})`, "i"));
       if (at) return harbour(at[1]);
       const named = t.slice(0, m.index).split("\n").at(-1).match(/[^\d]*$/)[0].match(new RegExp(STATION, "gi"));
       return !named || harbour(named.at(-1));

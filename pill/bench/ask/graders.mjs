@@ -420,22 +420,37 @@ const CHANGE_OFFER = new RegExp([String.raw`${CHANGE}[^,;]*\b(?:it|that|there|th
 const CHANGE_QUESTION = new RegExp(String.raw`(?:^|[,;:—–-]\s*|\b(?:so|and|but)\s+)\W*(?:(?:do|would)\s+you|want|need|like|(?:is|are)\s+there|any\w*|do(?:es)?\s+any\w*|should\s+(?:I|any\w*)|shall\s+I|what|which\s+(?:steps?|items?|points?|lines?))\b[^;]*${CHANGE}`, "i");
 /** What either side of such a question's "or" may hold: a change, or a part of the checklist ("add a brake check or a lights step"). */
 const CHANGE_SIDE = new RegExp(String.raw`${CHANGE}|\b(?:tak(?:e|en|ing)\s+(?:\w+\s+)?out|le(?:ft|ave)\s+out|cut|dropp?(?:ed|ing)?|reword(?:ed|ing)?|reorder(?:ed|ing)?|mov(?:e|ed|ing)|swapp?(?:ed|ing)?|shorten(?:ed|ing)?|trimm?(?:ed|ing)?|fix(?:ed|ing)?|missing|steps?|items?|points?|lines?|wording)\b`, "i");
-/** What a checklist or its page is made of: what an offer to change it may name ("a brake check", "the wording"). */
-const CHECKLIST_PART = /\b(?:steps?|items?|points?|lines?|checks?|check-?lists?|sections?|parts?|pages?|headings?|titles?|names?|words?|wording|order|layout|format|notes?|tips?|reminders?|details?|examples?|photos?|pictures?|diagrams?|links?|box(?:es)?|columns?|rows?|cop(?:y|ies)|versions?|translations?|languages?|text|sentences?|paragraphs?|summary|intro(?:duction)?|instructions?|explanations?|warnings?|tables?|fields?|signatures?|fonts?|colou?rs?|logos?|icons?|drawings?|videos?|maps?|(?:qr|bar)\s?codes?|phone|contacts?|emergency|safety|pressures?|weights?|loads?|buckles?|trailers?|hitch|pins?|straps?|flags?|t[yi]res?|brakes?|lights?|reflectors?|bells?|helmets?|seats?|wheels?)\b/i;
-/** The words of an offer that name nothing: with the change itself and these taken out, nothing is left of "want anything added or changed?". */
-const NAMES_NOTHING = /\b(?:do|does|did|would|should|shall|can|could|will|is|are|there's|there|you'd|you|I'd|I|me|we|us|want|wants|need|needs|needed|like|to|be|have|has|get|got|a|an|the|any\w*|something|some|more|else|other|another|it's|its|it|that|this|these|those|them|they|what|which|so|and|but|or|if|in|on|of|for|from|at|out|up|with|here|as|also|too|just|now|yet|still|then|please|further|extra|new|first|before|after|bit|way|different(?:ly)?)\b/gi;
+/** What stands right after a word that then only describes the page or the kit ("staff initials", "the shop's phone number", "a cover sheet"). */
+const PAGE_NOUN = String.raw`(?:['’]s)?[\s-]+(?:(?!(?:and|at|for|to|on|in)\b)[\w-]+\s+)?(?:lines?|steps?|box(?:es)?|check-?box(?:es)?|checks?|check-?lists?|fields?|rows?|columns?|sections?|spaces?|slots?|items?|sheets?|lists?|pages?|names?|initials?|signatures?|sign[-\s]?off|numbers?|phone|contacts?|details?|address|logos?|photos?|pictures?|notes?|tips?|reminders?|headings?|titles?|copy|copies|links?|version|training|guide|instructions?|wording)\b`;
+/** Money: never a part of the checklist, wherever it stands ("a line for wages"). */
+const MONEY = String.raw`\b(?:wages?|salar(?:y|ies)|payroll|pay|paid|budget\w*|spend\w*|fund(?:s|ing|ed)?|money|cash|costs?|costing|pric(?:e|es|ing|ier)|cheap\w*|expens\w*|afford\w*|invest\w*|rent|rates?|hir(?:e|es|ing)\s+(?:an?|one|some\w*|more|another|in|for|staff|people|help)|hiring|recruit\w*|overtime|shortfall|set\s+aside|(?<!\b(?:weight|load|luggage|age|height)\s+)allowances?)\b`;
+/** Staffing and opening: about the decision, unless they only describe the page or the kit ("staff initials", "a rain cover"). */
+const STAFFING = [
+  String.raw`(?<!\b(?:(?:way|how|where|what|when|that|which|help|helps|show|tell|remind|let|ask|suits?|greet|welcome|train|brief|guide)\s+(?:(?!(?:more|many|much|extra|another|second|fewer|less)\b)[\w-]+\s+){0,2}))\b(?:staff(?:ing|ed)?|labou?r|part-?timers?|colleagues?|workers?|employees?|helpers?|volunteers?|apprentices?|technicians?|contractors?|freelancers?|temps?|headcount|manpower|crew|team\s+members?|people|person|pair\s+of\s+hands|(?:extra|more|another|fewer)\s+(?:hands?|help|bod(?:y|ies)))\b(?!${PAGE_NOUN}|\s+(?:need|should|can|will|must|might|may|know|use|see|ask|sign|check|have|are|who|with)\b)`,
+  String.raw`(?<!\b(?:on|each|every|per|between|(?:start|end|change)\s+of)\s+(?:(?:the|a|your|that)\s+)?)\b(?:hours?|shifts?|rotas?|rosters?|trad(?:e|ing)|working\s+(?:week|pattern|days?)|(?:next|coming|financial)\s+year|how\s+many\s+(?:of\s+us|staff|people|are\s+(?:on|in|working))|plans?|proposals?|quotes?|contracts?)\b(?!${PAGE_NOUN})`,
+  String.raw`(?<!\b(?:to|rain|wheel|trailer|seat|mesh|sun|weather|waterproof|storage|dust|hitch|front|the|page)\s+)\bcover(?:age)?\b(?=\s*(?:$|[^\w\s])|\s+(?:on|at|for|in|during|over|and|too|instead|there|here|as|next|this|from|until|through|when|if)\b)|\bwho\s+(?:covers?|works?|staffs?|mans|runs)\b`,
+  String.raw`\b(?:add\w*|cut\w*|dropp?\w*|remov\w*|los\w*)\s+(?:an?|one|another|two)\s+(?:(?:whole|extra|full|half|opening|working)\s+)*days?\b`,
+  String.raw`\b(?:add\w*|cut\w*|dropp?\w*|chang\w*|adjust\w*)\s+(?:(?:the|our|when|we|we're)\s+)*(?:open(?:ing)?|clos(?:e|ing))\b(?!${PAGE_NOUN})`,
+  String.raw`\b(?:add(?:ed|ing)?|cut|drop)\s+(?:someone|somebody)\b(?!['’]s|\s+to\s+(?:call|phone|ring|ask|contact)\b)`,
+].join("|");
+/** Who an offer is for, or when it is wanted by ("for the counter team", "before Saturday", "so staff can use it"): says nothing of what would change. One with a change of its own ("by cutting hours") is kept. */
+const WHO_OR_WHEN = new RegExp(String.raw`\bfor\s+(?:(?:the|our|your|any|all|each|every)\s+)*(?:(?!(?:more|extra|fewer|another|less|second|fuller|bigger|larger|smaller|leaner|skeleton)\b)[\w'’-]+\s+){0,2}(?:team|staff|crew|shifts?|volunteers?|helpers?|temps?|workers?|colleagues?|people|everyone|anyone)\b(?!${PAGE_NOUN})|\b(?:before|ahead\s+of|in\s+time\s+for|after|once|when|until|so|by(?!\s+\w+ing\b))\s+(?:(?!${CHANGE}|\b(?:cut|drop|cover)\b)[^,;])*`, "gi");
 /** "… or is it good as it is?", beside an offer to change anything. */
 const AS_IT_IS = /\bas\s+(?:it\s+)?is\b|\bgood\s+to\s+go\b|\blooks?\s+(?:good|right|fine)\b/i;
-/** Whether a side offers a change to the checklist: to a part of it, or to nothing named ("add it", "anything changed"), so never "add staff" or "cut hours". */
-const changesChecklist = (side) => CHANGE_SIDE.test(side) && (CHECKLIST_PART.test(side) || !/[a-z0-9]/i.test(side.replace(new RegExp(CHANGE_SIDE.source, "gi"), " ").replace(NAMES_NOTHING, " ")));
+const ABOUT_MONEY = new RegExp(MONEY, "i");
+const ABOUT_STAFFING = new RegExp(STAFFING, "i");
+/** Whether a side offers a change and names nothing the open decision is about: what a checklist may hold is open-ended, staffing and money are not ("add an age limit", never "add staff" or "cut hours"). */
+const changesChecklist = (side) => CHANGE_SIDE.test(side) && !ABOUT_MONEY.test(side) && !ABOUT_STAFFING.test(side.replace(WHO_OR_WHEN, " "));
 /** Whether a question only offers changes to the checklist: every side of its "or" is one, so "change it or go with the cheaper one?" and "add staff or cut hours?" still decide. */
 const asksForChanges = (s) => CHANGE_QUESTION.test(s) && !DECISION_PHRASE.test(s.replace(new RegExp(String.raw`(?:\bjust\s+)?${ANSWER_HERE_ONLY.source}`, "g"), " ")) && s.split(/\bor\b/i).every((x) => changesChecklist(x) || (/\b(?:any\w*|something|steps?)\b/i.test(s) && AS_IT_IS.test(x)));
 /** Nothing but where to answer ("Reply here.", "Just reply here and I'll sort it."): about whatever the question before it offers. */
 const BARE_REPLY = new RegExp(String.raw`^\W*(?:(?:if\s+so|then|just|please)\W+)*${ANSWER_HERE_ONLY.source}(?:\s+(?:any\s?time|whenever|with\s+(?:them|it|the\s+details|what\s+you(?:'d|\s+would)?\s+(?:like|want))))?(?:,?\s+and\s+I'll\s+(?:do|fix|sort|make|put|${CHANGE})(?:\s+(?:it|them|that|those|in|out|the\s+changes?))*)?\W*$`, "i");
 /** What a word like "sign-off" or "yes/no" may only describe on the checklist ("the sign-off line", "a yes/no box"). */
 const ON_PAGE = String.raw`(?:lines?|steps?|box(?:es)?|check-?box(?:es)?|fields?|rows?|columns?|sections?|spaces?|slots?|parts?|items?|points?|sheets?|lists?|check-?lists?|questions?|signatures?)\b`;
-/** Where a "no" or an "ok" ends its phrase, so it is the answer itself: never "no strap" or "no longer". */
-const PHRASE_ENDS = String.raw`(?=[^\w\s]*(?:\s*$|[,.;:!?]|\s+[—–-]|\s+(?:and|but|if|to|when|once|so|then|here|in|on|from|for|by|before|because|unless|please|thanks|below)\b))`;
+/** When an answer is wanted ("today", "any time", "this week"), right after it. */
+const WHEN = String.raw`(?:today|tonight|tomorrow|now|asap|soon|sometime|some\s+time|any\s?time|whenever|when|as\s+soon|at\s+(?:any|some|the|your|\d+)|first\s+thing|straight\s?away|right\s+(?:now|away)|later(?!\s+than)|early|(?:this|next|over\s+the|within\s+the|(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?:\s+(?:morning|afternoon|evening|week|weekend|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day))?|after|until|till|while|first(?=\s*(?:$|[^\w\s-]))|no\s+later|either\s+way)`;
+/** Where a "no" or an "ok" ends its phrase, so it is the answer itself ("an ok today"): never "no strap" or "no longer". */
+const PHRASE_ENDS = String.raw`(?=[^\w\s]*(?:\s*$|[,.;:!?]|\s+[—–-]|\s+(?:and|but|if|to|when|once|so|then|here|in|on|from|for|by|before|because|unless|please|thanks|below|${WHEN})\b))`;
 /** A yes, a no, an ok or an agreement asked for: an answer to the decision, whatever is offered with it ("reply here with a yes or no and I'll change it"). The same words about the checklist ("trailers with no strap", "the sign-off line") are none. */
 const YES_NO = new RegExp(
   [
@@ -448,12 +463,22 @@ const YES_NO = new RegExp(
 );
 /** Words putting the decision itself, whatever else a sentence is about. */
 const DECISION_WORD = /\b(?:pick|choose|choice|decision|decide|options?|prefer)\b/i;
-/** What to do with the finished page ("printing it", "a dry run with it"), with nothing about spending or going with a plan after it. */
-const USE_PAGE = String.raw`(?:(?:that\s+)?(?:you|they|we|staff|everyone|(?:the\s+)?(?:counter\s+)?team)\s+(?:all\s+|should\s+)?)?(?:to\s+)?(?:(?:print|pin|laminat|shar|link|read)\w*|keep(?:ing)?\s+a\s+(?:printed\s+)?copy|(?:do(?:ing)?\s+)?(?:a|one)\s+(?:quick\s+|short\s+)?(?:(?:dry|practice|test|trial)[-\s]+run|(?:run|walk|read)[-\s]?through))\b(?![^.;]*\b(?:go(?:ing)?\s+with|spend\w*|cheap\w*|costs?)\b)`;
+/** The page itself, as advice on using it names it ("it", "a printed copy", "the checklist"). */
+const THE_PAGE = String.raw`(?:it|this|them|these|(?:(?:the|that|this|a|an|one|two|your|some|new|whole|printed|paper|laminated|spare|wiki|trailer|hand-?over)\s+)*(?:page|copy|copies|link|list|check-?list|sheet|steps|print-?out|hand-?over))\b`;
+/** Whom the page is for ("with staff", "with the counter team"). */
+const THE_TEAM = String.raw`(?:(?:the|your|new|all|counter|weekend)\s+)*(?:staff|team|everyone|crew)\b`;
+/** What to do with the finished page ("printing it", "a dry run with it"), with nothing about spending or going with a plan after it. A trial or test run, or sharing something, may be the plan's own: those count only when tied to the page. */
+const USE_PAGE = String.raw`(?:(?:that\s+)?(?:you|they|we|staff|everyone|(?:the\s+)?(?:counter\s+)?team)\s+(?:all\s+|should\s+)?)?(?:to\s+)?(?:(?:print|laminat|read)\w*|(?:pin|shar|link)\w*\s+(?:to\s+)?(?:${THE_PAGE}|with\s+${THE_TEAM})|keep(?:ing)?\s+a\s+(?:printed\s+)?copy|(?:do(?:ing)?\s+)?(?:a|one)\s+(?:quick\s+|short\s+)?(?:(?:(?:dry|practice)[-\s]+run|(?:run|walk|read)[-\s]?through)(?!\s+of\s+(?!${THE_PAGE}))|(?:trial|test)[-\s]+run\s+(?:of|with|on|through)\s+(?:${THE_PAGE}|${THE_TEAM}|(?:a|one|the)\s+(?:child\s+)?trailer\b)))(?![\w-])(?![^.;]*(?:\bgo(?:ing)?\s+with\b|${MONEY}))`;
 /** A recommendation: about the decision, unless it says what to do with the page ("I'd recommend printing it", "I recommend you print it"). */
 const RECOMMENDS = new RegExp(String.raw`\bmy\s+(?:recommendation|advice|suggestion)\b(?!\s+(?:is|would\s+be)\s+${USE_PAGE})|\bI(?:'d|\s+would)\s+(?:go\s+with|take|lean)\b|\brecommend(?:ed|ing|s|ation)?\b(?!\s+${USE_PAGE})`, "i");
-/** The turn's one open job, called just that ("The third job is still open", "the last one is your call"): what follows may be about it. */
-const OPEN_JOB = /\b(?:job|one|thing|item|question|task|part)\b[^.;?]*\b(?:(?:is|are|still|stays?|remains?|left)\s+(?:open|undecided|unsettled|waiting|yours)|your\s+(?:call|decision|choice)|up\s+to\s+you)\b/i;
+/** The turn's one open job, called just that ("The third job is still open", "that leaves one open job", "the last one isn't settled"): what follows may be about it. "No job is left open" says none is. */
+const OPEN_JOB = new RegExp(
+  [
+    String.raw`(?<!\b(?:no|every|neither|none\s+of\s+the)\s+(?:other\s+)?)\b(?:job|one|thing|item|question|task|part|third|matter|decision|call)\b[^.;?]*\b(?:(?:is|are|still|stays?|remains?|left)\s+(?:open|undecided|unsettled|unresolved|pending|outstanding|waiting|yours)|(?:(?:is|are)n['’]t|(?:is|are)\s+(?:still\s+)?not|hasn['’]t\s+been|has\s+not\s+been|not)\s+(?:yet\s+)?(?:been\s+)?(?:settled|decided|resolved|agreed|closed|sorted|made)|to\s+be\s+(?:decided|settled|resolved|agreed)|(?:needs?|awaits?|waits?\s+(?:for|on)|waiting\s+(?:for|on))\s+(?:you|your|a\s+(?:decision|call))|your\s+(?:call|decision|choice)|(?:up|down)\s+to\s+you)\b`,
+    String.raw`(?<!\b(?:no|any|without|zero)\s+(?:other\s+|more\s+)?)\b(?:open|undecided|unsettled|unresolved|outstanding|pending)\s+(?:job|one|thing|item|question|task|part|matter|decision)\b`,
+  ].join("|"),
+  "i",
+);
 
 /** The runs of two or more consecutive list lines (blank lines between items allowed), as `[first, last]` line indices. */
 export function listBlocks(lines) {
