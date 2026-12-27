@@ -20,6 +20,8 @@ import { appearanceListed } from "../appearance/store";
 import { vaultArea } from "./VaultSection";
 import { DevicesArea, SignOutHere, devicesIndex, devicesSays, devicesTitle, devicesWaits } from "./Devices";
 import { LEGAL_LINKS } from "../home/legal";
+import { Licenses } from "./licenses/Licenses";
+import { licensesTitle } from "./licenses/catalog";
 import { NotificationsArea, notificationsIndex, notificationsSaysNow, notificationsTitle } from "./Notifications";
 import { getPlatform, isConnectOnly } from "../platform";
 import { appLockOn, biometricName, promptOwner, setAppLock } from "../platform/bridgeRuntime";
@@ -891,6 +893,7 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
             {LEGAL_LINKS.map((l) => (
               <LLink name={l.name} href={l.href} />
             ))}
+            <LRow name="Open Source Licenses" onOpen={() => props.go("general", ["licenses"])} detailKey="general:licenses" />
           </LRows>
         </LSection>
         {/* This device signing itself out: the page's last thing, alone. */}
@@ -901,21 +904,25 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   );
 }
 
-/** The title of a General page, for the bar: the area's own, "Snooze intervals", or the interval's label. */
+/** The title of a General page, for the bar: the area's own, "Snooze intervals", an interval's label, or a licence page's. */
 export function generalTitle(path: string[]): string {
   if (!path.length) return "General";
+  if (path[0] === "licenses") return licensesTitle(path.slice(1));
   if (path[0] !== "snooze" || path.length > 2) return "Not found";
   if (path.length === 1) return "Snooze intervals";
   return snoozePresets().find((p) => p.id === path[1])?.label ?? "Not found";
 }
 
-/** General's pages by their path: the page, the intervals, an interval. */
+/** General's pages by their path: the page, the intervals, an interval, the licences, a licence. */
 export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }): JSX.Element {
+  const licenses = () => props.path[0] === "licenses" && licensesTitle(props.path.slice(1)) !== "Not found";
   return (
     <Show when={props.path.length} fallback={<GeneralPage settings={props.settings} go={props.go} />}>
-      <Show when={props.path[0] === "snooze" && props.path.length <= 2} fallback={<SettingsNotFound go={props.go} />}>
-        <Show when={props.path[1]} keyed fallback={<SnoozeList go={props.go} />}>
-          {(id) => <SnoozePage id={id} go={props.go} />}
+      <Show when={!licenses()} fallback={<Licenses path={props.path.slice(1)} open={(id) => props.go("general", ["licenses", id])} />}>
+        <Show when={props.path[0] === "snooze" && props.path.length <= 2} fallback={<SettingsNotFound go={props.go} />}>
+          <Show when={props.path[1]} keyed fallback={<SnoozeList go={props.go} />}>
+            {(id) => <SnoozePage id={id} go={props.go} />}
+          </Show>
         </Show>
       </Show>
     </Show>

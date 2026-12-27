@@ -106,6 +106,7 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   out.push({ name: "Privacy Policy", words: "privacy policy legal about", path: [] });
   out.push({ name: "Terms of Service", words: "terms of service legal about", path: [] });
   out.push({ name: "Support", words: "support about", path: [] });
+  out.push({ name: "Open Source Licenses", words: "open source licenses licences legal about fonts ofl sil apache gpl lgpl bsd copyright attribution credits third-party notices", path: ["licenses"] });
   if (opts.signOutHere !== false) out.push({ name: "Disconnect & sign out this device", words: "sign out disconnect log out this device", path: [] });
   return out;
 }

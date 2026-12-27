@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlib } from "node:zlib";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
 import type { Plugin } from "vite";
+import { licenseIndex } from "./tools/license-index.mjs";
 import { pillAppearance } from "./tools/postcss-appearance.mjs";
 
 /** What a build says it was built from: a full commit, and whether `pill/client` or `pill/docs` differed from it. */
@@ -269,7 +270,8 @@ function frozenPrototype(): Plugin {
 
 export default defineConfig({
   plugins: [solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
-  define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION) },
+  // `__PILL_LICENSES__`: every text in public/licenses, for Open Source Licenses (src/settings/licenses/catalog.ts).
+  define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION), __PILL_LICENSES__: JSON.stringify(licenseIndex(fileURLToPath(new URL("public/licenses", import.meta.url)))) },
   resolve: { alias: SYNC_ALIAS },
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
   worker: { format: "es" },

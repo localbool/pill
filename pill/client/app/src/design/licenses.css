@@ -1,0 +1,266 @@
+/* Open Source Licenses (settings/licenses): the list is the ledger's own rows; a text is a page read on the ground, as
+   the wiki's are, at the reading size and measure. Only what a notice quotes stands on a panel. No line, no box. */
+
+/* The filter stands on the column's own edges, as far from the first section as sections are from each other. */
+.lic-find > .u-search {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* Figures of one width: set close, the "1.1" of a version reads as 11. */
+html[data-u-at] :is(.lic-list, .lic-page) .us-sec-note {
+  font-variant-numeric: tabular-nums;
+}
+
+.lic-body {
+  min-width: 0;
+  margin-top: 10px;
+}
+.lic-wait > .u-sk {
+  padding-inline: 0;
+}
+.lic-doc {
+  /* A table is columns or records by the room it has here, not by the window's. */
+  container: lic / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  overflow-wrap: anywhere;
+}
+
+/* A licence's words: a paragraph for each the file has, its hand-made line ends shown as spaces (textShape.ts). */
+.lic-text {
+  min-width: 0;
+  max-width: 68ch;
+}
+.lic-text > p {
+  margin: 0;
+}
+.lic-text > p:is(p):where(:not(:first-child)) {
+  margin-top: 16px;
+}
+.lic-text > p + p[data-head] {
+  margin-top: 28px;
+}
+.lic-text > p > span {
+  display: block;
+  padding-inline-start: calc(var(--in, 0) * 0.5ch);
+}
+.lic-text b {
+  font-weight: 600;
+}
+.lic-text > p > [data-kind="centre"] {
+  text-align: center;
+  text-wrap: balance;
+}
+/* A line of dashes is cut at the page's edge between two of them, never wrapped into two. */
+.lic-text > p > [data-kind="rule"] {
+  width: round(down, 100%, 1ch);
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-code);
+  white-space: pre;
+}
+
+/* What a notice quotes in full: one flat step off the page, as wide as the words round it. */
+.lic-quote {
+  container: lic / inline-size;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  max-width: 68ch;
+  padding: 20px 24px;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+/* One with a table in it takes the column, for the table's sake. */
+.lic-quote:has(.pz-tw) {
+  max-width: none;
+}
+.lic-quote .lic-quote {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* The third-party notices. */
+.lic-md.pz-w {
+  gap: 16px;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  /* 28 of them, hundreds of lines long: only those near the screen are laid out. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+/* The page's bar already says it. */
+.lic-doc > .lic-md:first-child > [data-markdown="h1"]:first-child {
+  display: none;
+}
+.lic-md.pz-w > :is([data-markdown="h1"], [data-markdown="h2"]) {
+  margin: 32px 0 0 !important;
+  font: var(--u-t-title);
+  letter-spacing: 0;
+}
+.lic-md.pz-w > :is([data-markdown="h3"], [data-markdown="h4"]) {
+  margin: 8px 0 0 !important;
+  font: inherit;
+  font-weight: 600;
+}
+.lic-quote .lic-md.pz-w > :is([data-markdown="h1"], [data-markdown="h2"]) {
+  margin: 8px 0 0 !important;
+  font: inherit;
+  font-weight: 600;
+}
+.lic-quote > .lic-md.pz-w:first-child > :first-child {
+  margin-top: 0 !important;
+}
+.lic-md.pz-w > :not(.pz-tw) {
+  max-width: 68ch;
+}
+/* Long names of files in the words leave a ragged edge as it is: evened out, a line ends half way. */
+.lic-md.pz-w :is(p, li) {
+  text-wrap: wrap;
+}
+.lic-doc .lic-md.pz-w[data-markdown="root"] :not(pre) > [data-markdown="code"] {
+  padding: 0;
+  background: none;
+  font: var(--u-t-code);
+  font-weight: inherit;
+  line-height: inherit;
+}
+.lic-md.pz-w [data-markdown="a"] {
+  color: var(--u-text);
+  text-decoration: underline 1px;
+  text-decoration-color: var(--u-text-2);
+  text-underline-offset: 3px;
+}
+.lic-md.pz-w :is([data-markdown="ul"], [data-markdown="ol"]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-inline-start: 20px;
+  list-style: disc;
+}
+.lic-md.pz-w [data-markdown="ol"] {
+  list-style: decimal;
+}
+/* A licence quoted line by line in the words is the same panel. */
+.lic-doc .lic-md.pz-w[data-markdown="root"] [data-markdown="blockquote"] {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 68ch;
+  margin: 0;
+  padding: 20px 24px;
+  border: 0;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+  color: inherit;
+  font: inherit;
+}
+.lic-md.pz-w [data-markdown="blockquote"] > * {
+  margin: 0;
+}
+
+/* A table: columns with room between them, a revision whole on its line. */
+.lic-md.pz-w[data-markdown="root"] .pz-tw {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.lic-md.pz-w[data-markdown="root"] .pz-tw :is([data-markdown="th"], [data-markdown="td"]) {
+  padding-block: 6px;
+  padding-inline: 0 24px;
+  border: 0;
+  background: none;
+  font: var(--u-t-ui);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  vertical-align: top;
+}
+.lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="th"] {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.lic-md.pz-w[data-markdown="root"] .pz-tw :is([data-markdown="th"], [data-markdown="td"]):last-child {
+  padding-inline-end: 0;
+}
+.lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"]:first-child {
+  font-weight: 500;
+}
+.lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"] [data-markdown="code"] {
+  font-size: 12px;
+}
+.lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"] [data-markdown="code"][data-long] {
+  white-space: nowrap;
+}
+
+/* Too narrow for its columns (a phone, a tablet beside the sidebar), a row is a record: its name, then each other cell
+   beside its column's name (`labelCells`). Nothing scrolls sideways and nothing is cut. */
+@container lic (max-width: 679px) {
+  .lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw {
+    width: auto;
+    overflow: visible;
+  }
+  .lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw > [data-markdown="table"] {
+    display: block;
+    min-width: 0;
+  }
+  .lic-doc .lic-md.pz-w .pz-tw thead {
+    display: none;
+  }
+  .lic-doc .lic-md.pz-w .pz-tw tbody {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .lic-doc .lic-md.pz-w .pz-tw tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"][data-label] {
+    --lic-label: clamp(96px, 30cqi, 176px);
+    display: flow-root;
+    min-width: 0;
+    max-width: none;
+    padding-block: 0;
+    padding-inline: calc(var(--lic-label) + 12px) 0;
+    white-space: normal;
+  }
+  .lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"][data-label]:first-child {
+    padding: 0;
+    font: var(--u-t-name);
+  }
+  .lic-doc .lic-md.pz-w .pz-tw td[data-label]:not(:first-child)::before {
+    content: attr(data-label);
+    float: left;
+    box-sizing: border-box;
+    width: var(--lic-label);
+    margin-inline-start: calc(-1 * (var(--lic-label) + 12px));
+    padding-top: 2px;
+    color: var(--u-text-2);
+    font: var(--u-t-small);
+    overflow-wrap: normal;
+    text-wrap: balance;
+  }
+  .lic-doc .lic-md.pz-w[data-markdown="root"] .pz-tw [data-markdown="td"] [data-markdown="code"][data-long] {
+    white-space: normal;
+  }
+}
+
+html[data-u-at="phone"] .lic-body {
+  margin-top: 8px;
+}
+html[data-u-at="phone"] .lic-doc :is(.lic-quote, .lic-md.pz-w[data-markdown="root"] [data-markdown="blockquote"]) {
+  padding: 16px;
+}
+html[data-u-at="phone"] .lic-doc .lic-quote .lic-quote {
+  padding: 0;
+}

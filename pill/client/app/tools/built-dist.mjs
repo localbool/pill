@@ -27,7 +27,7 @@ const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** What the build reads, from the app's folder: its own files, the sync package, the docs it bundles, both tracks' notes. Its `.env*` files too (`sourceKey`). */
 export const INPUTS = [
-  "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "src", "public", "tools/gen-integrations-roster.mjs",
+  "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "src", "public", "tools/gen-integrations-roster.mjs", "tools/license-index.mjs",
   "node_modules/.package-lock.json", "../sync/package.json", "../sync/package-lock.json", "../sync/tsconfig.json",
   "../sync/node_modules/.package-lock.json", "../sync/src", "../../docs", "../../changelog", "../../plugins/integrations",
 ];

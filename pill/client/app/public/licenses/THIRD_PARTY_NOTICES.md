@@ -102,6 +102,7 @@ a port of Jakub Antalik's thinking-orbs
 per-state tunings originate there. All three are MIT-licensed. Original
 attribution comments are retained.
 
+```text
 MIT License
 
 Copyright (c) 2026 clearloop
@@ -126,6 +127,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
 
 ## Git logo
 
@@ -170,6 +172,7 @@ Codex account and OpenAI's terms; this license covers the adapted code only.
 OpenAI, ChatGPT and Codex are trademarks of OpenAI. Neither Zeron nor
 pill.dev is affiliated with or endorsed by OpenAI. The license text follows.
 
+```text
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -371,6 +374,7 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+```
 
 ## fflate in the pill.dev web client
 

@@ -181,6 +181,9 @@ carries `licenses/`, from `pill/client/app/public/licenses/`: `THIRD_PARTY_NOTIC
 every font and of the PDF engine's data files, and the Apache-2.0, EPL-2.0, GPL-3.0, LGPL-3.0 and
 Unicode-3.0 texts. They are copies: change the original, then run `node pill/scripts/client-licenses.mjs`. Its `--check` runs in
 CI and fails on a copy that is missing, empty, changed or of no known source.
+Settings, General, About, Open Source Licenses lists every text in that folder and opens each in the
+app, from its own files; a text added there is listed at the next build. A font's text is listed by where
+the app uses the font (App, Office or PDF), which `pill/client/app/src/settings/licenses/catalog.ts` says.
 
 The desktop app's files are listed in `pill/desktop/tauri.macos.conf.json` and
 `pill/desktop/tauri.linux.conf.json`. `pill/e2e/test/desktop-licenses.test.mjs` checks that every
