@@ -508,6 +508,25 @@ pub(crate) fn legacy_joined_at(ctx: &mut Ctx) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Marks the threads whose last line the hub read again as changed, so a
+/// client that has their rows is sent them once more: the line itself is
+/// kept with a thread's transcript and laid over its row as it is sent.
+/// Nothing on a row changes, a thread that is gone is passed over, and no
+/// event is written; said again, it only marks them again.
+pub(crate) fn threads_relined(ctx: &mut Ctx, a: &ThreadsRelined) -> R<Output> {
+    let mut any = false;
+    for thread in &a.threads {
+        if ctx.get::<Thread>(thread.as_str())?.is_some() {
+            ctx.touch::<Thread>(thread.as_str())?;
+            any = true;
+        }
+    }
+    if !any {
+        return Ok(Output::Skipped { reason: "none of the threads is there".into() });
+    }
+    Ok(Output::Done)
+}
+
 pub(crate) fn set_rules_budget(ctx: &mut Ctx, a: &SetRulesBudget) -> R<Output> {
     let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;
     row.rules_budget = a.words;
