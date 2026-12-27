@@ -69,3 +69,7 @@ On the release binary, against a generated one-page A4 PDF with a trim box inset
 
 - PDF/X and PDF/A conformance (output intents, ICC profiles, transparency) is not checked: pdfcpu validates against PDF 32000 (1.7) with basic PDF 2.0 support. The member's print shop or a dedicated preflight suite remains the authority for PDF/X.
 - Signature checks run offline, so revocation status is reported as not checked.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `pdfcpu info --offline a.pdf` opened `a.pdf`, nothing else there.

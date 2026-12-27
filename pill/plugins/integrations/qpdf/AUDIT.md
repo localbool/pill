@@ -62,3 +62,7 @@ None needed.
 ## Levels (`runtime.capability_tiers`)
 
 Standard alone. QPDF writes the outfile named positionally (`qpdf in.pdf out.pdf`), `--split-pages` writes a file per page, `--replace-input` overwrites, `--json-stream-data=file` writes stream files, and an `@argfile` hides any of these from the argv check. Inspection options (`--check`, `--json`, `--show-*`) are flags, which `runtime.tier_subcommands` cannot list, so there is no Read-only level.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `qpdf --empty --pages a.pdf b.pdf -- m.pdf` opened the three PDFs it was given, nothing else there.

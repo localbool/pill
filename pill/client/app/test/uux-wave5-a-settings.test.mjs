@@ -34,6 +34,7 @@ const fn = (src, name) => {
 };
 
 const F = await load("settings/findSettings");
+const { LEGAL_LINKS } = await load("home/legal");
 
 test("Settings 3: a typed word is found where a word starts, every word typed must be found", () => {
   assert.equal(F.wordsFound("Brand voice", "voice"), true);
@@ -488,6 +489,11 @@ test("P2-2: with the hub's own record, Settings' search offers General's rows by
   // General lists only the rows it draws.
   const bare = F.generalFinds([{ name: "Time zone", tab: "System", scope: "system" }]).map((e) => e.name);
   assert.ok(bare.includes("Time zone") && !bare.includes("Your name") && !bare.includes("Merge drafts") && !bare.includes("Default model"), bare.join());
+  // Every link About draws is found by its name, and Discord by its own word.
+  const about = F.generalFinds([]).map((e) => e.name);
+  assert.deepEqual(LEGAL_LINKS.map((l) => l.name).filter((n) => !about.includes(n)), [], "a link in About the search does not list");
+  for (const l of LEGAL_LINKS) assert.ok(find(l.name).some((f) => f.area === "general" && f.words === l.name), l.name);
+  assert.deepEqual(find("discord").filter((f) => f.area === "general").map((f) => [f.tab, f.words, f.path]), [["System", "Discord", []]]);
   // The model rows are Models' finds alone: General never lists them, even with the hub's whole record.
   const general = F.generalFinds(RECORD).map((e) => e.name);
   assert.ok(!general.includes("Default model") && !general.includes("Naming threads"), general.join());

@@ -2,8 +2,8 @@
 // test's): the device token moves out of `localStorage["pill.hub"]` into the vault and the line still opens, a reload
 // reading it back (B4); a newer app the hub serves is never "Update ready" nor reloaded into by itself (A9); and
 // "Disconnect & sign out this device" on General revokes this device, lets go of its push registration and its vault
-// token, and lands on the sign-in page with pill.dev's privacy, terms and support links (A13, A4). On the web,
-// General's About lists the same three pages.
+// token, and lands on the sign-in page with pill.dev's privacy, terms, support and Discord links (A13, A4). On the web,
+// General's About lists the same four links.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -191,12 +191,13 @@ test("Disconnect & sign out this device: revoked, push and vault let go of, and 
     await app.until(`!!${vault}['hub.token']`, 10_000);
     await app.run(`(location.hash = '#/settings/general', true)`);
     await app.until(`!!document.querySelector('[data-sign-out-here] button')`, 20_000);
-    // About: the three pages, each out of the app.
+    // About: the four links, each out of the app.
     const about = await app.run(`[...document.querySelectorAll('section[data-sec-name=About] a.us-row')].map((a) => [a.querySelector('.us-row-n')?.textContent.trim(), a.getAttribute('href'), a.getAttribute('target')])`);
     assert.deepEqual(about, [
       ["Privacy Policy", "https://pill.dev/privacy/", "_blank"],
       ["Terms of Service", "https://pill.dev/terms/", "_blank"],
       ["Support", "https://pill.dev/support/", "_blank"],
+      ["Discord", "https://pill.dev/discord", "_blank"],
     ]);
     // This hub's copy is on the device, and a draft: both go with the sign-out.
     assert.ok(await app.run(`indexedDB.databases().then((d) => d.some((x) => x.name.startsWith('pill-sync:')))`), "no copy to delete");
@@ -225,12 +226,13 @@ test("Disconnect & sign out this device: revoked, push and vault let go of, and 
     } finally {
       await other.close();
     }
-    // The sign-in page: Scan QR code, and pill.dev's three pages at its foot.
+    // The sign-in page: Scan QR code, and pill.dev's four links at its foot.
     assert.ok(await app.run(`[...document.querySelectorAll('.gate button')].some((b) => b.textContent.trim() === 'Scan QR code')`));
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.gate .gft a')].map((a) => [a.textContent.trim(), a.getAttribute('href'), a.getAttribute('rel')])`), [
       ["Privacy", "https://pill.dev/privacy/", "noopener noreferrer"],
       ["Terms", "https://pill.dev/terms/", "noopener noreferrer"],
       ["Support", "https://pill.dev/support/", "noopener noreferrer"],
+      ["Discord", "https://pill.dev/discord", "noopener noreferrer"],
     ]);
     // Each a full touch target on a phone, inside the screen.
     const boxes = await app.run(`[...document.querySelectorAll('.gate .gft a')].map((a) => { const r = a.getBoundingClientRect(); return [r.height, r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight + 0.5]; })`);

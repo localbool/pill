@@ -5736,7 +5736,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               </MenuItem>
             </Show>
             <Show when={offersAnswers()}>
-              <MenuCheckboxItem class="mi chk" value="answers" checked={wantsAnswers()} onCheckedChange={(on: boolean) => void saveAnswers(on)}>
+              <MenuCheckboxItem class="mi chk" value="answers" closeOnSelect checked={wantsAnswers()} onCheckedChange={(on: boolean) => void saveAnswers(on)}>
                 <span>Answers only</span>
                 <MenuItemIndicator class="mt chk-i">
                   <Ic i="i-check" class="ic s" />
@@ -5748,7 +5748,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             </MenuItem>
             <Show when={!settled() && autoSettles()}>
               {/* A tick when it is kept out; toggled, it says so in a toast. */}
-              <MenuCheckboxItem class="mi chk" value="no-auto-settle" checked={row()?.no_auto_settle === true} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
+              <MenuCheckboxItem class="mi chk" value="no-auto-settle" closeOnSelect checked={row()?.no_auto_settle === true} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
                 <span>Don’t auto settle</span>
                 <MenuItemIndicator class="mt chk-i">
                   <Ic i="i-check" class="ic s" />

@@ -198,3 +198,7 @@ Checked against the sha256-verified pandoc 3.14 linux-amd64 release binary:
 - With `--RTS` first, all three exit 6 and write nothing, including behind a repeated `--RTS +RTS …`.
 - Maintenance: re-probe `--RTS` on every pandoc version bump. If upstream moves to `-rtsopts=ignore` or `ignoreAll`, GHC leaves `--RTS` in argv, where pandoc would refuse it as an unknown option on every call.
 - With `--RTS` first, everyday conversions still run (exit 0), an implicit PDF engine still fails closed (exit 4, see "PDF engine"), and `pandoc lua` and `pandoc server` are still refused by `runtime.blocked_subcommands` before anything starts.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `pandoc notes.md -o notes.docx` opened `notes.md` and `notes.docx`, nothing else there. For a PDF, `pdflatex` looks for its classes and its format (`./article.cls`, `./pdflatex.fmt`) there first: TeX that a document could hold itself, under the same `shell_escape=p` and `openout_any=p`. A custom writer there still needs `-t` to name it, which stays refused.

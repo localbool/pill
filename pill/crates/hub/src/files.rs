@@ -407,6 +407,9 @@ pub struct Files {
     /// a run asks for it
     /// ([`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]).
     integration_isolate_home: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they start a run in the folder it names
+    /// ([`pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]).
+    integration_run_folder: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes run on a system that gives every profile a `HOME` of its
     /// own whatever they said ([`Files::note_system`]).
     integration_own_home: Mutex<HashMap<NodeId, bool>>,
@@ -589,6 +592,7 @@ impl Files {
             integration_oauth_device: Mutex::new(HashMap::new()),
             integration_secret_config_file: Mutex::new(HashMap::new()),
             integration_isolate_home: Mutex::new(HashMap::new()),
+            integration_run_folder: Mutex::new(HashMap::new()),
             integration_own_home: Mutex::new(HashMap::new()),
             integration_aws_sso: Mutex::new(HashMap::new()),
             integration_telegram_auth: Mutex::new(HashMap::new()),
@@ -1094,6 +1098,8 @@ impl Files {
         self.integration_secret_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), secret_config_file);
         let isolate_home = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE);
         self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), isolate_home);
+        let run_folder = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE);
+        self.integration_run_folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), run_folder);
         let aws_sso = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE);
         self.integration_aws_sso.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), aws_sso);
         let telegram_auth = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE);
@@ -1196,6 +1202,7 @@ impl Files {
         drop_from(&self.integration_oauth_device, node);
         drop_from(&self.integration_secret_config_file, node);
         drop_from(&self.integration_isolate_home, node);
+        drop_from(&self.integration_run_folder, node);
         drop_from(&self.integration_own_home, node);
         drop_from(&self.integration_aws_sso, node);
         drop_from(&self.integration_telegram_auth, node);
@@ -1276,6 +1283,7 @@ impl Files {
             || has(&self.integration_runtime_v3, node)
             || has(&self.integration_secret_config_file, node)
             || has(&self.integration_isolate_home, node)
+            || has(&self.integration_run_folder, node)
             || has(&self.integration_own_home, node)
             || has(&self.agent_reads, node)
             || has(&self.agent_writes, node)
@@ -4163,6 +4171,13 @@ impl Files {
         yes(&self.integration_isolate_home) || yes(&self.integration_own_home)
     }
 
+    /// Whether `node` said, at its last welcome, that it starts a run in the
+    /// folder it names
+    /// ([`pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]).
+    pub fn starts_integrations_in_a_folder(&self, node: &NodeId) -> bool {
+        self.integration_run_folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node` said, at its last welcome, that it signs a profile in
     /// to AWS IAM Identity Center itself
     /// ([`pill_proto::integrations_exec::INTEGRATION_AWS_SSO_FEATURE`]).
@@ -4573,6 +4588,11 @@ impl Files {
         // An older node would drop the ask without a word, and on macOS the
         // tool would read and write its owner's own home.
         isolate_home_gate(op, self.isolates_integration_home(node), &self.name_of(node))?;
+        // An older node would drop the folder without a word, and delete
+        // what the tool made with its throwaway one.
+        if op.needs_run_folder_feature() && !self.starts_integrations_in_a_folder(node) {
+            return Err(crate::integrations::run_folder_update(&self.name_of(node)));
+        }
         // An older node would run the CLI's own `aws sso login`, whose cache
         // is the person's `~/.aws`, and hand the program no credentials.
         aws_sso_gate(op, self.signs_in_aws_sso(node), &self.name_of(node))?;

@@ -56,6 +56,7 @@ import { announce } from "../shell/Announcer";
 import { arriveFrom, handingOver } from "../kit/handoff";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { EMPTY_SETTLE_MS, noticePreviewParts, noticesCounted } from "./mobileInbox";
+import type { InboxTab } from "./mobileInbox";
 import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
 import { noticeAttachLine, noticeLinks } from "./noticeAttachments";
 import { dropNotices, heldNotices, nameNoticesWith, noticeAbout } from "./noticeDismiss";
@@ -1070,10 +1071,18 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // Back from what was opened here finds the list where it was scrolled; opened afresh, it is at its top.
   const kept = keepListScroll(`needs ${where ?? ""}`);
   // All clear, or a cleared queue's panel, stands above the rows: as it comes, on the list come back to or on the one
-  // here all along, the list is at its top, wherever it was scrolled.
-  createEffect(saysClear, (on, was) => {
-    if (on && !was) kept.drop();
-  });
+  // here all along, the list is at its top, wherever it was scrolled. Once for each, as it is first in view: a list out
+  // of sight (`away`) cannot be scrolled, and the phone's Notices tab, which shares its scroller, stays where it is.
+  const [phoneTab, setPhoneTab] = createSignal<InboxTab>("asks", { ownedWrite: true });
+  const clearInView = () => !props.away && (!phone() || phoneTab() === "asks");
+  let clearSeen = false;
+  createEffect(
+    () => (!saysClear() ? "none" : clearInView() ? "seen" : "unseen"),
+    (clear) => {
+      if (clear === "seen" && !clearSeen) kept.drop();
+      clearSeen = clear === "seen" || (clearSeen && clear === "unseen");
+    },
+  );
   // Out of sight (`away`) its rows stand nowhere: watched afresh once it is back, as a list just drawn.
   createEffect(() => (props.away ? null : listEl()), (list) => {
     if (!list) return;
@@ -1168,6 +1177,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           before={before}
           noticesLoaded={noticesReady()}
           clear={clear()}
+          onTab={setPhoneTab}
           listRef={(el: HTMLDivElement) => (setListEl(el), kept(el))}
         />
       }

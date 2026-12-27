@@ -152,6 +152,7 @@ import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, shouldProbeOwnOrigin } from "./platform";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
+import { ComposerSyncLater } from "./composerSyncLater";
 import type { DeepLinkTarget } from "./platform";
 
 // The kept Appearance choices, on the page before anything is drawn; the boot guard put the same there for the first paint.
@@ -474,12 +475,12 @@ async function begin(c: Config, mode: "ink" | "paper") {
           <App mode={mode} />
           <DesktopCompanionSync />
           <OtherNameSync />
+          {/* Snippets and unsent drafts, carried between the member's devices: after the launch, where the hub offers it. */}
+          <ComposerSyncLater after={frameReady} />
         </>
       ),
       mount(),
     );
-    // Snippets and unsent drafts, carried between the member's devices where the hub offers it: after the first screen.
-    void import("./composerSync").then((m) => m.startComposerSync()).catch((err) => console.error("composer sync", err));
   }
   // For the measurements (bench/switch.mjs), the tests and the layout lint: open a screen or the system modal, and when it was put up.
   // Never in a shipped build: only in dev, or when a test harness sets `__PILL_TEST__` before the page loads.

@@ -188,7 +188,7 @@
       "kind": "mcp_poll",
       "id": "sitemaps.changed",
       "name": "A sitemap added, or with new errors or warnings",
-      "description": "One site's sitemaps: one added or removed, or whose count of errors or warnings changed. Only for a site that already has a sitemap: while it has none, each poll fails, and after five in a row the trigger stops. So neither its first sitemap nor the removal of its last is told.",
+      "description": "One site's sitemaps: one is added or removed, or its count of errors or warnings changes. A site with none is watched too, so its first is told.",
       "tool_name": "list_sitemaps",
       "tool_args": { "siteUrl": "{param:site}" },
       "params": {
@@ -202,6 +202,7 @@
       },
       "poll_interval_secs": 3600,
       "items_path": "sitemap",
+      "missing_items_empty": true,
       "dedupe_key": "path",
       "diff_fields": ["errors", "warnings"],
       "filter_fields": ["change", "changed_fields", "current.errors", "current.warnings", "snapshot.path"],

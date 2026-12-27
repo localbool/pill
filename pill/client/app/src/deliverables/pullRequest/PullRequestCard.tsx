@@ -138,18 +138,22 @@ function Capsule(props: { s: PullRequestSnapshotV1; hues: ReadonlyMap<string, nu
             {s().head_branch}
           </span>
           <span class="fpr-by">
-            <Show when={s().author}>
-              <span class="fpr-author" dir="auto">
-                {s().author}
+            <Show when={s().author || s().is_fork}>
+              <span class="fpr-who">
+                <Show when={s().author}>
+                  <span class="fpr-author" dir="auto">
+                    {s().author}
+                  </span>
+                </Show>
+                <Show when={s().is_fork}>
+                  <Ic i="i-fork" class="u-ic s" />
+                </Show>
               </span>
             </Show>
             <Show when={shortSha(s().head_sha)}>
               <span class="fpr-sha" dir="ltr" title={s().head_sha ?? undefined}>
                 {shortSha(s().head_sha)}
               </span>
-            </Show>
-            <Show when={s().is_fork}>
-              <Ic i="i-fork" class="u-ic s" />
             </Show>
           </span>
         </span>

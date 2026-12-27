@@ -42,6 +42,7 @@
   "runtime": {
     "mode": "cli",
     "command": "qpdf",
+    "run_folder": "thread",
     "os_support": [
       "macos",
       "linux"

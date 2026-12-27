@@ -62,6 +62,10 @@ async function choose(app, label) {
   await app.until(`[...document.querySelectorAll(${J(`${MENU} .mi`)})].some((m) => (m.querySelector(':scope > span')?.textContent.trim() || m.textContent.trim()) === ${J(label)})`, 5000);
   await app.run(`[...document.querySelectorAll(${J(`${MENU} .mi`)})].find((m) => (m.querySelector(':scope > span')?.textContent.trim() || m.textContent.trim()) === ${J(label)}).click()`);
 }
+/** The menu a choice was made in, shut by the choice alone: no Escape, its trigger no longer said to be open. */
+async function shutByChoice(app, trigger) {
+  await app.until(`!document.querySelector('[data-slot=menu-content]:popover-open') && (${trigger})?.getAttribute('aria-expanded') !== 'true'`, 5000);
+}
 async function closeMenus(app) {
   for (let i = 0; i < 3 && (await app.run(`!!document.querySelector('[data-slot=menu-content]:popover-open')`)); i++) {
     await app.run(`document.querySelector('[data-slot=menu-content]:popover-open')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
@@ -132,9 +136,9 @@ test("desktop: one `···` on hover, its menu, Don't auto settle while the work
     assert.deepEqual(shown.map((x) => x.t), ["Settle", "Snooze", "Pin", DONT, "Rename", "Select", "Copy ID"]);
     assert.deepEqual(shown.find((x) => x.t === DONT), { t: DONT, checked: "false", tick: false });
     await choose(app, DONT);
+    await shutByChoice(app, `${liOf(a)}.querySelector('.ra .row-more')`);
     await waitFor("kept out on the hub", () => thread(app, a)?.no_auto_settle === true);
     await app.until(toastSaid("Won\u2019t auto settle"), 5000);
-    await closeMenus(app);
     await openRowMenu(app, liOf(a));
     await app.until(`(${items}).some((x) => x.t === ${J(DONT)} && x.checked === 'true' && x.tick)`, 5000);
     await closeMenus(app);
@@ -166,9 +170,9 @@ test("desktop: one `···` on hover, its menu, Don't auto settle while the work
 
     step("toggled off: let settle again, said in a toast");
     await choose(app, DONT);
+    await shutByChoice(app, `${liOf(a)}.querySelector('.ra .row-more')`);
     await waitFor("let settle again on the hub", () => thread(app, a)?.no_auto_settle !== true);
     await app.until(toastSaid("Auto settle restored"), 5000);
-    await closeMenus(app);
 
     step("Snooze: its presets in a submenu, each with its time; a pick snoozes the row");
     await openRowMenu(app, liOf(b));
@@ -221,8 +225,8 @@ test("desktop: one `···` on hover, its menu, Don't auto settle while the work
     assert.ok(at > 0 && head[at - 1].t === "Pin", `below Pin: ${J(head.map((x) => x.t))}`);
     assert.equal(head[at].checked, "false");
     await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim().startsWith(${J(DONT)})).click()`);
+    await shutByChoice(app, `document.querySelector('.th .thh [aria-label=More]')`);
     await waitFor("kept out from the thread's More", () => thread(app, a)?.no_auto_settle === true);
-    await closeMenus(app);
     await app.run(`document.querySelector('.th .thh [aria-label=More]').click()`);
     await app.until(`(${more}).some((x) => x.t === ${J(DONT)} && x.checked === 'true')`, 5000);
     await closeMenus(app);

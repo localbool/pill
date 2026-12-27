@@ -13,10 +13,11 @@ use pill_proto::integrations_exec::fill_tool_args;
 use pill_proto::{dedupe_id, json_path, CapabilityTier};
 use serde_json::{json, Value};
 
-/// Declares triggers, and has none yet: the 32 of this pack.
+/// Declares triggers, and has none yet: the 32 of this pack, but Riverside,
+/// whose trigger `mcp_triggers_w3v3b.rs` holds.
 const SHIPPED: [&str; 9] = ["airtable", "calendly", "canva", "clickup", "microsoft-365", "monday-com", "nextcloud-files", "notion", "trello"];
-const HELD: [&str; 23] = [
-    "asana", "box", "buffer", "cal-com", "canny", "dovetail", "dropbox", "fastmail", "fathom", "fireflies", "frame-io", "granola", "miro", "productboard", "readwise", "riverside", "transistor", "typefully", "webflow",
+const HELD: [&str; 22] = [
+    "asana", "box", "buffer", "cal-com", "canny", "dovetail", "dropbox", "fastmail", "fathom", "fireflies", "frame-io", "granola", "miro", "productboard", "readwise", "transistor", "typefully", "webflow",
     "zoho-mail", "zoho-projects", "zoho-workdrive", "zoom",
 ];
 

@@ -89,3 +89,7 @@ Its templates still pass: `--Inform="Video;%Width%x%Height% %FrameRate_Mode% %Fr
 - `brew_fallback` pins the version string, not the bytes.
 - URL arguments are refused, but a local playlist or reference file (HLS, DASH and the like) can still name URLs that MediaInfo opens; argument checks cannot see inside a file.
 - Tags describe what a file declares, not what decodes: `safety_notes` points to FFmpeg to prove frames.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `mediainfo --Output=JSON in.mp4` opened `in.mp4`, nothing else there.

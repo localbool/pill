@@ -164,17 +164,51 @@ or outside `store` commands, so none is listed, and a future egress filter denie
 - `otlp-http-production-cli.shopifysvc.com`: metrics.
 - `destinations.shopifysvc.com`: Business Platform organization and app APIs (`app`, `organization`), not `store`.
 
-## No trigger
+## Triggers
 
-An earlier draft polled `orders.created` with the cursor inside a search string
-(`query: "created_at:>'{cursor}'"`). It is dropped:
+| Trigger | Command | Every | Reads |
+|---|---|---|---|
+| `orders.created` | `store execute` of one query: `orders(first: 50, sortKey: CREATED_AT, reverse: true)` | 120 s | `data.orders.nodes`, newest first, by `id` |
+| `orders.updated` | the same, `sortKey: UPDATED_AT` | 120 s | `data.orders.nodes`, newest first, by `id+updatedAt` |
 
-- `store execute --json` prints one `{data, extensions}` envelope (`StoreExecuteResult`), not a JSON
-  array or one event per line, so a poll cannot read events from it.
-- `--variables`/`-v` keeps the GraphQL document fixed, but the cursor would still sit inside a JSON
-  string and Shopify's search syntax; pill's cursor check refuses only a leading `-`, line breaks and NUL.
+An earlier draft put the cursor inside a search string (`query: "created_at:>'{cursor}'"`), and had no way to read the envelope. Neither is so now:
 
-A routine can still call `store execute` on a schedule and filter what comes back.
+- **Nothing is filled in.** The query is fixed, and its variables are `{"n": 50}`, passed as JSON (`json_args`). Each poll reads the same newest page and tells orders apart by id, so no cursor and no parameter reaches Shopify's search syntax. The audit script refuses a Shopify trigger that asks anything but these two queries, word for word.
+- **The envelope is read as it is.** `items_path: data.orders.nodes`.
+
+**Run in a clean cloud sandbox, 2026-12-27.** The pinned `@shopify/cli` 5.2.4, installed as above, ran each trigger's own words against a made-up store on the same machine over TLS (`pill-probe.myshopify.com`, a made-up session in `shopify-cli-store-nodejs/config.json`). Both read two orders; the rest is `orders.created`:
+
+| The store answers | Exit | stdout |
+|---|---|---|
+| two orders | 0 | `{"data": {"orders": {"nodes": [...]}}, "extensions": {...}}` |
+| no order | 0 | the same, with `"nodes": []` |
+| part of the data, with `errors` | 1 | `{"error": {...}}` |
+| `ACCESS_DENIED`, `orders: null` | 1 | `{"error": {...}}` |
+| `THROTTLED`, each time | 1, after half a minute of its own retries | `{"error": {...}}` |
+| HTTP 429, each time | 1, after some 20 s of its own retries | `{"error": {...}}` |
+| HTTP 500 | 1 | `{"error": {...}}` |
+| HTTP 401 | 1 | `{"error": {...}}`, and the CLI forgets the store's sign-in |
+| (not signed in) | 1 at once, no request made | `{"error": {...}}` |
+
+- **A failure is never a page.** Each ends with 1, a partial answer included, so none moves what is known. An empty list is always there, so `missing_items_empty` is left off.
+- **stdout is the answer alone.** Progress goes to stderr. A poll takes about a second and makes two requests: the CLI asks the store which API versions it supports, then sends the query to the newest.
+- **`--no-input`** keeps an unattended run from ever waiting for a person.
+- **The fields are real.** Both queries were answered by Shopify's public schema proxy (`https://shopify.dev/admin-graphql-direct-proxy/`) for `2026-07` and `2026-10`, with no deprecated field.
+- **Within the sign-in.** `orders` needs `read_orders`, which the sign-in asks for. The query is one, never a mutation, and is held to Read-only like any call.
+- **What Pill reads.** Number, times, status, total and whether it is a test. No customer, email, phone, address, note or item is asked for, so Shopify never sends one. `field_allowlist` names the same fields.
+- **An order that goes.** When one is deleted, an older one moves up onto the page. It is noted and not told.
+- **What is missed.** More than 50 orders between two polls. The descriptions say so.
+- **It needs a Node.js that can use a proxy by itself.** An unattended run's only way out is Pill's own proxy. This CLI reads `SHOPIFY_HTTP_PROXY` and `SHOPIFY_HTTPS_PROXY` alone, which Pill does not set yet, so it relies on Node's `NODE_USE_ENV_PROXY`, which Pill does set. Run on 2026-12-27 in a network with no other way out than a proxy:
+
+  | Node.js | With what Pill sets | With the two `SHOPIFY_` variables too |
+  |---|---|---|
+  | 24.23.0 | reads orders | reads orders |
+  | 22.24.0 | reads orders | reads orders |
+  | 22.12.0, the oldest the CLI accepts | fails, and never contacts the proxy | reads orders |
+
+  Node's documentation dates the variable to 22.21.0 on the 22 line, and `--use-env-proxy`, which does the same, to 24.5.0 on the 24 line. The versions in between were not run. With an older one each poll fails, and the reason is withheld (`field_allowlist`). The descriptions give the versions. Setting the two variables for such runs lifts this, and is a change to the node, not to this manifest.
+
+Not yet run against a real store.
 
 ## Telemetry
 

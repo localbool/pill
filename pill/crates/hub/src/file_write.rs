@@ -590,6 +590,25 @@ pub(crate) fn output_reach(store: &pill_record::SqliteStore, row: &Thread) -> Re
     Ok(Ok(OutputReach { runtime, isolated, roots }))
 }
 
+/// The folder a run of an integration on `row`'s own machine may start in
+/// ([`pill_proto::integrations_exec::RunFolder::Thread`]): the one it may
+/// write an `output_file` in ([`output_reach`]) on the owner's machine it
+/// runs on, and no other; none for one given no folder, which works in the
+/// one its machine made for it. Else why it may not, in words that follow
+/// "as": a contact's conversation, a thread archived, that only reads or
+/// that runs away from the owner's machines, one that works in a folder it
+/// may not write.
+pub(crate) fn run_folder(store: &pill_record::SqliteStore, row: &Thread) -> Result<Result<Option<String>, &'static str>, pill_record::StoreError> {
+    let Ok(OutputReach { runtime, isolated, roots }) = output_reach(store, row)? else { return Ok(Err("this thread may write no files")) };
+    let here = matches!(runtime, Some(pill_proto::EffectiveRuntime::Node { .. })) && !matches!(isolated, Some(TargetKind::Vm | TargetKind::Sandbox));
+    Ok(match roots.into_iter().next().filter(|folder| !folder.trim().is_empty()) {
+        _ if !here => Err("this thread does not run on that machine itself"),
+        Some(folder) => Ok(Some(folder)),
+        None if row.folder.is_none() => Ok(None),
+        None => Err("this thread may not write in the folder it works in"),
+    })
+}
+
 /// What the hub sees now of a thread's cloud sandbox's link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SandboxSight {
@@ -2661,6 +2680,34 @@ mod tests {
         let reader = apply(&mut store, &as_hive, thread(json!({ "project": project, "title": "Review", "role": reader_role })));
         let reader_row = store.find::<Thread>(&reader).unwrap().unwrap();
         assert_eq!(output_reach(&store, &reader_row).unwrap(), Err("a thread that only reads writes no `output_file`".to_owned()));
+
+        // Where an integration's run may start (L7-A): in the folder the
+        // thread was given and may write, on the owner's machine it runs on:
+        // one paired, as the record knows it.
+        let pair = pill_proto::command::NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) };
+        let machine: NodeId = apply(&mut store, &me, Command::NodePair(pair)).parse().unwrap();
+        let on_machine = |row: &Thread| Thread { target: Some(pill_proto::targets::ExecTarget::Node { node: machine.clone() }), node: Some(machine.clone()), ..row.clone() };
+        let starts = |row: &Thread| run_folder(&store, row).unwrap();
+        assert_eq!(starts(&on_machine(&row)), Ok(Some("/srv/cut".to_owned())), "the folder it was given");
+        assert_eq!(starts(&on_machine(&Thread { folder: None, ..row.clone() })), Ok(None), "given none: its machine knows the one it made");
+        for (what, row) in [("a contact's", &contact), ("archived", &archived), ("a reader's", &reader_row)] {
+            assert_eq!(starts(&on_machine(row)), Err("this thread may write no files"), "{what}");
+        }
+        // In an Isolated VM, or a cloud sandbox, whatever machine its row names.
+        let in_vm = Thread { target: Some(pill_proto::targets::ExecTarget::Vm { node: machine.clone() }), node: Some(machine.clone()), ..row.clone() };
+        let turn_in_vm = Thread { turn_in_vm: true, ..on_machine(&row) };
+        for (what, row) in [("in a VM", &in_vm), ("its turn in a VM", &turn_in_vm)] {
+            assert_eq!(starts(row), Err("this thread does not run on that machine itself"), "{what}");
+        }
+        let unpaired: NodeId = IdGen::new().id(9);
+        let nowhere = Thread { target: Some(pill_proto::targets::ExecTarget::Node { node: unpaired.clone() }), node: Some(unpaired), ..row.clone() };
+        assert_eq!(starts(&nowhere), Err("this thread does not run on that machine itself"), "on a machine never paired");
+        // One that works in a folder it named itself may not write there.
+        let worker = apply(&mut store, &as_hive, thread(json!({ "project": project, "title": "Reel", "folder": "/srv/reel" })));
+        let as_worker = Actor::Thread { thread: worker.parse().unwrap() };
+        let apart = apply(&mut store, &as_worker, thread(json!({ "project": project, "title": "Apart", "folder": "/srv/apart" })));
+        let apart = store.find::<Thread>(&apart).unwrap().unwrap();
+        assert_eq!(run_folder(&store, &on_machine(&apart)).unwrap(), Err("this thread may not write in the folder it works in"));
     }
 
     /// Where an `output_file` lands (Review 1 P2-2): a thread in a cloud

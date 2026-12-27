@@ -260,6 +260,46 @@ describe("at a desk", () => {
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
   });
 
+  test("Compare: a bar is one capsule in two halves, its shares true, never a dot; the audit sees one that is", async () => {
+    for (const dir of ["ltr", "rtl"]) for (const mode of ["ink", "paper"]) {
+      await open(desk, { surface: "compare", state: "grown", dir, mode });
+      const bars = await desk.run(`[...document.querySelectorAll(".fpr-ribbon")].map((x) => { const r = x.getBoundingClientRect(), h = [...x.children].map((c) => c.getBoundingClientRect().width); return { long: r.width / r.height, add: h[0] / (h[0] + h[1]) }; })`);
+      assert.ok(bars.length === 2 && bars.every((b) => b.long > 1.5), J(bars));
+      assert.ok(Math.abs(bars[0].add - 86 / 107) < 0.02, `+86 and 21 out, drawn as ${bars[0].add} added`);
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], J({ dir, mode }));
+    }
+    await desk.run(`(document.querySelectorAll(".fpr-rib").forEach((x) => (x.style.cssText += ";flex:none;min-width:0;width:14px;border-radius:999px")), true)`);
+    assert.ok((await desk.run(LAB_AUDIT)).some((f) => /^a status dot/.test(f)));
+  });
+
+  test("Compare: a check that failed behind its base is what the red gate says", async () => {
+    await open(desk, { surface: "compare", state: "behind" });
+    assert.deepEqual(await desk.run(texts('.fpr-move[data-key="mergeable"] .fpr-gate')), ["Ready", "Checks failed"]);
+    assert.deepEqual(await desk.run(texts(".fpr-word")), ["Ready", "Checks failed"], "each revision's own card, the earlier one first");
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+  });
+
+  test("Compare: a check failed on both sides, the gate says so and the forge's words, which moved, stand under it in no hue of the gate's", async () => {
+    const said = `[...document.querySelectorAll('.fpr-move[data-key="mergeable"] .fpr-gate')].map((g) => [g.textContent.trim(), g.dataset.hue])`;
+    for (const mode of ["ink", "paper"]) {
+      await open(desk, { surface: "compare", state: "caught-up", mode });
+      assert.deepEqual(await desk.run(said), [["Checks failed", "stop"], ["Behind", "rest"], ["Checks failed", "stop"], ["Clean", "rest"]], mode);
+      assert.deepEqual(await desk.run(texts('.fpr-move[data-key="mergeable"] .fpr-side > .u-sr')), ["Checks failed, Behind", "Checks failed, Clean"], mode);
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], mode);
+    }
+    await open(desk, { surface: "compare", state: "behind" });
+    assert.deepEqual(await desk.run(said), [["Ready", "go"], ["Checks failed", "stop"]], "the gate's own words keep its hue");
+  });
+
+  test("Compare past three reviewers: the one who moved is a face on both sides, their verdict seen to change", async () => {
+    await open(desk, { surface: "compare", state: "jury" });
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-k")), ["Reviews"]);
+    const faces = (side) => desk.run(`[...document.querySelectorAll('.fpr-move .fpr-side[data-side=${side}] .fpr-face')].map((f) => f.title || f.textContent.trim())`);
+    assert.deepEqual(await faces("before"), ["dana-okafor: Commented", "priya-n: Approved", "+5"]);
+    assert.deepEqual(await faces("after"), ["dana-okafor: Changes requested", "priya-n: Approved", "+5"]);
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+  });
+
   test("the file list's bars end before the figures, all on one measure", async () => {
     for (const state of ["balanced", "github-ready"]) {
       await open(desk, { surface: "fullpage", state });
@@ -550,7 +590,7 @@ describe("at a desk", () => {
     assert.equal(await desk.run(text(".fpr-state")), "Merged");
     assert.equal(await desk.run(`!!document.querySelector(".fpr-bar")`), false);
     assert.equal(await desk.run(`document.querySelector(".fpr-cap").getAttribute("aria-label")`), "fix/thumb-evict into main, from a fork, by ines, at a7b8c9d", "its branches and its fork, no mergeability");
-    assert.equal(await desk.run(there(".fpr-cap[data-tone=merged] .fpr-by > .u-ic")), true, "the fork drawn too");
+    assert.equal(await desk.run(there(".fpr-cap[data-tone=merged] .fpr-by .u-ic")), true, "the fork drawn too");
     assert.deepEqual(await desk.run(UTILITY), ["Refresh", "Open on Forgejo"]);
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
   });
@@ -1009,6 +1049,37 @@ describe("under a finger", () => {
     // The gate's disc stands clear of its sides.
     await open(finger, { surface: "inbox", state: "github" });
     assert.ok(await finger.run(`(() => { const g = document.querySelector(".fpr-seam").getBoundingClientRect(), d = document.querySelector(".fpr-seam > .fpr-disc").getBoundingClientRect(); return Math.min(d.left - g.left, g.right - d.right); })()`) >= 4.5);
+  });
+
+  test("a fork's mark stays on its author's line at any width: the name is cut short instead", async () => {
+    const line = `(() => { const l = document.querySelector(".fpr-by"), b = l.getBoundingClientRect(), i = l.querySelector(".u-ic").getBoundingClientRect(), a = l.querySelector(".fpr-author"), n = a.getBoundingClientRect(); return { mark: i.width === 16 && i.top >= b.top - 0.5 && i.bottom <= b.bottom + 0.5 && i.left >= b.left - 0.5 && i.right <= b.right + 0.5, clear: i.left >= n.right || i.right <= n.left, name: n.width >= 24, cut: a.scrollWidth > a.clientWidth }; })()`;
+    for (const width of [320, 344, 360, 390])
+      for (const surface of ["thread", "inbox", "mobile"])
+        for (const state of ["fork", "fork-ready"])
+          for (const dir of ["ltr", "rtl"]) {
+            const at = `${surface} ${state} ${width} ${dir}`;
+            await finger.frame({ ...FRAMES.phone, width });
+            await open(finger, { surface, state, dir });
+            const drawn = await finger.run(line);
+            assert.deepEqual({ ...drawn, cut: true }, { mark: true, clear: true, name: true, cut: true }, at);
+            if (width === 320) assert.equal(drawn.cut, true, at);
+            assert.deepEqual(await finger.run(LAB_AUDIT), [], at);
+          }
+    // The audit sees a mark that dropped out of the line.
+    await finger.run(`(document.querySelector(".fpr-who").style.display = "contents", document.querySelector(".fpr-author").style.cssText = "flex:none;width:100%", true)`);
+    assert.ok((await finger.run(LAB_AUDIT)).some((f) => /^a fork's mark/.test(f)));
+    await finger.frame(FRAMES.phone);
+  });
+
+  test("Compare's Merge on a phone: the gate's word and the forge's under it, both whole in their tile", async () => {
+    const past = `(() => { const t = document.querySelector('.fpr-move[data-key="mergeable"]').getBoundingClientRect(), g = [...document.querySelectorAll('.fpr-move[data-key="mergeable"] .fpr-gate')].map((x) => x.getBoundingClientRect()), a = document.querySelector('.fpr-move[data-key="mergeable"] .fpr-then').getBoundingClientRect(); return { n: g.length, in: g.every((r) => r.left >= t.left + 8 && r.right <= t.right - 8 && r.bottom <= t.bottom - 8), clear: g.every((r) => r.right <= a.left || r.left >= a.right) }; })()`;
+    for (const width of [320, 360, 390]) for (const dir of ["ltr", "rtl"]) for (const mode of ["ink", "paper"]) {
+      await finger.frame({ ...FRAMES.phone, width });
+      await open(finger, { surface: "compare", state: "caught-up", dir, mode });
+      assert.deepEqual(await finger.run(past), { n: 4, in: true, clear: true }, J({ width, dir, mode }));
+      assert.deepEqual(await finger.run(LAB_AUDIT), [], J({ width, dir, mode }));
+    }
+    await finger.frame(FRAMES.phone);
   });
 
   test("the repository is whole at any width: it wraps after a slash, never cut nor under the card's icons; right to left too", async () => {

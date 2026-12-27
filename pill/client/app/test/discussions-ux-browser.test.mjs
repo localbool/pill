@@ -398,6 +398,8 @@ async function openMore(page) {
   await page.run(`(${MORE}.click(), true)`);
   await page.until(`[...document.querySelectorAll('.upop .mi')].some((i) => /^(Pin|Unpin)$/.test(i.textContent.trim()))`, 10_000);
 }
+/** More, shut by the choice made in it alone: no Escape, and its button no longer said to be open. */
+const shutByChoice = (page) => page.until(`!document.querySelector('[data-slot=menu-content]:popover-open') && ${MORE}.getAttribute('aria-expanded') !== 'true'`, 5_000);
 const closeMore = async (page) => {
   await page.run(`(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
   await page.until(`!document.querySelector('.upop .mi')`, 10_000);
@@ -469,6 +471,7 @@ test("a long discussion: one card of helpers, the question docked, one width, it
       await openMore(other);
       assert.equal(await other.run(`${ANSWERS}?.getAttribute('aria-checked')`), "false");
       await other.run(`(${ANSWERS}.click(), true)`);
+      await shutByChoice(other);
       await other.until(`document.querySelectorAll('.th .rcp').length >= 1`, 10_000);
       await app.until(`document.querySelectorAll('.th .rcp').length >= 1`, 15_000);
       assert.equal(rows(app.hub, "member").find((m) => m.ui_prefs)?.ui_prefs.answers_only, true, "kept by the hub");
@@ -497,9 +500,9 @@ test("a long discussion: one card of helpers, the question docked, one width, it
       await openMore(app);
       assert.equal(await app.run(`${ANSWERS}?.getAttribute('aria-checked')`), "true", "the other device's choice, ticked here");
       await app.run(`(${ANSWERS}.click(), true)`);
+      await shutByChoice(app);
       await app.until(`document.querySelectorAll('.th .rcp').length === 0`, 10_000);
       await other.until(`document.querySelectorAll('.th .rcp').length === 0`, 15_000);
-      await closeMore(app);
       assert.ok(rows(app.hub, "member").every((m) => m.ui_prefs?.answers_only === undefined));
       cmd(app.hub, "member.set_ui_prefs", { answers_only: true });
       await app.until(`document.querySelectorAll('.th .rcp').length >= 1`, 15_000);
@@ -642,6 +645,52 @@ test("answers only on a hub that does not say it: no item, no folding, and nothi
     await app.close();
   }
 });
+
+for (const [name, width, height] of [["a phone", 390, 844], ["a tablet", 834, 1194]]) {
+  test(`under a finger on ${name}: a choice ticked in More closes it, and the tap reaches nothing beneath`, { timeout: 300_000 }, async (t) => {
+    const app = await appOn(t, { PILL_HUB_FEATURES: FLAG }, { quiet: true, width, height, hover: false });
+    try {
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] });
+      // On, so that More offers Don't auto settle too; a year, so nothing is settled under the test.
+      cmd(app.hub, "workspace.set_auto_settle", { after_ms: 365 * 86_400_000 });
+      const { id } = await ownThread(app, "Payout checks, read by touch");
+      await say(app, id, LONG("The replay"));
+      await app.until(drawn("Line 40 of The replay"), 15_000);
+      const DONT = `[...document.querySelectorAll('.upop .mi')].find((i) => i.textContent.trim() === 'Don\u2019t auto settle')`;
+      await app.run(`(() => { window.__clicks = []; document.addEventListener('click', (e) => window.__clicks.push(e.target.closest('.upop .mi, .thh [aria-label="More"]')?.textContent.trim() ?? e.target.outerHTML.slice(0, 120)), true); return true; })()`);
+      /** A finger's tap on the middle of `what`, once it stands still with nothing over it. */
+      const tap = async (what) => {
+        const at = await app.until(`(() => { const e = ${what}; if (!e || (e.closest('.upop') ?? e).getAnimations().some((a) => a.playState === 'running')) return null; const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; return e.contains(document.elementFromPoint(x, y)) ? { x, y } : null; })()`, 10_000);
+        await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...at, id: 1 }] });
+        await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const kept = {
+        "Answers only": () => rows(app.hub, "member").some((m) => m.ui_prefs?.answers_only === true),
+        "Don\u2019t auto settle": () => row(app, id)?.no_auto_settle === true,
+      };
+      for (const [label, item] of [["Answers only", ANSWERS], ["Don\u2019t auto settle", DONT]]) {
+        for (const on of [true, false]) {
+          step(`${name}: ${label}, ${on ? "ticked" : "unticked"} by a tap`);
+          await tap(MORE);
+          await app.until(`${item}?.getAttribute('aria-checked') === '${!on}'`, 10_000);
+          const hash = await app.run(`(window.__clicks.length = 0, location.hash)`);
+          await tap(item);
+          await shutByChoice(app);
+          await eventually(() => kept[label]() === on, `${label} ${on ? "kept" : "let go"} by the hub`);
+          // Long enough for a late click to land on what the menu lay over.
+          await sleep(500);
+          assert.deepEqual(await app.run(`window.__clicks`), [label], "one click, the item's own");
+          assert.equal(await app.run(`location.hash`), hash, "nothing beneath it was opened");
+          await shutByChoice(app);
+          assert.equal(await app.run(`!!document.activeElement?.matches('input, textarea, [contenteditable]')`), false, "no field takes the focus, so no keyboard comes up");
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+}
 
 test("on a phone: the docked question never stops a swipe, and the head is as tall at work as at rest", { timeout: 300_000 }, async (t) => {
   const app = await appOn(t, {}, { quiet: true, width: 390, height: 844, hover: false });

@@ -58,3 +58,9 @@ In a clean cloud sandbox (2026-12-19), with no Pill guard in the way, `MLFLOW_TR
   - Standard adds `artifacts download` (writes to disk), `experiments csv -o`, `experiments create|rename`, `runs create|link-traces`, `artifacts log-artifact|log-artifacts`, `traces set-tag|log-feedback|log-expectation|update-assessment`.
   - Admin (unlisted) also runs deletes, restores, `experiments update` and `experiments create -l`. Agents are told to ask the member first; that is an instruction to them, not a gate.
 - `permissions.network`: none of MLflow's own; the member's tracking server is theirs to name.
+
+## Working folder (`runtime.run_folder`: `thread_or_profile`)
+
+With no tracking server set, MLflow keeps its store (`mlflow.db`, `mlruns/`) where it starts. That was an empty folder deleted with each run: `experiments create` exited 0 and the experiment was gone. It now starts in the thread's folder on the thread's own machine, as the field's hint has always said. A call from elsewhere starts in `work/` in the profile's folder, which its sandbox may write already, so its store is kept too. The two are never one: a run on this machine, which is not confined, does not open a store a confined one wrote (its `artifact_location` could name any folder).
+
+Traced on 2026-12-26, 3.18.2: `experiments create` and `experiments search` opened `mlflow.db` and its journal there, and looked for `mlruns`. Python never imports from that folder (`PYTHONSAFEPATH=1`), and `--env-file` stays refused.

@@ -4361,7 +4361,9 @@ fn on_disk(path: &std::path::Path) -> Option<(u64, u64)> {
 /// `pill` is not Pill's data), the hub's data named by `PILL_HUB_DATA`
 /// (never a folder the system shares with everything: the temporary one,
 /// the home folder, the whole machine), and the system's own places for it
-/// (`/var/lib/pill-hub`, `/var/lib/pill`) where they are.
+/// (`/var/lib/pill-hub`, `/var/lib/pill`) where they are. And the folders
+/// integrations' short temporary ones are in ([`crate::integrations::short_parents`]),
+/// made yet or not: whoever made one first would choose what is in it.
 pub(crate) fn pill_data_roots(data: &std::path::Path, written: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     let mut add = |path: std::path::PathBuf| {
@@ -4406,6 +4408,7 @@ pub(crate) fn pill_data_roots(data: &std::path::Path, written: &std::path::Path)
     if let Some(user_hub) = install_user_hub().filter(|hub| hub.exists()) {
         add(user_hub);
     }
+    crate::integrations::short_parents().into_iter().for_each(&mut add);
     roots
 }
 

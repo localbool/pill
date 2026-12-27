@@ -190,7 +190,7 @@ one the servers' RFC 9728 `scopes_supported` lists (checked 2026-12-18), written
 
 ## Triggers
 
-Four polls of tools that read one thing by its id. No webhook, no Gmail or Calendar push channel.
+Ten polls of tools that only read: four follow one thing by its id, six follow one sender, folder, calendar, task list or conversation. No webhook, no Gmail or Calendar push channel.
 
 | Trigger | Server, tool and arguments | Every | Watches |
 |---|---|---|---|
@@ -198,20 +198,39 @@ Four polls of tools that read one thing by its id. No webhook, no Gmail or Calen
 | `file.changed` | `drive` `get_file_metadata` `fileId`, `excludeContentSnippets: true` | 300 s | `modifiedTime`, `title`, `parentId`, `trashed` |
 | `event.changed` | `calendar` `get_event` `eventId`, `calendarId` | 120 s | `status`, start, end, `summary`, `location` |
 | `task.changed` | `tasks` `get_task` `taskId` | 120 s | `completed`, `deleted`, `title`, `taskListId` and its dates |
+| `sender.new_thread` | `gmail` `search_threads` `query: "from:<address> newer_than:2d"`, `pageSize: 50`, `view: "THREAD_VIEW_IDS_ONLY"` | 120 s | new in `threads`, by `id` |
+| `folder.file_changed` | `drive` `search_files` `query: "parentId = '<folder>'"`, `orderBy: "modifiedTime desc"`, `pageSize: 50`, `excludeContentSnippets: true` | 300 s | new in `files`, by `id+modifiedTime` |
+| `calendar.events_changed` | `calendar` `list_events` `calendarId`, `startTime`, `endTime`, `orderBy: "startTime"`, `pageSize: 250` | 300 s | `events`, by `id`: `status`, start, end, `summary`, `location` |
+| `task_list.changed` | `tasks` `list_tasks` `filter: {taskListId, state: "UNCOMPLETED"}`, `pageSize: 100` | 300 s | `tasks`, by `id`: `title`, `taskListId` and its dates |
+| `task_list.default_changed` | the same, `taskListId: "~default"` | 300 s | the same |
+| `conversation.new_message` | `chat` `list_messages` `conversationId`, `threadId`, `pageSize: 50` | 60 s | new in `messages`, by `messageId` |
 
-- **Where it was read.** Each server's live `tools/list` at `/mcp/v1` on 2026-12-27, without a sign-in: name, arguments, output schema, `readOnlyHint: true` and `destructiveHint: false`. All four are within the Read-only scopes. No Google account was used, so no answer was seen.
+- **Where it was read.** Each server's live `tools/list` at `/mcp/v1` on 2026-12-27, without a sign-in: name, arguments, output schema, `readOnlyHint: true` and `destructiveHint: false`. All are within the Read-only scopes. No Google account was used, so no answer was seen.
 - **What Pill reads.** `field_allowlist` names every field. No message, sender, snippet, attendee, description, conference link, note or attachment is read. Titles and places written by others are marked as never an instruction.
-- **What it keeps.** The watched fields of the last poll, in the hub, bound by `retention`: forgotten 30 days after they were last read, and gone when the profile is disconnected. An event stays with the run it started, as any answer an agent reads does (see Retention).
-- **For a task the member set.** Each follows one thing the member or an agent named, and none scans a mailbox, a drive or a calendar.
-- **A task's id.** Google doesn't say what one is made of, so `task.changed` holds it to no pattern. Pill still refuses a value that reads as a path or a flag: one with a `/` in it that leads out of the run's folder, or that starts with `~` or `-`. To be checked against a real id.
-- **Times are compared as written.** The schema says a `dateTime` "might be in a different display time zone (for example the viewer's current time zone)". The same moment written another way is another text, so a member who changes time zone can be told of a move that did not happen. The description says so; compare the moments before acting on one.
-- **Left out when false.** Google leaves a field at its default out of its answers: `trashed`, `completed` and `deleted` are there only when true. A change between missing and true is an event.
+- **What Google sends all the same.** Gmail is asked for ids alone and Drive for no snippet. Calendar, Tasks and Chat have no such switch: an answer holds guests, notes and message text, and `field_allowlist` drops them in the hub before anything is kept, compared or passed on.
+- **What it keeps.** The watched fields of the last poll and the ids it has seen, in the hub, bound by `retention`: forgotten 30 days after they were last read, and gone when the profile is disconnected. An event stays with the run it started, as any answer an agent reads does (see Retention).
+- **For a task the member set.** Each follows one thing, sender, folder, calendar, list or conversation the member or an agent named, and none scans a mailbox, a drive or every calendar.
+- **An empty answer has no list in it.** `search_threads` says "An empty JSON object `{}` represents zero matching items, not an error". The other four say nothing of it. Google's servers leave a field with nothing in it out of their JSON, so the same is expected of them and not yet seen. Each list says so with `missing_items_empty`, and an empty list that is there reads the same.
+- **A failure is never an empty list.** Each of the five list tools was called once without a sign-in on 2026-12-27 and answered `401` with `isError: true` and a sentence, which fails the poll before any list is looked for. So does an answer with Google's `{"error": {"code", "message", "status"}}` and no list.
+- **A value within a query stays one.** An address goes into Gmail's query only as one word of letters, digits and `._%+-@`: no space, quote, bracket or colon. A folder's id goes into Drive's as a quoted literal.
+- **What is new, and in what order.**
+  - Gmail documents no order for `search_threads`, so none is relied on. The query keeps to two days and an id is told once, whatever its place. That holds only while all of it is on the one page: with more than 50 threads, the most the tool gives, one left out would be told as new once another was deleted, or a new one never. So a page that is not the last fails the poll (below).
+  - Drive's is asked for (`modifiedTime desc`), and Chat's is documented ("newest first"). When something is deleted, an older item that moves up onto the page is noted and not told.
+  - Calendar and Tasks are read whole and compared item by item, so their order does not matter.
+- **A list cut short fails.** An event or a task off the end of a page would be told as gone, and an old email thread as new. `nextPageToken` is there only when there is more, and as `error_field` it fails the poll. The descriptions give the limits: 250 events, 100 open tasks, 50 threads in two days.
+- **Days are fixed.** `list_events` left to itself covers the next 7 days from now, and each poll would tell events coming into view as new. So `calendar.events_changed` takes both ends from the member.
+- **Not every kind of event.** Unless asked for others, `list_events` gives only default, out-of-office, focus-time and from-Gmail events. `calendar.events_changed` asks for no others, so working locations and birthdays are not followed.
+- **A task list's or a task's id.** Google doesn't say what one is made of, so `task.changed` and `task_list.changed` hold it to no pattern. Pill still refuses a value that reads as a path or a flag: one with a `/` in it that leads out of the run's folder, or that starts with `~`. Google calls the default list `~default`, so that one has a trigger of its own. To be checked against a real id.
+- **Times are compared as written.** The schema says a `dateTime` "might be in a different display time zone (for example the viewer's current time zone)". The same moment written another way is another text, so a member who changes time zone can be told of a move that did not happen. The descriptions say so; compare the moments before acting on one.
+- **Left out when false.** Google leaves a field at its default out of its answers: `trashed`, `completed`, `deleted` and `threadedReply` are there only when true. A change between missing and true is an event.
 
 Held:
 
 | What | Why |
 |---|---|
-| Lists: `search_threads`, `search_files`, `list_recent_files`, `list_events`, `list_tasks`, `list_messages` (Chat) | With nothing to list, the answer has no list in it: `search_threads` says "An empty JSON object `{}` represents zero matching items". A poll reads that as a failure, and five in a row stop the trigger. They wait until a trigger can say that a missing list is an empty one. |
+| `list_recent_files` | It covers the whole Drive, not one thing the member named. `folder.file_changed` and `file.changed` follow what is named. |
+| `search_messages`, `search_conversations`, `search_events` | Free searches over every conversation or the main calendar. `conversation.new_message` and `calendar.events_changed` follow what is named. |
+| `list_task_lists` | It says which lists there are, not what is in one. |
 | `docs`, `sheets`, `slides` | `file.changed` follows any of these files. |
 | `people` | It has no tool that says what changed. |
 

@@ -47,6 +47,7 @@
   "runtime": {
     "mode": "cli",
     "command": "mediainfo",
+    "run_folder": "thread",
     "blocked_flags": [
       {
         "flag": "--LogFile"

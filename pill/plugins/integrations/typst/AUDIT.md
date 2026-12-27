@@ -62,3 +62,7 @@ Run in a clean cloud sandbox on a `git archive` of the commit that carries this 
 - JSON Schema (python-jsonschema 4.23.0, Draft 2020-12): 0 errors against the branch schema and against the revised schema at `288b34b56`.
 - `IntegrationManifest::from_json` + `check(None, allow_built_in = true)` (`pill-plugin` crate): pass.
 - Runner `check_blocked_subcommands`: each of the 3 blocked entries refuses a matching call (also after a flag), and a normal call runs.
+
+## Working folder (`runtime.run_folder`: `thread`)
+
+A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `typst compile p.typ q.pdf` opened `p.typ` and `q.pdf`, nothing else there.

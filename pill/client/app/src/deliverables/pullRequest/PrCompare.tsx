@@ -8,7 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import { DiffFigure, Disc, Faces, Ribbon, Ring, StatePill, TONE_HUE, Tally, type Mark } from "./prParts";
 import { addedToken, prDeltas, removedToken, shortSha, type PrDelta, type PullRequestSnapshotV1 } from "./prTypes";
-import { checkTallies, mergeWords, peopleHues, peopleOn, prTone, sizeTallies, type PrTone } from "./prVisual";
+import { checkTallies, gateWord, mergeHeld, mergeWords, peopleHues, peopleOn, prTone, reviewSides, sizeTallies, type PrTone } from "./prVisual";
 
 type Side = "before" | "after";
 interface Sides {
@@ -18,6 +18,8 @@ interface Sides {
 
 /** What stands between a small capsule's halves. */
 const MARK: Readonly<Record<PrTone, Mark>> = { ready: "check", merged: "merge", blocked: "bar", waiting: "clock", closed: "x", open: "up", draft: "bar" };
+/** The most faces a side has room for; past it, two and how many more. */
+const FACES = 3;
 const lines = (s: PullRequestSnapshotV1) => s.additions + s.deletions;
 
 /** A small capsule: the card's own two halves without their words, apart, touching or sealed. */
@@ -39,9 +41,11 @@ function Drawn(props: Sides & { d: PrDelta; side: Side; hues: ReadonlyMap<string
   const longest = () => Math.max(1, lines(props.before), lines(props.after));
   /** What the Merge tile says of this side, drawn and read alike. */
   const merges = () => mergeWords(props.before, props.after, props.d)[props.side];
+  /** The gate's own word where both sides' say the same: the forge's words then stand under it. */
+  const held = () => mergeHeld(props.before, props.after);
   return (
     <span class="fpr-side" data-side={props.side}>
-      <span class="u-sr">{props.d.key === "mergeable" ? merges() : props.d[props.side].join(", ")}</span>
+      <span class="u-sr">{props.d.key === "mergeable" ? [held(), merges()].filter(Boolean).join(", ") : props.d[props.side].join(", ")}</span>
       <span class="fpr-side-g" aria-hidden="true">
         <Switch>
           <Match when={props.d.key === "state"}>
@@ -66,13 +70,17 @@ function Drawn(props: Sides & { d: PrDelta; side: Side; hues: ReadonlyMap<string
             <Ring checks={s().checks} size={72} />
           </Match>
           <Match when={props.d.key === "reviews"}>
-            <Faces reviews={s().reviews} hues={props.hues} size={32} most={3} />
+            <Faces reviews={reviewSides(props.before.reviews, props.after.reviews, FACES)[props.side]} hues={props.hues} size={32} most={FACES} />
           </Match>
           <Match when={props.d.key === "mergeable"}>
             <span class="fpr-stack fpr-mid">
               <Halves s={s()} />
-              <span class="fpr-gate" data-hue={TONE_HUE[prTone(s())]}>
-                {merges()}
+              <span class="fpr-gate-w">
+                <Show when={held()}>{(w) => <span class="fpr-gate" data-hue={TONE_HUE[prTone(s())]}>{w()}</span>}</Show>
+                {/* A word that is not the gate's own is never in the gate's colour. */}
+                <span class="fpr-gate" data-hue={!held() && gateWord(s()) ? TONE_HUE[prTone(s())] : "rest"} data-forge={held() ? "true" : undefined}>
+                  {merges()}
+                </span>
               </span>
             </span>
           </Match>

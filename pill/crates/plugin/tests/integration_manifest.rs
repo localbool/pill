@@ -7770,9 +7770,20 @@ fn shopify_reads_one_store_per_profile_and_never_upgrades_itself() {
         assert!(!blocked(shopify, words), "{words:?} should run");
     }
 
-    // No trigger: `store execute --json` prints one {data, extensions}
-    // envelope, not events, and a cursor would sit inside a search string.
-    assert!(shopify.triggers.is_empty());
+    // Its triggers ask one fixed query for the newest page: nothing is filled
+    // into it or its variables, so no cursor sits inside a search string, and
+    // nothing of who bought is asked for.
+    assert_eq!(shopify.triggers.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["orders.created", "orders.updated"]);
+    for trigger in &shopify.triggers {
+        let words: Vec<&str> = trigger.command_args.iter().map(String::as_str).collect();
+        let ["store", "execute", "--json", "--no-input", "--query", query, "--variables", "{json:variables}"] = words[..] else { panic!("{}: {words:?}", trigger.id) };
+        assert!(query.starts_with("query ") && !query.contains("mutation"), "{}: {query}", trigger.id);
+        for never in ["{cursor", "{param:", "{quoted:", "{sql:", "query:", "savedSearchId", "customer", "email", "phone", "ddress", "note", "lineItems"] {
+            assert!(!query.contains(never), "{}: {never} in {query}", trigger.id);
+        }
+        assert_eq!(serde_json::to_value(&trigger.json_args).unwrap(), serde_json::json!({ "variables": { "n": 50 } }), "{}", trigger.id);
+        assert!(trigger.params.is_empty() && trigger.cursor_start.is_none() && !trigger.field_allowlist.is_empty(), "{}", trigger.id);
+    }
     // Only the store's own hosts; Shopify's telemetry hosts are left out.
     assert_eq!(shopify.permissions.network, strings(&["*.myshopify.com", "accounts.shopify.com", "*.shopify.com"]));
     assert!(shopify.permissions.network.iter().all(|host| !host.contains("shopifysvc")));
@@ -10313,6 +10324,70 @@ fn jira_and_confluence_are_atlassians_hosted_server() {
         assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none(), "{folder}: no CLI left");
         only_polls_tools(folder, manifest, folder == "jira");
         assert!(runtime.blocked_flags.is_empty() && runtime.blocked_subcommands.is_empty() && runtime.tier_runtime.is_none(), "{folder}: no CLI left");
+    }
+}
+
+/// L7-A P2-3: a seed file never takes the name of a folder the hosting node
+/// keeps in the profile: one list, the node's own (MLflow's `work` in it).
+#[test]
+fn a_seed_file_takes_none_of_the_nodes_own_names() {
+    let seeded = |path: &str| {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["profiles", "seed_files"], json!([{ "path": path, "content": "x" }]));
+        parse(raw).check(None, false)
+    };
+    assert_eq!(seeded("settings.toml"), Ok(()));
+    assert!(pill_proto::integrations_exec::PROFILE_OWN_NAMES.contains(&pill_proto::integrations_exec::PROFILE_RUN_FOLDER));
+    for own in pill_proto::integrations_exec::PROFILE_OWN_NAMES {
+        says(&seeded(own).unwrap_err(), "it is one of the profile's own files or folders");
+    }
+}
+
+/// Fix Wave L7-A: `runtime.run_folder` is an audited built-in CLI's alone,
+/// never a custom plugin's, an MCP server's or a remote one's; left out, it
+/// stays out. The built-ins that say it are the ones traced, each with what
+/// was found in its AUDIT.md.
+#[test]
+fn a_run_folder_is_an_audited_built_in_clis_alone() {
+    use integ::{RunFolderRule, RUN_FOLDER_BUILT_IN_ONLY};
+    let with = |tier: &str, built_in: bool, rule: Value| {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["tier"], json!(tier));
+        if built_in {
+            set(&mut raw, &["built_in"], json!(true));
+        }
+        set(&mut raw, &["runtime", "run_folder"], rule);
+        raw
+    };
+    for (word, rule) in [("thread", RunFolderRule::Thread), ("thread_or_profile", RunFolderRule::ThreadOrProfile)] {
+        let on = parse(with("open_source_cli", true, json!(word)));
+        assert_eq!(on.runtime.run_folder, Some(rule));
+        assert_eq!(on.check(None, true), Ok(()));
+        assert_eq!(serde_json::to_value(&on).unwrap()["runtime"]["run_folder"], json!(word));
+        // The same package, read as one Pill does not ship.
+        says(&on.check(None, false).unwrap_err(), RUN_FOLDER_BUILT_IN_ONLY);
+        for (tier, built_in) in [("custom", false), ("custom", true), ("open_source_cli", false)] {
+            says(&parse(with(tier, built_in, json!(word))).check(None, true).unwrap_err(), RUN_FOLDER_BUILT_IN_ONLY);
+        }
+        let mut stdio = with("open_source_cli", true, json!(word));
+        set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+        remove(&mut stdio, &["triggers"]);
+        says(&parse(stdio).check(None, true).unwrap_err(), "runtime.run_folder is for runtime.mode cli alone");
+        let mut remote = remote_manifest();
+        set(&mut remote, &["runtime", "run_folder"], json!(word));
+        says(&wrong(remote), "runtime.run_folder is for a local program");
+    }
+    for bad in [json!("home"), json!("/tmp"), json!(true)] {
+        assert!(IntegrationManifest::from_value(with("open_source_cli", true, bad)).is_err());
+    }
+    assert!(serde_json::to_value(parse(cli_manifest())).unwrap()["runtime"].get("run_folder").is_none(), "left out stays out");
+    let mut opted: Vec<(String, RunFolderRule)> = shipped().into_iter().filter_map(|(folder, manifest)| manifest.runtime.run_folder.map(|rule| (folder, rule))).collect();
+    opted.sort_by(|a, b| a.0.cmp(&b.0));
+    let audited = ["bruno", "ffmpeg", "mediainfo", "mlflow", "pandoc", "pdfcpu", "qpdf", "samtools", "tesseract-ocr", "typst"];
+    assert_eq!(opted, audited.map(|folder| (folder.to_owned(), if folder == "mlflow" { RunFolderRule::ThreadOrProfile } else { RunFolderRule::Thread })));
+    for folder in audited {
+        let audit = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("AUDIT.md")).unwrap();
+        assert!(audit.contains("runtime.run_folder") && audit.contains("Traced on"), "{folder}'s AUDIT.md says what it looks for where it starts");
     }
 }
 

@@ -55,7 +55,7 @@ const VIEWS = [
 const LONG = 600_000;
 /** Each kind of toast the app raises, one at a time; `open` opens its Details. */
 const VARIANTS = [
-  { key: "inline", t: { id: "tt-inline", text: "Dismissed “Ship the toast deck”", icon: "i-ask", duration: LONG, actions: [{ label: "Undo", undo: true }] } },
+  { key: "inline", t: { id: "tt-inline", text: "Dismissed “Ship the toast deck”", icon: "i-check", duration: LONG, actions: [{ label: "Undo", undo: true }] } },
   { key: "compact", t: { id: "tt-compact", text: "Thread ID copied", icon: "i-copy", tone: "ok", duration: LONG } },
   {
     key: "multi",
@@ -63,7 +63,7 @@ const VARIANTS = [
       id: "tt-multi",
       text: "Approved “Deploy the release”",
       subtitle: "Release in Pill",
-      icon: "i-ask",
+      icon: "i-check",
       duration: LONG,
       actions: [
         { label: "Open thread", primary: true, phoneLabel: "Thread" },
@@ -93,7 +93,7 @@ const VARIANTS = [
       id: "tt-batch",
       text: "Approved 3 asks",
       subtitle: "Deploy and 2 more",
-      icon: "i-ask",
+      icon: "i-check",
       duration: LONG,
       actions: [{ label: "Undo all", undo: true }],
       details: { items: ["Deploy", "DNS", "Digest"].map((label) => ({ label, actions: [{ label: "Thread", primary: true }, { label: "View" }] })) },
@@ -321,7 +321,7 @@ const ASK_VIEWS = [
 ];
 /** What the app raises over an open ask: an answer's toast with its actions, and two that go with none. */
 const OVER_ASK = [
-  ["answered", { id: "tt-answered", text: "Chose “Approve and merge”", subtitle: "Release in Pill", icon: "i-ask", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }] }],
+  ["answered", { id: "tt-answered", text: "Chose “Approve and merge”", subtitle: "Release in Pill", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }] }],
   ["refused", { id: "tt-refused", text: "Couldn't send your answer: the ask was answered elsewhere", tone: "fault", icon: "i-fault", duration: LONG }],
   ["compact", { id: "tt-copied", text: "Thread ID copied", tone: "ok", icon: "i-copy", duration: LONG }],
 ];
@@ -459,7 +459,7 @@ const ROW = `(() => { ${R}
   return { ask: v?.dataset.ask ?? null, card: card ? R(card) : null, at, outs: outs.map((e) => String(e.className)), pane: v ? R(v).w : null };
 })()`;
 /** The toast an answer leaves, held up past its seven seconds, so each press below is made with it there. */
-const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-ask", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
+const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
 for (const { name, width, height, touch = false, safe = 0, clear, leave, stepperUnder = false } of QUEUE_VIEWS) {
   test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${stepperUnder ? "leaves Quick review's controls and Back their presses, the stepper under it" : clear ? "leaves Quick review's controls and the stepper their presses" : "leaves Back and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {

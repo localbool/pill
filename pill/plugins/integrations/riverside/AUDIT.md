@@ -35,10 +35,20 @@ Riverside has no CLI or open-source MCP server; its hosted MCP is the documented
 
 ## Triggers
 
-None yet. The one tool of Riverside's that is documented well enough is refused by its name.
+| Trigger | Call | Every | Watches |
+|---|---|---|---|
+| `upload.status_changed` | `social_get_upload_status` `{uploadId}` | 300 s | `status`, `terminal`, `scheduledAt`, `reasonCode`, `deleted` |
 
-- **Looked at 2026-12-26, signed out:** its public plugin repository (https://github.com/riversidefm/riverside-mcp-public, `2a3fc0a`) names the live tools (`expected-tools.txt`). It says `social_get_upload_status(uploadId)` "only reads" and names each field it returns (`status`, `terminal`, `scheduledAt`, `reasonCode`), so a post could be followed until it is live. Pill refuses a trigger's tool whose name holds a word that changes something, and here "upload" is a noun. For `platform_list_recordings` and `exports_get_export` it sends clients to the signed-in tool list for the arguments or the shape.
-- Once that rule tells the noun from the verb (`writes_by_name` in `crates/plugin/src/integration.rs`, and its twin in `scripts/audit-integrations.mjs`), or a signed-in `tools/list` and one answer of another tool are read, one can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
+- **Where it was read,** 2026-12-26 and 2026-12-27, signed out: Riverside's public plugin repository (https://github.com/riversidefm/riverside-mcp-public, `2a3fc0a`). `skills/social-publishing/references/upload-status.md` says the tool "only reads", takes `uploadId`, and returns `uploadId`, `platform`, `status`, `terminal`, `scheduledAt`, `targetDate`, `externalId`, `reasonCode` and `reason`. A canceled upload "returns `deleted: true` and `deletedAt`", so `deleted` is watched too. No answer has been seen: that needs a sign-in on a paid plan.
+- **Its name.** "upload" is a noun here, and Pill takes it for a verb, so the tool is on the short list of audited names (`AUDITED_READS`), for this integration alone. `social_upload_create`, `social_update_upload` and `social_cancel_upload` are not on it, and are refused. The server's own signed-in listing must still say `readOnlyHint: true`, or nothing is called.
+- **One post, named by its id.** It follows a post the member or an agent named, and lists none.
+- **What it means.** `COMPLETED` alone proves a post is live. `terminal` says whether more is to come: `PENDING` and `SCHEDULED` are not terminal, and nor is a `FAILED` whose connection ran out while it still has a `scheduledAt`. A post that had finished before the first poll changes no more, so the description says to check once after subscribing. A routine goes on polling a post that has ended, so it says to turn it off then.
+- **What Pill reads.** `field_allowlist` names the watched fields, `uploadId`, `platform` and `deletedAt`. `externalId` ("can appear early and is not proof") and `reason` (words) are left out.
+- **An answer of another shape fails.** One with none of the watched fields is never taken for no change. An upload that can't be read answers with an authorization error.
+- **The sign-in lasts 7 days.** After that each poll fails, and five in a row, about 20 minutes at this pace, can turn a routine off before the member has reconnected. It then has to be turned on again too. The description says so.
+- **To be checked signed in:** the `uploadId`'s own form (it is held to letters, digits, `-` and `_`) and that the answer is those fields themselves, not within another.
+
+Held until a signed-in `tools/list` and one answer have been read: `platform_list_recordings` and `exports_get_export`, for whose arguments or shape the repository sends clients to the tool list, and `social_list_uploads`.
 
 ## Known gaps
 

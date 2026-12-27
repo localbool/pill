@@ -548,7 +548,7 @@ keeps the defaults.
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
   `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
-  `output_redaction`, `allow_read_only_stdin`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
+  `output_redaction`, `allow_read_only_stdin`, `run_folder`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs
@@ -611,6 +611,27 @@ keeps the defaults.
   subcommands read their input as data (Betterleaks' `stdin` and
   `redact` scan or scrub it); `true` needs `capability_tiers` to offer
   `read_only` when it names levels. Never on a `stdio_mcp` or `remote_mcp`.
+- `run_folder` (a `cli` only, and only an audited built-in Pill ships):
+  where an agent's run starts. Left out, it starts in an empty folder made
+  for it alone and removed as it ends, so a relative file is not found and
+  one the tool makes there is lost: an example that names a file needs its
+  full path. `thread` starts it in the calling thread's own folder on the
+  thread's own machine, or in the one inside it the call names
+  (`integration_exec`'s `folder`): for a tool that works on the files beside
+  it (Bruno runs only at a collection's root). `thread_or_profile` also
+  starts a call from another machine or a sandbox in a folder the profile
+  keeps from one such call to the next, for a tool whose own store is where
+  it starts (MLflow's `mlflow.db`). A program reads what it finds where it
+  starts, so name it only where AUDIT.md shows the tool runs nothing and
+  sends nothing on such a file's word. The one exception is a tool whose
+  whole work is to do what those files say: Bruno sends the requests of the
+  collection it is started in (their scripts stay in its safe sandbox), and
+  its AUDIT.md says so. The node follows the folder's links
+  and refuses one that leads out of the thread's own, or into the folder
+  Pill keeps integrations in. A thread that may write no files, and a
+  Windows machine, start it in an empty folder as ever. It needs a node
+  that says `integration_run_folder`; to an older one the run is sent
+  without a folder, and a call that names one is told to update it.
 - `proxy_max_tier`: the highest level a call from another machine or a
   sandbox runs at, whatever its grant (`read_only`, `standard` or `admin`).
   The hub holds the grant down to it before it reads `tier_subcommands`,

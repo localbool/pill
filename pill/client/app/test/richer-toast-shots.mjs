@@ -38,7 +38,7 @@ const STATES = [
       id: "shot",
       text: "Approved “Deploy Redpill 18”",
       subtitle: "Release Train in Pill",
-      icon: "i-ask",
+      icon: "i-check",
       duration: LONG,
       actions: [
         { label: "Open thread", phoneLabel: "Thread", primary: true },
@@ -68,7 +68,7 @@ const STATES = [
       id: "shot",
       text: "Approved 4 asks",
       subtitle: "Deploy Redpill 18 and 3 more",
-      icon: "i-ask",
+      icon: "i-check",
       duration: LONG,
       actions: [{ label: "Undo all", undo: true }],
       openDetails: true,

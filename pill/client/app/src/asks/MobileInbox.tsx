@@ -102,6 +102,8 @@ export interface MobileInboxProps {
   noticesLoaded: boolean;
   /** The last ask that waited here has just gone by the member's hand: All clear is said (`cleared.ts`). */
   clear: boolean;
+  /** Told the tab shown, as it is drawn and as it changes. */
+  onTab?: (tab: InboxTab) => void;
   /** The list's element, for the tick's 400ms guard (rows measured as they move). */
   listRef?: (el: HTMLDivElement) => void;
 }
@@ -146,6 +148,9 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
     chooseTab(props.where, t);
     setTab(t);
   };
+  createEffect(tab, (t) => {
+    props.onTab?.(t);
+  });
   const tabs: InboxTab[] = ["asks", "notices"];
   const tabEls: Partial<Record<InboxTab, HTMLButtonElement>> = {};
   // Arrow keys move along the tabs, and Home and End to their ends, as a tab list's do (`tabKeyStep`, History's too).

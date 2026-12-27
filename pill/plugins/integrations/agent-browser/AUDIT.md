@@ -51,10 +51,9 @@ using `BROWSER_USE_API_KEY`.
 
 ## Residual risks
 
-- `multi_profile: false`: browser state and sockets live in the tool's own
-  folders; keeping two profiles apart needs the host to set
-  `AGENT_BROWSER_SOCKET_DIR`/`AGENT_BROWSER_PROFILE` per profile, which the
-  contract cannot yet express.
+- `multi_profile: false`: the node keeps each profile's sockets apart
+  (`AGENT_BROWSER_SOCKET_DIR`, below); on macOS its downloaded browsers and
+  saved states still live in the person's `~/.agent-browser`.
 - `eval` runs JavaScript inside the page (the browser's sandbox, not the
   node); it is part of the tool's purpose and left available.
 
@@ -66,3 +65,13 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `-d` under `install`
 
 v0.45.0 `cli/src/main.rs` reads `a == "--with-deps" || a == "-d"` for `install`, so both spellings are blocked under `install`.
+
+## Sockets and temporary files (2026-12-26)
+
+Each profile has one short private folder (`/var/tmp/pill-<uid>/<hash>`, `0700`) for its temporary files and, in `AGENT_BROWSER_SOCKET_DIR`, its service's sockets. The profile's own folder is too deep for either: Chrome's `SingletonSocket` went past the 107 bytes a Unix socket's path holds on Linux (`Socket path too long`). On macOS the sockets were in the person's `~/.agent-browser`, which a call from elsewhere may not touch (`File exists (os error 17)`).
+
+A call from elsewhere has a folder of its own, never the one this machine's runs use: their browser is not confined, and whoever reaches its socket drives it.
+
+Chrome's own profile, cookies in it, is in that temporary folder. It is part of Pill's own data as the profile's folder is: agents' file tools, readers and probes are refused all of `/var/tmp/pill-<uid>`.
+
+**A call from another machine or a sandbox still opens no browser**, on macOS or Linux, by design. Checked on macOS with 0.45.0 under the call's Seatbelt rules: past the socket folder, its service may open no Unix socket (`network-bind`), and past that no program but `agent-browser` itself may run (`Failed to launch Chrome ... Operation not permitted`). On Linux the seccomp filter allows no `AF_UNIX` socket. `permissions.network` names `*.browser-use.com` alone besides. Such a call is told so. Opening it up would let a sandbox drive an unconfined browser on the member's machine (`file://`, its local network), which is the owner's to decide.

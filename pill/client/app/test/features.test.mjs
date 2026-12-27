@@ -648,6 +648,12 @@ test("Answers only: its item in More, the member's choice and the folding each w
   assert.match(thread, /const wantsAnswers = createMemo\(\(\) => offersAnswers\(\) && resolveMemberUiPrefs\(mine\(\) \?\? null\)\.answersOnly\);/);
   assert.match(thread, /<Show when=\{offersAnswers\(\)\}>\s*<MenuCheckboxItem [^>]*value="answers"/);
   assert.equal(thread.match(/value="answers"/g)?.length, 1);
+  // A choice closes the menu: a checkbox item stays open unless told, over the thread on a phone with no Escape to press.
+  for (const [file, items] of [["thread/Thread.tsx", ["answers", "no-auto-settle"]], ["shell/settle.tsx", ["no-auto-settle"]]]) {
+    const ticks = source(file).match(/<MenuCheckboxItem [^>]*/g) ?? [];
+    assert.deepEqual(ticks.map((x) => x.match(/value="([^"]+)"/)?.[1]), items, file);
+    for (const x of ticks) assert.match(x, / closeOnSelect /, `${file}: ${x}`);
+  }
   // Kept for every device by the hub, never on this one alone.
   assert.match(thread, /send\("member\.set_ui_prefs", \{ answers_only: on \}\)/);
   assert.doesNotMatch(thread + source("thread/reading.ts"), /pill\.thread\.answers/);

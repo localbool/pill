@@ -131,7 +131,7 @@ enum Rule {
     Paint,
     Cap,
     Join,
-    FillRule,
+    Winding,
     Points,
     Path,
     Transform,
@@ -150,7 +150,7 @@ fn present(name: &str) -> Option<Rule> {
         "stroke-width" | "stroke-miterlimit" | "opacity" | "fill-opacity" | "stroke-opacity" => Rule::Number,
         "stroke-linecap" => Rule::Cap,
         "stroke-linejoin" => Rule::Join,
-        "fill-rule" | "clip-rule" => Rule::FillRule,
+        "fill-rule" | "clip-rule" => Rule::Winding,
         _ => return None,
     })
 }
@@ -293,7 +293,7 @@ fn held(rule: Rule, value: &str) -> Option<String> {
         Rule::Paint => paint(value),
         Rule::Cap => only(matches!(value, "butt" | "round" | "square")),
         Rule::Join => only(matches!(value, "miter" | "round" | "bevel")),
-        Rule::FillRule => only(matches!(value, "nonzero" | "evenodd")),
+        Rule::Winding => only(matches!(value, "nonzero" | "evenodd")),
         Rule::Points => only(drawn("eE")),
         Rule::Path => only(drawn("eEMmLlHhVvCcSsQqTtAaZz")),
         Rule::Transform => only(is_transform(value)),

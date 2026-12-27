@@ -43,6 +43,7 @@
   "runtime": {
     "mode": "cli",
     "command": "tesseract",
+    "run_folder": "thread",
     "blocked_arg_substrings": [
       "://"
     ],

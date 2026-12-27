@@ -3,7 +3,7 @@
 // plan's actions into the kit's buttons (`kit/Toast.tsx`), and test/asks-v2-focus.test.mjs drives it as data.
 //
 // One ask answered: what was done to it in the title (`Approved “Deploy”`, `Chose “Weekly”`, `Saved secret “KEY”`),
-// where it lives under it (`<Thread> in <Project>`), then Open thread (`Thread` on a crowded phone), a quiet View,
+// never the verb twice (`Approve the brief` is `Approved “the brief”`, `did`), where it lives under it (`<Thread> in <Project>`), then Open thread (`Thread` on a crowded phone), a quiet View,
 // and Undo at the right. Already in that thread: no Open thread, View takes the left. Part of a multi-part ask: the
 // arc of how much is answered, `done/total` and the checklist of its parts, Continue and Undo. Several at once:
 // `Approved N asks`, `<First> and N-1 more`, Undo all and Details with each ask's Thread and View. A failure is a
@@ -107,21 +107,44 @@ export function recallableTaken<T extends { ask: string }>(taken: readonly T[], 
   return taken.filter((x) => !out.has(x.ask));
 }
 
+// The verb a title may open with that its toast has just said, whole words alone (never `Approver`, nor `Confirm-only`).
+const APPROVE = /^(?:approve|confirm)(?![\p{L}\p{N}_])/iu;
+const DECLINE = /^decline(?![\p{L}\p{N}_])/iu;
+// `Sign off on` whole, but not the `on` of `on-call`; `Sign-off` only as a label (`Sign-off: Notes`), never the noun
+// in `Sign-off checklist`.
+const SIGN_OFF = /^(?:sign off(?: on(?!-?[\p{L}\p{N}_]))?(?![\p{L}\p{N}_])|sign-off(?=\s*(?:[:—–]|-+\s|[\p{P}\s]*$)))/iu;
+/** What sets a title's verb apart as a label: a colon, a dash, or a hyphen with a space after it. */
+const LABEL = /^\s*(?:[:—–]|-+(?=\s))\s*/u;
+/** Words that go on from the verb (`Approve and merge`, `Confirm whether …`): without it, what is left is a fragment. */
+const GOES_ON = /^(?:[&/,]|(?:and|or|then|if|whether|that|to|before|after|when|with|without)(?![\w-]))/i;
+
+/** `Approved “<title>”`, less a leading `verb` that says the same again; `Approved` alone when the title says no more. */
+function did(done: string, verb: RegExp, title: string): string {
+  const said = verb.exec(title.trim())?.[0];
+  if (!said) return `${done} ${q(title)}`;
+  const rest = title.trim().slice(said.length);
+  if (!/[^\p{P}\s]/u.test(rest)) return done;
+  const label = LABEL.exec(rest)?.[0];
+  if (label) return `${done} ${q(rest.slice(label.length))}`;
+  const object = rest.trimStart();
+  return `${done} ${q(object === rest || GOES_ON.test(object) ? title : object)}`;
+}
+
 /** What an answer says in its toast: what was done to the one ask, or how many and whether all were approvals. */
 export function toastText(about: About[]): string {
   if (about.length === 1) {
     const a = about[0]!;
     switch (a.kind) {
       case "approval":
-        return `${a.approve ? "Approved" : "Declined"} ${q(a.title)}`;
+        return a.approve ? did("Approved", APPROVE, a.title) : did("Declined", DECLINE, a.title);
       case "choice":
         if (a.choiceLabel) return `Chose ${q(a.choiceLabel)}`;
         break;
       case "draft":
         if (a.approve) return a.recipient ? `Sending draft to ${a.recipient}` : `Sending ${q(a.title)}`;
-        return `Declined ${q(a.title)}`;
+        return did("Declined", DECLINE, a.title);
       case "signoff":
-        if (a.approve) return `Signed off ${q(a.title)}`;
+        if (a.approve) return did("Signed off", SIGN_OFF, a.title);
         break;
       case "notes":
         if (a.noteCount) return `Sent ${plural(a.noteCount, "note")} on ${q(a.title)}`;
@@ -135,7 +158,7 @@ export function toastText(about: About[]): string {
       case "partial":
         return a.title;
     }
-    return `${a.approve ? "Approved" : "Answered"} ${q(a.title)}`;
+    return a.approve ? did("Approved", APPROVE, a.title) : `Answered ${q(a.title)}`;
   }
   return `${about.every((a) => a.approve) ? "Approved" : "Answered"} ${plural(about.length, "ask")}`;
 }
@@ -209,20 +232,20 @@ export function planAskToast(t: ToastData, here: Here): Plan {
       text: one ? `Dismissed ${q(one.title)}` : t.text,
       subtitle: one ? whereOf(one) : undefined,
       tone: "neutral",
-      icon: "i-ask",
+      icon: "i-check",
       actions: one ? goActs(one, here) : [],
     };
   }
 
   // No ask named (an older caller): the words it gave, with Undo when there is something to take back.
-  if (!about.length) return { text: t.text, tone: "neutral", icon: "i-ask", actions: t.taken ? [undoAct()] : [] };
+  if (!about.length) return { text: t.text, tone: "neutral", icon: "i-check", actions: t.taken ? [undoAct()] : [] };
 
   if (about.length > 1) {
     return {
       text: toastText(about),
       subtitle: subtitleOf(about),
       tone: "neutral",
-      icon: "i-ask",
+      icon: "i-check",
       // Undo all when any answer in it can be taken back; it takes back those alone (`recallableTaken`), never a message
       // already out.
       actions: t.taken && about.some((a) => a.recallable !== false) ? [undoAct("Undo all")] : [],
@@ -249,7 +272,7 @@ export function planAskToast(t: ToastData, here: Here): Plan {
 function iconOf(a: About): string {
   if (a.kind === "files") return "i-up";
   if (a.kind === "secret") return "i-key";
-  return "i-ask";
+  return "i-check";
 }
 
 // ---- Reading an ask as its toast tells it ---------------------------------------------------------------------------

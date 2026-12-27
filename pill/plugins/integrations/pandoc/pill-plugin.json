@@ -42,6 +42,7 @@
   "runtime": {
     "mode": "cli",
     "command": "pandoc",
+    "run_folder": "thread",
     "args": ["--RTS", "--pdf-engine=pdflatex"],
     "blocked_subcommands": [["server"], ["lua"]],
     "blocked_flags": [

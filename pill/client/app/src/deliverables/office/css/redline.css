@@ -75,7 +75,7 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 .dlv-docs-head:has(>.dlv-rl-bar)>.dlv-docs-menubar{flex:1 1 0}
 .dlv-docs-head:has(>.dlv-rl-bar)>.dlv-office-tools{flex:0 0 100%;min-width:0}
 .dlv .dlv-rl-bar{--u-step:transparent;--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control));flex:none;display:flex;align-items:center;padding:2px 8px 0}
-html[data-mode="paper"] .dlv .dlv-rl-bar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+html[data-mode="paper"] .dlv .dlv-rl-bar{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-rl-bar>.dlv-rl-tools{gap:4px}
 .dlv-rl-bar .dlv-tool{min-height:28px;gap:6px;padding:0 10px}
 .dlv-rl-bar .dlv-tool:is(.dlv-rl-comment,.dlv-rl-open){padding-inline-start:8px}

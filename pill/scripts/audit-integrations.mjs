@@ -784,7 +784,7 @@ const POLICIES = {
     const scopes = m.auth?.login_args?.[m.auth.login_args.indexOf('--scopes') + 1] ?? '';
     if (!scopes || !scopes.split(',').every((s) => s.startsWith('read_'))) err('Shopify signs in with read_* scopes only');
     for (const host of m.permissions?.network ?? []) if (/shopifysvc\.com$/i.test(host)) err(`Shopify reaches no telemetry host: ${host}`);
-    if ((m.triggers ?? []).length) err('Shopify has no trigger: store execute prints one {data, extensions} envelope, and a cursor would sit inside a search string');
+    for (const t of m.triggers ?? []) for (const why of shopifyTriggerProblems(t)) err(`Shopify trigger ${t.id} ${why}`);
   },
   'dev.pill.quickbooks': (m, err) => {
     // Intuit has one accounting scope, which reads and writes, so the levels
@@ -2424,6 +2424,20 @@ const AUDITED_READS = new Map([
   ['dev.pill.google-analytics', new Set(['run_realtime_report'])],
   ['dev.pill.riverside', new Set(['social_get_upload_status'])],
 ]);
+
+// The two queries a Shopify trigger may ask, word for word, as its AUDIT.md (Triggers) proved them: the newest page, with
+// nothing filled in, no search string and nothing of who bought. A change to either is a change here too.
+const SHOPIFY_QUERIES = ['CREATED_AT', 'UPDATED_AT'].map((key) => `query PillOrders($n: Int!) { orders(first: $n, sortKey: ${key}, reverse: true) { nodes { id name createdAt updatedAt cancelledAt test displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet { shopMoney { amount currencyCode } } } } }`);
+
+function shopifyTriggerProblems(t) {
+  const out = [];
+  const query = t.command_args?.[5];
+  if (t.kind !== 'poll' || !deepEqual(t.command_args, ['store', 'execute', '--json', '--no-input', '--query', query, '--variables', '{json:variables}'])) out.push('runs store execute --json --no-input --query <query> --variables {json:variables} and nothing else');
+  if (!SHOPIFY_QUERIES.includes(query)) out.push('asks one of the two audited queries, word for word');
+  if (!deepEqual(t.json_args, { variables: { n: 50 } }) || Object.keys(t.params ?? {}).length || t.cursor_start !== undefined) out.push('fills nothing in: its variables are {"n":50}, with no cursor and no parameter');
+  if (t.items_path !== 'data.orders.nodes' || t.order !== 'newest_first' || !t.dedupe_key || !t.field_allowlist?.length) out.push('reads the newest_first page at data.orders.nodes, told apart by dedupe_key, with a field_allowlist');
+  return out;
+}
 
 const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field'];
 
@@ -5606,7 +5620,26 @@ async function selfTest() {
     weakened('a write level', (m) => { m.runtime.capability_tiers = ['read_only', 'standard']; });
     weakened('a write scope', (m) => { m.auth.login_args = ['store', 'auth', '--scopes', 'read_orders,write_orders']; });
     weakened('a telemetry host', (m) => { m.permissions.network.push('*.shopifysvc.com'); });
-    weakened('a trigger', (m) => { m.triggers = [{ kind: 'poll', id: 'orders.created' }]; });
+    ok(shopify.triggers?.length === 2, 'Shopify ships its two order triggers');
+    const asks = (change) => (m) => { for (const t of m.triggers) change(t); };
+    const query = (from, to) => asks((t) => { t.command_args[5] = t.command_args[5].replace(from, to); });
+    weakened('a trigger of nothing', (m) => { m.triggers = [{ kind: 'poll', id: 'orders.created' }]; });
+    weakened('a cursor in a search string', query('reverse: true', `reverse: true, query: "created_at:>'{cursor}'"`));
+    weakened('a literal cursor in a search string', query('reverse: true', 'reverse: true, query: {quoted:cursor}'));
+    weakened('a fixed search string', query('reverse: true', 'reverse: true, query: "status:open"'));
+    weakened('a saved search', query('reverse: true', 'reverse: true, savedSearchId: "gid://shopify/SavedSearch/1"'));
+    weakened('a cursor in the variables', asks((t) => { t.json_args.variables.after = '{cursor}'; }));
+    weakened('a parameter in the variables', asks((t) => { t.json_args.variables.q = '{param:q}'; t.params = { q: { type: 'string', description: 'x' } }; }));
+    weakened('a mutation', query(/^query/, 'mutation'));
+    weakened('--allow-mutations on a trigger', asks((t) => { t.command_args.push('--allow-mutations'); }));
+    weakened('a trigger that may ask a person', asks((t) => { t.command_args = t.command_args.filter((word) => word !== '--no-input'); }));
+    for (const field of ['customer { id }', 'email', 'contactEmail', 'phone', 'customerLocale', 'tags', 'shippingAddress { city }', 'note', 'lineItems(first: 5) { nodes { title } }']) weakened(`a trigger that asks for ${field}`, query('id name', `id name ${field}`));
+    weakened('a list of customers beside the orders', query(/ }$/, ' customers(first: 5) { nodes { displayName } } }'));
+    weakened('a list of customers alone', query(/orders\(.*$/, 'customers(first: $n) { nodes { id displayName } } }'));
+    weakened('another order of the page', query(/CREATED_AT|UPDATED_AT/, 'CUSTOMER_NAME'));
+    weakened('a larger page', asks((t) => { t.json_args.variables.n = 250; }));
+    weakened('a trigger that reads every field', asks((t) => { delete t.field_allowlist; }));
+    weakened('a trigger of the envelope', asks((t) => { delete t.items_path; }));
   }
   // `triggers_policy`: consistent with `triggers`, a reason only with none, and one that says nothing only counted.
   {

@@ -1854,6 +1854,7 @@
           "per_machine",
           "tier_subcommands",
           "allow_read_only_stdin",
+          "run_folder",
           "tier_runtime",
           "proxy_max_tier",
           "output_redaction"
@@ -2426,6 +2427,14 @@
             }
           }
         },
+        "run_folder": {
+          "type": "string",
+          "enum": [
+            "thread",
+            "thread_or_profile"
+          ],
+          "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): an agent's run starts in the calling thread's own folder on the thread's own machine, or in the one inside it the call names (`integration_exec`'s `folder`), in place of an empty folder made for the run and removed as it ends. `thread_or_profile`: a call from another machine or a sandbox starts in a folder the profile keeps from one such call to the next, for a tool whose own store is where it starts (MLflow's `mlflow.db`); under `thread` such a call starts in an empty folder as ever. A program reads what it finds where it starts (a `.env`, a config file, a plugin), so only one whose AUDIT.md shows it runs nothing and sends nothing on such a file's word names it. The node follows the folder's links and holds it inside the thread's own; never on Windows, never on an owner's setup step, never on an MCP server."
+        },
         "allow_read_only_stdin": {
           "type": "boolean",
           "default": false,
@@ -2635,7 +2644,8 @@
                   "requires_socket_gate": false,
                   "env_overrides": false,
                   "output_redaction": false,
-                  "allow_read_only_stdin": false
+                  "allow_read_only_stdin": false,
+                  "run_folder": false
                 }
               }
             ]
@@ -2726,7 +2736,8 @@
               "blocked_flag_value_suffixes": false,
               "non_path_flags": false,
               "non_path_positionals": false,
-              "allow_read_only_stdin": false
+              "allow_read_only_stdin": false,
+              "run_folder": false
             }
           }
         },
@@ -7758,6 +7769,12 @@
                 "type": "object",
                 "properties": {
                   "network_cidrs": false
+                }
+              },
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "run_folder": false
                 }
               }
             }

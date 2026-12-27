@@ -29,6 +29,7 @@
   "runtime": {
     "mode": "cli",
     "command": "ffmpeg",
+    "run_folder": "thread",
     "args": ["-hide_banner", "-nostdin"],
     "env_overrides": {
       "AV_LOG_FORCE_NOCOLOR": "1"

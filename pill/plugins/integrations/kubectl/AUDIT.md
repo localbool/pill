@@ -107,3 +107,9 @@ None yet. `events.warning` (`kubectl events --all-namespaces --types=Warning -o 
 - Custom resources (cert-manager certificates, Argo CD applications and the like) cannot be named one by one, so reading them needs Standard. Standard also reads Secrets.
 - Read-only takes `get pods`, `get pod web`, not `get pod/web`, `get pods,svc` or `get all`: run one call per kind. Flags go after the subcommand, or as `--flag=value` before it.
 - `logs -f` and `get -w` follow until the run's time limit ends them.
+
+## The machine's kubeconfig (2026-12-26)
+
+On Linux every run's `HOME` is its profile's, so kubectl looked for `~/.kube/config` there, found none and tried `localhost:8080`. The node now sets `KUBECONFIG` on a Linux machine's own runs: its own `KUBECONFIG` where it has one (full paths alone), else the person's `~/.kube/config`. It is said whether or not the file is there, so a kubeconfig a call from elsewhere left in the profile's `home` (its `exec:` names a program to run) is never read by a run nothing confines. A call from elsewhere is given none, as before. The node's own short list names the two integrations this is for: no manifest can ask for it. On macOS nothing changes: `HOME` is the person's there, `~/.kube/config` is found from it, and the node's own `KUBECONFIG` is not passed on.
+
+Still open: a kubeconfig whose `exec:` plugin has a sign-in of its own (`aws eks get-token`, `gke-gcloud-auth-plugin`) runs that plugin with the profile's `HOME` on Linux, where it finds no `~/.aws` or `~/.config/gcloud`.

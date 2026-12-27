@@ -29,7 +29,7 @@
 // pill, no box line, ring, outline or shadow at rest, no mid-dot, no orange, figures in tabular numerals, links never
 // draggable, no raw id in the words. And what a drawing can get wrong: words under 4.5:1 on their own ground as painted (faded and drained as they are), a small
 // filled round (a status dot), a file's name on the map broken over two lines, cut inside its extension or run past its
-// place, the edge between what it adds and removes through its words. The findings go to `audit.json`; any finding (or a view that did not draw) fails.
+// place, the edge between what it adds and removes through its words, a fork's mark dropped out of its author's line. The findings go to `audit.json`; any finding (or a view that did not draw) fails.
 //
 //   CHROME=<headless chrome> node test/pr-deliverable-shots.mjs [--out test/out/pr-deliverable] [--only thread,compare] [--extras]
 //     [--cells desktop-1440-dark,phone-390-light] [--soft]
@@ -165,7 +165,7 @@ export const AUDIT = (scope = ".fpr, .fpr-delta, .fpp-acts", { page = false } = 
       const own = [...c.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
       const live = c.getAnimations().some((a) => a.playState === "running");
       if (!own && !live && !(c instanceof SVGElement && c.tagName !== "circle" && c.tagName !== "rect") && r.width >= 3 && r.width <= 16 && Math.abs(r.width - r.height) <= 2 && !c.textContent.trim()) {
-        const round = c instanceof SVGElement ? c.tagName === "circle" && cs.fill !== "none" && rgba(cs.fill)[3] > 0.2 : (parseFloat(cs.borderTopLeftRadius) || 0) >= r.width / 2 - 1.5 && rgba(cs.backgroundColor)[3] > 0.2;
+        const round = c instanceof SVGElement ? c.tagName === "circle" && cs.fill !== "none" && rgba(cs.fill)[3] > 0.2 : Math.min(...["TopLeft", "TopRight", "BottomRight", "BottomLeft"].map((k) => parseFloat(cs["border" + k + "Radius"]) || 0)) >= r.width / 2 - 1.5 && rgba(cs.backgroundColor)[3] > 0.2;
         if (round) out.push("a status dot: " + name(c) + " " + Math.round(r.width) + "px");
       }
       if (!own || c.closest(".u-sr, :disabled") || c instanceof SVGElement) continue;
@@ -209,6 +209,10 @@ export const AUDIT = (scope = ".fpr, .fpr-delta, .fpp-acts", { page = false } = 
     return h >= 18 && h <= 48;
   };
   const words = ${page ? "true" : "false"} ? (document.body.innerText || "") : cards.map((el) => el.innerText || "").join("\\n");
+  for (const m of new Set(cards.flatMap((el) => [...el.querySelectorAll(".fpr-by .u-ic")]))) {
+    const r = m.getBoundingClientRect(), b = m.closest(".fpr-by").getBoundingClientRect();
+    if (r.width && (r.top < b.top - 1 || r.bottom > b.bottom + 1 || r.left < b.left - 1 || r.right > b.right + 1)) out.push("a fork's mark off its author's line");
+  }
   if (words.includes("\\u00b7")) out.push("a mid-dot");
   const id = /\\b(?:del|dlv|drv|ipf|oac|ask|att|thr|prj)_[0-9A-HJKMNP-TV-Z]{10,}\\b/.exec(words);
   if (id) out.push("a raw id in the words: " + id[0]);

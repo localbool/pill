@@ -58,7 +58,10 @@ describe("how it stands", () => {
     assert.equal(V.gateWord({ ...GITHUB_READY, checks: [{ state: "passed" }, { state: "queued" }] }), "Checks queued", "none runs yet");
     assert.equal(V.gateWord({ ...GITHUB_READY, mergeable_label: "Behind" }), "Behind");
     assert.equal(V.gateWord({ ...GITHUB_READY, checks: GITHUB_R2.checks }), "Checks failed");
-    assert.equal(V.gateWord({ ...GITHUB_READY, mergeable_label: "Behind", checks: GITHUB_R2.checks }), "Behind", "the forge's own word first");
+    assert.equal(V.gateWord({ ...GITHUB_READY, mergeable_label: "Behind", checks: GITHUB_R2.checks }), "Checks failed", "a gate held by a check never says only Behind");
+    for (const mergeable_label of ["Blocked", "Conflicts"]) assert.equal(V.gateWord({ ...GITHUB_READY, mergeable_label, checks: GITHUB_R2.checks }), mergeable_label, "the forge's own fault first");
+    assert.equal(V.gateWord({ ...GITHUB_READY, mergeable: false, mergeable_label: null, checks: GITHUB_R2.checks }), "Not mergeable");
+    assert.equal(V.gateWord({ ...GITHUB_READY, mergeable_label: "Behind", checks: GITHUB_R1.checks }), "Behind", "checks still out hold nothing");
     for (const s of [FORGEJO_MERGED, GITLAB_DRAFT, { ...GITHUB_R2, state: "closed" }]) assert.equal(V.gateWord(s), "");
   });
 
@@ -69,6 +72,27 @@ describe("how it stands", () => {
     assert.deepEqual(words({ ...GITHUB_READY, mergeable_label: null }, GITHUB_READY), { before: "Mergeable", after: "Clean" }, "both Ready");
     const failed = { ...GITHUB_READY, checks: GITHUB_R2.checks };
     assert.deepEqual(words({ ...failed, mergeable: null, mergeable_label: null }, failed), { before: "\u2014", after: "Clean" }, "both Checks failed");
+    const behind = { ...failed, mergeable_label: "Behind" };
+    assert.deepEqual(words(behind, failed), { before: "Behind", after: "Clean" }, "both Checks failed: what the forge said is what moved");
+    assert.deepEqual(words({ ...failed, mergeable_label: null }, behind), { before: "Mergeable", after: "Behind" });
+    assert.equal(V.mergeHeld(behind, failed), "Checks failed", "both gates say it: it stands over the forge's words");
+    assert.equal(V.mergeHeld({ ...GITHUB_READY, mergeable_label: null }, GITHUB_READY), "Ready");
+    assert.equal(V.mergeHeld(GITHUB_READY, behind), "", "the gates differ: each says its own");
+    assert.equal(V.mergeHeld(GITLAB_DRAFT, { ...GITHUB_R2, state: "closed" }), "", "neither has one");
+  });
+
+  test("Compare's reviewers past three: who moved is drawn first, in one order on both sides; three or fewer stay as sent", () => {
+    const of = (says) => says.split(" ").map((x) => ({ author: x.slice(0, -1), verdict: { "+": "approved", "-": "changes_requested", "?": "commented" }[x.at(-1)], at: null }));
+    const seats = (b, a) => { const s = V.reviewSides(of(b), a ? of(a) : [], 3); return [s.before, s.after].map((l) => l.map((r) => r.author).join("")); };
+    assert.deepEqual(seats("a+ b+ c?", "c+ a+ b+"), ["abc", "cab"], "all drawn: as the forge sent them");
+    assert.deepEqual(seats("a+ b+ c? d? e?", "a+ b+ c? d? e-"), ["eabcd", "eabcd"], "the last one's verdict moved");
+    assert.deepEqual(seats("a+ b+ c?", "a+ b+ c? d-"), ["abc", "dabc"], "one more came");
+    assert.deepEqual(seats("a+ b+ c? d-", "a+ b+ c?"), ["dabc", "abc"], "one went");
+    assert.deepEqual(seats("a+ b+ c? d?", ""), ["abcd", ""], "all went");
+    assert.deepEqual(seats("a+ b+ c? d? e?", "x+ y+ a+ b+ c? d? e-"), ["eabcd", "exyabcd"], "a verdict that changed before those who came");
+    const sent = of("a+ b+ c? d? e?");
+    V.reviewSides(sent, of("a+ b+ c? d? e-"), 3);
+    assert.equal(sent.map((r) => r.author).join(""), "abcde", "the snapshot's own list is left as it was");
   });
 
   test("checks fill a track from what passed; a skipped one is never still to pass", () => {
