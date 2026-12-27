@@ -4,7 +4,7 @@
 // `pill/mobile/bridge-contract.json` lists them, against the oldest app an update is offered to (`min_native_version` in
 // `pill/mobile/ota-compat.json`, signed into every release's manifest).
 //
-//   node pill/scripts/check-mobile-ota-compat.mjs [--root <repository>] [--print-min-native-version]
+//   node pill/scripts/check-mobile-ota-compat.mjs [--root <repository>] [--print-min-native-version | --ships <X.Y.Z>]
 //
 // Checks, each problem named by its file and its method or event:
 //   1. the registries are of their schema, and no app is older than the oldest one an update is offered to. None says a
@@ -15,6 +15,10 @@
 //      `min_native_version`, or one platform's alone) is `fallback_safe`: the web app does without it
 //      (`client/app/src/platform/otaCompat.test.mjs` runs each against an app that has none);
 //   5. the apps load the bundled web client from the origins they always did, with no other native plugin.
+//
+// --ships is asked by the app builds that go to phones, of the version they build: it must be `current_native_version`, and
+// `native-shells.json` must have it with the bridge this checkout builds, so the next change to the bridge is held to it.
+// It reads the registries and both apps (1 to 3), not the web client, which CI and every release check.
 //
 // What it cannot read (a method's name worked out as it runs, the plugin taken apart) is a problem too, never passed over.
 // No packages needed: the release scripts run it with none installed. Exit 0 when all holds, 1 with the problems, 2 for a
@@ -103,12 +107,8 @@ export function contractProblems(contract, compat) {
   return out;
 }
 
-/**
- * What is wrong with `native-shells.json`, parsed: the bridge of each app version that is out, as it was built. And what the
- * contract says of those apps that is not so: a method or an event said to be in one that went out without it, which an
- * update offered to that app would call. `contract` and `compat` already found good.
- */
-export function shellsProblems(shells, contract, compat) {
+/** What is wrong with `native-shells.json`, parsed: the bridge of each app version that is out, as it was built. */
+export function shellsShape(shells, compat) {
   if (!isObj(shells)) return [`${SHELLS}: not an object`];
   const out = unknownKeys(SHELLS, shells, ["schema_version", "notes", "shells"]);
   if (shells.schema_version !== 1) out.push(`${SHELLS}: schema_version is ${JSON.stringify(shells.schema_version)}, not 1`);
@@ -122,7 +122,7 @@ export function shellsProblems(shells, contract, compat) {
       continue;
     }
     out.push(...unknownKeys(at, shell, ["commit", ...PLATFORMS]));
-    if (!/^[0-9a-f]{40}$/.test(shell.commit ?? "")) out.push(`${at}: commit is not the whole commit the apps were built from`);
+    if (!/^[0-9a-f]{40}$/.test(shell.commit ?? "")) out.push(`${at}: commit is not a whole commit: the one the apps were built from, or the last before it that changed native code`);
     for (const platform of PLATFORMS) {
       const has = shell[platform];
       if (isObj(has)) out.push(...unknownKeys(`${at}.${platform}`, has, ["methods", "events"]));
@@ -132,7 +132,15 @@ export function shellsProblems(shells, contract, compat) {
       }
     }
   }
-  if (out.length) return out;
+  return out;
+}
+
+/**
+ * What the contract says of the apps that are out that is not so: a method or an event said to be in one that went out
+ * without it, which an update offered to that app would call. All three already found good.
+ */
+export function shellsProblems(shells, contract, compat) {
+  const out = [];
   const versions = Object.keys(shells.shells).sort(compareVersions);
   if (compareVersions(compat.min_native_version, versions[0]) < 0) out.push(`${COMPAT}: min_native_version ${compat.min_native_version} is below ${versions[0]}, the oldest app ${SHELLS} lists: what an older one has is not known`);
   for (const kind of ["methods", "events"]) {
@@ -142,6 +150,29 @@ export function shellsProblems(shells, contract, compat) {
         const lacks = versions.find((v) => compareVersions(since, v) <= 0 && !shells.shells[v][platform][kind].includes(name));
         if (lacks) out.push(`${CONTRACT}: ${kind}.${name} says introduced_in ${since} on ${platform}, but the ${platform} app ${lacks} went out without it (${SHELLS}): it is new in a version above ${versions.at(-1)}`);
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * Why an app of `version` may not go to phones: it is not the version the apps are at, or `native-shells.json` does not have
+ * it with the bridge the contract gives each app. Once out, that entry is all that says what the app has. All three already
+ * found good.
+ */
+export function shipsProblems(version, shells, contract, compat) {
+  const now = compat.current_native_version;
+  if (version !== now) return [`${COMPAT}: current_native_version is ${now}, and the app being built is ${version}: raise it to the version that ships`];
+  const shell = Object.hasOwn(shells.shells, version) ? shells.shells[version] : null;
+  if (!shell) return [`${SHELLS}: no ${version}, the app being built: add its bridge, as ${CONTRACT} gives it for each platform, with the last commit that changed native code`];
+  const out = [];
+  for (const platform of PLATFORMS) {
+    for (const kind of ["methods", "events"]) {
+      const said = Object.entries(contract[kind]).filter(([, e]) => e.platforms.includes(platform)).map(([n]) => n);
+      const has = shell[platform][kind];
+      const [lacks, more] = [said.filter((n) => !has.includes(n)), has.filter((n) => !said.includes(n))];
+      if (lacks.length) out.push(`${SHELLS}: ${version}.${platform}.${kind} lacks ${lacks.join(", ")}, which the app being built has (${CONTRACT})`);
+      if (more.length) out.push(`${SHELLS}: ${version}.${platform}.${kind} has ${more.join(", ")}, which the app being built does not (${CONTRACT})`);
     }
   }
   return out;
@@ -344,7 +375,11 @@ function chainStart(code, at) {
     if (code[b] === ".") {
       b = behind(code, code[b - 1] === "?" ? b - 1 : b);
       if (code[b] === "!") b = behind(code, b);
-    } else if (i === at || !/[([]/.test(code[i]) || !/[\w$)\]]/.test(code[b] ?? " ") || /^(?:return|typeof|await|if|while|in|of|case)$/.test(wordAt(code, b))) return i;
+    } else {
+      // `a![b]` and `a!(b)`: what comes before the `!`.
+      if (i !== at && code[b] === "!" && /[\w$)\]]/.test(code[behind(code, b)] ?? " ")) b = behind(code, b);
+      if (i === at || !/[([]/.test(code[i]) || !/[\w$)\]]/.test(code[b] ?? " ") || /^(?:return|typeof|await|if|while|in|of|case)$/.test(wordAt(code, b))) return i;
+    }
     if (b < 0) return i;
     if (")]".includes(code[b])) {
       i = opening(code, b);
@@ -528,7 +563,7 @@ export function webBridge(file, src) {
   for (const m of code.matchAll(/\b(const|let|var)\s+([\w$]+)\s*/g)) {
     let i = m.index + m[0].length;
     if (code[i] === ":") i = ahead(code, typeEnd(code, i + 1));
-    if (code[i] === "=" && code[i + 1] !== "=") variables.set(i, { name: m[2], scope: m[1] === "var" ? [0, code.length] : block(code, m.index), exported: wordAt(code, behind(code, m.index)) === "export" });
+    if (code[i] === "=" && code[i + 1] !== "=") variables.set(i, { name: m[2], at: m.index, fixed: m[1] === "const" && code[opening(code, m.index)] !== "(", scope: m[1] === "var" ? [0, code.length] : block(code, m.index), exported: wordAt(code, behind(code, m.index)) === "export" });
   }
   const taker = (() => {
     const m = new RegExp(`\\bfunction\\s+${TAKER}\\s*\\(`).exec(code);
@@ -542,8 +577,65 @@ export function webBridge(file, src) {
   const asked = (s, e) => {
     const [b, n] = [behind(code, s), ahead(code, e)];
     if (wordAt(code, b) === "typeof" || code[b] === "!" || /[=!]==?$/.test(code.slice(Math.max(0, b - 2), b + 1))) return true;
-    if (/^(?:&&|[=!]==?)/.test(code.slice(n, n + 3)) || (code[n] === "?" && code[n + 1] !== "." && code[n + 1] !== "?")) return true;
+    // `name?:`, `name?,` and `name?)` are a parameter that may be left out, not a question.
+    if (/^(?:&&|[=!]==?)/.test(code.slice(n, n + 3)) || (code[n] === "?" && code[n + 1] !== "." && code[n + 1] !== "?" && !":,)=".includes(code[ahead(code, n + 1)] ?? ")"))) return true;
     return code[b] === "(" && code[n] === ")" && /^(?:if|while)$/.test(wordAt(code, behind(code, b)));
+  };
+
+  /** Whether the word at `[s, e)` is only read there, or asked for: never a name given to something else, which may be what is meant by it nearby. */
+  const read = (s, e) => {
+    if (isMember(s) || asked(s, e)) return true;
+    const n = ahead(code, e);
+    return /^!?\s*(?:\?\.|\.|(?:as|satisfies)\s)/.test(code.slice(n, n + 40)) || (code[behind(code, s)] === "=" && code[n] !== "=");
+  };
+
+  /**
+   * Whether `[from, to)` is a method of the plugin and nothing else: `plugin.name` or `plugin[name]`, or a `const` that was
+   * given one, in brackets or under another type. What it names is read where the plugin is mentioned there.
+   */
+  const isMethod = (from, to) => {
+    let i = ahead(code, from);
+    if (code[i] === "(") {
+      const end = closing(code, i);
+      if (end < 0 || end >= to || !isMethod(i + 1, end)) return false;
+      i = end + 1;
+    } else {
+      const at = i;
+      const name = /^[\w$]+/.exec(code.slice(at, at + 80))?.[0];
+      if (!name) return false;
+      i = ahead(code, at + name.length);
+      if (names.some((n) => n.name === name && n.from <= at && at < n.to)) {
+        if (code[i] === "!") i = ahead(code, i + 1);
+        if (i >= to) return false; // the plugin itself
+        const dot = code.startsWith("?.", i) ? 2 : code[i] === "." ? 1 : 0;
+        i = ahead(code, i + dot);
+        const member = dot ? /^[\w$]+/.exec(code.slice(i, i + 80)) : null;
+        if (member) i += member[0].length;
+        else if (code[i] === "[") i = closing(code, i) + 1;
+        else return false;
+        if (!i) return false;
+      } else {
+        const given = [...variables].filter(([, v]) => v.name === name && v.at < at && v.scope[0] <= at && at < v.scope[1]).sort(([, a], [, b]) => b.scope[0] - a.scope[0])[0];
+        if (!given || !given[1].fixed) return false;
+        // All of what it was given: an expression cut short, at a `?` say, goes on to something else.
+        const end = expressionEnd(code, given[0] + 1);
+        if (end < code.length && !",;}\n".includes(code[end])) return false;
+        if (!isMethod(given[0] + 1, end)) return false;
+        // Its name, anywhere it may be used, is this one's alone: a function or a `var` further down is one from the start.
+        const named = given[1].at + /^\w+\s+/.exec(code.slice(given[1].at))[0].length;
+        const [first, last] = given[1].scope;
+        if (words(name).some((w) => w >= first && w < last && w !== named && w !== at && !read(w, w + name.length))) return false;
+      }
+    }
+    for (;;) {
+      i = ahead(code, i);
+      if (i >= to) return true;
+      const cast = /^(?:as|satisfies)\s+/.exec(code.slice(i, i + 24));
+      if (cast) i = typeEnd(code, i + cast[0].length);
+      else if (code[i] === "!") i++;
+      else return false;
+      if (i < 0) return false;
+    }
   };
 
   /** Follows the plugin, at `[s, e)` in the code and called `as`, to what is done with it there. */
@@ -602,7 +694,12 @@ export function webBridge(file, src) {
         }
         const index = split(code.slice(open + 1, s)).length - 1;
         if (isCall && callee && !isMember(c - callee.length + 1) && takes.get(callee)?.has(index)) return;
-        if (isCall && callee === "call" && isMember(c - callee.length + 1) && index === 0) return;
+        // The `this` of its own method; any other function given it that way is handed the plugin.
+        const word = c - callee.length + 1;
+        if (isCall && callee === "call" && isMember(word) && index === 0) {
+          const period = behind(code, word);
+          if (isMethod(chainStart(code, word), code[period - 1] === "?" ? period - 1 : period)) return;
+        }
         return unread(isCall ? `hands ${as} to ${callee ? `\`${callee}\`` : "a function"}` : `puts ${as} in a list or an object`);
       }
 
@@ -814,8 +911,11 @@ function walk(root, dir, keep, skip) {
   return out;
 }
 
-/** Everything wrong in the checkout at `root`, in words; and the versions `ota-compat.json` says. */
-export function check(root = ROOT) {
+/**
+ * Everything wrong in the checkout at `root`, in words; and the versions `ota-compat.json` says. With `ships`, the version of
+ * an app being built to go to phones, whether it may, and not what the web client does.
+ */
+export function check(root = ROOT, { ships = null } = {}) {
   const read = (path) => readFileSync(join(root, path), "utf8");
   const parsed = {};
   for (const path of [COMPAT, CONTRACT, SHELLS]) {
@@ -830,7 +930,9 @@ export function check(root = ROOT) {
   if (!problems.length) problems = contractProblems(contract, compat);
   // The rest reads both.
   if (problems.length) return { problems };
-  problems.push(...shellsProblems(parsed[SHELLS], contract, compat));
+  const shells = parsed[SHELLS];
+  problems.push(...shellsShape(shells, compat));
+  if (!problems.length) problems.push(...(ships === null ? [] : shipsProblems(ships, shells, contract, compat)), ...shellsProblems(shells, contract, compat));
 
   const sources = (first, dir, keep, skip) => {
     if (!existsSync(join(root, first))) return null;
@@ -842,38 +944,48 @@ export function check(root = ROOT) {
   else problems.push(`${IOS_PLUGIN}: not there`);
   if (android) problems.push(...platformProblems("android", ANDROID_PLUGIN, androidBridge(android), contract));
   else problems.push(`${ANDROID_PLUGIN}: not there`);
+  problems.push(...shellProblems(read("pill/mobile/capacitor.config.ts"), JSON.parse(read("pill/mobile/package.json"))));
+  if (ships !== null) return { problems, compat, contract };
 
   const web = ["pill/client/app/src", "pill/client/sync/src"].flatMap((d) => walk(root, d, /(?<!\.d)(?<!\.test)\.[cm]?[jt]sx?$/, /^node_modules$/));
   const uses = web.map((p) => [p, webBridge(p, read(p))]);
   // The bridge itself, read as using nothing, is a reader that no longer reads it.
   if (!uses.some(([p, u]) => p === "pill/client/app/src/platform/native.ts" && u.methods.size && u.events.size)) problems.push("pill/client/app/src/platform/native.ts: no call of the plugin found in it: this check no longer reads it");
   problems.push(...webProblems(uses, contract, compat));
-  problems.push(...shellProblems(read("pill/mobile/capacitor.config.ts"), JSON.parse(read("pill/mobile/package.json"))));
 
   const used = (kind) => new Set(uses.flatMap(([, u]) => [...u[kind]])).size;
   return { problems, compat, contract, used: { methods: used("methods"), events: used("events") } };
 }
 
 if (runDirectly(import.meta.url)) {
-  const usage = "usage: check-mobile-ota-compat.mjs [--root <repository>] [--print-min-native-version]";
+  const usage = "usage: check-mobile-ota-compat.mjs [--root <repository>] [--print-min-native-version | --ships <X.Y.Z>]";
   let root = ROOT;
   let print = false;
+  let ships = null;
   for (let argv = process.argv.slice(2); argv.length; argv = argv.slice(1)) {
     if (argv[0] === "--print-min-native-version") print = true;
     else if (argv[0] === "--root" && argv[1]) {
       root = resolve(argv[1]);
+      argv = argv.slice(1);
+    } else if (argv[0] === "--ships" && argv[1]) {
+      ships = argv[1];
       argv = argv.slice(1);
     } else {
       console.error(usage);
       process.exit(2);
     }
   }
-  const { problems, compat, contract, used } = check(root);
+  if (print && ships !== null) {
+    console.error(usage);
+    process.exit(2);
+  }
+  const { problems, compat, contract, used } = check(root, { ships });
   if (problems.length) {
     for (const p of problems) console.error(`check-mobile-ota-compat: ${p}`);
     process.exit(1);
   }
   if (print) console.log(compat.min_native_version);
+  else if (ships !== null) console.log(`mobile app ${ships}: ${SHELLS} has its bridge as this checkout builds it`);
   else {
     const n = (o) => Object.keys(o).length;
     console.log(`mobile OTA: ${n(contract.methods)} native methods and ${n(contract.events)} events as iOS, Android and the web app have them (${used.methods} and ${used.events} used); updates run in apps from ${compat.min_native_version} (now ${compat.current_native_version})`);

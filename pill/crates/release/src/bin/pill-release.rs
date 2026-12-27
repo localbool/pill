@@ -7,7 +7,7 @@
 //!     [--channel stable|redpill] [--expires-days 30] [--commit <sha>]
 //!     [--notes <text> | --notes-file <f> | --whats-new <changelog.json>]
 //!     [--base-url https://releases.pill.dev] [--repo pill-tech/pill] [--protocol 1..1]
-//!     [--min-node-version <v>] [--min-native-version <v>] [--schema-version <n>] [--now <unix>] [--no-attestation] [--github-release]
+//!     [--min-node-version <v>] [--min-native-version <v>] [--repo-root <dir>] [--schema-version <n>] [--now <unix>] [--no-attestation] [--github-release]
 //!     [--interrupts-threads | --no-interrupts-threads] [--node-version <v>] [--node-manifest <f> [--node-seq <n>]]
 //!     [--deny-self-hosted-runners] [--progress]
 //! pill-release sign <vX.Y.Z> --dist <dir> --seq <n> --commit <sha> --unsigned …
@@ -83,6 +83,18 @@
 //! release's own installers (`pill_release::github_notes`; the feed itself
 //! stays What's New alone). `--no-whats-new` is the explicit way round it.
 //!
+//! A release's web UI is offered to apps installed long before it: `sign`
+//! names the oldest it runs in, `min_native_version`, as
+//! `pill/mobile/ota-compat.json` says it, and refuses a lower
+//! `--min-native-version`, as `pill-release-sign` does. The file is read in
+//! the repository `sign` is run in, or `--repo-root <dir>`: as the release's
+//! `--commit` has it, whatever is checked out, else as it is checked out. A
+//! commit the repository does not have, or a `git` that fails, stops the
+//! release: fetch the commit first. Outside a repository, and for a commit
+//! from before that file, the version is `--min-native-version`'s, or none;
+//! so it is with `--unsigned`, whose caller has asked GitHub, unless
+//! `--repo-root` is given.
+//!
 //! A hub-only release (`--no-interrupts-threads`) naming an older node
 //! build (`--node-version`) carries that build's manifest, re-signed: `sign`
 //! needs `--node-manifest <f>` (the build's signed manifest, `<f>.sig`
@@ -122,7 +134,7 @@ use std::time::{Duration, Instant};
 use pill_release::github_notes::render_github_release_notes;
 use pill_release::keygen;
 use pill_release::keys::{self, test};
-use pill_release::manifest::{is_native_version, web_ui_name, Artifact, Manifest, ProtocolRange, INSTALL_PS1, INSTALL_SH, MANIFEST_SCHEMA, WEB_UI_KIND};
+use pill_release::manifest::{is_native_version, native_floor, web_ui_name, Artifact, Manifest, ProtocolRange, INSTALL_PS1, INSTALL_SH, MANIFEST_SCHEMA, OTA_COMPAT, WEB_UI_KIND};
 use pill_release::root::{Root, RootKey, ROOT_NAMESPACE, ROOT_SCHEMA};
 use pill_release::sshsig::{sign_ed25519, PublicKey};
 use pill_release::trust::{self, sha256_file, Check, TrustState};
@@ -137,7 +149,7 @@ const VALUED: &[&str] = &[
     "dist", "seq", "key", "test-key", "channel", "expires-days", "commit", "notes-file", "base-url", "repo", "protocol",
     "min-node-version", "min-native-version", "schema-version", "now", "manifest", "sig", "root", "state", "current", "artifact", "bucket", "threshold",
     "notes", "whats-new", "whats-new-sig", "version", "node-version", "node-manifest", "node-seq",
-    "signer-workflow", "source-digest", "bundle",
+    "signer-workflow", "source-digest", "bundle", "repo-root",
 ];
 
 /// The options that take no value. Any other is refused: a check asked for
@@ -555,6 +567,91 @@ fn cmd_sums(args: &Args) -> Result<(), String> {
     std::fs::write(dist.join("SHA256SUMS"), out).map_err(|err| err.to_string())
 }
 
+/// The oldest app the release's web UI is signed for: as [`OTA_COMPAT`] says
+/// it, or a later one asked for. With a commit it is that commit's word, asked
+/// of the repository whatever is checked out, and a repository that cannot
+/// give it stops the release: this checkout's may be lower. With no commit, or
+/// for a `--repo-root` that is no Git repository, it is the file as it is
+/// there. Only a commit from before the file, and a folder that is in no
+/// source tree, hold `wanted` to nothing.
+fn oldest_app(args: &Args, commit: Option<&str>, wanted: Option<String>) -> Result<Option<String>, String> {
+    let named = args.one("repo-root");
+    // `pill-release-sign` asks GitHub for the commit's own, and holds the
+    // manifest to it: a checkout its folder happens to be in has no say.
+    if named.is_none() && args.on("unsigned") {
+        return Ok(wanted);
+    }
+    let (root, in_git) = match named {
+        Some(dir) => (PathBuf::from(dir), Path::new(dir).join(".git").exists()),
+        None => {
+            let here = std::env::current_dir().map_err(|err| format!("this folder: {err}"))?;
+            // Seen by its `.git`, so that a git that fails there is a failure
+            // and never "no repository".
+            if here.ancestors().any(|dir| dir.join(".git").exists()) {
+                let top = git(&here, &["rev-parse", "--show-toplevel"], "")?;
+                let top = String::from_utf8(top).map_err(|_| format!("the repository {} is in has a name that is not text", here.display()))?;
+                (PathBuf::from(top.trim_end_matches(['\n', '\r'])), true)
+            } else if let Some(dir) = here.ancestors().find(|dir| dir.join(OTA_COMPAT).is_file()) {
+                if let Some(commit) = commit {
+                    return Err(format!("{} is no Git repository, so what {commit} says of the oldest app cannot be read: sign from a clone that has the commit, or name one with --repo-root <dir>", dir.display()));
+                }
+                (dir.to_owned(), false)
+            } else {
+                return Ok(wanted);
+            }
+        }
+    };
+    let (compat, whose) = match commit {
+        Some(commit) if in_git => {
+            // Answered `missing`, with success, for a commit that is not
+            // there: anything that goes wrong fails instead.
+            let said = git(&root, &["cat-file", "--batch-check"], &format!("{commit}^{{commit}}\n"))?;
+            if !String::from_utf8_lossy(&said).starts_with(&format!("{commit} commit ")) {
+                return Err(format!("{} does not have the commit {commit}, which says the oldest app its web UI runs in: fetch it (git fetch origin {commit}), or name a clone that has it with --repo-root <dir>", root.display()));
+            }
+            if git(&root, &["ls-tree", "--full-tree", "--name-only", commit, "--", OTA_COMPAT], "")?.is_empty() {
+                return Ok(wanted);
+            }
+            (git(&root, &["cat-file", "blob", &format!("{commit}:{OTA_COMPAT}")], "")?, "the commit's")
+        }
+        _ => {
+            let file = root.join(OTA_COMPAT);
+            // Another project's repository, or a checkout from before the file.
+            if named.is_none() && std::fs::symlink_metadata(&file).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+                return Ok(wanted);
+            }
+            if let Some(commit) = commit {
+                eprintln!("pill-release: {} is no Git repository: the oldest app is as its {OTA_COMPAT} says, not as {commit}'s does", root.display());
+            }
+            (read(&file)?, "this checkout's")
+        }
+    };
+    let oldest = native_floor(&compat, whose, wanted.as_deref())?;
+    if wanted.is_none() {
+        eprintln!("pill-release: the web UI is for apps from {oldest} ({whose} {OTA_COMPAT})");
+    }
+    Ok(Some(oldest))
+}
+
+/// What `git` answers in `root`, given `input`; why it failed otherwise. The
+/// repository is the one at `root`, not one the environment names.
+fn git(root: &Path, asked: &[&str], input: &str) -> Result<Vec<u8>, String> {
+    let failed = |why: String| format!("git {} failed in {}, so the oldest app the release is for is not known: {why}", asked[0], root.display());
+    let mut command = Command::new("git");
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
+    let mut running = command.arg("-C").arg(root).args(asked).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|err| failed(err.to_string()))?;
+    // One that ends without reading says why by its exit.
+    let _ = running.stdin.take().map(|mut stdin| stdin.write_all(input.as_bytes()));
+    let ran = running.wait_with_output().map_err(|err| failed(err.to_string()))?;
+    if ran.status.success() {
+        return Ok(ran.stdout);
+    }
+    let said = String::from_utf8_lossy(&ran.stderr);
+    Err(failed(if said.trim().is_empty() { ran.status.to_string() } else { said.trim().to_owned() }))
+}
+
 /// What a line of `--progress` starts with, on stderr.
 const PROGRESS: &str = "PILL_PROGRESS ";
 
@@ -844,7 +941,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         }
         None => String::new(),
     };
-    // The oldest iOS or Android app the web UI runs in, when said.
+    // The oldest iOS or Android app the web UI runs in.
     let min_native_version = match args.one("min-native-version") {
         Some(v) => {
             let plain = v.strip_prefix('v').unwrap_or(v);
@@ -855,6 +952,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         }
         None => None,
     };
+    let min_native_version = oldest_app(args, given_commit, min_native_version)?;
     let manifest = Manifest {
         schema: MANIFEST_SCHEMA,
         channel: channel.to_owned(),

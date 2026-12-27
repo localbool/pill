@@ -1350,8 +1350,8 @@ export const MOBILE_OTA_COMPAT = "pill/scripts/check-mobile-ota-compat.mjs";
 export const MOBILE_OLD_APP = Object.freeze({
   pkg: "pill/client/app",
   test: "src/platform/otaCompat.test.mjs",
-  // The bridge, what the test loads with it, the registries, and the guard with all it reads them by.
-  by: /^pill\/(?:client\/app\/(?:src\/(?:platform\/(?!.*\.test\.mjs$)|platform\/otaCompat\.test\.mjs$|files\/relayStream\.ts$|shell\/mobileOta)|test\/ts\.mjs$|tools\/(?:list-unit-tests|run-directly)\.mjs$)|mobile\/(?:bridge-contract|ota-compat|native-shells)\.json$|mobile\/scripts\/(?:swift|kotlin)-source\.mjs$|scripts\/check-mobile-ota-compat\.mjs$)/,
+  // The bridge, what the test loads with it (client/sync's too), the registries, and the guard with all it reads them by.
+  by: /^pill\/(?:client\/sync\/src\/(?:plainWay|tailnet|pill_link\/curve25519)\.ts$|client\/app\/(?:src\/(?:platform\/(?!.*\.test\.mjs$)|platform\/otaCompat\.test\.mjs$|files\/relayStream\.ts$|shell\/(?:mobileOta|workspace\.ts$))|test\/ts\.mjs$|tools\/(?:list-unit-tests|run-directly)\.mjs$)|mobile\/(?:bridge-contract|ota-compat|native-shells)\.json$|mobile\/scripts\/(?:swift|kotlin)-source\.mjs$|scripts\/check-mobile-ota-compat\.mjs$)/,
 });
 
 /** The external agents' skill: its one built file is committed, so what it is built from plans its check (touchesAgentSkill). */

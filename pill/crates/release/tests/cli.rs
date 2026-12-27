@@ -456,6 +456,187 @@ fn a_release_signs_and_uploads_its_web_ui_and_says_the_oldest_app_it_runs_in() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The oldest app is the repository's own word, by the release's commit where
+/// it is there, and never an earlier one than that.
+#[test]
+fn a_release_is_signed_for_the_oldest_app_its_repository_says_and_never_an_earlier_one() {
+    let dir = scratch("oldest-app");
+    let (_, red) = roots(&dir);
+    let v = "1.7.0-redpill.1";
+    let d = dist(&dir, v);
+    // A checkout, signed from a folder deep in it, and one from before the file.
+    let (repo, deep, bare) = (dir.join("repo"), dir.join("repo/pill/scripts"), dir.join("bare"));
+    for folder in [&deep, &dir.join("repo/pill/mobile"), &bare] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let compat = |min: &str| std::fs::write(repo.join("pill/mobile/ota-compat.json"), format!(r#"{{"schema_version":1,"min_native_version":"{min}","current_native_version":"9.9.9"}}"#)).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let sign = |from: &Path, extra: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("dist/manifest.json"));
+        let mut args = vec!["sign", v, "--dist", &d, "--seq", "1", "--test-key", "redpill-primary", "--root", &red, "--no-attestation", "--protocol", "1..1", "--channel", "redpill"];
+        args.extend_from_slice(extra);
+        pr(from, &args)
+    };
+    let signed_for = |out: Out| {
+        assert!(out.ok, "{}", out.stderr);
+        pill_release::Manifest::parse(&std::fs::read(dir.join("dist/manifest.json")).unwrap()).unwrap().min_native_version
+    };
+    let refused = |out: Out, why: &str| {
+        assert!(!out.ok && out.stderr.contains(why), "{why:?} is not in: {}", out.stderr);
+        assert!(!dir.join("dist/manifest.json").exists(), "nothing is written");
+    };
+
+    // As it is checked out, from any folder in it, or named from outside.
+    compat("1.0.2");
+    let root = s(&repo);
+    assert_eq!(signed_for(sign(&deep, &[])).as_deref(), Some("1.0.2"));
+    assert_eq!(signed_for(sign(&bare, &["--repo-root", &root])).as_deref(), Some("1.0.2"));
+    assert_eq!(signed_for(sign(&bare, &[])), None);
+    for later in ["1.0.2", "v1.0.10"] {
+        assert_eq!(signed_for(sign(&deep, &["--min-native-version", later])).as_deref(), Some(later.trim_start_matches('v')));
+    }
+    for (from, extra) in [(&deep, vec![]), (&bare, vec!["--repo-root", root.as_str()])] {
+        refused(sign(from, &[extra, vec!["--min-native-version", "1.0.1"]].concat()), "1.0.1, is below 1.0.2, which this checkout's pill/mobile/ota-compat.json");
+    }
+    refused(sign(&bare, &["--repo-root", &s(&bare)]), "ota-compat.json");
+    refused(sign(&bare, &["--repo-root", &s(&bare), "--min-native-version", "9.0.0"]), "ota-compat.json");
+
+    // The release's commit wins over what is checked out, whichever is later.
+    git(&["init", "-q"]);
+    std::fs::remove_file(repo.join("pill/mobile/ota-compat.json")).unwrap();
+    git(&["commit", "-q", "--allow-empty", "-m", "before the file"]);
+    let before = git(&["rev-parse", "HEAD"]);
+    compat("1.0.5");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "the release"]);
+    let release = git(&["rev-parse", "HEAD"]);
+    for checked_out in ["1.0.0", "2.0.0"] {
+        compat(checked_out);
+        assert_eq!(signed_for(sign(&deep, &["--commit", &release])).as_deref(), Some("1.0.5"));
+        refused(sign(&deep, &["--commit", &release, "--min-native-version", "1.0.4"]), "1.0.4, is below 1.0.5, which the commit's");
+        // Older than the file: any app, unless one is asked for.
+        assert_eq!(signed_for(sign(&deep, &["--commit", &before])), None);
+        assert_eq!(signed_for(sign(&deep, &["--commit", &before, "--min-native-version", "1.0.1"])).as_deref(), Some("1.0.1"));
+    }
+    // One this repository does not have is not the checkout's: nothing is signed, whatever is asked for.
+    let gone = "ab".repeat(20);
+    for extra in [&[][..], &["--min-native-version", "9.0.0"][..]] {
+        for (from, named) in [(&deep, vec![]), (&bare, vec!["--repo-root", root.as_str()])] {
+            refused(sign(from, &[named, vec!["--commit", &gone], extra.to_vec()].concat()), &format!("does not have the commit {gone}, which says the oldest app its web UI runs in: fetch it"));
+        }
+    }
+
+    // A checkout from before the file, signing a newer commit: the commit's all the same.
+    compat("1.0.5");
+    git(&["checkout", "-q", "-f", &before]);
+    std::fs::create_dir_all(&deep).unwrap();
+    assert!(!repo.join("pill/mobile/ota-compat.json").exists());
+    assert_eq!(signed_for(sign(&deep, &["--commit", &release])).as_deref(), Some("1.0.5"));
+    refused(sign(&deep, &["--commit", &release, "--min-native-version", "1.0.4"]), "1.0.4, is below 1.0.5, which the commit's");
+    assert_eq!(signed_for(sign(&deep, &[])), None);
+    std::fs::create_dir_all(repo.join("pill/mobile")).unwrap();
+
+    // Files alone, with no repository, say what they hold, and only when they are named for a commit they cannot show.
+    let files = dir.join("files");
+    std::fs::create_dir_all(files.join("pill/mobile")).unwrap();
+    std::fs::write(files.join("pill/mobile/ota-compat.json"), r#"{"schema_version":1,"min_native_version":"1.0.3"}"#).unwrap();
+    assert_eq!(signed_for(sign(&files, &[])).as_deref(), Some("1.0.3"));
+    refused(sign(&files, &["--commit", &release]), "is no Git repository, so what");
+    let out = sign(&files, &["--commit", &release, "--repo-root", &s(&files)]);
+    assert!(out.stderr.contains("is no Git repository: the oldest app is as its"), "{}", out.stderr);
+    assert_eq!(signed_for(out).as_deref(), Some("1.0.3"));
+
+    // A file that cannot be read says nothing, and nothing is signed on it.
+    for bad in ["{", r#"{"schema_version":2,"min_native_version":"1.0.2"}"#, r#"{"schema_version":1,"min_native_version":"1.0"}"#] {
+        std::fs::write(repo.join("pill/mobile/ota-compat.json"), bad).unwrap();
+        for extra in [&[][..], &["--min-native-version", "9.0.0"][..]] {
+            refused(sign(&deep, extra), "this checkout's pill/mobile/ota-compat.json");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A `git` that fails is said to have failed: never a commit that is missing,
+/// a file that is not there, or no repository at all.
+#[cfg(unix)]
+#[test]
+fn a_git_that_fails_stops_the_signing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("git-fails");
+    let (_, red) = roots(&dir);
+    let d = dist(&dir, "1.7.0-redpill.1");
+    let run = |path: &str, extra: &[&str]| {
+        let mut args = vec!["sign", "1.7.0-redpill.1", "--dist", &d, "--seq", "1", "--test-key", "redpill-primary", "--root", &red, "--no-attestation", "--protocol", "1..1", "--channel", "redpill"];
+        args.extend_from_slice(extra);
+        let out = Command::new(env!("CARGO_BIN_EXE_pill-release")).args(args).current_dir(&dir).env("PATH", path).output().expect("pill-release runs");
+        Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+    };
+    let refused = |out: Out, why: &str| {
+        assert!(!out.ok && out.stderr.contains(why) && out.stderr.contains("the oldest app the release is for is not known"), "{why:?} is not in: {}", out.stderr);
+        assert!(!out.stderr.contains("does not have the commit"), "{}", out.stderr);
+        assert!(!dir.join("dist/manifest.json").exists(), "nothing is written");
+    };
+    let real = std::env::var("PATH").unwrap_or_default();
+    let here = s(&dir);
+    let commit = ["--commit", COMMIT, "--repo-root", &here];
+
+    // A `.git` that is no repository.
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    for extra in [&[][..], &commit[..2], &commit[..]] {
+        refused(run(&real, extra), "not a git repository");
+    }
+    // One that answers up to the step named, then fails, though it says "missing" as it does; and none to run.
+    let stub = dir.join("stub");
+    std::fs::create_dir_all(&stub).unwrap();
+    for step in ["rev-parse", "cat-file --batch-check", "ls-tree", "cat-file blob"] {
+        let script = format!(
+            "#!/bin/sh\nshift 2\ncase \"$*\" in\n\"{step}\"*) echo '{COMMIT} missing'; echo 'fatal: disk on fire' >&2; exit 128 ;;\nrev-parse*) echo '{here}' ;;\n\"cat-file --batch-check\") echo '{COMMIT} commit 9' ;;\nls-tree*) echo pill/mobile/ota-compat.json ;;\nesac\n"
+        );
+        std::fs::write(stub.join("git"), script).unwrap();
+        std::fs::set_permissions(stub.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        refused(run(&format!("{}:{real}", s(&stub)), &commit[..2]), "fatal: disk on fire");
+    }
+    std::fs::remove_file(stub.join("git")).unwrap();
+    for extra in [&[][..], &commit[..]] {
+        refused(run(&s(&stub), extra), "git ");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `--unsigned` is `pill-release-sign`'s, which asked GitHub for the commit's
+/// own: a checkout its folder is in neither raises that nor stops it.
+#[cfg(unix)]
+#[test]
+fn an_unsigned_manifest_takes_the_oldest_app_it_is_given_whatever_checkout_it_is_in() {
+    let dir = scratch("unsigned-floor");
+    let (stable, _) = roots(&dir);
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().expect("git runs").status.success(), "git {args:?}");
+    git(&["init", "-q"]);
+    std::fs::create_dir_all(dir.join("pill/mobile")).unwrap();
+    std::fs::write(dir.join("pill/mobile/ota-compat.json"), r#"{"schema_version":1,"min_native_version":"2.0.0"}"#).unwrap();
+    let run = |more: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("dist/manifest.json"));
+        pr_stubbed(&dir, &[&["sign", "v1.7.0", "--unsigned", "--dist", "dist", "--seq", "1", "--root", &stable, "--protocol", "1..1", "--commit", COMMIT, "--no-whats-new"][..], more].concat())
+    };
+    let said = || pill_release::Manifest::parse(&std::fs::read(dir.join("dist/manifest.json")).unwrap()).unwrap().min_native_version;
+    let out = run(&["--min-native-version", "1.0.2"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(said().as_deref(), Some("1.0.2"));
+    assert!(run(&[]).ok);
+    assert_eq!(said(), None);
+    // Named, it is held to as ever.
+    let here = s(&dir);
+    let out = run(&["--min-native-version", "1.0.2", "--repo-root", &here]);
+    assert!(!out.ok && out.stderr.contains("does not have the commit"), "{}", out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The `.14` manifest's 30 days: a hub-only release naming an older node
 /// build carries that build's manifest, re-signed to expire with it, so
 /// machines behind are never stranded while the release is offered.

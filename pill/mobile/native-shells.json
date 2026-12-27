@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "notes": "The bridge of each app version installed on phones, read from the commit it was built from. A version here is out and never changes: add the next one as it ships, and never edit one. 1.0.0 is the first dogfood builds that take updates, which say 1.0.",
+  "notes": "The bridge of each app version installed on phones, read from its commit: the one it was built from, or the last before it that changed native code. The build scripts make no app for phones whose version is not here with the bridge they build, so add the next one before it ships. One that is out never changes: never edit it. 1.0.0 is the first dogfood builds that take updates, which say 1.0.",
   "shells": {
     "1.0.0": {
       "commit": "45cb36237587137db3fd97d67c05b815af19af07",

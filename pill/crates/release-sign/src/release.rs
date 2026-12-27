@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pill_release::manifest::is_native_version;
+use pill_release::manifest::{is_native_version, native_floor, OTA_COMPAT};
 use pill_release::trust::{Check, TrustState};
 use pill_release::{keys, Manifest, ProtocolRange, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_NAMESPACE};
 use serde_json::{json, Value};
@@ -502,25 +502,14 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
 /// with 404; any other failure is no answer. Asked once the commit's other files
 /// were read, so 404 is that file's and not a repository this may not see.
 async fn oldest_app(app: &App, dir: &WorkDir, commit: &str, wanted: Option<String>) -> Result<Option<String>, String> {
-    let file = "pill/mobile/ota-compat.json";
-    let path = format!("repos/{}/contents/{file}?ref={commit}", app.config.repo);
+    let path = format!("repos/{}/contents/{OTA_COMPAT}?ref={commit}", app.config.repo);
     let ran = run_any(&app.config.gh, &["api", "-H", "Accept: application/vnd.github.raw+json", &path], dir.path(), QUICK).await?;
     match ran.code {
         Some(0) => {}
         _ if ran.stderr.contains("HTTP 404") => return Ok(wanted),
-        _ => return Err(format!("could not read the commit's {file}: {}", ran.stderr.trim())),
+        _ => return Err(format!("could not read the commit's {OTA_COMPAT}: {}", ran.stderr.trim())),
     }
-    let said: Value = serde_json::from_slice(&ran.stdout).map_err(|err| format!("the commit's {file}: {err}"))?;
-    if said["schema_version"] != 1 {
-        return Err(format!("the commit's {file} is of schema {}, not 1", said["schema_version"]));
-    }
-    let floor = said["min_native_version"].as_str().filter(|v| is_native_version(v)).ok_or_else(|| format!("the commit's {file} says no min_native_version (X.Y.Z)"))?;
-    let Some(wanted) = wanted else { return Ok(Some(floor.to_owned())) };
-    let parse = |text: &str| Version::parse(text).map_err(|err| err.to_string());
-    if parse(&wanted)? < parse(floor)? {
-        return Err(format!("the oldest app asked for, {wanted}, is below {floor}, which the commit's {file} says its web UI needs"));
-    }
-    Ok(Some(wanted))
+    native_floor(&ran.stdout, "the commit's", wanted.as_deref()).map(Some)
 }
 
 /// A file of the draft, as GitHub names it.

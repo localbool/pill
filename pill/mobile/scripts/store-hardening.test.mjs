@@ -416,15 +416,42 @@ test("iOS declares its standard encryption and the relay's anonymous analytics",
   }
 });
 
-/** What both build scripts read the apps' versions from, in the copy at `root`. */
+/**
+ * What both build scripts read the apps' versions from, in the copy at `root`, and what they hold an app that ships to: the
+ * guard itself, over the registries copied there and this checkout's own sources, which are linked and never written to.
+ */
 function nativeVersions(root) {
-  mkdirSync(join(root, "pill/mobile/scripts"), { recursive: true });
-  copyFileSync(join(MOBILE, "scripts/native-version.sh"), join(root, "pill/mobile/scripts/native-version.sh"));
-  copyFileSync(join(MOBILE, "ota-compat.json"), join(root, "pill/mobile/ota-compat.json"));
+  for (const dir of ["pill/mobile/scripts", "pill/mobile/android/app", "pill/scripts"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const name of ["scripts/native-version.sh", ...REGISTRIES]) copyFileSync(join(MOBILE, name), join(root, "pill/mobile", name));
+  // As it is once the version the apps are at may ship: this checkout may only have begun it.
+  writeFileSync(join(root, "pill/mobile/native-shells.json"), JSON.stringify({ ...SHELLS, shells: { ...SHELLS.shells, [NOW]: SHELLS.shells[NOW] ?? bridge() } }));
+  for (const path of ["pill/scripts/check-mobile-ota-compat.mjs", "pill/mobile/ios", "pill/mobile/android/app/src", "pill/mobile/capacitor.config.ts", "pill/mobile/package.json"]) symlinkSync(join(MOBILE, "../..", path), join(root, path));
 }
-const COMPAT = JSON.parse(read("ota-compat.json"));
-/** One whose oldest app is newer than a build that says no version. */
-const RAISED = '{"schema_version":1,"min_native_version":"1.0.2","current_native_version":"1.0.2"}';
+const REGISTRIES = ["ota-compat.json", "bridge-contract.json", "native-shells.json"];
+const [COMPAT, CONTRACT, SHELLS] = REGISTRIES.map((name) => JSON.parse(read(name)));
+const NOW = COMPAT.current_native_version;
+/** `ota-compat.json` with an oldest app newer than a build that says no version. */
+const RAISED = JSON.stringify({ ...COMPAT, min_native_version: NOW });
+/** The version after the one the apps are at, and the registries once it is begun: with its bridge written down as `entry` makes it, or not. */
+const NEXT = NOW.replace(/\d+$/, (n) => Number(n) + 1);
+const begun = (entry = null) => ({
+  "pill/mobile/ota-compat.json": JSON.stringify({ ...COMPAT, current_native_version: NEXT }),
+  "pill/mobile/native-shells.json": JSON.stringify({ ...SHELLS, shells: { ...SHELLS.shells, ...(entry && { [NEXT]: entry }) } }),
+});
+/** The bridge `bridge-contract.json` gives each app, as `native-shells.json` keeps one; `change` alters it. */
+const bridge = (change = () => {}) => {
+  const names = (kind, platform) => Object.entries(CONTRACT[kind]).filter(([, e]) => e.platforms.includes(platform)).map(([n]) => n);
+  const kept = { commit: "ab".repeat(20), ...Object.fromEntries(["ios", "android"].map((p) => [p, { methods: names("methods", p), events: names("events", p) }])) };
+  change(kept);
+  return kept;
+};
+/** Why a build of NEXT stops, by what of its registries was not brought up to it. */
+const UNKEPT = [
+  [{}, new RegExp(`version ${NEXT} is not ${NOW}, the version an app that ships is of \\(current_native_version in ota-compat\\.json\\)`.replace(/(\d)\.(?=\d)/g, "$1\\."))],
+  [begun(), /native-shells\.json: no \d+\.\d+\.\d+, the app being built: add its bridge/],
+  [begun(bridge((b) => b.ios.methods.splice(b.ios.methods.indexOf("shareOut"), 1))), /\.ios\.methods lacks shareOut, which the app being built has/],
+  [begun(bridge((b) => b.android.events.push("oldEvent"))), /\.android\.events has oldEvent, which the app being built does not/],
+];
 
 /** A stand-in for the brand icon gate in the copy at `root`: says it ran, and fails when `STUB_ICONS` is `off`. */
 function brandIconGate(root) {
@@ -462,7 +489,7 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   const root = mkdtempSync(join(tmpdir(), "pill-ios-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mobile = join(root, "pill/mobile");
-  for (const dir of ["pill/mobile/scripts", "pill/mobile/ios", "bin", "calls", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const dir of ["pill/mobile/scripts", "bin", "calls", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
   if (!bare) {
     for (const dir of ["pill/mobile/node_modules/@capacitor/ios", "pill/client/app/dist"]) mkdirSync(join(root, dir), { recursive: true });
     writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
@@ -559,7 +586,7 @@ test("the iOS build is ad hoc by default, exactly as before the App Store option
   assert.equal(b.status, 0, b.output);
   const out = join(b.mobile, "build/ios");
   assert.deepEqual(b.calls, [
-    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app", "PILL_OTA_CHANNEL=stable"],
+    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app", "PILL_OTA_CHANNEL=stable", `MARKETING_VERSION=${NOW}`],
     ["-exportArchive", "-archivePath", join(out, "Pill.xcarchive"), "-exportPath", join(out, "export"), "-exportOptionsPlist", join(out, "ExportOptions-release-testing.plist"), "-allowProvisioningUpdates"],
   ]);
   assert.deepEqual(b.plists, {
@@ -611,14 +638,11 @@ test("a dogfood build takes its in-app updates from redpill under its root alone
 
 test("a build that ships says its web client's version, or it could never take an update", (t) => {
   const store = { PILL_IOS_BUILD_NUMBER: "42" };
-  for (const how of [{ args: ["--ota-channel", "redpill"] }, { args: ["--app-store"] }, { args: ["--app-store", "--upload"], env: store }, { env: { ...store, PILL_IOS_EXPORT_METHOD: "app-store-connect", PILL_IOS_UPLOAD: "1" } }]) {
+  for (const how of [{}, { args: ["--ota-channel", "redpill"] }, { args: ["--app-store"] }, { args: ["--app-store", "--upload"], env: store }, { env: { ...store, PILL_IOS_EXPORT_METHOD: "app-store-connect", PILL_IOS_UPLOAD: "1" } }]) {
     const b = iosBuild(t, { ...how, files: UNVERSIONED });
     assert.deepEqual([b.status, b.calls.length], [1, 0], JSON.stringify(how));
     assert.match(b.output, /build pill\/client\/app with PILL_APP_VERSION set/);
   }
-  const adHoc = iosBuild(t, { files: UNVERSIONED });
-  assert.equal(adHoc.status, 0, adHoc.output);
-  assert.match(adHoc.output, /warning: the web build does not say its version/);
 
   for (const [args, env] of [[["--bundle"], {}], [["--aab"], {}], [[], { PILL_ANDROID_FORMAT: "aab" }], [["--ota-channel", "redpill"], {}], [[], KEYSTORE]]) {
     const b = androidBuild(t, args, { ...env, STUB_UNVERSIONED: "1" });
@@ -703,9 +727,9 @@ test("--app-store exports for App Store Connect, and --upload sends it", (t) => 
 });
 
 test("the iOS version and build number reach the archive when set", (t) => {
-  const b = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: "1.2.0", PILL_IOS_BUILD_NUMBER: "42" } });
+  const b = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: NOW, PILL_IOS_BUILD_NUMBER: "42" } });
   assert.equal(b.status, 0, b.output);
-  assert.ok(b.calls[0].includes("MARKETING_VERSION=1.2.0"));
+  assert.ok(b.calls[0].includes(`MARKETING_VERSION=${NOW}`));
   assert.ok(b.calls[0].includes("CURRENT_PROJECT_VERSION=42"));
 });
 
@@ -716,60 +740,100 @@ test("a dogfood iOS build is of a version updates are offered to, each with a bu
   const from = stamp();
   const b = redpill();
   assert.equal(b.status, 0, b.output);
-  assert.deepEqual(setting(b, "MARKETING_VERSION"), [COMPAT.current_native_version]);
+  assert.deepEqual(setting(b, "MARKETING_VERSION"), [NOW]);
   const [number, ...more] = setting(b, "CURRENT_PROJECT_VERSION");
   assert.deepEqual(more, []);
   assert.match(number, /^\d{12}$/);
   assert.ok(from <= Number(number) && Number(number) <= stamp(), `${number} is the time in UTC`);
   // Read back from the .ipa, for the install page.
-  assert.ok(b.output.includes(`==> Version ${COMPAT.current_native_version} (${number})\n`), b.output);
+  assert.ok(b.output.includes(`==> Version ${NOW} (${number})\n`), b.output);
   assert.ok(b.output.includes(`manifest.plist bundle-version: ${number}\n`));
 
-  const given = redpill({ PILL_IOS_MARKETING_VERSION: "9.1", PILL_IOS_BUILD_NUMBER: "42" });
-  assert.deepEqual([setting(given, "MARKETING_VERSION"), setting(given, "CURRENT_PROJECT_VERSION")], [["9.1"], ["42"]]);
-  assert.match(given.output, /==> Version 9\.1 \(42\)/);
+  const given = redpill({ PILL_IOS_MARKETING_VERSION: NOW, PILL_IOS_BUILD_NUMBER: "42" });
+  assert.deepEqual([setting(given, "MARKETING_VERSION"), setting(given, "CURRENT_PROJECT_VERSION")], [[NOW], ["42"]]);
+  assert.ok(given.output.includes(`==> Version ${NOW} (42)\n`), given.output);
 
   for (const [env, why] of [
     // As iOS reads one: each of these is 1, or less.
     ...["0", "01", "1", "1.0", "1.0.0", "0.9", "0.0.5"].map((n) => [{ PILL_IOS_BUILD_NUMBER: n }, new RegExp(`needs a build number above the last one's, not ${n.replaceAll(".", "\\.")}:`)]),
-    [{ PILL_IOS_MARKETING_VERSION: "0.9" }, /version 0\.9 is below \d+\.\d+\.\d+, the oldest app an in-app UI update is offered to/],
-    [{ PILL_IOS_MARKETING_VERSION: "0" }, /version 0 is below/],
+    ...["0", "0.9", "1.0", "9.1"].map((v) => [{ PILL_IOS_MARKETING_VERSION: v }, new RegExp(`version ${v} is not ${NOW}, the version an app that ships is of`)]),
   ]) {
     const no = redpill(env);
     assert.deepEqual([no.status, no.calls.length], [1, 0], JSON.stringify(env));
     assert.match(no.output, why);
   }
   for (const n of ["2", "1.1", "1.0.1"]) assert.equal(redpill({ PILL_IOS_BUILD_NUMBER: n }).status, 0, n);
-  // A store build keeps its own version.
+  // A store build is of the same version, with the build number it is given.
   const store = iosBuild(t, { args: ["--app-store"] });
   assert.equal(store.status, 0, store.output);
-  assert.deepEqual([setting(store, "MARKETING_VERSION"), setting(store, "CURRENT_PROJECT_VERSION")], [[], []]);
-  assert.match(store.output, /==> Version 1\.0 \(1\)/);
-  assert.doesNotMatch(store.output, /is below/);
-  // One no update would reach is not made for a store; an ad hoc one says so.
-  const files = { "pill/mobile/ota-compat.json": RAISED };
-  for (const args of [["--app-store"], ["--app-store", "--upload"]]) {
-    const no = iosBuild(t, { args, files, env: { PILL_IOS_BUILD_NUMBER: "42" } });
-    assert.deepEqual([no.status, no.calls.length], [1, 0], args.join(" "));
-    assert.match(no.output, /version 1\.0 is below 1\.0\.2, the oldest app/);
-    assert.equal(iosBuild(t, { args, files, env: { PILL_IOS_BUILD_NUMBER: "42", PILL_IOS_MARKETING_VERSION: "1.0.2" } }).status, 0, args.join(" "));
+  assert.deepEqual([setting(store, "MARKETING_VERSION"), setting(store, "CURRENT_PROJECT_VERSION")], [[NOW], []]);
+  assert.ok(store.output.includes(`==> Version ${NOW} (1)\n`), store.output);
+  // So is an ad hoc one of stable: it is signed, and goes to phones as well.
+  const adHoc = iosBuild(t);
+  assert.deepEqual([adHoc.status, setting(adHoc, "MARKETING_VERSION"), setting(adHoc, "CURRENT_PROJECT_VERSION")], [0, [NOW], []], adHoc.output);
+  assert.match(adHoc.output, /==> Checking that the bridge of app \S+ is written down/);
+  for (const v of ["1.0", "9.1.0", "1.2-beta"]) {
+    const no = iosBuild(t, { env: { PILL_IOS_MARKETING_VERSION: v } });
+    assert.deepEqual([no.status, no.calls.length], [1, 0], v);
+    assert.ok(no.output.includes(`version ${v} is not ${NOW}, the version an app that ships is of`), no.output);
   }
-  const adHoc = iosBuild(t, { files });
-  assert.equal(adHoc.status, 0, adHoc.output);
-  assert.match(adHoc.output, /warning: version 1\.0 is below 1\.0\.2/);
-  for (const compat of ["{}", '{"min_native_version":"1.0","current_native_version":"1.0.2"}']) {
+  for (const compat of ["{}", '{"min_native_version":"1.0.0","current_native_version":"1.0"}']) {
     const no = iosBuild(t, { files: { "pill/mobile/ota-compat.json": compat } });
     assert.deepEqual([no.status, no.calls.length], [1, 0]);
-    assert.match(no.output, /ota-compat\.json does not say min_native_version and current_native_version/);
+    assert.match(no.output, /ota-compat\.json does not say current_native_version/);
+  }
+});
+
+test("an app for phones is built only when its version's bridge is written down as it is built", (t) => {
+  const ios = (args, env = {}) => (files) => {
+    const b = iosBuild(t, { args, files, env: { PILL_IOS_BUILD_NUMBER: "42", PILL_IOS_MARKETING_VERSION: NEXT, ...env } });
+    return { ...b, made: b.calls.length > 0 };
+  };
+  const android = (args, env = {}, channel = "stable") => (files) => {
+    const b = androidBuild(t, args, { PILL_ANDROID_VERSION_NAME: NEXT, PILL_ANDROID_VERSION_CODE: "42", ...env }, realZip({ "classes.dex": otaRoot(channel) }), files);
+    return { ...b, made: b.gradle !== undefined };
+  };
+  for (const [name, build] of Object.entries({
+    "iOS ad hoc": ios([]),
+    "iOS redpill": ios(["--ota-channel", "redpill"]),
+    "App Store": ios(["--app-store"]),
+    "App Store, sent": ios(["--app-store", "--upload"]),
+    "App Store, by the variable": ios([], { PILL_IOS_EXPORT_METHOD: "app-store-connect" }),
+    "Android redpill": android(["--ota-channel", "redpill"], {}, "redpill"),
+    "App Bundle": android(["--bundle"]),
+    "App Bundle, signed": android(["--aab"], KEYSTORE),
+    "signed APK": android([], KEYSTORE),
+    "signed APK, by its tag": android(["--tag", `v${NEXT}`], { ...KEYSTORE, PILL_ANDROID_VERSION_NAME: "" }),
+  })) {
+    for (const [files, why] of UNKEPT) {
+      const no = build(files);
+      assert.deepEqual([no.status, no.made], [1, false], `${name}\n${no.output}`);
+      assert.match(no.output, why, name);
+      assert.doesNotMatch(no.output, /==> Syncing/, name);
+    }
+    const good = build(begun(bridge()));
+    assert.deepEqual([good.status, good.made], [0, true], `${name}\n${good.output}`);
+  }
+  // The bridge is the native code's own, not only what the registries say of it to each other.
+  const added = JSON.stringify({ ...CONTRACT, methods: { ...CONTRACT.methods, newThing: { platforms: ["ios"], introduced_in: NEXT, fallback_safe: true, required_args: [] } } });
+  const said = { ...begun(bridge((b) => b.ios.methods.push("newThing"))), "pill/mobile/bridge-contract.json": added };
+  assert.match(ios(["--app-store"])(said).output, /PillNativePlugin\.swift: no method newThing/);
+  // foss takes no updates, and a build that goes nowhere holds no one to anything.
+  for (const [args, env] of [[["--flavor", "foss"], KEYSTORE], [["--flavor", "foss", "--bundle"], {}], [[], {}], [["--release"], {}]]) {
+    for (const [files] of UNKEPT) {
+      const b = android(args, env)(files);
+      assert.equal(b.status, 0, `${args.join(" ")}\n${b.output}`);
+      assert.doesNotMatch(b.output, /is written down/);
+    }
   }
 });
 
 test("a dogfood Android build is of a version updates are offered to", (t) => {
-  const redpill = (args = [], env = {}, compat = undefined) => androidBuild(t, ["--ota-channel", "redpill", ...args], env, realZip({ "classes.dex": otaRoot("redpill") }), compat);
+  const redpill = (args = [], env = {}) => androidBuild(t, ["--ota-channel", "redpill", ...args], env, realZip({ "classes.dex": otaRoot("redpill") }));
   const version = (b) => b.gradle?.split(" ").slice(-2);
   // The code is the time, whichever way the version is said: a rebuild of one version is newer than the last.
   const minutes = () => Math.floor(Date.now() / 60_000);
-  for (const [name, args, env] of [[COMPAT.current_native_version, [], {}], ["9.1.0", ["--tag", "v9.1.0"], {}], ["1.0.2-rc.1", [], { PILL_ANDROID_VERSION_NAME: "1.0.2-rc.1" }]]) {
+  for (const [name, args, env] of [[NOW, [], {}], [NOW, ["--tag", `v${NOW}`], {}], [NOW, [], { PILL_ANDROID_VERSION_NAME: NOW }]]) {
     const from = minutes();
     const b = redpill(args, env);
     assert.equal(b.status, 0, b.output);
@@ -780,32 +844,42 @@ test("a dogfood Android build is of a version updates are offered to", (t) => {
   }
   // Above every code a dogfood build has had: v1.0.2's.
   assert.ok(minutes() > 10_002_900);
-  assert.deepEqual(version(redpill([], { PILL_ANDROID_VERSION_NAME: "9.1.0-rc.1", PILL_ANDROID_VERSION_CODE: "7" })), ["9.1.0-rc.1", "7"]);
+  assert.deepEqual(version(redpill([], { PILL_ANDROID_VERSION_CODE: "7" })), [NOW, "7"]);
   for (const code of ["0", "1", "01", "-5", "1.5", "x"]) {
     const no = redpill([], { PILL_ANDROID_VERSION_CODE: code });
     assert.deepEqual([no.status, no.gradle], [1, undefined], code);
     assert.ok(no.output.includes(`needs a version code above the last one's, not ${code}:`), no.output);
   }
-  for (const [args, env] of [[["--tag", "v1.0.1"], {}], [[], { PILL_ANDROID_VERSION_NAME: "1.0" }]]) {
-    const no = redpill(args, env, RAISED);
+  // A pre-release is another version: the apps read it as the release, whose bridge may not be done.
+  for (const [args, env, said] of [[["--tag", "v0.9.9"], {}, "0.9.9"], [["--tag", `v${NOW}-rc.1`], {}, `${NOW}-rc.1`], [[], { PILL_ANDROID_VERSION_NAME: "1.0" }, "1.0"], [[], { PILL_ANDROID_VERSION_NAME: "9.1.0" }, "9.1.0"]]) {
+    const no = redpill(args, env);
     assert.deepEqual([no.status, no.gradle], [1, undefined]);
-    assert.match(no.output, /is below 1\.0\.2, the oldest app an in-app UI update is offered to/);
+    assert.ok(no.output.includes(`version ${said} is not ${NOW}, the version an app that ships is of`), no.output);
   }
-  // Any other keeps its own. One that ships is of a version updates reach; a local one says so, and foss takes none.
+  // So is any other that ships, with that version's own code. A local one keeps its own, and foss takes no updates.
   const apk = realZip({ "classes.dex": otaRoot("stable") });
   const local = androidBuild(t);
   assert.deepEqual([local.status, version(local)], [0, ["-", "-"]]);
   assert.doesNotMatch(local.output, /is below/);
   for (const [args, env] of [[["--bundle"], {}], [[], KEYSTORE]]) {
-    const no = androidBuild(t, args, env, apk, RAISED);
-    assert.deepEqual([no.status, no.gradle], [1, undefined], args.join(" "));
-    assert.match(no.output, /version 1\.0 is below 1\.0\.2/);
-    assert.equal(androidBuild(t, [...args, "--tag", "v1.0.2"], env, apk, RAISED).status, 0, args.join(" "));
+    const b = androidBuild(t, args, env);
+    const code = String(androidVersion(`v${NOW}`).code);
+    assert.deepEqual([b.status, version(b)], [0, [NOW, code]], b.output);
+    assert.ok(b.output.includes(`==> Version ${NOW} (${code})\n`), "from no tag it was told of");
+    assert.equal(androidBuild(t, args, { ...env, PILL_ANDROID_VERSION_NAME: `${NOW}-rc.1` }).status, 1);
+    // Its name alone leaves the code at Gradle's 1: said, or taken from the tag, or refused.
+    const named = { ...env, PILL_ANDROID_VERSION_NAME: NOW };
+    const no = androidBuild(t, args, named);
+    assert.deepEqual([no.status, no.gradle], [1, undefined], no.output);
+    assert.ok(no.output.includes(`PILL_ANDROID_VERSION_NAME says ${NOW} and nothing says its version code, which would be 1`), no.output);
+    assert.deepEqual(version(androidBuild(t, args, { ...named, PILL_ANDROID_VERSION_CODE: "42" })), [NOW, "42"]);
+    assert.deepEqual(version(androidBuild(t, [...args, "--tag", `v${NOW}`], named)), [NOW, code]);
   }
-  const old = androidBuild(t, [], {}, apk, RAISED);
+  const raised = { "pill/mobile/ota-compat.json": RAISED };
+  const old = androidBuild(t, [], {}, apk, raised);
   assert.equal(old.status, 0, old.output);
-  assert.match(old.output, /warning: version 1\.0 is below 1\.0\.2/);
-  assert.doesNotMatch(androidBuild(t, ["--flavor", "foss", "--bundle"], {}, apk, RAISED).output, /is below/);
+  assert.ok(old.output.includes(`warning: version 1.0 is below ${NOW}`), old.output);
+  assert.doesNotMatch(androidBuild(t, ["--flavor", "foss", "--bundle"], {}, apk, raised).output, /is below/);
 });
 
 test("the build scripts compare versions as the apps do", () => {
@@ -906,7 +980,6 @@ test("the iOS build refuses options that do not go together before it builds any
     [{ args: ["--app-store"], env: { PILL_IOS_UPLOAD: "1", PILL_IOS_BUILD_NUMBER: "" } }, /--upload needs PILL_IOS_BUILD_NUMBER/],
     [{ args: ["--app-store", "--upload"], env: { PILL_IOS_OUT: "x.ipa" } }, /PILL_IOS_OUT has no use/],
     [{ env: { PILL_IOS_OUT: "cuts/" } }, /must be a path ending in \.ipa/],
-    [{ env: { PILL_IOS_MARKETING_VERSION: "1.2-beta" } }, /PILL_IOS_MARKETING_VERSION must be/],
     [{ env: { PILL_IOS_BUILD_NUMBER: "1.2.3.4" } }, /PILL_IOS_BUILD_NUMBER must be/],
     [{ env: { ...ASC, PILL_ASC_API_KEY_PATH: "gone.p8" } }, /PILL_ASC_API_KEY_PATH is not a file/],
     [{ args: ["--verify-ipa"] }, /--verify-ipa needs the path/],
@@ -1375,12 +1448,12 @@ test("HEAD reads the tag on the commit, a mobile-v one first, and never guesses"
 });
 
 /** Runs `build-android.sh` in a copy of its folders, with stand-ins for npm, java and Gradle, which writes the file its
- *  task would and records its arguments and version. `apk` is what that file holds. */
-function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") }), compat = undefined) {
+ *  task would and records its arguments and version. `apk` is what that file holds; `files` are written there first, by path. */
+function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") }), files = {}) {
   const root = mkdtempSync(join(tmpdir(), "pill-android-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mobile = join(root, "pill/mobile");
-  for (const dir of ["bin", "pill/client/app/dist", "pill/mobile/scripts", "pill/mobile/android", "pill/mobile/node_modules/@capacitor/android"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const dir of ["bin", "pill/client/app/dist", "pill/mobile/scripts", "pill/mobile/node_modules/@capacitor/android"]) mkdirSync(join(root, dir), { recursive: true });
   cpSync(join(MOBILE, "../crates/release/keys"), join(root, "pill/crates/release/keys"), { recursive: true });
   for (const name of ["build-android.sh", "android-version.sh", "check-foss-apk.sh", "check-ota-channel.sh"]) {
     copyFileSync(join(MOBILE, "scripts", name), join(mobile, "scripts", name));
@@ -1388,7 +1461,7 @@ function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": ota
   }
   brandIconGate(root);
   nativeVersions(root);
-  if (compat) writeFileSync(join(mobile, "ota-compat.json"), compat);
+  for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text);
   writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
   if (!env.STUB_UNVERSIONED) writeFileSync(join(root, "pill/client/app/dist/pill-build.json"), STAMP);
   writeFileSync(join(root, "release.jks"), "");
@@ -1437,7 +1510,8 @@ test("the Android build is play unless asked, under the names it always had; fos
     const what = `${args.join(" ")} ${JSON.stringify(env)}`;
     const b = androidBuild(t, args, env);
     assert.equal(b.status, 0, `${what}\n${b.output}`);
-    assert.equal(b.gradle, `--no-daemon ${task} - -`, what);
+    const ships = file.startsWith("Pill.") && (file.endsWith(".aab") || env === KEYSTORE);
+    assert.equal(b.gradle, `--no-daemon ${task} ${ships ? `${NOW} ${androidVersion(`v${NOW}`).code}` : "- -"}`, what);
     assert.deepEqual(b.built, [file], what);
     assert.ok(b.output.includes(`elf ${file}`), "16 KB pages are checked for every build");
     assert.equal(/check-foss-apk: 1 dex/.test(b.output), file.startsWith("Pill-foss"), `${what}: foss alone is checked for Google code`);
