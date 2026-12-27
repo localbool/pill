@@ -287,7 +287,8 @@ const HOSTED_IN_VM: &str = "Codex Security's pipeline scan cannot run in an Isol
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Guest {
     here: PathBuf,
-    there: PathBuf,
+    /// As a Linux guest writes it, whatever this machine is.
+    there: String,
     /// What starts it there.
     program: PathBuf,
 }
@@ -296,9 +297,9 @@ impl Guest {
     fn of(env: &BTreeMap<String, String>) -> Result<Option<Self>, HarnessError> {
         let Some(said) = env.get(GUEST_INSTALL_ENV) else { return Ok(None) };
         let program = env.get(install::EXECUTABLE_ENV).map(PathBuf::from).filter(|program| program.is_absolute());
-        let both = said.split_once('\n').map(|(here, there)| (PathBuf::from(here), PathBuf::from(there)));
+        let both = said.split_once('\n').map(|(here, there)| (PathBuf::from(here), there.to_owned()));
         match (both, program) {
-            (Some((here, there)), Some(program)) if here.is_absolute() && there.is_absolute() => Ok(Some(Self { here, there, program })),
+            (Some((here, there)), Some(program)) if here.is_absolute() && there.starts_with('/') => Ok(Some(Self { here, there, program })),
             _ => Err(HarnessError::Protocol("Codex Security was not told where it is in its Isolated VM".into())),
         }
     }
@@ -306,7 +307,10 @@ impl Guest {
     /// `path`, one of the install's here, where the VM has it.
     fn there(&self, path: &Path) -> PathBuf {
         let real = std::fs::canonicalize(&self.here).unwrap_or_else(|_| self.here.clone());
-        path.strip_prefix(&self.here).or_else(|_| path.strip_prefix(&real)).map_or_else(|_| path.to_owned(), |rest| self.there.join(rest))
+        path.strip_prefix(&self.here).or_else(|_| path.strip_prefix(&real)).map_or_else(|_| path.to_owned(), |rest| {
+            let parts = rest.components().map(|part| part.as_os_str().to_string_lossy());
+            std::iter::once(self.there.trim_end_matches('/').into()).chain(parts).collect::<Vec<_>>().join("/").into()
+        })
     }
 
     fn moved(&self, install: Install) -> Install {

@@ -11,8 +11,9 @@
 //! Needs `PILL_TEST_VM_IMAGE` (a folder with a guest image: one whose manifest
 //! names `claude` among its `harnesses`, or one that names none, where the
 //! test is that nothing is any different for other threads, and then that the
-//! node fetches the real Claude Code and Codex and runs them in the VM, on a
-//! machine that has neither, against a stand-in model) and a machine that can run a VM, with
+//! node fetches the real harnesses and runs them in the VM, on a machine that has
+//! none, against a stand-in model: Claude Code and Codex in `fetched`, every other
+//! one Pill ships in `fetched-others`) and a machine that can run a VM, with
 //! the VM's helpers beside the node; without the first it does nothing.
 //! `PILL_NODE_BIN` names the node to run.
 //!
@@ -277,7 +278,7 @@ EOF
     pub fn parts(image: &Path) -> &'static [&'static str] {
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(image.join("manifest.json")).unwrap()).unwrap();
         match manifest.get("harnesses") {
-            None => &["carries-nothing", "fetched"],
+            None => &["carries-nothing", "fetched", "fetched-others"],
             Some(carried) => {
                 assert_eq!(*carried, serde_json::json!(["claude"]), "the image to test with");
                 &["installed-later", "moved", "stopped", "turned-off", "started-again", "others"]
@@ -292,6 +293,9 @@ EOF
         let scratch = Scratch { dir: root };
         if part == "fetched" {
             return fetched(&scratch.dir, &image).await;
+        }
+        if part == "fetched-others" {
+            return fetched_others(&scratch.dir, &image).await;
         }
         let mut w = World::new(&scratch.dir, (part != "installed-later").then_some(&*image)).await;
         match part {
@@ -439,6 +443,75 @@ EOF
             println!("node.log: {line}");
         }
         w.node.stop();
+    }
+
+    /// Every harness Pill ships beside Claude Code and Codex, each its maker's own
+    /// build that the node fetches: a turn runs whole in the VM, its command in the
+    /// guest, asked for with the machine's key alone; the next goes on with its
+    /// session in a VM just made. None of it is on the machine, before or after,
+    /// and no other thread's run is started by a launcher. All are tried, whatever
+    /// becomes of one. `PILL_TEST_HARNESSES` names those to try alone.
+    async fn fetched_others(root: &Path, built: &Path) {
+        let data = root.join("node");
+        std::fs::create_dir_all(&data).unwrap();
+        image::install(&data, built).unwrap();
+        let (model, hub, home) = (Model::start().await, Hub::start().await, root.join("home"));
+        std::fs::create_dir_all(&home).unwrap();
+        let (home, system) = (home.to_str().unwrap().to_owned(), format!("{}\\System32", std::env::var("SystemRoot").unwrap()));
+        let node = NodeProcess::start(root, &hub.address(), free_port(), &[("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+        hub.hellos(1, SOON).await;
+        let pi = include_str!("../../../harnesses/pi.json").replace(r#""body_from": "pi/pill.ts""#, &format!(r#""body": {}"#, serde_json::json!(include_str!("../../../harnesses/pi/pill.ts"))));
+        // Each with its launchers, and where its sessions are kept as its VM stops.
+        let all: [(&str, HarnessSettings, &[&str], &str); 5] = [
+            ("opencode", table(include_str!("../../../harnesses/opencode.json")), &["opencode"], "pill-opencode-sessions"),
+            ("pi", table(&pi), &["pi"], "pill-pi-sessions"),
+            ("muse", table(include_str!("../../../harnesses/muse.json")), &["muse"], "pill-muse-sessions"),
+            ("antigravity", table(include_str!("../../../harnesses/antigravity.json")), &["antigravity", "agy_acp_server"], "pill-antigravity-sessions"),
+            ("codex-security", table(include_str!("../../../harnesses/codex-security.json")), &["codex-security"], "pill-codex-sessions"),
+        ];
+        let only = std::env::var("PILL_TEST_HARNESSES").unwrap_or_default();
+        let tried: Vec<_> = all.into_iter().filter(|(name, ..)| only.is_empty() || only.split(',').any(|one| one == *name)).collect();
+        let mut w = World { hub, node, ran: root.join("ran.log"), claude: String::new(), tables: tried.iter().map(|(_, table, ..)| table.clone()).collect(), address: model.address.clone(), asked: 0.into() };
+        let since = Instant::now();
+        w.set_vms(true).await;
+        let there = |name: &str| w.launchers().join(format!("{name}.exe")).is_file();
+        let log = || std::fs::read_to_string(root.join("node.log")).unwrap_or_default();
+        while !tried.iter().all(|(_, _, launchers, _)| launchers.iter().all(|name| there(name))) {
+            assert!(since.elapsed() < Duration::from_secs(1800), "not fetched:\n{}", log().lines().rev().take(30).collect::<Vec<_>>().join("\n"));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        println!("all fetched, checked and set up {:.0} s after Isolated VMs were turned on", since.elapsed().as_secs_f64());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut failed = Vec::new();
+        for (name, _, launchers, sessions) in &tried {
+            assert!(launchers.iter().all(|launcher| !w.launchers().join(format!("{launcher}.json")).exists()), "{name}: its launcher names a program of the machine's");
+            let thread = w.hub.create("Isolated", name).await;
+            let (from, file, since) = (model.asked(), model.arm(), Instant::now());
+            let came_to = w.run(&thread, true).await;
+            let asked = model.since(from);
+            println!("{name}: its first turn took {:.1} s: {came_to:?}, its command ran in the guest: {}", since.elapsed().as_secs_f64(), w.wrote(&thread, &file));
+            let mut went = came_to == Ok(TurnOutcome::Completed) && w.wrote(&thread, &file);
+            if went {
+                World::asked_with_the_machines_key(name, &asked);
+                w.take_away(false).await;
+                let kept = w.node.data.join("vm").join("sessions").join(thread.as_str()).join(sessions).is_dir();
+                let from = model.asked();
+                let came_to = w.run(&thread, true).await;
+                let went_on = model.went_on(from);
+                println!("{name}: its sessions were kept: {kept}; its next turn, in a VM just made: {came_to:?}, with the session it had: {went_on}");
+                went = kept && came_to == Ok(TurnOutcome::Completed) && went_on;
+            }
+            w.nothing_here(&thread, name);
+            if !went {
+                println!("{name}: what the model was asked: {asked:#?}\n{name}: node.log:\n{}", log().lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
+                failed.push(*name);
+            }
+            if w.vm().is_some() {
+                w.take_away(false).await;
+            }
+        }
+        w.node.stop();
+        assert!(failed.is_empty(), "failed: {failed:?}");
     }
 
     impl World {

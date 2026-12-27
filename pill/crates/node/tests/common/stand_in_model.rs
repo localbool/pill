@@ -1,5 +1,7 @@
-//! A model that is none, for the real Claude Code and Codex in tests: it has an
-//! agent run one command when the test says so, and is done otherwise.
+//! A model that is none, for the real harnesses in tests: it has an agent run one
+//! command when the test says so, and is done otherwise. It speaks the two wires
+//! they are run on: `messages` (Claude Code, OpenCode, Pi, Antigravity) and
+//! `responses` (Codex, Muse Code).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +19,36 @@ fn asked_to_run(nth: usize) -> String {
     format!("id -u > {file}; uname -s >> {file}")
 }
 
-/// A model for Claude Code and Codex, as far as one turn needs it: where it is
+/// The tool of an agent's that runs a command, by the names the harnesses give
+/// theirs, and what it is to be given to run `run`: what its own description says
+/// it must have.
+fn shell(asked: &serde_json::Value, run: &str) -> Option<(String, serde_json::Value)> {
+    const NAMES: [&str; 8] = ["Bash", "bash", "exec_command", "shell_command", "shell", "run_command", "run_shell_command", "run_terminal_cmd"];
+    let tools = asked["tools"].as_array()?;
+    let tool = NAMES.iter().find_map(|name| tools.iter().find(|tool| tool["name"] == *name))?;
+    let schema = ["input_schema", "parameters"].into_iter().map(|field| &tool[field]).find(|schema| schema.is_object())?;
+    let must: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(|name| name.as_str()).collect();
+    let mut given = serde_json::Map::new();
+    for (name, of) in schema["properties"].as_object()? {
+        let runs = ["command", "cmd", "commandline"].contains(&name.to_ascii_lowercase().as_str());
+        if !runs && !must.contains(&name.as_str()) {
+            continue;
+        }
+        let value = match of["type"].as_str() {
+            Some("array") if runs => serde_json::json!(["bash", "-c", run]),
+            _ if runs => run.into(),
+            Some("boolean") => false.into(),
+            Some("integer" | "number") => 10_000.into(),
+            Some("array") => serde_json::json!([]),
+            _ if name.to_ascii_lowercase().contains("cwd") || name.to_ascii_lowercase().contains("dir") => ".".into(),
+            _ => "Say who runs".into(),
+        };
+        given.insert(name.clone(), value);
+    }
+    Some((tool["name"].as_str()?.to_owned(), given.into()))
+}
+
+/// A model for the harnesses, as far as one turn needs it: where it is
 /// asked, who asked it, and whether it is to have the next agent that can run
 /// [`asked_to_run`].
 pub struct Model {
@@ -137,7 +168,8 @@ fn answered(asked: &serde_json::Value) -> usize {
 /// call was named before is not sent back by Claude Code.
 fn answer(line: &str, asked: &serde_json::Value, armed: &AtomicUsize, nth: usize) -> (&'static str, String) {
     use serde_json::json;
-    let tools: Vec<&str> = asked["tools"].as_array().into_iter().flatten().filter_map(|tool| tool["name"].as_str()).collect();
+    // Armed once: for the first who asks and can run something.
+    let call = || shell(asked, "").and_then(|_| Some(armed.swap(0, Ordering::SeqCst)).filter(|turn| *turn > 0)).and_then(|turn| shell(asked, &asked_to_run(turn)));
     let events = |all: Vec<(&str, serde_json::Value)>| {
         all.into_iter()
             .map(|(name, mut data)| {
@@ -147,12 +179,11 @@ fn answer(line: &str, asked: &serde_json::Value, armed: &AtomicUsize, nth: usize
             .collect::<String>()
     };
     if line.contains("/messages") && !line.contains("count_tokens") {
-        let turn = if tools.contains(&"Bash") { armed.swap(0, Ordering::SeqCst) } else { 0 };
         if asked["stream"] != true {
             return ("application/json", json!({ "id": "m", "type": "message", "role": "assistant", "model": "a-model", "content": [{ "type": "text", "text": "Done." }], "stop_reason": "end_turn", "stop_sequence": null, "usage": { "input_tokens": 1, "output_tokens": 1 } }).to_string());
         }
-        let (block, delta, stop) = if turn > 0 {
-            (json!({ "type": "tool_use", "id": format!("toolu_{nth}"), "name": "Bash", "input": {} }), json!({ "type": "input_json_delta", "partial_json": json!({ "command": asked_to_run(turn), "description": "Say who runs" }).to_string() }), "tool_use")
+        let (block, delta, stop) = if let Some((name, given)) = call() {
+            (json!({ "type": "tool_use", "id": format!("toolu_{nth}"), "name": name, "input": {} }), json!({ "type": "input_json_delta", "partial_json": given.to_string() }), "tool_use")
         } else {
             (json!({ "type": "text", "text": "" }), json!({ "type": "text_delta", "text": "Done." }), "end_turn")
         };
@@ -169,15 +200,7 @@ fn answer(line: &str, asked: &serde_json::Value, armed: &AtomicUsize, nth: usize
         );
     }
     if line.starts_with("POST") && line.contains("/responses") {
-        let tool = ["exec_command", "shell_command", "shell"].into_iter().find(|name| tools.contains(name));
-        let turn = if tool.is_some() { armed.swap(0, Ordering::SeqCst) } else { 0 };
-        let run = asked_to_run(turn);
-        let call = tool.filter(|_| turn > 0).map(|name| match name {
-            "exec_command" => (name, json!({ "cmd": run })),
-            "shell_command" => (name, json!({ "command": run })),
-            _ => (name, json!({ "command": ["bash", "-c", run] })),
-        });
-        let item = match call {
+        let item = match call() {
             Some((name, arguments)) => json!({ "type": "function_call", "id": format!("fc_{nth}"), "call_id": format!("call_{nth}"), "name": name, "arguments": arguments.to_string(), "status": "completed" }),
             None => json!({ "type": "message", "id": "m_1", "role": "assistant", "status": "completed", "content": [{ "type": "output_text", "text": "Done.", "annotations": [] }] }),
         };

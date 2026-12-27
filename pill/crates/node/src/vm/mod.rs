@@ -70,6 +70,7 @@ pub mod paths;
 pub mod pool;
 pub mod reaper;
 pub mod sessions;
+mod translate;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -579,6 +580,8 @@ struct LayerFetch {
     /// ends well does not take it back: the same may well happen again.
     losses: AtomicU32,
     next_at: AtomicU64,
+    /// How often it was asked for anew.
+    asked: AtomicU64,
     /// Older builds were removed: once, before this node's first VM.
     swept: AtomicBool,
 }
@@ -592,11 +595,16 @@ impl LayerFetch {
         }
     }
 
-    /// A fetch ended at `now`, whole or not.
-    fn ended(&self, failed: bool, now: u64) {
+    /// A fetch ended at `now`, whole or not. `asked`: what [`LayerFetch::asked`]
+    /// said before it began. Asked for anew since, for a harness it knew nothing of,
+    /// the next waits for nothing this one met.
+    fn ended(&self, failed: bool, asked: u64, now: u64) {
         let failures = if failed { self.failures.load(Ordering::SeqCst).saturating_add(1) } else { 0 };
         self.failures.store(failures, Ordering::SeqCst);
         self.wait(now);
+        if self.asked.load(Ordering::SeqCst) != asked {
+            self.next_at.store(0, Ordering::SeqCst);
+        }
     }
 
     fn wait(&self, now: u64) {
@@ -611,6 +619,7 @@ impl LayerFetch {
 
     /// The member asked for it anew: whatever went before is forgotten.
     fn anew(&self) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         for count in [&self.failures, &self.losses] {
             count.store(0, Ordering::SeqCst);
         }
@@ -1170,6 +1179,8 @@ impl VmManager {
             return;
         }
         let Ok(image) = image::find(&self.data) else { return };
+        // Before what is wanted is: what is asked for from here on is told apart.
+        let asked = self.layer_fetch.asked.load(Ordering::SeqCst);
         let (wanted, Some(me)) = (self.wanted(&image), self.me.upgrade()) else { return };
         let looked = tokio::task::spawn_blocking(move || {
             if !me.layer_fetch.swept.swap(true, Ordering::SeqCst) {
@@ -1183,7 +1194,7 @@ impl VmManager {
         let missing = looked.await.unwrap_or_default();
         let may = can_run && self.fetcher.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
         if may && !missing.is_empty() && self.layer_fetch.may(self.clock.now()) {
-            self.fetch_layers(missing);
+            self.fetch_layers(missing, asked);
         }
     }
 
@@ -1208,7 +1219,8 @@ impl VmManager {
 
     /// Fetches `missing` in the background, one after another, unless a fetch
     /// runs: each is used as soon as it is there, whatever becomes of the next.
-    fn fetch_layers(&self, missing: Vec<crate::harness_install::GuestPin>) {
+    /// `asked`: what [`LayerFetch::asked`] said as `missing` was looked for.
+    fn fetch_layers(&self, missing: Vec<crate::harness_install::GuestPin>, asked: u64) {
         let Some(me) = self.me.upgrade() else { return };
         if self.layer_fetch.running.swap(true, Ordering::SeqCst) {
             return;
@@ -1229,7 +1241,7 @@ impl VmManager {
                     }
                 }
             }
-            me.layer_fetch.ended(failed, me.clock.now());
+            me.layer_fetch.ended(failed, asked, me.clock.now());
             me.layer_fetch.running.store(false, Ordering::SeqCst);
             me.probe().await;
         });
@@ -2134,10 +2146,9 @@ impl VmManager {
         ]);
         // What the engine starts each harness by: with its VM, in the one map,
         // so no run is told one without the other. (On Windows the node's own
-        // variables say it, `exec::install_launchers`.)
-        #[cfg(not(windows))]
-        for (var, name) in exec::LAUNCHED {
-            env.insert((*var).to_owned(), exec::launchers_of(&self.data).join(name).to_string_lossy().into_owned());
+        // variables say it of Claude Code and Codex, `exec::install_launchers`.)
+        for (var, name) in exec::LAUNCHED.iter().filter(|(_, name)| exec::is_told_by_run(name)) {
+            env.insert((*var).to_owned(), exec::launcher_of(&self.data, name).to_string_lossy().into_owned());
         }
         // The thread's own folder of skills, shared into the VM read only
         // when its folder is not its own (`skills_share`): a whole harness in
@@ -3096,7 +3107,7 @@ mod capability_tests {
         let fetch = LayerFetch::default();
         let mut now = 1_000;
         assert!(fetch.may(now) && !fetch.went_wrong());
-        fetch.ended(false, now);
+        fetch.ended(false, 0, now);
         fetch.lost(0, now);
         assert!(fetch.may(now), "one that stays is waited for no more");
         for minutes in [1, 5, 15, 60, 60] {
@@ -3104,12 +3115,19 @@ mod capability_tests {
             assert!(!fetch.may(now + minutes * MINUTE - 1) && fetch.may(now + minutes * MINUTE), "{minutes}");
             assert!(fetch.went_wrong());
             now += minutes * MINUTE;
-            fetch.ended(false, now);
+            fetch.ended(false, 0, now);
         }
         fetch.anew();
         assert!(fetch.may(now) && !fetch.went_wrong());
-        fetch.ended(true, now);
+        fetch.ended(true, 1, now);
         assert!(!fetch.may(now + MINUTE - 1) && fetch.may(now + MINUTE));
+        // A harness turned on while that of another was fetched, which failed:
+        // it waits for nothing. The other's next failure is waited out again.
+        fetch.anew();
+        fetch.ended(true, 1, now);
+        assert!(fetch.may(now) && fetch.went_wrong());
+        fetch.ended(true, 2, now);
+        assert!(!fetch.may(now + 5 * MINUTE - 1) && fetch.may(now + 5 * MINUTE));
     }
 
     /// Whether threads are given a VM, and which harness may run in one: what the image carries and the engine starts through a launcher,
@@ -3137,7 +3155,6 @@ mod capability_tests {
         }
         // All there are, in the image: every harness Pill ships runs, and no
         // other the engine has a driver for, nor an agent of the ACP registry.
-        #[cfg(not(windows))]
         {
             let programs: Vec<&str> = exec::LAUNCHED.iter().map(|(_, name)| *name).chain(["cursor-agent", "devin", "fx", "grok", "hermes"]).collect();
             install_an_image(&data, &programs);
@@ -3172,7 +3189,7 @@ mod capability_tests {
         let wanted = || vm.wanted(&image).into_iter().map(|pin| pin.harness).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         assert!(wanted().is_empty());
         vm.offer(&["Claude Code".to_owned(), "opencode".to_owned(), "cursor".to_owned()]).await;
-        assert_eq!(wanted(), if cfg!(windows) { vec!["claude-code"] } else { vec!["claude-code", "opencode"] });
+        assert_eq!(wanted(), ["claude-code", "opencode"]);
         vm.offer(&[]).await;
         assert!(wanted().is_empty());
         let _ = std::fs::remove_dir_all(&data);

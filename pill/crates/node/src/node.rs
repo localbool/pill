@@ -1812,7 +1812,8 @@ fn guard_http_servers(extras: &mut RunExtras) {
 ///
 /// Nor is it given a tool server of the machine's: each is a program the guest
 /// has not, its settings holding the thread's key (`PILL_TOOLS_KEY`), and Codex
-/// is told them in its first messages, which go into the VM as they are. What it
+/// is told them in its first messages, which go into the VM with no program in
+/// them changed (on Windows its paths alone are, `crate::vm::exec`). What it
 /// may reach, `vm-exec` names it by the egress proxy's address
 /// (`crate::vm::egress::mcp_plan`).
 ///

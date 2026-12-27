@@ -934,7 +934,10 @@ fn with_kept_sessions(name: &str, tmp: &str, argv: &[String]) -> Option<Vec<Stri
         ),
         // Its home is the run's, in the scratch folder: the same on the VM's own
         // disk, by the name that one has, which no other run is given. Those of
-        // runs before go: held by the VM's proxy lock, one runs at a time.
+        // runs before go: held by the VM's proxy lock, one runs at a time. Its
+        // pictures alone are in the scratch folder still, where the machine takes
+        // them from (`super::translate::Pictures`): any copied along make way for
+        // the link, which would else land in their folder.
         "codex" | super::egress::CODEX_SECURITY => (
             super::sessions::CODEX,
             "homes=\"${HOME:-/home/pill}/.codex-homes\"\n\
@@ -947,6 +950,7 @@ fn with_kept_sessions(name: &str, tmp: &str, argv: &[String]) -> Option<Vec<Stri
              \x20 [ -d \"$src\" ] || return\n\
              \x20 rm -rf \"$homes\" && mkdir -p \"$home\" && cp -R \"$src/.\" \"$home/\" && ln -s \"$kept\" \"$home/sessions\" || return\n\
              \x20 export CODEX_HOME=\"$home\"\n\
+             \x20 mkdir -p \"$src/generated_images\" && rm -rf \"$home/generated_images\" && ln -s \"$src/generated_images\" \"$home/generated_images\" || echo \"pill: pictures made in this Isolated VM stay in it\" >&2\n\
              }\n",
         ),
         _ => return None,
@@ -978,12 +982,12 @@ fn sweep_guest_homes(root: &Path) {
     sweep_scratch(&root, &[CLAUDE_GUEST_HOME, CLAUDE_GUEST_SETTINGS, CODEX_GUEST_HOME, super::guest::GUEST_HOME]);
 }
 
-/// As on Unix, the settings alone, which may hold a key: a run's
-/// home is on the VM's own disk ([`with_kept_sessions`]).
+/// As on Unix, but that a run of Claude Code's has no home here: its own is on the
+/// VM's own disk ([`with_kept_sessions`]).
 #[cfg(windows)]
 fn sweep_guest_homes(root: &Path) {
     let Ok(root) = pill_platform::sealed_root::at::open_root(root) else { return };
-    sweep_scratch(&root, &[CLAUDE_GUEST_SETTINGS]);
+    sweep_scratch(&root, &[CLAUDE_GUEST_SETTINGS, CODEX_GUEST_HOME, super::guest::GUEST_HOME]);
 }
 
 /// Removes each `<one of made>-...` in `root`, through folders held open and
@@ -1010,6 +1014,21 @@ fn guest_paths_in(argv: &mut [String], shared: &[std::path::PathBuf]) {
     }
 }
 
+/// Has the folders of skills OpenCode's driver names among its settings
+/// (`OPENCODE_CONFIG_CONTENT`) named as `guest` has them.
+#[cfg(any(windows, test))]
+fn skills_as_seen(vars: &mut std::collections::BTreeMap<String, String>, guest: impl Fn(&str) -> Option<String>) {
+    let Some(said) = vars.get_mut("OPENCODE_CONFIG_CONTENT") else { return };
+    let Ok(mut settings) = serde_json::from_str::<serde_json::Value>(said) else { return };
+    let Some(skills) = settings.get_mut("skills").and_then(serde_json::Value::as_array_mut) else { return };
+    for folder in skills {
+        if let Some(seen) = folder.as_str().and_then(&guest) {
+            *folder = seen.into();
+        }
+    }
+    *said = settings.to_string();
+}
+
 /// `path` as the guest sees it, where it is a full path that leads into one of
 /// the machine's `shared` folders ([`resolved_shares`]): the guest has no other,
 /// and is told nothing of where another leads.
@@ -1020,6 +1039,24 @@ fn guest_path_in(path: &str, shared: &[std::path::PathBuf]) -> Option<String> {
     shared.iter().any(|dir| at.starts_with(dir)).then(|| super::paths::host_to_guest_path(&at).ok())?
 }
 
+/// What tells the driver of the harness `program` where the machine has a file it
+/// says it has, where its driver looks for it: Pi's and Muse Code's.
+#[cfg(windows)]
+fn says_paths(program: &str, shared: &[&Path]) -> Option<super::translate::Says> {
+    if !matches!(program, "pi" | "muse") {
+        return None;
+    }
+    let shares: Vec<(String, String)> = resolved_shares(shared).iter().filter_map(|dir| Some((dir.to_str()?.to_owned(), super::paths::host_to_guest_path(dir).ok()?))).collect();
+    let program = program.to_owned();
+    Some(Box::new(move |line| {
+        super::translate::with_host_paths(&program, line, |path| {
+            let there = super::translate::host_path_in(path, &shares)?;
+            // Muse Code's driver has its folder as Windows resolves it (`\\?\C:\x`).
+            if program == "muse" { std::fs::canonicalize(&there).ok()?.into_os_string().into_string().ok() } else { Some(there) }
+        })
+    }))
+}
+
 /// The machine's `shared` folders where they really are, as [`guest_path_in`]
 /// compares with them.
 #[cfg(windows)]
@@ -1028,10 +1065,19 @@ fn resolved_shares(shared: &[&Path]) -> Vec<std::path::PathBuf> {
 }
 
 /// Whether `argv` starts the harness `name` as Codex's `app-server`, whose driver
-/// speaks to it over its input: as the engine does, the first argument.
-#[cfg(any(windows, test))]
+/// speaks to it over its input: as the engine does, the first argument. (Codex
+/// Security's is Codex too.)
 fn is_codex_app_server(name: &str, argv: &[String]) -> bool {
-    super::egress::program_of(name) == "codex" && argv.get(1).is_some_and(|first| first == "app-server")
+    matches!(super::egress::program_of(name), "codex" | super::egress::CODEX_SECURITY) && argv.get(1).is_some_and(|first| first == "app-server")
+}
+
+/// Whether the driver of the harness `name`, started by `argv`, speaks to it over
+/// its input in messages that name folders and files: Codex's, Muse Code's and
+/// Antigravity's. (Pi is told none so, OpenCode over HTTP, and what Claude Code
+/// reads there is a prompt.)
+#[cfg(any(windows, test))]
+fn is_told_paths(name: &str, argv: &[String]) -> bool {
+    matches!(super::egress::program_of(name), "muse" | "antigravity" | "agy_acp_server") || is_codex_app_server(name, argv)
 }
 
 /// Whether `value` is a full path on a drive of a Windows machine (`C:\x`,
@@ -1041,10 +1087,11 @@ fn is_on_a_drive(value: &str) -> bool {
     matches!(value.strip_prefix(r"\\?\").unwrap_or(value).as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
 }
 
-/// `line`, one message of its driver's to Codex's `app-server`, with the paths of
-/// the machine's as `guest` has them: where a thread works, the folders it is
-/// given, its pictures and its skills. Codex in the guest takes `C:\x` for a name
-/// in its own folder, where no command starts. Every other line is as it was,
+/// `line`, one message of its driver's to a harness that [`is_told_paths`], with
+/// the paths of the machine's as `guest` has them: where a thread works, the
+/// folders it is given, its pictures and its skills. A harness in the guest takes
+/// `C:\x` for a name in its own folder, where no command starts. A field with a
+/// path that a driver sends and this does not name reaches the guest as it is. Every other line is as it was,
 /// byte for byte, and so is a path `guest` has none for, whose field is said on
 /// standard error; and what a prompt says is never changed.
 #[cfg(any(windows, test))]
@@ -1063,8 +1110,9 @@ fn with_guest_paths(line: Vec<u8>, guest: impl Fn(&str) -> Option<String>) -> Ve
     let mut paths: Vec<(&str, &mut Value)> = Vec::new();
     for (name, value) in message.get_mut("params").and_then(Value::as_object_mut).into_iter().flatten() {
         match (name.as_str(), value) {
-            ("cwd", value) => paths.push(("cwd", value)),
-            (name @ ("cwds" | "extraRoots" | "runtimeWorkspaceRoots"), Value::Array(all)) => paths.extend(all.iter_mut().map(|value| (name, value))),
+            // `cwd` is Codex's and Antigravity's, `workspaceRoot` Muse Code's.
+            (name @ ("cwd" | "workspaceRoot"), value) => paths.push((name, value)),
+            (name @ ("cwds" | "extraRoots" | "runtimeWorkspaceRoots" | "workspaceRoots" | "additionalDirectories"), Value::Array(all)) => paths.extend(all.iter_mut().map(|value| (name, value))),
             ("input", Value::Array(items)) => paths.extend(items.iter_mut().filter_map(|item| {
                 // Not what another kind of item means by its `path`.
                 let kind = ["localImage", "skill"].into_iter().find(|kind| item["type"] == *kind)?;
@@ -1083,7 +1131,10 @@ fn with_guest_paths(line: Vec<u8>, guest: impl Fn(&str) -> Option<String>) -> Ve
                 changed = true;
             }
             // Its field alone: where it leads is not the guest's to be told.
-            None => eprintln!("pill: Codex was told a path its Isolated VM does not have ({name})"),
+            // (On the thread that reads its input, which nothing here may end.)
+            None => {
+                let _ = writeln!(std::io::stderr(), "pill: the harness was told a path its Isolated VM does not have ({name})");
+            }
         }
     }
     if !changed {
@@ -1171,6 +1222,22 @@ fn one_name(name: &str) -> std::io::Result<std::ffi::CString> {
     std::ffi::CString::new(name).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a name with a NUL"))
 }
 
+/// Whether `name` is one plain name, and no way to another folder.
+pub(super) fn plain_name(name: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return one_name(name).map(drop);
+    #[cfg(windows)]
+    pill_platform::sealed_root::check_windows_name(name.as_ref()).map(drop)
+}
+
+/// The scratch folder `root`, held open; refused when it is a link.
+pub(super) fn open_scratch(root: &Path) -> std::io::Result<pill_platform::sealed_root::at::Dir> {
+    #[cfg(unix)]
+    return open_root_no_follow(root);
+    #[cfg(windows)]
+    pill_platform::sealed_root::at::open_root(root)
+}
+
 /// Opens `root` as a folder, refusing it when it is a link.
 #[cfg(unix)]
 fn open_root_no_follow(root: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
@@ -1245,20 +1312,19 @@ pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8
 /// folder the guest can write, as [`write_guest_file_no_follow`] does one file:
 /// `dir` is made new, every folder and file below it is made new in one held
 /// open, and none is reached through a link. They hold no secret.
-#[cfg(unix)]
 pub fn write_guest_tree<'a>(root: &Path, dir: &str, files: impl Iterator<Item = &'a (String, String)>) -> std::io::Result<()> {
     use pill_platform::sealed_root::at;
-    one_name(dir)?;
-    let root = open_root_no_follow(root)?;
+    plain_name(dir)?;
+    let root = open_scratch(root)?;
     at::make_dir(&root, dir.as_ref(), 0o755)?;
     let top = at::open_dir(&root, dir.as_ref())?;
     for (place, body) in files {
         let mut folders: Vec<&str> = place.split('/').collect();
         let name = folders.pop().unwrap_or_default();
-        one_name(name)?;
+        plain_name(name)?;
         let mut held = None;
         for folder in folders {
-            one_name(folder)?;
+            plain_name(folder)?;
             let within = held.as_ref().unwrap_or(&top);
             match at::make_dir(within, folder.as_ref(), 0o755) {
                 // Made for a file before this one.
@@ -1330,8 +1396,10 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     // The thread's own folder of skills, shared read only at the same path
     // when its working folder is not its own (`super::skills_share_path`).
     let skills = vars.get(SKILLS_VAR).cloned().unwrap_or_default();
-    // (And the harnesses fetched for the guest, at a path that is the guest's own.)
-    let shared: Vec<&Path> = [cwd.as_str(), tmp.as_str(), skills.as_str(), super::layer::GUEST_ROOT].into_iter().filter(|p| !p.is_empty() && *p != "/").map(Path::new).collect();
+    // (And the harnesses fetched for the guest, at a path that is the guest's own:
+    // on Windows no folder of the machine's.)
+    let fetched = if cfg!(windows) { "" } else { super::layer::GUEST_ROOT };
+    let shared: Vec<&Path> = [cwd.as_str(), tmp.as_str(), skills.as_str(), fetched].into_iter().filter(|p| !p.is_empty() && *p != "/").map(Path::new).collect();
     let mut env = harness_env(&vars, &shared);
     let as_us = guest_runs_as_us(Path::new(&cwd));
     // The hub's MCP servers the turn was given, reached from the guest
@@ -1341,6 +1409,12 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     let codex = codex_homes(&name, &vars, &guest_tmp);
     let (mut plan, mut special) = match super::guest::knows(super::egress::program_of(&name)) {
         true => {
+            #[cfg(windows)]
+            let vars = {
+                let (shares, mut vars) = (resolved_shares(&shared), vars.clone());
+                skills_as_seen(&mut vars, |path| guest_path_in(path, &shares));
+                vars
+            };
             let (plan, special) = super::guest::plan(&argv, &vars, &guest_tmp, mcp.as_ref().map(|(route, _)| route));
             (plan, Some(special))
         }
@@ -1421,7 +1495,6 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
             sweep_guest_homes(Path::new(&tmp));
             return Err(format!("{name}'s home could not be made for the guest ({err})"));
         }
-        #[cfg(unix)]
         if let Some(special) = &special {
             let authority = authority.map(|pem| (AUTHORITY.to_owned(), pem));
             if let Err(err) = write_guest_tree(Path::new(&tmp), &special.dir, special.files.iter().chain(&authority)) {
@@ -1429,8 +1502,6 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
                 return Err(format!("{name}'s home could not be made for the guest ({err})"));
             }
         }
-        #[cfg(not(unix))]
-        let _ = authority;
         Ok(bound)
     })();
     let hold = match proxy {
@@ -1477,21 +1548,36 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     if super::egress::program_of(&name) == super::egress::CODEX_SECURITY {
         guest = codex_security_argv(guest, &guest_tmp);
     }
-    if let Some(special) = &special {
+    if let Some(special) = &mut special {
+        // (Its own: a file its driver named is in its home by now.)
+        #[cfg(windows)]
+        guest_paths_in(&mut special.argv, &resolved_shares(&shared));
         env.retain(|name, _| !special.without.contains(&name.as_str()));
         guest = special.launch(&guest_tmp);
         if plan.intercepts {
-            through_the_proxy(&mut env, &super::paths::below_in_guest(Path::new(&guest_tmp), &[&special.dir, AUTHORITY]));
+            through_the_proxy(&mut env, &super::paths::below_in_guest(Path::new(&special.home), &[AUTHORITY]));
         }
     }
     #[cfg(windows)]
     if let Some(with) = with_kept_sessions(&name, &guest_tmp, &guest) {
         guest = with;
     }
+    // Codex's pictures, from its home in the guest to its own here.
+    let pictures = codex.as_ref().filter(|_| is_codex_app_server(&name, &argv)).zip(vars.get("CODEX_HOME").filter(|home| !home.is_empty())).map(|(homes, home)| super::translate::Pictures {
+        scratch: Path::new(&tmp).to_owned(),
+        home: homes.dir.clone(),
+        to: Path::new(home).join(super::translate::PICTURES),
+    });
     let loopback_egress = special.as_ref().filter(|special| special.loopback).map(|_| wire::LoopbackEgress::default());
     // Bound before it starts: its driver may ask at once. Nothing is taken
     // there until its server is told what it must know first.
     let server = match special.as_mut().and_then(|special| special.serves.take()).map(|serves| Server::listen(&runtime, socket, vm, serves)).transpose() {
+        #[cfg(windows)]
+        Ok(server) => server.map(|server| {
+            let shares = resolved_shares(&shared);
+            Server { paths: Some(Arc::new(move |path| guest_path_in(path, &shares))), ..server }
+        }),
+        #[cfg(not(windows))]
         Ok(server) => server,
         Err(why) => return not_in_the_vm(&args, &name, &why),
     };
@@ -1505,22 +1591,36 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     let outcome = {
         // Raw only while the harness runs.
         let _raw = pty.and_then(|_| RawTerminal::enter());
-        let tells = special.as_mut().and_then(|special| special.opens.take()).map(|opens| Box::new(move |line, port| opens.told(line, port)) as Tells);
-        // Codex is told of the machine's paths in what its driver says to it, which
-        // on Windows are not the guest's.
+        let opens = special.as_mut().and_then(|special| special.opens.take());
+        // It is told of the machine's paths in what its driver says to it, which on
+        // Windows are not the guest's.
         #[cfg(windows)]
-        let tells = tells.or_else(|| {
-            is_codex_app_server(&name, &argv).then(|| {
-                let shares = resolved_shares(&shared);
-                Box::new(move |line, _| with_guest_paths(line, |path| guest_path_in(path, &shares))) as Tells
-            })
+        let paths = is_told_paths(&name, &argv).then(|| resolved_shares(&shared));
+        #[cfg(windows)]
+        let tells = (opens.is_some() || paths.is_some()).then(|| {
+            Box::new(move |line, port| {
+                let line = match &paths {
+                    Some(shares) => with_guest_paths(line, |path| guest_path_in(path, shares)),
+                    None => line,
+                };
+                match &opens {
+                    Some(opens) => opens.told(line, port),
+                    None => line,
+                }
+            }) as Tells
         });
-        runtime.block_on(run_harness(socket, &launch, started, server, tells))
+        #[cfg(not(windows))]
+        let tells = opens.map(|opens| Box::new(move |line, port| opens.told(line, port)) as Tells);
+        let says = pictures.map(|pictures| Box::new(move |line| pictures.told(line)) as super::translate::Says);
+        #[cfg(windows)]
+        let says = says.or_else(|| says_paths(super::egress::program_of(&name), &shared));
+        runtime.block_on(run_harness(socket, &launch, started, server, tells, says))
     };
     for file in &plan.files {
         remove_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name);
     }
-    #[cfg(unix)]
+    #[cfg(windows)]
+    let home = codex;
     if home.is_some() || special.is_some() {
         sweep_guest_homes(Path::new(&tmp));
     }
@@ -1579,8 +1679,22 @@ type Tells = Box<dyn Fn(Vec<u8>, Option<u16>) -> Vec<u8> + Send>;
 ///
 /// `server`: a harness whose driver reaches it over the machine's loopback, let
 /// in from when it started ([`Server`]). `tells`: one whose driver's messages are
-/// told it otherwise ([`Tells`]).
-async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), mut server: Option<Server>, tells: Option<Tells>) -> Result<Outcome, String> {
+/// told it otherwise ([`Tells`]). `says`: one whose own are told its driver
+/// otherwise.
+async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), server: Option<Server>, tells: Option<Tells>, says: Option<super::translate::Says>) -> Result<Outcome, String> {
+    let mut says = says.map(super::translate::Lines::new);
+    let outcome = pump_harness(socket, launch, started, server, tells, &mut says).await;
+    // What it said last without ending its line.
+    if let Some(says) = &mut says {
+        let mut out = std::io::stdout().lock();
+        let _ = says.end(&mut out);
+        let _ = out.flush();
+    }
+    outcome
+}
+
+/// [`run_harness`], up to the end of what it says.
+async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), mut server: Option<Server>, tells: Option<Tells>, says: &mut Option<super::translate::Lines>) -> Result<Outcome, String> {
     let stream = super::af_unix::connect(socket).await.map_err(|err| format!("pill: this thread's Isolated VM is not reachable ({}): {err}", socket.display()))?;
     let (mut from_vm, to_vm) = tokio::io::split(stream);
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
@@ -1676,7 +1790,10 @@ async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOn
             Some((wire::NOT_FOUND, _)) => return Err("pill: the Isolated VM said its harness was not there after it started".into()),
             Some((exec::STDOUT, body)) => {
                 let mut out = std::io::stdout().lock();
-                let _ = out.write_all(&body);
+                let _ = match says.as_mut() {
+                    Some(says) => says.take(&body, &mut out),
+                    None => out.write_all(&body),
+                };
                 let _ = out.flush();
             }
             Some((exec::STDERR, body)) => {
@@ -1724,6 +1841,9 @@ struct Server {
     socket: std::path::PathBuf,
     vm: String,
     told: super::guest::Serves,
+    /// Where the guest has a path its driver names, which here is another.
+    #[cfg(windows)]
+    paths: Option<super::translate::ToGuest>,
 }
 
 /// How long the server has to answer that it is ready, once it started.
@@ -1734,7 +1854,7 @@ impl Server {
         let _in = runtime.enter();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, told.port)).map_err(|err| format!("port {} of this machine, where its driver reaches it, is taken ({err})", told.port))?;
         listener.set_nonblocking(true).map_err(|err| err.to_string())?;
-        Ok(Self { listener, socket: socket.to_owned(), vm: vm.to_owned(), told })
+        Ok(Self { listener, socket: socket.to_owned(), vm: vm.to_owned(), told, #[cfg(windows)] paths: None })
     }
 
     /// A connection to it in the guest.
@@ -1759,8 +1879,14 @@ impl Server {
         let Ok(listener) = tokio::net::TcpListener::from_std(self.listener) else { return };
         while let Ok((mut driver, _)) = listener.accept().await {
             let (socket, vm, port) = (self.socket.clone(), self.vm.clone(), self.told.inside);
+            #[cfg(windows)]
+            let paths = self.paths.clone();
             tokio::spawn(async move {
                 if let Ok(mut guest) = Self::dial(&socket, &vm, port).await {
+                    #[cfg(windows)]
+                    if let Some(paths) = paths {
+                        return super::translate::relay(driver, guest, paths).await;
+                    }
                     let _ = tokio::io::copy_bidirectional(&mut driver, &mut guest).await;
                 }
             });
@@ -1936,10 +2062,6 @@ impl Drop for RawTerminal {
 
 /// The harnesses a launcher is made for: the variable the engine reads
 /// their program from, and the program's name.
-///
-/// On Windows Claude Code and Codex alone: a run there is told its launcher by
-/// the node's own variables, which every thread's would read.
-#[cfg(not(windows))]
 pub const LAUNCHED: &[(&str, &str)] = &[
     ("CLAUDE_CODE_EXECUTABLE", "claude"),
     ("CODEX_EXECUTABLE", "codex"),
@@ -1951,8 +2073,24 @@ pub const LAUNCHED: &[(&str, &str)] = &[
     ("ANTIGRAVITY_ACP_EXECUTABLE", "agy_acp_server"),
     (zeron_harness::acp::ANTIGRAVITY_CLI_EXECUTABLE_ENV, "antigravity"),
 ];
-#[cfg(windows)]
-pub const LAUNCHED: &[(&str, &str)] = &[("CLAUDE_CODE_EXECUTABLE", "claude"), ("CODEX_EXECUTABLE", "codex")];
+
+/// Those whose launcher a Windows node names in its own variables, which every
+/// thread's run reads: it stands in front of the machine's own program, and
+/// starts that for a thread that is not isolated ([`Launcher`]).
+const STANDS_IN_FRONT: [&str; 2] = ["claude", "codex"];
+
+/// Whether an isolated thread's run is itself told the launcher of `name`, with
+/// its VM (`VmManager::env_for`), and no other thread's ever is: each on macOS
+/// and Linux; on Windows each but those of [`STANDS_IN_FRONT`]. Such a launcher
+/// holds no program of the machine's.
+pub(super) fn is_told_by_run(name: &str) -> bool {
+    cfg!(not(windows)) || !STANDS_IN_FRONT.contains(&name)
+}
+
+/// The launcher of the harness `name` of the node whose folder is `data`.
+pub(super) fn launcher_of(data: &Path, name: &str) -> std::path::PathBuf {
+    launchers_of(data).join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
 
 /// Takes out of a run's variables what names the program of a harness in
 /// [`LAUNCHED`], in any case, as Windows reads names: that is this node's to say,
@@ -2027,7 +2165,9 @@ pub(super) fn launchers_of(data: &Path) -> std::path::PathBuf {
 ///
 /// On Windows, for each harness the guest image carries, found on this machine
 /// or not: with none in the image, none is made and nothing here changes. One
-/// installed later is seen as the node runs (`refresh_launchers`).
+/// installed later is seen as the node runs (`refresh_launchers`). The node's own
+/// variables name those of Claude Code and Codex; every other is told the
+/// isolated run alone, as elsewhere ([`is_told_by_run`]).
 #[cfg(unix)]
 pub fn install_launchers(dir: &Path) -> Vec<(String, Option<std::path::PathBuf>)> {
     let launchers = dir.join(LAUNCHERS);
@@ -2060,7 +2200,7 @@ pub fn install_launchers(dir: &Path) -> Vec<(String, Option<std::path::PathBuf>)
     // From here on an image installed as the node runs is looked for
     // ([`refresh_launchers`]).
     let _ = ENGINE_OF.set(data);
-    made.into_iter().map(|(var, launcher)| (var, Some(launcher))).collect()
+    made.into_iter().filter(|(name, ..)| !is_told_by_run(name)).map(|(_, var, launcher)| (var.to_owned(), Some(launcher))).collect()
 }
 
 /// The folder of the node whose engine this process runs, once
@@ -2068,11 +2208,17 @@ pub fn install_launchers(dir: &Path) -> Vec<(String, Option<std::path::PathBuf>)
 #[cfg(windows)]
 static ENGINE_OF: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Makes the launcher of each harness in `carried` the engine is not started
-/// by one for yet, for the node in `data`. One is made whether or not this
-/// machine has the harness itself: an isolated thread's runs in its VM.
+/// The launchers an isolated run is told ([`is_told_by_run`]) that this process
+/// made. One an earlier node left is a program of its, and starts nothing.
 #[cfg(windows)]
-fn make_launchers(data: &Path, carried: &[String]) -> Vec<(String, std::path::PathBuf)> {
+static MADE: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Makes the launcher of each harness in `carried` the engine is not started
+/// by one for yet, for the node in `data`: each one's name, variable and place.
+/// One is made whether or not this machine has the harness itself: an isolated
+/// thread's runs in its VM.
+#[cfg(windows)]
+fn make_launchers(data: &Path, carried: &[String]) -> Vec<(&'static str, &'static str, std::path::PathBuf)> {
     let wanted: Vec<_> = LAUNCHED.iter().filter(|(_, name)| carried.iter().any(|carried| carried == name)).collect();
     if wanted.is_empty() {
         return Vec::new();
@@ -2081,8 +2227,15 @@ fn make_launchers(data: &Path, carried: &[String]) -> Vec<(String, std::path::Pa
     let Ok(program) = std::env::current_exe() else { return Vec::new() };
     let mut made = Vec::new();
     for (var, name) in wanted {
-        match write_launcher_program(&launchers, &program, name, &Launcher::on_machine(var, name, &launchers)) {
-            Ok(path) => made.push(((*var).to_owned(), path)),
+        let written = if is_told_by_run(name) {
+            put_launcher(&launchers, &program, name).inspect(|path| {
+                MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.clone());
+            })
+        } else {
+            write_launcher_program(&launchers, &program, name, &Launcher::on_machine(var, name, &launchers))
+        };
+        match written {
+            Ok(path) => made.push((*name, *var, path)),
             Err(err) => eprintln!("pill-node: the Isolated VM's launcher of {name} ({}): {err}; no isolated thread runs it here", launchers.display()),
         }
     }
@@ -2106,13 +2259,16 @@ pub(super) fn refresh_launchers(data: &Path, carried: &[String]) -> bool {
     let there = routed(data, carried);
     let new: Vec<String> = carried.iter().filter(|name| !there.iter().any(|there| there == name)).cloned().collect();
     let made = make_launchers(data, &new);
-    for (var, launcher) in &made {
+    for (name, var, launcher) in &made {
+        tracing::info!(launcher = %launcher.display(), "a harness there is for the guest runs in isolated threads from now on");
+        if is_told_by_run(name) {
+            continue;
+        }
         // SAFETY: Windows alone, where `std::env::set_var` is documented as safe
         // whatever other threads do: it and every Rust reader (the engine's are)
         // use the system's own locked calls. C code's `getenv` reads the copy
         // its runtime took as it started, so it is never raced, only not told.
         unsafe { std::env::set_var(var, launcher) };
-        tracing::info!(launcher = %launcher.display(), "a harness the guest image carries runs in isolated threads from now on");
     }
     !made.is_empty()
 }
@@ -2240,11 +2396,20 @@ fn installed_behind(launchers: &Path, var: &str, name: &str) -> Result<std::path
 /// folder of this user's alone.
 #[cfg(windows)]
 pub fn write_launcher_program(dir: &Path, program: &Path, name: &str, launcher: &Launcher) -> std::io::Result<std::path::PathBuf> {
+    use pill_platform::storage::{OsStorage, PrivateStorage};
+    OsStorage.ensure_dir_private(dir)?;
+    launcher.write(dir, name)?;
+    put_launcher(dir, program, name)
+}
+
+/// The program alone of [`write_launcher_program`], with no word of a harness of
+/// the machine's: there is none it could start.
+#[cfg(windows)]
+fn put_launcher(dir: &Path, program: &Path, name: &str) -> std::io::Result<std::path::PathBuf> {
     use pill_platform::sealed_root::FileIdentity;
     use pill_platform::storage::{OsStorage, PrivateStorage};
     OsStorage.ensure_dir_private(dir)?;
     let path = dir.join(format!("{name}.exe"));
-    launcher.write(dir, name)?;
     // The very program running now already: one in use is not made again.
     let same = |a: &Path, b: &Path| matches!((FileIdentity::of_path_unless_link(a), FileIdentity::of_path_unless_link(b)), (Ok(Some(a)), Ok(Some(b))) if a == b);
     if !same(&path, program) {
@@ -2329,9 +2494,16 @@ pub fn launched() -> Option<i32> {
     // One that is no Unicode is there all the same: it names no VM, and so
     // never says that the thread has none.
     let given = |var: &str| std::env::var_os(var).filter(|value| !value.is_empty()).map(|value| value.into_string().unwrap_or_default());
-    let args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1);
+    let pinned = super::layer::pinned().iter().find(|pin| pin.program == *name).map(|pin| pin.version.as_str());
     Some(match (given("PILL_VM"), given("PILL_VM_SOCKET")) {
-        (None, None) => on_this_machine(dir, var, name, args),
+        (None, None) if !is_told_by_run(name) => on_this_machine(dir, var, name, args),
+        // Asked its version, as the engine asks before a run: that of the build
+        // pinned for the guest, as elsewhere (`write_launchers`).
+        (None, None) if pinned.is_some() && args.next().is_some_and(|first| first == "--version") => {
+            println!("{}", pinned.unwrap_or_default());
+            0
+        }
         (Some(vm), Some(socket)) if !vm.is_empty() && !socket.is_empty() => match args.map(|arg| arg.into_string()).collect::<Result<Vec<String>, _>>() {
             Ok(args) => {
                 let mut all = vec!["--socket".to_owned(), socket, "--vm".to_owned(), vm, "--harness".to_owned()];
@@ -2359,13 +2531,22 @@ pub fn launched() -> Option<i32> {
 /// programs' names: those `carried` for the guest whose launcher the engine
 /// starts them by. A harness started any other way would run on the machine.
 ///
-/// On Windows that is what the node's own variables say; elsewhere each isolated
-/// run is told its launcher (`VmManager::env_for`), which has to be there.
+/// Where an isolated run is told its launcher ([`is_told_by_run`]), that has to
+/// be there, and on Windows to be this very node's; else it is what the node's
+/// own variables say.
 pub fn routed(data: &Path, carried: &[String]) -> Vec<&'static str> {
-    #[cfg(windows)]
-    return routed_by(data, carried, |var| std::env::var_os(var));
-    #[cfg(not(windows))]
-    routed_by(data, carried, |var| LAUNCHED.iter().find(|(names, _)| *names == var).map(|(_, name)| launchers_of(data).join(name).into_os_string()))
+    routed_by(data, carried, |var| {
+        let (_, name) = LAUNCHED.iter().find(|(names, _)| *names == var)?;
+        if !is_told_by_run(name) {
+            return std::env::var_os(var);
+        }
+        let launcher = launcher_of(data, name);
+        #[cfg(windows)]
+        if !MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&launcher) {
+            return None;
+        }
+        Some(launcher.into_os_string())
+    })
 }
 
 fn routed_by(data: &Path, carried: &[String], var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<&'static str> {
@@ -2373,7 +2554,7 @@ fn routed_by(data: &Path, carried: &[String], var: impl Fn(&str) -> Option<std::
         .iter()
         .filter(|(_, name)| carried.iter().any(|carried| carried == name))
         .filter(|(names, name)| {
-            let launcher = launchers_of(data).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            let launcher = launcher_of(data, name);
             var(names).is_some_and(|set| Path::new(&set) == launcher) && launcher.is_file()
         })
         .map(|(_, name)| *name)
@@ -2586,6 +2767,37 @@ mod tests {
         assert!(!is_codex_app_server("codex", &argv(&["codex", "exec", "app-server"])));
         assert!(!is_codex_app_server("codex", &argv(&["codex"])));
         assert!(!is_codex_app_server("claude", &argv(&["claude", "app-server"])));
+        assert!(is_codex_app_server("codex-security", &argv(&["codex-security", "app-server"])));
+        for (name, told) in [("muse", true), ("antigravity", true), ("agy_acp_server", true), ("pi", false), ("opencode", false), ("claude", false)] {
+            assert_eq!(is_told_paths(name, &argv(&[name, "serve"])), told, "{name}");
+        }
+    }
+
+    #[test]
+    fn muse_and_antigravity_in_the_guest_are_told_each_path_as_it_sees_it() {
+        use serde_json::json;
+        let (here, there) = (r"C:\Users\ada\my work", "/mnt/c/Users/ada/my work");
+        let start = |root: &str| json!({ "jsonrpc": "2.0", "id": 2, "method": "session/start", "params": { "sessionId": "s", "workspaceRoot": root, "config": { "admitSessionMcpServers": true } } });
+        assert_eq!(told(&start(r"\\?\C:\Users\ada\my work")), start(there), "as its driver has Windows resolve it");
+        let turn = |root: &str| json!({ "id": 3, "method": "turn/start", "params": { "input": [{ "type": "text", "text": here }], "displayText": here, "workspaceRoots": [root] } });
+        assert_eq!(told(&turn(here)), turn(there));
+        for method in ["session/new", "session/load", "session/resume"] {
+            let open = |cwd: &str| json!({ "id": 1, "method": method, "params": { "cwd": cwd, "mcpServers": [], "additionalDirectories": [cwd, "/mnt/d"] } });
+            assert_eq!(told(&open(here)), open(there), "{method}");
+        }
+    }
+
+    #[test]
+    fn opencodes_folders_of_skills_are_named_as_the_guest_sees_them() {
+        let vars = |skills: &str| std::collections::BTreeMap::from([("OPENCODE_CONFIG_CONTENT".to_owned(), format!(r#"{{"model":"C:\\x","skills":{skills}}}"#))]);
+        let mut said = vars(r#"["C:\\data\\skills","https://skills.example/x"]"#);
+        skills_as_seen(&mut said, |path| path.starts_with("C:").then(|| on_mnt(path)).flatten());
+        assert_eq!(said, vars(r#"["/mnt/c/data/skills","https://skills.example/x"]"#));
+        for other in ["{}", "null"] {
+            let mut said = vars(other);
+            skills_as_seen(&mut said, on_mnt);
+            assert_eq!(said, vars(other));
+        }
     }
 
     #[test]
@@ -2837,7 +3049,9 @@ mod tests {
     /// folder, and that is what the VMs' manager looks for in the node's,
     /// whether this machine has the harness or not. With none, nothing is made
     /// and nothing is set, until an image that carries one is installed as the
-    /// node runs. Each in a process of its own, as it changes the process's
+    /// node runs. Of a harness other than Claude Code and Codex the node's own
+    /// variables say nothing, as every thread's run would read them: its launcher
+    /// is there for an isolated run to be told. Each in a process of its own, as it changes the process's
     /// variables.
     #[cfg(windows)]
     #[test]
@@ -2848,7 +3062,7 @@ mod tests {
         if let Some(data) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
             let (engine, launchers) = (data.join("engine"), launchers_of(&data));
             let case = std::env::var(CASE).unwrap();
-            let carried = ["claude".to_owned()];
+            let carried = ["claude".to_owned(), "opencode".to_owned()];
             let refresh = |data: &Path| refresh_launchers(data, &super::super::image::carried(data));
             assert!(!refresh(&data), "not a node's process yet");
             let install = || install_launchers(&engine).into_iter().map(|(var, set)| (var, set.expect("a launcher"))).collect::<Vec<_>>();
@@ -2856,20 +3070,24 @@ mod tests {
             if case == "later" {
                 assert!(made.is_empty() && !launchers.exists());
                 assert!(!refresh(&data) && !launchers.exists(), "still none in the image");
-                super::super::install_an_image(&data, &["claude"]);
+                super::super::install_an_image(&data, &["claude", "opencode"]);
                 assert!(!refresh_launchers(&data.join("another"), &carried), "another node's");
                 assert!(refresh(&data), "seen as the node runs");
-                assert_eq!(routed(&data, &carried), ["claude"], "and the engine told");
+                assert_eq!(routed(&data, &carried), ["claude", "opencode"], "and the engine told");
                 assert!(!refresh(&data), "once");
                 made = vec![(VAR.to_owned(), std::env::var_os(VAR).unwrap().into())];
             }
             assert_eq!(made.iter().map(|(var, _)| var.as_str()).collect::<Vec<_>>(), [VAR], "codex is not in the image");
             if case != "later" {
-                assert!(routed(&data, &carried).is_empty(), "not until the engine is told");
+                assert_eq!(routed(&data, &carried), ["opencode"], "claude not until the engine is told");
                 // SAFETY: a test's own process, with this one thread at work.
                 unsafe { std::env::set_var(&made[0].0, &made[0].1) };
             }
-            assert_eq!(routed(&data, &carried), ["claude"]);
+            assert_eq!(routed(&data, &carried), ["claude", "opencode"]);
+            assert!(std::env::var_os("OPENCODE_EXECUTABLE").is_none() && Launcher::read(&launchers, "opencode").is_none());
+            // One an earlier node left, and this one never made, starts nothing.
+            std::fs::write(launchers.join("pi.exe"), b"x").unwrap();
+            assert!(routed(&data, &["pi".to_owned()]).is_empty());
             let known = Launcher::read(&launchers, "claude").unwrap();
             let real = data.join("bin").join("claude.cmd");
             match case.as_str() {
@@ -2887,7 +3105,7 @@ mod tests {
         let name = "vm::exec::tests::on_windows_a_node_starts_the_images_harnesses_through_launchers_its_vms_know";
         for case in ["found", "none here", "chosen", "later"] {
             let data = super::super::paths::resolved(&std::env::temp_dir()).join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
-            super::super::install_an_image(&data, if case == "later" { &[] } else { &["claude"] });
+            super::super::install_an_image(&data, if case == "later" { &[] } else { &["claude", "opencode"] });
             let bin = data.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             if case != "none here" {
@@ -2897,7 +3115,7 @@ mod tests {
             }
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", name, "--test-threads=1"]).env(CHILD, &data).env(CASE, case).env("PATH", &bin).env("USERPROFILE", &data).env("APPDATA", &data);
-            child.env_remove(VAR).env_remove("CODEX_EXECUTABLE");
+            child.env_remove(VAR).env_remove("CODEX_EXECUTABLE").env_remove("OPENCODE_EXECUTABLE");
             if case == "chosen" {
                 child.env(VAR, data.join("mine.exe"));
             }
@@ -3651,7 +3869,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(given.join("config.toml"), "model = \"m\"\n").unwrap();
-        for (name, says) in [("claude", "ls \"$HOME/.claude/projects/\"; echo x > \"$HOME/.claude/projects/$1.jsonl\""), ("codex", "cat \"$CODEX_HOME/config.toml\"; ls \"$CODEX_HOME/sessions/\"; echo x > \"$CODEX_HOME/sessions/$1.jsonl\"; touch \"$CODEX_HOME/its-own\"")] {
+        for (name, says) in [("claude", "ls \"$HOME/.claude/projects/\"; echo x > \"$HOME/.claude/projects/$1.jsonl\""), ("codex", "cat \"$CODEX_HOME/config.toml\"; ls \"$CODEX_HOME/sessions/\"; echo x > \"$CODEX_HOME/sessions/$1.jsonl\"; touch \"$CODEX_HOME/its-own\"; echo x > \"$CODEX_HOME/generated_images/$1.png\"")] {
             std::fs::write(bin.join(name), format!("#!/bin/sh\n{says}\n")).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -3672,7 +3890,12 @@ mod tests {
         assert_eq!(run("vm-1", &["codex", "one"]), ok("model = \"m\"\n"));
         assert_eq!(run("vm-1", &["codex", "two"]), ok("model = \"m\"\none.jsonl\n"), "nor does taking its last home away take them");
         assert_eq!(run("vm-2", &["codex", "three"]), ok("model = \"m\"\none.jsonl\ntwo.jsonl\n"));
-        assert_eq!(std::fs::read_dir(&given).unwrap().count(), 1, "its home is not on the share");
+        let mut shared: Vec<_> = std::fs::read_dir(&given).unwrap().map(|one| one.unwrap().file_name().into_string().unwrap()).collect();
+        shared.sort();
+        assert_eq!(shared, ["config.toml", "generated_images"], "its home is not on the share, but for its pictures");
+        for made in ["one", "two", "three"] {
+            assert!(given.join(format!("generated_images/{made}.png")).is_file(), "{made}: also where the folder was there before");
+        }
         // Each run's home is its own, and the last one's goes.
         let homes = |vm: &str| std::fs::read_dir(base.join(vm).join(".codex-homes")).unwrap().map(|dir| dir.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
         std::fs::create_dir_all(base.join("vm-2/.codex-homes/pill-codex-home-0")).unwrap();
