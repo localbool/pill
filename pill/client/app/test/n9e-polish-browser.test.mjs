@@ -267,7 +267,7 @@ test("an Inbox emptied by its askers never says All clear; the last ask answered
     // A press of the member's, on nothing, just before the last one goes.
     await press(app, `document.querySelector('.main.akn h1')`);
     takenBack(app, asks[0]);
-    await app.until(`document.querySelector('.main.akn p.nil')?.textContent.trim() === 'Nothing in your Inbox'`, 10_000);
+    await app.until(`document.querySelector('.main.akn p.nil')?.textContent.trim() === 'Nothing here'`, 10_000);
     await sleep(1200);
     assert.equal(await app.run(`window.__cleared`), 0, "nothing was cleared here");
     assert.equal(await app.run(`!!document.querySelector('.rq-go')`), false);

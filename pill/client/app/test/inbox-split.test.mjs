@@ -249,7 +249,7 @@ test("stepped on while the window is narrow, the ask open has its row in sight o
   }
 });
 
-test("the last ask answered while the list is kept out of sight: the list comes back at its top, All clear in view; scrolled since, it stays where it is", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
+test("the last ask answered while the list is kept out of sight: the list comes back with All clear in view, no further down than that takes; scrolled since, it stays where it is", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
   const app = await openApp({ width: 1440, height: 520, signal: t.signal });
   try {
     const project = madeId(cmd(app.hub, "project.create", { name: "Cleared narrow" }), "prj");
@@ -282,10 +282,10 @@ test("the last ask answered while the list is kept out of sight: the list comes 
     await app.run(`new Promise((r) => setTimeout(r, 400))`);
     const at = await app.run(`(() => { const s = ${SCROLLER}, c = ${CLEAR}.getBoundingClientRect(); return { top: s?.scrollTop ?? null, more: s ? s.scrollHeight - s.clientHeight : 0, clear: [Math.round(c.top), Math.round(c.bottom)], high: innerHeight }; })()`);
     assert.ok(at.more > 100, `still long enough to be scrolled past it: ${J(at)}`);
-    assert.ok(at.top === 0 && at.clear[0] >= 0 && at.clear[1] <= at.high, `at its top, All clear in view: ${J(at)}`);
+    assert.ok(at.top > 0 && at.clear[0] >= 0 && Math.abs(at.clear[1] - at.high) <= 2, `under its notices, All clear in view and no further: ${J(at)}`);
     await shot(app, "split-cleared-narrow");
 
-    // Seen once, it takes the list to its top no more: hidden and back, the list is where it was scrolled since.
+    // Seen once, it moves the list no more: hidden and back, the list is where it was scrolled since.
     await size(app, 1440, 520);
     await app.run(`${FACE(notes[7])}.click()`);
     await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);

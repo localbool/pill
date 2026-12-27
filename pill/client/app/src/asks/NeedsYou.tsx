@@ -1070,16 +1070,18 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // before a press on their tick counts: measured after each change to the list, against where each row stood.
   // Back from what was opened here finds the list where it was scrolled; opened afresh, it is at its top.
   const kept = keepListScroll(`needs ${where ?? ""}`);
-  // All clear, or a cleared queue's panel, stands above the rows: as it comes, on the list come back to or on the one
-  // here all along, the list is at its top, wherever it was scrolled. Once for each, as it is first in view: a list out
-  // of sight (`away`) cannot be scrolled, and the phone's Notices tab, which shares its scroller, stays where it is.
+  // All clear, or a cleared queue's panel, stands where the asks were, under the notices: as it comes, on the list come
+  // back to or on the one here all along, the list is at its top, wherever it was scrolled, or as little under it as shows
+  // all of that where the notices are many (the phone's stands first in a tab of its own). Once for each, as it is first in
+  // view: a list out of sight (`away`) cannot be scrolled, and the phone's Notices tab, which shares its scroller, stays
+  // where it is.
   const [phoneTab, setPhoneTab] = createSignal<InboxTab>("asks", { ownedWrite: true });
   const clearInView = () => !props.away && (!phone() || phoneTab() === "asks");
   let clearSeen = false;
   createEffect(
     () => (!saysClear() ? "none" : clearInView() ? "seen" : "unseen"),
     (clear) => {
-      if (clear === "seen" && !clearSeen) kept.drop();
+      if (clear === "seen" && !clearSeen) kept.drop(untrack(phone) ? undefined : (list) => list.querySelector(".rq-done"));
       clearSeen = clear === "seen" || (clearSeen && clear === "unseen");
     },
   );
@@ -1203,39 +1205,41 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
         </div>
         <SyncOfflineBar />
         <ShownOnce />
-        <Show when={cleared()}>
-          {(q) => (
-            <ReviewQueueComplete
-              answered={q().answered.length}
-              snoozed={q().snoozed.length}
-              dismissed={q().dismissed.length}
-              waiting={waits()}
-              notices={notices().length}
-              remote={q().remote}
-              alone={bare()}
-              onReview={startQueue}
-              onNotices={() => {
-                clearReviewQueue();
-                if (isFolded(where, "notices", false)) setFold(where, "notices", false);
-                requestAnimationFrame(() => {
-                  const head = document.querySelector<HTMLElement>(".main.akn [data-group=\"notices\"] .akno-gh button");
-                  head?.scrollIntoView({ block: "nearest" });
-                  head?.focus({ preventScroll: true });
-                });
-              }}
-              onDone={clearReviewQueue}
-            />
-          )}
-        </Show>
-        <Show when={clear() && !cleared()}>
-          <AllClear alone={bare()} />
-        </Show>
         <div class="akn-l" data-pops={canOpenNewWindow() ? "" : undefined} style={{ opacity: comingIn() ? "0" : undefined }} ref={(el: HTMLDivElement) => (setListEl(el), kept(el))}>
-          <Show when={waits() + notices().length + requests().length > 0} fallback={<Show when={!cleared() && !clear()}><p class="nil">{where ? "Nothing here" : <>Nothing in your Inbox</>}</p></Show>}>
+          <Show when={waits() + notices().length + requests().length > 0 || saysClear()} fallback={<p class="nil">{where ? "Nothing here" : <>Nothing in your Inbox</>}</p>}>
             <div class="ng">
               {/* Always first (owner, 24 Dec 2026: "Always keep notice at the top"), and first to J and K. */}
               <Show when={notices().length > 0}>
                 <NoticeGroup where={where} notices={notices()} before={before} cursor={cursor()} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
+              </Show>
+              {/* Where the asks were: under the notices, over any ask that came since (owner, 27 Dec 2026: "Make all clear
+                  under notices"). */}
+              <Show when={cleared()}>
+                {(q) => (
+                  <ReviewQueueComplete
+                    answered={q().answered.length}
+                    snoozed={q().snoozed.length}
+                    dismissed={q().dismissed.length}
+                    waiting={waits()}
+                    notices={notices().length}
+                    remote={q().remote}
+                    alone={bare()}
+                    onReview={startQueue}
+                    onNotices={() => {
+                      clearReviewQueue();
+                      if (isFolded(where, "notices", false)) setFold(where, "notices", false);
+                      requestAnimationFrame(() => {
+                        const head = document.querySelector<HTMLElement>(".main.akn [data-group=\"notices\"] .akno-gh button");
+                        head?.scrollIntoView({ block: "nearest" });
+                        head?.focus({ preventScroll: true });
+                      });
+                    }}
+                    onDone={clearReviewQueue}
+                  />
+                )}
+              </Show>
+              <Show when={clear() && !cleared()}>
+                <AllClear alone={bare()} />
               </Show>
               <AccessRequestGroup where={where} showProject={!where} sweep={sweep} />
               <For each={waits() > 0 ? groups() : []} keyed={(g) => g.k}>

@@ -65,6 +65,8 @@ const SCROLLED = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
 /** The keys that scroll a page. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
+const TOP: ScrollPos = { top: 0, left: 0 };
+
 /** How many frames a list's length is still for before it is taken as all in. */
 export const STILL_FRAMES = 4;
 
@@ -94,10 +96,12 @@ export interface KeptList {
   /** Whether the list on screen was come back to, by a step through the history: else it was opened afresh, at its top. */
   back(): boolean;
   /**
-   * Lets go of the place kept and puts the list at its top, as one opened afresh: what the screen has to say stands above
-   * its rows (the Inbox's All clear). One not in the page yet comes in at its top.
+   * Lets go of the place kept and puts the list at its top, as one opened afresh: the screen has something to say (the
+   * Inbox's All clear). `show` finds that in the list: where the top leaves any of it out of view (it stands under the
+   * notices), the list is scrolled down by the least that shows it all, at once, and that is the place kept. One not in
+   * the page yet comes in so.
    */
-  drop(): void;
+  drop(show?: (list: HTMLElement) => Element | null): void;
 }
 
 /**
@@ -110,6 +114,8 @@ export function keepListScroll(key: string): KeptList {
   let toTop: (() => void) | null = null;
   let gone = false;
   let list: HTMLElement | null = null;
+  /** What `drop` was given to show, until the list is let go of: its time ran out, or a hand took over. */
+  let showing: ((list: HTMLElement) => Element | null) | null = null;
   /** The element whose visit is read already (`visit`): the entry the screen goes on to is another visit's until then. */
   let seated: HTMLElement | null = null;
 
@@ -154,10 +160,10 @@ export function keepListScroll(key: string): KeptList {
       letGo = null;
       row = null;
     };
-    const capture = () => {
+    const keep = () => {
       // A list already gone from a scroller that stays says how long the next screen is, not where the list was; one
       // changing width has not said where it stands at the new one.
-      if (letGo || !el.isConnected || scroller.clientWidth !== width) return;
+      if (!el.isConnected || scroller.clientWidth !== width) return;
       const seen = seenOf(scroller);
       if (seen.width <= 0 && seen.height <= 0) return;
       const left = mine();
@@ -165,9 +171,12 @@ export function keepListScroll(key: string): KeptList {
       if (width > 0) left.at.set(width, left.last);
       note();
     };
-    /** Brings the row the screen means into view, if it is out of it: whether it was. */
+    const capture = () => {
+      if (!letGo) keep();
+    };
+    /** Brings what `drop` shows, else the row the screen means, into view, if it is out of it: whether it was. */
     const reveal = (): boolean => {
-      row = rowMeant(scroller) ?? (row?.isConnected ? row : null);
+      row = showing ? showing(el) : (rowMeant(scroller) ?? (row?.isConnected ? row : null));
       if (!row || !outOfSight(row, scroller)) return false;
       row.scrollIntoView({ block: "nearest" });
       return true;
@@ -203,6 +212,7 @@ export function keepListScroll(key: string): KeptList {
         (how) => {
           letGo = null;
           row = null;
+          showing = null;
           if (how !== "hand") capture();
         },
         {
@@ -210,7 +220,10 @@ export function keepListScroll(key: string): KeptList {
           meant: () => !coming,
           after: () => {
             watchLength();
-            if (!reveal() || fresh) return;
+            const moved = reveal();
+            // Kept from the first: what opens another screen may end the hold with no word of where the list was.
+            if (showing) keep();
+            if (!moved || fresh) return;
             shown = true;
             if (letGo) (stop(), capture());
           },
@@ -227,6 +240,7 @@ export function keepListScroll(key: string): KeptList {
     };
     const onLeave = () => {
       stop();
+      showing = null;
       capture();
     };
     // Scrolled by hand at this width: where it was at another says nothing any more.
@@ -247,18 +261,21 @@ export function keepListScroll(key: string): KeptList {
       width = now;
       const left = lists.get(key);
       const there = left?.at.get(width);
-      if (there) hold(there, still);
+      if (showing) hold(TOP, true);
+      else if (there) hold(there, still);
       else if (holding) hold(left?.last, still);
       else if (rowGiven && reveal()) capture();
     });
     toTop = () => {
       stop();
       rowGiven = false;
+      // Held there as one drawn just now: what stands over it (the notices) may still be to come, or find its width.
+      if (showing) return hold(TOP, true);
       scroller.scrollTop = 0;
       capture();
     };
     const left = lists.get(key);
-    hold(left?.at.get(width) ?? left?.last, true);
+    hold(showing ? TOP : (left?.at.get(width) ?? left?.last), true);
     ro.observe(scroller);
     scroller.addEventListener("scroll", capture, { passive: true });
     scroller.addEventListener("focusin", onFocus);
@@ -286,7 +303,7 @@ export function keepListScroll(key: string): KeptList {
   onCleanup(() => {
     gone = true;
     undo?.();
-    undo = toTop = null;
+    undo = toTop = showing = null;
     list = seated = null;
   });
 
@@ -309,8 +326,9 @@ export function keepListScroll(key: string): KeptList {
       attach(el);
     });
   };
-  const drop = () => {
+  const drop = (show?: (list: HTMLElement) => Element | null) => {
     back = false;
+    showing = show ?? null;
     lists.delete(key);
     toTop?.();
   };

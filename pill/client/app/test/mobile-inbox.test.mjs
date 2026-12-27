@@ -498,10 +498,10 @@ test("the notices are counted for the landing once in; an empty scope only once 
   assert.match(needs, /noticesLoaded=\{noticesReady\(\)\}/);
 });
 
-test("All clear and a cleared queue's panel are seen as they come: the list, the phone's or the desktop's, is let go to its top, and no row takes it down again", () => {
+test("All clear and a cleared queue's panel are seen as they come: the list, the phone's or the desktop's, is let go to its top, the desktop's down again by what shows them alone, and no row takes it down", () => {
   const needs = code(read("asks/NeedsYou.tsx"));
   assert.match(needs, /const saysClear = \(\) => clear\(\) \|\| !!cleared\(\);/, "either of them");
-  assert.match(needs, /\(\) => \(!saysClear\(\) \? "none" : clearInView\(\) \? "seen" : "unseen"\),\s*\(clear\) => \{\s*if \(clear === "seen" && !clearSeen\) kept\.drop\(\);\s*clearSeen = clear === "seen" \|\| \(clearSeen && clear === "unseen"\);/, "come back to with it said, or as it comes, once (`list-scroll.test.mjs` has what drop does)");
+  assert.match(needs, /\(\) => \(!saysClear\(\) \? "none" : clearInView\(\) \? "seen" : "unseen"\),\s*\(clear\) => \{\s*if \(clear === "seen" && !clearSeen\) kept\.drop\(untrack\(phone\) \? undefined : \(list\) => list\.querySelector\("\.rq-done"\)\);\s*clearSeen = clear === "seen" \|\| \(clearSeen && clear === "unseen"\);/, "come back to with it said, or as it comes, once (`list-scroll.test.mjs` has what drop does)");
   assert.match(needs, /const clearInView = \(\) => !props\.away && \(!phone\(\) \|\| phoneTab\(\) === "asks"\);/, "only where it can be seen: never a list out of sight, nor the phone's Notices tab (`inbox-split`, `mobile-inbox-e2e`)");
   assert.match(needs, /onTab=\{setPhoneTab\}/);
   assert.match(code(read("asks/MobileInbox.tsx")), /createEffect\(tab, \(t\) => \{\s*props\.onTab\?\.\(t\);\s*\}\);/, "the phone says which tab it shows");
