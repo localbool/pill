@@ -269,7 +269,7 @@ test("wired: UndoToast plans each draw where the member is, ⌘Z on Undo, Retry 
   assert.match(undo, /retry: fault === "offline" \? \(unreached\.length \? unreached : failed\) : undefined/);
   assert.match(undo, /ring: plan\.ring,\s*parts: plan\.parts,/);
   const view = read("asks/AskView.tsx");
-  assert.match(view, /parts: shown\(\)\.map\(\(p\) => \(\{ label: headingOf\(p\), done: !!p\.answer \|\| sent\.has\(pid\(p\)\), required: p\.required !== false \}\)\)/);
+  assert.match(view, /parts: laidOut\(\)\.map\(\(p\) => \(\{ label: bundled\.labelOf\(p\)\?\.text \?\? headingOf\(p\), done: !!p\.answer \|\| sent\.has\(pid\(p\)\), required: p\.required !== false \}\)\)/);
   assert.match(view, /onKept=\{\(name\) => after\(/, "a secret saved says so");
   const dismiss = read("asks/DismissAsk.tsx");
   assert.match(dismiss, /dismissed: true \}, about\)/);

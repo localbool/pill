@@ -51,7 +51,7 @@ describe("an ask's answer carries what was written on its files", () => {
     const answered = view.indexOf("ok = await sendDraft(", verdict);
     assert.ok(verdict > 0 && carried > verdict && carried < answered, "the verdict path: carried before it answers, after the checks");
     assert.ok(view.indexOf("if (uploading()) return;") < verdict, "a file still uploading stops it first");
-    const several = view.indexOf("if (missing.length) return showMissing(missing);");
+    const several = view.indexOf("if (missing.length) return showMissing(asRead(missing, ([pid]) => pid));");
     const carriedMany = view.indexOf("await carried(", several);
     assert.ok(several > 0 && carriedMany > several && carriedMany < view.indexOf('send("ask.answer_many"'), "several questions: carried after the checks");
     assert.match(view, /onCarry=\{\(c\) => \(carry = c\)\}/);
