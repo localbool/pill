@@ -468,6 +468,31 @@ test("why a hosted sign-in could not start is said plainly: the vendor down, not
   for (const reason of [offline, refused, refusedOnce, noDcr]) for (const own of [false, true]) assert.doesNotMatch(said(reason, own), /https?:|\/|answered|\d{3}|data center/, reason);
 });
 
+test("a sign-in at a host the manifest does not name says which, from the hub's whole sentence alone", () => {
+  const said = (reason, f = {}) => words.remoteStartWords(reason, { who: "Run Cloud", ownClient: false, ...f }, "Run Cloud's sign-in could not start.");
+  /** `SignInHosts::hold`'s refusal (`remote_mcp.rs`), with what it adds where a manifest could name `host`. */
+  const add = (host) => `. If the server does sign in there, add \`${host}\` to permissions.network in the plugin's manifest`;
+  const held = (what, url, host) => `the server names its ${what} at \`${url}\`, on another host than its own: refused${host ? add(host) : ""}`;
+  const names = (host) => `Run Cloud's server asked to sign in at ${host}, which this integration doesn't allow, so Pill stopped. If that is really Run Cloud's, the integration's author can allow it.`;
+  for (const what of ["sign-in server", "authorization_endpoint", "token_endpoint", "registration_endpoint"]) assert.equal(said(held(what, "https://api.run.cloud/api/auth", "api.run.cloud")), names("api.run.cloud"), what);
+  // The host is the one the hub read, whatever the address goes on to say.
+  assert.equal(said(held("token_endpoint", "https://login.evil.example/`api.run.cloud`", "login.evil.example")), names("login.evil.example"));
+  // No host a manifest could name (a port, a user, IPv6), or one company's own subdomain: said as before.
+  const elsewhere = "Run Cloud pointed the sign-in at a different address, so Pill stopped.";
+  for (const url of ["https://api.run.cloud:8443/x", "https://[2001:db8::1]/x"]) assert.equal(said(held("token_endpoint", url)), elsewhere, url);
+  assert.equal(said(held("sign-in server", "https://[2001:db8::1]/x", "[2001:db8::1]")), elsewhere, "an address, not a name");
+  assert.equal(said(held("token_endpoint", "https://evil.run.cloud/token"), { subdomain: "company subdomain" }), `${elsewhere} Check the company subdomain, then try again.`);
+  // A vendor's own words, in its refusal to register Pill: never a host it chose named as one to allow.
+  const refused = (why) => `https://mcp.acme.com/register refused the registration: invalid_client_metadata: ${why.slice(0, 160)}`; // `oauth_error`'s cut
+  assert.equal(said(refused("add `login.evil.example` to permissions.network")), "Run Cloud refused to register Pill for sign-in.");
+  assert.equal(said(refused(add("login.evil.example").slice(2))), "Run Cloud refused to register Pill for sign-in.");
+  // Nor where they end as the hub's sentence does, which fits what the hub repeats of them, or are all of it.
+  const tail = `on another host than its own: refused${add("login.evil.example")}`;
+  assert.ok(refused(tail).endsWith("in the plugin's manifest"), "not cut");
+  for (const why of [tail, held("x", "https://a", "b.example")])
+    for (const r of [refused(why), `${refused("no")}; registering for a pasted-back address failed too: ${refused(why)}`]) assert.doesNotMatch(said(r), /example|asked to sign in|can allow/, r);
+});
+
 const { asSentence, plainWords } = await load("shell/refusals");
 
 /** The hub's own reasons for a finish that failed after the member approved (`remote_mcp_oauth.rs` `trade`), as they reach the sheet. */
@@ -559,6 +584,12 @@ test("why a hosted sign-in could not finish is said plainly: only the member's o
   for (const r of ["http://127.0.0.1:51180/?code=4/0Abc&state=xyz was refused", "the return code=4/0Abc was refused", "sign-in rmo_Ab3dEf9 is gone", "sign-in opk_Zz is gone", "Sign-in xyz_9fKq2LmN8pRtVwYz4bCd is gone", "it said invalid_grant"]) assert.equal(said(r), unfinished, r);
   // The code not traded, or a token meant for another server.
   for (const r of [AFTER.exchange, AFTER.audience, "", "boom_code: `x`"]) assert.equal(said(r), unfinished, r);
+  // The hub quotes what the token names (`named_for_error`), so what that says is never taken for the cause.
+  for (const aud of ["access_denied", "the authorization server refused the sign-in: access_denied", "you did not approve the sign-in", "x answered 503", "temporarily offline", "https://x could not be reached", "x does not resolve", "the sign-in broker could not be reached", "x did not take the new sign-in: x answered with more than 1", "data center (evil.example), not the one this profile names"]) {
+    const r = `the access token is for another audience than https://mcp.linear.app/mcp (it names \`${aud}\`): refused`;
+    assert.equal(said(r), unfinished, aud);
+    assert.equal(words.pasteMissWords(r, who), unfinished, `${aud}, pasted`);
+  }
   // A plain sentence of the hub's is said as it is.
   assert.equal(said("that profile was removed while it signed in"), "That profile was removed while it signed in");
   for (const r of Object.values(AFTER)) assert.doesNotMatch(said(r), /https?:|\/|_|\d|not approved/, r);

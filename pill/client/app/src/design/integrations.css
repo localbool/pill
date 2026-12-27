@@ -2495,9 +2495,11 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
   min-width: 0;
   flex: 1;
 }
+/* It may name a host the vendor's server chose, which has no break at its dots: broken anywhere, never the sheet widened. */
 .um-int-fault-b > span {
   color: var(--u-text);
   text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 .um-int-why {
   min-width: 0;

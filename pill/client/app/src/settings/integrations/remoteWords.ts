@@ -56,6 +56,13 @@ const UNREACHED = /does not resolve|did not resolve within|could not be reached|
 
 /** The vendor's side of a refused start, in the order they are checked. */
 const START_CAUSES: Said<StartFor> = [
+  // The server signs in at a host its manifest does not name (`remote_mcp.rs` `SignInHosts::hold`). The hub's whole
+  // sentence, from its first word to its last: a vendor's own words (a refused registration's `error_description`) may
+  // end as this one does, and must never have a host of their choosing named here.
+  [
+    /^the server names its [\w -]+ at `\S+`, on another host than its own: refused\. If the server does sign in there, add `([a-z0-9.-]+)` to permissions\.network in the plugin's manifest$/,
+    (f, m) => `${f.who}'s server asked to sign in at ${m[1]}, which this integration doesn't allow, so Pill stopped. If that is really ${f.who}'s, the integration's author can allow it.`,
+  ],
   // A company's own address (`{subdomain}.bamboohr.com`) that names another host for its sign-in: never followed.
   [/on another host than its own/i, (f) => `${f.who} pointed the sign-in at a different address, so Pill stopped.${f.subdomain ? ` Check the ${f.subdomain}, then try again.` : ""}`],
   ...SERVER_CAUSES,
@@ -96,6 +103,9 @@ export const couldNotFinish = (who: string): string => `${who}'s sign-in could n
 
 /** What stopped a sign-in once the vendor sent the member back, in the order they are checked. */
 const FINISH_CAUSES: Said<FinishFor> = [
+  // A token meant for another server (`remote_mcp.rs` `verify_token_audience`). First: the hub quotes the `aud` the token
+  // names, so one that reads "access_denied" or "answered 503" would else be taken for that cause.
+  [/\bfor another audience than\b/i, (f) => couldNotFinish(f.who)],
   [TURNED_DOWN, () => NOT_APPROVED],
   // The server's answer to its check (its list of tools) is past what the hub reads (`remote_mcp.rs`
   // `failure::TOO_LONG`; "or it was longer than" from an older hub). A token endpoint's is no sign-in yet.

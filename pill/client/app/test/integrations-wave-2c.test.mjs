@@ -472,6 +472,7 @@ test("Design polish: flat tone steps, 44px to a finger, and the code on one plat
   const rule = (sel, from = 0) => CSS.slice(CSS.indexOf(`${sel} {`, from), CSS.indexOf("}", CSS.indexOf(`${sel} {`, from)));
   assert.doesNotMatch(CSS, /\.um-int-setup-sheet \.u-sheet-f > \.u-btn:not\(\.pri\)/, "no ring round the foot's quiet buttons");
   assert.match(rule(".um-int-why-raw"), /background: var\(--u-step\);[\s\S]*font-variant-ligatures: none;/);
+  assert.match(rule(".um-int-fault-b > span"), /overflow-wrap: anywhere;/, "a host the vendor's server chose never widens the sheet");
   assert.match(rule("\n.um-int-code"), /--u-step: var\(--u-panel\);[\s\S]*border-radius: var\(--u-r-panel\);\s*background: var\(--u-control\);/);
   assert.match(CSS, /\.um-int-why > \.um-int-why-t,\s*\.um-int-code > \.u-btn \{[^}]*height: 44px;[^}]*background-clip: padding-box;/);
   assert.ok(CSS.indexOf(".um-int-why > .um-int-why-t,") > CSS.indexOf(".um-int-err-x :is(.um-int-why-t, .um-int-why-raw)"), "after the ground's background, which sets the clip back");
