@@ -507,7 +507,7 @@ describe("an ask's pin and Notice Focus", () => {
     const needs = code(read("asks/NeedsYou.tsx"));
     assert.match(needs, /const pins = useNoticePins\(id, \(\) => noticePinsKey\(n\(\)\)\);/);
     assert.match(needs, /const pin = \(\) => pins\(\)\?\.\[0\] \?\? null;/);
-    assert.match(needs, /const open = \(\) => \(inboxWide\(\) && !phone\(\) \? go\(\{ project: place\(\)\.project, screen: \{ kind: "needs", notice: id\(\) \} \}, switchesBeside\(place\(\)\.project\) \? \{ replace: true \} : undefined\) : hasPins\(\) \? go\(\{ project: pid\(\) \|\| null, screen: \{ kind: "needs", notice: id\(\) \} \}\) : props\.onRead\(id\(\)\)\);/);
+    assert.match(needs, /const open = \(\) => \(inboxWide\(\) && !phone\(\) \? go\(inboxPlace\(inboxScopeOf\(place\(\)\), \{ notice: id\(\) \}\), switchesBeside\(inboxScopeOf\(place\(\)\)\) \? \{ replace: true \} : undefined\) : hasPins\(\) \? go\(inboxPlace\(isHomeScope\(props\.where\) \? props\.where : pid\(\) \|\| null, \{ notice: id\(\) \}\)\) : props\.onRead\(id\(\)\)\);/);
     assert.match(needs, /cardWord: pin\(\) \? noticePinModel\(\{ pin: pin\(\)! \}\)\.cardWord : ""/);
     assert.match(needs, /<span class="akno-att-s">\s*<bdi>\{a\(\)\.meta\}<\/bdi>\s*<\/span>/);
     assert.doesNotMatch(needs, /<NoticeCard/);

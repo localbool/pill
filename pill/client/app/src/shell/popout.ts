@@ -100,7 +100,10 @@ export function threadPopoutTarget(id: string, project?: string | null, title?: 
 /** What a route shows as a pop-out would key it (`thread:<id>`), or null: the route a pop-out is on now. */
 export function popoutKeyOf(hash: string): string | null {
   const path = hash.replace(/^#\/?/, "").split("?")[0]!.split("/").filter(Boolean);
-  const parts = path[0] === "p" ? path.slice(2) : path;
+  const inProject = path[0] === "p";
+  const parts = inProject ? path.slice(2) : path;
+  // Home's own Inbox (`#/inbox/home/<ask>`): what follows reads as in any other.
+  if (!inProject && parts[0] === "inbox" && parts[1] === "home") parts.splice(1, 1);
   const id = (at: number) => {
     try {
       return decodeURIComponent(parts[at] ?? "");
@@ -109,7 +112,7 @@ export function popoutKeyOf(hash: string): string | null {
     }
   };
   if ((parts[0] === "deliverable" || parts[0] === "page") && parts[1]) return `deliverable:${id(1)}`;
-  if (parts[0] === "inbox" && parts[1] && parts[1] !== "notice") return `ask:${id(1)}`;
+  if (parts[0] === "inbox" && parts[1] && parts[1] !== "notice" && parts[1] !== "history") return `ask:${id(1)}`;
   if (parts[0] === "t" && parts[1]) return `thread:${id(1)}`;
   return null;
 }

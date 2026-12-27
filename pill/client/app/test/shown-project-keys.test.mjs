@@ -40,19 +40,19 @@ function body(rel, name) {
 test("every screen of the main pane keys on and is given shownProject, never place().project", () => {
   const pane = mainPane();
   assert.doesNotMatch(pane, /place\(\)\.project/, "no screen reads the place being moved to");
-  for (const screen of ["Files", "InboxHistory"]) {
-    assert.match(pane, new RegExp(`<Show when=\\{shownProject\\(\\) \\?\\? "home"\\} keyed>\\s*\\{\\(_where\\) => <${screen}\\b`), `${screen} keyed on shownProject`);
-  }
+  assert.match(pane, /<Show when=\{shownProject\(\) \?\? "home"\} keyed>\s*\{\(_where\) => <Files\b/, "Files keyed on shownProject");
   // Those that take their project take it from their key, which never changes under them.
   for (const screen of ["Runs", "Queue", "ViewsIndex", "NewThread"]) {
     assert.match(pane, new RegExp(`<Show when=\\{shownProject\\(\\) \\?\\? "home"\\} keyed>\\s*\\{\\(where\\) => <${screen} project=\\{where === "home" \\? null : where\\} \\/>\\}`), `${screen} keyed on shownProject, given its key`);
   }
-  // The Inbox's list, by whose it is: the project shown's, or none (App.tsx `inboxList`).
-  assert.match(pane, /<Show when=\{inboxList\(\)\} keyed>\s*\{\(where\) => <NeedsYou project=\{where === "home" \? null : where\} away=/);
-  assert.match(source("App.tsx"), /const inboxOf = \(\) => shownProject\(\) \?\? "home";/);
+  // The Inbox's list and its History, by whose they are: the project shown's, Home's own, or every place's, three keys
+  // apart, so one never stands for another (App.tsx `inboxOf`, `inboxList`).
+  assert.match(pane, /<Show when=\{inboxOf\(\)\} keyed>\s*\{\(where\) => <InboxHistory project=\{where === "__all" \? null : where\} \/>\}/);
+  assert.match(pane, /<Show when=\{inboxList\(\)\} keyed>\s*\{\(where\) => <NeedsYou project=\{where === "__all" \? null : where\} away=/);
+  assert.match(source("App.tsx"), /const inboxOf = \(\) => inboxScopeOf\(\{ project: shownProject\(\), screen: shown\(\) \}\) \?\? "__all";/);
   assert.match(source("App.tsx"), /const inboxList = createMemo<string \| null>\(\(\) => \(!inboxOpen\(\) \|\| inboxKept\(\) === inboxOf\(\) \? inboxOf\(\) : null\)\);/);
   assert.match(pane, /\{\(k\) => <ViewRoute project=\{k\.split\("\\u0001"\)\[0\] \|\| null\} /, "a View's project from its key");
-  for (const screen of ["Project", "Board", "Roles", "AgentDiscussions"]) {
+  for (const screen of ["Project", "Board", "RolesScreen", "AgentDiscussions"]) {
     assert.match(pane, new RegExp(`<Show when=\\{shownProject\\(\\)\\} keyed>\\s*\\{\\(id\\) => <${screen}\\b`), `${screen} keyed on shownProject`);
   }
   assert.match(pane, /<Show when=\{shownProject\(\)\} keyed>\s*\{\(id\) => <Wiki scope=\{projectWiki\(id\)\} \/>\}/);
@@ -83,8 +83,8 @@ test("the screens that read their project read the one they are given, never the
   assert.match(oc, /const ScreenKey = createContext<\(\) => string>\(placeKey\);\s*const screenKey = \(\): string => useContext\(ScreenKey\)\(\);/);
   assert.match(oc, /const key = \(\) => \(isOther\(\) \? `\$\{project\(\) \?\? ""\}:\$\{props\.id\}` : props\.id\);\s*(?:\/\/[^\n]*\n\s*)*const kept = keepListScroll\(`outcome \$\{untrack\(key\)\}`\);\s*return \(\s*<ScreenKey value=\{key\}>/);
   assert.match(oc, /<Show when=\{project\(\)\}>\{\(p\) => <CheckIns project=\{p\(\)\}/);
-  // The Inbox reads its project from its key once, never the place it is moved to.
-  assert.match(source("asks/NeedsYou.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? place\(\)\.project : props\.project\)\);/);
+  // The Inbox reads whose it is from its key once, never the place it is moved to.
+  assert.match(source("asks/NeedsYou.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? inboxScopeOf\(place\(\)\) : props\.project\)\);/);
 });
 
 /**

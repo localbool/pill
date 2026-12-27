@@ -37,7 +37,7 @@ globalThis.__rqPlace = null;
 globalThis.__rqHooks = [];
 const RQ = await load("asks/reviewQueue", {
   "./openAsk": "const openAsk = (id, opts) => void globalThis.__rqOpened.push([id, opts]); const onAskOpenedFromList = (fn) => (globalThis.__rqHooks.push(fn), () => {});",
-  "../route": "const place = () => ({ project: globalThis.__rqPlace, screen: { kind: 'needs' } });",
+  "../route": "const place = () => ({ project: globalThis.__rqPlace, screen: { kind: 'needs', ...(globalThis.__rqHome ? { home: true } : {}) } });",
 });
 
 const ask = (id, extra = {}) => ({ id, thread: `t-${id}`, ...extra });
@@ -52,6 +52,7 @@ test("the queue's asks: never a channel thread's, a project's alone when named, 
   assert.deepEqual(RQ.waitingQueueIds(asks, threads, projectOf, "p1"), ["a2", "a4", "a1"]);
   assert.deepEqual(RQ.waitingQueueIds(asks, threads, projectOf, null), ["a2", "a4", "a1", "a5"]);
   assert.equal(RQ.waitingQueueIds(asks, threads, projectOf, "p2").length, 1);
+  assert.deepEqual(RQ.waitingQueueIds(asks, threads, (a) => (a.id === "a4" ? "" : "p1"), "home"), ["a4"], "Home's own: those of no project");
   assert.deepEqual(RQ.waitingQueueIds([], threads, projectOf), []);
 });
 
@@ -88,6 +89,14 @@ test("starting: nothing when no ask waits; else the first opens as one from the 
   assert.equal(RQ.reviewQueue().project, "p7", "the session is that Inbox's: Queue cleared shows there, never at Home");
   off7();
   globalThis.__rqPlace = null;
+  // From Home's own Inbox: its session, never every place's.
+  globalThis.__rqHome = true;
+  const offH = RQ.registerReviewQueueSource((p) => (p === "home" ? ["m1"] : []));
+  assert.equal(RQ.startReviewQueue(), true);
+  assert.deepEqual(globalThis.__rqOpened.at(-1), ["m1", { fromList: true, project: null, home: true }]);
+  assert.equal(RQ.reviewQueue().project, "home", "Queue cleared shows there, never at every place's");
+  offH();
+  globalThis.__rqHome = false;
   RQ.exitReviewQueue();
 });
 
@@ -658,6 +667,17 @@ test("Quick review in ⌘K: its contract, where it lands on an empty open, its f
   assert.deepEqual(globalThis.__rqpOpened.at(-1), ["h1", { fromList: true, project: null }], "started over Home's Inbox");
   assert.equal(RQP_Q.reviewQueue().project, null);
   RQP_Q.exitReviewQueue();
+
+  // Home's own Inbox: its asks when any wait there, else every place's.
+  const own = ctxOf({ project: null, homeInbox: true });
+  assert.equal(CMD.paletteCommands(own).find((c) => c.id === "asks.quick-review").meta, "3 waiting", "none of Home's: every place's");
+  live = [...asks, ask("h4", { project: "" })];
+  const qh = CMD.paletteCommands(own).find((c) => c.id === "asks.quick-review");
+  assert.equal(qh.meta, "1 waiting");
+  qh.run(own, { toast: () => assert.fail("no toast") });
+  assert.deepEqual(globalThis.__rqpOpened.at(-1), ["h4", { fromList: true, project: null, home: true }]);
+  RQP_Q.exitReviewQueue();
+  live = asks;
 
   // Home itself.
   assert.equal(CMD.paletteCommands(ctxOf({ project: null, screen: "home" })).find((c) => c.id === "asks.quick-review").meta, "3 waiting");

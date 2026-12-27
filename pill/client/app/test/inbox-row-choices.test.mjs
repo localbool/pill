@@ -173,3 +173,14 @@ test("who asked: a project's Hive goes unsaid beside its project, any other role
   assert.equal(R.rowWho("Reviewer", true), "Reviewer");
   assert.equal(R.rowWho("Hive", false), "Hive");
 });
+
+test("a row of one place's own Inbox always says who asked: its thread, else who raised it", () => {
+  const ask = { thread: "thr_1" };
+  assert.equal(R.unnamedWho(ask, { title: " Errands " }), "Errands");
+  assert.equal(R.unnamedWho(ask, { title: "Errands" }, true), "The assistant", "a Settled row says its thread in the answer's place");
+  assert.equal(R.unnamedWho(ask, {}), "The assistant", "a thread with no title");
+  assert.equal(R.unnamedWho(ask, undefined), "", "its thread not come yet: never a name that turns into another");
+  assert.equal(R.unnamedWho({ raised: { by: { kind: "hub" } } }, null), "Pill");
+  assert.equal(R.unnamedWho({ raised: { by: { kind: "member" } } }, null), "Pill", "a sign-in the member's own command raised");
+  assert.equal(R.unnamedWho({ raised: { by: { kind: "routine" } } }, null), "A routine");
+});

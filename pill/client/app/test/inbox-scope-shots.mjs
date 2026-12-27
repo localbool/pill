@@ -11,8 +11,14 @@
 //     4  the picker open there: Atlas Launch ticked, its count in the others' column
 //     5  a search that leaves All out: the first group right under the field, no rule over it
 //     5b a search that finds nothing: "No match" on the marks' own edge
+//     15 Home picked (`#/inbox/home`): the pill its house and Home, only what belongs to no project listed; on the phone
+//        15b its Notices too
+//     16 the picker open there: Home ticked under All, its count in the others' column
+//     17 "ho" typed: Home alone
+//     18 an ask of Home's open from there (`#/inbox/home/<ask>`): beside the list on the desktop
+//     19 Home's History (`#/inbox/home/history`), named for it
 //   Phone 375x667 too:
-//     6  the long-named project's Inbox: Back, Inbox, the pill cut, History's clock, on one line, the sync's words too
+//     6  the long-named project's Inbox: Inbox (a root: no Back), the pill cut, History's clock, on one line, the sync's words too
 //   Desktop and tablet, the sidebar put away and a cloud session live:
 //     7  Inbox and its pill together at the start, the session's pill and Quick review together at the end
 //   Phone as the installed web app (standalone, a notch's 59px over it and a home indicator's 34 under it):
@@ -26,6 +32,8 @@
 //        Escape work there; a tap on the search takes it. A mouse's click and Cmd+J (14b on a touch screen): on the search
 //   Last, with enough projects that a search still overflows the list (desktop and phone):
 //     11 words typed with the list at its foot: the first row lit and back in sight, its group's name over it
+//   Last of all, every device in both modes:
+//     20 Home with nothing in it: "Nothing here"
 //   Every head: History there (a finger's 44px on a tablet and a phone), and on the desktop and the tablet one push to
 //   the end: what follows the title block (the session's pill, the sync's words, History, Quick review) stands together
 //   at the end, whichever of them are there (each of the 12 combinations checked in place, at 1440 and at 640).
@@ -41,7 +49,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
-import { cmd, rows } from "./deliverables-seed.mjs";
+import { HUB, cmd, rows } from "./deliverables-seed.mjs";
+import { signInSeeded } from "./integrations-signed-in.mjs";
 
 const J = JSON.stringify;
 // The demo's hub is told to offer Inbox History by name (`features.ts`), so it is there at whatever stage it is.
@@ -78,10 +87,10 @@ const tryStep = async (what, fn) => {
   }
 };
 
-/** Projects that wait on the member in different measure, and one whose only ask is snoozed. */
-function seed(hub) {
+/** Projects that wait on the member in different measure, one whose only ask is snoozed, and Home: asks, notices, a request. */
+async function seed(hub) {
   const project = (name) => made(cmd(hub, "project.create", { name })) ?? rows(hub, "project").find((p) => p.name === name)?.id;
-  const thread = (p, title) => made(cmd(hub, "thread.create", { project: p, title, harness: "claude-code" })) ?? rows(hub, "thread").find((t) => t.title === title)?.id;
+  const thread = (p, title) => made(cmd(hub, "thread.create", { ...(p ? { project: p } : {}), title, harness: "claude-code" })) ?? rows(hub, "thread").find((t) => t.title === title)?.id;
   const context = "The team waits on this before the next step; nothing else is blocked meanwhile.";
   const approve = (t, title) => cmd(hub, "ask.raise", { title, context, parts: [{ kind: "approve", action: title, does: "One change, reversible.", where: "staging", undo: "Revert it." }] }, t);
   const ids = {};
@@ -99,6 +108,24 @@ function seed(hub) {
   cmd(hub, "thread.snooze", { thread: n, until: Date.now() + 7 * 86_400_000 });
   ids.quiet = project("Quiet Corner");
   thread(ids.quiet, "Nothing to ask");
+  const h = thread(null, "Errands");
+  for (const t of ["Renew the family car insurance", "Book the dentist for Tuesday"]) approve(h, t);
+  cmd(hub, "notice.post", { thread: h, text: "**Dinner** is booked for Friday at 8, table for four.\n\nThe confirmation is in your email.", key: "scope-home-dinner" }, h);
+  cmd(hub, "notice.post", { thread: h, text: "Backups finished on all three machines.", key: "scope-home-backups" }, h);
+  cmd(hub, "notice.post", { project: ids.atlas, thread: a, text: "The launch checklist is up to date.", key: "scope-atlas-checklist" }, a);
+  // A request of Home's, asked by a thread of no project (as inbox-align-shots.mjs asks a project's).
+  await tryStep("seed Home's access request", async () => {
+    const studio = rows(hub, "node").find((x) => /studio/i.test(String(x.name))) ?? rows(hub, "node")[0];
+    cmd(hub, "integration.connect", { integration_id: "github", default_node: studio?.id });
+    cmd(hub, "integration.profile_add", { integration_id: "github", name: "Work", account_label: "octo-work", capability_tier: "standard", git: { forge: "github", clone_mode: "ssh", prs_enabled: true } });
+    const signed = signInSeeded(HUB, hub);
+    if (signed.refused.length) throw new Error(`not signed in: ${signed.refused.join("; ")}`);
+    const work = rows(hub, "integration_profile").find((p) => p.integration_id === "github" && p.name === "Work");
+    cmd(hub, "integration.set_access", { place: { kind: "home" }, integration_id: "github", all_profiles: false, max_capability_tier: "standard", profiles: [{ profile: work.id, max_capability_tier: "read_only" }] });
+    cmd(hub, "thread.send", { thread: thread(null, "Tidy the dotfiles"), text: "show me integrations" });
+    for (let i = 0; i < 60 && !rows(hub, "integration_access_request").length; i++) await sleep(500);
+    if (!rows(hub, "integration_access_request").length) throw new Error("no access request came");
+  });
   return ids;
 }
 
@@ -188,7 +215,7 @@ const COMBOS = `(() => {
   return out;
 })()`;
 
-/** The picker's list as drawn: All, then each group with its rows, names and counts; where its box stands. */
+/** The picker's list as drawn: All and Home, then each group with its rows, names and counts; where its box stands. */
 const LIST = `(() => {
   const root = document.querySelector('.isp.ntp-pop, .u-sheet .isp');
   if (!root) return null;
@@ -207,7 +234,8 @@ const LIST = `(() => {
   };
   const row = (o) => ({ id: o.dataset.scope, name: o.querySelector('.ntp-n')?.textContent ?? '', cnt: o.querySelector('.isp-cnt') ? Number(o.querySelector('.isp-cnt').textContent) : null, cur: o.classList.contains('cur'), check: !!o.querySelector('.ntp-c'), on: o.classList.contains('on'), h: Math.round(o.getBoundingClientRect().height), ...ends(o) });
   const l = root.querySelector('.ntp-l');
-  const all = l.querySelector(':scope > .ntp-o');
+  const top = (id) => l.querySelector(':scope > .ntp-o[data-scope="' + id + '"]');
+  const all = top(''), home = top('home');
   const groups = [...l.querySelectorAll(':scope > .ntp-g')].map((g) => ({ label: g.getAttribute('aria-label'), rows: [...g.querySelectorAll('.ntp-o')].map(row) }));
   const box = (root.closest('.u-sheet') ?? root).getBoundingClientRect();
   const cnts = [...root.querySelectorAll('.isp-cnt')].map((c) => ({ radius: getComputedStyle(c).borderTopLeftRadius, h: Math.round(c.getBoundingClientRect().height) }));
@@ -216,7 +244,7 @@ const LIST = `(() => {
   const lbl = l.querySelector('.ntp-lbl');
   const pop = getComputedStyle(root.closest('.u-sheet') ?? root);
   const field = getComputedStyle(root.querySelector('.ntp-s'));
-  return { frame: { border: pop.borderTopWidth, radius: parseFloat(pop.borderTopLeftRadius), field: parseFloat(field.borderTopLeftRadius), insets: [field.paddingInlineStart, field.paddingInlineEnd] }, first: lbl ? { rule: getComputedStyle(lbl).borderTopWidth, pad: parseFloat(getComputedStyle(lbl).paddingTop), top: x(lbl.getBoundingClientRect().top - l.getBoundingClientRect().top) } : null, sideways: l.scrollWidth - l.clientWidth, cntHidden: hidden, all: all ? row(all) : null, groups, inView: box.left >= 0 && box.top >= 0 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5, box: [Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)], cnts, sheet: !!root.closest('.u-sheet'), kbd: !!root.querySelector('.ntp-s .u-kbd') && getComputedStyle(root.querySelector('.ntp-s .u-kbd')).display !== 'none' };
+  return { frame: { border: pop.borderTopWidth, radius: parseFloat(pop.borderTopLeftRadius), field: parseFloat(field.borderTopLeftRadius), insets: [field.paddingInlineStart, field.paddingInlineEnd] }, first: lbl ? { rule: getComputedStyle(lbl).borderTopWidth, pad: parseFloat(getComputedStyle(lbl).paddingTop), top: x(lbl.getBoundingClientRect().top - l.getBoundingClientRect().top) } : null, sideways: l.scrollWidth - l.clientWidth, cntHidden: hidden, all: all ? row(all) : null, home: home ? row(home) : null, top: [...l.children].map((e) => e.dataset.scope ?? e.getAttribute('aria-label')), groups, inView: box.left >= 0 && box.top >= 0 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5, box: [Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)], cnts, sheet: !!root.closest('.u-sheet'), kbd: !!root.querySelector('.ntp-s .u-kbd') && getComputedStyle(root.querySelector('.ntp-s .u-kbd')).display !== 'none' };
 })()`;
 
 /** The words a search with no answer leaves: where they start, by the frame, the sheet's title and the field over them. */
@@ -339,7 +367,7 @@ const focusOk = async (tag, touch, picture) => {
 
 let ids = {};
 try {
-  ids = seed(app.hub);
+  ids = await seed(app.hub);
   const shot = async (name, extra = {}) => {
     await sleep(450);
     measured[name] = { head: await app.run(HEAD).catch((e) => ({ error: String(e) })), ...extra };
@@ -403,7 +431,7 @@ try {
   };
   /** One column: every mark, every name, every count's capsule and last figure on the same edge, whichever row is ticked. */
   const columnsOk = (tag, list) => {
-    const all = [...(list?.all ? [list.all] : []), ...(list?.groups ?? []).flatMap((g) => g.rows)];
+    const all = [...(list?.all ? [list.all] : []), ...(list?.home ? [list.home] : []), ...(list?.groups ?? []).flatMap((g) => g.rows)];
     const one = (k) => { const v = all.map((r) => r[k]).filter((n) => n != null); return v.length > 0 && Math.max(...v) - Math.min(...v) <= 0.6; };
     for (const [k, what] of [["lead", "marks"], ["nameL", "names"], ["cntR", "counts"]]) check(`${tag}: the ${what} in one column`, one(k), all.map((r) => r[k]));
     // A "1" is a narrower figure than the rest: its capsule is theirs, and it stands on the middle of it.
@@ -469,6 +497,7 @@ try {
         const at = (id) => withAsks.findIndex((r) => r.id === id);
         check(`${tag}: All first, current, ticked`, list.all?.name === "All" && list.all.cur && list.all.check, list.all);
         check(`${tag}: All's count is the app's own (${d.name === "phone" ? "Dock" : "sidebar"})`, elsewhere == null || Number.isNaN(elsewhere) || list.all?.cnt === elsewhere, { all: list.all?.cnt, elsewhere });
+        check(`${tag}: Home right under All, over the projects, its count there, not ticked`, J(list.top) === J(["", "home", "With asks", "Other projects"]) && list.home?.name === "Home" && list.home.cnt >= 3 && !list.home.check, { top: list.top, home: list.home });
         check(`${tag}: groups With asks then Other projects`, J(list.groups.map((g) => g.label)) === J(["With asks", "Other projects"]), list.groups.map((g) => g.label));
         check(`${tag}: With asks, most first`, withAsks.every((r, i) => r.cnt > 0 && (i === 0 || withAsks[i - 1].cnt >= r.cnt)), withAsks);
         check(`${tag}: Atlas 3, the long one 2, Beacon 1, in that order`, withAsks[at(ids.atlas)]?.cnt === 3 && withAsks[at(ids.long)]?.cnt === 2 && withAsks[at(ids.beacon)]?.cnt === 1 && at(ids.atlas) < at(ids.long) && at(ids.long) < at(ids.beacon), withAsks);
@@ -484,7 +513,7 @@ try {
         check(`${tag}: the search's insets ${d.touch ? "16px at both ends (a finger)" : "12px, then 8px (a mouse)"}`, J(list.frame.insets) === J(d.touch ? ["16px", "16px"] : ["12px", "8px"]), list.frame.insets);
         check(`${tag}: the shortcut said only under a mouse`, list.kbd === (!d.touch && !phone), list.kbd);
         if (d.touch) check(`${tag}: the pill a finger's (44px+)`, h1?.pill?.h >= 44, h1?.pill);
-        if (d.touch) check(`${tag}: rows a finger's (44px+)`, [list.all, ...withAsks, ...other].every((r) => r.h >= 44), [list.all, ...withAsks, ...other].map((r) => r.h));
+        if (d.touch) check(`${tag}: rows a finger's (44px+)`, [list.all, list.home, ...withAsks, ...other].every((r) => r.h >= 44), [list.all, list.home, ...withAsks, ...other].map((r) => r.h));
       }
 
       // 3: one project picked, then All again.
@@ -532,6 +561,55 @@ try {
         await app.until(`!location.hash.includes('/p/') && document.querySelector('.isp-pill .ntp-pn')?.textContent === 'All'`, 10_000);
       });
 
+      // 15 to 18: Home's own Inbox, from the picker.
+      await tryStep(`${tag}: Home`, async () => {
+        const ROWS = `[...document.querySelectorAll('.main.akn li:is([data-ask-id], [data-request-id], [data-notice-id])')].filter((e) => e.getClientRects().length > 0)`;
+        const listed = () => app.run(`${ROWS}.map((e) => ({ ask: e.dataset.askId ?? null, request: e.dataset.requestId ?? null, notice: e.dataset.noticeId ?? null }))`);
+        await openPicker();
+        await pickScope("home");
+        await app.until(`location.hash === '#/inbox/home' && document.querySelector('.isp-pill .ntp-pn')?.textContent === 'Home'`, 10_000);
+        await app.until(`${ROWS}.some((e) => e.dataset.askId)`, 10_000);
+        await focusOnPill(`${tag} Home picked`);
+        const h15 = await shot(`${tag}-15-home`);
+        headOk(`${tag} Home`, h15);
+        const threads = new Map(rows(app.hub, "thread").map((t) => [t.id, t.project ?? null]));
+        const projectOf = (kind, id) => { const r = rows(app.hub, kind).find((x) => x.id === id); return r?.project || threads.get(r?.thread) || null; };
+        const drawn = await listed();
+        check(`${tag} Home: every ask listed is of no project`, drawn.some((r) => r.ask) && drawn.filter((r) => r.ask).every((r) => projectOf("ask", r.ask) === null), drawn);
+        check(`${tag} Home: its access request with them`, drawn.some((r) => r.request), drawn);
+        if (phone) {
+          await app.run(`(document.querySelector('#mbi-tab-notices').click(), true)`);
+          await sleep(300);
+          await shot(`${tag}-15b-home-notices`);
+        }
+        const told = (await listed()).filter((r) => r.notice);
+        check(`${tag} Home: its notices, none of a project's`, told.length >= 2 && told.every((r) => projectOf("notice", r.notice) === null), told);
+        if (phone) await app.run(`(document.querySelector('#mbi-tab-asks').click(), true)`);
+        await openPicker();
+        const l16 = await app.run(LIST);
+        await shot(`${tag}-16-home-picker-open`, { list: l16 });
+        columnsOk(`${tag} Home ticked`, l16);
+        check(`${tag}: Home ticked and under the keyboard, All not`, l16.home.check && l16.home.on && l16.home.cur && !l16.all.check && !l16.all.on, { home: l16.home, all: l16.all });
+        const n = (await asksHere(phone)) + (phone ? 0 : await app.run(`document.querySelectorAll('.main.akn li[data-request-id]').length`));
+        check(`${tag}: Home's count is what its Inbox lists`, l16.home.cnt === n, { cnt: l16.home.cnt, n });
+        await typeSearch("ho");
+        const l17 = await app.run(LIST);
+        await shot(`${tag}-17-search-ho`, { list: l17 });
+        check(`${tag}: "ho" finds Home alone, lit`, J(l17.top) === J(["home"]) && l17.home.on, l17.top);
+        await closePicker();
+        await app.run(`(document.querySelector('.main.akn li[data-ask-id] button.ar').click(), true)`);
+        await app.until(`/^#\\/inbox\\/home\\/ask_/.test(location.hash) && !!document.querySelector('.main.akv')`, 10_000);
+        await shot(`${tag}-18-home-ask-open`);
+        await app.run(`(window.__pill.go({ project: null, screen: { kind: "needs", home: true, history: true } }), true)`);
+        await app.until(`location.hash === '#/inbox/home/history' && !!document.querySelector('.main.ih .ih-row')`, 15_000);
+        await shot(`${tag}-19-home-history`);
+        const past = await app.run(`({ title: document.querySelector('.main.ih h1')?.textContent.trim() ?? '', who: [...document.querySelectorAll('.main.ih .ih-row .ih-who')].map((e) => e.textContent) })`);
+        check(`${tag}: Home's History is named for it, its rows without its name`, past.title === "Home Inbox history" && past.who.every((w) => !/^Home\b/.test(w)), past);
+        await app.run(`(window.__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+        await app.until(`location.hash === '#/inbox' && document.querySelector('.isp-pill .ntp-pn')?.textContent === 'All'`, 10_000);
+        await sleep(300);
+      });
+
       // The keyboard: Cmd+J opens it, the arrows walk it, Enter picks (desktop: a mouse and a keyboard).
       if (d.name === "desktop") {
         await tryStep(`${tag}: Cmd+J, Down, Enter`, async () => {
@@ -547,7 +625,7 @@ try {
           await key("keyDown", "Enter", "Enter", 13);
           await key("keyUp", "Enter", "Enter", 13);
           await app.until(`location.hash.includes(${J(on)})`, 5_000);
-          check(`${tag}: the keyboard picked the first with asks`, on === ids.atlas || on?.startsWith("prj_"), on);
+          check(`${tag}: the keyboard picked Home, the first under All`, on === "home", on);
           await focusOnPill(`${tag} picked with Enter`);
           await go(null);
         });
@@ -647,11 +725,11 @@ try {
         });
       }
 
-      // 6: the phone at 375 wide, a long name and Back.
+      // 6: the phone at 375 wide, a long name; a root the dock opens, so no Back (`rootBack`, #62368).
       if (phone) {
         await app.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 667, deviceScaleFactor: 2, mobile: true });
         await go(ids.long);
-        await tryStep(`${tag}: the long-named project's Inbox`, () => app.until(`!!document.querySelector('.main.mbi .u-bar-back') && !!document.querySelector('.main.mbi .mbi-rq') && !!document.querySelector('.main.mbi .isp-pill')`, 10_000));
+        await tryStep(`${tag}: the long-named project's Inbox`, () => app.until(`!document.querySelector('.main.mbi .u-bar-back') && !!document.querySelector('.main.mbi .mbi-rq') && !!document.querySelector('.main.mbi .isp-pill')`, 10_000));
         const h4 = await shot(`${tag}-6-narrow-long-back`);
         headOk(`${tag} 375 long`, h4, { cutOk: true });
         check(`${tag} 375: the long name is cut, not wrapped`, h4?.pill?.cut === true, h4?.pill);
@@ -719,6 +797,39 @@ try {
         await closePicker();
       }
     });
+  }
+
+  // 20: nothing of Home's left (its asks withdrawn, its notices dismissed, its request turned down).
+  await tryStep("Home emptied", async () => {
+    const threads = new Map(rows(app.hub, "thread").map((t) => [t.id, t.project ?? null]));
+    const homes = (r) => !(r.project || threads.get(r.thread ?? r.from?.thread));
+    const refused = [];
+    const take = (name, args) => {
+      try {
+        cmd(app.hub, name, args);
+      } catch (e) {
+        refused.push(String(e.message ?? e).slice(0, 200));
+      }
+    };
+    for (const a of rows(app.hub, "ask").filter((x) => homes(x) && !/withdrawn|answered|dismissed|closed/.test(String(x.state)))) take("ask.withdraw", { ask: a.id, note: "Sorted already." });
+    for (const n of rows(app.hub, "notice").filter((x) => homes(x) && String(x.state) !== "dismissed")) take("notice.dismiss", { notice: n.id });
+    for (const r of rows(app.hub, "integration_access_request").filter((x) => x.place?.kind !== "project")) take("integration.resolve_access_request", { request: r.id, decision: "deny" });
+    if (refused.length) notes.push(`emptying Home: ${refused.join("; ")}`);
+  });
+  for (const d of DEVICES) {
+    if (ONLY_DEVICES && !ONLY_DEVICES.has(d.name)) continue;
+    await app.send("Emulation.setDeviceMetricsOverride", d.size);
+    await app.send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+    for (const [mode, name] of [["ink", "dark"], ["paper", "light"]]) {
+      if (ONLY_MODES && !ONLY_MODES.has(name)) continue;
+      const tag = `${d.name}-${name}`;
+      await tryStep(`${tag}: Home with nothing in it`, async () => {
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}#/inbox/home` });
+        await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && [...document.querySelectorAll('.main.akn :is(.nil, .mbi-nil)')].some((e) => e.getClientRects().length > 0 && e.textContent === 'Nothing here')`, 30_000);
+        await shot(`${tag}-20-home-empty`);
+        check(`${tag}: an empty Home says so of itself`, true);
+      });
+    }
   }
 } finally {
   await app.close();

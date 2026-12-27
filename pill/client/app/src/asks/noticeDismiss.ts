@@ -13,6 +13,7 @@ import { TOAST_ACTION_MS } from "../kit/say";
 import { currentToast, dropToast } from "./focusQueue";
 import { noticeSheetParts } from "./mobileInbox";
 import { forgetNotice } from "./noticeRow";
+import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { andMore } from "../kit/andMore";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
 
@@ -27,7 +28,7 @@ export function noticeTitle(text: string): string {
 }
 
 /** What a notice's toast says about it (Option C, #19748): its title, the thread that posted it and where. */
-export type NoticeAbout = { id: string; title: string; thread: string | null; project: string | null; threadTitle?: string; projectName?: string };
+export type NoticeAbout = { id: string; title: string; thread: string | null; project: string | null; threadTitle?: string; projectName?: string; /** Dismissed in Home's own Inbox, so View opens it there again. */ home?: boolean };
 
 /** A notice's row read for its toast; the names as the Inbox on screen knows them. */
 export function noticeAbout(n: Row, names: { project?: string | null; threadTitle?: string; projectName?: string } = {}): NoticeAbout {
@@ -82,7 +83,7 @@ const noticeToast = (b: Batch) => {
 /** Where a notice lives, in words: `<Thread> in <Project>`, or what of it is known. */
 const whereOf = (a: NoticeAbout | undefined): string | undefined => (a?.threadTitle && a.projectName ? `${a.threadTitle} in ${a.projectName}` : a?.threadTitle || a?.projectName || undefined);
 const openThread = (a: NoticeAbout) => () => go({ project: a.project, screen: { kind: "thread", id: a.thread! } });
-const openNotice = (a: NoticeAbout) => () => go({ project: a.project, screen: { kind: "needs", notice: a.id } });
+const openNotice = (a: NoticeAbout) => () => go(inboxPlace(a.home ? HOME_SCOPE : a.project, { notice: a.id }));
 
 /** Under the title, and the explicit buttons (never a tap on the card): one notice's Open thread and View; several's Details. */
 function noticeParts(b: Batch): { subtitle?: string; actions: ToastAction[]; items?: ToastDetailItem[] } {
@@ -174,11 +175,12 @@ if (typeof window !== "undefined")
  */
 export function dropNotices(ids: string[], word: Batch["word"], focusBack: (first: string) => void, about: NoticeAbout[] = []): void {
   if (!ids.length) return;
+  const home = isHomeScope(inboxScopeOf(place()));
   for (const id of ids) {
     // A copy of it read from the record before (Inbox History, an old link) says it is active: read it afresh next time.
     forgetNotice(id);
     const a = about.find((x) => x.id === id) ?? namesOf(id);
-    if (a) known.set(id, a);
+    if (a) known.set(id, { ...a, home });
   }
   const was = batch;
   const b: Batch = { ids: was ? [...was.ids, ...ids.filter((id) => !was.ids.includes(id))] : ids, word };

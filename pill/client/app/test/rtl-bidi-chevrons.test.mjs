@@ -340,7 +340,7 @@ test("A: words that may be cut are written their own way on the page's edge: Hom
   assert.ok(glance.includes("<bdi>{props.n} behind</bdi>"), "3 behind");
   assert.ok(css("glance/glance.css").includes(":is(.gl-t,.gl-s,.gl-e)[dir]{text-align:-webkit-match-parent;text-align:match-parent}"));
   const history = raw("asks/InboxHistory.tsx");
-  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS : w()}</bdi>"])
+  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS : w()}</bdi>"])
     assert.ok(history.includes(s), `InboxHistory: ${s}`);
   assert.ok(css("asks/inbox-history.css").includes(":is(.ih .ih-title, .ih .ih-prw, .ih .ih-who, .ih .ih-nl) { text-align: -webkit-match-parent; text-align: match-parent; }"));
   // The box that draws a hairline before the words is the row's, never the words': turned with them it would jump to

@@ -38,6 +38,17 @@ test("an ask open beside the list, then another row: written over, never stacked
   assert.equal(O.switchesBeside(null), false);
 });
 
+test("Home's own Inbox and every place's are two, though neither has a project", () => {
+  at({ kind: "needs", home: true, notice: "ntc_1" }, null);
+  I.setInboxBeside(true);
+  assert.equal(O.switchesBeside("home"), true);
+  assert.equal(O.switchesBeside(null), false);
+  O.openAsk("ask_a");
+  assert.deepEqual(last(), [{ project: null, screen: { kind: "needs", home: true, ask: "ask_a" } }, { replace: true }], "in the Inbox shown");
+  O.openAsk("ask_a", { project: null });
+  assert.deepEqual(last(), [{ project: null, screen: { kind: "needs", ask: "ask_a" } }, undefined], "every place's, named");
+});
+
 test("J and K on a notice beside the list: the next one listed and the one before, none past either end", () => {
   F.rememberNotices(["ntc_1", "ntc_2", "ntc_3"]);
   assert.equal(F.noticeBeside("ntc_1", 1), "ntc_2");

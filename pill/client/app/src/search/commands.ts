@@ -34,6 +34,8 @@ export interface PaletteContext {
   placeName?: string | null;
   /** The screen shown, by its kind (`thread`, `needs`, `deliverable`, …). */
   screen: string;
+  /** Home's own Inbox is shown (`#/inbox/home`), never every place's: what runs over an Inbox runs over that one. */
+  homeInbox?: boolean;
   /** The thread shown, or null on any other screen. */
   thread: PaletteThread | null;
   /** The theme chosen, and the mode shown (Dark or Light) when it follows the device. */

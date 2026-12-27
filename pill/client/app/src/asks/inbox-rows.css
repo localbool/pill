@@ -158,6 +158,8 @@
 /* ---- Who asked: the project gives way, a role named beside it never does. Alone (a project's own Inbox) it has the line:
    a share of a box as wide as its own words would cut it ("H..") ---- */
 .bd .app.r27:not(.phn)>.main.akn .akr:not(.um-int-rq)>.ar>.l2>.akr-by>.akp~.akr-who{flex:none;max-width:60%}
+/* An access request says its thread too, the longest of the line: there the place keeps its name and the rest is cut. */
+.bd .app.r27:not(.phn)>.main.akn .akr.um-int-rq>.ar>.l2>.akr-by>.akp{flex:none;max-width:50%}
 
 /* ---- A narrow list uses its whole width: a notice has no Snooze, so its words take that column too. Beside an open one
    (`.ib-on`, inbox-split.css) no row keeps that column, and a notice's time stays on an ask's edge ---- */

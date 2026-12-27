@@ -1,10 +1,10 @@
 // What the member has seen of Needs you, by revision.
 // The record keeps one mark a list (`member.seen {list, rev}`, a `seen` row
 // with `list`): everything at or before it is seen on every device. The
-// screens look one place at a time (Home, or a project), so this device
-// also keeps where each place was last looked at; the record's mark moves
-// up to the oldest change still unread anywhere, so another device starts
-// where every place has been seen, never past something that was not.
+// screens look one Inbox at a time (every place's, Home's or a project's), so
+// this device also keeps where each was last looked at; the record's mark
+// moves up to the oldest change still unread anywhere, so another device
+// starts where every place has been seen, never past something that was not.
 
 import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -12,6 +12,7 @@ import type { ListSpec, Picks, Row } from "@pill/sync";
 import { send, status, the, usePicks, useRows } from "./sync";
 import { runsNow } from "./shell/grouping";
 import { str } from "./ui";
+import { HOME_SCOPE, matchesInboxScope } from "./asks/inboxScope";
 
 export type List = "needs_you";
 
@@ -43,15 +44,22 @@ export const madeAt = (r: Row) => Number(r.surfaced_rev ?? r.created_rev ?? r.re
 export interface Seen {
   /** The record's mark for a list: the member has seen everything up to it, on every device. */
   mark(list: List): number;
-  /** What was seen in a place (`null`: Home): the record's mark, or later where this device looked. */
-  seen(list: List, project: string | null): number;
   /**
-   * The member looked at a place's list now. `rows` is every row of the list
-   * with the place it is in, so the record's mark can move up to the oldest
-   * one still unread anywhere.
+   * What was seen in an Inbox (`null`: every place's; `HOME_SCOPE`: Home's; a project's id): the record's mark, or later
+   * where this device looked. Home's rows are seen in either of the two that list them, so Home's is the later of its own
+   * look and every place's; every place's never counts a look at Home, which shows no project's rows.
    */
-  look(list: List, project: string | null, rows: Array<{ row: Row; project: string | null }>): void;
+  seen(list: List, scope: string | null): number;
+  /**
+   * The member looked at an Inbox's list now. `rows` is every row of the list
+   * with the project it is in (`null`: Home), so the record's mark can move up
+   * to the oldest one still unread anywhere.
+   */
+  look(list: List, scope: string | null, rows: Array<{ row: Row; project: string | null }>): void;
 }
+
+/** Where an Inbox was last looked at, by this device's marks for its list (`""`: every place's). */
+const lookedAt = (at: Record<string, number>, scope: string | null): number => (scope === HOME_SCOPE ? Math.max(at[HOME_SCOPE] ?? 0, at[""] ?? 0) : (at[scope ?? ""] ?? 0));
 
 export function makeSeen(): Seen {
   const rows = useRows("seen", () => ({ kind: "seen", where: { "row.kind": "workspace" } }));
@@ -61,18 +69,21 @@ export function makeSeen(): Seen {
     return out;
   });
   const mark = (list: List) => marks()[list] ?? 0;
-  const seen = (list: List, project: string | null) => Math.max(mark(list), here()[list][project ?? ""] ?? 0);
-  const look = (list: List, project: string | null, all: Array<{ row: Row; project: string | null }>) => {
-    const rev = status()?.rev ?? 0;
-    if (!rev) return;
-    const next = { ...hereNow, [list]: { ...hereNow[list], [project ?? ""]: rev } };
+  const seen = (list: List, scope: string | null) => Math.max(mark(list), lookedAt(here()[list], scope));
+  const look = (list: List, scope: string | null, all: Array<{ row: Row; project: string | null }>) => {
+    const told = status()?.rev ?? 0;
+    if (!told) return;
+    // An ask that comes live is drawn before any status says its revision (the engine tells one as a send settles), so
+    // the look reaches the newest ask this Inbox lists too: else one just seen here is new again wherever it is next listed.
+    const rev = all.reduce((to, x) => (matchesInboxScope(x.project, scope) ? Math.max(to, madeAt(x.row)) : to), told);
+    const next = { ...hereNow, [list]: { ...hereNow[list], [scope ?? ""]: rev } };
     hereNow = next;
     setHere(next);
     localStorage.setItem(KEY, JSON.stringify(next));
     // The record's mark: up to just before the oldest row still unread in any place. Read from the marks just written,
     // never `here()`: a signal read in the same task still says what it was (Solid 2), and this place's rows, seen now,
     // would hold the record's mark below them.
-    const seenNow = (project: string | null) => Math.max(mark(list), next[list][project ?? ""] ?? 0);
+    const seenNow = (project: string | null) => Math.max(mark(list), lookedAt(next[list], project || HOME_SCOPE));
     let upTo = rev;
     for (const x of all) {
       const at = madeAt(x.row);
@@ -83,9 +94,9 @@ export function makeSeen(): Seen {
   return { mark, seen, look };
 }
 
-/** A row unread in its place. */
+/** A row unread in its place (`null`: Home). */
 export function unread(s: Seen, list: List, row: Row, project: string | null): boolean {
-  return madeAt(row) > s.seen(list, project);
+  return madeAt(row) > s.seen(list, project || HOME_SCOPE);
 }
 
 // What the member has read of each thread, for the weight its name has in the column (never a dot). A thread is read

@@ -73,6 +73,56 @@ test("two looks in one task keep both places' marks, and the record's mark moves
   assert.deepEqual(sync.sent.at(-1), ["member.seen", { list: "needs_you", rev: 40 }], "both places seen: nothing unread holds the record's mark");
 });
 
+test("a look at Home's own Inbox leaves a project's ask new in every place's, and its own rows seen in both", () => {
+  const sync = globalThis.__seenSync;
+  store.clear();
+  const NEEDS = "needs_you";
+  const { seen, dispose } = solid.createRoot((dispose) => ({ seen: S.makeSeen(), dispose }));
+  /** Looks, then lets the look's task end: an Inbox drawn later reads it in one of its own (Solid 2). */
+  const look = (scope, rev, rows) => {
+    sync.rev = rev;
+    sync.sent.length = 0;
+    seen.look(NEEDS, scope, rows);
+    solid.flush();
+    return sync.sent.map(([, args]) => args.rev);
+  };
+  look(null, 70, []);
+  assert.equal(seen.seen(NEEDS, "home"), 70, "every place's look saw Home's rows too");
+  // A project's ask, then Home's, come after that look; then Home's own Inbox is opened.
+  const theirs = { row: row(75), project: "p1" };
+  const ours = { row: row(78), project: null };
+  assert.deepEqual(look("home", 80, [theirs, ours]), [74], "the record's mark: up to just before p1's ask");
+  assert.ok(S.madeAt(theirs.row) > seen.seen(NEEDS, null), "in every place's, p1's ask is still new");
+  assert.equal(S.unread(seen, NEEDS, ours.row, null), false, "and Home's, seen in Home, is not");
+  assert.deepEqual(look("home", 80, [ours]), [80], "with no project's ask waiting, Home's look moves the record's mark all the way");
+  dispose();
+  const kept = JSON.parse(store.get("pill.seen.rev")).needs_you;
+  assert.deepEqual([kept[""], kept.home], [70, 80], "each Inbox's look, by its own name");
+});
+
+test("an ask that came live, ahead of the last status, is seen by a look at an Inbox that lists it, and by no other", () => {
+  const sync = globalThis.__seenSync;
+  store.clear();
+  const NEEDS = "needs_you";
+  const { seen, dispose } = solid.createRoot((dispose) => ({ seen: S.makeSeen(), dispose }));
+  const look = (scope, rows) => {
+    sync.rev = 90;
+    sync.sent.length = 0;
+    seen.look(NEEDS, scope, rows);
+    solid.flush();
+    return sync.sent.map(([, args]) => args.rev);
+  };
+  const ours = { row: row(95), project: null };
+  const theirs = { row: row(97), project: "p1" };
+  // The device's marks outlive a test (the module's own): what every place's stood at before this look.
+  const was = seen.seen(NEEDS, null);
+  assert.deepEqual(look("home", [ours, theirs]), [95], "as far as Home's own ask, short of p1's");
+  assert.equal(S.unread(seen, NEEDS, ours.row, null), false, "Home's, drawn at 95 while the status said 90");
+  assert.equal(seen.seen(NEEDS, null), was, "every place's was not looked at");
+  assert.equal(seen.seen(NEEDS, "home"), 95, "never as far as p1's ask, which Home does not list");
+  dispose();
+});
+
 test("an ask brought back to the member since their last look is unread, and holds the record's mark just below when it came back", () => {
   const sync = globalThis.__seenSync;
   sync.rev = 60;

@@ -41,6 +41,7 @@ import { mode } from "./theme";
 import { status, the, useList, useListLoaded, useRow, warm } from "./sync";
 import "./features";
 import { inboxHistoryActive } from "./asks/historyOffered";
+import { inboxScopeOf } from "./asks/inboxScope";
 import { terminalAway, terminalOffered } from "./terminal/offered";
 import { ASSISTANT_NAME, Ic, now, str } from "./ui";
 import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/threadOrder";
@@ -533,9 +534,9 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // A window made narrower while something is open beside the list: the open one has the page, and the list it stood
   // beside is kept, out of sight, until that one is closed. Wider again, or closed, the list is as it was left (where it
   // was scrolled, its cursor). One opened in a narrow window takes the list's place, as ever: nothing is kept for it. Kept
-  // by the project whose list it is: another project's ask opened meanwhile lets it go, and never draws that project's own
-  // list out of sight (drawn, it would count as looked at: `m.seen.look`).
-  const inboxOf = () => shownProject() ?? "home";
+  // by whose list it is (a project's, Home's own, or every place's): another's ask opened meanwhile lets it go, and never
+  // draws that one's own list out of sight (drawn, it would count as looked at: `m.seen.look`).
+  const inboxOf = () => inboxScopeOf({ project: shownProject(), screen: shown() }) ?? "__all";
   const inboxKept = createMemo<string | null>((was) => (shown().kind === "needs" && !inboxHistoryActive(shown()) && !!inboxOpen() && !pop && !phone() && underInbox() && !isReviewQueueActive() && (inboxSplit() || was === inboxOf()) ? inboxOf() : null));
   /** Whose list the Inbox draws, in sight or kept; none with something open alone. One key, so no list is made on the way to none. */
   const inboxList = createMemo<string | null>(() => (!inboxOpen() || inboxKept() === inboxOf() ? inboxOf() : null));
@@ -780,8 +781,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             </Match>
             {/* On a hub that does not offer it, its address is the Inbox below, and nothing of it is read. */}
             <Match when={inboxHistoryActive(shown())}>
-              <Show when={shownProject() ?? "home"} keyed>
-                {(_where) => <InboxHistory />}
+              <Show when={inboxOf()} keyed>
+                {(where) => <InboxHistory project={where === "__all" ? null : where} />}
               </Show>
             </Match>
             <Match when={shown().kind === "needs"}>
@@ -789,7 +790,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
                   list nor what is open afresh. A wide window has them side by side (`shell/inboxSplit.ts`); a narrower one has
                   the open one alone, the list it stood beside kept out of sight (`inboxKept`). */}
               <Show when={inboxList()} keyed>
-                {(where) => <NeedsYou project={where === "home" ? null : where} away={!!inboxOpen() && !inboxSplit()} />}
+                {(where) => <NeedsYou project={where === "__all" ? null : where} away={!!inboxOpen() && !inboxSplit()} />}
               </Show>
               <Show when={(shown() as { notice?: string }).notice} keyed>
                 {(id) => <NoticeView id={id} />}

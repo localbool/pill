@@ -13,7 +13,7 @@ import { parentOf as folderOf } from "./files/explorer";
 import { entryShown } from "./shell/historyEntry";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
-export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles"; role?: string } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
+export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; home?: true; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles"; role?: string } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
 
 /**
  * The Assistant's tabs, as the address names them (`#/assistant/approved/<contact>`), in the order they are drawn:
@@ -158,6 +158,13 @@ function parse(whole: string): Place {
       i++;
       if (parts[i + 1] === "in" && parts[i + 2]) (screen = { ...screen, run: decoded(parts[i + 2]!) }), (i += 2);
       if (parts[i + 1] === "lineage") (screen = { ...screen, lineage: true }), i++;
+    }
+    else if ((k === "needs" || k === "inbox") && v === "home" && !project) {
+      // Home's own Inbox, what belongs to no project (`#/inbox/home`), and what is open in it, as in any other:
+      // `#/inbox/home/<ask>`, `#/inbox/home/notice/<id>`, `#/inbox/home/history`.
+      const [w, id] = [parts[i + 2], parts[i + 3]];
+      screen = { kind: "needs", home: true, ...(w === "notice" && id ? { notice: decoded(id) } : w === "history" ? { history: true } : w ? { ask: decoded(w) } : {}) };
+      i += !w ? 1 : w === "notice" && id ? 3 : 2;
     }
     else if ((k === "needs" || k === "inbox") && v === "notice" && parts[i + 2]) {
       // A notice in Notice Focus (DELIVERABLES_UNIFIED_SPEC 11.5): `#/inbox/notice/<id>`, or `#/needs/notice/<id>`.
@@ -377,7 +384,7 @@ function write(p: Place): string {
   else if (p.screen.kind === "settings") h += "settings" + (p.screen.part ? `/${encodeURIComponent(p.screen.part)}` : "");
   else if (p.screen.kind === "settings-page")
     h += ["settings", ...(p.screen.area ? [p.screen.area] : []), ...(p.screen.path ?? [])].map((x, n) => (n ? encodeURIComponent(x) : x)).join("/");
-  else if (p.screen.kind === "needs") h += "inbox" + (p.screen.notice ? `/notice/${encodeURIComponent(p.screen.notice)}` : p.screen.ask ? `/${encodeURIComponent(p.screen.ask)}` : p.screen.history ? "/history" : "");
+  else if (p.screen.kind === "needs") h += "inbox" + (p.screen.home && !p.project ? "/home" : "") + (p.screen.notice ? `/notice/${encodeURIComponent(p.screen.notice)}` : p.screen.ask ? `/${encodeURIComponent(p.screen.ask)}` : p.screen.history ? "/history" : "");
   else if (p.screen.kind === "deliverable") {
     if (p.screen.page) h += `page/${encodeURIComponent(p.screen.id)}`;
     else {
@@ -941,7 +948,7 @@ export function parentOf(p: Place): Place | null {
       if (s.area && s.path?.length) return settingsAt(s.area, ...s.path.slice(0, -1));
       return s.area ? settingsAt() : null;
     case "needs":
-      if (s.ask || s.notice || s.history) return { project: p.project, screen: { kind: "needs" } };
+      if (s.ask || s.notice || s.history) return { project: p.project, screen: { kind: "needs", ...(s.home && !p.project ? { home: true } : {}) } };
       return projectHome();
     case "runs":
       if (s.id) return { project: p.project, screen: { kind: "runs" } };

@@ -7,6 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { hasFeature } from "../features";
 import { go } from "../route";
 import { Btn, IconBtn } from "../kit/Button";
+import { inboxPlace, type InboxScopeId } from "./inboxScope";
 import "./inbox-history.css";
 
 /**
@@ -14,8 +15,8 @@ import "./inbox-history.css";
  * on a hub that does not offer it. The kit's own controls, so the clock sits centred beside its word (`Btn`'s `icon`)
  * or alone in a round press (`IconBtn`).
  */
-export function HistoryLink(props: { where: string | null; class?: string; iconOnly?: boolean }): JSX.Element {
-  const to = () => go({ project: props.where, screen: { kind: "needs", history: true } });
+export function HistoryLink(props: { where: InboxScopeId; class?: string; iconOnly?: boolean }): JSX.Element {
+  const to = () => go(inboxPlace(props.where, { history: true }));
   const cls = () => (props.class ? `ih-link ${props.class}` : "ih-link");
   return (
     <Show when={hasFeature("inbox_history")}>

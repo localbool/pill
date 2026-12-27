@@ -87,6 +87,7 @@ import {
   withoutFilters,
 } from "./inboxHistory";
 import type { FilterKey, HistoryEntry, HistoryFilters, HistoryKind, HistoryPage } from "./inboxHistory";
+import { inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import "./inbox-history.css";
 
 /** What the list holds now, and the read it came from: its turn, its filters and the time its range was read at. */
@@ -104,12 +105,12 @@ interface Listed {
 /** Under this the page is narrow: its filters stand in a sheet, so the search keeps its room and the tools their one line. */
 const NARROW_UNDER = 640;
 
-/** `project`: the list's own, or null for Home's, as its key says; left out, the place's. */
+/** `project`: whose list it is (a project's, `HOME_SCOPE`, null: every place's), as its key says; left out, the place's. */
 export function InboxHistory(props: { project?: string | null }): JSX.Element {
   const m = useModel();
   // Read once from what the screen is shown for, never the place being moved to (test/shown-project-keys.test.mjs).
-  const where = untrack(() => (props.project === undefined ? place().project : props.project));
-  const inbox = () => ({ project: where, screen: { kind: "needs" as const } });
+  const where = untrack(() => (props.project === undefined ? inboxScopeOf(place()) : props.project));
+  const inbox = () => inboxPlace(where);
   const backTo = () => previousPlace() ?? inbox();
 
   // The filters, as this list was left (History, an entry, Back), kept as they change.
@@ -334,7 +335,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   /** What the count says: the list's total, less what is left out of the loaded pages for now. */
   const shownTotal = () => Math.max(0, (listed()?.total ?? 0) - ((listed()?.entries.length ?? 0) - shown().length));
 
-  // The projects, A to Z, for Home's project filter.
+  // The projects, A to Z, for the project filter of every place's list.
   const projects = createMemo(() =>
     m
       .projects()
@@ -529,7 +530,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
             </span>
           </Show>
         </span>
-        <span class="ih-who" dir="auto">{metaWords(placeWords(e), e.who)}</span>
+        <span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>
         <span class="ih-state">
           <span class="ih-status" data-status={statusOf(e)}>
             <bdi>{statusWord({ status: statusOf(e) })}</bdi>
@@ -690,7 +691,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   return (
     <div class="main ih">
       <Page
-        title="Inbox history"
+        title={isHomeScope(where) ? "Home Inbox history" : "Inbox history"}
         layout="full"
         deskBack={wideDetailBack()}
         back={() => void goBack(inbox())}

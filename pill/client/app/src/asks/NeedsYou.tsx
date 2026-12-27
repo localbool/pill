@@ -23,7 +23,7 @@ import { SnoozeMenu, ThreadActions, presets, restore, snoozeSaid, snoozedUntil, 
 import { SwipeLead, swipeLeadFull } from "../kit/SwipeLead";
 import { AskMoreMenu } from "./DismissAsk";
 import { RowCarries, RowChooser, choicesNow, pickFromRow } from "./RowChooser";
-import { pickSays, rowWho } from "./rowChoices";
+import { pickSays, rowWho, unnamedWho } from "./rowChoices";
 import { askPopoutTarget, canOpenNewWindow, openInNewWindow, takePopoutClick } from "../shell/popout";
 import { swipeable } from "../shell/swipe";
 import { wakeNow } from "../shell/wake";
@@ -64,6 +64,8 @@ import { AccessRequestGroup, answerRequests, answeringRequests, inboxRequests } 
 import { MobileInbox } from "./MobileInbox";
 import { HistoryLink } from "./HistoryLink";
 import { InboxScopePicker } from "./InboxScopePicker";
+import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope, matchesInboxScope } from "./inboxScope";
+import type { InboxScopeId } from "./inboxScope";
 import { integrationRows, useCatalog } from "../settings/integrations/api";
 import "../design/asks-focus.css";
 import "../design/ask-gist.css";
@@ -86,7 +88,8 @@ const LEAST = 2;
 /** One row: the pal and the question, the answer its tick sends (or why none), who asked, what waits on it. */
 function AskRowItem(props: {
   ask: Row;
-  before: number;
+  /** The last look a row of this project was seen by (`""`: Home). */
+  before: (project: string) => number;
   showProject: boolean;
   cursor: boolean;
   swept: boolean;
@@ -152,7 +155,7 @@ function AskRowItem(props: {
   const updated = () => ((a().updates as unknown[] | undefined) ?? []).length > 0;
   const waiting = () => updated() || behind(a()) > 0;
   // A Snoozed row says when its thread wakes, after who asked.
-  const l2 = () => [rowWho(who(), props.showProject), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : ""].filter(Boolean).join(", ");
+  const l2 = () => [rowWho(who() || (props.showProject || wake() ? "" : unnamedWho(a(), t(), settled())), props.showProject), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : ""].filter(Boolean).join(", ");
   // When it reached the member (`surfaced_at`), as the list orders it; a row an older hub wrote: when it was raised.
   const when = () => ago(Number(a().surfaced_at ?? (a().raised as Row | undefined)?.at ?? 0) || null);
   let fromTick = false;
@@ -215,7 +218,7 @@ function AskRowItem(props: {
       }}
     >
       {/* One grid a row (N3): the project's mark, the title (cut first), what waits, the answer, who asked, the time. */}
-      <button type="button" class={{ ar: true, akr: true, nw: madeAt(a()) > props.before, gs: !!gist() }} data-ask={id()} onClick={open}>
+      <button type="button" class={{ ar: true, akr: true, nw: madeAt(a()) > props.before(pid()), gs: !!gist() }} data-ask={id()} onClick={open}>
         {/* Always draw the project (or Home) icon so rows keep their leading mark in both Home and project Inboxes. */}
         <span class="akr-pi" aria-hidden="true">
           <Show when={pid()} fallback={<Ic i="i-home" class="ic s" />}>
@@ -226,7 +229,7 @@ function AskRowItem(props: {
           <span class="pal-t">
             <bdi>{titleOf(a())}</bdi>
           </span>
-          <Show when={madeAt(a()) > props.before}>
+          <Show when={madeAt(a()) > props.before(pid())}>
             <span class="sr">, new</span>
           </Show>
           {/* What waits on it stands with the name it is about, on its baseline: a cell of its own stood on neither line. */}
@@ -393,7 +396,8 @@ function GroupList(props: {
   where: string | null;
   group: Group | { k: string; title: string; asks: Row[] };
   open: boolean;
-  before: number;
+  /** The last look a row of this project was seen by (`""`: Home). */
+  before: (project: string) => number;
   showProject: boolean;
   cursor: string | null;
   sweep: InboxSweep;
@@ -460,7 +464,7 @@ export { NOTICE_NOT_DISMISSED, dismissNotice } from "./noticeDismiss";
  * alone too) whole in its sheet (`NoticeDetailSheet`, with its links, Open thread and Dismiss). Who sent it and when stand on the asks' own columns; Dismiss
  * stands where a tick does.
  */
-function NoticeRow(props: { notice: Row; project: string; showProject: boolean; before: number; cursor: boolean; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
+function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; cursor: boolean; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const m = useModel();
   const n = () => props.notice;
   const id = () => str(n().id);
@@ -472,7 +476,7 @@ function NoticeRow(props: { notice: Row; project: string; showProject: boolean; 
   // Its first line, and the rest as plain words (`noticePreviewParts`, as the phone's row).
   const parts = createMemo(() => noticePreviewParts(str(n().text)));
   // New since the member last looked: its revision against the look's, as an ask's is.
-  const fresh = () => madeAt(n()) > props.before;
+  const fresh = () => madeAt(n()) > props.before(pid());
   // Its files, read with every other row's in one go (again when its row says they moved), and its links: one line for
   // them, never a file drawn in the list.
   const pins = useNoticePins(id, () => noticePinsKey(n()));
@@ -483,7 +487,7 @@ function NoticeRow(props: { notice: Row; project: string; showProject: boolean; 
   // With the reading pane, every notice opens beside the list, in the Inbox shown; else one with files on its own
   // screen and any other in its sheet.
   // Beside the list, over whatever was open there (`switchesBeside`): closing it and then Back leaves the Inbox.
-  const open = () => (inboxWide() && !phone() ? go({ project: place().project, screen: { kind: "needs", notice: id() } }, switchesBeside(place().project) ? { replace: true } : undefined) : hasPins() ? go({ project: pid() || null, screen: { kind: "needs", notice: id() } }) : props.onRead(id()));
+  const open = () => (inboxWide() && !phone() ? go(inboxPlace(inboxScopeOf(place()), { notice: id() }), switchesBeside(inboxScopeOf(place())) ? { replace: true } : undefined) : hasPins() ? go(inboxPlace(isHomeScope(props.where) ? props.where : pid() || null, { notice: id() })) : props.onRead(id()));
   return (
     <li class={{ akr: true, akno: true, nw: fresh(), cur: props.cursor, "akr-op": openBeside() === id() }} data-notice-id={id()}>
       <button type="button" class="ar akno-face" data-notice={id()} onClick={open}>
@@ -571,7 +575,7 @@ function dismissNoticeRow(notices: Row[], id: string, fromSheet = false): void {
 }
 
 /** The Notices group: its head folds it, and "Clear all" stands beside the head, never inside its button. */
-function NoticeGroup(props: { where: string | null; notices: Row[]; before: number; cursor: string | null; showProject: boolean; projectOf: (n: Row) => string; onRead: (id: string) => void; page?: PageHandle }): JSX.Element {
+function NoticeGroup(props: { where: string | null; notices: Row[]; before: (project: string) => number; cursor: string | null; showProject: boolean; projectOf: (n: Row) => string; onRead: (id: string) => void; page?: PageHandle }): JSX.Element {
   const k = "notices";
   const isOpen = () => !isFolded(props.where, k, false);
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
@@ -605,7 +609,7 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: numb
         <div id="g-notices">
           <ul class="al akrl akno-l" data-reflow="">
             <For each={shown()} keyed={(n) => str(n.id)}>
-              {(n) => <NoticeRow notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={dismiss} onRead={props.onRead} />}
+              {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={dismiss} onRead={props.onRead} />}
             </For>
           </ul>
           <Show when={fold().hidden > 0}>
@@ -670,16 +674,16 @@ const openBeside = (): string | null => {
 };
 
 /**
- * `project`: the one it is shown in (App's `shownProject`; left out, the place's when it is made). `away`: kept out of
- * sight while what is open from it has the page (a window made too narrow for both), to come back as it was left.
+ * `project`: whose Inbox it is (App's `inboxOf`: a project's, `HOME_SCOPE`, or null for every place's; left out, the
+ * place's when it is made). `away`: kept out of sight while what is open from it has the page (a window made too narrow for both), to come back as it was left.
  */
 export function NeedsYou(props: { project?: string | null; away?: boolean } = {}): JSX.Element {
   const m = useModel();
   nameAsksWith(m);
-  const where = untrack(() => (props.project === undefined ? place().project : props.project));
+  const where = untrack(() => (props.project === undefined ? inboxScopeOf(place()) : props.project));
   // Never an ask from a thread that started on a channel (ruling 7): not in the list, a group, a count, the order or a sweep.
   const listed = (asks: Row[]) => asks.filter((a) => !fromChannel(m.askThreads().get(str(a.thread))));
-  const here = (asks: Row[]) => (where ? asks.filter((a) => m.projectOf(a) === where) : asks);
+  const here = (asks: Row[]) => (where ? asks.filter((a) => matchesInboxScope(m.projectOf(a), where)) : asks);
   const all = createMemo(() => here(listed(m.asks())));
   const snoozed = createMemo(() => here(listed(m.asksAway().snoozed)));
   const settled = createMemo(() => here(listed(m.asksAway().settled)));
@@ -691,7 +695,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // Counted against the listed notices the device holds in this scope, as the hub's page counts them
   // (`listedNoticesHeld`: never the hub's own alerts nor one past; one dismissed here and held back until the hub says
   // so, included): the hub's alerts left in the copy never make a phantom "Load more", nor hide one that loads real notices.
-  const noticesPage = usePage("notices", () => (where ? { project: where } : {}), { held: () => listedNoticesHeld(noticeRows(), where, noticeProject) });
+  const noticesPage = usePage("notices", () => (isHomeScope(where) ? { homeOnly: true } : where ? { project: where } : {}), { held: () => listedNoticesHeld(noticeRows(), where, noticeProject) });
   // A notice's project: the one it names, else that of its thread (who posted it, else the one it is about). One rule
   // for its mark and a project's own Inbox.
   // The same rule as an overview's Notices (`noticeProject.ts`).
@@ -709,7 +713,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     });
   });
   // The notices listed here: not dismissed (nor held back for an Undo), in this scope.
-  const notices = createMemo(() => noticeRows().filter((n) => listedNotice(n) && !heldNotices().has(str(n.id)) && (!where || noticeProject(n) === where)));
+  const notices = createMemo(() => noticeRows().filter((n) => listedNotice(n) && !heldNotices().has(str(n.id)) && matchesInboxScope(noticeProject(n), where)));
   // On a working set the notices held are the newest 100 of every place's (and those unread since the last look): a
   // quiet project's older notices, or Home's once those are all dismissed, come in the Inbox's first page. Counted once
   // that page is in, so the phone's Inbox never lands on an empty Asks a notice was on its way to (S3b): the page read
@@ -827,14 +831,14 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       if (keys.length > 1) otherAnswer();
     },
   });
-  // A notice newer than the last look is new, as an ask is.
-  const noticesBefore = untrack(() => m.seen.seen("needs_you", where));
   // Leaving the Inbox sends nothing early: what is held, its timer and its Undo are the module's, so Undo still brings a
   // notice back after the list was left (an ask opened from it); the toast's end, or the page's, sends it.
 
   // Asks raised, or brought back to the member (passed on, released, merged into, opened again: `surfaced_rev`), since
-  // the member last looked here are new; this look counts from now, on every device.
-  const before = untrack(() => m.seen.seen("needs_you", where));
+  // the member last looked here are new, and so is a notice posted since; this look counts from now, on every device.
+  // A row of no project is read by Home's look too (`seen.ts`): seen in Home's own Inbox, it is not new in every place's.
+  const lastLook = untrack(() => ({ here: m.seen.seen("needs_you", where), home: m.seen.seen("needs_you", HOME_SCOPE) }));
+  const before = (project: string) => (project ? lastLook.here : lastLook.home);
   onSettled(() => m.seen.look("needs_you", where, untrack(m.asks).map((a) => ({ row: a, project: m.projectOf(a) || null }))));
 
   // ---- Review queue (`reviewQueue.ts`) ----
@@ -1162,7 +1166,6 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           answering={answering()}
           sweep={sweep}
           before={before}
-          noticesBefore={noticesBefore}
           noticesLoaded={noticesReady()}
           clear={clear()}
           listRef={(el: HTMLDivElement) => (setListEl(el), kept(el))}
@@ -1171,7 +1174,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     >
       <div class="main akn" hidden={props.away ? true : undefined}>
         <div class="mh">
-          {/* The title and which Inbox it is (All, or one project's, switched in place with Cmd+J), one block: what the
+          {/* The title and which Inbox it is (All, Home's or one project's, switched in place with Cmd+J), one block: what the
               shell puts in a head (the live sessions' pill, `placeIn`) stands after it, never between the two. */}
           <div class="who akn-who">
             <h1 class="tt" tabindex="-1">
@@ -1218,11 +1221,11 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           <AllClear alone={bare()} />
         </Show>
         <div class="akn-l" data-pops={canOpenNewWindow() ? "" : undefined} style={{ opacity: comingIn() ? "0" : undefined }} ref={(el: HTMLDivElement) => (setListEl(el), kept(el))}>
-          <Show when={waits() + notices().length + requests().length > 0} fallback={<Show when={!cleared() && !clear()}><p class="nil">Nothing in your Inbox</p></Show>}>
+          <Show when={waits() + notices().length + requests().length > 0} fallback={<Show when={!cleared() && !clear()}><p class="nil">{where ? "Nothing here" : <>Nothing in your Inbox</>}</p></Show>}>
             <div class="ng">
               {/* Always first (owner, 24 Dec 2026: "Always keep notice at the top"), and first to J and K. */}
               <Show when={notices().length > 0}>
-                <NoticeGroup where={where} notices={notices()} before={noticesBefore} cursor={cursor()} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
+                <NoticeGroup where={where} notices={notices()} before={before} cursor={cursor()} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
               </Show>
               <AccessRequestGroup where={where} showProject={!where} sweep={sweep} />
               <For each={waits() > 0 ? groups() : []} keyed={(g) => g.k}>

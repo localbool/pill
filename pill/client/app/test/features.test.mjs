@@ -344,8 +344,8 @@ test("Inbox History: its link, its page and search's entry each wait for the hub
   assert.match(source("asks/HistoryLink.tsx"), /return \(\s*<Show when=\{hasFeature\("inbox_history"\)\}>/);
   // The page is mounted in one place, behind the word: without it the address falls to the Inbox's own Match below.
   const app = source("App.tsx");
-  assert.equal((app.match(/<InboxHistory \/>/g) ?? []).length, 1);
-  assert.match(app, /<Match when=\{inboxHistoryActive\(shown\(\)\)\}>\s*<Show[^>]*>\s*\{\(_where\) => <InboxHistory \/>\}\s*<\/Show>\s*<\/Match>\s*<Match when=\{shown\(\)\.kind === "needs"\}>/);
+  assert.equal((app.match(/<InboxHistory\b/g) ?? []).length, 1);
+  assert.match(app, /<Match when=\{inboxHistoryActive\(shown\(\)\)\}>\s*<Show[^>]*>\s*\{\(where\) => <InboxHistory project=[^>]*\/>\}\s*<\/Show>\s*<\/Match>\s*<Match when=\{shown\(\)\.kind === "needs"\}>/);
   // Everything else that tells the page from the Inbox asks the same question, never the address alone.
   for (const file of ["App.tsx", "shell/backLabel.ts", "shell/dock.ts", "asks/openAsk.ts"]) {
     const code = source(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");

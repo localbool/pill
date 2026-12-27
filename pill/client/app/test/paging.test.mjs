@@ -714,6 +714,8 @@ test("the hub's own alerts left in the copy never make a phantom Load more, nor 
     assert.equal(P.loadMoreLabel(s, held), "Load more", "no count to say");
   }
   assert.equal(R.listedNoticesHeld(one, "prj_b", projectOf), 0, "another project's scope holds none of them");
+  assert.equal(R.listedNoticesHeld(one, "home", projectOf), 0, "nor Home's own");
+  assert.equal(R.listedNoticesHeld([...one, { id: "ntc_h", from: { kind: "thread", thread: "thr_h" }, past: false }], "home", projectOf), 1, "Home's: those of no project");
 
   // 200 of the hub's alerts left in the copy, 50 listed notices (30 an agent's, 20 a routine's) of 55 the hub lists:
   // Load more · 5, and a press reads the 5 real ones past those held. Counting every row held (250) would hide it.
@@ -762,7 +764,7 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
   assert.doesNotMatch(agents, /page\.label\(\)|loadMoreLabel/, "no count on Agent Activity");
 
   const needs = source("asks/NeedsYou.tsx");
-  assert.match(needs, /usePage\("notices", \(\) => \(where \? \{ project: where \} : \{\}\), \{ held: \(\) => listedNoticesHeld\(noticeRows\(\), where, noticeProject\) \}\)/, "the listed notices held in scope count, as the hub's page counts them");
+  assert.match(needs, /usePage\("notices", \(\) => \(isHomeScope\(where\) \? \{ homeOnly: true \} : where \? \{ project: where \} : \{\}\), \{ held: \(\) => listedNoticesHeld\(noticeRows\(\), where, noticeProject\) \}\)/, "the listed notices held in scope count, as the hub's page counts them");
   assert.match(needs, /noticesPage=\{noticesPage\}/, "the phone's Inbox too");
   const mobile = source("asks/MobileInbox.tsx");
   assert.match(mobile, /page=\{props\.noticesPage\}/);

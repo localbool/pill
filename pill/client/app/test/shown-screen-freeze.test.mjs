@@ -131,7 +131,7 @@ test("a Back's words, a list's Back and the Inbox's open row are read from the s
   assert.match(source("wiki/Wiki.tsx"), /const p = previousPlace\(\);/);
   const needs = source("asks/NeedsYou.tsx");
   assert.match(needs, /const openBeside = \(\): string \| null => \{\s*const s = shownScreen\(\);/);
-  assert.match(needs, /go\(\{ project: place\(\)\.project, screen: \{ kind: "needs", notice: id\(\) \} \}/, "a press still goes from the live place");
+  assert.match(needs, /go\(inboxPlace\(inboxScopeOf\(place\(\)\), \{ notice: id\(\) \}\)/, "a press still goes from the live place");
 });
 
 test("the phone's Lineage steps back for a row only while the address is still its own (#53815)", () => {

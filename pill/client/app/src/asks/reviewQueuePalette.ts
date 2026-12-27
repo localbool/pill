@@ -1,11 +1,12 @@
 // Quick review in the ⌘K palette (Wave N11 follow-up): the session (`reviewQueue.ts`) started from any screen, over the
-// asks that wait in the place shown (a project's, when any wait there), else every place's (Home). Registered by the
-// model (`makeModel`), so it is offered wherever the palette opens, the Inbox drawn or not; it reads the model's asks
+// asks that wait in the place shown (a project's, or Home's own from its Inbox, when any wait there), else every
+// place's. Registered by the model (`makeModel`), so it is offered wherever the palette opens, the Inbox drawn or not; it reads the model's asks
 // as the palette draws, so its count follows them while the palette is open.
 
 import type { Row } from "@pill/sync";
 import { registerPaletteCommandProvider, waitingWord } from "../search/commands";
 import type { PaletteCommand, PaletteContext } from "../search/commands";
+import { HOME_SCOPE, type InboxScopeId } from "./inboxScope";
 import { isQueueActedOn, isReviewQueueActive, startReviewQueue, waitingQueueIds } from "./reviewQueue";
 
 /** What the command reads of the model. */
@@ -21,16 +22,20 @@ export const QUICK_REVIEW_KEYWORDS: readonly string[] = ["quick", "review", "ask
 
 /**
  * The Inbox a session from the palette runs over, and the asks that wait there: the place shown when one waits there,
- * else Home's (every place). One just acted on in a Quick review may still be listed for a moment, and waits for nobody.
+ * else every place's. `project`: one, or Home's own Inbox (`HOME_SCOPE`). One just acted on in a Quick review may still
+ * be listed for a moment, and waits for nobody.
  */
-export function quickReviewTarget(read: QuickReviewReads, project: string | null): { project: string | null; ids: string[] } {
-  const waiting = (at: string | null) => waitingQueueIds(read.asks(), read.askThreads(), read.projectOf, at).filter((id) => !isQueueActedOn(id));
+export function quickReviewTarget(read: QuickReviewReads, project: InboxScopeId): { project: InboxScopeId; ids: string[] } {
+  const waiting = (at: InboxScopeId) => waitingQueueIds(read.asks(), read.askThreads(), read.projectOf, at).filter((id) => !isQueueActedOn(id));
   if (project !== null) {
     const here = waiting(project);
     if (here.length > 0) return { project, ids: here };
   }
   return { project: null, ids: waiting(null) };
 }
+
+/** The Inbox the palette is over: Home's own while it is the one shown, else the place's. */
+const shownIn = (ctx: PaletteContext): InboxScopeId => (ctx.homeInbox ? HOME_SCOPE : ctx.project);
 
 /**
  * The command as the palette draws it in `ctx`: with asks waiting, offered on an empty open among the screen's own
@@ -39,7 +44,7 @@ export function quickReviewTarget(read: QuickReviewReads, project: string | null
  */
 export function quickReviewCommands(read: QuickReviewReads, ctx: PaletteContext): PaletteCommand[] {
   if (ctx.screen === "needs" && isReviewQueueActive()) return [];
-  const count = quickReviewTarget(read, ctx.project).ids.length;
+  const count = quickReviewTarget(read, shownIn(ctx)).ids.length;
   const some = count > 0;
   return [
     {
@@ -52,7 +57,7 @@ export function quickReviewCommands(read: QuickReviewReads, ctx: PaletteContext)
       offer: some ? "both" : "query",
       // The asks read again as it runs: never a list the palette drew a moment before.
       run: (c, fx) => {
-        const at = quickReviewTarget(read, c.project);
+        const at = quickReviewTarget(read, shownIn(c));
         if (!startReviewQueue(at.project, at.ids)) fx.toast("No asks waiting");
       },
     },
