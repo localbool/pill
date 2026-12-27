@@ -35,7 +35,7 @@
 //   f-read-only-own-app  the same at Zoom, whose app is the member's own: use another; f-read-only-own-app-details
 //   g-unclear          Zendesk (a program's sign-in the hub runs), approved, its server naming no access; g-unclear-details
 //   h-oauth-failed     WHOOP's own browser sign-in ended with an exit code alone: never that the page was closed
-//   h-oauth-signal     the same, its program killed: never that it "was ended by a signal", and no Details
+//   h-oauth-signal     the same, its program killed: never that it "was ended by a signal" but under Details
 //   i-browser-failed   Uber's window on the machine ended with an exit code alone: never that the window was closed; its
 //                      primary opens the window again (desktop and tablet)
 //   i-browser-expired  the same, Pill's own time limit run out: never blamed on Uber (desktop and tablet)
@@ -230,9 +230,14 @@ const serverFace = (server) => `(() => {
   probe.remove();
   return [...(s.fontFamily === want ? [] : ['the address is in ' + s.fontFamily + ', not ' + want]), ...(code.scrollWidth > code.clientWidth ? ['the address is cut short'] : [])];
 })()`;
+/**
+ * An expression that presses something, run as a person's own press (`userGesture`): a script's bare `click()` is none,
+ * and the sheet then says the vendor's page is still to be opened, as it would be in a browser that held it back.
+ */
+const press = async (app, expression) => (await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value;
 /** Clicks the last visible, enabled button in `scope` whose words match. */
 const click = (app, scope, re) =>
-  app.run(`(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+  press(app, `(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
 
 async function open(app, mode) {
   await app.send("Page.navigate", { url: "about:blank" });
@@ -500,7 +505,7 @@ async function programs(app, tag) {
   for (const [name, id, fields, press, says, never, detail, ends = ""] of [
     ["g-unclear", "zendesk", [["Subdomain", "acme"], ["Client identifier", "pill"]], /^Continue to /, unclear, ["the sign-in server", NOT_APPROVED], "did not say what it granted"],
     ["h-oauth-failed", "whoop", whoop, /^Continue in browser$/, unfinished, ["closed the page", "exit code", NOT_APPROVED]],
-    ["h-oauth-signal", "whoop", whoop, /^Continue in browser$/, unfinished, ["ended by a signal", "Details", "window was closed", "closed the page", NOT_APPROVED], "", "whoop-ai-mcp was ended by a signal"],
+    ["h-oauth-signal", "whoop", whoop, /^Continue in browser$/, unfinished, ["ended by a signal", "window was closed", "closed the page", NOT_APPROVED], "", "whoop-ai-mcp was ended by a signal"],
   ]) {
     await stepEnds(app, ends);
     await setStub(app, { reason: "the sign-in server did not say what it granted: that sign-in is not kept. Sign in again" });
@@ -569,7 +574,7 @@ async function programs(app, tag) {
     const ended = "Uber's sign-in could not finish. Try again.";
     for (const [name, error, state, says, never] of [
       ["i-browser-failed", "uber ended with exit code 1", "failed", ended, ["exit code"]],
-      ["i-browser-signal", "uber was ended by a signal", "failed", ended, ["ended by a signal", "Details"]],
+      ["i-browser-signal", "uber was ended by a signal", "failed", ended, ["ended by a signal"]],
       ["i-browser-expired", "uber timed out after 900s", "expired", "This sign-in ran out.", ["ended the session", "timed out"]],
     ]) {
       await openSheet(app, "uber");

@@ -1324,10 +1324,14 @@ impl Runner {
                         // No PDF natively to a node whose engine sends none,
                         // and the session's bytes and pages counted (MM-2).
                         let input = if speaks.native_pdf { input } else { input.without_pdf() };
-                        let mut spent = self.inline_spent.get(&thread).copied().unwrap_or_default();
+                        // Counted by this frame: one sent again (its line
+                        // replaced) takes the place of what it counted before.
+                        let held = self.inline_spent.entry(thread.clone()).or_default();
+                        let beside = held.beside(&frame_id);
+                        let mut spent = beside;
                         let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                         let parts = with_attachments_now(&channel.message(&id, &text, &by, self.clock.now(), Vec::new()), &uploads, &input, &share, speaks.staged_by_path, &mut spent);
-                        self.inline_spent.insert(thread.clone(), spent);
+                        held.sent(&frame_id, beside, spent, &parts.2);
                         parts
                     }
                 };

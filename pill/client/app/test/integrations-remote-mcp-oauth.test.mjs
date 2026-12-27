@@ -25,7 +25,7 @@ const api = await load("settings/integrations/api", {
   ...FEATURES_STUB,
   "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__rmHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
   "@pill/sync": "const keptOffDevice = () => true;",
-  "../areaPage": "const shared = (f) => f;",
+  "../shared": "const shared = (f) => f;",
   "../../files/stream": "const directOrigin = () => globalThis.__rmDirect ?? null;",
   "./roster.gen": "const BUNDLED_MANIFESTS = [];",
   "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
@@ -315,7 +315,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.ok(body.indexOf("f.clear();") < body.indexOf('x.to("working");'), "emptied before the stage moves");
   assert.equal(body.match(/f\.secrets\(\)/g).length, 1, "read once, as Continue is pressed");
   assert.match(body, /const startSecrets = secrets \?\? \{\};\n\s+secrets = undefined;\n\s+const sent = remoteMcpOauthStart\(/, "let go before the hub has answered");
-  assert.match(body, /\} finally \{\n\s+secrets = undefined;\n\s+\}\n\s+\};/, "let go on every way out");
+  assert.match(body, /\} finally \{\n\s+secrets = undefined;\n\s+if \(mine === tries\) setTesting\(false\);\n\s+\}\n\s+\};/, "let go on every way out, and the check with it, unless a newer try has one of its own");
   assert.match(body, /waitRemoteMcpOauth\(s\.flow_id, undefined, s\.expires_in_secs, \(hub\) => hearHub\(w, hub, true\)\)/, "the hub's own deadline, kept here too");
   assert.match(body, /end\.away \? lost :/, "a hub never reached is not a closed page");
   assert.match(body, /serverHost\(x\.entry\.runs\.host, x\.way, x\.values\(\)\)/, "the vendor's server as the way's choices fill it in");
@@ -328,16 +328,26 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /cancel: drop,/, "closing the sheet calls it off on the hub");
   assert.match(body, /label: "Stop waiting"/);
   assert.match(body, /replacesCancel: \(\) => working\(x\)/);
-  assert.match(body, /label: "Open the page again"/);
-  assert.match(body, /<WayLine words="Paste address instead" onPick=\{\(\) => setPasting\(true\)\} \/>/, "the sheet's own line to another way, on its text edge");
+  assert.match(body, /const openSays = \(\) => \(opened\(\) \? "Open the page again" : `Open \$\{who\}`\);/);
+  assert.match(body, /get label\(\) \{\s+return asked && opened\(\) \? "Finish" : openSays\(\);\s+\},\s+get icon\(\) \{\s+return asked && opened\(\) \? undefined : "i-open";/, "read by the button alone: renamed in place, its focus kept");
+  assert.match(body, /const auto = createMemo\(\(\) => captureOffered\(\) === true\);/, "nor is the foot drawn anew at each beat of the hub's status, which `act` would read through it");
+  // Nor does the frame read it as it draws the foot, but for Dia's own sheet: the foot would be drawn anew, the button with it.
+  const [, renames] = SHEET.match(/const renamed = \(a: [^)]*\) => (\(.*\));\n/);
+  const renamed = new Function("a", "diaAgain", `return ${renames}`);
+  const read = [];
+  const act = { get label() { return read.push("label"), "Connect"; } };
+  assert.equal(renamed(act, () => false), act, "the kind's own button, handed on as it is");
+  assert.deepEqual(read, []);
+  assert.equal(renamed(act, () => true).label, "Allow again", "Dia there already");
+  assert.match(body, /<WayLine\n\s+words="Paste address instead"\n\s+onPick=\{\(\) => \{\n\s+setPasting\(true\);/, "the sheet's own line to another way, on its text edge");
   assert.match(body, /setPasting\(s\.callback_mode === "paste"\)/, "a vendor's fixed address asks for the paste at once");
   assert.match(body, /label: "Try again", on: \(\) => void go\(\)/, "Try again starts the sign-in again at once");
   assert.doesNotMatch(body, /profileSecretSet|ownerStep|x\.run\(/, "no secret is kept on a machine");
   // A hosted server's sign-in runs nothing on a machine; a program's own (`cli`, `oauth_pkce` with a `token_env`) adds
   // the program first and tests it there after, and only then.
   assert.match(body, /if \(cli\) \{\n\s+const added = await x\.install\(\);/);
-  assert.match(body, /return takeBack\(\);\n\s+\}\n(?:\s+\/\/[^\n]*\n)*\s+setSending\(true\);\n\s+setMiss\(""\);\n\s+setLanded\(true\);\n\s+if \(cli\) \{/, "signed in: the paste is over, whichever way it came back, an old refusal with it");
-  assert.match(body, /if \(cli\) \{\n\s+\/\/ The hub handed the machine its token: the program's own test, there\.\n\s+const t = await profileTest\(/);
+  assert.match(body, /return takeBack\(\);\n\s+\}\n(?:\s+\/\/[^\n]*\n)*\s+setSending\(true\);\n\s+setMiss\(""\);\n\s+setLanded\(true\);\n(?:\s+\/\/[^\n]*\n)*\s+if \(!auto\(\)\) nowOpen\(\);\n\s+if \(cli\) \{/, "signed in: the paste is over, whichever way it came back, an old refusal with it");
+  assert.match(body, /if \(cli\) \{\n\s+\/\/ The hub handed the machine its token: the program's own test, there\.\n\s+if \(!auto\(\)\) saysCheck\(\);\n\s+const t = await profileTest\(/);
   assert.equal(body.match(/install\(|profileTest\(/g).length, 2, "nowhere else");
   assert.doesNotMatch(body, /window\.open\(/);
 });
@@ -661,6 +671,9 @@ test("a take-back waits for every create on its way, the earliest too, and never
   await on.landed();
 });
 
+/** What Chrome says it is, on a Mac. */
+const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+
 /**
  * The sheet's hosted sign-in drawn with no page: the hub's four calls stood in for, and a frame (`Setup`) that keeps
  * the rows as SetupSheet does, with its real count of creates on their way (`inFlight.ts`) and its real take-back
@@ -678,9 +691,12 @@ test("a take-back waits for every create on its way, the earliest too, and never
  * its field, and `said` is every value the kind's signals were given (the field's own error among them). `test`: what a
  * program's test on its machine answers. `phone`: drawn on a phone. `capture`: a hub that catches returns
  * (`feat:oauth_loopback_capture`), on a device with this bridge (`captureBridge`); `hears` is its word of the flow, and
- * `polled` what a poll says. Left out, the hub offers none.
+ * `polled` what a poll says. Left out, the hub offers none. `active`: whether the browser says the member's press
+ * is still fresh as the sign-in starts (left out: a browser that does not say), and `ua` which browser it is. `opens`: what
+ * happens as a page is tried. `blur` and `hide` take the member from the page; `watched` is what still listens for it. `tried` is every page sent to `openOut`,
+ * `spoken` what a screen reader is told, and `drawn()` the kind as it stands now: its wait line, and its buttons and lines.
  */
-async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false, capture } = {}) {
+async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false, capture, active, ua = CHROME, opens = () => {} } = {}) {
   const hubCalls = [];
   const said = [];
   let polled;
@@ -691,10 +707,30 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   const effects = [];
   const input = { focus: () => focused++ };
   globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
-  globalThis.document = { body: {}, activeElement: null, querySelector: () => null };
+  const primary = { focus: () => (globalThis.document.activeElement = primary) };
+  const frame = { focus: () => (globalThis.document.activeElement = frame), querySelector: (q) => (q === ".u-sheet-f .u-btn.pri:not(:disabled)" ? primary : null) };
+  const listening = new Set();
+  const listens = { addEventListener: (type, fn) => listening.add([type, fn]), removeEventListener: (type, fn) => listening.forEach((l) => l[0] === type && l[1] === fn && listening.delete(l)) };
+  const fire = (type) => [...listening].forEach(([of, fn]) => of === type && fn({ type }));
+  globalThis.document = { body: {}, activeElement: null, hidden: false, querySelector: (q) => (q === ".um-int-sheet" ? frame : null), ...listens };
+  globalThis.window = listens;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: ua, ...(active === undefined ? {} : { userActivation: { isActive: active } }) } });
+  const page = {
+    blur: () => fire("blur"),
+    hide: () => ((globalThis.document.hidden = true), fire("visibilitychange")),
+    show: () => ((globalThis.document.hidden = false), fire("visibilitychange")),
+    watched: () => [...listening].map(([type]) => type).sort(),
+  };
+  const tried = [];
+  const spoken = [];
+  // Drawn again (`drawn`), the kind is handed the signals it has, in the order it made them.
+  const cells = [];
+  let redraw = -1;
   const signal = (v) => {
+    if (redraw >= 0) return cells[redraw++];
     let s = v;
-    return [() => s, (n) => (said.push((s = typeof n === "function" ? n(s) : n)), s)];
+    cells.push([() => s, (n) => (said.push((s = typeof n === "function" ? n(s) : n)), s)]);
+    return cells.at(-1);
   };
   const api = {
     REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback",
@@ -721,8 +757,10 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   };
   const Inputs = function Inputs() {};
   const WayLine = function WayLine() {};
+  const [Show, Wait, Btn, SettingUp] = [function Show() {}, function Wait() {}, function Btn() {}, function SettingUp() {}];
   const lines = [];
-  const h = (type, props) => {
+  const h = (type, props, ...kids) => {
+    if (redraw >= 0) return { type, props: props ?? {}, kids };
     if (type === Inputs && form) props?.ref?.(form);
     if (type === WayLine) lines.push(props);
     if (props?.label === "Address you were sent to" || props?.label === "Link you landed on") field = props;
@@ -743,7 +781,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     "../accountCapture": { captureOffered: () => true, browsesElsewhere: () => false, onFlowCapture: (_flow, fn) => (flowHears.add(fn), () => flowHears.delete(fn)) },
     ...(cli ? { "./catalog": { cliRedirect: () => "http://127.0.0.1:51180/" } } : {}),
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "solid-js": { createSignal: signal, createEffect: (of, then) => effects.push(() => then(of())), onCleanup: () => {} }, "../../kit": { phone: () => phone }, "../../shell/refusals": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => capture && hubCalls.push(["open", url]), Inputs, WayLine }, ...caught }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "../../shell/refusals": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -796,12 +834,12 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     values: () => values,
     setValue: () => {},
     level: () => "standard",
-    say: () => {},
+    say: (words) => spoken.push(words),
     Can: () => null,
     // The frame's `words` (`failureCopy`) says a hub's plain sentence through `plainWords`: a capital, no full stop.
     words: (r, f) => plainWords(r, "") || f,
     saidAs: (r, said) => (kept.push([r, said]), said),
-    use: (p) => (parts = p),
+    use: (p) => redraw < 0 && (parts = p),
     settingUp: () => (installing = true),
     install: async () => {
       const mine = gen;
@@ -835,7 +873,34 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     finish: async (m) => finished.push(m),
   };
   K.RemoteKind({ x, cli });
+  const drawn = () => {
+    redraw = 0;
+    const tree = K.RemoteKind({ x, cli });
+    redraw = -1;
+    const out = { wait: null, now: null, buttons: [], lines: [], field: false };
+    const walk = (n) => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (!n || typeof n !== "object" || !("kids" in n)) return;
+      const { type, props, kids } = n;
+      if (type === Show) return walk(props.when ? kids : props.fallback);
+      if (type === Wait) out.wait = [props.label ?? "Waiting", kids.join("")];
+      if (type === "p" && /um-int-now/.test(props.class)) out.now = kids.join("");
+      if (type === Btn) out.buttons.push({ says: kids.join(""), press: props.onClick });
+      if (type === WayLine) out.lines.push(props.words);
+      if (props.label === "Address you were sent to") out.field = true;
+      walk(kids);
+    };
+    walk(tree);
+    return out;
+  };
   return {
+    drawn,
+    tried,
+    spoken,
+    ...page,
+    /** Whether the foot's primary has the focus, and whether the sheet itself does. */
+    primaryFocused: () => globalThis.document.activeElement === primary,
+    sheetFocused: () => globalThis.document.activeElement === frame,
     /** The member types into the sealed field (a new one, back on the page). */
     type: (v) => (sealed.typed = v),
     sealed,
@@ -853,7 +918,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     pick: (what) => lines.findLast((l) => l.words === what).onPick(),
     /** How often the pasted address's field was given the caret; `focusOn` says what has it ("body": dropped). */
     focused: () => focused,
-    focusOn: (what) => (globalThis.document.activeElement = what === "body" ? globalThis.document.body : what),
+    focusOn: (what) => (globalThis.document.activeElement = what === "body" ? globalThis.document.body : what === "sheet" ? frame : what),
     /** Runs the kind's effects as they stand. */
     effects: () => effects.forEach((run) => run()),
     said,
@@ -1202,7 +1267,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
   assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
   assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
-  assert.match(remote, /<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b)");
+  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\}<\/p>\}>\n\s+<Show when=\{testing\(\)\} fallback=\{<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\}>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
 });
 
 // ------------------------------------------------------------------ the member's own client: steps, the address, the fields
@@ -1253,7 +1318,7 @@ async function drawn(folder, { provider, origin = "https://hub.tail", again } = 
     },
     h,
   );
-  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", say: () => {}, use: () => {}, Can: () => null };
+  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", hostName: () => "Mac", say: () => {}, use: () => {}, imports: () => [], here: () => true, Can: () => null };
   const walk = (n) => {
     if (Array.isArray(n)) return n.forEach(walk);
     if (!n || typeof n !== "object") return;
@@ -1346,7 +1411,7 @@ test("Email's own clients have no steps: the address stays under the fields, who
 test("showsInlineSetupGuide says exactly where the steps are drawn, for every built-in's OAuth ways", async () => {
   const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: (w) => !!(w?.fields?.length || w?.secrets?.length) } });
   const shown = CATALOG.flatMap((e) => (e.setup.providers ?? [e.setup]).filter((w) => K.showsInlineSetupGuide(e, w)).map((w) => (w.id ? `${e.id}:${w.id}` : e.id)));
-  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq", "zoom"]);
+  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "vdirsyncer:google", "whoop", "xero", "zendesk", "zoho-cliq", "zoom"]);
   for (const [folder, provider] of [["xero"], ["personio"], ["whoop"], ["zoho-cliq"], ["shiphero"], ["better-stack"], ["emails", "outlook_oauth"]]) {
     const { out, guided } = await drawn(folder, { provider });
     assert.equal(guided, out.some((l) => l.startsWith("S:")), folder);
@@ -1357,7 +1422,26 @@ test("showsInlineSetupGuide says exactly where the steps are drawn, for every bu
   assert.equal(K.showsInlineSetupGuide({ setupStepItems: [] }, { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}" } }), false, "no steps to draw");
 });
 
+test("an address wraps after a slash, or a dot of its host, and never inside a name in its path", async () => {
+  const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: () => false } });
+  assert.deepEqual(K.addressParts("console.cloud.google.com/apis/library/caldav.googleapis.com"), ["console.", "cloud.", "google.", "com/", "apis/", "library/", "caldav.googleapis.com"]);
+  assert.deepEqual(K.addressParts("https://hub.tail/oauth/remote-mcp/callback"), ["https://", "hub.", "tail/", "oauth/", "remote-mcp/", "callback"]);
+  assert.deepEqual(K.addressParts("northfield.zendesk.com"), ["northfield.", "zendesk.", "com"]);
+});
+
 const GUIDED = [...Object.keys(OWN_APP), "personio", "whoop", "zoho-cliq", "google-analytics", "google-search-console", "google-workspace", "slack", "shiphero"];
+
+test("Calendar & Contacts' Google has steps of its own: the client's page on the first, each API's on its own, then the fields", async () => {
+  const { out, copies, notes, inputs, way } = await drawn("vdirsyncer", { provider: "google" });
+  const [client, caldav, carddav, paste] = way.setup_steps.map((s) => `S:${s.text}`);
+  const api = (name) => `L:https://console.cloud.google.com/apis/library/${name}.googleapis.com`;
+  assert.deepEqual(out, [client, `L:${way.fields[0].create_url}`, caldav, api("caldav"), carddav, api("carddav"), paste, "FIELDS"]);
+  assert.ok([...inputs.fields, ...inputs.secrets].every((d) => !d.create_url), "its page is linked once");
+  assert.deepEqual([copies, notes], [[], []]);
+  const entry = CATALOG.find((e) => e.id === "vdirsyncer");
+  assert.deepEqual(entry.setupStepItems, [], "none are the integration's");
+  assert.deepEqual(entry.setup.providers.filter((w) => w.setup_steps).map((w) => w.id), ["google"], "the others have none");
+});
 
 test("a page that makes the app ready-made leaves nowhere to put an address, and is linked once", async () => {
   for (const folder of ["google-workspace", "slack"]) {
@@ -1600,6 +1684,245 @@ test("a program whose test failed after the vendor's return: Try again starts wi
   assert.ok(sheet.said.includes(false) && !sheet.said.includes(true), "nothing is on its way");
 });
 
+test("approved, a program's sign-in says its check, with nothing left to open or paste, and the sheet keeps the focus", async () => {
+  for (const start of [started(), pasteStart()]) {
+    let end;
+    let tested;
+    const sheet = await waiting({ cli: true, start, end: new Promise((r) => (end = r)), test: () => new Promise((r) => (tested = r)) });
+    // Finish had the focus, and goes: the browser drops it on the page.
+    sheet.focusOn("body");
+    end({ state: "done" });
+    await waitFor(() => tested, { label: "the check on its way" });
+    assert.deepEqual(sheet.drawn(), { wait: ["Checking", "Checking Zoho Cliq on Mac."], now: null, buttons: [], lines: [], field: false });
+    assert.equal(sheet.spoken.at(-1), "Checking Zoho Cliq on Mac.");
+    assert.deepEqual([sheet.act(), sheet.alt().label], [null, "Stop waiting"]);
+    await waitFor(() => sheet.sheetFocused(), { label: "the focus given to the sheet" });
+    // Stopped there, and begun again: the new try is not one being checked.
+    sheet.alt().on();
+    assert.equal(sheet.stage(), "idle");
+    sheet.act().on();
+    assert.equal(sheet.drawn().wait[0], "Waiting");
+    tested({ ok: true });
+    await tick(20);
+    assert.deepEqual(sheet.finished, [], "the stopped try connects nothing");
+  }
+});
+
+test("a control the member moved to keeps the focus as the check begins", async () => {
+  let end;
+  const sheet = await waiting({ cli: true, end: new Promise((r) => (end = r)), test: () => never });
+  sheet.focusOn("Stop waiting");
+  end({ state: "done" });
+  await waitFor(() => sheet.drawn().wait[0] === "Checking", { label: "the check on its way" });
+  await tick(20);
+  assert.equal(sheet.sheetFocused(), false);
+});
+
+const TO_OPEN = "Open Zoho Cliq to approve.";
+const WAITS = ["Waiting", "Waiting for you to approve in Zoho Cliq."];
+/** Past the time in which a second press is the same one's other half. */
+const PRESS_APART = 550;
+
+test("a page the browser may have held back is the member's to open: one line, one primary, nothing spinning; pressed, it is waited on", async () => {
+  const url = started().output.authorize_url;
+  for (const cli of [false, true]) {
+    // The hub takes the return itself.
+    const away = await waiting({ start: started(), cli, active: false });
+    assert.deepEqual(away.tried, [url], "still tried: a browser told to allow it opens it");
+    assert.deepEqual(away.drawn(), { wait: null, now: TO_OPEN, buttons: [], lines: ["Paste address instead"], field: false });
+    assert.equal(away.spoken.at(-1), TO_OPEN);
+    const act = away.act();
+    assert.deepEqual([act.label, act.icon, act.busy, away.alt().label], ["Open Zoho Cliq", "i-open", false, "Stop waiting"]);
+    act.on();
+    assert.deepEqual(away.tried, [url, url]);
+    assert.deepEqual([act.label, act.icon], ["Open the page again", "i-open"], "the same button, renamed: its focus kept");
+    assert.deepEqual([away.drawn().wait, away.drawn().now], [WAITS, null]);
+    // The address asked for: the page first, the field and its hint already there to be read.
+    const asked = await waiting({ cli, active: false });
+    assert.deepEqual(asked.drawn(), { wait: null, now: TO_OPEN, buttons: [], lines: [], field: true });
+    const first = asked.act();
+    assert.deepEqual([first.label, first.icon, first.busy], ["Open Zoho Cliq", "i-open", false]);
+    first.on();
+    assert.deepEqual([first.label, first.icon], ["Finish", undefined], "in place too");
+    const after = asked.drawn();
+    assert.deepEqual([after.wait, after.now, after.field, after.buttons.map((b) => b.says)], [WAITS, null, true, ["Open the page again"]]);
+    assert.deepEqual([asked.tried, finishes(asked)], [[url, url], []]);
+    // The hub's own return, its address asked for by the member: the same.
+    const chosen = await waiting({ start: started(), cli, active: false });
+    chosen.pick("Paste address instead");
+    assert.deepEqual([chosen.act().label, chosen.drawn().buttons.length, chosen.drawn().field], ["Open Zoho Cliq", 0, true]);
+    chosen.act().on();
+    assert.deepEqual([chosen.act().label, chosen.drawn().buttons.length], ["Finish", 1]);
+  }
+});
+
+test("an address typed says the page was open: the primary is Finish, and stays so with the field cleared", async () => {
+  const sheet = await waiting({ active: false });
+  const act = sheet.act();
+  sheet.paste("   ");
+  assert.equal(act.label, "Open Zoho Cliq", "nothing typed yet");
+  sheet.paste(BACK);
+  assert.deepEqual([act.label, act.icon, sheet.watched()], ["Finish", undefined, []]);
+  sheet.paste("");
+  assert.equal(act.label, "Finish");
+  sheet.paste(BACK);
+  act.on();
+  assert.deepEqual([finishes(sheet), sheet.tried.length], [[BACK], 1], "handed over, the page not opened again");
+});
+
+test("Enter in the field does what the primary does: the page while it is to be opened, then the address", async () => {
+  const sheet = await waiting({ active: false });
+  sheet.enter({ isComposing: true });
+  assert.equal(sheet.tried.length, 1);
+  sheet.said.length = 0;
+  sheet.enter();
+  assert.deepEqual([sheet.tried.length, sheet.act().label], [2, "Finish"]);
+  assert.ok(!sheet.said.includes(MISSED), "never told an address is missing before there can be one");
+  sheet.paste(BACK);
+  await tick(PRESS_APART);
+  sheet.enter();
+  assert.deepEqual(finishes(sheet), [BACK]);
+});
+
+test("the other half of a double press on Open does nothing: not Stop waiting, not Finish, not a second page", async () => {
+  for (const start of [started(), pasteStart()]) {
+    const sheet = await waiting({ start, active: false });
+    sheet.act().on();
+    sheet.said.length = 0;
+    sheet.act().on();
+    sheet.alt().on();
+    assert.equal(sheet.stage(), "working", "the sign-in goes on");
+    assert.equal(sheet.tried.length, 2, "one page for the press");
+    assert.deepEqual(sheet.said, [], "nothing said of an address");
+    await tick(PRESS_APART);
+    sheet.alt().on();
+    assert.equal(sheet.stage(), "idle", "a press of its own is one");
+  }
+});
+
+test("the focus goes to the next step: Open while it is to be pressed, then the field, but on a phone", async () => {
+  for (const start of [started(), pasteStart()])
+    for (const [where, taken] of [["body", true], ["sheet", true], ["Stop waiting", false]]) {
+      const sheet = await remoteSheet({ start, end: never, active: false });
+      sheet.act().on();
+      sheet.focusOn(where);
+      await waitFor(() => sheet.tried.length === 1, { label: "the sign-in started" });
+      sheet.effects();
+      await tick(20);
+      assert.equal(sheet.primaryFocused(), taken, `focus on ${where}`);
+      assert.equal(sheet.focused(), 0, "no caret before there is an address");
+    }
+  for (const [phone, caret] of [[false, 1], [true, 0]]) {
+    const sheet = await waiting({ active: false, phone });
+    sheet.act().on();
+    sheet.effects();
+    await tick(20);
+    assert.equal(sheet.focused(), caret, `opened, phone ${phone}`);
+    // Asked for by the member: at once, opened or not.
+    const chosen = await waiting({ start: started(), active: false, phone });
+    chosen.pick("Paste address instead");
+    chosen.effects();
+    await tick(20);
+    assert.equal(chosen.focused(), caret, `chosen, phone ${phone}`);
+  }
+});
+
+test("a page the browser could open, or one it does not say of, is waited on as before; each try asks anew", async () => {
+  for (const active of [true, undefined]) {
+    const sheet = await waiting({ start: started(), active });
+    assert.deepEqual([sheet.act().label, sheet.drawn().wait, sheet.tried.length, sheet.watched()], ["Open the page again", WAITS, 1, []], `active ${active}`);
+    assert.ok(!sheet.spoken.includes(TO_OPEN));
+  }
+  const sheet = await waiting({ start: started(), active: false });
+  sheet.act().on();
+  assert.equal(sheet.act().label, "Open the page again");
+  await tick(PRESS_APART);
+  sheet.alt().on();
+  sheet.act().on();
+  await waitFor(() => sheet.act(), { label: "the next try's sign-in started" });
+  assert.equal(sheet.act().label, "Open Zoho Cliq", "the last try's press opened the last try's page");
+});
+
+const SAFARI = {
+  mac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+  iphone: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+  "an iPad as a Mac, in the app": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+  "Chrome on an iPhone": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/159.0.0.0 Mobile/15E148 Safari/604.1",
+  "Edge on an iPad, as a Mac": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 EdgiOS/159.0.0.0 Safari/605.1.15",
+};
+const NOT_WEBKIT = {
+  chrome: CHROME,
+  edge: `${CHROME} Edg/159.0.0.0`,
+  opera: `${CHROME} OPR/140.0.0.0`,
+  "the Android app": "Mozilla/5.0 (Linux; Android 16; Pixel 9; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.0.0 Mobile Safari/537.36",
+  firefox: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0",
+};
+
+test("WebKit calls a press fresh that opens nothing after a wait: its page is the member's to open, whatever it says", async () => {
+  for (const [name, ua] of Object.entries(SAFARI)) {
+    const sheet = await waiting({ start: started(), ua, active: true });
+    assert.deepEqual([sheet.act().label, sheet.drawn().now, sheet.spoken.at(-1)], ["Open Zoho Cliq", TO_OPEN, TO_OPEN], name);
+  }
+  for (const [name, ua] of Object.entries(NOT_WEBKIT)) assert.equal((await waiting({ start: started(), ua, active: true })).act().label, "Open the page again", name);
+});
+
+test("a page that opened with no fresh press takes the member away, and is then waited on: at once, or within 2s", async () => {
+  for (const ua of [CHROME, SAFARI.mac])
+    for (const goes of ["blur", "hide"]) {
+      const sheet = await waiting({ ua, active: false });
+      assert.deepEqual(sheet.watched(), ["blur", "visibilitychange"]);
+      sheet.show();
+      assert.equal(sheet.act().label, "Open Zoho Cliq", "come back to, not gone from");
+      sheet[goes]();
+      assert.deepEqual([sheet.act().label, sheet.drawn().wait, sheet.watched()], ["Finish", WAITS, []], goes);
+      // Gone as it was tried: never asked for at all.
+      const quick = await waiting({ start: started(), ua, active: false, opens: (page) => page[goes]() });
+      await tick();
+      assert.deepEqual([quick.act().label, quick.drawn().now, quick.watched()], ["Open the page again", null, []], goes);
+      assert.ok(!quick.spoken.includes(TO_OPEN), "and nothing said of it");
+    }
+});
+
+test("what a screen reader was told of a page to open goes once it is open, however it was opened, and once only", async () => {
+  for (const [how, open] of [["a press", (s) => s.act().on()], ["Enter", (s) => s.enter()], ["an address typed", (s) => s.paste(BACK)], ["by itself", (s) => s.blur()], ["by itself, in a tab", (s) => s.hide()]]) {
+    const sheet = await waiting({ active: false });
+    assert.equal(sheet.spoken.at(-1), TO_OPEN);
+    const before = sheet.spoken.length;
+    open(sheet);
+    assert.deepEqual(sheet.spoken.slice(before), [""], how);
+    sheet.paste(`${BACK}&more`);
+    assert.equal(sheet.spoken.length, before + 1, `${how}: nothing left to clear`);
+  }
+  // Approved with no word of its opening: cleared, and a program's check said after it.
+  for (const [cli, then] of [[true, ["", "Checking Zoho Cliq on Mac."]], [false, [""]]]) {
+    let end;
+    const sheet = await waiting({ cli, active: false, end: new Promise((r) => (end = r)), test: () => never });
+    const before = sheet.spoken.length;
+    end({ state: "done" });
+    await waitFor(() => sheet.spoken.length === before + then.length, { label: "the approval heard" });
+    assert.deepEqual(sheet.spoken.slice(before), then);
+  }
+  // Never held back: nothing was said of it, so nothing is cleared over the wait's own word.
+  const open = await waiting({ active: true });
+  const before = open.spoken.length;
+  open.paste(BACK);
+  assert.equal(open.spoken.length, before);
+});
+
+test("the member leaving later is no page opening: not past 2s, nor once the sign-in was stopped, closed or opened", async () => {
+  const late = await waiting({ start: started(), active: false });
+  await tick(2100);
+  assert.deepEqual(late.watched(), []);
+  late.blur();
+  late.hide();
+  assert.equal(late.act().label, "Open Zoho Cliq");
+  for (const [how, end] of [["stopped", (s) => s.alt().on()], ["closed", (s) => s.close()], ["opened by a press", (s) => s.act().on()], ["an address typed", (s) => s.paste(BACK)]]) {
+    const sheet = await waiting({ active: false });
+    await end(sheet);
+    assert.deepEqual(sheet.watched(), [], how);
+  }
+});
+
 test("Paste address instead gives the field the caret, but on a phone", async () => {
   for (const [phone, caret] of [[false, 1], [true, 0]]) {
     const sheet = await waiting({ start: started(), phone });
@@ -1662,8 +1985,9 @@ test("the paste always says where its address is found, the page is a plain pres
   assert.equal(says("hub"), "Copy it from the address bar after you approve.", "opened by hand");
   assert.equal(sheet.field().hint, says(undefined));
   assert.match(body, /placeholder=\{siteOf\(started\(\)\?\.redirect_uri\) \? `Starts with \$\{siteOf\(started\(\)\?\.redirect_uri\)\}` : undefined\}/, "never an address that looks filled in");
-  assert.match(body, /<Btn icon="i-open" onClick=\{\(\) => void openAgain\(\)\}>\s+Open the page again/);
+  assert.match(body, /<Show when=\{auto\(\) \|\| opened\(\)\}>\s+<div class="um-int-f">\s+<Btn icon="i-open" onClick=\{\(\) => \(auto\(\) \? void openAgain\(\) : reopen\(\)\)\}>\s+Open the page again/);
   assert.match(body, /get busy\(\) \{\s+return sending\(\);/, "read by the button alone, never as act is made");
+  assert.match(body, /get busy\(\) \{\s+return asked && sending\(\);/, "nor where nothing catches the return");
   assert.match(SHEET, /busy\?: boolean;/);
   const btn = SHEET.slice(SHEET.indexOf("const btn = ("), SHEET.indexOf("const standing = "));
   assert.match(btn, /disabled=\{!!a\.disabled\}/);
@@ -1700,6 +2024,16 @@ test("caught on this device: the port tried first, listening before the page ope
   assert.deepEqual(finishes(sheet), ["http://127.0.0.1:51180/?code=c&state=st-9"]);
   assert.equal(sheet.act(), null, "nothing left to press but Stop waiting");
   assert.equal(sheet.alt().label, "Stop waiting");
+});
+
+test("caught on this device: a page the browser may have held back is waited on as ever, never asked for or watched for", async () => {
+  for (const ua of [CHROME, SAFARI.mac]) {
+    const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge(), ua, active: false });
+    sheet.act().on();
+    await opened(sheet);
+    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.spoken.includes(TO_OPEN), sheet.watched().includes("blur")], ["Open the page again", true, false, false]);
+    sheet.alt().on();
+  }
 });
 
 test("51180 taken: another port, chosen before the one start, so no client is registered twice and a secret is sent once", async () => {
@@ -1945,7 +2279,12 @@ test("where to copy the link from is said only in the paste, and only while noth
   // A step names the sheet's button as it reads now and carries nothing back by hand, wherever the steps are drawn.
   assert.equal(captures.caughtWords("Click Continue to Slack and approve the app.", "Slack"), "Click Connect Slack and approve the app.");
   assert.equal(captures.caughtWords("Choose Continue to your app to finish.", "Runway"), "Choose Continue to your app to finish.");
-  assert.match(KINDS, /captureOffered\(\) === true \? caughtSteps\(x\.entry\.setupStepItems, x\.entry\.name\) : x\.entry\.setupStepItems/);
+  assert.match(KINDS, /const own = stepsOf\(x\.entry, x\.way\);\s*const steps = captureOffered\(\) === true \? caughtSteps\(own, x\.entry\.name\) : own;/);
+  // A way's own steps go through the same words: Calendar & Contacts' Google carries nothing back, so they stand as written.
+  const calendar = CATALOG.find((e) => e.id === "vdirsyncer");
+  const google = calendar.setup.providers.find((w) => w.id === "google").setup_steps;
+  assert.ok(google.length > 1);
+  assert.deepEqual(captures.caughtSteps(google, calendar.name), google);
   const GUIDE = source("settings/integrations/SetupGuide.tsx");
   assert.match(GUIDE, /const caught = \(\) => captureOffered\(\) === true && !!props\.entry\.name;/);
   assert.match(GUIDE, /caught\(\) \? caughtSteps\(props\.entry\.setupStepItems, props\.entry\.name!\) : props\.entry\.setupStepItems/);
@@ -1955,13 +2294,13 @@ test("where to copy the link from is said only in the paste, and only while noth
 test("the wait names who is waited on, once the page is open, and is read out in one place", () => {
   const body = KINDS.slice(KINDS.indexOf("export function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("export function RemoteKind") + 10));
   assert.match(body, /`Connecting to \$\{who\}` : opened\(\) \? "Waiting for sign-in" : `Waiting for \$\{who\}`/);
-  assert.match(body, /if \(!up\) openOut\(s\.authorize_url\);\s*setOpened\(true\);\s*clock\.again\(\);/);
+  assert.match(body, /if \(!up\) openOut\(s\.authorize_url\);\s*if \(auto\(\)\) \{\s*setOpened\(true\);\s*clock\.again\(\);/);
   assert.match(body, /<div class="oac-says" role="status">/);
   assert.equal(body.match(/role="status"/g).length, 1);
   assert.match(body, /<Wait quiet>/);
   assert.match(body, /<NotWorking shown=\{late\(\) && !asks\(\)\}/, "beside what is read out, never in it");
   // A program put on the machine first is said to be setting up, whether or not its return is caught.
-  assert.match(body, /<Show when=\{!auto\(\)\}>\s*<SettingUp x=\{x\}>\s*<Wait>/);
+  assert.match(body, /<Show when=\{!auto\(\)\}>\s*<SettingUp x=\{x\}>\s*<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\}/);
   assert.match(body, /<Show when=\{auto\(\) && !helping\(\)\}>\s*<SettingUp x=\{x\}>\s*<div class="oac" data-k="paste">/);
   assert.match(SHEET, /kind=\{pri && !a\.quiet \? "pri" : ""\}/);
   // Its own words stand right over it.

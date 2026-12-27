@@ -4,7 +4,9 @@
 // of it, its box, its ::before and ::after and its selection's and Find's colours are compared; then all its words are
 // selected and the screen's pixels compared. What the third reading does not repeat is the page itself moving (a clock,
 // a live run), and is left out. As the DOM is one, a rule moved from a `:has()` to an attribute is held to the `:has()`
-// it replaced on every element there. Not a test: a tool, run with both builds beside each other.
+// it replaced on every element there. Builds split into other sheets (chunks.ts) are compared whole: the other build's
+// first sheets, in its page's order, for all of this one's, then the twins of what came with a later screen. Not a test:
+// a tool, run with both builds beside each other.
 //
 //   CHROME=… node test/style-parity.mjs --new <dist> --base <dist> --out <file.json> [--engine chromium|webkit]
 //     [--views desktop,tablet,phone,phone-land] [--modes ink,paper] [--only <text>] [--shots <folder>]
@@ -56,16 +58,19 @@ const pair = {};
   }
   for (const [f, t] of mine.filter(([f]) => !pair[f])) {
     const near = (left.get(stem(f)) ?? []).sort((a, b) => Math.abs(text(BASE, a).length - t.length) - Math.abs(text(BASE, b).length - t.length))[0];
-    if (!near) throw new Error(`no sheet of the base for ${f}`);
+    if (!near) continue;
     (pair[f] = near), left.set(stem(f), left.get(stem(f)).filter((b) => b !== near));
   }
 }
+/** Null where every sheet has its twin; else the base's own first sheets, in the order its page links them. */
+const WHOLE = cssOf(NEW).every((f) => pair[f]) ? null : [...readFileSync(join(BASE, "index.html"), "utf8").matchAll(/<link rel="stylesheet"[^>]*href="[^"]*?([^"/]+\.css)"/g)].map((m) => m[1]);
+if (WHOLE) console.log(`parity: other sheets in the two builds; the base's first ${WHOLE.length} stand for all of the new one's`);
 const changed = Object.entries(pair).filter(([a, b]) => readFileSync(join(NEW, "assets", a), "utf8") !== readFileSync(join(BASE, "assets", b), "utf8"));
 console.log(`parity: ${Object.keys(pair).length} sheets, ${changed.length} differ: ${changed.map(([a]) => a).join(", ")}`);
 
 /** In the page: the sheets swapped, the page read, two readings compared. */
 const TOOLS = `(() => {
-  const pair = ${J(pair)};
+  const pair = ${J(pair)}, whole = ${J(WHOLE)};
   const P = (window.__parity = {});
   const still = document.createElement('style');
   still.textContent = '*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}canvas,video,iframe,img{visibility:hidden!important}';
@@ -73,8 +78,25 @@ const TOOLS = `(() => {
   // Each sheet's twin is loaded beside it and kept off (\`media\`), then the two change places in one task: the page is
   // never without its styles, so nothing is laid out, scrolled or measured in between.
   const twins = new Map();
+  const twin = (href, put) => { const t = document.createElement('link'); t.rel = 'stylesheet'; t.media = 'not all'; t.dataset.twin = ''; const had = new Promise((res, rej) => { t.onload = res; t.onerror = () => rej(new Error('no ' + href)); }); t.href = href; put(t); return had.then(() => t); };
+  let set = null;
+  const useWhole = async (base) => {
+    // Every sheet the page holds now, then the base's in their own order after them: one set or the other is on.
+    const mine = [...document.querySelectorAll('link[rel=stylesheet]:not([data-twin])')];
+    const names = [...whole, ...mine.map((l) => pair[l.getAttribute('href').split('/').pop()]).filter((n) => n && !whole.includes(n))];
+    const dir = mine[0].getAttribute('href').replace(/[^/]*$/, '');
+    if (!set || set.names !== names.join()) {
+      for (const t of set?.twins ?? []) t.remove();
+      let at = mine.at(-1);
+      const twins = await Promise.all(names.map((n) => twin(dir + n, (t) => { at.after(t); at = t; })));
+      set = { names: names.join(), twins };
+    }
+    for (const l of mine) l.media = base ? 'not all' : 'all';
+    for (const t of set.twins) t.media = base ? 'all' : 'not all';
+  };
   P.use = async (base) => {
-    await Promise.all([...document.querySelectorAll('link[rel=stylesheet]:not([data-twin])')].map((l) => {
+    if (whole) await useWhole(base);
+    else await Promise.all([...document.querySelectorAll('link[rel=stylesheet]:not([data-twin])')].map((l) => {
       const name = l.getAttribute('href').split('/').pop();
       if (twins.has(l) || !pair[name] || pair[name] === name) return null;
       const t = document.createElement('link');
@@ -258,6 +280,9 @@ async function main() {
     ["assistant", { project: null, screen: { kind: "assistant" } }, MAIN],
     ["in-app", { project: null, screen: { kind: "in-app" } }, "!!document.querySelector('.iac, .main')"],
     ["settings", { project: null, screen: { kind: "settings-page", area: "general" } }, "!!document.querySelector('.us-page, .db, .psb, .main')"],
+    // Every area, and a project's own settings: what most of the later screens' sheets are for (`src/design/late.ts`).
+    ...["models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "notifications", "updates"].map((area) => [`settings:${area}`, { project: null, screen: { kind: "settings-page", area } }, "!!document.querySelector('.us-page')"]),
+    ["settings:project", { project: null, screen: { kind: "settings-page", area: "projects", path: [project] } }, "!!document.querySelector('.pjp, .us-page')"],
     ...(demo.file ? [["file", { project: demo.file.project, screen: { kind: "deliverable", id: demo.file.deliverable } }, "!!document.querySelector('.dlv')"]] : []),
     // Right to left: every mark that points somewhere, turned.
     ...[["thread:steps", thread(steps), TH], ["thread:run", thread(run), TH, click(".th .btw .fold.wk")], ["home", { project: null, screen: { kind: "none" } }, "!!document.querySelector('.home-th, .main')"], ["inbox", { project: null, screen: { kind: "needs" } }, MAIN], ["board", { project, screen: { kind: "board" } }, MAIN], ["wiki", { project, screen: { kind: "wiki" } }, MAIN], ["files", { project: null, screen: { kind: "files" } }, MAIN], ["settings", { project: null, screen: { kind: "settings-page", area: "general" } }, MAIN], ["places", { project: null, screen: { kind: "settings-page", area: "places" } }, MAIN], ...(demo.file ? [["file", { project: demo.file.project, screen: { kind: "deliverable", id: demo.file.deliverable } }, "!!document.querySelector('.dlv')"]] : [])].map(([n, place, ready, act]) => [

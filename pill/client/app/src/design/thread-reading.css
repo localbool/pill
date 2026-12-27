@@ -15,11 +15,15 @@
 .bd .th .msgs .pz-w[data-markdown="root"] .pz-tw[tabindex="0"]{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent)}
 [dir="rtl"] .bd .th .msgs .pz-w[data-markdown="root"] .pz-tw[tabindex="0"]{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 32px),transparent)}
 
-/* ---- Code: a flat panel, whole. Show all is a pill, as every control is. ---- */
+/* ---- Code: a flat panel, whole. Show all is a pill, as every control is: its words on the code's own edge (4 + 8, the
+   panel's 12). The keyboard on it: tinted as under the pointer (no rings in the app, no-focus-outline.css). ---- */
 .bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]{border:0;border-radius:var(--u-r-panel)}
 .bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"][data-cut]>pre{overflow-y:hidden;padding-block-end:0;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 56px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 56px),transparent)}
 .bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"][data-whole]>pre{max-height:none}
-.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]>.pz-more{display:block;box-sizing:border-box;width:calc(100% - 8px);min-height:max(36px,var(--u-tap));margin:0 4px 4px;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui);text-align:start;cursor:pointer}
+/* While the renderer draws (md/Words.tsx `paint`), a block it has taken the fold off is not cut for that moment. */
+.bd .th .msgs .pz-w[data-markdown="root"][data-drawing] [data-markdown="code-block"]:not([data-cut])>pre{max-height:none}
+.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]>.pz-more{display:block;box-sizing:border-box;width:calc(100% - 8px);min-height:max(36px,var(--u-tap));margin:0 4px 4px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui);text-align:start;cursor:pointer}
+.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]>.pz-more:focus-visible{background:var(--u-control);color:var(--u-text)}
 @media (hover:hover){.bd .th .msgs .pz-w[data-markdown="root"] [data-markdown="code-block"]>.pz-more:hover{background:var(--u-control);color:var(--u-text)}}
 
 /* ---- One right edge for what is wide. ---- */

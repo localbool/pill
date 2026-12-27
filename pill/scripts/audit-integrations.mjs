@@ -2426,6 +2426,89 @@ function toolTexts(value, names = [], out = []) {
   return out;
 }
 
+/** What a word or a text fills, in order: `{ how, name }`, `name` undefined for the cursor (`{cursor}`, `{quoted:cursor}`). */
+function filledIn(text) {
+  return [...text.matchAll(/\{cursor\}|\{(param|quoted|sql|json):([^}]*)\}/g)].map(([, how, name]) => {
+    if (!how || (name === 'cursor' && (how === 'quoted' || how === 'sql'))) return { how: how ?? 'cursor', name: undefined };
+    return { how, name };
+  });
+}
+
+// Why a text that fills a value within a query (`{quoted:...}`, `{sql:...}`) could let one add to it, or null (the Rust
+// validator's `query_problem`, rule for rule). `strings`: the parameters that are text of any kind.
+function queryProblem(text, strings) {
+  const pieces = [];
+  let from = 0;
+  for (const hit of text.matchAll(/\{cursor\}|\{(param|quoted|sql|json):([^}]*)\}/g)) {
+    if (hit.index > from) pieces.push({ text: text.slice(from, hit.index) });
+    const cursor = !hit[1] || (hit[2] === 'cursor' && (hit[1] === 'quoted' || hit[1] === 'sql'));
+    pieces.push({ how: hit[1] ?? 'cursor', cursor, name: hit[2] });
+    from = hit.index + hit[0].length;
+  }
+  if (from < text.length) pieces.push({ text: text.slice(from) });
+  const literal = (piece) => piece.how === 'quoted' || piece.how === 'sql';
+  if (!pieces.some(literal)) return null;
+  const written = pieces.filter((piece) => piece.text !== undefined).map((piece) => piece.text).join(' ');
+  if (['"""', "'''", '```', '/*'].some((mark) => written.includes(mark))) return 'fills a value in a query that holds a block string or a /* comment: write it without';
+  const open = [null, null];
+  for (const [n, piece] of pieces.entries()) {
+    if (piece.text !== undefined) {
+      for (const way of [0, 1]) {
+        let escaped = false;
+        for (const c of piece.text) {
+          if (open[way] === null) { if ('"\'`'.includes(c)) open[way] = c; } else if (escaped) escaped = false;
+          else if (way === 0 && c === '\\') escaped = true;
+          else if (c === open[way]) open[way] = null;
+        }
+      }
+    } else if (literal(piece)) {
+      const [before, after] = [pieces[n - 1], pieces[n + 1]];
+      const touches = (before && (before.text === undefined || /[\p{L}\p{N}"'`\\@_]$/u.test(before.text))) || (after && (after.text === undefined || /^["'`\\]/.test(after.text)));
+      if (touches || open.some((quote) => quote !== null)) return 'puts quotes around {quoted:...} or {sql:...}, which bring their own';
+    } else if (piece.cursor) return 'puts {cursor} into a query as it is: write {quoted:cursor} or {sql:cursor}';
+    else if (piece.how === 'param' && strings.has(piece.name)) return 'puts a text parameter into a query as it is: write {quoted:<name>} or {sql:<name>}';
+  }
+  return null;
+}
+
+const readsCursor = (text) => filledIn(text).some((hit) => hit.name === undefined);
+
+// How a trigger's answer is read and kept, and what fills a query or a JSON argument (the Rust validator's
+// `check_trigger_how`): each only where it says something, and `field_allowlist` names every field the trigger reads.
+function triggerHowProblems(m) {
+  const out = [];
+  for (const t of m.triggers ?? []) {
+    const at = `trigger ${t.id}`;
+    const diff = Boolean(t.diff_fields?.length);
+    const codes = t.accepted_exit_codes ?? [];
+    for (const field of ['accepted_exit_codes', 'empty_stdout', 'json_args']) if (t[field] !== undefined && t.kind !== 'poll') out.push(`${at}: ${field} is a poll trigger's alone`);
+    if (codes.length > 8 || new Set(codes).size !== codes.length || !codes.every((code) => Number.isInteger(code) && code >= 1 && code <= 255)) out.push(`${at}: accepted_exit_codes are at most 8 codes of 1 to 255, each once`);
+    if (codes.includes(t.empty_exit?.code)) out.push(`${at}: one code is both empty_exit's and among accepted_exit_codes`);
+    if (!diff && (t.items_key_field !== undefined || t.emit_removed === false)) out.push(`${at}: items_key_field and emit_removed go with diff_fields`);
+    if (t.items_key_field !== undefined && (!t.items_path || !t.dedupe_key)) out.push(`${at}: items_key_field needs items_path and dedupe_key`);
+    if (t.emit_removed === false && !t.dedupe_key) out.push(`${at}: emit_removed goes with a list, told apart by dedupe_key`);
+    if (t.field_allowlist !== undefined) {
+      const allowed = (path) => t.field_allowlist.some((one) => path === one || path.startsWith(`${one}.`));
+      const filtered = (t.filter_fields ?? []).map((field) => (diff ? (field.startsWith('snapshot.') ? field.slice('snapshot.'.length) : null) : field)).filter(Boolean);
+      const reads = [...(t.dedupe_key?.split('+') ?? []), ...(t.cursor_field ? [t.cursor_field] : []), ...(t.diff_fields ?? []), ...filtered];
+      for (const field of new Set(reads)) if (!allowed(field)) out.push(`${at}: field_allowlist does not name ${field}, which this trigger reads`);
+    }
+    const words = t.command_args ?? [];
+    const texts = [...words, ...toolTexts(t.json_args ?? {}), ...toolTexts(t.tool_args ?? {})];
+    const strings = new Set(Object.entries(t.params ?? {}).filter(([, spec]) => spec.type === 'string').map(([name]) => name));
+    for (const text of texts) {
+      const why = queryProblem(text, strings);
+      if (why) out.push(`${at}: ${JSON.stringify(text)} ${why}`);
+    }
+    if (t.cursor_start !== undefined && !texts.some(readsCursor)) out.push(`${at}: cursor_start starts a cursor nothing reads`);
+    const templates = words.flatMap((word) => filledIn(word).filter((hit) => hit.how === 'json').map((hit) => hit.name));
+    for (const name of templates) if (t.json_args?.[name] === undefined) out.push(`${at}: command_args fill {json:${name}}, which json_args does not declare`);
+    for (const name of Object.keys(t.json_args ?? {})) if (!templates.includes(name)) out.push(`${at}: json_args ${name} fills nothing in command_args`);
+    for (const word of words) if (/\{(quoted|sql):cursor\}/.test(word) && t.cursor_start === undefined) out.push(`${at}: ${JSON.stringify(word)} reads the cursor within a query: say cursor_start`);
+  }
+  return out;
+}
+
 // A trigger is of a kind its runtime can run, and an `mcp_poll` calls only a tool that reads, on a server the manifest
 // names, with parameters it declares (the Rust validator's `check_mcp_poll` and `check_tool_params_used`).
 function toolTriggerProblems(m) {
@@ -2440,7 +2523,6 @@ function toolTriggerProblems(m) {
       for (const field of TOOL_FIELDS) if (t[field] !== undefined) out.push(`${at}: ${field} is an mcp_poll trigger's alone`);
       continue;
     }
-    if (m.retention) out.push(`${at}: retention does not purge what an mcp_poll trigger keeps yet`);
     if (mode === 'cli') out.push(`${at}: kind mcp_poll calls an MCP server's tool, and runtime.mode is cli`);
     if (t.command_args?.length || t.empty_exit) out.push(`${at}: an mcp_poll trigger takes no command_args or empty_exit`);
     if (!t.tool_name) out.push(`${at}: an mcp_poll trigger needs tool_name`);
@@ -2452,17 +2534,17 @@ function toolTriggerProblems(m) {
     const texts = toolTexts(t.tool_args ?? {}, names);
     const used = new Set();
     for (const text of texts) {
-      const found = [...text.matchAll(/\{param:([^}]*)\}/g)].map((hit) => hit[1]);
-      if (found.length && text.includes('{cursor}')) out.push(`${at}: ${JSON.stringify(text)} fills both {cursor} and a parameter`);
-      for (const name of found) {
+      const found = filledIn(text).filter((hit) => hit.name !== undefined);
+      if (found.length && readsCursor(text) && t.cursor_start === undefined) out.push(`${at}: ${JSON.stringify(text)} fills both {cursor} and a parameter`);
+      for (const { how, name } of found) {
         used.add(name);
         const spec = t.params?.[name];
         if (!spec) out.push(`${at}: tool_args fill {param:${name}}, which params does not declare`);
-        else if (spec.type === 'string' && !spec.pattern && text !== `{param:${name}}`) out.push(`${at}: {param:${name}} is part of a longer text: it needs a pattern`);
+        else if (how === 'param' && spec.type === 'string' && !spec.pattern && text !== `{param:${name}}`) out.push(`${at}: {param:${name}} is part of a longer text: it needs a pattern`);
       }
     }
-    if (names.some((name) => name.includes('{param:') || name.includes('{cursor}'))) out.push(`${at}: an argument's name is never filled, only its value`);
-    if (texts.some((text) => text.includes('{cursor}')) && !t.cursor_field) out.push(`${at}: tool_args read {cursor}, and no cursor_field says where it comes from`);
+    if (names.some((name) => filledIn(name).length)) out.push(`${at}: an argument's name is never filled, only its value`);
+    if (texts.some(readsCursor) && !t.cursor_field) out.push(`${at}: tool_args read {cursor}, and no cursor_field says where it comes from`);
     for (const [name, spec] of Object.entries(t.params ?? {})) {
       if (!used.has(name)) out.push(`${at}: param ${name} fills nothing in tool_args`);
       if (spec.flag !== undefined) out.push(`${at}: param ${name} names a flag, and a tool has none`);
@@ -2591,6 +2673,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   for (const t of manifest.triggers ?? []) if (!['poll', 'stream', 'mcp_poll'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll, stream or mcp_poll (never a webhook)`);
   for (const why of toolTriggerProblems(manifest)) err(why);
   for (const why of auditedPollProblems(manifest)) err(why);
+  for (const why of triggerHowProblems(manifest)) err(why);
   for (const why of triggersPolicyProblems(manifest)) err(why);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
@@ -5522,7 +5605,6 @@ async function selfTest() {
     ok(toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, command_args: ['x'] }] }).length === 0, 'a poll on a cli passes');
     for (const [what, got, words] of [
       ['on a cli', asks('cli'), 'runtime.mode is cli'],
-      ['beside retention', toolTriggerProblems({ retention: { purge_on_disconnect: true }, runtime: { mode: 'remote_mcp' }, triggers: [ask] }), 'does not purge'],
       ['a poll on an MCP server', toolTriggerProblems({ runtime: { mode: 'remote_mcp' }, triggers: [poll] }), 'runs no command'],
       ['a tool field on a poll', toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, tool_name: 'x' }] }), "mcp_poll trigger's alone"],
       ['a command', asks('stdio_mcp', { command_args: ['x'] }), 'takes no command_args'],
@@ -5540,6 +5622,34 @@ async function selfTest() {
       ['a cursor from nowhere', asks('stdio_mcp', { tool_args: { q: '{param:q}', after: '{cursor}' } }), 'no cursor_field'],
       ['a cursor beside a parameter', asks('stdio_mcp', { cursor_field: 'at', tool_args: { q: '{param:q} {cursor}' } }), 'fills both'],
     ]) ok(got.some((why) => why.includes(words)), `mcp_poll: ${what} is caught (${got.join('; ')})`);
+    ok(toolTriggerProblems({ retention: { purge_on_disconnect: true }, runtime: { mode: 'remote_mcp' }, triggers: [ask] }).length === 0, 'an mcp_poll beside retention passes: what it keeps is purged');
+    ok(asks('remote_mcp', { cursor_field: 'at', cursor_start: '1970', tool_args: { q: 'x = {quoted:q} and at > {sql:cursor}' } }).length === 0, 'a literal within a query needs no pattern, and a cursor that starts may stand beside it');
+    // How an answer is read and kept, and what fills a query.
+    const state = { kind: 'poll', id: 'a.b', command_args: ['x'], diff_fields: ['s'], dedupe_key: 'id' };
+    const how = (over) => triggerHowProblems({ triggers: [{ ...state, ...over }] });
+    // The same lists the Rust validator's test reads (crates/plugin/tests/routine_triggers.rs).
+    const { taken: QUERIES_TAKEN, refused: QUERIES_REFUSED } = JSON.parse(readFileSync(join(ROOT, '../../crates/plugin/tests/fixtures/trigger-queries.json'), 'utf8'));
+    for (const text of QUERIES_TAKEN) ok(how({ command_args: ['q', text], params: { site: { type: 'string' }, n: { type: 'integer' } }, ...(text.includes('cursor') ? { cursor_start: '1' } : {}) }).length === 0, `the query ${JSON.stringify(text)} passes`);
+    for (const [what, over] of [
+      ['nothing said', {}],
+      ['every field of one', { accepted_exit_codes: [2], empty_stdout: ['', 'None'], items_path: 'Peer', items_key_field: 'key', emit_removed: false, field_allowlist: ['id', 's', 'spec'], filter_fields: ['change', 'snapshot.spec.name'] }],
+      ['JSON and a query', { command_args: ['q', '--data', '{json:body}', '*[a > {quoted:cursor}]'], json_args: { body: { id: '{param:id}' } }, cursor_start: '1970' }],
+    ]) ok(how(over).length === 0, `trigger answers: ${what} passes (${how(over).join('; ')})`);
+    for (const [what, over, words] of [
+      ['an exit code of 0', { accepted_exit_codes: [0] }, '1 to 255'],
+      ['one code for both endings', { accepted_exit_codes: [1], empty_exit: { code: 1, stderr_contains: 'x' } }, 'both empty_exit'],
+      ['exit codes on a tool', { kind: 'mcp_poll', accepted_exit_codes: [2] }, "poll trigger's alone"],
+      ['a map with no path', { items_key_field: 'key' }, 'needs items_path'],
+      ['emit_removed on a list of events', { diff_fields: undefined, emit_removed: false }, 'go with diff_fields'],
+      ['a watched field it may not read', { field_allowlist: ['id'] }, 'does not name s'],
+      ['a filter on a field it may not read', { field_allowlist: ['id', 's'], filter_fields: ['snapshot.key'] }, 'does not name key'],
+      ['a literal in quotes', { command_args: ['a == "{quoted:x}"'] }, 'bring their own'],
+      ...QUERIES_REFUSED.map(([text, words]) => [`the query ${JSON.stringify(text)}`, { command_args: ['q', text], params: { site: { type: 'string' }, n: { type: 'integer' } }, cursor_start: '1' }, words]),
+      ['JSON from nowhere', { command_args: ['{json:body}'] }, 'does not declare'],
+      ['JSON nothing passes', { json_args: { body: {} } }, 'fills nothing'],
+      ['a query that needs a cursor', { command_args: ['q', 'a > {sql:cursor}'] }, 'say cursor_start'],
+      ['a start nothing reads', { cursor_start: '1970' }, 'nothing reads'],
+    ]) ok(how(over).some((why) => why.includes(words)), `trigger answers: ${what} is caught (${how(over).join('; ')})`);
     ok(asks('remote_mcp', { server_id: 'mail' }, { runtime: { remote_mcp_servers: [{ id: 'mail' }] } }).length === 0, 'an mcp_poll of one server of a bundle passes');
     ok(asks('remote_mcp', { tool_name: 'run_report' }, { auth: { remote_mcp_api_key: { read_only_tools: ['run_report'] } } }).length === 0, 'the manifest\'s own read-only list outranks a name');
     for (const [folder, id, mutate, words] of [

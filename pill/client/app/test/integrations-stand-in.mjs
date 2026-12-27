@@ -73,7 +73,10 @@ export function recordOf(rows) {
  * `__wbRelease()`; `__wbAway` lists machines that are away.
  */
 export const STUB = (o = {}) => `(() => {
-  const OWNER = new Set(["integration.install", "integration.profile_secret_set", "integration.profile_secret_clear", "integration.profile_secret_import", "integration.profile_test", "integration.owner_step", "integration.open_privacy_pane", "integration.extension_pair"]);
+  const OWNER = new Set(["integration.install", "integration.profile_secret_set", "integration.profile_secret_clear", "integration.profile_secret_import", "integration.profile_import", "integration.profile_test", "integration.owner_step", "integration.open_privacy_pane", "integration.extension_pair"]);
+  // A live sign-in, stood in for only where \`__wbLogin\` says how it goes: the page it opens, and its end (none: it waits).
+  const LIVE = new Set(["integration.owner_step_start", "integration.owner_step_poll", "integration.owner_step_cancel"]);
+  let polled = 0;
   const READS = new Set(["integration.extension_pair", "integration.profile_secrets_status"]);
   const RECORD = new Set(["integration.connect", "integration.update", "integration.disconnect", "integration.profile_add", "integration.profile_update", "integration.profile_remove"]);
   const sent = (globalThis.__wbSent = []);
@@ -145,8 +148,23 @@ export const STUB = (o = {}) => `(() => {
       case "integration.profile_secret_import":
         kept[args.profile_id] = { ...(kept[args.profile_id] || {}), token: true };
         return { ok: true, output: { kind: "integration_secret_imported", ok: true, saved_keys: ["token"], account_label: globalThis.__wbAccount ?? "Jane Flyer" } };
+      // Set up from another integration's profile: the hub or the machine copies the secret, and says its name alone.
+      case "integration.profile_import": {
+        const name = args.provider === "google" ? "client_secret" : "password";
+        kept[args.profile_id] = { ...(kept[args.profile_id] || {}), [name]: true };
+        return { ok: true, output: { kind: "integration_secrets_saved", ok: true, saved_keys: [name] } };
+      }
       case "integration.profile_test": return { ok: true, output: { kind: "integration_tested", ok: true, summary: "Signed in" } };
       case "integration.open_privacy_pane": return { ok: true, output: { kind: "integration_owner_step", ok: true } };
+      case "integration.owner_step_start":
+        polled = 0;
+        return { ok: true, output: { kind: "integration_owner_step_started", session_id: "ostep_stand_in" } };
+      case "integration.owner_step_poll": {
+        const { page, end } = globalThis.__wbLogin;
+        const over = end && polled++ > 0;
+        return { ok: true, output: { kind: "integration_owner_step_events", session_id: args.session_id, seq: polled, state: "running", parsed: { verification_uri: page }, chunks: [], ...(over ? end : {}) } };
+      }
+      case "integration.owner_step_cancel": return { ok: true, output: { kind: "integration_owner_step_cancelled", cancelled: true } };
       case "integration.owner_step": return { ok: true, output: { kind: "integration_owner_step", ok: true, stdout: "", stderr: "", exit_code: 0 } };
       case "integration.extension_pair": {
         const no = pairRefusal(args);
@@ -244,12 +262,13 @@ export const STUB = (o = {}) => `(() => {
             setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 40);
             return;
           }
-          if (OWNER.has(m.name)) {
+          if (OWNER.has(m.name) || (globalThis.__wbLogin && LIVE.has(m.name))) {
             const a = answer(m.name, m.args || {});
             if (!a.ok) entry.refused = a.reason;
             const data = { op: "answer", answer: a.ok ? { id: m.id, ok: true, rev: 0, output: a.output } : { id: m.id, ok: false, reason: a.reason, rejected: { kind: "invalid", why: a.reason } } };
             // \`__wbHold\`: a call held this long before it is answered (a machine reading an app, a test), for a picture of the wait.
-            setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), (globalThis.__wbHold || {})[m.name] ?? 40);
+            // A live sign-in's poll waits on its machine a moment, as a real one does.
+            setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), (globalThis.__wbHold || {})[m.name] ?? (m.name === "integration.owner_step_poll" ? 500 : 40));
             return;
           }
           if (RECORD.has(m.name)) {

@@ -64,7 +64,7 @@ Neither is a webhook. The commands were run on the pinned program against a loca
 
 - **`emails.received`** may be narrowed by `from`, `to` (a list: use `contains`) and `subject`. `from` can hold a name with the address, so `contains` suits it too.
 - **`emails.status_changed`** prints `{"object": "list", "has_more": ..., "data": [...]}` (`src/commands/emails/list.ts`), and an empty `data` with no email. `last_event` is `queued`, `scheduled`, `sent`, `delivered`, `delivery_delayed`, `bounced`, `complained`, `suppressed`, `failed`, `canceled`, `opened` or `clicked` (the `resend` SDK 6.39.0 it is built with), or null.
-- **What it hands on.** Who each email is from and to, `cc`, `bcc`, `reply_to` and its subject, never its text, its tags or a key. A subject can itself hold a one-time code, where the member's own mail puts one there.
+- **What it hands on.** Who each email is from and to, `cc`, `bcc`, `reply_to`, its `message_id` and its subject, never its text, its tags or a key. A subject can itself hold a one-time code, where the member's own mail puts one there.
 - **The newest 100.** As new ones are sent the oldest leave the list, each a `removed` event with only `previous`; a new one is `added`, with where it stands. Filter on `current.last_event` (`bounced`, `complained`) to pass over both. More than 100 sent in two minutes are not all seen, and a status that changes after its email left the list is not either.
 - **One poll sees where an email stands, not each step.** One sent and delivered between two polls comes once.
 - **It needs a Full access key.** With a Sending access key Resend refuses the list, the program ends with exit 1, and the poll fails and says so.

@@ -2278,11 +2278,13 @@ fn on_a_routines_turn(ctx: &Ctx, thread: &ThreadId, seq: u64) -> R<bool> {
 
 /// Whether a routine's mark came into `thread`'s turn that started at
 /// event `since` by event `seq`: a steer, or a peer's question or answer
-/// put into it (each marked only when it went into the turn).
+/// put into it (each marked only when it went into the turn), or a queued
+/// answer a wait of it read, in the turn or after it (`hub.peer_observed`,
+/// `read_by_wait`).
 fn turn_tainted_since(ctx: &Ctx, thread: &ThreadId, since: i64, seq: u64) -> R<bool> {
     let into: Vec<String> = ctx
         .conn
-        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?, ?) AND seq > ? AND seq <= ?")?
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ?")?
         .query_map(
             rusqlite::params![
                 RowKind::Thread.as_str(),
@@ -2291,6 +2293,7 @@ fn turn_tainted_since(ctx: &Ctx, thread: &ThreadId, since: i64, seq: u64) -> R<b
                 EventKind::ThreadPeerAsked.as_str(),
                 EventKind::ThreadPeerAnswered.as_str(),
                 EventKind::ThreadPeerUnanswered.as_str(),
+                EventKind::ThreadQueuedCancelled.as_str(),
                 since,
                 seq as i64
             ],
@@ -2359,7 +2362,7 @@ fn thread_permanent_routine(ctx: &Ctx, thread: &ThreadId) -> R<Option<RoutineId>
 fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) -> R<Option<RoutineId>> {
     let into: Vec<String> = ctx
         .conn
-        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?, ?) AND seq > ? AND seq <= ? ORDER BY seq DESC")?
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND (kind IN (?, ?, ?, ?) OR (kind = ? AND json_extract(detail, '$.read_by_wait') IS NOT NULL)) AND seq > ? AND seq <= ? ORDER BY seq DESC")?
         .query_map(
             rusqlite::params![
                 RowKind::Thread.as_str(),
@@ -2368,6 +2371,7 @@ fn turn_taint_since(ctx: &Ctx, thread: &ThreadId, since: Option<i64>, seq: u64) 
                 EventKind::ThreadPeerAsked.as_str(),
                 EventKind::ThreadPeerAnswered.as_str(),
                 EventKind::ThreadPeerUnanswered.as_str(),
+                EventKind::ThreadQueuedCancelled.as_str(),
                 since.unwrap_or(0),
                 seq as i64
             ],
@@ -6222,15 +6226,15 @@ fn to_task(
 fn maker(ctx: &Ctx, command: &str) -> R<Option<ThreadId>> {
     // A connection is checked on a machine: a program looked for there, an
     // MCP server started, a health probe run, and what they said kept on
-    // its row. None of it for a thread inside an Isolated VM. A calling
-    // thread the record does not have is left to what is looked up for it
+    // its row. None of it for a thread inside an Isolated VM, its running
+    // turn there whatever it is set to since. A calling thread the record does not have is left to what is looked up for it
     // next (`connection_seen`, `thread_project`), which refuses it before
     // anything is written, in words that tell it nothing.
     let caller = match &ctx.actor {
         Actor::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
         _ => None,
     };
-    if caller.map(|row| super::targets::placed_in_vm(ctx, &row)).transpose()?.unwrap_or(false) {
+    if caller.map(|row| super::targets::in_isolated_vm(ctx, &row)).transpose()?.unwrap_or(false) {
         return not_allowed(format!("a thread inside an Isolated VM never sends `{command}`: a connection is checked on a machine outside the VM. Ask your project's Hive (or the member)"));
     }
     match &ctx.actor {

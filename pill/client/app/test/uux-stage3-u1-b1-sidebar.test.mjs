@@ -183,5 +183,7 @@ test("Settings 1: the account button and a project's menu open their addresses, 
   const col = sb.slice(sb.indexOf("export function Column("));
   assert.match(col, /const inSettings = \(\) => place\(\)\.screen\.kind === "settings-page" && !phone\(\);/);
   assert.match(col, /<SettingsSide \/>/);
-  assert.match(sb, /import \{ SettingsSide, useSettings \} from "\.\.\/settings\/Settings";/);
+  // It comes with Settings, fetched after the first screen; the record it reads is a leaf of its own.
+  assert.match(sb, /const SettingsSide = later\(\(\) => import\("\.\.\/settings\/Settings"\), "SettingsSide", nothing\);/);
+  assert.match(sb, /import \{ useSettings \} from "\.\.\/settings\/state";/);
 });

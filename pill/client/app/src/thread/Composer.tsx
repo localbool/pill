@@ -40,10 +40,11 @@ import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { plainNoticeChips } from "../attach/noticeRef";
 import { briefHead, dropKeptTail, keepBriefTail, mayCarryBrief, stripBriefContext, withBrief, withKeptTail } from "./brief";
-import { keptRows, peek } from "./threadRows";
+import { keptRows, peek } from "./keptRows";
 import { queuedParts, resigned } from "./spoken";
 import { BriefHeader } from "./BriefHeader";
 import { dictatedOf, draftMoves, draftOf, draftedThreads, keepDictated, keepDraft, newDraftKey, onDraftFlush } from "../drafts";
+import { TYPING_MS, flushDraftSync, holdDraftSync, sentDraft } from "../draftSync";
 import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { StaticAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
@@ -88,15 +89,15 @@ import type { EditorApi } from "./RichEditor";
 import { carried as carriedBy, refChip, vaultChip, vaultsAsLinks, withoutVaultChips } from "./composerModel";
 import { holdComposer, registerComposer } from "./composerHold";
 import type { HeldComposer } from "./composerHold";
-import { VaultPicker } from "./slash/VaultPicker";
-import { openVaultAdd } from "../settings/VaultAdd";
+import { openVaultAdd } from "../settings/vaultAddState";
+import { later, nothing } from "../kit/later";
 import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
-import { MODAL } from "../shell/WhatsNew";
+import { MODAL } from "../shell/whatsNewState";
 import { holdReload } from "../shell/unsaved";
-import { openedByKey } from "../shell/focusBack";
+import { focusLost, openedByKey, raisesKeyboard } from "../shell/focusBack";
 import { isApplePlatform } from "../shell/newShortcut";
-import { openSystem } from "../settings/Settings";
+import { openSystem } from "../settings/state";
 import { useAuthOf } from "../settings/Auth";
 import { useHubSetup } from "../shell/hub";
 import {
@@ -131,11 +132,11 @@ import type { Pending, SteerAnswer } from "./pending";
 import { shouldQueueOnEnter, shouldSubmitOnEnter, useTouchOnlyPointer } from "./composerKeys";
 import { isStopping, requestStop } from "./stopping";
 import { SecretComposerGuard, calmSecretGuard, guardSecretWords } from "./SecretComposerGuard";
-import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } from "../asks/SecretPart";
+import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } from "../asks/secretFill";
 import { looksSecret } from "../asks/secretGuard";
 import { openAsk } from "../asks/openAsk";
 import { Kbd } from "../kit/Button";
-import { toast } from "../kit/Toast";
+import { TOAST_HOST, toast } from "../kit/Toast";
 import { IDLE, browsing, draftAfterMove, historyBlocked, historyKey, historyMoved, mayEnter, movesCaret, prependOlder } from "./composerHistory";
 import type { HistoryState, Step } from "./composerHistory";
 import { onSlashRegistryChange, scoreSlash, slashCommands } from "./slash/registry";
@@ -168,6 +169,9 @@ const slashFilter = (item: { label?: string; keywords?: readonly string[] }, que
 /** A `/` row as the menu holds it (its data, filtered by the menu before anything is drawn). */
 type SlashItem = { value: string; label: string; keywords: string[] };
 type SlashData = { type: "group"; label: string; items: SlashItem[] }[];
+
+/** The `/vault` list: fetched after the first screen (`App.tsx`), its marks and the vault's with it. */
+export const VaultPicker = later(() => import("./slash/VaultPicker"), "VaultPicker", nothing);
 
 // A deliverable's notes that did not go to the thread Start made: they stay on the file, as drafts and queued replies.
 const NOTES_NOT_SENT = "Notes not sent. They're still on the file.";
@@ -1767,9 +1771,14 @@ export function Composer(props: {
   });
   /** A snippet put in from its modal: at the caret, the modal shut. */
   const insertSnippet = (sn: Snippet) => {
+    // Read while the modal has the focus: given back as it closes, the browser puts the caret where it likes. None (a
+    // draft put in meanwhile): the end.
+    const at = field?.caret() ?? null;
     setSnippetsOpen(null);
-    // Once the modal let the focus go back to the words: the caret is where it stood.
-    requestAnimationFrame(() => field?.insertBlock(sn.body));
+    requestAnimationFrame(() => {
+      field?.focus(!!at, at);
+      field?.insertBlock(sn.body);
+    });
   };
   // Smart Paste: a long paste is a chip in the words where it was pasted, its words kept with the draft
   // (`smartPaste.ts`); while a queued message is edited, by this page alone, as the edit itself. The draft's pastes are
@@ -1810,10 +1819,27 @@ export function Composer(props: {
     if (!at || unsaved === null) return;
     toast({ text: "Edits discarded", subtitle: pasteMetrics(unsaved), actions: [{ label: "Undo", run: () => openPaste(at.id, at.tokenId, unsaved) }], undoShortcut: true });
   };
+  /** The words, where they take the focus back as the paste's editor closes; null where that would raise the keyboard. */
+  const pasteBack = () => ((!touchOnly() || pasteByKey) && field?.element()) || null;
   const closePaste = () => {
     pasteOpenNow = false;
     setPasteOpen(null);
-    if (!touchOnly() || pasteByKey) requestAnimationFrame(() => field?.focus(true));
+    // As soon as the sheet has let the page go, the caret with it: before any key can come. The sheet hands it the focus
+    // too (`returnTo`), and goes on trying where the page was not let go yet. A frame on where a finger closed what a key
+    // opened: a focus given within its press is what raises the software keyboard.
+    const back = pasteBack();
+    if (!back) return;
+    if (raisesKeyboard(back)) requestAnimationFrame(() => field?.focus(true));
+    else queueMicrotask(() => field?.focus(true));
+  };
+  /**
+   * A paste's change taken back from its toast. The button pressed goes with the toast, so the words take the focus in
+   * its place: never from anything else that has it, nor where that would raise the software keyboard.
+   */
+  const undoPaste = (undo: () => boolean) => () => {
+    if (undo()) sync();
+    else toast("Edited since, undo unavailable");
+    if ((!touchOnly() || openedByKey()) && (focusLost() || document.activeElement?.closest(TOAST_HOST))) field?.focus(true);
   };
   /** The words as the field holds them now, kept as the draft (a chip changed in place: replaced, taken out, put back). */
   const sync = () => {
@@ -1864,7 +1890,7 @@ export function Composer(props: {
       closePaste();
       const undo = field.replacePasteChip(at.id, words, at.tokenId);
       sync();
-      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true });
+      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true });
     },
     remove: () => removeOpenPaste(),
   };
@@ -1876,7 +1902,7 @@ export function Composer(props: {
     closePaste();
     const undo = field.removePasteChip(at.id, at.tokenId);
     sync();
-    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true });
+    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true });
   }
   // Stepping through the member's past messages (Up and Down, `composerHistory.ts`): read as keys come, never drawn.
   // While a past message is shown, the draft is the one stashed as the history was entered, not what the field holds.
@@ -1953,7 +1979,7 @@ export function Composer(props: {
   // The draft of the thread or place on screen, given back when it is opened
   // (and after a reload); the one left is kept first.
   createEffect(draftKey, (key) => {
-    if (key !== shownKey) flush();
+    if (key !== shownKey) (flush(), flushDraftSync(shownKey));
     setHist(IDLE);
     histGen++;
     shownKey = key;
@@ -1973,14 +1999,29 @@ export function Composer(props: {
     () => pastesFor(draftKey()),
     (pastes) => takePastes(pastes),
   );
+  // Whether the member is in the middle of the words here: an input method composing one, or a key typed just now. What
+  // another device wrote in this draft (`draftSync.ts`) waits until they are not.
+  let composingNow = false;
+  let typedAt = -Infinity;
+  const inTheWords = () => composingNow || performance.now() - typedAt < TYPING_MS;
+  onCleanup(holdDraftSync((key) => key === shownKey && inTheWords()));
+  const [followTick, setFollowTick] = createSignal(0, { ownedWrite: true });
+  let followTimer: ReturnType<typeof setTimeout> | undefined;
+  const followSoon = () => {
+    clearTimeout(followTimer);
+    followTimer = setTimeout(() => setFollowTick((n) => n + 1), TYPING_MS / 3);
+  };
+  onCleanup(() => clearTimeout(followTimer));
   // The draft on screen changed elsewhere: the field follows, so words thrown away are not kept again from here. Never
   // over what the member has here that the store does not hold (typed since, held as a secret, a file still uploading), nor
   // under a queued message being edited (its draft is read again after, `clear`) or a paste open in its editor (read
   // again as it closes), nor for a draft moved away.
   createEffect(
-    () => ({ key: draftKey(), words: draftOf(draftKey()), paste: pasteOpen() }),
+    () => ({ key: draftKey(), words: draftOf(draftKey()), paste: pasteOpen(), again: followTick() }),
     ({ key, words, paste }) => {
       if (key !== shownKey || words === lastStored || editing() || paste || draftMoves(key) !== movesAt) return;
+      // Another device's words (taken in by another tab, say) wait for the word being composed, and for a pause.
+      if (hasFeature("synced_drafts") && inTheWords()) return followSoon();
       if (draftNow() !== lastKept || (lastKept.trim() && lastKept !== lastStored) || field?.serialized().pending) return;
       lastKept = lastStored = words;
       // Its pastes read before its words are drawn, as a draft opened. One these words name and the draft no longer holds
@@ -2000,7 +2041,10 @@ export function Composer(props: {
         setTagPicks([]);
         calmSecretGuard(props.thread ?? null);
       }
+      // The caret stays where it stood, as far as the new words go.
+      const caret = hasFeature("synced_drafts") && wordsFocused() ? field?.caret() : null;
       field?.load(words);
+      if (caret && words) field?.focus(true, caret);
     },
   );
   const onHidden = () => document.visibilityState === "hidden" && flush();
@@ -2011,6 +2055,7 @@ export function Composer(props: {
   onCleanup(() => {
     histGen++;
     flush();
+    flushDraftSync(shownKey);
     window.removeEventListener("pagehide", flush);
     document.removeEventListener("visibilitychange", onHidden);
   });
@@ -2225,6 +2270,8 @@ export function Composer(props: {
     const spoken = at.spoken || !!dictation;
     const thread = props.thread ?? null;
     const key = draftKey();
+    // The draft it was written in, for the hub to let go with it (`draftSync.ts`): as it is now, never one begun since.
+    const sentIn = sentDraft(key, { waits: true });
     const tagged = mentions() as unknown as Json[];
     const picks = tagPicks();
     // The words as they go once the files are kept: signed if spoken, the citations above them, as Send writes them.
@@ -2251,7 +2298,7 @@ export function Composer(props: {
         if (dictation && looksSecret(withoutVaultChips(expandInlinePastes(text, pasted).text)) && untrack(m.asks).some((a) => str(a.thread) === thread && hasOpenSecret(a))) return Promise.resolve(HELD_AS_SECRET);
         const words = withKeptTail(thread, compose(text));
         const attached = (steer: boolean) => {
-          const args = sendArgs(thread, words, x.notes, x.refs, steer, tagged, inline);
+          const args = { ...sendArgs(thread, words, x.notes, x.refs, steer, tagged, inline), ...sentIn };
           sentHere(thread);
           return send("thread.send_attached", !steer && target ? { ...args, execution_target: target as unknown as Json } : args);
         };
@@ -2331,7 +2378,7 @@ export function Composer(props: {
           }
           lane.setMade(true);
         } else sentHere(id);
-        const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged, inline));
+        const sent = p.send("thread.send_attached", { ...sendArgs(id, body, x.notes, x.refs, false, tagged, inline), ...sentIn });
         heldUntilAnswered(sent, gone);
         const s = await sent.answer.catch(() => null);
         // Thrown by the page, not refused by the hub: the thread may hold the message, so it stays.
@@ -2533,6 +2580,9 @@ export function Composer(props: {
     // (`withKeptTail`); sent once its files are kept, `sendLater` adds it then.
     const words = editing() ? said0 : withKeptTail(props.thread, said0);
     if (!words && !b && !hasExtras()) return;
+    // The draft these words were written in, for the hub to let go with the message (`draftSync.ts`): as it is at Send, so
+    // one begun since stays however often it is sent again. A queued message's edit is none.
+    const sentIn = editing() ? {} : sentDraft(draftKey());
     if (!props.thread) {
       if (inFlight) return;
       const p = the();
@@ -2682,7 +2732,7 @@ export function Composer(props: {
           // Drawn as sent at once, not as queued while the hub hands it to the new thread's first turn. Queued in the
           // device's copy under this command's id until the hub's row holds it under its own (pending.ts).
           const shown = sentNow(id, body, tagged as unknown as Row[]);
-          const sent = p.send("thread.send", tagged.length ? { thread: id, text: body, mentions: tagged as unknown as Json } : { thread: id, text: body });
+          const sent = p.send("thread.send", { ...(tagged.length ? { thread: id, text: body, mentions: tagged as unknown as Json } : { thread: id, text: body }), ...sentIn });
           predictedHere(sent.id);
           const refused = (why: string) => {
             droppedHere(sent.id);
@@ -2737,7 +2787,7 @@ export function Composer(props: {
         // (`rollBack`), and a thread made for it goes.
         // Sent first, so its bubble knows its queued row by the command's id (the hub names it, `sent_with`): drawn in
         // the same beat, before anything the hub answers can be read.
-        const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline));
+        const sent = p.send("thread.send_attached", { ...sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline), ...sentIn });
         const shown = sentCarrying(id, body, previewAttached(body, x.notes, x.refs, !!project), tagged as unknown as Row[], sent.id);
         // Only the hub's own no takes the thread back: anything thrown here is the page's, and the hub may well have it.
         sent.answer
@@ -2795,7 +2845,7 @@ export function Composer(props: {
               return say(plainReason((a as { reason?: unknown }).reason, "Not sent"));
             }
             made = true;
-            const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline));
+            const sent = p.send("thread.send_attached", { ...sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline), ...sentIn });
             return sent.answer.then((s) => {
               slow.done();
               if (s.ok) {
@@ -2905,7 +2955,7 @@ export function Composer(props: {
       const target = stamp();
       const steerNow = steers() && how === "send" && !queuesInstead();
       const attached = (steer: boolean) => {
-        const args = sendArgs(thread, words, x.notes, x.refs, steer, tagged, inline);
+        const args = { ...sendArgs(thread, words, x.notes, x.refs, steer, tagged, inline), ...sentIn };
         sentHere(thread);
         return send("thread.send_attached", !steer && target ? { ...args, execution_target: target as unknown as Json } : args);
       };
@@ -2965,7 +3015,7 @@ export function Composer(props: {
     }
     else {
       const thread = props.thread;
-      const args = said(thread, words);
+      const args: Record<string, Json> = { ...said(thread, words), ...sentIn };
       // Queued for a staged target: stamped with it, and never steered into a turn running elsewhere.
       const target = stamp();
       const queuedArgs: Record<string, Json> = target ? { ...args, execution_target: target as unknown as Json } : args;
@@ -3306,9 +3356,14 @@ export function Composer(props: {
           // late is no longer wanted.
           const left = (e: FocusEvent) => {
             const words = field?.element();
-            if (words?.contains(e.target as Node) && !words.contains(e.relatedTarget as Node | null)) histGen++;
+            if (words?.contains(e.target as Node) && !words.contains(e.relatedTarget as Node | null)) {
+              histGen++;
+              composingNow = false;
+              flushDraftSync(shownKey);
+            }
             restSoon();
           };
+          const composes = (e: Event) => void (composingNow = e.type === "compositionstart" && !!field?.element()?.contains(e.target as Node));
           // A reference dragged on the pointer (iPadOS, where the sidebar's rows start no drag of their own).
           refDropTarget(el, { accepts: takesRef, over: setOver, drop: takeRef });
           el.addEventListener("keydown", pastWaiting);
@@ -3317,6 +3372,8 @@ export function Composer(props: {
           el.addEventListener("pointerdown", used, true);
           el.addEventListener("focusin", used, true);
           el.addEventListener("focusout", left, true);
+          el.addEventListener("compositionstart", composes, true);
+          el.addEventListener("compositionend", composes, true);
           window.addEventListener("drop", unring, true);
           window.addEventListener("dragend", unring, true);
           unbox = () => {
@@ -3325,6 +3382,8 @@ export function Composer(props: {
             el.removeEventListener("pointerdown", used, true);
             el.removeEventListener("focusin", used, true);
             el.removeEventListener("focusout", left, true);
+            el.removeEventListener("compositionstart", composes, true);
+            el.removeEventListener("compositionend", composes, true);
             el.removeEventListener("drop", unring, true);
             window.removeEventListener("drop", unring, true);
             window.removeEventListener("dragend", unring, true);
@@ -3405,6 +3464,7 @@ export function Composer(props: {
               if (browsing(hist) && dictated()) setDictated(false);
               setHist(IDLE);
               histGen++;
+              typedAt = performance.now();
               setText(words);
               clearSaid(mic);
               if (!words.trim() && dictated()) setDictated(false);
@@ -3419,7 +3479,7 @@ export function Composer(props: {
             onRefDrop={takesRef}
             onTextPaste={takePaste}
             onOpenPaste={openPaste}
-            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true })}
+            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true })}
             touchOnly={touchOnly()}
             enterkeyhint={touchOnly() ? "enter" : undefined}
             onKeyDown={(e) => {
@@ -3791,25 +3851,28 @@ export function Composer(props: {
         onExpand={pasteActions.expand}
         onRemove={pasteActions.remove}
         onClose={dismissPaste}
+        returnTo={pasteBack}
       />
-      <VaultPicker
-        open={vaultOpen()}
-        anchor={() => box}
-        onPick={(e) => {
-          setVaultOpen(false);
-          field?.insertChip(vaultChip(e.name, e.label, e.kind));
-          requestAnimationFrame(() => field?.focus(true));
-        }}
-        onAdd={() => {
-          const hold = holdComposer(held);
-          setVaultOpen(false);
-          openVaultAdd(hold);
-        }}
-        onClose={(back) => {
-          setVaultOpen(false);
-          if (back) requestAnimationFrame(() => field?.focus(true));
-        }}
-      />
+      <Show when={vaultOpen()}>
+        <VaultPicker
+          open={vaultOpen()}
+          anchor={() => box}
+          onPick={(e) => {
+            setVaultOpen(false);
+            field?.insertChip(vaultChip(e.name, e.label, e.kind));
+            requestAnimationFrame(() => field?.focus(true));
+          }}
+          onAdd={() => {
+            const hold = holdComposer(held);
+            setVaultOpen(false);
+            openVaultAdd(hold);
+          }}
+          onClose={(back) => {
+            setVaultOpen(false);
+            if (back) requestAnimationFrame(() => field?.focus(true));
+          }}
+        />
+      </Show>
       <SnippetModal
         open={snippetsOpen() !== null}
         scope={snippetsScope()}

@@ -54,7 +54,8 @@ webhook setting can never slip through. Shared fields:
 | `built_in` | Only pill.dev's own. Believed only of what pill.dev ships. |
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
-| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in with no `setup_note` and no `setup_steps` draws no setup guide: every built-in names a page, so the page alone says nothing. Leave `setup_note` out where `auth.providers` gives several ways in and each one's field hints and `create_note` say what to do: a line about all of them would stay on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
+| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in names `setup_url`, unless two or more of its `auth.providers` link pages of their own (`create_url`, or a step's `url`). A built-in with no `setup_note` and no `setup_steps` draws no setup guide: the page alone says nothing. Where `auth.providers` gives several ways in, leave `setup_note` out if each one's field hints and `create_note` say what to do, or keep it to what holds for every way and name none: it stays on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
+| `setup_label` | Optional: what the link to `setup_url` says, where its site does not tell what opens (a guide, not the page a key is made on): `Proxmox API token guide`, at most 40 characters, only with a `setup_url`. Left out, the link says `Open` and the site. A plugin of your own has its site before the label. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
@@ -1841,6 +1842,45 @@ account's name, until a check says.
 Only a hub that offers `feat:local_signin_adopt`
 asks, and only a machine whose Pill says `integration_local_signin_adopt`.
 
+`import_from` (optional, on one of `auth.providers`) is a built-in's alone too: a
+plugin of your own is refused it. It names other built-ins whose connected
+profiles this way can be set up from, on the owner's one press
+(`integration.profile_import`):
+
+```jsonc
+"import_from": [
+  { "integration_id": "dev.pill.emails",      // a built-in's manifest id
+    "provider_id": "fastmail",                // its way in; left out where it has one
+    "fields": { "email": "email" },           // this way's field: the other's
+    "secrets": { "password": "password" },    // this way's secret: the other's
+    "scope_mismatch_hint": "..." }            // said where the vendor refuses it (below)
+]
+```
+
+Every field and secret the way requires is named, each a text one, on an
+`api_key_guided` or `oauth_pkce` way whose secrets a machine keeps. The new
+profile is made with the values first; the secret then goes one of two ways,
+never to a screen, an answer or a log:
+
+- One the other profile's machine keeps is copied there by that machine
+  (`integration_profile_secret_copy`), so both profiles are on it.
+- An OAuth client's own secret, which the hub keeps with the other profile's
+  sign-in, is handed to the new profile's machine by the hub. The other's
+  tokens never are.
+
+A profile whose copied values are not the other's is refused.
+
+`scope_mismatch_hint` is one line of at most 200 characters. On an
+`api_key_guided` way it is said where the vendor refuses what was copied. On an
+`oauth_pkce` way it is said while the page waits for the approval: a client that
+takes one account alone (Google's personal one) refuses any other on its own
+page, and Pill hears nothing of it.
+
+`setup_steps` (optional, on one of `auth.providers`) is what that way alone
+needs done at the vendor before signing in (Google's CalDAV API turned on),
+in the shape of the integration's own `setup_steps`. The sign-in sheet draws
+them in their place, by the same rules, for that way.
+
 A live sign-in may ask its owner for something: a poll's `parsed.prompt` says what (`phone`,
 `code` or `password`), and `integration.owner_step_input` (`integration_owner_step_input` for a
 thread, never with a password) answers it. The answer goes to the sign-in's own machine and is
@@ -2057,40 +2097,58 @@ its tools are held to these rules, whatever the server says:
   authorization server's RFC 8414 metadata must name the issuer asked for
   exactly, offer PKCE `S256`, and keep every endpoint on a public
   `https://` host with no fragment. Any mismatch stops the sign-in.
-  Where the address is one company's subdomain, the authorization server
-  and each endpoint must be on that same address, or on a host
-  `permissions.network` writes out whole: another company's subdomain is
-  refused, though the `*.` covers it.
+- **Where it signs in.** The authorization server, and its authorization,
+  token and registration endpoints, must be on the server's own origin or
+  on a host `permissions.network` names, at the standard port. Any other is
+  refused, an authorization server before it is asked anything, and the
+  error names the host to add, so list every host your server's sign-in
+  uses. A sign-in kept already goes on renewing where it was made. Where
+  the address is one company's subdomain, only a host written out whole
+  counts: another company's subdomain is refused, though the `*.` covers
+  it.
+- **Coming back.** The address the browser returns to must carry this
+  sign-in's `state`. Its `iss` (RFC 9207), where it has one, must be the
+  authorization server; one with none is refused where the server's metadata
+  says it always sends it (`authorization_response_iss_parameter_supported`).
 - **Where it connects.** Each host is resolved once, every address it
   gives must be public (never private, loopback, link-local, tailnet or
   cloud metadata), and the connection is made to those addresses alone,
   so a name that answers differently later (DNS rebinding) never reaches
   inside. HTTPS only.
-- **Whose sign-in.** A sign-in is kept for the host and port it was made
-  at. A profile whose region or subdomain changes is signed out at once,
+- **Whose sign-in.** A sign-in is kept for the address it was made at: its
+  host, port and path (`/tenant-a/mcp` and `/tenant-b/mcp` never share one),
+  or its whole origin where that is the `resource` the server declares. A new
+  version of the plugin that moves the server to another path asks for a new
+  sign-in. A profile whose region or subdomain changes is signed out at once,
   until its owner signs in again: its tokens are never sent, or renewed,
   for the new address, and a sign-in under way for the old one is refused.
   A kept client secret goes only to the issuer it was kept for: where the
   new address signs in at another issuer (BambooHR's, one per subdomain)
   it is asked for again; where both share one, it is used again for the
   same client.
-- **Tokens.** Every authorization, code exchange and refresh names the
-  server as its RFC 8707 `resource`. A JWT access token that names an
-  audience must name this server, or one of `token_audiences` on the
-  issuer's own origin (a built-in's may be on a subdomain of the issuer's
-  host, or be a name that is no address, in a token whose `iss` is that
-  issuer). What was granted is the token answer's `scope`
-  together with a JWT access token's `scope` and `scp` claims (`scp` is
-  how Microsoft Entra ID and Okta say it; each a space-separated string or
-  a list of strings), which are read whether or not the answer says
-  `scope`, so neither the answer nor one claim can ever hide a wider grant.
-  An answer `scope` that is not a string, or a claim that is `null` or
-  can't be read, never verifies a Read-only grant; an answer `scope` of
-  `null` says nothing. Where nothing says what was granted, the scopes
-  asked for count (RFC 6749 5.1), unless `require_granted_scope` is set.
-  A refresh's answer is read the same way, and a Read-only grant held by
-  scopes holds only while the latest token's grant does. No redirect is
-  followed, and answers are read to a size limit.
+- **Tokens.** Every authorization, code exchange and refresh names the server
+  as its RFC 8707 `resource`, just as the server's metadata writes it. A JWT
+  access token that names an audience (an `aud` that is not empty) must name
+  this server, or one of `token_audiences` on the issuer's own origin (a
+  built-in's may be on a subdomain of the issuer's host, or be a name that is
+  no address, in a token whose `iss` is that issuer). What was granted is the
+  token answer's `scope` together with a JWT access token's `scope` and `scp`
+  claims (`scp` is how Microsoft Entra ID and Okta say it; each a
+  space-separated string or a list of strings), which are read whether or not
+  the answer says `scope`, so neither the answer nor one claim can ever hide a
+  wider grant. An answer `scope` that is not a string, or a claim that can't be
+  read, never verifies a Read-only grant; an answer `scope` of `null` says
+  nothing. A claim that names nothing (`null`, blank or an empty list) is
+  passed over where the answer says what was granted, and otherwise verifies
+  nothing. Where nothing says what was granted, the scopes asked for count (RFC
+  6749 5.1), unless `require_granted_scope` is set. A refresh asks for no
+  scopes, so it renews what was granted even where that is less than was asked
+  for. Its answer is read the same way; where it says nothing of the grant, the
+  one before it stands (RFC 6749 6). A Read-only grant held by scopes holds
+  only while the latest grant said does. A token endpoint that fails
+  for now (a 403, 404 or 5xx, or no answer) signs nobody out, and a token still
+  good is used meanwhile. No redirect is followed, and answers are read to a
+  size limit.
 - **Tools.** A tool whose `_meta.ui.visibility` is given and does not
   list `"model"`, or whose `_meta["openai/visibility"]` is given and is not
   `"public"` (an MCP App's own button), is hidden from agents and refused
@@ -2475,6 +2533,7 @@ Rules:
   value at the path must be an array of objects. If the path is missing,
   is not an array, or holds anything other than objects, the poll fails
   and its cursor does not move. Empty output counts as no events.
+  (With `diff_fields`, it may hold a map instead: `items_key_field`, below.)
 - Without `items_path`, the old rules apply exactly. Leaving both fields
   out keeps a manifest's behaviour, and its wire form, exactly as before.
 - Each poll reads at most 256 items of its page, starting from the
@@ -2535,6 +2594,86 @@ so a sign-in or network error is never read as quiet. `poll` only: a
 ```json
 "empty_exit": { "code": 1, "stderr_contains": "No result found" }
 ```
+
+### How an answer is read: exit codes, empty output
+
+A poll that ends with 0 printed its answer. Two fields cover a program that says
+so another way (`empty_exit` covers one that found nothing and ends with another
+code):
+
+| Field | Meaning |
+| --- | --- |
+| `accepted_exit_codes` | Up to 8 codes, 1 to 255, its program may end with and still have printed its answer: `bao status` ends with 2 for a sealed vault, and prints the same JSON. It counts only when what it printed is one whole JSON object or array. Anything else is still a failure. |
+| `empty_stdout` | Up to 4 texts it prints, whole, when it found nothing and ends with 0: `""` for nothing at all, else its words (`"No workflow runs found"`). Read as an empty list, so a first poll of one is a baseline and what comes next is new. Without it, blank output says nothing of a state, and words are a failure. |
+
+Both are a `poll`'s alone.
+
+### What may be kept: `field_allowlist` and `retention`
+
+An answer can hold a secret, or data its provider lets nobody keep. With
+`field_allowlist`, only the fields it names are read, and the rest goes before
+anything is kept, compared or passed on:
+
+```json
+"field_allowlist": ["id", "name", "status", "spec.name", "domains.name"]
+```
+
+- Up to 64 dotted paths. A field named is kept whole. A path goes through each
+  item of a list on its way (`domains.name` keeps each domain's name alone).
+- It names every field the trigger reads: `cursor_field`, `dedupe_key`,
+  `diff_fields`, and what `filter_fields` read of an item (`snapshot.<path>`).
+  The manifest is refused otherwise.
+- Why a poll failed then says nothing the program or server said: not its output,
+  its error output, a tool's `isError` text or its `error_field`, for any of them
+  may hold another field. It keeps the exit code, and how long it was told to
+  wait. Run the command yourself to read the rest.
+
+A trigger keeps cursors, the ids it has seen and the fields it watches, on the
+machine that runs it (a hosted server's in the hub). An integration's
+[`retention`](#retention) holds for those too. With `derived_max_days`,
+what was not read again within that many days is forgotten, whether or not the
+trigger still runs. With `purge_on_disconnect`, all of it goes when the profile
+is disconnected, removed or signed out; a machine that is away then is asked once
+it is back.
+
+### Values within a query or a JSON argument
+
+A value put into a query's text could end its string and add to the query. Write
+where it goes so that it cannot:
+
+| Placeholder | Becomes |
+| --- | --- |
+| `{quoted:<name>}` | The value as a double-quoted literal, its `"` and `\` escaped. For GraphQL, GROQ and KQL. |
+| `{sql:<name>}` | The value as a single-quoted literal. For SQL and HogQL, whose dialects escape apart: a value with a `'` or a `\` is refused. |
+| `{json:<name>}` | One of the trigger's `json_args`, filled and written as one JSON word. |
+
+```json
+"command_args": ["api", "listSiteDeploys", "--data", "{json:body}"],
+"json_args": { "body": { "site_id": "{param:site}", "per_page": 50 } }
+```
+
+```json
+"command_args": ["documents", "query", "*[_type == {quoted:type} && _updatedAt > {quoted:cursor}] | order(_updatedAt asc)"],
+"cursor_start": "1970-01-01T00:00:00Z"
+```
+
+- `cursor` names the cursor; no parameter may be called that beside these.
+- `{quoted:...}` and `{sql:...}` bring their own quotes: they stand outside every
+  string of the query, and touch no quote, letter, `@` or other placeholder. A
+  query that uses them holds no block string (`"""`) or `/*` comment, and fills
+  nothing as plain text beside them: not `{cursor}`, nor a `string` parameter as
+  `{param:<name>}`. They work in `command_args`, in `json_args` and in an `mcp_poll`'s `tool_args`.
+- A parameter within a query in `command_args` is `required`: the query would go
+  whole without it. So is `cursor_start`, what the cursor is until there is one,
+  when a query there reads `{quoted:cursor}`.
+- `json_args` hold up to 4 objects or arrays, a `poll`'s alone, filled exactly as
+  [`tool_args`](#polling-an-mcp-tool-mcp_poll) are: a value keeps its type, and
+  one whose parameter is not set is left out with its name.
+- `{json:<name>}` is a word of its own or a flag's whole value
+  (`--data={json:body}`).
+
+A machine on an older Pill is never sent a trigger that uses any of these three
+sections: the trigger waits, and says to update it.
 
 ### Parameters: `params`
 
@@ -2654,9 +2793,20 @@ passes on an event only when one of those fields changes:
   happened to each: `changed`; `added`, for one not listed before (`previous`
   is null); or `removed`, for one no longer listed (`current` and `snapshot`
   are null, `previous` is what it was). A command that lists only the newest
-  few drops old items as new ones come, and each is a `removed` event: filter
-  them out with `change` (`not_eq` `removed`), or list everything. An object is
-  always `changed`.
+  few drops old items as new ones come, and each is a `removed` event. Set
+  `"emit_removed": false` for such a list: one that goes off it is no event, and
+  stays known, so it is no `added` one if it comes back. Leave it on where
+  leaving the list means something (an open pull request that was closed), and
+  let a listener filter on `change` (`not_eq` `removed`). An object is always
+  `changed`.
+- **A `removed` event has only `previous`.** A filter on `current.<field>` or
+  `snapshot.<path>` therefore passes on additions and changes and never a
+  removal. To let a listener pick removals too, watch the field it would pick by
+  (`diff_fields`) and name `previous.<field>` in `filter_fields`.
+- **A map of items.** Where `items_path` holds an object whose values are the
+  items (`{"Peer": {"<key>": {...}}}`), `items_key_field` names the field each
+  is given its key as (`"items_key_field": "peer_key"`). An item that has a field
+  of that name already fails the poll.
 - **Choose fields that hold still.** A countdown, a position or a timestamp
   is a change at every poll.
 - **Filters** read that payload: `change`, `changed_fields` (with `contains`),
@@ -2789,9 +2939,6 @@ keeps one session of its own, which ends as soon as a thread opens one, so a
 server that allows a single session at a time stays the threads'. A
 `remote_mcp` server's runs in the hub, under the profile's own sign-in, renewed
 as a thread's is.
-
-Not with `retention`, yet: what a trigger keeps between polls is not purged by
-it, so a manifest that has both is refused.
 
 A hub offers this by the product feature `integration_mcp_triggers`, which no hub
 does yet unless told to by name (`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
@@ -3482,7 +3629,7 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   foreignObject, event handler, link (`href`), `url(` or `javascript:`. The machine
   sends its text with the manifest; the hub checks it again and keeps it
   with what it added (an icon changed later shows once the plugin is
-  removed and added again). Screens draw only its plain shapes (paths,
+  updated, or removed and added again). Screens draw only its plain shapes (paths,
   circles, rectangles, lines, polygons and groups), painted `none`,
   `currentColor` (the text's colour, so a black mark reads in Dark and
   Light alike) or the brand's own colours as hex (`#F38020`) or numeric
@@ -3551,7 +3698,49 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   (`standard` where it names none), so access can be given at once.
 - **The hub keeps what passed.** The text checked when it was added is
   what every run is planned from: an edit to the file afterwards changes
-  nothing. To use an edited file, remove the plugin and add it again.
+  nothing until the plugin is updated, or removed and added again.
+- **Updating it in place** (`integration.plugin_update`, with the
+  `plugin`'s id and the `manifest_sha256` its check answered) puts an
+  approved plugin's edited file in force and keeps its connection,
+  profiles, access, Allow once grants and secrets. The owner's alone, from
+  a paired device as an approval is; no agent has a tool for it, and
+  Settings has no button for it yet.
+  - **What was seen is what is used.** `integration.plugin_check` of an
+    approved plugin's own file answers `update` too: the hash in force
+    (`installed_sha256`), what the file changes of it (`changes`), and why
+    it would be refused, if it would (`refused`, never said to an agent).
+    The update reads the file once more, from the machine and path it was
+    added from alone, and keeps the very text it hashed: a hash that is not
+    the one given, a link that leads to another folder, or another id is
+    refused. As with an approval, the package's own scripts are pinned by
+    their folder, not by hash.
+  - **What changed**, in the check and in the update's answer, is a list of
+    `{ what, added, removed }`: `program` (with its fixed arguments),
+    `server`, `network`, `other_machines`, `helpers`, `files`, `levels`,
+    `level_commands`, `blocked` (a line removed is allowed from now on),
+    `triggers`, `install`, `variables`, `more_variables`,
+    `secret_variables`, `setup` and `sign_ins`; anything else is named by
+    its place alone, under `other` (`agent_hints.safety_notes`).
+  - **Held to a new plugin's checks**, and refused where what is kept would
+    no longer mean what it did: how it runs (`runtime.mode`); and for the
+    profiles it has, the way in each uses (its flow, OAuth client,
+    addresses and scopes), a secret's name, variable or kind, a field's
+    type, variable or the value it is left to, a hosted server's address,
+    and how profiles are kept apart (`isolation`, their folders' variables
+    and paths). The refusal names each. Remove the plugin, then add it
+    again. One in test, or that no longer passes its checks, is not
+    updated either.
+  - **Levels are never raised.** One no longer offered holds every
+    profile, access and grant above it down to the most offered below it,
+    as a built-in's new release does, and offering it again gives it back
+    to nobody.
+  - **At once, or not at all.** If the hub cannot keep it or the record
+    does not take it, the old one stays in force. Updated, its MCP
+    servers' sessions end and open again from the new manifest, and
+    routines and subscriptions on its triggers run as it says now; one
+    whose trigger is gone waits, or ends, and says why. A new pinned
+    version (`install`) is not installed by the update: run its install
+    (`integration.install`) again on its machine.
 - **Approving it.** The plugin's page has the same **Technical details**,
   read from the hub's kept copy, and so has **Approve**'s confirm, under
   what decides it in plain words: the plugin's kind, where it runs, the

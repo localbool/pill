@@ -25,6 +25,7 @@
     "boarding"
   ],
   "setup_url": "https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token",
+  "setup_label": "Flighty token guide",
   "setup_note": "Needs Flighty signed in on your Mac or iPhone.",
   "category": "everyday_personal",
   "subcategory": "health_rides",

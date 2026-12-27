@@ -368,6 +368,21 @@ fn version_at_least(version: &str, minimum: &[u64]) -> bool {
 /// `name` in `near` first, then on the engine's PATH, then on the login
 /// shell's PATH (an app launched from the Dock has a minimal PATH).
 fn find_program(name: &str, near: &[PathBuf]) -> Option<PathBuf> {
+    let paths = [
+        std::env::var_os("PATH"),
+        zeron_harness::shell_env::login_shell_path().map(|p| p.to_os_string()),
+    ];
+    find_program_in(name, near, paths.into_iter().flatten())
+}
+
+/// [`find_program`], given each `PATH` to look on. Of theirs only absolute
+/// folders: an empty or relative entry would be looked up from the engine's
+/// own folder, where a workspace may have planted the program.
+fn find_program_in(
+    name: &str,
+    near: &[PathBuf],
+    paths: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         ["cmd", "exe", "ps1"]
             .iter()
@@ -378,14 +393,8 @@ fn find_program(name: &str, near: &[PathBuf]) -> Option<PathBuf> {
         vec![name.to_string()]
     };
     let mut dirs: Vec<PathBuf> = near.to_vec();
-    for path in [
-        std::env::var_os("PATH"),
-        zeron_harness::shell_env::login_shell_path().map(|p| p.to_os_string()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        dirs.extend(std::env::split_paths(&path));
+    for path in paths {
+        dirs.extend(std::env::split_paths(&path).filter(|dir| dir.is_absolute()));
     }
     dirs.iter()
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
@@ -397,6 +406,28 @@ mod tests {
     use super::*;
 
     const CLAUDE: &str = "@anthropic-ai/claude-code";
+
+    /// The package manager an update runs is never one that only a relative
+    /// `PATH` entry leads to, the engine's or the login shell's.
+    #[test]
+    fn a_package_manager_is_never_taken_from_a_relative_path_entry() {
+        let planted = super::super::path_tests::Planted::new("npm");
+        let good = tempfile::tempdir().unwrap();
+        let name = planted.program.as_str();
+        std::fs::write(good.path().join(name), "").unwrap();
+        let expected = Some(good.path().join(name));
+        let relative = planted.path(None);
+        let both = planted.path(Some(good.path()));
+        let find = |paths: &[&std::ffi::OsString]| {
+            find_program_in(name, &[], paths.iter().map(|path| (*path).clone()))
+        };
+        assert_eq!(find(&[&relative, &relative]), None);
+        assert_eq!(find(&[&both]), expected);
+        assert_eq!(find(&[&relative, &both]), expected);
+        // The folders it is told to look near are the caller's own.
+        let near = [good.path().to_path_buf()];
+        assert_eq!(find_program_in(name, &near, [relative]), expected);
+    }
 
     #[cfg(unix)]
     #[test]

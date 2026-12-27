@@ -102,7 +102,7 @@ One poll, on the read-only list. No webhook.
 - `az resource list` asks for `createdTime,changedTime,provisioningState` itself (`command_modules/resource/custom.py` `list_resources`, 2.94.1). Read from source, not run against a subscription.
 - `--resource-group` is optional and goes with its flag when it is not set. A subscription with over 1,000 resources needs it.
 - **A change of settings alone is not seen**: only `provisioningState` is watched. `changedTime` is in `snapshot`.
-- No trigger reads `monitor activity-log list`: an entry can hold a request's body, secrets included.
+- No trigger reads `monitor activity-log list`: an entry can hold a request's body, secrets included. `alerts.fired` was looked at again on 2026-12-27, now that a trigger can name the only fields it reads, and stays held: the command is not on the Read-only list, for the same reason, and Microsoft describes the log's Alert category as activations of classic alerts (https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log-schema). It waits for a Read-only command that lists fired alerts.
 - The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
 
 ## Agent safety

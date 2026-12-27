@@ -709,7 +709,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht').textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
 
     step("sent with each paste in place of its chip, a blank line apart; the pastes go with the send");
-    // The editor's close gives the focus back to the words on the next frame (`closePaste`): Enter waits for it there.
+    // The editor's close gives the focus back to the words (`closePaste`): Enter waits for it there.
     await app.until(`document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the focus back in the words"));
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.includes('EDITED LAST LINE'))`, 15_000).catch((e) => fail(e, "the send"));
@@ -937,6 +937,16 @@ test("in the app: the snippets' modal: a card says a snippet's words, the filter
     await app.until(has(".snp-row"));
     await app.run(`(document.querySelectorAll('.snp-sheet .snp-ins')[2].click(), true)`);
     await app.until(`!document.querySelector('.snp-sheet') && ${value} === 'Then: Words of 3'`);
+
+    step("the draft put in anew while they are open, so no caret is known: the one chosen goes in at its end");
+    await open(null, "Then: ");
+    await app.run(`(document.querySelector('#msg').__api.load('Kept elsewhere:'), true)`);
+    // Slow frames: the words have the focus back, the browser's caret with it, well before the snippet goes in.
+    await app.run(`(window.__raf = window.requestAnimationFrame, window.requestAnimationFrame = (fn) => window.__raf(() => setTimeout(() => fn(performance.now()), 60)), true)`);
+    await app.run(`(document.querySelectorAll('.snp-sheet .snp-ins')[2].click(), true)`);
+    await app.until(`!document.querySelector('.snp-sheet') && ${value}.includes('Words of 3')`);
+    await app.run(`(window.requestAnimationFrame = window.__raf, true)`);
+    assert.equal(await app.run(value), "Kept elsewhere: Words of 3");
 
     step("a card never says its title twice, however its first line is written; one line is not counted");
     await open([
@@ -2068,6 +2078,221 @@ test("a held draft's dictated mark: with it across threads and a refused send, n
       assert.equal(await app.run(pill), false, "still off");
       await clean(T, "unmarked");
     }
+  } finally {
+    await app.close();
+  }
+});
+
+// Each way a paste's chip goes or its editor closes, then Ctrl+Z at once, with an Undo of something else up ("Pinned"):
+// the press is the words', never that toast's, and the page's body never has the focus between (#61721). Each is pressed
+// by a mouse and by a script in turn, the chord sent without waiting on what the page made of the press.
+// PILL_UNDO_ROUNDS: how many times each is run (a stress run asks for more).
+test("Ctrl+Z at once after a paste's editor closes, its toast's Undo or a chip's x: the words', never another toast's", { timeout: 1_800_000 }, async (t) => {
+  const ROUNDS = Math.max(1, Number(process.env.PILL_UNDO_ROUNDS) || 2);
+  const app = await appOn(t, OFFERED, { hover: true });
+  const PASTED = Array.from({ length: 45 }, (_, i) => `row ${i}: the scheduler kept the lease`).join("\n");
+  const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
+  const label = `${chip}?.querySelector('.icht')?.textContent`;
+  const editor = `document.querySelector('.pm-sheet .pm-t')`;
+  const state = `({ value: ${value}.slice(0, 80), chip: !!${chip}, stolen: window.__stolen, body: window.__body, keyAt: window.__keyAt, active: document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName, sheet: !!document.querySelector('.u-sheet'), toasts: [...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-t')].map((e) => e.textContent) })`;
+  const until = (what, expr, ms = 5_000) =>
+    app.until(expr, ms).catch(async (e) => {
+      throw new Error(`${what}: ${e.message}: ${J(await app.run(state))}`);
+    });
+  const X = `${chip}.querySelector('.icx')`;
+  const inEditor = (part) => `document.querySelector('.pm-sheet .${part}')`;
+  const toastUndo = (words) => `[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].find((e) => e.querySelector('.u-toast-t')?.textContent === ${J(words)})?.querySelector('.u-toast-a')`;
+  /**
+   * The press of `el`: by a mouse where it stands, sent and not waited on (a key sent next comes after it, both in the
+   * page's one queue of input); or by a script, run before anything else is sent (a script and a key are in no order).
+   */
+  const press = async (el, mouse) => {
+    if (!mouse) {
+      await app.run(`(${el}.click(), true)`);
+      return [];
+    }
+    const at = await app.until(`(() => { const e = ${el}; if (!e || e.closest('.u-toast-item')?.getAnimations({ subtree: true }).length) return false; const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; return r.width && e.contains(document.elementFromPoint(x, y)) ? { x, y } : false; })()`, 5_000);
+    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+    return ["mousePressed", "mouseReleased"].map((type) => app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 }));
+  };
+  const keys = (list) => list.map(([type, key, code, vk, modifiers]) => app.send("Input.dispatchKeyEvent", { type, key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }));
+  /** Ctrl+Z as a keyboard gives it: Ctrl goes down first. */
+  const chord = () => keys([["rawKeyDown", "Control", "ControlLeft", 17, 2], ["rawKeyDown", "z", "KeyZ", 90, 2], ["keyUp", "z", "KeyZ", 90, 2], ["keyUp", "Control", "ControlLeft", 17, 0]]);
+  const escape = () => keys([["rawKeyDown", "Escape", "Escape", 27, 0], ["keyUp", "Escape", "Escape", 27, 0]]);
+  const open = async (mouse) => {
+    await Promise.all(await press(`${chip}.querySelector('.icht')`, mouse));
+    await until("the paste's editor", `!!${editor} && document.activeElement === ${editor}`);
+  };
+  /** The chip's x, then Ctrl+Z. */
+  const offAndUndo = async (mouse) => Promise.all([...(await press(X, mouse)), ...chord()]);
+  const closed = () => until("the editor closed", `!document.querySelector('.u-sheet')`);
+  const back = `!!${chip} && ${value} === window.__words`;
+  // Each: what is done, and what the words read once Ctrl+Z had its say.
+  const CASES = {
+    "Remove": async (mouse) => (await open(mouse), await Promise.all([...(await press(inEditor("pm-rm"), mouse)), ...chord()]), back),
+    "Expand inline": async (mouse) => (await open(mouse), await Promise.all([...(await press(inEditor("pm-inl"), mouse)), ...chord()]), back),
+    "Cancel": async (mouse) => (await open(mouse), await Promise.all([...(await press(inEditor("pm-no"), mouse)), ...chord()]), `!${chip}`),
+    "Cancel, its x": async (mouse) => (await open(mouse), await Promise.all(await press(inEditor("pm-no"), mouse)), await closed(), await offAndUndo(mouse), back),
+    "Escape, its x": async (mouse) => (await open(mouse), await Promise.all(escape()), await closed(), await offAndUndo(mouse), back),
+    "Save, its x": async (mouse) => {
+      await open(mouse);
+      await app.send("Input.insertText", { text: "first line\n" });
+      await Promise.all(await press(inEditor("pm-save"), mouse));
+      await until("saved", `${label} === 'Text 46 lines'`);
+      await offAndUndo(mouse);
+      return `${label} === 'Text 46 lines' && ${value} === window.__words`;
+    },
+    "Paste removed, Undo, its x": async (mouse) => {
+      await open(mouse);
+      await Promise.all(await press(inEditor("pm-rm"), mouse));
+      await until("removed", `!${chip} && !!${toastUndo("Paste removed")}`);
+      await Promise.all(await press(toastUndo("Paste removed"), mouse));
+      await until("back by the toast", back);
+      await offAndUndo(mouse);
+      return back;
+    },
+    "Paste expanded, Undo, its x": async (mouse) => {
+      await open(mouse);
+      await Promise.all(await press(inEditor("pm-inl"), mouse));
+      await until("expanded", `!${chip} && !!${toastUndo("Paste expanded")}`);
+      await Promise.all(await press(toastUndo("Paste expanded"), mouse));
+      await until("back by the toast", back);
+      await offAndUndo(mouse);
+      return back;
+    },
+    "its x, nothing focused": async (mouse) => {
+      await app.run(`(window.__watch = false, document.activeElement.blur(), true)`);
+      await until("nothing focused", `document.activeElement === document.body`);
+      await offAndUndo(mouse);
+      return back;
+    },
+    // A sheet that names no return: the focus goes back to the words that opened it (`refocus`).
+    "the snippets, Escape": async () => {
+      await app.send("Input.insertText", { text: " /manage" });
+      await until("Manage snippets", `(${titles})[0] === 'Manage snippets'`);
+      await key(app, "Enter");
+      await until("the snippets", `!!document.querySelector('.snp-sheet') && !!document.activeElement.closest('.snp-sheet')`);
+      await Promise.all([...escape(), ...chord()]);
+      await closed();
+      return `true`;
+    },
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    await ownThread(app, "Whose undo is it");
+    await app.run(`(() => {
+      window.__stolen = 0; window.__body = 0; window.__keyAt = [];
+      const lost = () => { if (window.__watch && document.activeElement === document.body) window.__body++; };
+      const from = (e) => { if (e.type === 'click' ? e.target.closest?.('.pm-sheet button, .icx, .u-toast-a') : e.key === 'Escape') { window.__watch = true; setTimeout(lost, 0); } };
+      window.addEventListener('click', from);
+      window.addEventListener('keydown', from);
+      window.addEventListener('keydown', (e) => { if (e.key === 'z') window.__keyAt.push(document.activeElement === document.body ? 'body' : document.activeElement.id || document.activeElement.className); }, true);
+      const frame = () => (lost(), requestAnimationFrame(frame));
+      requestAnimationFrame(frame);
+      return true;
+    })()`);
+    const tally = {};
+    for (let i = 0; i < ROUNDS; i++) {
+      for (const [name, run] of Object.entries(CASES)) {
+        const mouse = i % 2 === 0;
+        const mine = (tally[name] ??= { runs: 0, stolen: 0, lost: 0, body: 0, said: [] });
+        await app.run(`(window.__watch = false, [...document.querySelectorAll('.u-toast-item:not([data-leaving])')].filter((e) => e.dataset.toast !== 'pinned').forEach((e) => e.querySelector('.u-toast-x').click()), true)`);
+        await app.run(`(window.__stolen = 0, __pill.toast({ id: 'pinned', text: 'Pinned', duration: 600000, actions: [{ label: 'Undo', undo: true, run: () => { window.__stolen++; } }] }), true)`);
+        await until("nothing over the thread", `!document.querySelector('.u-sheet') && !!document.querySelector('.u-toast-item[data-toast="pinned"]:not([data-leaving], [data-entering])')`);
+        await typed(app, "See ");
+        await app.run(paste(PASTED));
+        await until("the chip", `${label} === 'Text 45 lines'`);
+        await app.run(`(window.__words = ${value}, window.__body = 0, window.__keyAt = [], true)`);
+        let failed = "";
+        const kept = await run(mouse).then((want) => app.until(want, 2_000)).then(() => true, (e) => ((failed = String(e.message).slice(0, 300)), false));
+        const focused = await app.until(`document.activeElement === document.querySelector('#msg')`, 2_000).then(() => true, () => false);
+        const s = await app.run(state);
+        mine.runs++;
+        if (s.stolen) mine.stolen++;
+        if (!kept) mine.lost++;
+        if (s.body || s.keyAt.includes("body") || !focused) mine.body++;
+        if ((s.stolen || !kept || s.body || s.keyAt.includes("body") || !focused) && mine.said.length < 2) mine.said.push({ mouse, ...s, failed });
+      }
+    }
+    const all = Object.values(tally);
+    const sum = (k) => all.reduce((n, c) => n + c[k], 0);
+    console.log(`UNDO ${J({ runs: sum("runs"), stolen: sum("stolen"), lost: sum("lost"), body: sum("body") })}`);
+    for (const [name, c] of Object.entries(tally)) console.log(`UNDO ${name}: ${J(c)}`);
+    assert.deepEqual({ stolen: sum("stolen"), lost: sum("lost"), body: sum("body") }, { stolen: 0, lost: 0, body: 0 }, J(tally));
+  } finally {
+    await app.close();
+  }
+});
+
+// A phone's composer folds to one line once nothing is in it and nobody writes there (`rests`, Composer.tsx). A draft's one
+// paste taken out empties it in the moment its editor gives the focus back: given it (a narrow window with a mouse), it is
+// open before a frame is drawn; not given it (a finger, whose keyboard would come up), it folds, and Undo opens it again.
+test("on a phone, a draft's one paste taken out in its editor: the words given the focus back stay open, else they fold", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED, { width: 390, height: 844, hover: true });
+  const chip = `document.querySelector('.th .rte .ich[data-type="paste"]')`;
+  const M = `document.querySelector('#msg')`;
+  const rest = `!!document.querySelector('form.comp.comp-rest')`;
+  const focused = `document.activeElement === ${M}`;
+  const PASTED = Array.from({ length: 45 }, (_, i) => `row ${i}: the scheduler kept the lease`).join("\n");
+  const state = `({ rest: ${rest}, focused: ${focused}, chip: !!${chip}, value: ${value}.slice(0, 60), frames: window.__frames })`;
+  const until = (what, expr, ms = 10_000) =>
+    app.until(expr, ms).catch(async (e) => {
+      throw new Error(`${what}: ${e.message}: ${J(await app.run(state))}`);
+    });
+  const at = (sel) => app.until(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; return r.width && e.contains(document.elementFromPoint(x, y)) ? { x, y } : false; })()`, 10_000);
+  /** Each frame from here on: folded or not, the focus in the words or not. */
+  const watch = `(() => { window.__frames = []; const f = window.__frames; let n = 40; const go = () => { f.push([${rest}, ${focused}]); if (--n) requestAnimationFrame(go); }; window.addEventListener('click', () => requestAnimationFrame(go), { capture: true, once: true }); return true; })()`;
+  const tap = async (sel) => {
+    const q = await at(sel);
+    await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [q] });
+    await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  /** The editor opened from the chip, by `press`: one opened by a key gives the focus back under a finger too. */
+  const opened = async (press) => {
+    await typed(app, "");
+    await app.run(paste(PASTED));
+    await until("the chip", `!!${chip}`);
+    await press('.th .rte .ich[data-type="paste"] .icht');
+    await until("its editor", `!!document.querySelector('.pm-sheet .pm-rm')`);
+    // Longer than the composer waits before it is at rest.
+    await pause(600);
+    assert.equal(await app.run(rest), false, "a draft keeps it open");
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    // In a project, which picks the model: one outside it whose model is not known yet never folds.
+    await ownThread(app, "Folds on a phone", app.world.projects[0]);
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    await until("at rest to begin with", rest);
+
+    step("with a mouse: open, the words focused, in every frame drawn; Ctrl+Z at once is theirs");
+    const click = async (sel) => {
+      const p = await at(sel);
+      for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 });
+    };
+    await opened(click);
+    await app.run(watch);
+    await click(".pm-sheet .pm-rm");
+    await until("taken out", `!${chip} && !document.querySelector('.pm-sheet')`);
+    await until("watched", `window.__frames.length === 40`);
+    assert.deepEqual(await app.run(`window.__frames.filter(([folded, on]) => folded || !on)`), [], "never folded, nor the focus lost");
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
+    await until("the chip back", `!!${chip}`);
+
+    step("with a finger: folded, never focused; the toast's Undo opens it, the words not focused either");
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] });
+    await until("a finger", `matchMedia('(pointer: coarse)').matches && !matchMedia('(any-hover: hover)').matches`);
+    await opened(tap);
+    await app.run(`(window.__took = 0, document.addEventListener('focusin', (e) => { if (e.target === ${M}) window.__took++; }, true), true)`);
+    await tap(".pm-sheet .pm-rm");
+    await until("folded", `!${chip} && ${rest}`);
+    await pause(900);
+    assert.deepEqual(await app.run(`[${rest}, ${focused}, window.__took]`), [true, false, 0]);
+    await tap(".u-toast-item:not([data-leaving]) .u-toast-a");
+    await until("the chip back, open", `!!${chip} && !(${rest})`);
+    await pause(900);
+    assert.deepEqual(await app.run(`[${rest}, ${focused}, window.__took]`), [false, false, 0]);
   } finally {
     await app.close();
   }

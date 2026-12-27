@@ -15,7 +15,8 @@ const NOT_LOADED: readonly RegExp[] = [
   // for module script '…'.`).
   /^Importing a module script failed\b/,
   /^'[^']*' is not a valid JavaScript MIME type\b/,
-  /^Load failed$/,
+  // … and one a redirect took to another origin that does not allow it.
+  /^Cross-origin script load denied\b/,
   // Firefox: all of them.
   /^error loading dynamically imported module\b/,
   // A bundler's own loader.

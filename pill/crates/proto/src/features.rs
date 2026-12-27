@@ -196,6 +196,13 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers without it too: Telegram's one way in from before
     // (`pill-hub`'s `integrations::before_in_app_login`).
     stable("telegram_in_app_login", "Telegram in-app QR and phone sign-in"),
+    // The hub answers `integration.profile_import` whatever is said here; one
+    // from before does not know it, so the app offers it only where said.
+    redpill("integration_profile_import", "An integration set up in one click from another one's connected profile"),
+    // As the hosting CLIs: unsaid, the hub neither lists, suggests nor connects
+    // Calendar & Contacts, and the app does not draw it (`pill-hub`'s
+    // `integrations::STAGED_BUILT_IN_INTEGRATIONS`).
+    redpill("integration_vdirsyncer", "Calendar & Contacts, signed in to iCloud, Fastmail, Nextcloud, Google or any CalDAV server"),
     // Its agents' tools wait for it too: a hub that does not say it refuses
     // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
@@ -505,6 +512,17 @@ mod tests {
         assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1-redpill.49", Some("-integration_dev_clis_native_login")));
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some("integration_dev_clis_native_login")), "{public}");
+        }
+    }
+
+    /// Calendar & Contacts, until real accounts have signed in to it on
+    /// Redpill: said on its own, whatever is said of the hosting CLIs.
+    #[test]
+    fn calendar_and_contacts_is_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:integration_vdirsyncer");
+        assert!(offers("0.1.1-redpill.49", None) && offers("0.1.1-redpill.49", Some("-integration_dev_clis_native_login")) && !offers("0.1.1-redpill.49", Some("-integration_vdirsyncer")));
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && !offers(public, Some("integration_dev_clis_native_login")) && offers(public, Some("integration_vdirsyncer")), "{public}");
         }
     }
 

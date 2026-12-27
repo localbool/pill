@@ -6,7 +6,11 @@
 // The built `dist/` in a real browser, served as a static host serves it (the app's page for a file it has not got), with
 // no hub: the sign-in page. Every script chunk the app can import, found from what each names, is imported there.
 //
-// And there a chunk that throws reloads nothing, while one that is gone still does, each by the engine's own error.
+// And there a chunk that throws reloads nothing and is said in the console, while one that is gone still reloads, each by
+// the engine's own error.
+//
+// And Mermaid draws every kind of diagram in the app's sandboxed frame with that frame's prototype frozen too, as
+// Windows' WebView2 has it (it runs the freeze in every frame, not the page's alone).
 //
 //   CHROME=$(sh pill/client/sync/bench/chrome.sh) node --test test/freeze-prototype-chunks.test.mjs
 //   PLAYWRIGHT_DIR=<folder with node_modules/playwright> BROWSER=webkit node --test test/freeze-prototype-chunks.test.mjs
@@ -18,17 +22,18 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchBrowser } from "./playwright-launch.mjs";
+import { load } from "./ts.mjs";
 
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 const ASSETS = join(DIST, "assets");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ttf": "font/ttf", ".png": "image/png" };
 
 /**
- * The chunks the page can import, the entry's own first: those each names as an import (`"./x.js"`, or `assets/x.js` in
- * Vite's preload list), from `index.html` on. The rest of the scripts are workers' (a realm of their own, which nothing
- * freezes) and the frames'.
+ * The chunks the page can import, the entry's own first: those `index.html` names (`assets/x.js`), then those each names
+ * in an import, static or dynamic (`from "./x.js"`, `import("./x.js")`; Vite's preload list is not read). The rest of the
+ * scripts are workers' (a realm of their own, which nothing freezes) and the frames'.
  */
 function chunks() {
   const all = new Set(readdirSync(ASSETS).filter((f) => f.endsWith(".js")));
@@ -122,10 +127,15 @@ test("a chunk that throws as it is evaluated reloads nothing; one that is gone r
   own.set("/assets/names.js", "nope;");
   own.set("/assets/a-page.js", "<!doctype html><p>the app</p>");
   const { page } = await frozenApp();
+  const logged = [];
+  page.on("console", (m) => m.type() === "error" && logged.push(m.text()));
   await page.evaluate(() => (window.__same = true));
   for (const path of ["/assets/throws.js", "/assets/names.js"]) {
+    logged.length = 0;
     const got = await preloadFails(page, path);
     t.diagnostic(got.said);
+    assert.equal(logged.length, 1, `said once in the console: ${logged.join(" | ")}`);
+    assert.ok(logged[0].includes(got.said.replace(/^\w+: /, "")), logged[0]);
     assert.deepEqual({ taken: got.taken, noted: got.noted }, { taken: false, noted: false }, got.said);
   }
   await new Promise((r) => setTimeout(r, 1_500));
@@ -145,4 +155,117 @@ test("a chunk that throws as it is evaluated reloads nothing; one that is gone r
     assert.equal(await page.evaluate(() => window.__same), undefined, `${path}: the page loaded again`);
     await page.close();
   }
+});
+
+/**
+ * A diagram of every kind Mermaid draws, and some whose own words are names the prototype holds. Not a flowchart, sequence,
+ * class or state diagram with a node of such a name (`constructor --> B`): Mermaid keeps those on plain objects by their
+ * names, so where the prototype is frozen it cannot draw one, and the page shows its source.
+ */
+const DIAGRAMS = {
+  flowchart: "flowchart TD\n  A[Start] --> B{Ready?}\n  B -- yes --> C((Ship))\n  B -. no .-> D[Wait]\n  classDef hot fill:#f96\n  class C hot",
+  elk: "---\nconfig:\n  layout: elk\n---\nflowchart TD\n  A --> B\n  B --> C",
+  sequence: "sequenceDiagram\n  Alice->>+Bob: Hello<br>there\n  Bob-->>-Alice: Hi\n  Note right of Bob: Thinks",
+  state: "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving : push\n  Moving --> [*]",
+  class: "classDiagram\n  class Animal {\n    <<interface>>\n    +String name\n    +toString() String\n  }\n  Animal <|-- Duck",
+  er: "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains",
+  gantt: "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  todayMarker off\n  section A\n  One :a1, 2026-01-01, 30d\n  Two :after a1, 20d",
+  pie: 'pie title Pets\n  "Dogs" : 386\n  "Cats" : 85',
+  journey: "journey\n  title Day\n  section Work\n    Make tea: 5: Me\n    Work: 1: Me, Cat",
+  gitGraph: 'gitGraph\n  commit id: "a"\n  branch next\n  commit id: "b"\n  checkout main\n  merge next id: "c"',
+  mindmap: "mindmap\n  root((Pill))\n    One\n      Two\n    Three",
+  timeline: "timeline\n  title Years\n  2025 : One\n  2026 : Two : Three",
+  quadrant: "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Few --> Many\n  A: [0.3, 0.6]",
+  xychart: "xychart-beta\n  x-axis [a, b, c]\n  y-axis 0 --> 10\n  bar [1, 5, 9]\n  line [2, 4, 8]",
+  sankey: "sankey-beta\n\nA,B,10\nA,C,5\nB,D,4",
+  block: "block-beta\n  columns 2\n  a b\n  c d",
+  packet: 'packet-beta\n  0-15: "Source"\n  16-31: "Destination"',
+  kanban: "kanban\n  Todo\n    [Write it]\n  Done\n    [Read it]",
+  architecture: "architecture-beta\n  group api(cloud)[API]\n  service db(database)[DB] in api\n  service web(server)[Web] in api\n  db:L -- R:web",
+  requirement: "requirementDiagram\n  requirement r {\n    id: 1\n    text: it draws\n    risk: high\n    verifymethod: test\n  }\n  element e {\n    type: page\n  }\n  e - satisfies -> r",
+  c4: 'C4Context\n  title Pill\n  Person(a, "Member")\n  System(b, "Hub")\n  Rel(a, b, "Uses")',
+  radar: 'radar-beta\n  axis a["A"], b["B"], c["C"]\n  curve x["X"]{1, 2, 3}',
+  treemap: 'treemap-beta\n  "One"\n    "a": 3\n    "b": 5',
+  heldEr: "erDiagram\n  constructor ||--o{ valueOf : toString",
+  heldMindmap: "mindmap\n  root((constructor))\n    toString\n    valueOf",
+};
+
+/** Mermaid as the built app hands it to its frame: the text its own chunk holds. */
+async function builtMermaid() {
+  const name = readdirSync(ASSETS).find((f) => /^mermaidScript-.+\.js$/.test(f));
+  assert.ok(name, "Mermaid's chunk in dist/");
+  return (await import(pathToFileURL(join(ASSETS, name)))).default;
+}
+
+/**
+ * Each diagram drawn by `script` as the app draws it: its page (`diagramFrame.ts`) handed to the built host page
+ * (`sandbox/frame.html`) in a frame with `sandbox="allow-scripts"`, over the port it hands back. Every document's
+ * `Object.prototype` is `frozen` before its first script, or none's; `Math.random` counts from the same place each time.
+ */
+async function drawAll(script, frozen) {
+  const { framePage, frameToken } = await load("wiki/diagramFrame");
+  const token = frameToken();
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e.stack || e)));
+  await page.addInitScript((freeze) => {
+    let n = 1;
+    Math.random = () => (n = (n * 16807) % 2147483647) / 2147483647;
+    if (freeze) Object.freeze(Object.prototype);
+  }, frozen);
+  await page.goto(`${origin}/`);
+  await page.waitForFunction(() => !!document.querySelector(".gate"), null, { timeout: 30_000 });
+  const ready = await page.evaluate(
+    ({ html, token }) =>
+      new Promise((done) => {
+        const frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:1200px;height:800px;border:0;visibility:hidden";
+        window.addEventListener("message", (e) => {
+          if (e.source !== frame.contentWindow) return;
+          if (e.data.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel: token, html }, "*");
+          if (e.data.t !== "ready") return;
+          window.__port = e.ports[0];
+          done(e.data.ok);
+        });
+        frame.src = `/sandbox/frame.html#${token}`;
+        document.body.append(frame);
+      }),
+    { html: framePage(script, token, frameToken()), token },
+  );
+  const frame = page.frames().find((f) => f !== page.mainFrame());
+  assert.equal(await frame.evaluate(() => Object.isFrozen(Object.prototype)), frozen, "the frame's own prototype");
+  const drawn = {};
+  for (const [id, source] of ready ? Object.entries(DIAGRAMS) : []) {
+    drawn[id] = await page.evaluate(
+      ({ token, id, source }) =>
+        new Promise((done) => {
+          const late = setTimeout(() => done({ ok: false, why: "no answer in 30 s" }), 30_000);
+          window.__port.onmessage = (e) => (clearTimeout(late), done({ ok: e.data.ok, why: e.data.why, svg: e.data.svg }));
+          window.__port.postMessage({ token, t: "draw", id, source, config: { startOnLoad: false, securityLevel: "strict", theme: "base", htmlLabels: false, flowchart: { htmlLabels: false }, deterministicIds: true, handDrawnSeed: 1, suppressErrorRendering: true } });
+        }),
+      { token, id: `d-${id}`, source },
+    );
+  }
+  await page.close();
+  return { ready, drawn, errors };
+}
+
+test("Mermaid draws every kind of diagram in a frame whose Object.prototype is frozen, the same as its own bundle does without", { timeout: 300_000 }, async () => {
+  const own = readFileSync(join(DIST, "../node_modules/mermaid/dist/mermaid.min.js"), "utf8");
+  const broken = await drawAll(own, true);
+  assert.equal(broken.ready, false, "the bundle as published does not load there: once it does, the build need not change it");
+  const plain = await drawAll(own, false);
+  const frozen = await drawAll(await builtMermaid(), true);
+  assert.deepEqual([plain.ready, plain.errors, frozen.ready, frozen.errors], [true, [], true, []]);
+  // An icon's ids hold the time it was drawn at.
+  const picture = (svg) => svg.replace(/IconifyId[0-9a-f]+/g, "IconifyId");
+  // Every one that is not, at once.
+  const wrong = Object.keys(DIAGRAMS).flatMap((id) => {
+    const [was, is] = [plain.drawn[id], frozen.drawn[id]];
+    if (!was.ok) return `${id}: not drawn even where nothing is frozen: ${was.why}`;
+    if (!is.ok) return `${id}: not drawn: ${is.why}`;
+    return picture(is.svg) === picture(was.svg) ? [] : `${id}: another picture (${was.svg.length} and ${is.svg.length} characters)`;
+  });
+  assert.deepEqual(wrong, []);
 });

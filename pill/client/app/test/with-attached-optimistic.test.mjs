@@ -182,7 +182,7 @@ test("Composer: a new discussion carrying parts opens at once only where words a
   assert.match(composer, /const named = Object\.keys\(createdOn\(choice\(\), picked\(\), inProject\(\)\)\)\.length > 0;\n\s+const atOnce = !!\(props\.project \|\| named \|\| hub\.setup\(\)\.ready === true\);/);
   // Drawn with what it carries, then sent right behind thread.create, before the composer clears and the thread opens.
   // Sent, then drawn in the same beat knowing the command's id (residual B: its queued row is known by it), then opened.
-  const sentAt = branch.indexOf('const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline));');
+  const sentAt = branch.indexOf('const sent = p.send("thread.send_attached", { ...sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline), ...sentIn });');
   const drawnAt = branch.indexOf("const shown = sentCarrying(id, body, previewAttached(body, x.notes, x.refs, !!project), tagged as unknown as Row[], sent.id);");
   const openAt = branch.indexOf("go_();");
   assert.ok(sentAt > 0 && drawnAt > sentAt && openAt > drawnAt, "sent, drawn, then opened");
@@ -223,7 +223,7 @@ test("Composer: every explicit refusal rolls back to the draft, whole, and a thr
   assert.equal(composer.match(/p\.send\("thread\.remove"/g)?.length, 1, "removed nowhere else");
   // Send while uploading (d021788): its refused first message takes the same guard, named by its command; only a thread
   // that went has the lane start a fresh one.
-  assert.match(composer, /const sent = p\.send\("thread\.send_attached", sendArgs\(id, body, x\.notes, x\.refs, false, tagged, inline\)\);\n\s+heldUntilAnswered\(sent, gone\);\n\s+const s = await sent\.answer\.catch\(\(\) => null\);/);
+  assert.match(composer, /const sent = p\.send\("thread\.send_attached", \{ \.\.\.sendArgs\(id, body, x\.notes, x\.refs, false, tagged, inline\), \.\.\.sentIn \}\);\n\s+heldUntilAnswered\(sent, gone\);\n\s+const s = await sent\.answer\.catch\(\(\) => null\);/);
   assert.match(composer, /if \(makes && removeEmptyThread\(id, \{ cmd: sent\.id \}\)\) \{\n\s+lane\.id = p\.newId\("thr_"\);\n\s+lane\.setMade\(false\);\n\s+\}/);
   // Refused, its copy in the queue goes with its bubble (#24966 P2-A, both answers above), and where nothing had opened yet.
   assert.match(composer, /droppedHere\(sent\.id\);\n\s+removeEmpty\(\{ cmd: sent\.id \}\);/);

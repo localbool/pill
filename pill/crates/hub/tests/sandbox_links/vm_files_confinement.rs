@@ -48,18 +48,8 @@ struct World {
     home: ThreadId,
 }
 
-async fn world(name: &str) -> World {
-    let scratch = Scratch::new(name);
-    let data = scratch.dir.join("hub");
-    std::fs::create_dir_all(&data).unwrap();
-    let clock = Arc::new(ManualClock::at(T0));
-    let mut config = Config::at(&data);
-    config.tick_ms = 50;
-    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
-    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
-    let node_id: NodeId = IdGen::new().id(1);
-    member.done("node.pair", json!({ "id": node_id, "name": "studio", "public_key": pill_hub::keys::digest(KEY) }));
+/// The studio's line to `hub`, welcomed.
+async fn line_of(hub: &Hub, node_id: &NodeId) -> StandIn {
     // It runs integrations, signs harnesses in and updates them too, so an
     // order for one would be sent to it.
     let features = [
@@ -79,15 +69,47 @@ async fn world(name: &str) -> World {
         HARNESS_SIGN_IN_FEATURE,
         HARNESS_UPDATES_FEATURE,
     ];
-    let node = match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, None, false, &features).await {
+    match StandIn::hello_full(&format!("ws://{}", hub.node_address()), node_id.as_str(), KEY, None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
-    };
+    }
+}
+
+impl World {
+    /// The hub stopped and started again on what it kept, the studio
+    /// connected to it again.
+    async fn restart(self) -> World {
+        let World { _scratch, data, hub, member, node, node_id, project, inside, inherits, outside, home } = self;
+        let owner = hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap().remove(0).id;
+        drop((member, node));
+        hub.stop().await;
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let hub = Hub::start(config, Arc::new(ManualClock::at(T0))).await.unwrap();
+        let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+        let node = line_of(&hub, &node_id).await;
+        said_connected(&hub, &node_id).await;
+        World { _scratch, data, hub, member, node, node_id, project, inside, inherits, outside, home }
+    }
+}
+
+async fn world(name: &str) -> World {
+    let scratch = Scratch::new(name);
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(T0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let node_id: NodeId = IdGen::new().id(1);
+    member.done("node.pair", json!({ "id": node_id, "name": "studio", "public_key": pill_hub::keys::digest(KEY) }));
+    let mut node = line_of(&hub, &node_id).await;
     said_connected(&hub, &node_id).await;
     // The hub asks each machine it first sees what it has, by itself:
     // answered here, so any look after it is one a thread caused (one
     // asked while it was on would have joined it, unseen).
-    let mut node = node;
     let look = node.until("the hub's own look", |frame| if let HubFrame::LookAround(order) = frame { Some(order.id.clone()) } else { None }).await;
     node.send(&NodeFrame::Found(FoundFrame { id: look, ..FoundFrame::default() })).await;
     let report = VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: VmSettings::default(), active: Vec::new() };
@@ -502,7 +524,8 @@ async fn row_until(hub: &Hub, thread: &ThreadId, what: &str, wanted: impl Fn(&pi
 async fn moved_out_of_the_vm(w: &mut World, then: &NodeId) -> ThreadId {
     use pill_proto::wire::TurnMark;
     use pill_proto::ThreadState;
-    w.member.harness("a-harness");
+    // Added by the first thread made so.
+    let _ = w.member.cmd("harness.add", json!({ "name": "a-harness", "version": "1" }));
     let thread = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "Moves out", "harness": "a-harness", "target": format!("vm:{}", w.node_id) }))).unwrap();
     w.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
     let turn = w.node.until("its turn", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None }).await;
@@ -541,6 +564,7 @@ async fn a_turn_a_vm_begins_ahead_of_the_one_wanted_is_said_to_run_there() {
     let _ = release.send(());
     let row = row_until(&w.hub, &thread, "where it runs", |row| !row.turn_unsaid).await;
     assert!(row.turn_in_vm && row.node.as_ref() == Some(&w.node_id), "{row:?}");
+    assert!(row.turn_node.is_none(), "its node began it: the hub placed it nowhere: {row:?}");
     assert!(row.queued.iter().any(|queued| queued.text == "And then"), "what waited waits on: {:?}", row.queued);
     let kept = w.hub.record.read(move |store| store.thread_kept(&row)).await.unwrap();
     assert_eq!(kept, Some(pill_record::Kept::Vm));
@@ -559,6 +583,39 @@ async fn a_turn_another_machine_begins_is_not_in_the_vm_its_thread_left() {
     w.hub.transcripts.set(&thread, pill_hub::transcripts::Meta::Node(rack.clone()));
     other.send(&NodeFrame::Entry(mark_piece(&thread, 3, started()))).await;
     let row = row_until(&w.hub, &thread, "the turn the rack began", |row| row.state == pill_proto::ThreadState::Running).await;
+    assert_eq!((row.node.as_ref(), row.turn_in_vm), (Some(&rack), false), "{row:?}");
+}
+
+/// The hub started again after a turn in the VM, its thread set to run
+/// elsewhere since and nothing left at work there: a turn the VM's harness
+/// then begins by itself is said to run in the VM still, and one another
+/// machine begins is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_knows_a_turn_the_vm_begins_from_one_elsewhere() {
+    let mut w = world("vm-begins-after-restart").await;
+    let rack: NodeId = IdGen::new().id(2);
+    let key = "the-key-the-rack-was-given";
+    w.member.done("node.pair", json!({ "id": rack, "name": "rack", "public_key": pill_hub::keys::digest(key) }));
+    let mac = w.node_id.clone();
+    let stays = moved_out_of_the_vm(&mut w, &mac).await;
+    let left = moved_out_of_the_vm(&mut w, &rack).await;
+    w.hub.transcripts.set_durable(&left, pill_hub::transcripts::Meta::Node(rack.clone())).await;
+    let mut w = w.restart().await;
+    let (mut other, _) = StandIn::welcomed(&format!("ws://{}", w.hub.node_address()), rack.as_str(), key).await;
+    for thread in [&stays, &left] {
+        let id = thread.clone();
+        let row = w.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap();
+        assert!(!row.holds_work && !row.turn_in_vm && row.state != pill_proto::ThreadState::Running, "the premise: nothing on its row says the VM: {row:?}");
+    }
+
+    w.node.send(&NodeFrame::Entry(mark_piece(&stays, 3, started()))).await;
+    let row = row_until(&w.hub, &stays, "the turn the VM began", |row| row.state == pill_proto::ThreadState::Running).await;
+    assert_eq!((row.node.as_ref(), row.turn_in_vm), (Some(&mac), true), "{row:?}");
+    let kept = w.hub.record.read(move |store| store.thread_kept(&row)).await.unwrap();
+    assert_eq!(kept, Some(pill_record::Kept::Vm));
+
+    other.send(&NodeFrame::Entry(mark_piece(&left, 3, started()))).await;
+    let row = row_until(&w.hub, &left, "the turn the rack began", |row| row.state == pill_proto::ThreadState::Running).await;
     assert_eq!((row.node.as_ref(), row.turn_in_vm), (Some(&rack), false), "{row:?}");
 }
 

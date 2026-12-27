@@ -4839,6 +4839,10 @@ pub struct Redactor {
     /// The key that was cut before its end, longer than is held back (or as
     /// the hub stopped): what is left of it is dropped as it comes.
     in_key: Option<OpenKey>,
+    /// Whether what comes next may be the rest of a secret the hub stopped
+    /// in the middle of ([`Redactor::go_on`]): how much of it came is not
+    /// known, so it is told by how it ends.
+    in_secret: bool,
 }
 
 /// The most of a word that may hold a link's key, or a sandbox's own token,
@@ -4862,7 +4866,7 @@ impl Redactor {
         let mut hidden: Vec<Vec<u8>> = hidden.iter().filter(|s| !s.is_empty()).map(|s| s.as_bytes().to_vec()).collect();
         // The longest first: one that begins another never leaves its end.
         hidden.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        Redactor { hidden, held: Vec::new(), shown_last: String::new(), in_key: None }
+        Redactor { hidden, held: Vec::new(), shown_last: String::new(), in_key: None, in_secret: false }
     }
 
     /// Where the earliest secret that may still be printed whole would
@@ -4934,6 +4938,11 @@ impl Redactor {
     /// and every key in them cut, each looked for in what was printed and
     /// after what was shown before it.
     fn let_go(&mut self, to: usize) -> String {
+        if to == 0 {
+            // What was shown before stays as it is: a name whose value has
+            // not come yet (`ASCII_TOKEN: `) is still what tells it.
+            return String::new();
+        }
         let rest = self.held.split_off(to);
         let bytes = std::mem::replace(&mut self.held, rest);
         let shown = link_tokens::redact_after(&self.shown_last, &String::from_utf8_lossy(&bytes), &self.hidden);
@@ -4944,33 +4953,76 @@ impl Redactor {
         shown
     }
 
-    /// Drops what is left of the key it is in; whether all of it is gone. A
-    /// secret that begins in the key goes with it, whole.
+    /// How much of what is held is the rest of a secret whose start came
+    /// before it: the longest end of one it starts with, or, with no more to
+    /// come, all of it where it is a piece of one. None while it may still
+    /// be the rest of one. Blanks alone tell nothing, and are none.
+    fn rest_of_a_secret(&self, last: bool) -> Option<usize> {
+        let held = &self.held;
+        let mut rest = 0;
+        for secret in &self.hidden {
+            for left in (1..secret.len()).map(|from| &secret[from..]) {
+                if held.starts_with(left) {
+                    // Those after it are shorter.
+                    rest = rest.max(left.len());
+                    break;
+                }
+                if left.starts_with(held) {
+                    if !last {
+                        return None;
+                    }
+                    rest = held.len();
+                    break;
+                }
+            }
+        }
+        Some(if held[..rest].iter().all(u8::is_ascii_whitespace) { 0 } else { rest })
+    }
+
+    /// Drops what is left of the key or the secret it is in; whether all of
+    /// it is gone. A secret that begins in either goes with it, whole.
     fn past_the_key(&mut self, last: bool) -> bool {
-        let Some(mut key) = self.in_key.take() else { return true };
+        if self.in_key.is_none() && !self.in_secret {
+            return true;
+        }
         // What may begin a secret waits, as ever.
         let to = if last { self.held.len() } else { self.not_through_a_secret(self.may_begin_a_secret()) };
-        // Each byte of no character is one still.
-        let more: String = self.held[..to].utf8_chunks().flat_map(|c| [c.valid().to_owned(), "?".repeat(c.invalid().len())]).collect();
-        let ended = key.ends_in(&more);
-        let mut end = ended.unwrap_or(to);
+        let mut rest = 0;
+        if self.in_secret {
+            match self.rest_of_a_secret(last) {
+                Some(all) if all <= to => rest = all,
+                _ => return false,
+            }
+            self.in_secret = false;
+        }
+        let ended = match self.in_key.take() {
+            Some(mut key) => {
+                // Each byte of no character is one still.
+                let more: String = self.held[..to].utf8_chunks().flat_map(|c| [c.valid().to_owned(), "?".repeat(c.invalid().len())]).collect();
+                let ended = key.ends_in(&more);
+                if ended.is_none() && !last {
+                    self.in_key = Some(key);
+                }
+                ended
+            }
+            None => Some(0),
+        };
+        let mut end = ended.unwrap_or(to).max(rest);
         while let Some(past) = self.hidden.iter().find_map(|secret| (end.saturating_sub(secret.len() - 1)..end).find(|&at| self.held[at..to].starts_with(secret)).map(|at| at + secret.len())) {
             end = past;
         }
         self.held.drain(..end);
-        if ended.is_none() && !last {
-            self.in_key = Some(key);
-        }
         self.in_key.is_none()
     }
 
     /// Goes on after `shown`, the end of what its stream showed before (cut
-    /// itself): a name that ends it, or a key it was cut inside of, is taken
-    /// up where it was left.
+    /// itself): a name that ends it, or a key or a secret it was cut inside
+    /// of, is taken up where it was left.
     pub(crate) fn go_on(&mut self, shown: &str) {
         let line = shown.rfind(['\n', '\r']).map_or(0, |at| at + 1).max(shown.len().saturating_sub(SHOWN_LINE_MOST));
         let line = &shown[crate::job_output::ceil_char(shown, line)..];
         self.in_key = OpenKey::after(line);
+        self.in_secret = line.ends_with(link_tokens::HIDDEN);
         self.shown_last.clear();
         if self.in_key.is_none() {
             let word = line.rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |at| at + 1);
@@ -4984,7 +5036,9 @@ impl Redactor {
     /// printing and nowhere to read it again: a key or a secret that is not
     /// all there is cut, as far as it came.
     pub(crate) fn unfinished(&mut self) -> String {
-        if self.in_key.is_some() || self.held.is_empty() {
+        // Still in what was cut last: the next hub is told so by that cut,
+        // the end of what is shown, so nothing is shown after it.
+        if self.in_key.is_some() || self.in_secret || self.held.is_empty() {
             self.held.clear();
             return String::new();
         }
@@ -12040,9 +12094,10 @@ esac
     #[test]
     fn what_is_held_as_the_hub_stops_is_shown_but_for_a_key() {
         let token = box_token();
-        let printed = format!("Serving on http://localhost:3000 (press q)\nMAX_TOKEN=4096 ASCII_TOKEN={token}\nASCII_TOKEN = 'an 0paque one' x\nhttps://bot:pa55w@h/r h?_token=k3y-0123&x=1 {token} done Zcr3t-t0 end\n");
+        let printed = format!("Serving on http://localhost:3000 (press q)\nMAX_TOKEN=4096 ASCII_TOKEN={token}\nASCII_TOKEN = 'an 0paque one' x\nhttps://bot:pa55w@h/r h?_token=k3y-0123&x=1 {token} done Zcr3t-t0 end\n\"ASCII_TOKEN\": 0paque-too,\nlast\n");
         let hidden = ["Zcr3t-t0".to_owned()];
-        for at in 0..=printed.len() {
+        // The rest comes all at once, or a few bytes at a time.
+        for (at, size) in (0..=printed.len()).flat_map(|at| [1, 3, 7, printed.len()].map(|size| (at, size))) {
             let mut r = Redactor::new(&hidden);
             let mut shown = r.push(&printed.as_bytes()[..at], false);
             shown += &r.unfinished();
@@ -12050,18 +12105,74 @@ esac
             let mut again = Redactor::new(&hidden);
             again.go_on(&shown);
             // The one that stops goes on as the one after it does.
-            let rest = again.push(&printed.as_bytes()[at..], false) + &again.push(&[], true);
-            assert_eq!(rest, r.push(&printed.as_bytes()[at..], false) + &r.push(&[], true), "stopped at {at}");
+            let rest = in_pieces(&mut again, &printed.as_bytes()[at..], size);
+            assert_eq!(rest, in_pieces(&mut r, &printed.as_bytes()[at..], size), "stopped at {at}, then {size} at a time");
             let shown = shown + &rest;
-            for part in ["0paque", "aque", "pa55", "55w", "k3y", "0123", "cr3t", "t-t0", &token[token.len() - 6..], &token[2..12]] {
-                assert!(!shown.contains(part), "stopped at {at}: {part} in {shown}");
+            for part in ["0paque", "aque", "-too", "pa55", "55w", "k3y", "0123", "cr3t", "t-t0", &token[token.len() - 6..], &token[2..12]] {
+                assert!(!shown.contains(part), "stopped at {at}, then {size} at a time: {part} in {shown}");
             }
             // Half of a host may be a user name, so it is cut.
             let host = "Serving on http://localhost";
             let served = if at < host.len() { "Serving on http" } else { "Serving on http://localhost:3000 (press q)" };
             // An `@` may be a password's own: what follows it may go too.
-            for part in [served, " (press q)\nMAX_TOKEN=4096 ASCII_TOKEN", " x\nhttps://", "/r h?_token=", "&x=1 ", " done ", " end\n"] {
-                assert!(shown.contains(part), "stopped at {at}: no {part} in {shown}");
+            for part in [served, " (press q)\nMAX_TOKEN=4096 ASCII_TOKEN", " x\nhttps://", "/r h?_token=", "&x=1 ", " done ", " end\n\"ASCII_TOKEN\": ", "\nlast\n"] {
+                assert!(shown.contains(part), "stopped at {at}, then {size} at a time: no {part} in {shown}");
+            }
+        }
+    }
+
+    /// All `r` shows of `bytes`, given it `size` at a time, to their end.
+    fn in_pieces(r: &mut Redactor, bytes: &[u8], size: usize) -> String {
+        bytes.chunks(size).map(|piece| r.push(piece, false)).collect::<String>() + &r.push(&[], true)
+    }
+
+    /// A job's secret of several words or lines that a hub stopped in the
+    /// middle of: the next one shows no word and no line of the rest of it,
+    /// and all that follows, wherever the restarts fall.
+    #[test]
+    fn the_rest_of_a_secret_the_hub_stopped_in_is_never_shown() {
+        let pem = "-----BEGIN KEY-----\nTUlJbWFkZQ\n\ndXBvbmU+/=\n-----END KEY-----";
+        let hidden = [pem, "pass word two", "pass word"].map(str::to_owned);
+        let printed = format!("cat key\n{pem}\nlogin with pass word two ok\nPW='pass word' x\nASCII_TOKEN=\"a pass word two b\" y\nhttps://pass word two@h/r z\n");
+        let bytes = printed.as_bytes();
+        let sizes = [1, 3, 7, bytes.len()];
+        let none_of_it = |shown: &str, when: &str| {
+            for part in ["BEGIN", "KEY", "TUlJ", "bWFk", "ZQ", "dXBv", "bmU", "/=", "END", "pass", "word", " two"] {
+                assert!(!shown.contains(part), "{when}: {part} in {shown}");
+            }
+        };
+        let stopped = |shown: &str, from: usize, to: usize| {
+            let mut r = Redactor::new(&hidden);
+            r.go_on(shown);
+            shown.to_owned() + &r.push(&bytes[from..to], false) + &r.unfinished()
+        };
+        for at in 0..=bytes.len() {
+            let first = stopped("", 0, at);
+            for size in sizes {
+                let mut again = Redactor::new(&hidden);
+                again.go_on(&first);
+                let shown = first.clone() + &in_pieces(&mut again, &bytes[at..], size);
+                let when = format!("stopped at {at}, then {size} at a time");
+                none_of_it(&shown, &when);
+                for part in ["cat key\n", "\nlogin with ", " ok\nPW='", "' x\nASCII_TOKEN=\"", "\" y\n", " z\n"] {
+                    assert!(shown.contains(part), "{when}: no {part:?} in {shown}");
+                }
+            }
+            // Stopped again before the end of it came.
+            for then in at..=bytes.len() {
+                let second = stopped(&first, at, then);
+                let mut again = Redactor::new(&hidden);
+                again.go_on(&second);
+                none_of_it(&(second + &in_pieces(&mut again, &bytes[then..], bytes.len())), &format!("stopped at {at} and {then}"));
+            }
+        }
+        // What only starts as the rest of one does is shown, and so is what
+        // follows a whole one; what ends as a piece of one is not.
+        for (rest, want) in [(" worker\n", " worker\n"), (" word too\n", " too\n"), ("\n", "\n"), ("\nnext\n", "\nnext\n"), (" wor", ""), ("ss word tw", ""), ("\nTUlJ", "")] {
+            for size in [1, 3, 100] {
+                let mut r = Redactor::new(&hidden);
+                r.go_on("login with [redacted]");
+                assert_eq!(in_pieces(&mut r, rest.as_bytes(), size), want, "{rest:?}, {size} at a time");
             }
         }
     }

@@ -907,7 +907,9 @@ impl Runner {
     pub(super) async fn on_compacted(&mut self, thread: ThreadId, seq: u64, before_tokens: Option<u64>, after_tokens: Option<u64>, trigger: Option<String>, at: Millis) {
         // Its compacted session holds none of the files sent natively
         // before: their bytes and pages count no more (MM-2 P2-4).
-        self.inline_spent.remove(&thread);
+        if let Some(held) = self.inline_spent.get_mut(&thread) {
+            held.compacted();
+        }
         // What the hub holds of its context in use is the after too, so
         // the turn's progress never tells the record the before again
         // until its node says otherwise.

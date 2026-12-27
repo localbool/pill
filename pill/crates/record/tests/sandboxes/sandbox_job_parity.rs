@@ -1247,12 +1247,10 @@ fn an_asked_sandbox_job_says_what_held_it_and_nothing_of_others() {
 
     w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
     assert_eq!(why(&mut w, &worker, JobSandbox::default()), "this thread's approval policy requires asking before running sandbox jobs");
-    // A job in no sandbox is asked as before, with no such reason kept.
+    // A job in no sandbox says its own reason.
     let plain = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
     let applied = w.ok(World::agent(&worker), plain);
-    for said in events_of(&applied.events, EventKind::SettingAsked) {
-        assert!(said.detail.get("why").is_none(), "{}", said.detail);
-    }
+    assert_eq!(why_asked(&applied), "approvals for this thread ask before running commands");
 }
 
 /// Told where else to land a pull only where that asks nothing more: a

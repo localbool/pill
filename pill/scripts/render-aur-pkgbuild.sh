@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Renders the AUR package pill-bin (PKGBUILD and .SRCINFO, for Arch Linux and
 # Omarchy) from pill/packaging/aur/*.tmpl, for one stable release's two .deb
-# packages (x86_64 and aarch64), published with each stable release.
+# packages (x86_64 and aarch64), published with each stable release, and puts
+# the package's pacman hooks (pill-bin.install) beside them as they are.
 #
 # To publish to the AUR, verified (the only way a package goes there):
 #
@@ -14,7 +15,7 @@
 #       [--bundle <slsa-provenance.sigstore.json>]
 #       [--deny-self-hosted-runners] [--pill-release <bin>] --out-dir <dir>
 #
-# The two files are written only once, in this order:
+# The three files are written only once, in this order:
 #   1. `pill-release verify` says, for each .deb, that the manifest is signed
 #      by the stable channel's release keys (the YubiKeys; --root stands in
 #      for the root built in), is in date, and names this .deb with this
@@ -47,10 +48,10 @@
 # not. The package follows the stable channel: a pre-release is refused.
 #
 # --out-dir (the AUR package's Git checkout) is made when it is not there. A
-# PKGBUILD or .SRCINFO there already must be a regular file (no link, pipe or
-# folder), checked before anything is verified and again before either is
-# written. Exits 2 on a bad argument, 1 when a checksum cannot be found or
-# anything does not verify; neither file is written then.
+# PKGBUILD, .SRCINFO or pill-bin.install there already must be a regular file
+# (no link, pipe or folder), checked before anything is verified and again
+# before any is written. Exits 2 on a bad argument, 1 when a checksum cannot be
+# found or anything does not verify; no file is written then.
 set -euo pipefail
 export LC_ALL=C
 
@@ -70,7 +71,7 @@ check_out() {
   if [ -e "$out_dir" ] || [ -L "$out_dir" ]; then
     [ -d "$out_dir" ] || bad_use "$out_dir is there and is not a folder"
   fi
-  for f in "$out_dir/PKGBUILD" "$out_dir/.SRCINFO"; do
+  for f in "$out_dir/PKGBUILD" "$out_dir/.SRCINFO" "$out_dir/pill-bin.install"; do
     if [ -e "$f" ] || [ -L "$f" ]; then
       [ -f "$f" ] && [ ! -L "$f" ] || bad_use "$f is there and is not a regular file"
     fi
@@ -217,7 +218,7 @@ sha_aarch64="$(printf '%s' "$sha_aarch64" | tr 'A-F' 'a-f')"
 render() { # <template>
   sed -e "s/@VERSION@/$version/g" -e "s/@PKGREL@/$pkgrel/g" -e "s/@SHA256_X86_64@/$sha_x86_64/g" -e "s/@SHA256_AARCH64@/$sha_aarch64/g" "$1"
 }
-for f in "$templates/PKGBUILD.tmpl" "$templates/.SRCINFO.tmpl"; do
+for f in "$templates/PKGBUILD.tmpl" "$templates/.SRCINFO.tmpl" "$templates/pill-bin.install"; do
   [ -f "$f" ] && [ -r "$f" ] || bad_use "$f cannot be read"
 done
 pkgbuild="$(render "$templates/PKGBUILD.tmpl")"
@@ -229,13 +230,16 @@ fi
 # Again: verifying takes a while, and it may have changed since.
 check_out
 mkdir -p "$out_dir"
-# Each whole or not at all: both written beside their places, then moved.
-new_pkgbuild="" new_srcinfo=""
-trap 'rm -f ${new_pkgbuild:+"$new_pkgbuild"} ${new_srcinfo:+"$new_srcinfo"}' EXIT
+# Each whole or not at all: all written beside their places, then moved.
+new_pkgbuild="" new_srcinfo="" new_install=""
+trap 'rm -f ${new_pkgbuild:+"$new_pkgbuild"} ${new_srcinfo:+"$new_srcinfo"} ${new_install:+"$new_install"}' EXIT
 new_pkgbuild="$(mktemp "$out_dir/.pill-aur.XXXXXX")"
 new_srcinfo="$(mktemp "$out_dir/.pill-aur.XXXXXX")"
+new_install="$(mktemp "$out_dir/.pill-aur.XXXXXX")"
 printf '%s\n' "$pkgbuild" >"$new_pkgbuild"
 printf '%s\n' "$srcinfo" >"$new_srcinfo"
-chmod 644 "$new_pkgbuild" "$new_srcinfo"
+cat "$templates/pill-bin.install" >"$new_install"
+chmod 644 "$new_pkgbuild" "$new_srcinfo" "$new_install"
+mv -f "$new_install" "$out_dir/pill-bin.install"
 mv -f "$new_pkgbuild" "$out_dir/PKGBUILD"
 mv -f "$new_srcinfo" "$out_dir/.SRCINFO"

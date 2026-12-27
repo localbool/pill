@@ -22,7 +22,7 @@ const [pending, askRow, felt, row, withdraw, bridge] = await loadMany(
   {
     "../sync": SYNC,
     "../ui": "const str = (v) => (typeof v === 'string' ? v : '');",
-    "./AskCard": "const answered = async () => null; const joinNotes = (_a, _p, value) => ({ value });",
+    "./answerSend": "const answered = async () => null; const joinNotes = (_a, _p, value) => ({ value });",
     "./Draft": "const sendDraft = async () => true;",
     "./askNotes": "const clearAskNotes = () => {};",
     "./ShownOnce": "const withOnce = (x) => x;",

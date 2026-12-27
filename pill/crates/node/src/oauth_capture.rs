@@ -20,7 +20,8 @@
 //! of its own for another program's.
 //!
 //! The query carries the provider's one-time code: it goes to the hub
-//! alone, never to a log, a file or the page. It is kept in memory until its
+//! alone, never to a log, a file or the page, which takes it off its own
+//! address whether the return was taken or refused. It is kept in memory until its
 //! order's time is up or the hub calls the order off: the line may drop
 //! before the hub has read it, and the hub, giving the order again, is given
 //! the return again. The hub takes it once.
@@ -43,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use pill_proto::integrations_exec::OwnerStepCallback;
-use pill_proto::oauth_page::{PAGE_STYLE, Returned};
+use pill_proto::oauth_page::{Returned, PAGE_STYLE_SHA256, SCRUB_URL_SCRIPT, SCRUB_URL_SCRIPT_SHA256};
 use pill_proto::wire::{
     oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureDeliveredFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR,
     OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS, OAUTH_DELIVERY_NOT_LISTENING, OAUTH_DELIVERY_NOT_WAITING, OAUTH_DELIVERY_REFUSED,
@@ -708,7 +709,10 @@ async fn answer(mut stream: TcpStream, shared: &Shared) {
         Ok(Err(Unsaid::Gone)) | Err(_) => return,
     };
     let reply = match &judged {
-        Judged::Return(_, query) => reply(200, "text/html; charset=utf-8", &Returned::of(query).page(None)),
+        Judged::Return(_, query) => reply(200, "text/html; charset=utf-8", &Returned::of(query).page(Some(SCRUB_URL_SCRIPT))),
+        // What a browser may be left on with a code in its address. It would
+        // title an answer that has no title by that address.
+        Judged::Refused(status @ (400 | 404 | 414 | 431)) => reply(*status, "text/html; charset=utf-8", &Returned::Failed.page(Some(SCRUB_URL_SCRIPT))),
         Judged::Refused(status) => reply(*status, "text/plain; charset=utf-8", "This is not the sign-in Pill is waiting for. Go back to Pill."),
     };
     let _ = timeout(ANSWER_WITHIN, async {
@@ -755,14 +759,12 @@ fn reply(status: u16, kind: &str, body: &str) -> String {
     )
 }
 
-/// The page's policy: its own style, pinned by its hash, and nothing else.
+/// The page's policy: its own style and its one script, each pinned by its
+/// hash, and nothing else.
 fn csp() -> &'static str {
     static CSP: OnceLock<String> = OnceLock::new();
     CSP.get_or_init(|| {
-        use base64::Engine as _;
-        use sha2::Digest as _;
-        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(PAGE_STYLE.as_bytes()));
-        format!("default-src 'none'; style-src 'sha256-{hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        format!("default-src 'none'; script-src 'sha256-{SCRUB_URL_SCRIPT_SHA256}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     })
 }
 
@@ -832,6 +834,38 @@ mod tests {
         ask(Ipv4Addr::LOCALHOST.into(), port, format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: a={}\r\n\r\n", "x".repeat(9000))).await
     }
 
+    /// `answer` is `status` with Pill's own page titled `title`: its headers,
+    /// its style and its script the two its policy pins, its address scrubbed,
+    /// and none of `sent` said back. Its body.
+    fn shown<'a>(answer: &'a str, status: &str, title: &str, sent: &[&str]) -> &'a str {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+        assert!(head.starts_with(&format!("HTTP/1.1 {status}\r\n")), "{head}");
+        let hash = |tag: &str| {
+            let text = body.split_once(&format!("<{tag}>")).and_then(|(_, rest)| rest.split_once(&format!("</{tag}>"))).expect("it has one").0;
+            base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()))
+        };
+        let policy = format!("content-security-policy: default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", hash("script"), hash("style"));
+        for header in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", "connection: close", &format!("content-length: {}", body.len()), &policy] {
+            assert!(head.lines().any(|line| line == header), "{header}: {head}");
+        }
+        assert!(body.contains(&format!("<title>{title}</title>")), "{body}");
+        assert!(body.contains("history.replaceState(null,\"\",location.pathname)") && body.matches("<script").count() == 1, "{body}");
+        for never in sent {
+            assert!(!answer.contains(never), "{never}: {answer}");
+        }
+        body
+    }
+
+    /// `answer` is `status` in plain words, with none of `sent` said back.
+    fn plain(answer: &str, status: &str, sent: &[&str]) {
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\n")), "{answer}");
+        for never in sent {
+            assert!(!answer.contains(never), "{never}: {answer}");
+        }
+    }
+
     /// A port free on both loopbacks, below those the OS hands out: no
     /// connection of another test's is given it between two uses here. Seen by
     /// connecting, never by binding: a program another test starts at that
@@ -893,13 +927,13 @@ mod tests {
         let port = free_port();
         world.start(order(port));
         assert_eq!(world.listening().await, port);
-        for wrong in ["/callback?code=c", "/callback", "/callback?code=c&state=state-0123456789-abcdeX", "/callback?code=c&state=state", &format!("/callback?state={STATE}&state={STATE}")] {
-            let answer = get(port, wrong).await;
-            assert!(answer.starts_with("HTTP/1.1 400 ") && !answer.contains(STATE), "{wrong}: {answer}");
+        let sent = ["the-code", "state-0123456789", STATE];
+        for wrong in ["/callback?code=the-code", "/callback", "/callback?code=the-code&state=state-0123456789-abcdeX", "/callback?code=the-code&state=state", &format!("/callback?code=the-code&state={STATE}&state={STATE}")] {
+            shown(&get(port, wrong).await, "400 Bad Request", "Sign-in failed", &sent);
         }
-        assert!(get(port, &format!("/favicon.ico?state={STATE}")).await.starts_with("HTTP/1.1 404 "));
-        assert!(get(port, &format!("/callback?state={STATE}&pad={}", "x".repeat(OAUTH_CAPTURE_QUERY_MOST))).await.starts_with("HTTP/1.1 414 "));
-        assert!(ask(Ipv4Addr::LOCALHOST.into(), port, format!("POST /callback?state={STATE} HTTP/1.1\r\n\r\n")).await.starts_with("HTTP/1.1 405 "));
+        shown(&get(port, &format!("/favicon.ico?code=the-code&state={STATE}")).await, "404 Not Found", "Sign-in failed", &sent);
+        shown(&get(port, &format!("/callback?code=the-code&state={STATE}&pad={}", "x".repeat(OAUTH_CAPTURE_QUERY_MOST))).await, "414 URI Too Long", "Sign-in failed", &sent);
+        plain(&ask(Ipv4Addr::LOCALHOST.into(), port, format!("POST /callback?code=the-code&state={STATE} HTTP/1.1\r\n\r\n")).await, "405 Method Not Allowed", &sent);
         assert!(world.said.try_recv().is_err(), "none of them was the return");
 
         let answer = get(port, &format!("/callback?code=the%2Fcode&state={STATE}")).await;
@@ -1113,8 +1147,8 @@ mod tests {
             let answer = ask(V4, port, format!("GET /callback?code=c&state={STATE} {version}\r\n\r\n")).await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{version}: {answer}");
         }
-        let long = ask(V4, port, format!("GET /callback?code=c&state={STATE} HTTP/1.1\r\nCookie: a={}\r\n\r\n", "x".repeat(HEAD_MOST))).await;
-        assert!(long.starts_with("HTTP/1.1 431 "), "{long}");
+        let long = ask(V4, port, format!("GET /callback?code=the-code&state={STATE} HTTP/1.1\r\nCookie: a={}\r\n\r\n", "x".repeat(HEAD_MOST))).await;
+        shown(&long, "431 Request Header Fields Too Large", "Sign-in failed", &["the-code", STATE]);
         assert!(world.said.try_recv().is_err(), "none of them was the return");
         assert!(ask(V4, port, format!("GET /callback?code=c&state={STATE} HTTP/1.0\r\n\r\n")).await.starts_with("HTTP/1.1 200 "));
         world.caught().await;
@@ -1238,8 +1272,6 @@ mod tests {
     /// answers it: its headers, its wordmark, and nothing it was sent.
     #[tokio::test]
     async fn the_page_a_return_is_shown_is_pills_own_and_says_back_nothing() {
-        use base64::Engine as _;
-        use sha2::Digest as _;
         for (sent, title, line) in [
             ("code=the-code", "Sign-in received", "You can close this tab and return to Pill."),
             ("error=access_denied&error_description=they-said-no", "Sign-in cancelled", "You can close this tab and return to Pill."),
@@ -1249,18 +1281,9 @@ mod tests {
             world.start(order(0));
             let port = world.listening().await;
             let answer = get(port, &format!("/callback?{sent}&state={STATE}")).await;
-            let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
-            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
-            for header in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", "connection: close", &format!("content-length: {}", body.len())] {
-                assert!(head.lines().any(|line| line == header), "{header}: {head}");
-            }
-            // The style it has is the one its policy pins, and nothing else runs or loads.
-            let style = body.split_once("<style>").and_then(|(_, rest)| rest.split_once("</style>")).expect("its style").0;
-            let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(style.as_bytes()));
-            let policy = format!("content-security-policy: default-src 'none'; style-src 'sha256-{hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-            assert!(head.lines().any(|line| line == policy), "{head}");
-            assert!(body.contains(&format!("<title>{title}</title>")) && body.contains(&format!("{}<h1>{title}</h1><p>{line}</p>", pill_proto::oauth_page::WORDMARK)), "{body}");
-            for never in ["<script", "src=", "href", "http", "url(", "@import", "the-code", "access_denied", "they-said-no", "it-broke", STATE] {
+            let body = shown(&answer, "200 OK", title, &["the-code", "access_denied", "they-said-no", "it-broke", STATE]);
+            assert!(body.contains(&format!("{}<h1>{title}</h1><p>{line}</p>", pill_proto::oauth_page::WORDMARK)), "{body}");
+            for never in ["src=", "href", "http", "url(", "@import"] {
                 assert!(!body.contains(never), "{never}");
             }
             world.caught().await;

@@ -330,6 +330,7 @@ impl ChanApp {
                                     sandbox_provider: None,
                                     sandbox_workspace: None,
                                     in_vm: false,
+                                    node_begun: false,
                                 });
                                 if self.rec.hub(start).is_ok() {
                                     for m in 0..MESSAGES {

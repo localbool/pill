@@ -16,7 +16,7 @@ const GONE = [
   ["WebKit: gone, refused or offline", new TypeError("Importing a module script failed.")],
   ["WebKit: a page instead", new TypeError(`'text/html' is not a valid JavaScript MIME type for module script '${URL_}'.`)],
   ["an older WebKit: a page instead", new TypeError("'text/html' is not a valid JavaScript MIME type.")],
-  ["WebKit: the network", new TypeError("Load failed")],
+  ["WebKit: redirected to an origin that does not allow it", new TypeError("Cross-origin script load denied by Cross-Origin Resource Sharing policy.")],
   ["Firefox", new TypeError(`error loading dynamically imported module: ${URL_}`)],
   ["a bundler's chunk", new Error("Loading chunk 12 failed.")],
   ["a bundler's stylesheet", new Error("Loading CSS chunk 12 failed.")],
@@ -44,6 +44,7 @@ const THREW = [
   ["an export that is not there, WebKit", new SyntaxError("Importing binding name 'zz' is not found.")],
   ["fetch in the module, Firefox", new TypeError("NetworkError when attempting to fetch resource.")],
   ["fetch in the module, Chromium", new TypeError("Failed to fetch")],
+  ["fetch in the module, WebKit", new TypeError("Load failed")],
   ["an error that quotes one", new Error(`Boot: Failed to fetch dynamically imported module: ${URL_}`)],
   ["no words", new Error("")],
 ];

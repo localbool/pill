@@ -1668,7 +1668,7 @@ pub struct IntegrationSyncCatalog {
     pub entries: Vec<IntegrationCatalogSyncEntry>,
 }
 
-/// One connection as its built-in's manifest says it now.
+/// One connection as its manifest says it now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IntegrationCatalogSyncEntry {
     pub connection: IntegrationConnectionId,
@@ -1687,6 +1687,13 @@ pub struct IntegrationCatalogSyncEntry {
     /// As `clear_default_node`, for each profile's own machine.
     #[serde(default, deserialize_with = "null_as_default")]
     pub clear_profile_nodes: bool,
+    /// One of the owner's own plugins (the `custom` tier) updated in place
+    /// to the manifest of this hash (`integration.plugin_update`), said as
+    /// a change of its connection whatever its levels: its levels alone are
+    /// brought to it. Left out for a built-in; a plugin of the owner's
+    /// without it is never touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_sha256: Option<String>,
 }
 
 #[cfg(test)]

@@ -32,11 +32,11 @@ import type { Reading } from "../seen";
 import { clearDraft, draftSummary, hasDraft, newDraftKey } from "../drafts";
 import type { DraftSummary } from "../drafts";
 import { carriedLabel } from "../attach/userText";
-import { setSearching } from "../search/Search";
-import { SettingsSide, useSettings } from "../settings/Settings";
-import { arrived, arriving, openNewProject } from "../project/NewProject";
-import { failing, runsOf } from "../runs/Runs";
-import { listedRoutine } from "../runs/target";
+import { setSearching } from "../search/state";
+import { useSettings } from "../settings/state";
+import { arrived, arriving, openNewProject } from "../project/newProjectState";
+import { failing, runsOf } from "../runs/model";
+import { listedRoutine } from "../runs/scheduleWords";
 import { OUTCOME_PAGE, OUTCOME_STEP, heldFolds } from "./outcomeFolds";
 import { ASSISTANT_NAME, Ic, Pg, ProjectIcon, LOCKUP, harnessName, now, str } from "../ui";
 import { REMOVED, chatsOf } from "../chat/chat";
@@ -62,8 +62,8 @@ import type { Mark } from "./grouping";
 import type { RowAt } from "./window";
 import { StopsDialog } from "./Stops";
 import { PriorityInfo } from "../outcome/Priority";
-import { useWikiPages } from "../wiki/Wiki";
-import { freshness, wantsLook } from "../wiki/words";
+import { useWikiPages } from "../wiki/pages";
+import { freshness, wantsLook } from "../wiki/freshness";
 import "./sidebar-reorder.css";
 import "./health.css";
 import "../design/r5b-ops.css";
@@ -83,7 +83,7 @@ import { useProjectRoles, useRoleLoads } from "../roles/load";
 import { lagWords, memoryWords } from "./lag";
 import { checkFacts, checkName, checkRef, checkWord } from "./checks";
 import { inboxCountAt, inboxCounts } from "./inbox";
-import { integrationRows } from "../settings/integrations/api";
+import { integrationRows } from "../settings/integrations/rows";
 import type { InboxCounts } from "./inbox";
 import { columnNavShown, inAppRowShown } from "./columnNav";
 import { useInAppOn, useInAppUnread } from "../chat/inAppData";
@@ -94,6 +94,10 @@ import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
 import { nameDir } from "../hive/provenance";
 import { lessMotion } from "../appearance/motion";
+import { later, nothing } from "../kit/later";
+
+/** Settings' list of areas, the column's body while the member is in Settings: asked for ahead with Settings (`App.tsx`, `SOON`). */
+export const SettingsSide = later(() => import("../settings/Settings"), "SettingsSide", nothing);
 
 // What the sidebar opens stands under its default parent, whatever the pane beside it shows: a pick from a list is no step
 // down from the screen it replaces (`GoOpts.under`).

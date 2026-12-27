@@ -13,7 +13,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pill_proto::{AttachmentClass, AttachmentId, AttachmentMeta, Derivative, RunsAt};
@@ -571,9 +572,46 @@ pub enum MediaPreview {
     /// FFmpeg and FFprobe were there and none came of them (too long, a
     /// codec off the list, out of time, cut short), or it wants none.
     NotMade,
-    /// No FFmpeg or no FFprobe here: nothing was tried, so nothing is
-    /// known of it (one installed later, or another machine's, may make one).
+    /// No FFmpeg or no FFprobe here that runs (none found, or one that
+    /// cannot start, its libraries gone in an upgrade): nothing was tried,
+    /// so nothing is known of it (one installed or mended later, or another
+    /// machine's, may make one).
     NoConverter,
+    /// Whoever asked wanted it no longer ([`Cancel`]) before one was made:
+    /// nothing is known of it either.
+    Cancelled,
+}
+
+/// Says that a conversion is wanted no longer: what runs for it is killed at
+/// once, and nothing of it is kept. Every clone is one and the same.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    /// Asks what it was given to to end, for good.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Cancels as what is given back is dropped: a conversion is never left
+    /// running for one that stopped waiting for it.
+    pub fn on_drop(&self) -> CancelOnDrop {
+        CancelOnDrop(self.clone())
+    }
+}
+
+/// [`Cancel::on_drop`].
+#[derive(Debug)]
+pub struct CancelOnDrop(Cancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 impl MediaPreview {
@@ -592,21 +630,30 @@ impl MediaPreview {
 /// and the whole of it, stored as its `preview` ([`MediaPreview`]). Slow
 /// (up to [`MEDIA_TOTAL`]): never on a path anything waits on.
 pub fn make_media_preview(meta: &AttachmentMeta, uploads: &Path) -> MediaPreview {
-    make_media_preview_using(meta, uploads, &|_| None)
+    make_media_preview_using(meta, uploads, &|_| None, &Cancel::default())
 }
 
 /// [`make_media_preview`], an FFmpeg or FFprobe this machine does not have
 /// where they are looked for found by `also`: the ones a hub installed.
-pub fn make_media_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>) -> MediaPreview {
-    make_media_preview_with(meta, uploads, &|name: &str| installed(name).or_else(|| also(name)))
+/// Ended early by `cancel`.
+pub fn make_media_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> MediaPreview {
+    make_media_preview_with(meta, uploads, &|name: &str| installed(name).or_else(|| also(name)), cancel)
 }
 
-/// [`make_media_preview`], FFmpeg and FFprobe found by `find` alone.
-pub fn make_media_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> MediaPreview {
-    if find("ffmpeg").is_none() || find("ffprobe").is_none() {
-        return MediaPreview::NoConverter;
+/// [`make_media_preview_using`], FFmpeg and FFprobe found by `find` alone.
+pub fn make_media_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> MediaPreview {
+    if !wants_media_preview(meta) {
+        return MediaPreview::NotMade;
     }
-    media::make(meta, uploads, find, MEDIA_TOTAL).map_or(MediaPreview::NotMade, MediaPreview::Made)
+    let runs = ["ffmpeg", "ffprobe"].iter().all(|name| find(name).is_some_and(|program| media::answers(&program, cancel)));
+    let made = if runs { media::make(meta, uploads, find, MEDIA_TOTAL, cancel) } else { None };
+    match made {
+        Some(made) => MediaPreview::Made(made),
+        // Asked first: one cut short says nothing of the file or of FFmpeg.
+        None if cancel.cancelled() => MediaPreview::Cancelled,
+        None if runs => MediaPreview::NotMade,
+        None => MediaPreview::NoConverter,
+    }
 }
 
 fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
@@ -628,15 +675,15 @@ fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) 
 /// that holds a copy of a file whose own preview could not be made where
 /// it was kept. Its path and size; `None` as for [`make_preview`].
 pub fn preview_into(meta: &AttachmentMeta, dir: &Path) -> Option<(PathBuf, u64)> {
-    preview_into_within(meta, dir, MEDIA_TOTAL)
+    preview_into_within(meta, dir, MEDIA_TOTAL, &Cancel::default())
 }
 
 /// [`preview_into`], of a recording or a clip a smaller copy as
 /// [`make_media_preview`] makes one, within `within` (at most
-/// [`MEDIA_TOTAL`]).
-pub fn preview_into_within(meta: &AttachmentMeta, dir: &Path, within: Duration) -> Option<(PathBuf, u64)> {
+/// [`MEDIA_TOTAL`]) and ended early by `cancel`.
+pub fn preview_into_within(meta: &AttachmentMeta, dir: &Path, within: Duration, cancel: &Cancel) -> Option<(PathBuf, u64)> {
     match media::kind_of(meta) {
-        Some(_) => media::into(meta, dir, &installed, within.min(MEDIA_TOTAL)),
+        Some(_) => media::into(meta, dir, &installed, within.min(MEDIA_TOTAL), cancel),
         None => preview_into_with(meta, dir, &installed),
     }
 }
@@ -957,15 +1004,16 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
 /// Runs `cmd` (never through a shell) with no input or output, and kills it
 /// past `limit`. Whether it finished well.
 fn run(cmd: &mut Command, limit: Duration) -> bool {
-    run_held(cmd, limit, CONVERT_CPU_SECONDS)
+    run_held(cmd, limit, CONVERT_CPU_SECONDS, &Cancel::default())
 }
 
-/// [`run`], its CPU time held to `cpu_seconds` (over all its threads).
-fn run_held(cmd: &mut Command, limit: Duration, cpu_seconds: u64) -> bool {
+/// [`run`], its CPU time held to `cpu_seconds` (over all its threads), and
+/// killed too once it is cancelled.
+fn run_held(cmd: &mut Command, limit: Duration, cpu_seconds: u64, cancel: &Cancel) -> bool {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     hold(cmd, cpu_seconds);
     let Ok(mut child) = cmd.spawn() else { return false };
-    finished(&mut child, limit)
+    finished(&mut child, limit, cancel)
 }
 
 /// Holds what `cmd` runs to `cpu_seconds` of CPU time, and on Linux the
@@ -1003,14 +1051,14 @@ fn hold(cmd: &mut Command, cpu_seconds: u64) {
     }
 }
 
-/// Waits for `child` to end, killing it past `limit`. Whether it finished
-/// well.
-fn finished(child: &mut std::process::Child, limit: Duration) -> bool {
+/// Waits for `child` to end, killing it past `limit` or once cancelled.
+/// Whether it finished well.
+fn finished(child: &mut std::process::Child, limit: Duration, cancel: &Cancel) -> bool {
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if start.elapsed() < limit && !cancel.cancelled() => std::thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

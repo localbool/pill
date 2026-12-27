@@ -237,10 +237,11 @@ fn his_answer_to_the_worker_of_a_routines_item_is_never_the_routines_turn() {
 }
 
 /// Answered while the worker's turn on the run's word still runs, his answer
-/// is steered into it: that turn is the run's to its end and takes none of
-/// his word, and no line of the run's is left for a turn after.
+/// waits it out: that turn is the run's to its end and takes none of his
+/// word, no line of the run's is left for a turn after, and the next turn is
+/// his, on his word.
 #[test]
-fn his_answer_steered_into_the_routines_turn_never_frees_it() {
+fn his_answer_waits_out_the_routines_turn_and_never_frees_it() {
     for alone in [false, true] {
         let mut lab = lab();
         let (item, worker) = lab.worked_on("Send the invites");
@@ -248,10 +249,16 @@ fn his_answer_steered_into_the_routines_turn_never_frees_it() {
         waits_on_answers(&mut lab.w, &worker, &item, &[&ask], alone);
 
         let answered = says_yes(&mut lab.w, &ask, Asked::Choice);
-        assert!(events_of(&answered.events, EventKind::ThreadSteered).iter().any(|e| e.row.id == worker.as_str()), "alone {alone}: {:?}", answered.events);
-        assert!(told(&lab.w, &worker).is_empty() && lab.said_resolved().is_empty(), "alone {alone}: {:?}", row(&lab.w, &worker).queued);
+        assert!(events_of(&answered.events, EventKind::ThreadSteered).is_empty(), "alone {alone}: {:?}", answered.events);
+        let waiting = told(&lab.w, &worker);
+        assert_eq!(waiting.len(), 1, "alone {alone}: told once: {waiting:?}");
+        is_his_word(&waiting[0]);
+        assert!(lab.said_resolved().is_empty(), "alone {alone}: {:?}", lab.said_resolved());
         let running = row(&lab.w, &worker);
         assert_eq!((running.turn_routine.as_ref(), running.directed_by.as_ref()), (Some(&lab.routine), None), "alone {alone}: the run's turn still");
+        ends(&mut lab.w, &worker);
+        let running = turns(&mut lab.w, &worker);
+        assert_eq!((running.turn_routine.as_ref(), running.directed_by.is_some()), (None, true), "alone {alone}: the next is his");
     }
 }
 
@@ -799,6 +806,46 @@ fn what_follows_an_undone_answer_never_waits_ahead_of_the_word_it_was_undone() {
     }
 }
 
+/// The same while a turn of nobody's run still runs: that his answer was
+/// taken back on a routine's run waits that turn out, and his new answer
+/// waits after it, never steered in ahead of it, so what stands is what the
+/// thread hears last. His answer to another ask, given between, goes into the
+/// turn at once.
+#[test]
+fn an_answer_given_anew_is_never_steered_ahead_of_the_word_the_last_was_undone() {
+    let mut lab = lab();
+    let (thread, ask) = lab.asked_by(Asker::Discussion, json!([Asked::Choice.part()]));
+    let bus = asks_of(&mut lab.w, &thread, "Book the bus?", json!([Asked::Choice.part()]));
+    let (assistant, brief) = lab.assistant_on_a_run();
+    says_yes(&mut lab.w, &ask, Asked::Choice);
+    turns(&mut lab.w, &thread);
+    let running = row(&lab.w, &thread);
+    assert_eq!((running.state, running.turn_routine, running.queued.len()), (ThreadState::Running, None, 0), "the premise: a clean turn took the answer");
+    let steered = |applied: &Applied| events_of(&applied.events, EventKind::ThreadSteered).iter().any(|e| e.row.id == thread.as_str());
+
+    let back = takes_back(&mut lab.w, &assistant, &ask);
+    assert!(!steered(&back), "{:?}", back.events);
+    let other = says_yes(&mut lab.w, &bus, Asked::Choice);
+    assert!(steered(&other), "nothing of that ask waits: {:?}", other.events);
+    let anew = says_yes(&mut lab.w, &ask, Asked::Choice);
+    assert!(!steered(&anew), "{:?}", anew.events);
+
+    let now = row(&lab.w, &thread);
+    assert_eq!((now.state, now.turn_routine), (ThreadState::Running, None), "the turn is nobody's still");
+    let queued = now.queued;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    assert!(queued[0].text.contains(BACK) && !tells_answer(&queued[0]), "{}", queued[0].text);
+    assert_eq!((queued[0].from_routine.as_ref(), &queued[0].directed_by), (Some(&brief), &None));
+    assert!(tells_answer(&queued[1]) && !queued[1].text.contains(BACK), "{}", queued[1].text);
+    is_his_word(&queued[1]);
+    ends(&mut lab.w, &thread);
+    for (routine, his) in [(Some(&brief), false), (None, true)] {
+        let running = turns(&mut lab.w, &thread);
+        assert_eq!((running.turn_routine.as_ref(), running.directed_by.is_some()), (routine, his));
+        ends(&mut lab.w, &thread);
+    }
+}
+
 // ---------------------------------------------------- an archived asker's queue
 
 fn archives(w: &mut World, thread: &ThreadId) {
@@ -880,6 +927,190 @@ fn an_archived_asker_told_to_wait_for_an_answer_hears_the_next_one() {
             assert_eq!((all.matches(BACK).count(), all.matches("answered your ask").count()), (1, 2), "{case}: {all}");
             assert!(all.rfind("answered your ask") > all.find(BACK), "{case}: the answer that stands comes last: {all}");
             assert_eq!(row(&lab.w, &thread).state, ThreadState::Archived, "{case}: archived still");
+        }
+    }
+}
+
+// ------------------------------- an answer put back after its turn failed
+
+/// The thread's next turn takes the answer that waits, and fails before its
+/// harness could answer it: the runner puts the message back at the head of
+/// the queue (`failed-`), where nothing joins it. That message.
+fn fails_on_the_answer(w: &mut World, thread: &ThreadId) -> QueuedMessage {
+    let waiting = row(w, thread).queued;
+    let running = turns(w, thread);
+    let took = &waiting[0];
+    assert!(tells_answer(took), "the premise: it takes the answer: {took:?}");
+    let back = SteerFolded { front: true, failed: true, from_routine: took.from_routine.clone(), attachments: took.attachments.clone(), ..SteerFolded::plain(thread.clone(), took.text.clone(), Actor::Hub, Vec::new(), None) };
+    w.hub(Command::HubSteerFolded(back)).unwrap();
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: running.turn, how: HowEnded::Failed, reason: Some("its provider is down".into()) })).unwrap();
+    let head = row(w, thread).queued.first().cloned().expect("the premise: put back");
+    assert!(head.id.starts_with("failed-"), "the premise: {head:?}");
+    head
+}
+
+/// Undone as `how`, by `by`: the words it is told in.
+fn undoes(w: &mut World, by: &Actor, ask: &AskId, how: Undone) -> &'static str {
+    match how {
+        Undone::TakenBack => {
+            takes_back(w, by, ask);
+            BACK
+        }
+        Undone::Changed => {
+            answers(w, by, ask, "p2", json!({ "kind": "text", "text": "Order the banners" }));
+            CHANGED
+        }
+    }
+}
+
+/// The live threads told `words` for `asker`, archived since it asked.
+fn stand_ins(w: &World, asker: &ThreadId, words: &str) -> Vec<Thread> {
+    let said = format!("for an earlier check-in ({asker}): {words}");
+    w.store.all::<Thread>().unwrap().into_iter().filter(|t| t.state != ThreadState::Archived && t.queued.iter().any(|m| m.text.contains(&said))).collect()
+}
+
+/// Put back, the answer is undone in a message of its own right after it,
+/// live or archived, on every kind of thread: it keeps its words, nothing
+/// carries the member's, and the undoing is on the mark of who undid it. An
+/// archived one stays so. What is answered next is heard last of all.
+#[test]
+fn an_answer_put_back_is_said_undone_right_after_it_though_its_asker_is_archived() {
+    for kind in ASKERS {
+        let hidden = !matches!(kind, Asker::Discussion | Asker::Worker);
+        for archived in [false, true] {
+            for how in [Undone::TakenBack, Undone::Changed] {
+                for by_him in [true, false] {
+                    let case = format!("{kind:?}, archived: {archived}, {how:?}, by him: {by_him}");
+                    let mut lab = lab();
+                    let (thread, ask) = lab.asked_by(kind, reopened_by_a_late_answer());
+                    let (assistant, brief) = lab.assistant_on_a_run();
+                    let member = lab.w.member();
+                    answers(&mut lab.w, &member, &ask, "p1", Asked::Choice.yes());
+                    let back = fails_on_the_answer(&mut lab.w, &thread);
+                    assert_eq!(row(&lab.w, &thread).queued.len(), 1, "{case}: the premise");
+                    if archived {
+                        archives(&mut lab.w, &thread);
+                    }
+
+                    let by = if by_him { member.clone() } else { assistant };
+                    let word = undoes(&mut lab.w, &by, &ask, how);
+                    assert_eq!(lab.w.ask(&ask).state, AskState::Open, "{case}: the premise");
+                    let queued = row(&lab.w, &thread).queued;
+                    assert_eq!(queued.len(), 2, "{case}: {queued:?}");
+                    assert_eq!((&queued[0].id, &queued[0].text), (&back.id, &back.text), "{case}: nothing joins it");
+                    assert_eq!(queued[1].text.matches(word).count(), 1, "{case}: said once: {}", queued[1].text);
+                    assert!(queued.iter().all(|m| m.directed_by.is_none()), "{case}: {queued:?}");
+                    assert_eq!(queued[1].from_routine.as_ref(), (!by_him).then_some(&brief), "{case}");
+                    assert_eq!(row(&lab.w, &thread).state == ThreadState::Archived, archived, "{case}: archived still, if it was");
+                    assert_eq!(stand_ins(&lab.w, &thread, word).len(), usize::from(archived && hidden), "{case}: a live worker hears a hidden one's");
+
+                    if hidden || !archived {
+                        continue;
+                    }
+                    let (part, value) = match how {
+                        Undone::TakenBack => ("p1", Asked::Choice.yes()),
+                        Undone::Changed => ("how", json!({ "kind": "text", "text": "By post" })),
+                    };
+                    answers(&mut lab.w, &member, &ask, part, value);
+                    let queued = row(&lab.w, &thread).queued;
+                    assert_eq!((&queued[0].id, &queued[0].text), (&back.id, &back.text), "{case}");
+                    let after = queued[1..].iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+                    assert!(after.find("answered your ask") > after.find(word), "{case}: what stands is heard last: {after}");
+                    assert!(queued.iter().all(|m| m.directed_by.is_none()), "{case}: {queued:?}");
+                    restores(&mut lab.w, &thread);
+                    assert_eq!(turns(&mut lab.w, &thread).directed_by, None, "{case}: on nobody's word");
+                }
+            }
+        }
+    }
+}
+
+/// Two asks answered in one go, their thread archived with the answer to one
+/// of them put back and undone since: it hears the answer to that one alone,
+/// never the other's, nor the file it brought.
+#[test]
+fn an_archived_asker_never_hears_the_other_asks_answered_with_the_one_undone() {
+    for kind in [Asker::Discussion, Asker::Worker] {
+        let case = format!("{kind:?}");
+        let mut lab = lab();
+        let (thread, ask) = lab.asked_by(kind, json!([Asked::Choice.part()]));
+        let plan = asks_of(&mut lab.w, &thread, "The floor plan", json!([{ "id": "p1", "kind": "file", "question": "Upload the floor plan" }]));
+        let member = lab.w.member();
+        let file: AttachmentMeta = serde_json::from_value(json!({ "id": "att_01JD00000000000000000000ZZ", "sha256": "00", "size": 1, "mime": "image/png", "name": "plan.png", "class": "image", "path": "uploads/plan.png" })).unwrap();
+        let uploads = AnswerValue::Files { files: vec![file.id.clone()], stored: vec![StoredFile::from(&file)] };
+        let given = |mut answer: Command| {
+            match &mut answer {
+                Command::AskAnswerMany(many) => many.kept_files = vec![file.clone()],
+                Command::AskAnswer(one) => one.kept_files = vec![file.clone()],
+                other => panic!("no answer: {other:?}"),
+            }
+            answer
+        };
+        // A turn takes the plan in; one fails on the other answer.
+        lab.w.ok(member.clone(), given(command("ask.answer", json!({ "ask": plan, "part": "p1", "value": uploads }))));
+        turns(&mut lab.w, &thread);
+        ends(&mut lab.w, &thread);
+        says_yes(&mut lab.w, &ask, Asked::Choice);
+        fails_on_the_answer(&mut lab.w, &thread);
+        archives(&mut lab.w, &thread);
+        takes_back(&mut lab.w, &member, &plan);
+        assert_eq!(row(&lab.w, &thread).queued.len(), 1, "{case}: of the plan, which it took in, it is told nothing");
+        takes_back(&mut lab.w, &member, &ask);
+        let before = row(&lab.w, &thread).queued;
+        assert_eq!(before.len(), 2, "{case}: the premise: {before:?}");
+
+        let both = command("ask.answer_many", json!({ "answers": [{ "ask": plan, "part": "p1", "value": uploads }, { "ask": ask, "part": "p1", "value": Asked::Choice.yes() }] }));
+        lab.w.ok(member, given(both));
+        assert_eq!((lab.w.ask(&plan).state, lab.w.ask(&ask).state), (AskState::Answered, AskState::Answered), "{case}: the premise");
+        let queued = row(&lab.w, &thread).queued;
+        let all = queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert_eq!(all.matches("answered your ask \u{201c}Ship the invites?\u{201d}").count(), 2, "{case}: {all}");
+        assert!(!all.contains("The floor plan"), "{case}: {all}");
+        assert!(queued.iter().all(|m| m.attachments.is_empty() && m.directed_by.is_none()), "{case}: {queued:?}");
+    }
+}
+
+/// The worker that heard the answer in an archived one's place is archived
+/// too, before a turn took it or once one failed on it, and the answer is
+/// undone. That worker's queue says so for when it is restored; as neither
+/// can act on it now, a live worker is told, one opened if need be.
+#[test]
+fn an_answer_undone_reaches_past_a_second_archived_worker_to_a_live_one() {
+    for kind in [Asker::CheckIn, Asker::OutcomesWorker, Asker::ItemsWorker] {
+        for put_back in [false, true] {
+            for by_him in [true, false] {
+                let case = format!("{kind:?}, put back: {put_back}, by him: {by_him}");
+                let mut lab = lab();
+                let (asker, ask) = lab.asked_by(kind, json!([Asked::Choice.part()]));
+                let (assistant, brief) = lab.assistant_on_a_run();
+                archives(&mut lab.w, &asker);
+                says_yes(&mut lab.w, &ask, Asked::Choice);
+                let hears = stand_ins(&lab.w, &asker, "The member answered your ask");
+                assert_eq!(hears.len(), 1, "{case}: the premise: one worker hears it");
+                let second = hears[0].id.clone();
+                if put_back {
+                    fails_on_the_answer(&mut lab.w, &second);
+                }
+                archives(&mut lab.w, &second);
+
+                let by = if by_him { lab.w.member() } else { assistant };
+                takes_back(&mut lab.w, &by, &ask);
+                assert!(row(&lab.w, &asker).queued.is_empty(), "{case}: nothing waited in the asker");
+                let live = stand_ins(&lab.w, &asker, BACK);
+                assert_eq!(live.len(), 1, "{case}: a live worker is told");
+                assert!(live[0].id != second && live[0].id != asker, "{case}");
+
+                let row_of = row(&lab.w, &second);
+                assert_eq!(row_of.state, ThreadState::Archived, "{case}: archived still");
+                assert!(row_of.queued.iter().all(|m| m.directed_by.is_none()), "{case}: {:?}", row_of.queued);
+                let at = row_of.queued.iter().position(tells_answer).expect("the answer waits there still");
+                let said = if put_back { at + 1 } else { at };
+                assert!(row_of.queued[said].text.contains(&format!("An answer was taken back for an earlier check-in ({asker}): {BACK}")), "{case}: {:?}", row_of.queued);
+                assert_eq!(row_of.queued[said].from_routine.as_ref(), (!by_him).then_some(&brief), "{case}");
+
+                restores(&mut lab.w, &second);
+                assert_eq!(turns(&mut lab.w, &second).directed_by, None, "{case}: on nobody's word");
+            }
         }
     }
 }

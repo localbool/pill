@@ -1,6 +1,7 @@
 // How a sign-in's return stands (`oauthCapture.ts`), as an account's panel and an integration's sheet both draw it: quiet
 // words while it works, a chip only for what stands in its way, "Not working?" once it takes too long, and what that
-// opens: how to paste the link instead. The sheet round it is each one's own.
+// opens: how to paste the link instead. The sheet round it is each one's own. Drawn by design/oauth-capture.css, which comes
+// with the first later screen (`design/late.ts`): no first screen draws any of this.
 
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -8,7 +9,6 @@ import { Btn, Chip } from "../kit/Button";
 import { Field } from "../kit/Field";
 import { chipOf } from "./oauthCapture";
 import type { CaptureView } from "./oauthCapture";
-import "../design/oauth-capture.css";
 
 /** How an account's stands, where nothing beside it says so: it turns while it waits, and is read out as it changes. */
 export function CaptureStatus(props: { view: CaptureView }): JSX.Element {

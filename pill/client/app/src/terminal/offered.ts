@@ -3,6 +3,7 @@
 // thread's drawer (`jobs/Terminal.tsx`) where not. A leaf that imports nothing of the app, as `asks/historyOffered.ts`
 // is: it is told the hub's word by `features.ts` as that loads, and whether they are the owner by `model.ts`.
 
+import { createSignal } from "solid-js";
 import type { Screen } from "../route";
 
 let offered: () => boolean = () => false;
@@ -12,15 +13,31 @@ export function terminalOfferedBy(ask: () => boolean): void {
   offered = ask;
 }
 
-let owner: () => boolean = () => true;
+// Each model on the page says it (the app's, the Menu Bar's beside it): the latest one still there is asked. `rev` moves as
+// one comes or goes, so what read through a model that is gone reads the one under it.
+const owners: Array<() => boolean> = [];
+const [rev, setRev] = createSignal(0, { ownedWrite: true });
 
-/** Says how to ask whether the member is the workspace's owner; until it is said, only the hub's word counts. */
-export function terminalOwnerBy(ask: () => boolean): void {
-  owner = ask;
+/**
+ * Says how to ask whether the member is the workspace's owner; until it is said, only the hub's word counts. Gives what
+ * takes it back: whoever said it before is asked again.
+ */
+export function terminalOwnerBy(ask: () => boolean): () => void {
+  const entry = () => ask();
+  owners.push(entry);
+  setRev((n) => n + 1);
+  return () => {
+    const at = owners.indexOf(entry);
+    if (at < 0) return;
+    owners.splice(at, 1);
+    setRev((n) => n + 1);
+  };
 }
 
+const isOwner = (): boolean => (rev(), (owners.length ? owners[owners.length - 1]! : () => true)());
+
 /** Whether the member has the Terminal's screen. Read as it draws, so it follows the hub's next welcome and their role. */
-export const terminalOffered = (): boolean => offered() && owner();
+export const terminalOffered = (): boolean => offered() && isOwner();
 
 /**
  * Whether `screen` is the Terminal's address for a member who does not have it (or is not known to yet): Home is drawn

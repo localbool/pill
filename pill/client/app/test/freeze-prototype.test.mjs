@@ -1,17 +1,20 @@
 // The code theme (src/design/pill-theme.mjs) under a frozen `Object.prototype`, as the desktop app's web view has it
 // (`"freezePrototype": true` in pill/desktop/tauri.conf.json): made as the module loads, and taken by Pierre's libraries.
 // Each case is a Node of its own that freezes the prototype first and imports after, as the web view does.
-// And what the build does to xterm.js, which assigns `toString` on a plain object as it loads (vite.config.ts).
+// And what the build does to xterm.js, which assigns `toString` on a plain object as it loads, and to Mermaid, whose
+// libraries assign `valueOf`, `toString` and `constructor` (vite.config.ts).
 // (The built chunks, in a browser: freeze-prototype-chunks.test.mjs.)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { SourceMap } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { load } from "./ts.mjs";
-import { ownNames } from "../vite.config.ts";
+import { ownNames, ownNamesIn, ownTargets } from "../vite.config.ts";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const THEME = JSON.stringify(resolve(APP, "src/design/pill-theme.mjs"));
@@ -79,4 +82,48 @@ test("the build gives xterm.js's `toString` an own property, and leaves every ot
 test("each xterm.js file that needs it is one the build changes", () => {
   const changed = ["xterm/lib/xterm.mjs", "addon-webgl/lib/addon-webgl.mjs"].map((f) => readFileSync(resolve(APP, "node_modules/@xterm", f), "utf8")).map((code) => ownNames(code) !== code);
   assert.deepEqual(changed, [true, true]);
+});
+
+test("its source map places what it moved where it was: the object, the value and all that follows on the line", () => {
+  const src = "var n;(r=>{function i(a){return a+1}r.toString=i;function e(a){return a}r.valueOf=e})(n||={});last();";
+  const made = ownNamesIn(src);
+  const code = made.toString();
+  const map = new SourceMap(JSON.parse(made.generateMap({ hires: true, source: "x.mjs", includeContent: true }).toString()));
+  const from = (at) => map.findEntry(0, at).originalColumn;
+  const objects = [...code.matchAll(/Object\.defineProperty\((r),"(\w+)",\{value:(\w)/g)];
+  assert.deepEqual(objects.map((m) => m[2]), ["toString", "valueOf"]);
+  for (const m of objects) {
+    const was = src.indexOf(`r.${m[2]}=${m[3]}`);
+    assert.equal(from(m.index + "Object.defineProperty(".length), was, `${m[2]}: the object`);
+    assert.equal(from(m.index + m[0].length - 1), was + `r.${m[2]}=`.length, `${m[2]}: the value`);
+  }
+  for (const after of ["function e", "last()"]) assert.equal(from(code.indexOf(after)), src.indexOf(after), after);
+  assert.equal(ownNamesIn("a.toString();"), null);
+});
+
+const MERMAID = readFileSync(resolve(APP, "node_modules/mermaid/dist/mermaid.min.js"), "utf8");
+
+/** What `body` answers in a realm of its own with `Object.prototype` frozen, or not. */
+function realm(body, frozen) {
+  const context = vm.createContext({});
+  if (frozen) vm.runInContext("Object.freeze(Object.prototype)", context);
+  return vm.runInContext(body, context);
+}
+
+test("a script's assignments to a name the prototype holds are made under it, each the same as without it", () => {
+  const src = `"use strict";var strict=(function(){return this===undefined})();function F(){}F.prototype.constructor=F;var p=F.prototype;p.valueOf=function(){return 7};var o={};o.constructor=F,o.toString=function(){return "o"};var seen=[];for(var k in new F)seen.push(k);var copy=Object.assign.bind(Object),c=copy({a:1},null,{toString:function(){return "c"}},{b:2,valueOf:F});JSON.stringify([strict,+new F,String(o),o.constructor===F,Object.keys(o),seen,o.toString==F,Object.keys(p),String(c),c.valueOf===F,Object.keys(c)])`;
+  assert.throws(() => realm(src, true), { name: "TypeError" });
+  const plain = realm(src, false);
+  assert.equal(plain, '[true,7,"o",true,["constructor","toString"],["valueOf"],false,["valueOf"],"c",true,["a","toString","b","valueOf"]]');
+  assert.equal(realm(ownTargets(src), true), plain);
+  assert.equal(realm(ownTargets(src), false), plain);
+  for (const same of ["a.toString()===b;", "if(a.toString==i){}", "x=a.toString;", "f=a.valueOf=>1;"]) assert.equal(ownTargets(same), same);
+});
+
+test("Mermaid is one the build changes, whole: no such assignment is left, and it still starts strict", () => {
+  const made = ownTargets(MERMAID);
+  assert.notEqual(made, MERMAID);
+  assert.match(made, /^"use strict";const pillOwnName=/);
+  assert.equal(made.match(/(?<![\w$.])Object\.assign(?![\w$])/g).length, 2, "the helper's own two");
+  assert.deepEqual(made.match(/.{0,40}\.(?:constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=(?![=>]).{0,20}/g), null);
 });

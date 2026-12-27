@@ -16,6 +16,7 @@ mod invariant9_queued_reorder;
 mod invariant9_queued_turn_ended;
 mod invariant9_relays;
 mod invariant9_sandbox_job_failed;
+mod invariant9_steer_isolation;
 mod straddler_implicit_defaults;
 mod straddler_quarantine;
 mod straddler_turn_setup;

@@ -23,20 +23,34 @@ const HUB_SOURCE = fileURLToPath(new URL("../../../crates/hub/src/integrations.r
 
 /** The product feature a hub offers the hosting CLIs signed in through the browser by (the hub's `DEV_CLIS_SIGN_IN`). */
 export const DEV_CLIS = "integration_dev_clis_native_login";
+/** The one it offers Calendar & Contacts by (the hub's `VDIRSYNCER_SIGN_IN`). */
+export const VDIRSYNCER = "integration_vdirsyncer";
 
 /**
  * The built-ins a hub that offers `features` holds back from every member and agent, by catalog id: its
- * `HIDDEN_BUILT_IN_INTEGRATIONS`, and its `STAGED_BUILT_IN_INTEGRATIONS` where it does not offer those (`DEV_CLIS`). The
- * matrix tries none of them. Read from the hub's source, so one offered again is tried again with no change here;
- * throws where the list cannot be read, so a rename never quietly tries (or skips) the wrong ones.
+ * `HIDDEN_BUILT_IN_INTEGRATIONS`, and each of its `STAGED_BUILT_IN_INTEGRATIONS` whose own feature it does not offer.
+ * The matrix tries none of them. Read from the hub's source, so one offered again is tried again with no change here;
+ * throws where either list, or any entry of the staged one, cannot be read, so a rename never quietly tries (or skips)
+ * the wrong ones.
  */
 export function heldBack(features = trackOf().features, source = readFileSync(HUB_SOURCE, "utf8")) {
-  const list = (name) => {
-    const body = new RegExp(`pub const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\];`).exec(source)?.[1];
-    if (body == null) throw new Error(`no ${name} in crates/hub/src/integrations.rs`);
-    return [...body.replace(/\/\/.*/g, "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const list = (name, type) => {
+    const at = `pub const ${name}: &[${type}] = &[`;
+    const from = source.indexOf(at);
+    const to = source.indexOf("];", from + at.length);
+    if (from < 0 || to < 0) throw new Error(`no ${name} in crates/hub/src/integrations.rs`);
+    return source.slice(from + at.length, to).replace(/\/\/.*/g, "");
   };
-  return new Set([...list("HIDDEN_BUILT_IN_INTEGRATIONS"), ...(features.includes(DEV_CLIS) ? [] : list("STAGED_BUILT_IN_INTEGRATIONS"))]);
+  const hidden = [...list("HIDDEN_BUILT_IN_INTEGRATIONS", "&str").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const staged = [];
+  const rest = list("STAGED_BUILT_IN_INTEGRATIONS", "(&str, &str)").replace(/\(\s*"([^"]+)",\s*(?:"([^"]+)"|([A-Z_]+)),?\s*\)\s*,?/g, (_, id, said, name) => {
+    const feature = said ?? new RegExp(`pub const ${name}: &str = "([^"]+)";`).exec(source)?.[1];
+    if (!feature) throw new Error(`no ${name} in crates/hub/src/integrations.rs, which ${id} is staged by`);
+    staged.push([id, feature]);
+    return "";
+  });
+  if (rest.trim()) throw new Error(`an entry of STAGED_BUILT_IN_INTEGRATIONS in crates/hub/src/integrations.rs is not read: ${rest.trim().slice(0, 160)}`);
+  return new Set([...hidden, ...staged.filter(([, feature]) => !features.includes(feature)).map(([id]) => id)]);
 }
 
 /** The app's integrations catalog, which names the built-ins it shows under another's entry. */
@@ -267,12 +281,13 @@ const ONE_CLICK_HINTS = [
   ["copy a key from a settings page", /\b(copy|paste|create) (an? |your )?(api |personal |access )?(key|token)\b/i],
 ];
 
-/** Words a manifest shows a member: its summary, about, setup note and steps, and every secret's and field's label and note. */
+/** Words a manifest shows a member: its summary, about, setup link, note and steps, and every secret's and field's label and note. */
 export function memberText(raw) {
   const parts = [];
   const push = (where, s) => typeof s === "string" && s.trim() && parts.push({ where, text: s });
   push("summary", raw.summary);
   push("about", raw.about);
+  push("setup_label", raw.setup_label);
   push("setup_note", raw.setup_note);
   for (const [i, s] of (raw.setup_steps ?? []).entries()) push(`setup_steps[${i}]`, typeof s === "string" ? s : (s?.text ?? s?.title ?? s?.body));
   const ways = raw.auth?.providers?.length ? raw.auth.providers : [raw.auth ?? {}];

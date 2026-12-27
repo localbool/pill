@@ -35,12 +35,17 @@ function mixed(n) {
   return Array.from({ length: n }, (_, i) => ({ k: `t${i}`, h: hs[i % hs.length] }));
 }
 
+/** Whether turn `t` has class `c`. */
+const is = (t, c) => !!t?.cls?.split(" ").includes(c);
+/** The margin either side of a turn that is no message or reply, by its class, at any density. */
+const EDGE = { hseam: 2, fsh: 4, tdiv: 8 };
+const edge = (t) => EDGE[Object.keys(EDGE).find((c) => is(t, c))] ?? 0;
+
 /**
  * A thread's scroller as the browser lays it out around the list: the spacer above (`above - BETWEEN`, then the gap),
  * the turns drawn, the spacer below. A turn's real height is `h` at a width of 800 and taller as the pane narrows.
  * Every write to the scroll is counted.
  */
-const is = (t, c) => !!t?.cls?.split(" ").includes(c);
 function paneFor(turns, { height = 800, width = 800 } = {}) {
   let top = 0;
   const el = { clientHeight: height, clientWidth: width, turns, writes: 0, list: null };
@@ -54,10 +59,12 @@ function paneFor(turns, { height = 800, width = 800 } = {}) {
   // As the thread's grid lays it out, from its padding at the top (`el.padTop`): a 12 gap between children, and a reply's
   // or a message's 8 margin unless it is the first child (a quiet row, `sys`, has none). Above the first turn, with it
   // drawn, what `el.head` says is there (Show earlier, an ask); in its place once it is not, the spacer the list says.
-  // A member's message (`me`) sets the reply or message after it closer, with no margin (a finger's screen).
-  // `el.apart`: between two turns at another density than the one that is the default. `cls`: a turn's class, where it says one:
-  // a quiet row (`act`) right after another is pulled up the whole gap, no gap left between them; a handoff line (`hseam`)
-  // has a margin of 2 either side, the reply or message after it none, and another right after it is pulled up 10.
+  // `el.apart`: between two turns at another density than the one that is the default. A member's message (`me`, on a
+  // finger's screen), a handoff line (`hseam`) and a divider (`tdiv`) set the reply or message after them with no margin,
+  // at the default density alone (appearance.css's margin outranks theirs at another); a message with versions (`vers`) at any.
+  // `cls`: a turn's class, where it says one: a quiet row (`act`) right after another is pulled up the whole gap, no gap
+  // left between them; a handoff line, a divider and where the member had read to (`fsh`) have a margin either side
+  // (`EDGE`), and a handoff line right after another is pulled up 10 instead.
   // Each turn knows the element before it, as in the page: the spacer (read: `el.spacerReads`), or the turn before.
   el.padTop = 0;
   el.spacerReads = 0;
@@ -95,9 +102,9 @@ function paneFor(turns, { height = 800, width = 800 } = {}) {
       const t = el.turns[i];
       const body = then && (i < then.start || i >= then.end) ? 0 : real(t) - BETWEEN;
       const before = i > s.start ? el.turns[i - 1] : undefined;
-      const closer = before?.me || is(before, "hseam");
-      const margin = is(t, "hseam") ? (is(before, "hseam") ? -10 : 2) : is(t, "act") && is(before, "act") ? -GAP : t.sys || closer ? 0 : (el.apart ?? BETWEEN) - GAP;
-      if (!first) y += GAP + (is(before, "hseam") ? 2 : 0) + margin;
+      const closer = before?.vers || (el.apart === undefined && (before?.me || is(before, "hseam") || is(before, "tdiv")));
+      const margin = is(t, "act") && is(before, "act") ? -GAP : is(t, "hseam") && is(before, "hseam") ? -10 : edge(t) || (t.sys || closer ? 0 : (el.apart ?? BETWEEN) - GAP);
+      if (!first) y += GAP + edge(before) + margin;
       first = false;
       const n = { tagName: "ARTICLE", className: t.cls, classList: { contains: (c) => (c === "me" ? !!t.me : is(t, c)) }, dataset: { k: t.k }, offsetTop: y, offsetHeight: body, sys: t.sys, children: t.children ?? [], previousElementSibling: prev };
       nodes.push(n);
@@ -163,6 +170,8 @@ function paneFor(turns, { height = 800, width = 800 } = {}) {
 const live = new Set();
 afterEach(() => {
   for (const d of [...live]) d();
+  setMetrics(DEVICE_DEFAULTS);
+  metricsDrawn();
 });
 
 async function listOn(el, { atEnd: openAtEnd = true, ...opts } = {}) {
@@ -834,10 +843,17 @@ test("a pane read another height each time (the range it calls for going back an
   // 800 tall, then 2800, then 800 again, read by read: no range ever holds.
   let reads = 0;
   Object.defineProperty(el, "clientHeight", { configurable: true, get: () => (reads++ % 2 ? 2800 : 800) });
+  // The scroll above was a fling: the list looks once more as it cools (160ms after its last look, on the real clock),
+  // so each wait goes on well past that. The first lets that look come; in the second nothing may ask for another.
+  const outwait = async () => {
+    await settle(60);
+    await new Promise((r) => setTimeout(r, 400));
+    await settle(60);
+  };
   l.v.scrolled();
-  await settle(60);
+  await outwait();
   const after = reads;
-  await settle(60);
+  await outwait();
   assert.equal(reads, after, `looks stopped on their own (${reads} reads)`);
   l.dispose();
 });
@@ -3526,51 +3542,77 @@ test("held at the end of a new thread as its reply grows, the member's message a
   l.dispose();
 });
 
-// What the page sets closer to the turn before it than to the spacer, by thread-unified.css and message-actions.css. The
-// heights are as `mixed`'s: the 20 between two turns counted in.
+// What the page sets closer to the turn before it than to the spacer, or further from it, by thread-unified.css,
+// board9a.css, discussions.css and message-actions.css, at each density (`apart`, between two turns there). The heights are
+// as `mixed`'s: the 20 between two turns counted in.
 const QUIET = { sys: true, cls: "sys act", h: 52 };
-const SEAM = { cls: "hseam", h: 52 };
+const SEAM = { sys: true, cls: "hseam", h: 52 };
+const DIVIDER = { sys: true, cls: "tdiv", h: 40 };
+const FRESH = { sys: true, cls: "fsh num", h: 40 };
+const NIL = { sys: true, cls: "me-nil", h: 20 };
 const ME = { me: true, cls: "me", h: 84 };
 const AG = { cls: "ag", h: 320 };
-for (const [name, above] of [
-  ["quiet rows one after another", [QUIET, QUIET, QUIET]],
-  ["a member's message, then quiet rows", [ME, QUIET, QUIET]],
-  ["a handoff line", [SEAM]],
-  ["a handoff line, then a quiet row", [SEAM, QUIET]],
-  ["a member's message, then a handoff line", [ME, SEAM]],
-])
-  test(`held at the end as a reply grows under ${name}: each turn let go of leaves the spacer as tall as it was, at once`, async () => {
-    const el = paneFor([...above, AG].map((t, i) => ({ ...t, k: `t${i}` })), { height: 600 });
-    const l = await listOn(el);
-    const last = `t${above.length}`;
-    // Every height the spacer is drawn at, by the first turn drawn after it.
-    const drawn = new Map();
-    const watching = solid.createRoot((d) => {
-      solid.createEffect(
-        () => l.v.span(),
-        (s) => void drawn.set(s.start, [...new Set([...(drawn.get(s.start) ?? []), s.spacer])]),
-      );
-      return d;
+const DENSITIES = [
+  ["the default density", undefined, DEVICE_DEFAULTS, false],
+  ["Compact", 14, { ...DEVICE_DEFAULTS, density: "compact" }, false],
+  ["Compact on a finger's screen", 16, { ...DEVICE_DEFAULTS, density: "compact" }, true],
+  ["Comfortable", 28, { ...DEVICE_DEFAULTS, density: "comfortable" }, false],
+];
+for (const [density, apart, device, coarse] of DENSITIES)
+  for (const [name, above] of [
+    ["quiet rows one after another", [QUIET, QUIET, QUIET]],
+    ["a member's message", [ME]],
+    ["a member's message with versions", [{ ...ME, vers: true }]],
+    ["a member's message, then quiet rows", [ME, QUIET, QUIET]],
+    ["a handoff line", [SEAM]],
+    ["two handoff lines in a row", [SEAM, SEAM]],
+    ["a handoff line, then a quiet row", [SEAM, QUIET]],
+    ["a handoff line, then a divider", [SEAM, DIVIDER]],
+    ["a member's message, then a handoff line", [ME, SEAM]],
+    ["a divider", [DIVIDER]],
+    ["two dividers in a row", [DIVIDER, DIVIDER]],
+    ["a divider, then a quiet row", [DIVIDER, QUIET]],
+    ["a divider, then a handoff line", [DIVIDER, SEAM]],
+    ["a member's message, then a divider", [ME, DIVIDER]],
+    ["a divider, then where the member had read to", [DIVIDER, FRESH]],
+    ["a handoff line, then where the member had read to", [SEAM, FRESH]],
+    ["a divider, then a message with nothing to draw", [DIVIDER, NIL]],
+  ])
+    test(`held at the end as a reply grows under ${name}, at ${density}: each turn let go of leaves the spacer as tall as it was, at once`, async () => {
+      setMetrics(device, coarse);
+      metricsDrawn();
+      const el = paneFor([...above, AG].map((t, i) => ({ ...t, k: `t${i}` })), { height: 600 });
+      el.apart = apart;
+      const l = await listOn(el);
+      const last = `t${above.length}`;
+      // Every height the spacer is drawn at, by the first turn drawn after it.
+      const drawn = new Map();
+      const watching = solid.createRoot((d) => {
+        solid.createEffect(
+          () => l.v.span(),
+          (s) => void drawn.set(s.start, [...new Set([...(drawn.get(s.start) ?? []), s.spacer])]),
+        );
+        return d;
+      });
+      const at = () => el.querySelector(`[data-k="${last}"]`).offsetTop;
+      await settle();
+      const was = at();
+      const tops = new Set();
+      for (let i = 0; i < 80; i++) {
+        el.turns.at(-1).h += 50;
+        el.scrollTop = el.scrollHeight;
+        l.v.scrolled();
+        await settle(1);
+        tops.add(at());
+        await settle(3);
+        tops.add(at());
+      }
+      watching();
+      assert.equal(l.v.span().start, above.length, `all above the reply let go of: ${J(l.v.span())}`);
+      assert.deepEqual([...drawn].filter(([, hs]) => hs.length > 1), [], `drawn again to put it right, by first turn: ${J([...drawn])}`);
+      assert.deepEqual([...tops], [was], "the reply stands where it stood");
+      l.dispose();
     });
-    const at = () => el.querySelector(`[data-k="${last}"]`).offsetTop;
-    await settle();
-    const was = at();
-    const tops = new Set();
-    for (let i = 0; i < 80; i++) {
-      el.turns.at(-1).h += 50;
-      el.scrollTop = el.scrollHeight;
-      l.v.scrolled();
-      await settle(1);
-      tops.add(at());
-      await settle(3);
-      tops.add(at());
-    }
-    watching();
-    assert.equal(l.v.span().start, above.length, `all above the reply let go of: ${J(l.v.span())}`);
-    assert.deepEqual([...drawn].filter(([, hs]) => hs.length > 1), [], `drawn again to put it right, by first turn: ${J([...drawn])}`);
-    assert.deepEqual([...tops], [was], "the reply stands where it stood");
-    l.dispose();
-  });
 
 test("scrolled down through measured turns of every kind, the ones above let go of leave the spacer exactly as tall: drawn once a look, never put right after", async () => {
   // Quiet rows sit 12 from the spacer, replies 20: guessed at 20 for all, a quiet row drawn first was 8 off, put right after.

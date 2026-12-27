@@ -12,6 +12,7 @@
   "about": "Clones, starts, snapshots or migrates VMs and containers on a homelab or cluster one of your machines reaches.",
   "tags": ["proxmox", "pve", "homelab", "virtualization", "vms", "lxc", "containers", "servers", "cloud-init"],
   "setup_url": "https://pve.proxmox.com/wiki/User_Management#pveum_tokens",
+  "setup_label": "Proxmox API token guide",
   "setup_note": "Signs in with an API token you create on your own Proxmox server.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",

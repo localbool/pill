@@ -93,7 +93,7 @@ export interface PaletteEffects {
 export type PaletteOffer = "empty" | "query" | "both";
 
 export interface PaletteCommand {
-  /** Unique: a registered command replaces a built-in or earlier one with its id. */
+  /** Unique: a registered command stands in for a built-in or earlier one with its id, until it is taken away. */
   id: string;
   /** Its name, as a row says it: a short imperative, never a sentence. */
   title: string;
@@ -130,37 +130,51 @@ export interface PaletteCommand {
 /** A list of commands made from the context each time the palette draws. */
 export type PaletteCommandProvider = (ctx: PaletteContext) => readonly PaletteCommand[];
 
-const registered = new Map<string, PaletteCommand>();
-const providers = new Map<string, PaletteCommandProvider>();
+// Each model on the page adds its own (the app's, the Menu Bar's beside it): under one id the latest one still there is
+// offered, so one that goes leaves the one under it. An id with none left is not kept.
+type Stacks<T> = Map<string, Array<{ value: T }>>;
+const registered: Stacks<PaletteCommand> = new Map();
+const providers: Stacks<PaletteCommandProvider> = new Map();
 const listeners = new Set<() => void>();
 const changed = () => {
   for (const f of listeners) f();
 };
 
-/** Adds a command to the palette (one with its id already there is replaced). Says how to take it away again. */
-export function registerPaletteCommand(cmd: PaletteCommand): () => void {
-  registered.set(cmd.id, cmd);
+/** Puts `value` on top of those under `id`. Gives what takes it, and it alone, away again: once, in any order. */
+function stack<T>(stacks: Stacks<T>, id: string, value: T): () => void {
+  const entry = { value };
+  const under = stacks.get(id);
+  if (under) under.push(entry);
+  else stacks.set(id, [entry]);
   changed();
   return () => {
-    if (registered.get(cmd.id) !== cmd) return;
-    registered.delete(cmd.id);
+    // Looked up anew: after a reset, what is under this id is not this one's.
+    const now = stacks.get(id);
+    const at = now ? now.indexOf(entry) : -1;
+    if (!now || at < 0) return;
+    now.splice(at, 1);
+    if (!now.length) stacks.delete(id);
     changed();
   };
 }
+/** The one offered under each id: the latest still there. */
+const tops = <T>(stacks: Stacks<T>): T[] => [...stacks.values()].map((s) => s[s.length - 1]!.value);
 
 /**
- * Adds a provider of commands under `id` (one with that id already is replaced): called with the context each time the
- * palette draws, its commands offered beside the built-in ones. A provider that throws offers nothing. Says how to take
- * it away again.
+ * Adds a command to the palette, in place of one with its id already there. Says how to take it away again: the one
+ * added before it under that id, if still there, is then offered again.
+ */
+export function registerPaletteCommand(cmd: PaletteCommand): () => void {
+  return stack(registered, cmd.id, cmd);
+}
+
+/**
+ * Adds a provider of commands under `id`, in place of one with that id already there: called with the context each time
+ * the palette draws, its commands offered beside the built-in ones. A provider that throws offers nothing. Says how to
+ * take it away again: the one added before it under that id, if still there, is then asked again.
  */
 export function registerPaletteCommandProvider(id: string, provider: PaletteCommandProvider): () => void {
-  providers.set(id, provider);
-  changed();
-  return () => {
-    if (providers.get(id) !== provider) return;
-    providers.delete(id);
-    changed();
-  };
+  return stack(providers, id, provider);
 }
 
 /** Calls `f` whenever a command or provider is added or taken away; says how to stop. */
@@ -343,8 +357,8 @@ export function describe(cmd: PaletteCommand, ctx: PaletteContext): PaletteComma
 export function paletteCommands(ctx: PaletteContext, builtIn: readonly PaletteCommand[] = BUILT_IN): PaletteCommand[] {
   const byId = new Map<string, PaletteCommand>();
   for (const c of builtIn) byId.set(c.id, c);
-  for (const c of registered.values()) byId.set(c.id, c);
-  for (const p of providers.values()) {
+  for (const c of tops(registered)) byId.set(c.id, c);
+  for (const p of tops(providers)) {
     let made: readonly PaletteCommand[] = [];
     try {
       made = p(ctx) ?? [];

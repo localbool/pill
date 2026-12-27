@@ -261,8 +261,8 @@ test("what the manifests say reads true on the page and on the sheet alike (Revi
   let own = 0;
   for (const e of CAT) {
     const ways = waysOf(e);
-    // A sign-in with the member's own app: its words are #57526's.
-    if (ways.some((w) => S.hasInlineSetupGuide(e, w))) {
+    // Every sign-in with the member's own app: its words are #57526's. Where only some are, the note stands over the others.
+    if (ways.every((w) => S.hasInlineSetupGuide(e, w))) {
       own++;
       continue;
     }
@@ -320,17 +320,20 @@ test("a plugin whose page is all it says gets no empty guide where its form link
 });
 
 test("built-ins whose ways each say their own setup have no line over them all (#75467)", () => {
-  // Read from the manifest: vdirsyncer is held back from the catalog (`HIDDEN_CATALOG_IDS`).
+  // Read from the manifest: vdirsyncer is held back from the catalog until its hub offers it (`STAGED_BUILT_INS`).
   const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
-  for (const id of ["aws", "cloudflare", "gitlab", "microsoft-365", "vdirsyncer"]) {
+  for (const id of ["aws", "cloudflare", "gitlab", "microsoft-365"]) {
     const e = shipped(id);
     assert.equal(e.setupNote, undefined, id);
     assert.equal(S.guided(e), false, `${id}: no Setup section on its page`);
     assert.ok(waysOf(e).length > 1, id);
     for (const w of waysOf(e)) assert.equal(S.guideOnSheet(e, w, IDLE, formOf(w)), "", `${id}:${w.id}`);
   }
-  // What only one way needs is said on that way.
-  const twice = waysOf(shipped("vdirsyncer")).filter((w) => [...(w.fields ?? []), ...(w.secrets ?? [])].some((d) => /A browser opens twice on the machine this runs on: approve Calendar, then Contacts\./.test(d.create_note ?? "")));
+  // Calendar & Contacts keeps one, true of every way and naming none; what only one way needs is said on that way.
+  const calendars = shipped("vdirsyncer");
+  assert.ok(calendars.setupNote && !/browser opens twice/i.test(calendars.setupNote));
+  for (const w of waysOf(calendars)) assert.ok(!calendars.setupNote.toLowerCase().includes(w.name.toLowerCase()), `${w.id}: ${calendars.setupNote}`);
+  const twice = waysOf(calendars).filter((w) => /Approve Calendar, then Contacts, with the same Google account\./.test(JSON.stringify(w)));
   assert.deepEqual(twice.map((w) => w.id), ["google"]);
   // Beside the link that makes the key, and not again under its field.
   const [key] = waysOf(byId("aws")).find((w) => w.id === "access_key").fields;
@@ -358,13 +361,15 @@ test("the guide: a page the form under it links to already is not linked twice",
 test("the setup page is linked only where the member connects to a brand, never a tool's own page", () => {
   // The chip beside the steps, as it is drawn: a step's own link is another.
   const chip = (e) => byTag(guide(e), "a").filter((a) => a.props.class.includes("guide-u")).map((a) => a.props.href);
-  // Held-back ones too (Calendar & Contacts), read as they will be once they are offered.
+  // Held-back ones too, read as they will be once they are offered.
   const ALL = BUNDLED_MANIFESTS.map(C.toEntry).filter(Boolean);
   const any = (id) => ALL.find((e) => e.id === id);
-  for (const id of ["your-browser", "dia", "agent-browser", "ffmpeg", "apple-notes", "imessage", "emails", "inbody", "flighty", "amazon-sp", "vdirsyncer"]) {
+  for (const id of ["your-browser", "dia", "agent-browser", "ffmpeg", "apple-notes", "imessage", "emails", "inbody", "flighty", "amazon-sp"]) {
     assert.ok(C.setupHref(any(id).setupUrl), `${id} has a page that is safe to link`);
     assert.deepEqual(chip(any(id)), [], id);
   }
+  // Calendar & Contacts names no page at all: each of its ways links its own.
+  assert.deepEqual([any("vdirsyncer").setupUrl ?? "", chip(any("vdirsyncer"))], ["", []]);
   for (const id of ["contabo", "google-workspace", "stripe", "zotero", "github", "gitlab", "telegram", "nextcloud-files", "wp-cli"]) assert.deepEqual(chip(byId(id)), [C.setupHref(byId(id).setupUrl)], id);
   let linked = 0;
   for (const e of ALL) {
@@ -388,6 +393,25 @@ test("the setup page is linked only where the member connects to a brand, never 
   const steps = (id) => byTag(byTag(guide(byId(id)), "li"), "a").map((a) => new URL(a.props.href).hostname);
   assert.ok(steps("freecad").includes("github.com"));
   assert.ok(steps("kicad").includes("www.kicad.org"), "its page is in the step that opens it");
+});
+
+test("the setup page's link says what opens where the manifest names it, else its site", () => {
+  const link = (e, form) => byTag(guide(e, form), "a").filter((a) => a.props.class.includes("guide-u")).map((a) => words(a.kids));
+  const proxmox = byId("proxmox");
+  assert.deepEqual(link(proxmox), ["Proxmox API token guide"], "on its page");
+  assert.deepEqual(link(proxmox, formOf(waysOf(proxmox)[0])), ["Proxmox API token guide"], "on its sheet");
+  assert.deepEqual(link({ ...proxmox, setupLabel: undefined }), ["Open pve.proxmox.com"], "an older hub's, with no label");
+  assert.deepEqual(link(byId("contabo")), ["Open my.contabo.com"]);
+  // The whole address stays on hover, whatever the link says.
+  assert.equal(byTag(guide(proxmox), "a")[0].props.href, proxmox.setupUrl);
+  assert.equal(byTag(byTag(guide(proxmox), "a")[0].kids, "span")[0].props.title, proxmox.setupUrl);
+  // A label never makes a link of a tool's own page (the owner's rule).
+  assert.equal(byId("flighty").setupLabel, "Flighty token guide");
+  assert.deepEqual(link(byId("flighty")), []);
+  // A member's own plugin says where it goes first, whatever its label claims.
+  const own = { plugin: true, setupUrl: "https://www.example.com/keys", setupStepItems: [], setupLabel: "Your bank" };
+  assert.deepEqual(link(own), ["example.com · Your bank"]);
+  assert.deepEqual(link({ ...own, setupLabel: undefined }), ["Open example.com"]);
 });
 
 test("the sheet draws the guide over the fields, and never while listing ways, done, or with its machine gone", () => {

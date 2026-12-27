@@ -116,22 +116,52 @@ impl Failures {
 }
 
 /// Starts a trigger's supervised loop, in place of a watcher's script,
-/// for a spec that carries one; refused (said as the watcher's failure)
-/// when its store cannot be opened.
-pub(super) fn spawn(inner: Arc<Inner>, spec: RoutineWatchSpec, says: Says, stop: watch::Receiver<Option<StopHow>>, pid: Arc<AtomicU32>) -> Result<tokio::task::JoinHandle<()>, String> {
+/// for a spec that carries one, once its store opens ([`opened`]).
+pub(super) fn spawn(inner: Arc<Inner>, spec: RoutineWatchSpec, says: Says, mut stop: watch::Receiver<Option<StopHow>>, pid: Arc<AtomicU32>) -> Result<tokio::task::JoinHandle<()>, String> {
     let run = spec.integration.clone().ok_or("no integration trigger to run")?;
     pill_proto::integrations_exec::program_check(&run.run.program)?;
     check_run(&run)?;
-    let store = inner.trigger_store()?;
     let runner = runner_for(&inner.data);
     let key = TriggerKey::of(spec.routine.as_str(), &run);
-    Ok(match run.kind {
-        // WhatsApp's new messages: read from its store at a poll's pace
-        // while the node keeps the store current ([`wacli_tail_once`]).
-        TriggerRunKind::Stream if wacli::tails_store(&run) => tokio::spawn(poll_loop(inner, spec, run, key, store, runner, says, stop)),
-        TriggerRunKind::Stream => tokio::spawn(stream_loop(inner, spec, run, key, store, runner, says, stop, pid)),
-        TriggerRunKind::Poll | TriggerRunKind::McpPoll => tokio::spawn(poll_loop(inner, spec, run, key, store, runner, says, stop)),
-    })
+    Ok(tokio::spawn(async move {
+        let Some(store) = opened(&inner, &run, &says, &mut stop).await else { return };
+        match run.kind {
+            // WhatsApp's new messages: read from its store at a poll's pace
+            // while the node keeps the store current ([`wacli_tail_once`]).
+            TriggerRunKind::Stream if wacli::tails_store(&run) => poll_loop(inner, spec, run, key, store, runner, says, stop).await,
+            TriggerRunKind::Stream => stream_loop(inner, spec, run, key, store, runner, says, stop, pid).await,
+            TriggerRunKind::Poll | TriggerRunKind::McpPoll => poll_loop(inner, spec, run, key, store, runner, says, stop).await,
+        }
+    }))
+}
+
+/// The triggers' store, once it opens: tried again as a poll that fails is,
+/// saying so each time, but never parked. It is this machine's own (a full
+/// disk, a file held elsewhere), and nobody else is asked anything. None once
+/// told to stop, which it then says.
+async fn opened(inner: &Arc<Inner>, run: &IntegrationTriggerRun, says: &Says, stop: &mut watch::Receiver<Option<StopHow>>) -> Option<Arc<TriggerStore>> {
+    let interval = Duration::from_secs(run.poll_interval_secs).max(inner.config.poll_least);
+    let mut attempt = 0;
+    loop {
+        let opening = inner.clone();
+        let why = match tokio::task::spawn_blocking(move || opening.trigger_store()).await {
+            Ok(Ok(store)) => return Some(store),
+            Ok(Err(why)) => why,
+            Err(_) => "the trigger's state could not be opened".to_owned(),
+        };
+        attempt += 1;
+        tracing::info!(trigger = %run.trigger_id, attempt, "a routine's integration trigger has no store to keep its place in: {why}");
+        says.state(RoutineWatchReport::Failed { node: inner.node.clone(), error: error_text(&why), parked: false }, None, false);
+        tokio::select! {
+            how = wait_stop(stop) => {
+                if how.report {
+                    says.state(RoutineWatchReport::Stopped { reason: None }, None, false);
+                }
+                return None;
+            }
+            _ = tokio::time::sleep(poll_wait(&*inner.config.backoff, attempt, interval, "")) => {}
+        }
+    }
 }
 
 fn debounce_of(inner: &Inner, spec: &RoutineWatchSpec) -> Duration {
@@ -214,7 +244,7 @@ async fn stream_loop(
 
 /// A stream started from where it stopped reading.
 async fn start_stream(runner: &Runner, store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun) -> Result<TriggerStream, String> {
-    let state = store.start(key, &state_epoch(run), now_ms())?;
+    let state = resume(store, key, run, now_ms())?;
     let mut spec = run.run.clone();
     spec.argv = args_of(run, state.cursor.as_deref().unwrap_or_default())?;
     // Prepared off Tokio: a program on a disk macOS holds never holds a worker.
@@ -341,7 +371,8 @@ async fn read_stream(
         redactor.redact_cut(&scrubber.scrub_cut(&text, held.cut, false), held.cut, false)
     };
     let said = super::last_bytes(said.trim(), super::STDERR_TAIL).trim();
-    ChildEnd::Failed(if said.is_empty() { what } else { format!("{what}: {said}") })
+    // A stream's last words may hold what its manifest lets nobody read.
+    ChildEnd::Failed(if said.is_empty() || !run.how.field_allowlist.is_empty() { what } else { format!("{what}: {said}") })
 }
 
 // ------------------------------------------------------------------ polls
@@ -371,7 +402,7 @@ async fn poll_once(runner: &Runner, mcp: Option<&McpHost>, store: &TriggerStore,
     if let Some(call) = &run.mcp {
         let args = tool_args_of(run, began.cursor()).map_err(PollMiss::Failed)?;
         let host = mcp.ok_or_else(|| PollMiss::Failed("this machine hosts no integration's MCP server".into()))?;
-        let answer = host.poll_tool(&run.run, call, args).await.map_err(|why| if says_rate_limited(&why) { PollMiss::RateLimited(why) } else { PollMiss::Failed(why) })?;
+        let answer = host.poll_tool(&run.run, call, args).await.map_err(|why| withheld(run, if says_rate_limited(&why) { PollMiss::RateLimited(why) } else { PollMiss::Failed(why) }))?;
         return take_tool_result(store, key, run, &began, &answer.result, &|value| answer.scrub(value), now_ms());
     }
     let mut spec = run.run.clone();
@@ -650,6 +681,7 @@ mod tests {
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: None,
+            how: Default::default(),
         }
     }
 
@@ -691,6 +723,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    /// A store that cannot be opened is tried again though nothing about its
+    /// trigger changes, a poll's and a stream's alike, and what a trigger goes
+    /// on from is taken over once it opens. Stopped meanwhile, it says so.
+    #[tokio::test]
+    async fn a_store_that_does_not_open_is_tried_again() {
+        let script = "#!/bin/sh\necho '{\"id\": 1, \"at\": \"c1\"}'\necho '{\"id\": 2, \"at\": \"c2\"}'\n[ \"$1\" != stream ] || sleep 60\n";
+        let (data, sup) = node_with("reopened", "ex-reopened", script).await;
+        // Kept under another routine: it was caught up to the first.
+        let was: RoutineId = IdGen::new().id(now_ms());
+        let run = trigger_run("ex-reopened", &["poll"], TriggerRunKind::Poll);
+        let store = TriggerStore::open(&data).unwrap();
+        let kept = TriggerKey::of(was.as_str(), &run);
+        store.start(&kept, &state_epoch(&run), now_ms()).unwrap();
+        store.record(&kept, Some("c1"), &["id:1".into()], true, now_ms()).unwrap();
+        drop(store);
+        let (at, aside) = (TriggerStore::path(&data), data.join("aside.db"));
+        std::fs::rename(&at, &aside).unwrap();
+        std::fs::create_dir(&at).unwrap();
+
+        let mut goes_on = run.clone();
+        goes_on.adopt = vec![serde_json::from_value(serde_json::json!({ "routine": was, "profile_id": "work", "cursor_epoch": "" })).unwrap()];
+        let (polls, streams): (RoutineId, RoutineId) = (IdGen::new().id(now_ms()), IdGen::new().id(now_ms()));
+        let watches = [spec_of(&polls, goes_on), spec_of(&streams, trigger_run("ex-reopened", &["stream"], TriggerRunKind::Stream))];
+        let of = |frames: &Frames, routine: &RoutineId, is: fn(&RoutineWatchReport) -> bool| frames.all().iter().filter(|f| matches!(f, NodeFrame::RoutineWatchState(s) if s.routine == *routine && is(&s.report))).count();
+        let failed: fn(&RoutineWatchReport) -> bool = |r| matches!(r, RoutineWatchReport::Failed { parked: false, .. });
+        let frames = Frames::default();
+        for routine in [&polls, &streams] {
+            frames.0.lock().unwrap().clear();
+            sup.sync(watches.to_vec(), frames.emit()).await;
+            frames.wait("it fails, more than once", |f| (of(f, routine, failed) > 1).then_some(())).await;
+            sup.sync(Vec::new(), frames.emit()).await;
+            assert_eq!(of(&frames, routine, |r| matches!(r, RoutineWatchReport::Stopped { .. })), 1);
+        }
+        frames.0.lock().unwrap().clear();
+        sup.sync(watches.to_vec(), frames.emit()).await;
+        // Past as many failures as park a poll that cannot work.
+        frames.wait("it goes on failing", |f| (of(f, &polls, failed) > POLL_CRASH_CONSECUTIVE as usize).then_some(())).await;
+        assert!(frames.lines().is_empty());
+
+        std::fs::remove_dir(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        let running: fn(&RoutineWatchReport) -> bool = |r| matches!(r, RoutineWatchReport::Running { .. });
+        frames.wait("both run, told nothing more", |f| (of(f, &polls, running) > 0 && of(f, &streams, running) > 0).then_some(())).await;
+        let polled = |f: &Frames| -> Vec<Option<String>> {
+            f.all()
+                .into_iter()
+                .filter_map(|f| if let NodeFrame::RoutineWatchEvent(e) = f { Some(e).filter(|e| e.routine == polls) } else { None })
+                .flat_map(|e| e.payloads)
+                .map(|line| serde_json::from_str::<NormalizedTriggerEvent>(&line).unwrap().item_id)
+                .collect()
+        };
+        let passed = frames.wait("what is new since the other", |f| Some(polled(f)).filter(|l| !l.is_empty())).await;
+        assert_eq!(passed, [Some("2".to_owned())], "it went on from where the other left off");
+        sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(data);
+    }
+
     #[test]
     fn the_seen_items_are_bounded_oldest_first() {
         let data = scratch("bounded");
@@ -712,6 +801,7 @@ mod tests {
         let store = TriggerStore::open(&data).unwrap();
         let run = trigger_run("ex", &[], TriggerRunKind::Poll);
         let k = key("rtn_d");
+        store.start(&k, "", 1).unwrap();
         let items = |ids: &[i64]| ids.iter().map(|n| serde_json::json!({ "id": n, "at": format!("c{n}") })).collect::<Vec<_>>();
         let priming = Taking::Priming { settle: false };
         assert_eq!(take_items(&store, &k, &run, items(&[1, 2]), priming, 1).unwrap(), (Vec::new(), false), "catching up: nothing passed on, and not caught up while it found something");
@@ -810,6 +900,7 @@ mod tests {
         run.items_path = Some("data".into());
         run.order = TriggerOrder::NewestFirst;
         let k = key("rtn_stripe");
+        store.start(&k, "", 1).unwrap();
         let page = |newest: u32, oldest: u32| {
             let data: Vec<serde_json::Value> = (oldest..=newest).rev().map(|n| serde_json::json!({ "id": format!("evt_{n:03}"), "object": "event" })).collect();
             serde_json::json!({ "object": "list", "has_more": false, "data": data }).to_string()
@@ -1152,6 +1243,7 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
         let store = TriggerStore::open(&data).unwrap();
         let run = trigger_run("ex", &[], TriggerRunKind::Poll);
         let k = key("rtn_k");
+        store.start(&k, "", 1).unwrap();
         let item = |at: &str| vec![serde_json::json!({ "id": "x".repeat(TRIGGER_KEY_MAX), "at": at })];
         let (lines, _) = take_items(&store, &k, &run, item("/etc/shadow"), Taking::Live, 1).unwrap();
         assert_eq!(lines.len(), 1);
@@ -1191,6 +1283,7 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
         let data = scratch("cursor-switches");
         let store = TriggerStore::open(&data).unwrap();
         let k = key("rtn_bare");
+        store.start(&k, "", 1).unwrap();
         let item = |id: &str, at: &str| vec![serde_json::json!({ "id": id, "at": at })];
         let _ = take_items(&store, &k, &run, item("a", "$HOME"), Taking::Live, 1).unwrap();
         assert_eq!(store.start(&k, "", 2).unwrap().cursor, None, "a bare variable never kept where the manifest blocks one");
@@ -1502,6 +1595,7 @@ printf '\n  ]\n}\n'
         let data = scratch("filter");
         let store = TriggerStore::open(&data).unwrap();
         let k = key("rtn_filter");
+        store.start(&k, "", 1).unwrap();
         let run = IntegrationTriggerRun { match_filter: filter(serde_json::json!([{ "field": "chat", "op": "eq", "value": "ada" }])), ..trigger_run("ex", &[], TriggerRunKind::Poll) };
         let items = |of: &[(i64, &str)]| of.iter().map(|(id, chat)| serde_json::json!({ "id": id, "at": format!("c{id}"), "chat": chat })).collect::<Vec<_>>();
         let (lines, _) = take_items(&store, &k, &run, items(&[(1, "eve"), (2, "ada"), (3, "eve")]), Taking::Live, 1).unwrap();
@@ -1607,6 +1701,7 @@ printf '\n  ]\n}\n'
         let store = TriggerStore::open(&data).unwrap();
         let run = IntegrationTriggerRun { items_path: None, dedupe_key: None, diff_fields: vec!["n".into(), "deep".into()], ..ride_run() };
         let k = key("rtn_floats");
+        store.start(&k, &state_epoch(&run), 1).unwrap();
         let page = |n: f64| serde_json::json!({ "n": n, "deep": { "z": [n], "a": 1 } });
         for at in 0..200u32 {
             for n in [1e-9 + f64::from(at) * 4.99e-9, 1e12 + f64::from(at) * 4.99e12 + 0.123] {
@@ -1618,13 +1713,41 @@ printf '\n  ]\n}\n'
         let _ = std::fs::remove_dir_all(data);
     }
 
+    /// `G9`: the hub's word that a profile was let go has this machine forget
+    /// what its triggers keep, where its integration's retention says so.
+    #[tokio::test]
+    async fn a_profile_let_go_has_its_triggers_state_forgotten_here() {
+        let data = scratch("purge-op");
+        let store = TriggerStore::open(&data).unwrap();
+        let mut run = trigger_run("ex", &[], TriggerRunKind::Poll);
+        for (routine, purges) in [("rtn_bound", true), ("rtn_free", false)] {
+            run.how.purge_on_disconnect = purges;
+            let k = TriggerKey::of(routine, &run);
+            assert_eq!(resume(&store, &k, &run, 1).unwrap(), TriggerState::default());
+            store.record(&k, Some("c1"), &["id:1".into()], true, 1).unwrap();
+        }
+        let op = |profiles: &[&str]| IntegrationOp::TriggerStatePurge { integration_id: run.integration_id.clone(), profiles: profiles.iter().map(|name| (*name).to_owned()).collect() };
+        for (named, removed) in [(op(&["another"]), 0), (op(&["ipr_1", &run.profile_id]), 1), (op(&[]), 0)] {
+            assert_eq!(runner_for(&data).answer(named).await, IntegrationResult::TriggerStateCleared { removed });
+        }
+        assert!(!store.is_seen(&TriggerKey::of("rtn_bound", &run), "id:1").unwrap() && store.is_seen(&TriggerKey::of("rtn_free", &run), "id:1").unwrap());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A state is never kept without its trigger's row, which says when it is
+    /// forgotten: one whose row went as it was read keeps nothing.
     #[test]
-    fn a_state_kept_for_a_trigger_with_no_row_yet_makes_its_row() {
+    fn a_state_is_never_kept_for_a_trigger_with_no_row() {
         let data = scratch("diff-row");
         let store = TriggerStore::open(&data).unwrap();
         let k = key("rtn_row");
-        store.record_snapshots(&k, &[("id:1".into(), &WatchedFields::from([("a".into(), 1.into())]))], &[], 1).unwrap();
-        assert_eq!((store.start(&k, "", 2).unwrap().primed, store.snapshots(&k).unwrap().len()), (true, 1), "caught up, and never pruned for having no row");
+        let fields = WatchedFields::from([("a".into(), 1.into())]);
+        let states = [("id:1".to_owned(), &fields)];
+        assert!(store.record_snapshots(&k, &states, &[], 1).unwrap_err().contains("forgotten"));
+        assert!(store.snapshots(&k).unwrap().is_empty());
+        store.start(&k, "", 2).unwrap();
+        store.record_snapshots(&k, &states, &[], 2).unwrap();
+        assert_eq!((store.start(&k, "", 3).unwrap().primed, store.snapshots(&k).unwrap().len()), (true, 1), "caught up");
         let _ = std::fs::remove_dir_all(data);
     }
 

@@ -384,6 +384,12 @@ export function SharedSurfaceHost(): JSX.Element {
   });
   // Leaving the screen that holds the surface over unsaved edits asks first, whichever host holds it.
   onSettled(() => beforeLeave(surfaceLeaves));
+  // A page opened at a file's own address may claim the surface before this is in (it comes after the first screen,
+  // App.tsx): with no node to move then, the claim waited. Taken now, or the file would stay parked, out of sight.
+  onSettled(() => {
+    const waiting = untrack(claims).at(-1);
+    if (waiting) moveInto(waiting.slot);
+  });
   return (
     <div class="dlv-park" aria-hidden="true" inert ref={(el: HTMLDivElement) => (park = el)}>
       <div class="dlv-shared" ref={(el: HTMLDivElement) => (box = el)}>

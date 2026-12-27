@@ -5542,6 +5542,75 @@ async fn a_sandbox_auto_chained_or_inherited_thread_uses_integrations_from_its_s
     }
 }
 
+/// `itm_01MASXFBS1JGNK8KA2775M10T2`: a thread in a cloud sandbox subscribes in
+/// a turn, which then ends: it waits between turns, when the record knows no
+/// sandbox of it, and an event still wakes it there. So for `sandbox:auto`, a
+/// chain, and a target inherited from its project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_wakes_an_idle_sandbox_thread_that_subscribed_to_it() {
+    use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+    use pill_proto::wire::{RoutineWatchEventFrame, CAP_ROUTINE_SCRIPTS, WIRE_FEATURES};
+    let mut m = setup_many_with("sandbox-subscriptions", &[("Lab Sandbox", PRIVATE), ("Mock Cloud", CLOUD)], |config| config.features_override = Some("integration_subscriptions".into())).await;
+    let (lab, cloud) = (m.provs[0].provider.id.clone(), m.provs[1].provider.id.clone());
+    let studio_id = NodeId::parse("nod_01JD0000000000000000000073").unwrap();
+    let key = "the-key-of-the-listening-studio";
+    m.member.done("node.pair", json!({ "id": studio_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let features: Vec<&str> = WIRE_FEATURES.iter().copied().chain([CAP_ROUTINE_SCRIPTS, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).collect();
+    let mut studio = match common::StandIn::hello_full(&format!("ws://{}", m.hub.node_address()), studio_id.as_str(), key, None, false, &features).await {
+        common::Greeted::Welcomed(stand, _) => stand,
+        common::Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let github = m.member.created("integration.connect", json!({ "integration_id": "github", "default_node": studio_id }));
+    let signed = m.member.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "standard" }));
+    common::signed_in(&m.hub, &signed).await;
+    m.member.done("integration.update", json!({ "connection": github, "proxy_allowed": true }));
+    let (atlas, _) = m.member.project_with("Atlas", json!({ "harness": "a-harness" }));
+    m.member.done("project.set_target", json!({ "project": atlas, "target": "sandbox:auto" }));
+    for place in [json!({ "kind": "home" }), json!({ "kind": "project", "project": atlas })] {
+        m.member.done("integration.set_access", json!({ "place": place, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" }));
+    }
+
+    let auto = thread_at(&mut m, "Auto", "sandbox:auto");
+    let chained = thread_at(&mut m, "Chained", &format!("sandbox:{cloud},{lab}"));
+    let inherited = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Inherited", "harness": "a-harness", "project": atlas }))).unwrap();
+    for (n, (thread, at)) in [(&auto, 0), (&chained, 1), (&inherited, 0)].into_iter().enumerate() {
+        let what = ["sandbox:auto", "a chain", "an inherited sandbox:auto"][n];
+        m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+        let mut conn = m.provs[at].sandboxd.next().await;
+        let seq = start_turn(&mut conn, thread).await;
+        turn_placed(&m.hub, thread).await;
+        let author = format!("author-{n}");
+        let ask = json!({ "integration": "github", "trigger": "prs.opened", "filter": { "clauses": [{ "field": "author.login", "op": "eq", "value": author }] }, "debounce_ms": 0, "max_events": 1 });
+        let made = tool_call(&mut conn, thread, &format!("subscribe-{n}"), "integration_subscribe", ask).await;
+        assert_eq!(made.error, None, "{what}: {made:?}");
+        let spec = studio.until("its trigger", |f| if let HubFrame::RoutineWatchSync(sync) = f { sync.watches.first().cloned() } else { None }).await;
+
+        // Its turn ends: it runs nowhere the record knows, and still listens.
+        let last = end_turn(&mut conn, thread, seq).await;
+        m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+        let t = thread.clone();
+        let runtime = m.hub.record.read(move |s| pill_record::runtime_of(s, &s.find::<pill_proto::Thread>(t.as_str())?.unwrap())).await.unwrap();
+        assert_eq!(runtime, None, "{what}: the premise, no sandbox between turns");
+
+        let run = spec.integration.as_ref().expect("an integration's trigger");
+        let event = json!({ "id": format!("pr-{n}"), "author": { "login": author }, "title": "A change", "state": "open" });
+        let line = pill_proto::normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, None, Some("id"), event, now_ms()).line_keeping(&run.keep_fields);
+        studio.send(&NodeFrame::RoutineWatchEvent(RoutineWatchEventFrame { routine: spec.routine.clone(), fingerprint: spec.fingerprint.clone(), instance: 1, seq: 1, at: now_ms(), payloads: vec![line], dropped: 0 })).await;
+
+        // Woken in its sandbox by the event, and the subscription is over.
+        let turn = tokio::time::timeout(WITHIN, conn.until("the turn the event wakes", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None })).await.unwrap_or_else(|_| panic!("{what}: never woken"));
+        assert_eq!(&turn.thread, thread, "{what}");
+        assert!(turn.message.text.contains("[Integration ") && turn.message.text.contains(&format!("pr-{n}")), "{what}: {}", turn.message.text);
+        conn.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+        studio.until("its trigger let go", |f| matches!(f, HubFrame::RoutineWatchSync(sync) if sync.watches.is_empty()).then_some(())).await;
+        // Ended, so its dropped link is not dialled again: the next thread's
+        // is the next one its provider's server takes.
+        conn.send(&NodeFrame::Entry(mark_piece(thread, last + 1, started()))).await;
+        let last = end_turn(&mut conn, thread, last + 1).await;
+        m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    }
+}
+
 /// `itm_01MA53FY56QECJ2N21F0CFV210`: a thread at no folder in a cloud
 /// sandbox of its own is told, as its turn starts, where it works there:
 /// the workspace the hub recorded for that sandbox, whatever its provider
@@ -5582,10 +5651,13 @@ async fn a_sandbox_threads_turn_is_told_the_workspace_recorded_for_its_sandbox()
 /// of them, nor asked of the owner, who could not connect it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_where_it_is_not_connected() {
-    use pill_hub::integrations::{is_hidden_built_in, Catalog, HIDDEN_BUILT_IN_INTEGRATIONS};
+    use pill_hub::integrations::{is_withheld_built_in, Catalog, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS};
     use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE};
     let shipped = Catalog::load_embedded();
-    let programs: Vec<&str> = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
+    // The hidden ones, then those staged: a stable hub (`1.0.1`) says none of
+    // their features, so it holds them back alike.
+    let held = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().chain(STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(id, _)| *id));
+    let programs: Vec<&str> = held.filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
     let [kept, .., unconnected] = programs[..] else { panic!("two held back that are programs: {programs:?}") };
 
     let mut m = setup_many("sandbox-held-back", &[("Mock Cloud", CLOUD)]).await;
@@ -5615,7 +5687,7 @@ async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_whe
         let answer: serde_json::Value = serde_json::from_str(&answer.content).unwrap();
         let listed = answer["integrations"].as_array().or_else(|| answer["entries"].as_array()).unwrap_or_else(|| panic!("{answer}"));
         let profiles = |i: &serde_json::Value| i["usable"].as_array().map(|u| u.iter().map(|p| p["profile"].as_str().unwrap().to_owned()).collect()).unwrap_or_default();
-        listed.iter().filter(|i| is_hidden_built_in(i["id"].as_str().unwrap())).map(|i| (i["id"].as_str().unwrap().to_owned(), profiles(i))).collect()
+        listed.iter().filter(|i| is_withheld_built_in(i["id"].as_str().unwrap(), |_| false)).map(|i| (i["id"].as_str().unwrap().to_owned(), profiles(i))).collect()
     }
     let words = kept.replace('-', " ");
     let default = [json!({ "query": words }), json!({ "query": words, "usable_only": false }), json!({}), json!({ "usable_only": false })];
@@ -5633,7 +5705,7 @@ async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_whe
     let suggested = tool_call(&mut conn, &thread, "suggest", "integration_suggest", json!({ "task": format!("use {words}") })).await;
     assert_eq!(suggested.error, None, "{suggested:?}");
     let suggested: serde_json::Value = serde_json::from_str(&suggested.content).unwrap();
-    assert!(!suggested["suggestions"].as_array().unwrap().iter().any(|i| is_hidden_built_in(i["id"].as_str().unwrap())), "{suggested}");
+    assert!(!suggested["suggestions"].as_array().unwrap().iter().any(|i| is_withheld_built_in(i["id"].as_str().unwrap(), |_| false)), "{suggested}");
 
     let wrong = tool_call(&mut conn, &thread, "wrong-profile", "integration_exec", json!({ "integration": kept, "profile": "nope", "args": ["--version"] })).await;
     let wrong = wrong.error.expect("no such profile");
@@ -6100,6 +6172,7 @@ async fn a_start_on_the_machine_it_moved_to_leaves_the_sandbox_its_work_is_in() 
     let _ = release.send(());
     let row = row_until(&m.hub, &thread, "the turn to be placed", |row| !row.turn_unsaid).await;
     assert_eq!((row.state, row.node.clone()), (pill_proto::ThreadState::Running, Some(mac)), "it goes on, on the Mac: {row:?}");
+    assert!(row.holds_work && row.turn_node.is_none(), "its node began it: the hub placed it nowhere: {row:?}");
     assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.clone(), row.turn_sandbox_workspace.clone(), row.sandbox_provider.clone()), (false, None, None, None), "{row:?}");
     let runtime = m.hub.record.read(move |s| pill_record::runtime_of(s, &row)).await.unwrap();
     assert!(!matches!(runtime, Some(pill_proto::EffectiveRuntime::Sandbox { .. })), "{runtime:?}");

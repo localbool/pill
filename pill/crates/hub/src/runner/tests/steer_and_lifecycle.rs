@@ -1189,6 +1189,48 @@ fn a_smaller_copy_counts_against_what_the_session_holds() {
     assert_eq!(spent.bytes, 2 * most);
 }
 
+/// A file handed by its path alone takes nothing of what the session holds,
+/// though the model takes it (or its copy) natively: a clip too large to
+/// copy, to a node that never copies its copy alone, and a PDF past the
+/// files a turn copies.
+#[test]
+fn a_file_handed_by_its_path_alone_is_never_counted() {
+    let mut clip = media("IMG_2001.MOV", "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video);
+    clip.derivatives.push(pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 });
+    let input = pill_proto::ModelInput { max_inline_total: Some(22 << 20), ..hears_and_watches(15 << 20) };
+    let held = pill_proto::InlineSpent { images: 0, bytes: 5 << 20, pdf_pages: 7 };
+    assert!(matches!(pill_proto::route_attachment_within(&clip, &input, &held), pill_proto::AttachmentRoute::Native { .. }), "the premise: its copy fits");
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![clip];
+    let mut spent = held;
+    let (notes, native, staged) = with_attachments_spent(&message, &input, &hub_share(), false, &mut spent);
+    assert!(native.is_empty() && staged.is_empty(), "{staged:?}");
+    assert!(notes.unwrap_or_default().contains("shared by path"));
+    assert_eq!(spent, held);
+
+    let claude = crate::attachments::harness_input("claude-code");
+    message.attachments = (0..=STAGE_FILES_MOST).map(|n| pill_proto::AttachmentMeta { class: pill_proto::AttachmentClass::Pdf, pages: Some(1), ..kept(&format!("{n}.pdf"), "application/pdf", 1 << 10, None) }).collect();
+    let mut spent = pill_proto::InlineSpent::default();
+    let (_, native, staged) = with_attachments_spent(&message, &claude, &hub_share(), false, &mut spent);
+    assert_eq!((native.len(), staged.len()), (STAGE_FILES_MOST, STAGE_FILES_MOST));
+    assert_eq!((spent.pdf_pages as usize, spent.bytes), (STAGE_FILES_MOST, (STAGE_FILES_MOST as u64) << 10), "the last, by its path, not counted");
+}
+
+/// The copy that rides along is the one the route goes by, not the first
+/// of several.
+#[test]
+fn the_copy_staged_is_the_one_that_goes_natively() {
+    let copy = |mime: &str, name: &str, size: u64| pill_proto::Derivative { purpose: "preview".into(), mime: mime.into(), sha256: "cd".repeat(32), path: format!("/var/lib/pill-hub/uploads/cd/cdcd/{name}"), size };
+    let mut clip = media("IMG_2001.MOV", "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video);
+    clip.derivatives = vec![copy("video/x-matroska", "first.mkv", 7 << 20), copy("video/mp4", "second.mp4", 8 << 20)];
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![clip];
+    let (_, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), ["/var/lib/pill-hub/uploads/cd/cdcd/second.mp4"]);
+    assert!(staged[0].native_is_preview && staged[0].original_by_path, "{staged:?}");
+    assert_eq!((staged[0].preview_hub_path.as_deref(), staged[0].preview_size), (Some("/var/lib/pill-hub/uploads/cd/cdcd/second.mp4"), Some(8 << 20)));
+}
+
 /// MM-3: the smaller copy the hub made in the background after a message
 /// was queued is read when its turn starts (the queued message carries the
 /// file as it was kept); only for the same file, and one with a copy or a

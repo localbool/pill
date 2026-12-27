@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, the Terminal, password manager sync, the Vault password, agents' own credentials in Vault, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls, the redesigned Roles, the Deliverables Library's grid, Answers only and Word tracked changes and margin comments review are lived with on Redpill; every other part is unfinished", () => {
+test("the parts said to be on every hub, and those lived with on Redpill, are these; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -58,6 +58,8 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "integration_dev_clis_native_login", stage: "Redpill" },
     { id: "telegram_in_app_login", stage: "Stable" },
+    { id: "integration_profile_import", stage: "Redpill" },
+    { id: "integration_vdirsyncer", stage: "Redpill" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
@@ -154,6 +156,140 @@ test("the Terminal is the workspace's owner's alone, as the hub holds it: gone f
   assert.deepEqual(seen, [false, true, false, true, false]);
   stop();
   delete globalThis.__me;
+});
+
+// The desktop app's main window has two models while its Menu Bar is on: `App`'s, and `CompanionSync`'s `Pulse`, which goes
+// with the Menu Bar. Each has its own rows, and a model that is gone hears no more of them.
+const twoModels = async () => {
+  // Solid's client build in the modules too: what they keep in signals is followed, and their effects run.
+  const solid = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.resolve("solid-js"))), "solid.js")).href;
+  const { "./settings/vaultLock": _real, ...stubs } = MODEL_STUBS;
+  const line = { member: "mem_1", features: ["feat:terminal", "feat:vault_password"] };
+  globalThis.__two = { line, rows: null };
+  const status = "const status = () => globalThis.__two.line;";
+  const [model, , { terminalOffered }, { vaultLockOn }] = await loadMany(["model", "features", "terminal/offered", "asks/vaultLocked"], {
+    ...stubs,
+    "solid-js": `import { createContext, createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from ${JSON.stringify(solid)};`,
+    "./sync": `${status} const useRow = () => globalThis.__two.rows.me, useRows = (kind) => (kind === "workspace" ? globalThis.__two.rows.ws : () => []), useRowsOf = () => () => [];`,
+    "../sync": `${status} const send = () => ({ answer: Promise.resolve({ ok: true }) }), read = () => Promise.resolve({});`,
+  });
+  const workspace = (enabled) => (enabled === undefined ? [] : [{ vault_lock: { enabled } }]);
+  /** A model mounted on rows of its own: whether the member is the owner, and whether the lock is on (`undefined`: not in yet). */
+  const mount = (owner, locked) => {
+    const [me, setMe] = createSignal({ role: owner ? "owner" : "member" });
+    const [ws, setWs] = createSignal(workspace(locked));
+    globalThis.__two.rows = { me, ws };
+    const dispose = createRoot((end) => (model.makeModel(), end));
+    flush();
+    return {
+      dispose: () => (dispose(), flush()),
+      owner: (is) => (setMe({ role: is ? "owner" : "member" }), flush()),
+      locked: (is) => (setWs(workspace(is)), flush()),
+    };
+  };
+  const seen = { terminal: [], vault: [] };
+  const watch = () =>
+    createRoot((end) => {
+      createEffect(terminalOffered, (on, was) => void (on !== was && seen.terminal.push(on)));
+      createEffect(vaultLockOn, (on, was) => void (on !== was && seen.vault.push(on)));
+      return end;
+    });
+  const now = () => [terminalOffered(), vaultLockOn()];
+  /** What changed for the watchers since last asked (an effect runs again for the same word too). */
+  const told = () => [seen.terminal.splice(0), seen.vault.splice(0)];
+  return { mount, watch, now, told };
+};
+
+test("the Menu Bar turned off: the Terminal and the Vault password follow the app's own model again, read or watched", async () => {
+  const { mount, watch, now, told } = await twoModels();
+  assert.deepEqual(now(), [true, false], "no model: the hub's word alone, and no lock");
+  const app = mount(true, false);
+  const pulse = mount(false, true);
+  // Watched first while the second model is asked, so it is that one's rows these follow.
+  const stop = watch();
+  flush();
+  assert.deepEqual(now(), [false, true], "the latest model is asked");
+  assert.deepEqual(told(), [[false], [true]]);
+  pulse.owner(true);
+  pulse.locked(false);
+  assert.deepEqual(told(), [[true], [false]]);
+  pulse.owner(false);
+  pulse.locked(true);
+  told();
+
+  pulse.dispose();
+  assert.deepEqual(now(), [true, false], "the app's own, at once");
+  assert.deepEqual(told(), [[true], [false]]);
+  for (const is of [false, true, false]) {
+    app.owner(is);
+    app.locked(!is);
+    assert.deepEqual(now(), [is, !is]);
+    assert.deepEqual(told(), [[is], [!is]]);
+  }
+  // The rows of the one that is gone say nothing more, and going twice takes nothing else with it.
+  pulse.owner(true);
+  pulse.locked(false);
+  pulse.dispose();
+  assert.deepEqual(now(), [false, true]);
+  assert.deepEqual(told(), [[], []]);
+
+  // Turned on and off again.
+  const again = mount(true, false);
+  assert.deepEqual(told(), [[true], [false]]);
+  again.dispose();
+  assert.deepEqual(told(), [[false], [true]]);
+  stop();
+  app.dispose();
+  assert.deepEqual(now(), [true, false]);
+  delete globalThis.__two;
+});
+
+test("two models let go in the other order: the one left is asked, then none", async () => {
+  const { mount, watch, now, told } = await twoModels();
+  const first = mount(true, false);
+  const second = mount(false, true);
+  const stop = watch();
+  flush();
+  told();
+  first.dispose();
+  assert.deepEqual(now(), [false, true], "the second still says it");
+  assert.deepEqual(told(), [[], []], "and nothing that follows it was told otherwise");
+  second.owner(true);
+  second.locked(false);
+  assert.deepEqual(told(), [[true], [false]]);
+  second.owner(false);
+  second.locked(true);
+  told();
+  second.dispose();
+  second.dispose();
+  assert.deepEqual(now(), [true, false], "as before any model");
+  assert.deepEqual(told(), [[true], [false]]);
+  stop();
+  delete globalThis.__two;
+});
+
+test("the Menu Bar turned on: a locked vault is not said open while the second model waits for the workspace's row", async () => {
+  const { mount, watch, now, told } = await twoModels();
+  const app = mount(true, true);
+  const stop = watch();
+  flush();
+  assert.deepEqual(told(), [[true], [true]]);
+  const pulse = mount(true, undefined);
+  assert.deepEqual(now(), [true, true]);
+  assert.deepEqual(told(), [[], []], "no moment with the lock off");
+  pulse.locked(true);
+  assert.deepEqual(told(), [[], []]);
+  // Its own row is in: it is what counts from then on, gone or not.
+  pulse.locked(false);
+  assert.deepEqual(told(), [[], [false]]);
+  pulse.locked(true);
+  pulse.locked(undefined);
+  assert.deepEqual(told(), [[], [true, false]]);
+  pulse.dispose();
+  assert.deepEqual(now(), [true, true]);
+  stop();
+  app.dispose();
+  delete globalThis.__two;
 });
 
 test("The composer's citations, a finger's button for them and its expanded draft each wait for the hub's word; the rest of it does not", () => {
@@ -309,8 +445,8 @@ test("sign-in with a pasted code waits for both the hub's words, and Settings as
 
   const api = source("settings/integrations/api.ts");
   assert.match(api, /const takesCodes = createMemo\(\(\) => hubTakesSignInCodes\(\)\);/);
-  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes, clis\)/);
-  assert.match(api, /const devClis = createMemo\(\(\) => hasFeature\("integration_dev_clis_native_login"\)\);/);
+  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes, \(feature\) => staged\.split\(" "\)\.includes\(feature\)\)/);
+  assert.match(api, /const stagedOffered = createMemo\(\(\) => STAGED_FEATURES\.filter\(\(feature\) => hasFeature\(feature\)\)\.join\(" "\)\);/);
   assert.match(api, /return codes \? ways : ways\.flatMap\(\(m\) => withoutCodeWays\(m\) \?\? \[\]\);/, "the catalog leaves out what has no other way in");
   const kinds = source("settings/integrations/SetupKinds.tsx");
   assert.match(kinds, /if \(!hubTakesSignInCodes\(\) \|\| !f\.check\(\)\) return;/, "and the sheet still sends nothing");

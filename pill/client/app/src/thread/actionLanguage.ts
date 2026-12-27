@@ -2,7 +2,12 @@
 // outline icon each kind has, how a run of work says what it did in a line ("Read 4 files, edited 2 files, ran
 // tests"), which steps are the harness's own plumbing (`visibility: "internal"`), and the display-side cleanup for an
 // older transcript whose actions carry none of that (`cleanActionLabel`), and for a background command's title
-// (`humanizeJobCommand`). Pure: no module of the app is imported, so `blocks.ts` and the tests read it as it is.
+// (`humanizeJobCommand`). Pure: no
+// module of the app is imported but a tool's bare name (`toolId.ts`), so `blocks.ts` and the tests read it as it is.
+
+import { bareToolId } from "./toolId";
+
+export { bareToolId };
 
 /** What kind of thing an action did, as the node narrates it (`pill_proto::ActionCategory`). */
 export type ActionCategory =
@@ -71,20 +76,6 @@ export function readToolId(v: unknown): string | undefined {
 
 /** The icon of a kind of action. */
 export const categoryIcon = (c: ActionCategory | null | undefined): string => CATEGORY_ICON[c ?? "other"] ?? CATEGORY_ICON.other;
-
-/**
- * A tool id with the Pill server's own prefixes taken off (`mcp__pill__item_file`, `mcp:pill:item_file`,
- * `pill:item_file`, and Antigravity's `mcp_pill_thread_create`, `pill.board_read`, `pill_thread_create`). A tool
- * whose own name starts so (`pill_cua_click`, `pill_router_connect`, `mcp_pill_cua_click`) keeps it.
- */
-export function bareToolId(toolId: string | null | undefined): string {
-  return String(toolId ?? "")
-    .trim()
-    .replace(/^mcp__pill__/, "")
-    .replace(/^mcp:pill:/, "")
-    .replace(/^pill:/, "")
-    .replace(/^(?:mcp_pill_|pill\.|pill_)(?!(?:cua|router)(?:_|$))(?=[a-z])/, "");
-}
 
 /** A tool id's own kind, when its name says it (`read_file`, `board_post`, `mcp:betterstack:query`). */
 function categoryOfTool(toolId: string): ActionCategory | null {

@@ -34,7 +34,7 @@ import { Ic, str } from "../ui";
 import { nodeOnline } from "../files/explorer";
 import { isApplePlatform } from "../shell/newShortcut";
 import { SyncChromeStatus } from "../shell/InitialSync";
-import { setSearching } from "../search/Search";
+import { setSearching } from "../search/state";
 import { TerminalView } from "./TerminalView";
 import type { ViewApi } from "./TerminalView";
 import { NODE_TOO_OLD, NOT_FOUND, REMOTE_OFF, isAway, reasonOf, wordOf } from "./reasons";

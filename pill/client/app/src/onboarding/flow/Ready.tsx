@@ -3,7 +3,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { harnessName, str } from "../../ui";
-import { openNewProject } from "../../project/NewProject";
+import { openNewProject } from "../../project/newProjectState";
 import type { Setup } from "../live";
 import { and } from "../state";
 import { Go } from "../parts";

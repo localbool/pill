@@ -1190,8 +1190,21 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
             // instead of meeting the engine's "already installing".
             let lock = node.shared.harness_installs.of(&order.harness);
             let result = {
-                let _one = lock.lock().await;
-                install(&node, order).await
+                let (_one, waited) = match lock.try_lock() {
+                    Ok(one) => (one, false),
+                    Err(_) => (lock.lock().await, true),
+                };
+                // What it waited for may have put the harness there: a
+                // command of the member's own is not run a second time.
+                let met = if waited { order_met(&node, &order).await } else { None };
+                match met {
+                    Some(version) => {
+                        tracing::info!(harness = %order.harness, order = %id, "the install this order waited for put the harness here: nothing more to install");
+                        tell_met(&node, order, version).await;
+                        Ok(())
+                    }
+                    None => install(&node, order).await,
+                }
             };
             note_answered(&id);
             finish(&node, id, result);
@@ -3252,9 +3265,12 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // keeps the message queued.
     if !order.message.staged.is_empty() {
         let root = crate::staging::staged_root(&node.shared.config.data, &row.thread);
-        if let crate::staging::Staged::Stopped = crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), &mut stopped).await {
-            tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while its turn's files were copied: the turn does not begin");
-            return Err(anyhow::Error::new(crate::staging::StagingStopped));
+        match crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), &mut stopped).await {
+            crate::staging::Staged::Done(_, made) => say_previews_made(node, &order.id, &row.thread, made),
+            crate::staging::Staged::Stopped => {
+                tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while its turn's files were copied: the turn does not begin");
+                return Err(anyhow::Error::new(crate::staging::StagingStopped));
+            }
         }
     }
     // The hub's skills the turn is given, fetched where the node lacks them
@@ -4595,6 +4611,16 @@ fn note_folder_readable(node: &Node, folder: &std::path::Path) {
     }
 }
 
+/// Tells the hub what came of the smaller copies the files of its frame `id`
+/// were to be made here, ahead of the frame's answer: the hub counts what
+/// each took, no longer the most it might. Nothing where it asked for none,
+/// nor to a hub that does not read it.
+fn say_previews_made(node: &Node, id: &str, thread: &ThreadId, made: Vec<pill_proto::wire::PreviewMade>) {
+    if !made.is_empty() && node.link.hub_reads_previews_made() {
+        node.link.send(NodeFrame::PreviewsMade(pill_proto::wire::PreviewsMade { id: id.to_owned(), thread: thread.clone(), made }));
+    }
+}
+
 /// A message into a thread's running turn. `frame`: the frame it came in,
 /// answered later when it is the hub's own and held.
 async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Result<threads::Steered> {
@@ -4610,9 +4636,12 @@ async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Resul
     // it into the thread's next message.
     if let Some(stopped) = stopped.as_mut() {
         let root = crate::staging::staged_root(&node.shared.config.data, &row.thread);
-        if let crate::staging::Staged::Stopped = crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), stopped).await {
-            tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while a steer's files were copied: it is not given");
-            return Err(anyhow::Error::new(crate::staging::StagingStopped));
+        match crate::staging::stage_message(&mut order.message, &row.thread, &root, |req| crate::staging::ask_hub(node, req), stopped).await {
+            crate::staging::Staged::Done(_, made) => say_previews_made(node, &order.id, &row.thread, made),
+            crate::staging::Staged::Stopped => {
+                tracing::info!(thread = %row.thread, message = %order.message.id, "the thread was stopped while a steer's files were copied: it is not given");
+                return Err(anyhow::Error::new(crate::staging::StagingStopped));
+            }
         }
     }
     let message = MessageRow {
@@ -5655,6 +5684,38 @@ async fn order_stands(node: &Arc<Node>, harness: &str) -> bool {
     runs_on_machine(node, harness).await && fresh_enough(&pill_proto::api::harness_id(harness), zeron_harness::acp::managed_antigravity_versions, None)
 }
 
+/// Whether `order` asks for nothing more than what is here now: its harness
+/// stands ([`order_stands`]) and, where its settings say how to ask, says its
+/// version (an install that failed may have left a command that does not
+/// run), which is the one the order names, if it names one. Some: what it
+/// said.
+async fn order_met(node: &Arc<Node>, order: &HarnessOrder) -> Option<Option<String>> {
+    if order.source.is_some() || !order_stands(node, &order.harness).await {
+        return None;
+    }
+    let said = cli_version(node, &order.harness).await;
+    let settings = node.shared.settings();
+    let asked = crate::settings::for_harness(&settings, &order.harness).and_then(|table| table.setup.as_ref()).is_some_and(|setup| !setup.version.is_empty());
+    let wanted = order.version.as_deref().map(str::trim).filter(|version| !version.is_empty());
+    let met = match (&said, wanted) {
+        (Some(said), Some(wanted)) => crate::harness_install::says_version(said, wanted),
+        (None, Some(_)) => false,
+        (said, None) => said.is_some() || !asked,
+    };
+    met.then_some(said)
+}
+
+/// The hub told of an `order` that was met ([`order_met`]) as of an install
+/// that ended well. The one it waited for may have failed after it put the
+/// harness there, and then said so and nothing of what is here: the hub keeps
+/// a harness's last word on its installs until the next.
+async fn tell_met(node: &Arc<Node>, order: HarnessOrder, version: Option<String>) {
+    let HarnessOrder { id, harness, .. } = order;
+    node.link.send(NodeFrame::Installing(pill_proto::wire::InstallingFrame { id: id.clone(), harness, state: pill_proto::wire::InstallState::Installed, version, ..Default::default() }));
+    node.tell_carries_if_changed().await;
+    setup::tell_found(node, &id).await;
+}
+
 /// Whether [`install`] has a way to put `harness` on this machine: one the
 /// workspace lists, with an install command of its own or that the engine
 /// installs.
@@ -5666,16 +5727,22 @@ fn installs_here(node: &Node, harness: &str) -> bool {
 }
 
 /// Whether `harness`'s install command is Pill's own installer.
-fn installed_by_pill(node: &Node, harness: &str) -> bool {
-    let settings = node.shared.settings();
-    crate::settings::for_harness(&settings, harness).and_then(|table| table.setup.as_ref()?.install.as_ref()).is_some_and(|plan| setup::is_pills_own(&plan.run))
+fn installed_by_pill(settings: &Settings, harness: &str) -> bool {
+    crate::settings::for_harness(settings, harness).and_then(|table| table.setup.as_ref()?.install.as_ref()).is_some_and(|plan| setup::is_pills_own(&plan.run))
 }
 
-/// Why Pill's own installer cannot install `harness` here, where its maker
-/// has no build for this system (Muse Code on Windows). None for one
-/// installed by a command of the member's own.
-fn no_build(node: &Node, harness: &str) -> Option<String> {
-    installed_by_pill(node, harness).then(|| crate::harness_install::no_build_here(harness)).flatten()
+/// Why Pill's own installer cannot install `harness` on `platform`, where its
+/// maker has no build for that (Muse Code on Windows). None for one installed
+/// by a command of the member's own.
+fn no_build(settings: &Settings, harness: &str, platform: Option<&str>) -> Option<String> {
+    installed_by_pill(settings, harness).then(|| crate::harness_install::no_build_for(harness, platform)).flatten()
+}
+
+/// What the hub is told of `order` at once where there is [`no_build`] to
+/// install: that it failed, and why.
+fn unbuilt(settings: &Settings, order: &HarnessOrder, platform: Option<&str>) -> Option<pill_proto::wire::InstallingFrame> {
+    let error = Some(no_build(settings, &order.harness, platform)?);
+    Some(pill_proto::wire::InstallingFrame { id: order.id.clone(), harness: order.harness.clone(), state: pill_proto::wire::InstallState::Failed, error, ..Default::default() })
 }
 
 /// Before a turn (or a job, which has no `thread`) of `harness` on a machine
@@ -5693,13 +5760,13 @@ pub(crate) async fn ready_on_machine_until(node: &Arc<Node>, thread: Option<&Thr
     // Pointed at a file of the member's own that is not there: Pill's own
     // installer puts nothing there, so what it installed would not be run.
     if cli_overridden(node, &what)
-        && installed_by_pill(node, harness)
+        && installed_by_pill(&node.shared.settings(), harness)
         && let Some((var, at)) = crate::harness_install::override_var(&what).and_then(|var| Some((var, std::env::var_os(var)?)))
         && !std::path::Path::new(&at).is_file()
     {
         anyhow::bail!("{name} cannot run on this machine: {var} names {}, which is not there", std::path::Path::new(&at).display());
     }
-    if let Some(why) = no_build(node, harness) {
+    if let Some(why) = no_build(&node.shared.settings(), harness, crate::harness_install::platform()) {
         anyhow::bail!(why);
     }
     if !installs_here(node, harness) {
@@ -5821,14 +5888,9 @@ fn antigravity_on_cli(node: &Node, harness: &str, token: &str, model: Option<&st
 
 async fn install(node: &Arc<Node>, order: HarnessOrder) -> anyhow::Result<()> {
     // Said at once, whoever asks: no installer is started to find it out.
-    if let Some(why) = no_build(node, &order.harness) {
-        node.link.send(NodeFrame::Installing(pill_proto::wire::InstallingFrame {
-            id: order.id.clone(),
-            harness: order.harness.clone(),
-            state: pill_proto::wire::InstallState::Failed,
-            error: Some(why.clone()),
-            ..Default::default()
-        }));
+    if let Some(refused) = unbuilt(&node.shared.settings(), &order, crate::harness_install::platform()) {
+        let why = refused.error.clone().unwrap_or_default();
+        node.link.send(NodeFrame::Installing(refused));
         anyhow::bail!(why);
     }
     // The harness's own published command, where its settings give one.
@@ -5873,6 +5935,11 @@ async fn install(node: &Arc<Node>, order: HarnessOrder) -> anyhow::Result<()> {
         anyhow::bail!(why);
     }
     say(InstallState::Installed, Vec::new(), state.as_ref().and_then(|harness| harness.version.clone()), None);
+    if antigravity {
+        // What setup shows of it now, as after an install by a harness's own
+        // command.
+        setup::tell_found(node, &order.id).await;
+    }
     // The engine installs whatever version is current. A version that is
     // named and not matched is said, not hidden.
     if let (Some(wanted), Some(have)) = (order.version.as_deref(), state.and_then(|harness| harness.version)) {
@@ -6387,6 +6454,25 @@ pub fn project_of(store: &crate::store::Store, row: &ThreadRow) -> Option<Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An order for a harness whose maker has no build for this system is
+    /// answered as failed at once, under its own id and with why: Pill's own
+    /// installer is never started for it. A member's own command is run.
+    #[test]
+    fn an_order_for_a_harness_with_no_build_here_is_refused_at_once() {
+        let muse: Value = serde_json::from_str(include_str!("../../../harnesses/muse.json")).unwrap();
+        let settings = |setup: Value| Settings { harnesses: vec![serde_json::from_value(json!({ "harness": "muse", "setup": setup })).unwrap()], ..Settings::default() };
+        let order = HarnessOrder { id: "harness:muse:latest".into(), harness: "muse".into(), version: None, source: None };
+        let shipped = settings(muse["setup"].clone());
+        let refused = unbuilt(&shipped, &order, Some("win32-x86_64")).expect("no build for Windows");
+        assert_eq!((refused.id.as_str(), refused.harness.as_str(), refused.state), ("harness:muse:latest", "muse", pill_proto::wire::InstallState::Failed));
+        assert!(refused.error.as_deref().is_some_and(|why| why.contains("Muse Code has no build for")), "{refused:?}");
+        assert_eq!(unbuilt(&shipped, &order, Some("darwin-aarch64")), None);
+        let mut own = muse["setup"].clone();
+        own["install"] = json!({ "run": "my-own-installer muse" });
+        assert_eq!(unbuilt(&settings(own), &order, Some("win32-x86_64")), None, "a command of the member's own");
+        assert_eq!(unbuilt(&Settings::default(), &order, Some("win32-x86_64")), None, "one the settings do not list");
+    }
 
     async fn never_waited_on() -> bool {
         panic!("never waited on")

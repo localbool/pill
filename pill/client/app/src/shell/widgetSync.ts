@@ -15,7 +15,7 @@ import { useModel } from "../model";
 import { status, useRows } from "../sync";
 import { place } from "../route";
 import { askFromChannel, inboxCounts } from "./inbox";
-import { integrationRows } from "../settings/integrations/api";
+import { integrationRows } from "../settings/integrations/rows";
 import { listedNotice } from "../asks/rowAnswer";
 
 /** The project the member last worked in on this device: Quick capture's default destination. */

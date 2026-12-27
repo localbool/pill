@@ -31,7 +31,7 @@ export const MODEL_STUBS = {
   "./seen": "const makeSeen = () => ({});",
   "./asks/reviewQueue": "const reviewQueueHasActed = () => false, syncReviewQueueRejoin = () => {};",
   "./asks/reviewQueuePalette": "const registerQuickReviewPaletteCommand = () => () => {};",
-  "./settings/vaultLock": "const vaultLockFrom = () => {};",
+  "./settings/vaultLock": "const vaultLockFrom = () => () => {};",
 };
 
 /**
@@ -44,8 +44,9 @@ export async function load(path, stubs = {}) {
   return (await loadMany([path], stubs))[0];
 }
 
-/** As `load`, several modules compiled together: one copy of each module they share (its state seen by all). */
-export async function loadMany(paths, stubs = {}) {
+/** As `load`, several modules compiled together: one copy of each module they share (its state seen by all). `head`: code
+ *  put first in every one (globals of their own, say). */
+export async function loadMany(paths, stubs = {}, head = "") {
   const out = mkdtempSync(join(tmpdir(), "pill-app-units-"));
   const done = new Set();
   const compile = (rel) => {
@@ -60,6 +61,7 @@ export async function loadMany(paths, stubs = {}) {
     for (const [spec, code] of Object.entries(stubs)) text = text.replace(new RegExp(`import\\s*(?:\\{[^}]*\\}|\\w+)\\s*from\\s*"${spec.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`), code);
     const jsx = tsx ? { jsx: ts.JsxEmit.React, jsxFactory: "__jsx", jsxFragmentFactory: "__jsx" } : {};
     let js = ts.transpileModule(text, { fileName: `${rel}.${tsx ? "tsx" : "ts"}`, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: false, ...jsx } }).outputText;
+    if (head) js = `${head}\n${js}`;
     if (tsx) js = `const __jsx = () => { throw new Error("a component is not drawn in a unit test"); };\n${js}`;
     const fixed = js.replace(/from\s+"(\.\.?\/[^"]+)"/g, (_, spec) => {
       // A module of the sync package names its neighbours as `./frames.js`: the source is `frames.ts`.

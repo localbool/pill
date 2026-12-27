@@ -1302,3 +1302,47 @@ test("the panel: gated, one line while it waits, the link's help beside the form
   // The bridge is reached through the platform alone, by its real name.
   for (const f of ["settings/oauthCapture.ts", "settings/accountCapture.ts", "settings/Auth.tsx", "settings/integrations/SetupKinds.tsx"]) assert.doesNotMatch(source(f), /__PILL_DESKTOP__|__pillDesktop/, f);
 });
+
+test("the panel's icons and fields are drawn by rules of their own, by no board's @scope, which WebKitGTK misses", () => {
+  // Every rule outside an `@scope`, as selector and declarations; those inside `@media` are left out (they only refine).
+  const rules = (file) => {
+    const css = source(file).replace(/\/\*[\s\S]*?\*\//g, "");
+    const all = [];
+    let depth = 0, from = 0, head = "";
+    for (let i = 0; i < css.length; i++) {
+      if (css[i] === "{" && depth++ === 0) ((head = css.slice(from, i).trim()), (from = i + 1));
+      else if (css[i] === "}" && --depth === 0) (head.startsWith("@") || all.push([head, css.slice(from, i)]), (from = i + 1));
+    }
+    return all;
+  };
+  const said = (file, selector) => {
+    const found = rules(file).filter(([s]) => s === selector);
+    assert.equal(found.length, 1, `${file}: ${selector}`);
+    return Object.fromEntries(found[0][1].split(";").filter((d) => d.trim()).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]));
+  };
+  const has = (got, want, what) => {
+    for (const [k, v] of Object.entries(want)) assert.equal(got[k], v, `${what}: ${k}`);
+  };
+  const line = { flex: "none", fill: "none", stroke: "currentColor", "stroke-linecap": "round", "stroke-linejoin": "round" };
+  has(said("design/app.css", ".psx>summary>.ic"), { ...line, width: "14px", height: "14px", "stroke-width": "var(--ic-w-s,2.25)" }, "a fold's chevron");
+  has(said("design/app.css", ".psx>summary"), { display: "flex", "list-style": "none" }, "no triangle of the browser's");
+  has(said("design/app.css", ".psx>summary::-webkit-details-marker"), { display: "none" }, "nor WebKit's");
+  has(said("design/app.css", ".psx>summary::marker"), { content: '""' }, "nor a marker");
+  // Every other icon there (Copy, a tick, a select's): a floor with no weight, so any rule of its own still stands.
+  has(said("design/app.css", ":where(.acx .ic,.stf .ic,.s10g .ic,.psx .ic)"), { ...line, width: "18px", height: "18px" }, "any icon of a panel");
+  has(said("design/app.css", ":where(.acx .ic.s,.stf .ic.s,.s10g .ic.s,.psx .ic.s)"), { width: "14px", height: "14px" }, "a small one");
+  // And a field and an info mark of a form in an open fold, where no board's rule reaches either.
+  has(said("design/app.css", ":where(.acx .fld,.stf .fld)"), { display: "flex", "align-items": "center", padding: "0 12px", "border-radius": "999px", background: "var(--step,var(--u-step))" }, "any field's pill");
+  has(said("design/app.css", ":where(.acx .fld,.stf .fld)>input::placeholder"), { color: "var(--u-text-2,var(--text-2))", opacity: "1" }, "a field's hint: the second ink, no browser's grey");
+  has(said("design/app.css", ":where(.acx .inf,.stf .inf)"), { padding: "0", border: "0", background: "none", "border-radius": "999px" }, "an info mark: no button of the system's");
+  has(said("design/app.css", ".psx .inf"), { color: "var(--text-2)" }, "its ink");
+  const fills = { flex: "1 1 0%", "min-width": "0", width: "100%", height: "100%", padding: "0", border: "0", outline: "0", background: "transparent" };
+  for (const [file, pill] of [
+    ["design/accounts.css", ".acx .acx-open>.fld"],
+    ["design/accounts.css", ".u-set-models :is(.stf, .acx-models) .fld"],
+    ["design/app.css", ".s10g .stf .fld"],
+  ]) {
+    has(said(file, pill), { display: "flex", "align-items": "center" }, pill);
+    has(said(file, `${pill} input`), fills, `${pill} input`);
+  }
+});

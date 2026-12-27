@@ -47,6 +47,8 @@ import type {
   ThreadId,
 } from "./types";
 
+export { readPins } from "./readPins";
+
 // ---------------------------------------------------------------------------------------------------- reads
 
 export interface DeliverableList {
@@ -212,10 +214,6 @@ export interface PinsRead {
   stale: boolean;
   /** Whether a notice's words name its file so it opens Notice Focus. */
   opens_focus?: boolean | null;
-}
-
-export function readPins(subject: { notice: string } | { ask: string }): Promise<PinsRead> {
-  return read<PinsRead>("deliverables.pins", subject);
 }
 
 /** Many subjects' pins at once (at most 50), as the Inbox's list reads them. */

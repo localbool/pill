@@ -2165,10 +2165,19 @@ impl Launcher {
     /// launcher was made, it is looked for again. A build the member named is
     /// that one or none.
     fn behind(self, var: &str, name: &str, launchers: &Path) -> Option<std::path::PathBuf> {
-        match self.real {
-            Some(real) if self.chosen || runs_outside(&real, launchers) => Some(real),
-            _ => find_on_machine(var, name, launchers),
-        }
+        if self.stands(launchers) { self.real } else { find_on_machine(var, name, launchers) }
+    }
+
+    /// Whether [`Self::behind`] gives none, `path` being this process's
+    /// `PATH`: only looked for, no harness asked its version, as this is asked
+    /// before every turn, on the runtime's own threads.
+    fn nothing_behind(&self, var: &str, name: &str, launchers: &Path, path: &std::ffi::OsStr) -> bool {
+        !self.stands(launchers) && named(var, launchers).is_none() && all_with_path(name, launchers, path).is_empty()
+    }
+
+    /// Whether the harness noted as the one behind the launcher still is.
+    fn stands(&self, launchers: &Path) -> bool {
+        self.real.as_ref().is_some_and(|real| self.chosen || runs_outside(real, launchers))
     }
 
     /// Written whole or not at all, for this user alone.
@@ -2202,7 +2211,7 @@ pub fn is_launcher_alone(data: &Path, harness: &str) -> bool {
 
 fn alone(data: &Path, var: &str, name: &str, set: &std::ffi::OsStr) -> bool {
     let launchers = launchers_of(data);
-    is_in(Path::new(set), &launchers) && Launcher::read(&launchers, name).is_some_and(|launcher| launcher.behind(var, name, &launchers).is_none())
+    is_in(Path::new(set), &launchers) && Launcher::read(&launchers, name).is_some_and(|launcher| launcher.nothing_behind(var, name, &launchers, &std::env::var_os("PATH").unwrap_or_default()))
 }
 
 /// The harness on this machine that `program` starts, `program` being one of the
@@ -2373,26 +2382,47 @@ fn routed_by(data: &Path, carried: &[String], var: impl Fn(&str) -> Option<std::
 
 /// Where a harness's program is on the machine: what its variable names,
 /// else what Pill itself installed (`pill-node install-harness`, beside the
-/// launchers in the engine's folder), looked in first as the engine and
-/// Settings do, else the first on `PATH` or in the usual folders. Never a
-/// launcher.
+/// launchers in the engine's folder), what is on `PATH` and what is in the
+/// usual folders: of several the newest, and the first of equals, as the
+/// engine and Settings pick it. Never a launcher.
 pub fn find_on_machine(var: &str, name: &str, launchers: &Path) -> Option<std::path::PathBuf> {
     find_with_path(var, name, launchers, &std::env::var_os("PATH").unwrap_or_default())
 }
 
 /// [`find_on_machine`], with `path` for this process's `PATH`.
 fn find_with_path(var: &str, name: &str, launchers: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    let runnable = |p: &Path| runs_outside(p, launchers);
-    if let Some(set) = std::env::var_os(var).map(std::path::PathBuf::from).filter(|p| runnable(p)) {
+    if let Some(set) = named(var, launchers) {
         return Some(set);
     }
+    let found = zeron_harness::newest_candidate(all_with_path(name, launchers, path))?;
+    // npm's batch file for Claude Code: its own program is started in its
+    // place where there is one.
+    #[cfg(windows)]
+    if name == "claude" && found.extension().is_some_and(|ext| ext == "cmd") {
+        let native = found.parent().map(|dir| dir.join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
+        return Some(native.filter(|native| native.is_file()).unwrap_or(found));
+    }
+    Some(found)
+}
+
+/// The program the variable `var` names, where it is one a launcher may start.
+fn named(var: &str, launchers: &Path) -> Option<std::path::PathBuf> {
+    std::env::var_os(var).map(std::path::PathBuf::from).filter(|p| runs_outside(p, launchers))
+}
+
+/// Every one there is to pick from where none is [`named`], in the order they
+/// are looked for. Of `path` its absolute folders alone, as the engine looks
+/// (any other would be looked up from the folder this happens to run in).
+/// None is run.
+fn all_with_path(name: &str, launchers: &Path, path: &std::ffi::OsStr) -> Vec<std::path::PathBuf> {
+    let runnable = |p: &Path| runs_outside(p, launchers);
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
     let managed = std::env::var_os(crate::harness_install::MANAGED_HARNESS_BIN_VAR).filter(|dir| !dir.is_empty()).map(std::path::PathBuf::from);
     let managed = managed.into_iter().chain(launchers.parent().map(|engine| engine.join("harnesses").join("bin")));
     #[cfg(windows)]
     {
         // As the engine finds one: the program itself, or npm's batch file for
-        // it, whose own program is started in its place where there is one.
+        // it.
         let npm = std::env::var_os("APPDATA").map(|dir| std::path::PathBuf::from(dir).join("npm"));
         managed
             .chain(std::env::split_paths(path))
@@ -2400,19 +2430,17 @@ fn find_with_path(var: &str, name: &str, launchers: &Path, path: &std::ffi::OsSt
             .chain(npm)
             .filter(|dir| dir.is_absolute())
             .flat_map(|dir| [dir.join(format!("{name}.exe")), dir.join(format!("{name}.cmd"))])
-            .find(|p| runnable(p))
-            .map(|found| {
-                let native = found.parent().map(|dir| dir.join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
-                native.filter(|native| name == "claude" && found.extension().is_some_and(|ext| ext == "cmd") && native.is_file()).unwrap_or(found)
-            })
+            .filter(|p| runnable(p))
+            .collect()
     }
     #[cfg(not(windows))]
     managed
-        .chain(std::env::split_paths(path))
+        .chain(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
         .chain(home.iter().flat_map(|h| [h.join(".local/bin"), h.join(".claude/local"), h.join(".npm-global/bin")]))
         .chain([std::path::PathBuf::from("/opt/homebrew/bin"), std::path::PathBuf::from("/usr/local/bin"), std::path::PathBuf::from("/usr/bin")])
         .map(|dir| dir.join(name))
-        .find(|p| runnable(p))
+        .filter(|p| runnable(p))
+        .collect()
 }
 
 /// Whether `path` is in the folder `dir`, however either is spelled, on a
@@ -2996,7 +3024,8 @@ mod tests {
         put(&managed, "x");
         assert_eq!(behind(), Some(managed.clone()));
 
-        // Before one on `PATH`, as the engine and Settings look.
+        // Before one on `PATH` that is no newer (neither says its version), as
+        // the engine and Settings pick it.
         let elsewhere = data.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         let other = elsewhere.join(managed.file_name().unwrap());
@@ -3016,6 +3045,71 @@ mod tests {
         std::fs::write(&node, "").unwrap();
         assert_eq!((behind(), noted(), found()), (Some(managed.clone()), Some(managed.clone()), Some(managed)));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Of what Pill installed and what the person has on `PATH` the newest is
+    /// behind a launcher, as the engine runs it and Settings shows it.
+    #[cfg(unix)]
+    #[test]
+    fn the_newest_harness_is_behind_a_launcher() {
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        for (at, (ours, theirs, newest)) in [("1.9.0", "1.10.0", "theirs"), ("2.0.0", "1.10.0", "ours"), ("1.10.0", "1.10.0", "ours"), ("", "0.1.0", "theirs"), ("1.0.0", "", "ours")].into_iter().enumerate() {
+            let name = format!("codex-pill-none-{at}");
+            let launchers = launchers_of(&data);
+            let put = |dir: &Path, version: &str| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::create_dir_all(dir).unwrap();
+                let path = dir.join(&name);
+                std::fs::write(&path, if version.is_empty() { "#!/bin/sh\nexit 1\n".to_owned() } else { format!("#!/bin/sh\necho codex-cli {version}\n") }).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                // Busy while another test's child, forked as it was written,
+                // has not yet begun its own program.
+                while std::process::Command::new(&path).output().is_err_and(|err| err.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                path
+            };
+            let ours_at = put(&data.join("engine").join("harnesses").join("bin"), ours);
+            let on_path = data.join("on-path");
+            let theirs_at = put(&on_path, theirs);
+            let found = find_with_path("PILL_TEST_NO_SUCH_VAR", &name, &launchers, on_path.as_os_str());
+            assert_eq!(found, Some(if newest == "ours" { ours_at } else { theirs_at }), "{ours:?} beside {theirs:?}");
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Whether a launcher has a harness behind it is answered with none of
+    /// them run, however many there are; picking one of them runs them.
+    #[cfg(unix)]
+    #[test]
+    fn whether_anything_is_behind_a_launcher_runs_no_harness() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let (launchers, on_path, ran) = (launchers_of(&data), data.join("on-path"), data.join("ran"));
+        let name = "codex-pill-none";
+        let nothing = |launcher: &Launcher| launcher.nothing_behind("PILL_TEST_NO_SUCH_VAR", name, &launchers, on_path.as_os_str());
+        let gone = |chosen: bool| Launcher { real: Some(data.join("gone")), chosen };
+        assert!(nothing(&Launcher::default()) && nothing(&gone(false)));
+        assert!(!nothing(&gone(true)), "the member's own, as `behind` has it");
+        for dir in [&data.join("engine").join("harnesses").join("bin"), &on_path] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(name), format!("#!/bin/sh\necho ran >> '{}'\necho codex-cli 1.0.0\n", ran.display())).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(!nothing(&Launcher::default()) && !nothing(&gone(false)));
+        assert!(!ran.exists(), "none was run");
+        assert!(find_with_path("PILL_TEST_NO_SUCH_VAR", name, &launchers, on_path.as_os_str()).is_some());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_harness_is_never_taken_from_a_relative_path_entry() {
+        let planted = crate::test_files::Planted::new();
+        let good = planted.good();
+        let launchers = launchers_of(&good.join("data"));
+        let find = |last: Option<&Path>| find_with_path("PILL_TEST_NO_SUCH_VAR", &planted.command, &launchers, &planted.path(last));
+        assert_eq!(find(None), None);
+        assert_eq!(find(Some(good)), Some(good.join(&planted.file)));
     }
 
     /// A variable an earlier node set to its launcher, which this process was

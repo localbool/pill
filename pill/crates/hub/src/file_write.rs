@@ -390,16 +390,20 @@ fn is_projects_hive(store: &pill_record::SqliteStore, thread: &Thread, project: 
 /// target became since; else by its own target, else its role's, else its project's, else the workspace's, an
 /// Isolated VM ([`TargetKind::Vm`]) or a cloud sandbox
 /// ([`TargetKind::Sandbox`], [`crate::targets::effective_of`]), whatever
-/// machine or place its row still names from before. A thread that lives
-/// on a machine and names no target of its own runs there when what it
-/// inherits is a sandbox it cannot run in (`None`). One reading for what
+/// machine or place its row still names from before; else the cloud sandbox
+/// its running turn is in, though it was set to run on a machine since
+/// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]). That is
+/// read last, so one set to run in a VM meanwhile is held as in the VM. A
+/// thread that lives on a machine and names no target of its own runs there
+/// when what it inherits is a sandbox it cannot run in (`None`). One reading for what
 /// it saves here ([`runs_isolated`]) and where a deliverable's `file_path`
 /// is read for it (`deliverables::file_at`).
 pub(crate) fn isolated_kind(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<TargetKind>, pill_record::StoreError> {
     if row.turn_in_vm {
         return Ok(Some(TargetKind::Vm));
     }
-    Ok(placed_at(store, row)?.map(|target| target.kind()).filter(|kind| matches!(kind, TargetKind::Vm | TargetKind::Sandbox)))
+    let set = placed_at(store, row)?.map(|target| target.kind()).filter(|kind| matches!(kind, TargetKind::Vm | TargetKind::Sandbox));
+    Ok(set.or_else(|| (row.turn_in_sandbox || pill_record::runs_off_machines(row)).then_some(TargetKind::Sandbox)))
 }
 
 /// The target the hub places `row`'s turns by, as `targets::placing` reads
@@ -2492,6 +2496,26 @@ mod tests {
         let reach = output_reach(&store, &moved).unwrap().unwrap();
         let output = route_output(&moved.id, reach, false, None, |_| Ok(()));
         assert!(output.as_ref().is_err_and(|why| why.contains("isolated VM")), "{output:?}");
+        // A turn in a cloud sandbox, its thread set to run on the machine
+        // since: in the sandbox while that turn, or what it left at work
+        // there, goes on; never outside a VM it was set to meanwhile.
+        let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(20);
+        let begun = Thread { state: ThreadState::Running, turn: Some(turn.clone()), turn_off_machines: Some(turn.clone()), ..direct.clone() };
+        let over = pill_proto::TurnOver { turn: turn.clone(), how: pill_proto::HowEnded::Completed, reason: None, at: now };
+        let works_on = Thread { state: ThreadState::Warm, turn: None, last_turn: Some(over), holds_work: true, ..begun.clone() };
+        let marked = Thread { turn_in_sandbox: true, ..direct.clone() };
+        for (what, off) in [("its turn", &begun), ("its work", &works_on), ("by the older mark", &marked)] {
+            assert_eq!(isolated_kind(&store, off).unwrap(), Some(TargetKind::Sandbox), "{what}");
+            assert_eq!(writes_nothing(&store, off, false).unwrap(), Some("a thread that runs isolated saves no files on the owner's machines"), "{what}");
+            assert!(!runs_in_vm(&store, off).unwrap(), "{what}");
+            let output = route_output(&off.id, output_reach(&store, off).unwrap().unwrap(), false, None, |_| Ok(()));
+            assert!(output.as_ref().is_err_and(|why| why.contains("cloud sandbox is not running")), "{what}: {output:?}");
+            let into_vm = Thread { target: isolated.target.clone(), ..off.clone() };
+            assert_eq!(isolated_kind(&store, &into_vm).unwrap(), Some(TargetKind::Vm), "{what}, set to a VM since");
+            assert!(runs_in_vm(&store, &into_vm).unwrap(), "{what}, set to a VM since");
+        }
+        let idle = Thread { holds_work: false, ..works_on };
+        assert_eq!(isolated_kind(&store, &idle).unwrap(), None, "its turn and its work over");
         // A contact's conversation: by its contact's pin alone, whatever its
         // row's own target (or a default it would inherit) says.
         let guest = |runs_at: pill_proto::RunsAt, of: &Thread| Thread {

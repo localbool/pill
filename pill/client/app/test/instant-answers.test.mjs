@@ -20,7 +20,7 @@ const wire = () => {
 };
 const [H, S] = await loadMany(["asks/held", "asks/sendRow"], {
   "../sync": copyStub(wire()),
-  "./AskCard":
+  "./answerSend":
     'const answered = async (ask, part, value) => { globalThis.__answered.push([ask, part, value]); return null; }; const joinNotes = (_a, _p, value) => ({ value });',
   "./Draft": "const sendDraft = async () => true;",
   "./askNotes": "const clearAskNotes = () => {};",

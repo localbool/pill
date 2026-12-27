@@ -231,7 +231,7 @@ fn thread_on(w: &mut World, mac: &NodeId, project: Option<&ProjectId>, title: &s
     w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(place) }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
     thread
 }
 
@@ -1057,9 +1057,20 @@ fn a_routines_run_is_asked_every_time() {
     // A worker started before any routine runs (never on a routine's turn).
     let worker = w.thread(Some(&web), "Worker");
     w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{mac}:{web}"), Limits::default()));
+    let (_, run) = nightly_run(&mut w, &web);
+    let ask = raised(&w.ok(World::agent(&run), start(remote(&run, &mac, "uptime"))));
+    assert_eq!(ask.gate, None, "no key: `always` is never offered");
+    assert_eq!(ask.always_scope, None);
+    assert!(matches!(w.refused(w.member(), answer(&ask, always())), Rejected::Invalid { .. }));
+    // A worker of the same project runs unasked under the approval.
+    assert!(matches!(w.ok(World::agent(&worker), start(remote(&worker, &mac, "uptime"))).output, Output::Created { .. }));
+}
+
+/// A routine of `project` run once, with the thread its run opened.
+fn nightly_run(w: &mut World, project: &ProjectId) -> (RoutineId, ThreadId) {
     let create = RoutineCreate {
         id: None,
-        scope: Scope::Project { project: web.clone() },
+        scope: Scope::Project { project: project.clone() },
         name: "Nightly".into(),
         note: String::new(),
         reads: None,
@@ -1071,12 +1082,149 @@ fn a_routines_run_is_asked_every_time() {
     let nightly: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create)));
     w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: nightly.clone() }));
     let run = w.store.all::<Thread>().unwrap().into_iter().find(|t| matches!(&t.origin, ThreadOrigin::Routine { routine, .. } if routine == &nightly)).expect("its thread").id;
-    let ask = raised(&w.ok(World::agent(&run), start(remote(&run, &mac, "uptime"))));
-    assert_eq!(ask.gate, None, "no key: `always` is never offered");
-    assert_eq!(ask.always_scope, None);
-    assert!(matches!(w.refused(w.member(), answer(&ask, always())), Rejected::Invalid { .. }));
-    // A worker of the same project runs unasked under the approval.
-    assert!(matches!(w.ok(World::agent(&worker), start(remote(&worker, &mac, "uptime"))).output, Output::Created { .. }));
+    (nightly, run)
+}
+
+/// Why a job was asked first: as the record keeps it for the thread that
+/// asked (`setting.asked`'s `why`), and the same in the ask's `Why` row, as
+/// a sentence, beside the command word for word.
+fn why_asked(applied: &Applied) -> String {
+    let ask = raised(applied);
+    let said = events_of(&applied.events, EventKind::SettingAsked);
+    assert_eq!(said.len(), 1, "{:?}", applied.events);
+    let why = said[0].detail["why"].as_str().unwrap_or_else(|| panic!("no reason kept: {}", said[0].detail)).to_owned();
+    let blocks = &ask.parts[0].blocks;
+    let shown = blocks.iter().find_map(|block| match block {
+        ReviewBlock::Meta(meta) => meta.items.iter().find(|i| i.label == "Why").map(|i| i.value.clone()),
+        _ => None,
+    });
+    let sentence = format!("{}{}", why[..1].to_uppercase(), &why[1..]);
+    assert_eq!(shown, Some(sentence), "{blocks:?}");
+    assert!(matches!(&blocks[0], ReviewBlock::Code(code) if code.title == "The command" && code.path == "command.sh"), "{blocks:?}");
+    why
+}
+
+/// The report this fixes: a worker on a turn of its own runs commands on
+/// the Mac under the project's standing approval; a routine's thread then
+/// asks it a question, waiting for the answer or not. Its turn goes on as
+/// it was, unasked. The turn that takes the question is the run's: asked
+/// each time, saying so and naming no routine.
+#[test]
+fn a_routines_question_never_takes_a_running_turns_standing_approval() {
+    for blocking in [false, true] {
+        let mut w = World::new();
+        let mac = pair(&mut w, "MacBook Pro", 1);
+        let studio = pair(&mut w, "Studio", 2);
+        let web = w.project("Web");
+        let worker = pinned(&mut w, &studio, Some(&web), "Worker");
+        w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{mac}:{web}"), Limits::default()));
+        let (nightly, run) = nightly_run(&mut w, &web);
+        next_turn(&mut w, &run);
+        next_turn(&mut w, &worker);
+        let row = |w: &World| w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();
+        assert!(row(&w).state == ThreadState::Running && row(&w).directed_by.is_none(), "the premise: a turn on no word of the member's");
+        let runs = |w: &mut World, command: &str| {
+            let ran = w.ok(World::agent(&worker), start(remote(&worker, &mac, command)));
+            assert!(matches!(ran.output, Output::Created { .. }), "blocking {blocking}, `{command}`: {:?}", ran.output);
+        };
+        runs(&mut w, "uptime");
+
+        w.ok(World::agent(&run), Command::ThreadAskPeer(ThreadAskPeer { thread: worker.clone(), text: "Is the Mac up?".into(), blocking, wait: None }));
+        assert_eq!(row(&w).turn_routine, None);
+        assert_eq!(row(&w).queued.iter().map(|m| m.from_routine.as_ref()).collect::<Vec<_>>(), [Some(&nightly)]);
+        runs(&mut w, "ps");
+        assert_eq!(asks(&w), 0, "nothing was asked");
+
+        w.hub(Command::HubTurnEnded(OnThread { thread: worker.clone() })).unwrap();
+        next_turn(&mut w, &worker);
+        assert_eq!(row(&w).turn_routine.as_ref(), Some(&nightly), "the turn that takes the question is the run's");
+        let sent = w.ok(World::agent(&worker), start(remote(&worker, &mac, "ps")));
+        assert_eq!(why_asked(&sent), "this turn is running on behalf of a routine, so standing approvals for remote commands do not apply");
+        let ask = raised(&sent);
+        assert_eq!((&ask.gate, w.ask(&ask.id).from_routine.as_ref()), (&None, Some(&nightly)));
+    }
+}
+
+/// Every reason a command on another machine is asked for is said, to the
+/// thread and on the ask, in words that name nothing.
+#[test]
+fn a_remote_command_asked_says_why() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let studio = pair(&mut w, "Studio", 2);
+    let web = w.project("Web");
+    let worker = w.thread(Some(&web), "Worker");
+    let mut said = Vec::new();
+    let mut why = |w: &mut World, by: &ThreadId, job: JobStart| {
+        let why = why_asked(&w.ok(World::agent(by), start(job)));
+        said.push(why.clone());
+        why
+    };
+    const NONE: &str = "no active standing approval covers remote commands on this machine for this scope (the member answering Always allows future commands)";
+    const LIMITS: &str = "the standing approval for remote commands on this machine is currently within its rate limit or outside its allowed window";
+    assert_eq!(why(&mut w, &worker, remote(&worker, &mac, "ls")), NONE);
+
+    // Too soon after the last, and used as often as it allows.
+    w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{mac}:{web}"), Limits { min_gap: Some(60_000), ..Limits::default() }));
+    w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{studio}:{web}"), Limits { at_most: Some(AtMost { count: 1, period: 3_600_000 }), ..Limits::default() }));
+    for machine in [&mac, &studio] {
+        assert!(matches!(w.ok(World::agent(&worker), start(remote(&worker, machine, "ls"))).output, Output::Created { .. }));
+        assert_eq!(why(&mut w, &worker, remote(&worker, machine, "ls -a")), LIMITS);
+    }
+    w.pass(60_001);
+    assert!(matches!(w.ok(World::agent(&worker), start(remote(&worker, &mac, "ls -l"))).output, Output::Created { .. }), "the gap is over");
+
+    // Given secrets, whatever covers it.
+    w.pass(60_001);
+    let mut keyed = remote(&worker, &mac, "gh pr list");
+    keyed.secrets.insert("GH_TOKEN".into(), "github-token".into());
+    assert_eq!(why(&mut w, &worker, keyed), "this command is given secrets, so each run requires approval");
+
+    // Approvals that ask everything first.
+    let wary = w.role("Wary", |r| {
+        r.scope = Scope::Project { project: web.clone() };
+        r.asks_first = Some(AsksFirst::Everything);
+    });
+    let careful = w.thread_in(&web, &wary, "Careful");
+    assert_eq!(why(&mut w, &careful, remote(&careful, &mac, "ls")), "approvals for this thread ask before every command on a machine");
+
+    let (nightly, run) = nightly_run(&mut w, &web);
+    assert_eq!(why(&mut w, &run, remote(&run, &mac, "ls")), "this turn is running on behalf of a routine, so standing approvals for remote commands do not apply");
+
+    for why in &said {
+        for named in [nightly.as_str(), "Nightly", web.as_str(), "Web", mac.as_str(), "MacBook", studio.as_str(), "Studio", "github-token"] {
+            assert!(!why.contains(named), "`{why}` names {named}");
+        }
+    }
+}
+
+/// So is every reason a command on the thread's own machine is asked for.
+#[test]
+fn a_local_command_asked_says_why() {
+    let mut w = World::new();
+    let web = w.project("Web");
+    let role = |w: &mut World, name: &str, asks: AsksFirst| {
+        w.role(name, |r| {
+            r.scope = Scope::Project { project: web.clone() };
+            r.asks_first = Some(asks);
+        })
+    };
+    let why = |w: &mut World, by: &ThreadId| why_asked(&w.ok(World::agent(by), start(local(by, "ls"))));
+    let worker = w.thread(Some(&web), "Worker");
+    assert_eq!(why(&mut w, &worker), "this turn is not acting on a direct instruction from the member");
+    for (name, asks, said) in [
+        ("Careful", AsksFirst::Commands, "approvals for this thread ask before running commands"),
+        ("Wary", AsksFirst::Everything, "approvals for this thread ask before every command on a machine"),
+    ] {
+        let role = role(&mut w, name, asks);
+        let thread = w.thread_in(&web, &role, name);
+        his_turn(&mut w, &thread, "Look around");
+        assert_eq!(why(&mut w, &thread), said);
+    }
+    let (nightly, run) = nightly_run(&mut w, &web);
+    let said = why(&mut w, &run);
+    assert_eq!(said, "this turn is running on behalf of a routine, so commands on a machine require approval");
+    assert!(!said.contains(nightly.as_str()) && !said.contains("Nightly"));
 }
 
 /// M2 and M4: a folder holding a control, bidi or invisible character is

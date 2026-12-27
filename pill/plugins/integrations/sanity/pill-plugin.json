@@ -195,6 +195,95 @@
       "whoami"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "documents.published",
+      "name": "Document published",
+      "description": "A document of one type is published in a Sanity dataset, or published again after a change. Drafts and deletions are not told. The event says which document it is, not what is in it. More than 100 published between two polls: the oldest of them are missed.",
+      "command_args": [
+        "documents",
+        "query",
+        "*[_type == {quoted:type} && _updatedAt >= {quoted:cursor}] | order(_updatedAt desc) [0..99] {_id, _type, _createdAt, _updatedAt, _rev}",
+        "--project",
+        "{param:project}",
+        "--dataset",
+        "{param:dataset}",
+        "--api-version",
+        "2025-08-15"
+      ],
+      "params": {
+        "type": {
+          "type": "string",
+          "description": "The document type, as the schema names it, such as post",
+          "required": true,
+          "pattern": "[A-Za-z_][A-Za-z0-9_.-]*",
+          "max_len": 128
+        },
+        "project": {
+          "type": "string",
+          "description": "The project's ID, as sanity projects list gives it",
+          "required": true,
+          "pattern": "[a-z0-9]([a-z0-9-]*[a-z0-9])?",
+          "max_len": 64,
+          "flag": "--project"
+        },
+        "dataset": {
+          "type": "string",
+          "description": "The dataset, such as production",
+          "required": true,
+          "pattern": "[a-z0-9~][a-z0-9_-]*",
+          "max_len": 64,
+          "flag": "--dataset"
+        }
+      },
+      "cursor_start": "1970-01-01T00:00:00Z",
+      "poll_interval_secs": 60,
+      "order": "newest_first",
+      "cursor_field": "_updatedAt",
+      "dedupe_key": "_id+_rev",
+      "field_allowlist": [
+        "_id",
+        "_type",
+        "_createdAt",
+        "_updatedAt",
+        "_rev"
+      ],
+      "filter_fields": [
+        "_id",
+        "_type"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "_id",
+          "_type",
+          "_updatedAt",
+          "_rev"
+        ],
+        "properties": {
+          "_id": {
+            "type": "string"
+          },
+          "_type": {
+            "type": "string"
+          },
+          "_createdAt": {
+            "type": "string"
+          },
+          "_updatedAt": {
+            "type": "string"
+          },
+          "_rev": {
+            "type": "string",
+            "description": "Another one each time it changes."
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Sanity: GROQ queries, create/patch/delete documents, manage datasets, CORS and deploys.",
     "recommend_when": "Use when a site's content lives in Sanity: run GROQ queries, create, patch or delete documents, manage datasets, CORS origins and Studio deploys. Not for WordPress.",

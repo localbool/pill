@@ -88,7 +88,10 @@ while [ "$#" -gt 0 ]; do
     *) echo "render-homebrew-cask.sh: unknown argument $1" >&2; usage ;;
   esac
   case "$1" in
-    --version) version="${2#v}" ;;
+    --version)
+      version="${2#v}"
+      # `v$v` with no $v asks for a version too, not for any.
+      [ -n "$version" ] || bad_use "$2 is not a version" ;;
     --sha256) sha="$2" ;;
     --sums) sums="$2" ;;
     --out) out="$2" ;;
@@ -163,8 +166,9 @@ else
   fi
   [ -n "$sha" ] || { echo "render-homebrew-cask.sh: --dmg, --sha256 or --sums is needed" >&2; usage; }
 fi
+# As given: $(...) below would drop a line's end.
+[[ "$sha" =~ ^[0-9A-Fa-f]{64}$ ]] || bad_use "$sha is not a SHA-256"
 sha="$(printf '%s' "$sha" | tr 'A-F' 'a-f')"
-[[ "$sha" =~ ^[0-9a-f]{64}$ ]] || bad_use "$sha is not a SHA-256"
 [ -r "$template" ] || bad_use "$template cannot be read"
 
 rendered="$(sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sha/g" "$template")"

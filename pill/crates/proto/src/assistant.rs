@@ -2547,6 +2547,9 @@ pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: 
         }
         AttachmentClass::Audio => media_route(att, input.audio.as_ref(), room, "audio", "recording"),
         AttachmentClass::Video => match media_route(att, input.video.as_ref(), room, "video", "clip") {
+            // One the model watches, past what is left of the bytes: said
+            // so, never given as its sound alone.
+            AttachmentRoute::Descriptor { reason } if reason == TOGETHER => no(TOGETHER),
             // A clip with no picture (a browser's voice note in a WebM):
             // its recording's copy, to a model that hears.
             AttachmentRoute::Descriptor { reason } => match (input.audio.as_ref(), att.derivatives.iter().find(|d| d.purpose == "preview" && d.mime.starts_with("audio/"))) {
@@ -3975,6 +3978,12 @@ mod tests {
         note.derivatives.push(copy("audio/mpeg", 20));
         assert!(matches!(route_attachment_within(&note, &input, &spent(80)), AttachmentRoute::Native { ref path, .. } if path == "/p/copy"));
         assert!(together(&note, 81));
+        // A clip the model watches, with no room left for it, never goes as
+        // its sound alone: there may be a picture nobody would be told of.
+        let mut clip = meta(AttachmentClass::Video, "video/mp4", 80, None);
+        clip.derivatives.push(copy("audio/mpeg", 20));
+        assert!(matches!(route_attachment_within(&clip, &input, &spent(20)), AttachmentRoute::Native { ref path, .. } if path == "/p/x"));
+        assert!(together(&clip, 21), "its sound would fit");
     }
 
     #[test]

@@ -1035,8 +1035,7 @@ impl Front {
                     return write_response(stream, 200, "text/html; charset=utf-8", &crate::remote_mcp_oauth::callback_headers(), b"", true, keep_alive).await;
                 }
                 let (status, body) = crate::remote_mcp_oauth::callback_answer(self.remote_mcp_oauth.as_deref(), &head.path);
-                let kind = if status == 200 { "text/html; charset=utf-8" } else { "text/plain; charset=utf-8" };
-                write_response(stream, status, kind, &crate::remote_mcp_oauth::callback_headers(), body.as_bytes(), false, keep_alive).await
+                write_response(stream, status, "text/html; charset=utf-8", &crate::remote_mcp_oauth::callback_headers_for(status), body.as_bytes(), false, keep_alive).await
             }
             "/healthz" => {
                 let app_version = match &self.app {
@@ -1429,13 +1428,19 @@ mod tests {
 
     /// Bridge 2: a hosted MCP server's sign-in coming back is put beside its
     /// flow once, with a page that says nothing it was sent and is never
-    /// cached nor sent on as a referrer; any other return is a plain 400,
-    /// and nothing is traded on the GET.
+    /// cached nor sent on as a referrer; any other return is a 400 with a
+    /// page as silent, and nothing is traded on the GET.
     #[tokio::test]
     async fn a_sign_ins_return_is_kept_once_and_never_said_back() {
         let registry = Arc::new(crate::remote_mcp_oauth::waiting_for_tests("state-front-0123456789"));
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: Some(registry.clone()) };
         let back = "/oauth/remote-mcp/callback?code=code-front-987654321&state=state-front-0123456789";
+        const SCRUBS: &str = "history.replaceState(null,\"\",location.pathname)";
+        // As `asked` gives a head: in lower case.
+        let policy = |status| format!("content-security-policy: {}", crate::remote_mcp_oauth::callback_csp_for(status)).to_ascii_lowercase();
+        // A HEAD takes nothing: the flow still waits for its return.
+        let (head, body) = asked(&front, &get("HEAD", back)).await;
+        assert!(head.starts_with("http/1.1 200 ") && has(&head, "content-type: text/html; charset=utf-8") && has(&head, &policy(200)) && body.is_empty(), "{head}");
         let (head, body) = asked(&front, &get("GET", back)).await;
         assert!(head.starts_with("http/1.1 200 "), "{head}");
         for line in ["cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff"] {
@@ -1443,20 +1448,31 @@ mod tests {
         }
         assert!(head.contains("content-security-policy: default-src 'none'; script-src 'sha256-") && head.contains("frame-ancestors 'none'") && !head.contains("script-src 'unsafe-inline'"), "{head}");
         assert!(!head.contains("access-control-allow-origin"), "{head}");
-        assert!(body.contains("Sign-in received") && body.contains("pill-remote-mcp-oauth"), "{body}");
+        assert!(has(&head, "content-type: text/html; charset=utf-8") && has(&head, &policy(200)), "{head}");
+        assert!(body.contains("<title>Sign-in received</title>") && body.contains("pill-remote-mcp-oauth") && body.contains(SCRUBS), "{body}");
         assert!(!body.contains("code-front-987654321") && !body.contains("state-front-0123456789"), "{body}");
+        // Refused with a page that has a title of its own (a browser makes one
+        // of the address, code and all, where there is none).
+        let refused = |head: &str, body: &str| {
+            assert!(head.starts_with("http/1.1 400 "), "{head}");
+            for line in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", &policy(400)] {
+                assert!(has(head, line), "{line}: {head}");
+            }
+            assert!(body.contains("<title>Sign-in failed</title>") && body.contains(SCRUBS) && !body.contains("BroadcastChannel"), "{body}");
+            assert!(!body.contains("code-front") && !body.contains("state-front") && !body.contains("other"), "{body}");
+        };
         // Once: the same return again, an unknown state, none, a POST.
         for request in [get("GET", back), get("GET", "/oauth/remote-mcp/callback?code=x&state=other"), get("GET", "/oauth/remote-mcp/callback")] {
             let (head, body) = asked(&front, &request).await;
-            assert!(head.starts_with("http/1.1 400 "), "{head}");
-            assert!(!body.contains("state-front") && !body.contains("other"), "{body}");
+            refused(&head, &body);
         }
         let (head, _) = asked(&front, &get("POST", back)).await;
         assert!(head.starts_with("http/1.1 405 "), "{head}");
         assert_eq!(registry.len(), 1, "kept for its owner's command to finish");
         // A hub with no sign-ins waiting refuses every return.
         let bare = Front { app: None, version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
-        assert!(asked(&bare, &get("GET", back)).await.0.starts_with("http/1.1 400 "));
+        let (head, body) = asked(&bare, &get("GET", back)).await;
+        refused(&head, &body);
     }
 
     #[tokio::test]

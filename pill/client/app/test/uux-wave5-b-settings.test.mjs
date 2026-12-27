@@ -340,12 +340,13 @@ test("the list of areas: what Models, Voice and Devices say of themselves, and w
 
 /** The named top-level functions and consts of Devices.tsx, compiled alone with `str` from ui.ts. */
 function devicesLogic() {
+  const src = `${readFileSync(resolve(SRC, "settings/deviceState.ts"), "utf8")}\n${tsx.Devices}`;
   const cut = (head) => {
-    const at = tsx.Devices.indexOf(head);
+    const at = src.indexOf(head);
     assert.ok(at >= 0, head);
-    const end = tsx.Devices.indexOf("\n}", at);
-    const close = tsx.Devices[end + 2] === ";" ? end + 3 : end + 2;
-    return tsx.Devices.slice(at, close);
+    const end = src.indexOf("\n}", at);
+    const close = src[end + 2] === ";" ? end + 3 : end + 2;
+    return src.slice(at, close);
   };
   const body = [
     'const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));',

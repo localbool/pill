@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests of the AUR package pill-bin: render-aur-pkgbuild.sh (by checksum, and
-# verified, against stand-in pill-release and gh), and the PKGBUILD and
-# .SRCINFO it renders. Offline, on any system, under macOS's /bin/bash 3.2 too:
+# verified, against stand-in pill-release and gh), the PKGBUILD and .SRCINFO it
+# renders, and pacman's hooks, pill-bin.install (against a stand-in
+# apparmor_parser and kernel). Offline, on any system, under macOS's /bin/bash 3.2 too:
 #
 #   bash pill/scripts/tests/aur-pkgbuild.sh
 #
@@ -13,8 +14,9 @@
 # where makepkg must print the .SRCINFO byte for byte, every dependency must
 # be a package Arch has, and makepkg must build the package for both
 # architectures. The first form builds it, as a --pkgrel 2, from stand-in
-# .debs laid out as check-linux-packages.sh holds the real ones to; the second takes a rendered
-# PKGBUILD and .SRCINFO and that release's two .debs, builds from those, then
+# .debs laid out as check-linux-packages.sh holds the real ones to, and pacman
+# installs, upgrades and removes it; the second takes the rendered package
+# (its three files) and that release's two .debs, builds from those, then
 # installs the x86_64 package and checks that every program finds the
 # libraries it links.
 #
@@ -34,7 +36,7 @@ mode="${1:-}"
 if [ "$mode" = --arch ]; then
   mounts=(-v "$pill:/pill:ro")
   if [ "$#" -gt 1 ]; then
-    [ "$#" = 3 ] && [ -f "$2/PKGBUILD" ] && [ -f "$2/.SRCINFO" ] && [ -d "$3" ] \
+    [ "$#" = 3 ] && [ -f "$2/PKGBUILD" ] && [ -f "$2/.SRCINFO" ] && [ -f "$2/pill-bin.install" ] && [ -d "$3" ] \
       || { echo "usage: aur-pkgbuild.sh --arch [<package-dir> <deb-dir>]" >&2; exit 2; }
     mounts+=(-v "$(cd "$2" && pwd):/package:ro" -v "$(cd "$3" && pwd):/debs:ro")
   fi
@@ -91,7 +93,7 @@ in_arch() {
   useradd -m builder
   mkdir "$pkg"
   if [ "$real" = 1 ]; then
-    cp /package/PKGBUILD /package/.SRCINFO /debs/*.deb "$pkg/"
+    cp /package/PKGBUILD /package/.SRCINFO /package/pill-bin.install /debs/*.deb "$pkg/"
     version="$(sed -n 's/^pkgver=//p' "$pkg/PKGBUILD")"
   else
     stand_in_deb "$pkg/Pill-v$version-linux-x86_64.deb" gz with-class
@@ -125,6 +127,7 @@ in_arch() {
   if [ "$real" = 1 ]; then
     installs "$pkg/pill-bin-$version-$pkgrel-x86_64.pkg.tar.zst"
   else
+    hooks_run "$pkg/pill-bin-$version-$pkgrel-x86_64.pkg.tar.zst"
     refused_debs "$pkg"
   fi
 }
@@ -199,6 +202,7 @@ holds_package() { # <package> <arch>
   for f in LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSE-libkrun NOTICE-libkrun LICENSE-cua-driver THIRD_PARTY_NOTICES-cua-driver.md LICENSES-pill-vm-net.txt; do
     holds "  ... /usr/share/licenses/pill-bin/$f" cmp "$root/usr/share/licenses/pill-bin/$f" "$root/usr/share/doc/pill/$f"
   done
+  holds "  ... pacman's hooks are pill-bin.install" cmp "$root/.INSTALL" "$(dirname "$package")/pill-bin.install"
   holds "  ... everything root's" [ "$(awk '{ print $3, $4 }' "$tmp/list" | sort -u)" = "root root" ]
   holds "  ... nothing setuid or writable by all" [ -z "$(find "$root" ! -type l -perm /6002)" ]
   # `options`: the programs are the .deb's, byte for byte.
@@ -235,9 +239,19 @@ no-license usr/share/doc/pill/LICENSE
 WHY
   holds "arch: and no package is left of any" [ -z "$(find "$pkg" -name '*.pkg.tar.*')" ]
 }
+# pacman exits 0 when a hook fails, but says so.
+hooks_quiet() { ! grep -E 'error:|failed' "$tmp/pacman.log" >&2 && ok "  ... no hook of its failed" || bad "  ... a hook of its failed"; }
+hooks_run() { # <package>: a stand-in, so without its dependencies
+  check "arch: pacman installs the stand-in" pacman -Udd --noconfirm "$1"; cat "$tmp/out" "$tmp/err" >"$tmp/pacman.log"; hooks_quiet
+  # The same version again runs post_upgrade.
+  check "arch: pacman upgrades it" pacman -Udd --noconfirm "$1"; cat "$tmp/out" "$tmp/err" >"$tmp/pacman.log"; hooks_quiet
+  check "arch: pacman removes it" pacman -R --noconfirm pill-bin; cat "$tmp/out" "$tmp/err" >"$tmp/pacman.log"; hooks_quiet
+  holds "  ... and the AppArmor profiles' file" [ ! -e /etc/apparmor.d/pill-vm-krun ]
+}
 installs() { # <package>: a real one
   local f missing=""
   pacman -U --noconfirm "$1" >"$tmp/pacman.log" 2>&1 && ok "arch: pacman -U installs it with its dependencies" || { bad "arch: pacman -U: $(tail -30 "$tmp/pacman.log")"; return; }
+  hooks_quiet
   for f in /usr/bin/pill-* /usr/lib/pill/*; do
     if ldd "$f" 2>/dev/null | grep 'not found'; then missing="$missing $f"; fi
   done
@@ -251,7 +265,7 @@ installs() { # <package>: a real one
   holds "arch: namcap looked at the dependencies" grep -q "Dependency included.*libayatana-appindicator" "$tmp/namcap"
   if grep 'E: Dependency .* detected and not included' "$tmp/namcap" >&2; then bad "arch: namcap finds a dependency not named"; else ok "arch: namcap finds no dependency not named"; fi
   holds "arch: pacman owns /usr/bin/pill-desktop" pacman -Qo /usr/bin/pill-desktop
-  holds "arch: pacman -R removes it" pacman -R --noconfirm pill-bin
+  check "arch: pacman -R removes it" pacman -R --noconfirm pill-bin; cat "$tmp/out" "$tmp/err" >"$tmp/pacman.log"; hooks_quiet
   holds "  ... and its files" [ ! -e /usr/bin/pill-desktop ] && holds "  ... and /usr/lib/pill" [ ! -e /usr/lib/pill ]
 }
 if [ "$mode" = --in-arch ]; then
@@ -267,8 +281,9 @@ sha2="$(printf 'fedcba9876543210%.0s' 1 2 3 4)"
 by_sha() { "$bash_bin" "$render" --sha256-x86_64 "$sha" --sha256-aarch64 "$sha2" "$@"; }
 check "renders" by_sha --version 1.2.3 --out-dir "$tmp/aur/pill-bin"
 pb="$tmp/aur/pill-bin/PKGBUILD" si="$tmp/aur/pill-bin/.SRCINFO"
-[ "$(ls -A "$tmp/aur/pill-bin" | sort | tr '\n' ' ')" = ".SRCINFO PKGBUILD " ] && ok "  ... the two files, nothing beside them" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
-[ "$(ls -lA "$tmp/aur/pill-bin" | grep -c '^-rw-r--r--')" = 2 ] && ok "  ... readable by all" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
+[ "$(ls -A "$tmp/aur/pill-bin" | sort | tr '\n' ' ')" = ".SRCINFO PKGBUILD pill-bin.install " ] && ok "  ... the three files, nothing beside them" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
+[ "$(ls -lA "$tmp/aur/pill-bin" | grep -c '^-rw-r--r--')" = 3 ] && ok "  ... readable by all" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
+holds "  ... pill-bin.install as it is" cmp "$pill/packaging/aur/pill-bin.install" "$tmp/aur/pill-bin/pill-bin.install"
 holds "  ... no placeholder left" [ -z "$(grep '@[A-Z0-9_]*@' "$pb" "$si")" ]
 check "PKGBUILD: bash -n" "$bash_bin" -n "$pb"
 
@@ -278,7 +293,7 @@ vars() { # <PKGBUILD>
   # shellcheck disable=SC2016 # expanded by the bash that sources it
   env -i PATH="$PATH" "$bash_bin" -c '
     . "$1"
-    for n in pkgname pkgver pkgrel pkgdesc url; do printf "%s %s\n" "$n" "${!n}"; done
+    for n in pkgname pkgver pkgrel pkgdesc url install; do printf "%s %s\n" "$n" "${!n}"; done
     for n in arch license depends optdepends provides conflicts noextract options source_x86_64 sha256sums_x86_64 source_aarch64 sha256sums_aarch64; do
       ref="$n[@]"
       printf "$n %s\n" "${!ref}"
@@ -296,6 +311,7 @@ is pkgver 1.2.3
 is pkgrel 1
 is arch x86_64 aarch64
 is url https://pill.dev
+is install pill-bin.install
 is license MIT
 is provides pill
 is conflicts pill
@@ -311,7 +327,7 @@ holds "PKGBUILD: no OpenSSL, which Pill does not link" [ -z "$(grep openssl "$tm
 # The .SRCINFO, as makepkg --printsrcinfo writes it (--arch asks makepkg).
 {
   echo "pkgbase = pill-bin"
-  for n in pkgdesc pkgver pkgrel url arch license depends optdepends provides conflicts noextract options source_x86_64 sha256sums_x86_64 source_aarch64 sha256sums_aarch64; do
+  for n in pkgdesc pkgver pkgrel url install arch license depends optdepends provides conflicts noextract options source_x86_64 sha256sums_x86_64 source_aarch64 sha256sums_aarch64; do
     sed -n "s/^$n /	$n = /p" "$tmp/vars"
   done
   printf '\npkgname = pill-bin\n'
@@ -365,13 +381,86 @@ exits "x86_64: a SHA-256 and a newline" 2 no --version 1.2.3 --sha256-x86_64 "$s
 exits "aarch64: a SHA-256 and a newline" 2 no --version 1.2.3 --sha256-x86_64 "$sha" --sha256-aarch64 "$sha2"$'\n'
 exits "no --out-dir" 2 "$bash_bin" "$render" --version 1.2.3 --sums "$tmp/SHA256SUMS"
 mkdir "$tmp/templates"
-cp "$pill/packaging/aur/.SRCINFO.tmpl" "$tmp/templates/"
+cp "$pill/packaging/aur/.SRCINFO.tmpl" "$pill/packaging/aur/PKGBUILD.tmpl" "$tmp/templates/"
+exits "no pill-bin.install to put beside them" 2 env PILL_AUR_TEMPLATES="$tmp/templates" "$bash_bin" "$render" --version 1.2.3 --sums "$tmp/SHA256SUMS" --out-dir "$tmp/no"
+said "pill-bin.install cannot be read"
+cp "$pill/packaging/aur/pill-bin.install" "$tmp/templates/"
 { cat "$pill/packaging/aur/PKGBUILD.tmpl"; echo '# @NEW@'; } >"$tmp/templates/PKGBUILD.tmpl"
 exits "a placeholder nothing fills" 1 env PILL_AUR_TEMPLATES="$tmp/templates" "$bash_bin" "$render" --version 1.2.3 --sums "$tmp/SHA256SUMS" --out-dir "$tmp/no"
 holds "nothing refused wrote anything" [ ! -e "$tmp/no" ]
 in_tmp() { (cd "$tmp" && by_sha "$@"); }
 check "an --out-dir that looks like an option" in_tmp --version 1.2.3 --out-dir -aur
 holds "  ... is a folder" [ -f "$tmp/-aur/PKGBUILD" ]
+
+# ----------------------------------------------------------- pacman's hooks
+# pill-bin.install, its two folders put under $h: a stand-in kernel, whose
+# .remove says what it is told, and an apparmor_parser that logs its
+# arguments, then exits as $h/exit says. The hooks are run as pacman runs them:
+# sourced by bash, then called with the versions. They say nothing.
+h="$tmp/hooks"
+kernel="$h/kernel/apparmor" profile="$h/etc/pill-vm-krun"
+mkdir -p "$kernel" "$h/etc" "$h/bin" "$h/none"
+install="$pill/packaging/aur/pill-bin.install"
+holds "pill-bin.install: loads the profile where the .deb puts it" grep -qF '"/etc/apparmor.d/pill-vm-krun": "linux/apparmor-pill-vm-krun"' "$pill/desktop/tauri.linux.conf.json"
+sed -e "s|/sys/kernel/security|$h/kernel|g" -e "s|/etc/apparmor.d|$h/etc|g" "$install" >"$h/install"
+# shellcheck disable=SC2016 # expanded by the script it writes
+printf '#!%s\necho "$*" >>"%s"\necho said; echo said >&2\nexit "$(cat "%s")"\n' "$bash_bin" "$h/asked" "$h/exit" >"$h/bin/apparmor_parser"
+chmod 755 "$h/bin/apparmor_parser"
+echo x >"$profile"
+hook() { # <PATH> <function> <version...>
+  : >"$h/asked"
+  # shellcheck disable=SC2016 # expanded by the bash that sources it
+  env -i PATH="$1" "$bash_bin" -c '. "$1"; shift; "$@"' _ "$h/install" "${@:2}"
+}
+quiet() { [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ] && ok "  ... quietly" || bad "  ... said: $(cat "$tmp/out" "$tmp/err")"; }
+parsed() { [ "$(cat "$h/asked")" = "$2" ] && ok "  ... $1" || bad "  ... $1: asked '$(cat "$h/asked")'"; }
+for call in "post_install 1.2.3-1" "post_upgrade 1.2.4-1 1.2.3-1"; do
+  for code in 0 1; do
+    echo "$code" >"$h/exit"
+    # shellcheck disable=SC2086 # a function and its arguments
+    check "${call%% *}: apparmor_parser exits $code" hook "$h/bin:$PATH" $call; quiet
+    parsed "the profile is loaded, in place of one loaded before" "-r -T -W $profile"
+  done
+  # shellcheck disable=SC2086
+  check "${call%% *}: no apparmor_parser" hook "$h/none" $call; quiet
+  mv "$kernel" "$kernel.off"
+  # shellcheck disable=SC2086
+  check "${call%% *}: AppArmor is off" hook "$h/bin:$PATH" $call; quiet
+  parsed "apparmor_parser is not asked" ""
+  mv "$kernel.off" "$kernel"
+done
+# As pacman leaves it: the profiles' file is gone before post_remove.
+rm "$profile"
+# What .remove is told, one after another with nothing between (the kernel
+# takes a name and no newline), and what the hook says, which is nothing.
+ln -s /dev/stdout "$kernel/.remove"
+told_kernel() { hook "$PATH" post_remove 1.2.3-1 2>&1 | cat; return "${PIPESTATUS[0]}"; }
+unloads() { # <name> <want>
+  local got code
+  got="$(told_kernel)"; code=$?
+  [ "$code" = 0 ] && [ "$got" = "$2" ] && ok "post_remove: $1" || bad "post_remove: $1: exit $code, '$got'"
+}
+names="$(sed -n 's/^profile \([^ ]*\) .*/\1/p' "$pill/desktop/linux/apparmor-pill-vm-krun")"
+holds "the profiles' file names some" [ -n "$names" ]
+{ echo "docker-default (enforce)"; for n in $names; do echo "$n (enforce)"; done; } >"$kernel/profiles"
+# shellcheck disable=SC2086 # one argument each
+unloads "every profile the file has, and no other" "$(printf '%s' $names)"
+for n in $names; do
+  echo "$n (complain)" >"$kernel/profiles"
+  unloads "$n alone is loaded" "$n"
+done
+printf 'pill-vm-krun-2 (enforce)\nmy-pill-vm-net (enforce)\n' >"$kernel/profiles"
+unloads "names that only hold one of its" ""
+rm "$kernel/profiles"
+unloads "no list of what is loaded" ""
+for n in $names; do echo "$n (enforce)"; done >"$kernel/profiles"
+rm "$kernel/.remove"
+unloads "no .remove to tell" ""
+holds "  ... and none is made" [ ! -e "$kernel/.remove" ]
+mkdir "$kernel/.remove"
+unloads "a kernel that refuses" ""
+rm -r "$kernel"
+unloads "AppArmor is off" ""
 
 # --------------------------------------------------------------- verified
 # The package published to the AUR: from two .debs pill-release and gh both
@@ -538,17 +627,25 @@ holds "nothing refused wrote anything" [ ! -e "$tmp/no" ]
 # ------------------------------------------------------- what is there already
 o="$tmp/there"
 keep() { env PATH="$v/bin:$PATH" "$bash_bin" "$render" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$o"; }
-mkdir "$o"; echo old >"$o/PKGBUILD"; echo old >"$o/.SRCINFO"; echo mine >"$o/.gitignore"
-old_kept() { [ "$(cat "$o/PKGBUILD" "$o/.SRCINFO" "$o/.gitignore")" = "$(printf 'old\nold\nmine')" ] && [ "$(ls -A "$o" | wc -l | tr -d ' ')" = 3 ] && ok "  ... what was there is kept" || bad "  ... $(ls -lA "$o")"; }
+mkdir "$o"; echo old >"$o/PKGBUILD"; echo old >"$o/.SRCINFO"; echo old >"$o/pill-bin.install"; echo mine >"$o/.gitignore"
+old_kept() { [ "$(cat "$o/PKGBUILD" "$o/.SRCINFO" "$o/pill-bin.install" "$o/.gitignore")" = "$(printf 'old\nold\nold\nmine')" ] && [ "$(ls -A "$o" | wc -l | tr -d ' ')" = 4 ] && ok "  ... what was there is kept" || bad "  ... $(ls -lA "$o")"; }
 echo aarch64 >"$v/gh-refuses"
 exits "refused, over a package there already" 1 keep; old_kept
 rm "$v/gh-refuses"
+# All three are written beside their places when chmod fails, none yet moved.
+printf '#!/bin/sh\nls -A "%s" >"%s"\nexit 1\n' "$o" "$tmp/beside" >"$v/bin/chmod"
+chmod 755 "$v/bin/chmod"
+exits "fails with the three written, not yet in place" 1 keep
+rm "$v/bin/chmod"
+holds "  ... each was beside its place" [ "$(grep -c '^\.pill-aur\.' "$tmp/beside")" = 3 ]
+old_kept
 check "over a package there already" keep
 holds "  ... which is replaced" diff "$v/by-hand/PKGBUILD" "$o/PKGBUILD"
 holds "  ... whole" diff "$v/by-hand/.SRCINFO" "$o/.SRCINFO"
+holds "  ... with its hooks" diff "$v/by-hand/pill-bin.install" "$o/pill-bin.install"
 holds "  ... and nothing else" [ "$(cat "$o/.gitignore")" = mine ]
 echo target >"$tmp/target"
-for name in PKGBUILD .SRCINFO; do
+for name in PKGBUILD .SRCINFO pill-bin.install; do
   for kind in link dangling pipe folder; do
     rm -rf "$o"; mkdir "$o"
     case "$kind" in

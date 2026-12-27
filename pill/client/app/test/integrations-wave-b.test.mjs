@@ -50,7 +50,10 @@ test("the bundled roster is the shipped manifests, trimmed, and up to date with 
   const folders = readdirSync(PLUGINS, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(PLUGINS, d.name, "pill-plugin.json"))).map((d) => d.name).sort();
   assert.deepEqual(BUNDLED_MANIFESTS.map((m) => m.folder), folders);
   execFileSync(process.execPath, [resolve(here, "../tools/gen-integrations-roster.mjs"), "--check"], { stdio: "pipe" });
-  const text = source("settings/integrations/roster.gen.ts");
+  // A source a way is set up from names the field it copies, which may be called `client_id`: a name, never an id.
+  const names = [];
+  const text = JSON.stringify(BUNDLED_MANIFESTS, (k, v) => (k === "import_from" ? void names.push(...v.flatMap((s) => [...Object.entries(s.fields).flat(), ...s.secrets])) : v));
+  for (const name of names) assert.match(name, /^[a-z][a-z0-9_]*$/, "a field's or a secret's name alone");
   for (const dropped of ["agent_hints", "download_urls", "blocked_subcommands", "command_args", "event_schema", "client_secret", "token_url", "authorize_url", "login_args", "pair_args"]) assert.ok(!text.includes(`"${dropped}":`), `${dropped} is not shipped to the screen`);
   // A client ID is what the sign-in sheet reads to know whose client a hosted server is signed in to with: kept there
   // alone, as its manifest writes it, and never an `oauth_pkce` app's.
@@ -547,11 +550,11 @@ test("the sealed field is the kit's own (Secret ask Track 5, #14869): a covered 
   assert.doesNotMatch(css, /^\.um-secret-(new|box|b|btns|n|tell)\b/m, "no copy of the kit's field styles");
   assert.match(source("design/secret.css"), /-webkit-text-security: disc/);
   assert.match(source("kit/Sheet.tsx"), /"u-sheet u-sheet-in u-kit u-on-panel"/);
-  // The kit's field sheet comes before the area's, so the area's sheet is drawn over it (vault.css, its own `.vf-` and
-  // `.vt-` rules only, may sit between them).
-  const main = source("main.tsx");
-  const secretAt = main.indexOf('import "./design/secret.css";');
-  assert.ok(secretAt >= 0 && secretAt < main.indexOf('import "./design/integrations.css";'), "secret.css, then integrations.css");
+  // The kit's field sheet comes with the first screen, whose composer guards a secret typed in it; the area's with every
+  // later screen. Which stands first is `chunks.ts`'s to say (the area's, as the app is built), and settles nothing: the
+  // area's sheet has no rule for the field (above).
+  assert.match(source("main.tsx"), /import "\.\/design\/secret\.css";/);
+  assert.match(source("design/late.ts"), /import "\.\/integrations\.css";/);
   assert.ok(!kitTouched(), "the kit's own part is Track 5's");
 });
 

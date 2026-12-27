@@ -1072,6 +1072,62 @@ async fn google_connected(w: &mut World, profiles: &[(&str, &str, &str)]) -> Vec
     ids
 }
 
+/// Google's token endpoint, answering with the status and body it is given.
+#[derive(Default)]
+struct TokenEndpoint(Mutex<(u16, String)>);
+
+impl Transport for TokenEndpoint {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        assert_eq!(request.url, "https://oauth2.googleapis.com/token", "renewed there alone");
+        let (status, body) = self.0.lock().unwrap().clone();
+        Ok(HttpResponse { status, headers: vec![("content-type".into(), "application/json".into())], body: body.into_bytes() })
+    }
+}
+
+/// A Google sign-in that has run out while Google's token endpoint is down is
+/// Google away for now, never an account not connected; one Google will not
+/// renew any more is not connected; and once it is renewed, it syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn google_away_as_a_sign_in_renews_is_never_said_to_be_not_connected() {
+    use pill_hub::deliverable_providers::hub_credentials::GOOGLE_WORKSPACE_INTEGRATION;
+    use pill_hub::remote_mcp::{token_key, RemoteMcpTokenStore};
+    let mut w = world("dl4b-google-away").await;
+    let google = Arc::new(TokenEndpoint::default());
+    w.hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(google.clone());
+    w.google.put(DOC_ID, "Q4 plan", GOOGLE_DOC, DOCX, document("Revenue grew 12%."));
+    let ids = google_connected(&mut w, &[("work", TOKEN, WRITES)]).await;
+    let linked = w.app("deliverables.provider_link", json!({ "url": format!("https://docs.google.com/document/d/{DOC_ID}/edit"), "project": w.docs })).unwrap();
+    assert_eq!(linked["connection"], "connected", "{linked}");
+    let doc = linked["deliverable"].as_str().unwrap().to_owned();
+    let (store, key) = (RemoteMcpTokenStore::new(w.hub.keys.clone()), token_key(GOOGLE_WORKSPACE_INTEGRATION, Some(&ids[0])));
+    let (mut kept, _) = store.load(&key).unwrap();
+    // Run out by this machine's clock, which is what a renewal goes by.
+    kept.expires_at_ms = Some(1);
+    kept.refresh_token = Some("1//refresh-0123456789".into());
+    kept.token_endpoint = "https://oauth2.googleapis.com/token".into();
+    kept.issuer = "https://accounts.google.com".into();
+    kept.client_id = "1234567890-abc123.apps.googleusercontent.com".into();
+    store.save(&key, &kept, T0).unwrap();
+    let asked = w.google.seen().len();
+    let pull = json!({ "deliverable": doc, "direction": "pull" });
+
+    for (status, body, code, connection) in [(503, "", "provider_unavailable", "unavailable"), (403, "blocked", "provider_unavailable", "unavailable"), (400, r#"{"error":"invalid_grant"}"#, "not_connected", "not_connected")] {
+        *google.0.lock().unwrap() = (status, body.to_owned());
+        let refused = w.app("deliverables.provider_sync", pull.clone()).unwrap_err();
+        assert_eq!(refused["code"], code, "{status}: {refused}");
+        let said = w.app("deliverables.provider_status", json!({ "deliverable": doc })).unwrap();
+        assert_eq!(said["connection"], connection, "{status}: {said}");
+    }
+    assert_eq!(w.google.seen().len(), asked, "a token that ran out is never sent");
+
+    *google.0.lock().unwrap() = (200, json!({ "access_token": WORK_TOKEN, "token_type": "Bearer", "expires_in": 3600 }).to_string());
+    w.google.takes(WORK_TOKEN);
+    let pulled = w.app("deliverables.provider_sync", pull).unwrap();
+    assert!(pulled["outcome"].is_string(), "{pulled}");
+    assert_eq!(w.google.last_token(), WORK_TOKEN);
+    w.hub.stop().await;
+}
+
 const WRITES: &str = "openid https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/presentations";
 const WORK_TOKEN: &str = "ya29.work-account-token";
 

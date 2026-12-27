@@ -72,7 +72,7 @@
     "setup_url": {
       "type": "string",
       "pattern": "^https://[^\\s/?#]+",
-      "description": "Where a member signs up with the provider and finds the keys the plugin needs, linked from setup. An https:// page. Required of a built-in plugin; every plugin should give one."
+      "description": "Where a member signs up with the provider and finds the keys the plugin needs, linked from setup. An https:// page. Required of a built-in plugin, unless two or more of its ways to sign in link pages of their own; every plugin should give one."
     },
     "setup_note": {
       "type": "string",
@@ -5364,7 +5364,9 @@
           "remote_mcp_api_key",
           "local_secret_import",
           "os_support",
-          "instead"
+          "instead",
+          "import_from",
+          "setup_steps"
         ]
       },
       "properties": {
@@ -5583,6 +5585,47 @@
             "says"
           ],
           "additionalProperties": false
+          },
+        "import_from": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/profile_import_source"
+          },
+          "description": "Built-ins only (the Rust validator refuses it on a plugin of your own): other built-ins' connected profiles this way can be set up from, on the owner's one click."
+        },
+        "setup_steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "enum": [
+                "text",
+                "copy",
+                "url"
+              ]
+            },
+            "properties": {
+              "text": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "copy": {
+                "type": "string",
+                "minLength": 1
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          "description": "What else this way needs done before signing in, with its page where it has one (Google's CalDAV API turned on): drawn as steps after the ones that make its values."
         }
       },
       "required": [
@@ -6110,7 +6153,14 @@
           "tool_args",
           "empty_text_match",
           "error_text_match",
-          "error_field"
+          "error_field",
+          "accepted_exit_codes",
+          "empty_stdout",
+          "items_key_field",
+          "field_allowlist",
+          "emit_removed",
+          "json_args",
+          "cursor_start"
         ]
       },
       "properties": {
@@ -6138,7 +6188,7 @@
           "$ref": "#/$defs/argv",
           "type": "array",
           "minItems": 1,
-          "description": "What is run, after `runtime.command`. `{cursor}` is replaced with the last cursor kept; a cursor that starts with `-` is refused."
+          "description": "What is run, after `runtime.command`. `{cursor}` is replaced with the last cursor kept; a cursor that starts with `-` is refused. A value within a query is `{quoted:<name>}` (a double-quoted literal: GraphQL, GROQ, KQL) or `{sql:<name>}` (a single-quoted one), `cursor` naming the cursor."
         },
         "poll_interval_secs": {
           "type": "integer",
@@ -6253,6 +6303,75 @@
           "maxLength": 256,
           "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$",
           "description": "An `mcp_poll`'s: the dotted path that is in the tool's JSON only when it failed, where its server does not say `isError` (`error`)."
+        },
+        "accepted_exit_codes": {
+          "type": "array",
+          "description": "A poll's: codes other than 0 its program may end with and still have printed its answer, one whole JSON object or array (`bao status` ends with 2 for a sealed vault). Every other ending is a failure.",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          }
+        },
+        "empty_stdout": {
+          "type": "array",
+          "description": "A poll's: what its program prints, whole, when it found nothing and ends with 0: `\"\"` for nothing at all, else its words (tea's `No workflow runs found`). Read as an empty list.",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+          }
+        },
+        "items_key_field": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "With `diff_fields`: `items_path` holds an object whose values are the items, each given its key under this name (`tailscale status`'s `Peer`). Needs `items_path` and `dedupe_key`."
+        },
+        "field_allowlist": {
+          "type": "array",
+          "description": "The only fields of an item Pill reads, keeps or passes on, as dotted paths (through each item of a list on the way). The rest goes as the answer is read, before anything of it is kept. Names every field the trigger reads: `cursor_field`, `dedupe_key`, `diff_fields`, and those `filter_fields` read of an item.",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$"
+          }
+        },
+        "emit_removed": {
+          "type": "boolean",
+          "default": true,
+          "description": "With `diff_fields` and `dedupe_key`: `false` for a list that holds only the newest, where one no longer listed only made room for another. It is then no `removed` event, and stays known."
+        },
+        "json_args": {
+          "type": "object",
+          "description": "A poll's: JSON its `command_args` pass as one word, by name: `{json:<name>}`. `{cursor}` and `{param:<name>}` are filled in its text values as in `tool_args`, never put into its text.",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "type": [
+              "object",
+              "array"
+            ]
+          }
+        },
+        "cursor_start": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^-\\u0000-\\u001f\\u007f-\\u009f][^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "What `{cursor}` is until there is one: for a query that cannot be asked without it. Left out: what reads `{cursor}` is left out of a first poll."
         }
       },
       "required": [
@@ -6278,7 +6397,10 @@
             "properties": {
               "tool_name": true,
               "command_args": false,
-              "empty_exit": false
+              "empty_exit": false,
+              "accepted_exit_codes": false,
+              "empty_stdout": false,
+              "json_args": false
             },
             "required": [
               "tool_name"
@@ -6400,8 +6522,71 @@
               "diff_fields": false,
               "order": {
                 "const": "oldest_first"
-              }
+              },
+              "accepted_exit_codes": false,
+              "empty_stdout": false,
+              "json_args": false,
+              "items_key_field": false,
+              "emit_removed": false
             }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "items_key_field": true
+                },
+                "required": [
+                  "items_key_field"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "emit_removed": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "emit_removed"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "diff_fields": true,
+              "dedupe_key": true
+            },
+            "required": [
+              "diff_fields",
+              "dedupe_key"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "items_key_field": true
+            },
+            "required": [
+              "items_key_field"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "items_path": true
+            },
+            "required": [
+              "items_path"
+            ]
           }
         }
       ]
@@ -6588,6 +6773,7 @@
           "about",
           "instead",
           "setup_url",
+          "setup_label",
           "setup_note",
           "setup_steps",
           "tips",
@@ -6656,6 +6842,13 @@
               "pattern": "^[.?!]$|^\\S.*[.?!]$"
             }
           ]
+        },
+        "setup_label": {
+          "description": "What the link to `setup_url` says, where its site alone does not tell what opens (\"Proxmox API token guide\"): a noun phrase of at most 40 characters. Left out, the link says \"Open \" and the page's site.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^(?:[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ufeff])?)?$"
         },
         "instead": {
           "description": "The entry this one is taken for. `says` is a sentence that stops before that entry's name (\"To give agents a browser of their own instead, use\"); the page and the sheet end it with the name, as the link to its page. `id` is another integration, never this one.",
@@ -9102,6 +9295,56 @@
           "windows"
         ]
       }
+    },
+    "profile_import_source": {
+      "description": "Another built-in's profile a way can be set up from. `fields` and `secrets` name this way's input, then the other's it is copied from; each required input of this way is named. A secret goes straight to the machine that keeps the new profile, never to a screen.",
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "integration_id",
+          "provider_id",
+          "fields",
+          "secrets",
+          "scope_mismatch_hint"
+        ]
+      },
+      "properties": {
+        "integration_id": {
+          "type": "string",
+          "pattern": "^dev\\.pill\\.[a-z0-9][a-z0-9._-]*$",
+          "description": "The other integration's manifest id: `dev.pill.emails`."
+        },
+        "provider_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "The way in its profile signs in with. Left out for an integration with one way in."
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "scope_mismatch_hint": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 200,
+          "description": "Said where what was copied is refused: a vendor may hold a password to less than this way needs. On an oauth_pkce way, said while its page waits for the approval."
+        }
+      },
+      "required": [
+        "integration_id",
+        "secrets"
+      ]
     }
   }
 }

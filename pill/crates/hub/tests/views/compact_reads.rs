@@ -737,6 +737,101 @@ async fn latest_only_leaves_notices_out_unless_asked_and_keeps_fields_and_drop_r
     hub.stop().await;
 }
 
+/// Hill-Climb Wave 23D: `latest_only` with `re` alone is, byte for byte, the
+/// read of that thread by `thread`, every other field of it held. `re` still
+/// names a thread by its root: a reply's seq reads as it does without
+/// `latest_only`, never as its root's. A thread the caller may not read is
+/// refused by either as one not there. Beside `thread` or `threads`, `re`
+/// stays the filter it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn latest_only_with_re_is_the_read_of_that_thread() {
+    use pill_proto::{BoardGrantSet, BoardPerm, Command, GrantPrincipal, ProjectId};
+    let Started { _scratch, hub, mut member, owner, t0 } = start("latest-re").await;
+    let project = member.created("project.create", json!({ "name": "Pill" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "title": "Worker", "project": project }))).unwrap();
+    let reader = ThreadId::parse(&member.created("thread.create", json!({ "title": "Reader", "project": project }))).unwrap();
+    let me = Actor::Thread { thread: reader.clone() };
+    let owner_actor = Actor::Member { member: owner.clone() };
+    let now = t0 + 60_000;
+    let grant = BoardGrantSet { project: ProjectId::parse(&project).unwrap(), principal: GrantPrincipal::Thread { thread: reader.clone() }, pattern: "secret/".into(), perms: vec![BoardPerm::Post], remove: false };
+    apply(&hub, "grant", owner_actor.clone(), Command::BoardGrantSet(grant)).await;
+    let root = post(&hub, "root", &worker, json!({ "channel": "dev/hub", "body": "Wave 23", "labels": { "wave": "23d" } }), false).await;
+    let first = post(&hub, "first", &worker, json!({ "thread": root, "body": "needle one" }), true).await;
+    let second = post(&hub, "second", &worker, json!({ "thread": root, "body": "two" }), true).await;
+    let other = post(&hub, "other", &worker, json!({ "channel": "dev/hub", "body": "Another" }), false).await;
+    let bare = post(&hub, "bare", &worker, json!({ "channel": "dev/hub", "body": "No replies" }), false).await;
+    let hidden = post(&hub, "hidden", &worker, json!({ "channel": "secret/plans", "body": "hidden" }), false).await;
+    let hidden_reply = post(&hub, "hidden-reply", &worker, json!({ "thread": hidden, "body": "hidden too" }), true).await;
+
+    let asked = |key: &str, seq: u64, beside: &Value| {
+        let mut args = beside.clone();
+        (args[key], args["latest_only"], args["project"]) = (json!(seq), json!(true), json!(project));
+        args
+    };
+    for beside in [
+        json!({}),
+        json!({ "text": "needle" }),
+        json!({ "text": "no such words" }),
+        json!({ "labels": ["wave=23d"], "mentions": "nobody" }),
+        json!({ "by": ["me"] }),
+        json!({ "after": root }),
+        json!({ "after": second }),
+        json!({ "before": second }),
+        json!({ "after": root, "before": second, "text": "needle" }),
+        json!({ "channel": "dev/hub" }),
+        json!({ "channel": "ops/deploys" }),
+        json!({ "all": true, "limit": 1 }),
+        json!({ "notices": true, "view": "full" }),
+        json!({ "fields": ["seq", "body"] }),
+        json!({ "after": first, "wait": 1 }),
+    ] {
+        for actor in [&me, &owner_actor] {
+            for seq in [root, bare] {
+                let by_thread = read(&hub, now, actor, "board.read", asked("thread", seq, &beside)).await;
+                let by_re = read(&hub, now, actor, "board.read", asked("re", seq, &beside)).await;
+                assert_eq!(by_re.to_string(), by_thread.to_string(), "#{seq} {beside}");
+            }
+        }
+    }
+    // The filters beside it still hold: not the newest reply, the newest match.
+    let needle = read(&hub, now, &me, "board.read", asked("re", root, &json!({ "text": "needle" }))).await;
+    assert_eq!((needle["root"]["seq"].as_u64(), needle["posts"][0]["seq"].as_u64()), (Some(root), Some(first)), "{needle}");
+
+    // A reply's seq: what `re` of it reads without `latest_only`, no root of
+    // its thread; `thread` of it is its thread.
+    for beside in [json!({}), json!({ "channel": "dev/hub" }), json!({ "text": "needle", "after": root })] {
+        let latest = read(&hub, now, &me, "board.read", asked("re", second, &beside)).await;
+        let mut plain = asked("re", second, &beside);
+        plain.as_object_mut().unwrap().remove("latest_only");
+        assert_eq!(latest.to_string(), read(&hub, now, &me, "board.read", plain).await.to_string(), "{beside}");
+        assert!(latest.get("root").is_none() && !latest.to_string().contains("needle one") && !latest.to_string().contains("Wave 23"), "{latest}");
+    }
+    assert_eq!(read(&hub, now, &me, "board.read", asked("thread", second, &json!({}))).await["root"]["seq"].as_u64(), Some(root));
+
+    // One the reader may not read, by its root or a reply, and one not
+    // there: refused in the words `thread` is, alike.
+    let none = refused(&hub, now, &me, asked("re", 999_999, &json!({}))).await;
+    for seq in [hidden, hidden_reply, 999_999] {
+        let by_re = refused(&hub, now, &me, asked("re", seq, &json!({}))).await;
+        assert_eq!(by_re, refused(&hub, now, &me, asked("thread", seq, &json!({}))).await);
+        assert_eq!(by_re.replace(&seq.to_string(), "N"), none.replace("999999", "N"));
+        assert!(!by_re.contains("secret"), "{by_re}");
+    }
+
+    // Beside `thread` or `threads`, `re` is a filter: another thread's
+    // matches nothing, and the thread read is the one asked.
+    let both = read(&hub, now, &me, "board.read", asked("thread", root, &json!({ "re": other }))).await;
+    assert_eq!((both["root"]["seq"].as_u64(), both["posts"].as_array().map(Vec::len)), (Some(root), Some(0)), "{both}");
+    let several = read(&hub, now, &me, "board.read", json!({ "threads": [root], "re": other, "latest_only": true })).await;
+    assert_eq!((several["shape"].as_str(), several["threads"][0]["root"]["seq"].as_u64()), (Some("threads"), Some(root)), "{several}");
+    assert!(several["threads"][0]["last"].is_null(), "{several}");
+
+    // None of them: told all three.
+    let said = refused(&hub, now, &me, json!({ "latest_only": true })).await;
+    assert!(["`latest_only`", "`thread`", "`re`", "`threads`"].iter().all(|word| said.contains(word)), "{said}");
+    hub.stop().await;
+}
+
 /// A thread read in pages (Pill Issue itm_01MABA9CWZG3JA2M8Z5H7RHQZA): a
 /// page the `limit` filled says how many replies are past it and reads on
 /// `--after` at once, replies sent with `reply_to` among them; one read for

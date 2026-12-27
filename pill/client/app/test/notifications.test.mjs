@@ -2404,7 +2404,7 @@ test("quick answers (N2): the drain checks pins after the part, before the answe
   assert.equal((drain.match(/deps\.open\(/g) ?? []).length, 1, "the one place the drain navigates");
   assert.match(drain, /if \(pinned !== false\) \{\s*left\.push\(k\);\s*continue;\s*\}/);
   const host = source("shell/BridgeRuntime.tsx");
-  assert.match(host, /import \{ readPins \} from "\.\.\/deliverables\/hubBridge";/);
+  assert.match(host, /import \{ readPins \} from "\.\.\/deliverables\/readPins";/);
   assert.match(host, /const PIN_CHECK_MS = 5_000;/);
   const fn = host.slice(host.indexOf("function askHasPins("), host.indexOf("/** The hub's id"));
   // A refusal is unknown (kept), but for a hub with no pins read at all: it pins nothing (false).

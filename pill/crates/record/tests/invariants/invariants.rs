@@ -5350,11 +5350,13 @@ fn each_hive_is_its_projects(after: &Snap) {
     }
 }
 
-/// A steer goes only to a turn that runs, and changes no row, but that a
-/// member's steer marks the thread as one a person wrote in (`joined_at`,
-/// set once, G15): that and its revision are all it changes of the row. An
-/// interrupt asks a running turn to stop and changes no row, or drops a
-/// turn that had not started.
+/// A steer goes only to a turn that runs, and changes no row but its
+/// thread's, and of that only: that a person wrote in it (`joined_at`, set
+/// once, G15) and when one last did (`last_member_at`), the direct
+/// instruction its turn acts on (`directed_by`), that the turn let go of the
+/// member's word (`let_go_turn`, cleared as he says it anew), and its
+/// revision. An interrupt asks a running turn to stop and changes no row, or
+/// drops a turn that had not started.
 fn steers_and_interrupts(before: &Snap, after: &Snap, did: &Did) {
     let Did::Sent(envelope, Ok(applied)) = did else {
         return;
@@ -5402,12 +5404,22 @@ fn steers_and_interrupts(before: &Snap, after: &Snap, did: &Did) {
                         if now.last_member_at != then.last_member_at {
                             assert!(by_member && now.last_member_at.is_some() && now.last_member_at >= then.last_member_at, "a steer changed {key:?} past marking when a person last wrote in it");
                         }
+                        // That the running turn let go of the member's word is
+                        // only ever cleared, by his own word said anew: on a turn
+                        // a member started, that same member's (`direct::steered`).
+                        if now.let_go_turn != then.let_go_turn {
+                            assert!(then.let_go_turn.is_some() && then.let_go_turn == then.turn && now.let_go_turn.is_none(), "a steer changed {key:?} past clearing that its running turn let go: {:?} to {:?}", then.let_go_turn, now.let_go_turn);
+                            let his = matches!((&envelope.actor, &now.directed_by), (Actor::Member { member }, Some(auth)) if *member == auth.member && auth.depth == 0 && auth.root_thread.as_ref() == Some(&now.id));
+                            let anothers = matches!((&then.turn_by, &envelope.actor), (Some(Actor::Member { member: starter }), Actor::Member { member }) if starter != member);
+                            assert!(his && !anothers, "a steer by {:?} gave {key:?} back a word that is not his: {:?}, its turn by {:?}", envelope.actor, now.directed_by, then.turn_by);
+                        }
                         let mut kept = now.clone();
                         kept.joined_at = then.joined_at;
                         kept.last_member_at = then.last_member_at;
                         kept.directed_by = then.directed_by.clone();
+                        kept.let_go_turn = then.let_go_turn.clone();
                         kept.rev = then.rev;
-                        assert_eq!(&kept, then, "a steer changed {key:?} past `joined_at` and its direct instruction");
+                        assert_eq!(&kept, then, "a steer changed {key:?} past that a person wrote in it, its direct instruction and that its turn let go");
                         continue;
                     }
                 }
@@ -5728,6 +5740,44 @@ fn a_tick_that_only_clears_a_projects_mark_takes_a_revision() {
         Op::LetGo { hold: 0 },
         Op::Tick,
     ]);
+}
+
+/// Histories the random ones found: a member's answer taken back while the
+/// turn it went to runs, so that turn let go of his word, then his steer,
+/// which says it anew. The steer clears `let_go_turn`, which was read as a
+/// change no steer may make. That each clears it is asserted, so a change to
+/// the `Lab` cannot leave one passing by doing nothing.
+#[test]
+fn a_members_steer_gives_back_the_word_a_turn_let_go_of() {
+    let raise = |thread, kind| Op::Raise { thread, item: None, kind, thing: None };
+    let want = |thread| Op::WantTurn { thread, person: false };
+    let begin = |thread| Op::BeginTurn { thread, person: false, node: None };
+    let (answer, respond) = (Op::Answer { ask: 0, yes: true }, Op::Respond { ask: 0, yes: true });
+    let histories: [(&[Op], u8); 4] = [
+        (&[raise(206, 82), want(118), answer], 85),
+        (&[raise(146, 5), respond, want(146)], 135),
+        (&[Op::Pass(1), begin(82), raise(27, 86), respond], 192),
+        (&[begin(73), Op::Take { thread: 0, resource: 0, minutes: None }, Op::Helper { parent: 5, role: None }, raise(59, 1), answer], 11),
+    ];
+    for (ops, thread) in histories {
+        let mut lab = Lab::new();
+        let mut before = Snap::of(&lab.w);
+        for op in ops.iter().copied().chain([Op::TakeBack { ask: 0 }]) {
+            let did = lab.step(op, &before);
+            let after = Snap::of(&lab.w);
+            check(&lab, &before, &after, &did);
+            before = after;
+        }
+        let did = lab.step(Op::Steer { thread }, &before);
+        let after = Snap::of(&lab.w);
+        check(&lab, &before, &after, &did);
+        let Did::Sent(Envelope { command: Command::ThreadSteer(steer), .. }, Ok(_)) = &did else {
+            panic!("{ops:?}: the steer was not taken");
+        };
+        let (then, now) = (&before.threads[&steer.thread], &after.threads[&steer.thread]);
+        assert!(then.let_go_turn.is_some() && then.let_go_turn == then.turn, "{ops:?}: the premise: its running turn let go");
+        assert!(now.let_go_turn.is_none() && now.directed_by.is_some(), "{ops:?}: his word again");
+    }
 }
 
 /// One step of a pinned history, sent as the histories send it, with

@@ -7,7 +7,7 @@
     "Codeberg",
     "tea"
   ],
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -993,7 +993,7 @@
       "kind": "poll",
       "id": "runs.status_changed",
       "name": "Actions run changed",
-      "description": "An Actions run of one repository starts or changes status. It watches the newest 50 runs, so an old run goes off the list (change is removed) as a new one comes. A repository with no run yet cannot be watched: the check fails until its first.",
+      "description": "An Actions run of one repository starts or changes status. It watches the newest 50 runs, so an old run goes off the list (change is removed) as a new one comes. A repository with no run yet is watched for its first.",
       "command_args": [
         "actions",
         "runs",
@@ -1006,6 +1006,9 @@
         "json"
       ],
       "poll_interval_secs": 30,
+      "empty_stdout": [
+        "No workflow runs found"
+      ],
       "dedupe_key": "id",
       "diff_fields": [
         "status"

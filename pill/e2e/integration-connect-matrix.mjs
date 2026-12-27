@@ -40,7 +40,7 @@ import { arch, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { locateBinaries, missingBinariesHint, startHub, waitNodeOnline, PILL_ROOT } from "./lib/hub.mjs";
-import { createSandbox, freePort } from "./lib/sandbox.mjs";
+import { createSandbox } from "./lib/sandbox.mjs";
 import { runCommand, sleep, startProcess } from "./lib/proc.mjs";
 import { DEFAULT_TRACK, heldBack, loadCatalog, planFor, staticAudit, tally, trackOf, INTERACTIVE_FLOWS } from "./lib/integration-matrix/catalog.mjs";
 import { VERSION_TIMEOUT_MS, builtInHelpers, fakeField, fakeSecret, remoteMcpProbe, versionProbe } from "./lib/integration-matrix/probes.mjs";
@@ -155,7 +155,7 @@ async function startNode(hub, sandbox, { name = "Audit node" } = {}) {
     PILL_NODE_ID: paired.node,
     PILL_NODE_KEY: paired.key,
     PILL_NODE_DATA: sandbox.nodeData,
-    PILL_ENGINE_PORT: String(await freePort()),
+    PILL_ENGINE_PORT: "0",
     PILL_MACOS_COALITION_POOL: "0",
     PILL_OS_PERMISSIONS_PROBE: "0",
     RUST_LOG: process.env.RUST_LOG ?? "info",

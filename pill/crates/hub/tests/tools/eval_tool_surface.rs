@@ -358,7 +358,7 @@ async fn smoke() {
                     }
                     let ran = w.call(&thread, TOOL_RUN, json!({ "name": "threads_index", "args": {} })).await.unwrap();
                     assert_eq!(ran["ok"], true, "{kind}: {ran}");
-                    let n1 = w.call(&thread, TOOL_RUN, json!({ "name": "threads_index", "args": "{}" })).await.unwrap();
+                    let n1 = w.call(&thread, TOOL_RUN, json!({ "name": "threads_index", "args": "[]" })).await.unwrap();
                     assert_eq!(n1["ok"], false, "{kind}: {n1}");
                     assert!(n1["error"].as_str().unwrap().contains("not a JSON string"), "{kind}: {n1}");
                 }

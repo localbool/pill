@@ -326,8 +326,10 @@ test("F5: every PathJump status shows its row; nothing found says what was searc
 
 test("F5: ⌘P anywhere on the desktop, Search in, recent files in the empty field, one warming find when it opens", () => {
   const goto = code(read("files/GoTo.tsx"));
-  assert.match(goto, /e\.key\.toLowerCase\(\) !== "p"/);
-  assert.match(goto, /if \(phone\(\) \|\| sync\(\)\.gate\) return;/, "no shortcut on the phone or under the first sync");
+  // Heard by the app, before the palette has come: it opens as it lands.
+  const state = code(read("files/goToState.ts"));
+  assert.match(state, /\(e\.metaKey \|\| e\.ctrlKey\) && !e\.altKey && !e\.shiftKey && e\.key\.toLowerCase\(\) === "p"/);
+  assert.match(code(read("App.tsx")), /if \(!isGoToShortcut\(e\) \|\| phone\(\) \|\| sync\(\)\.gate\) return;/, "no shortcut on the phone or under the first sync");
   assert.match(goto, /aria-label="Search in"/);
   assert.match(goto, /\{ value: "", name: "All locations" \}/);
   assert.match(goto, /gotoRecent\(recent\(\)\)/);
@@ -335,7 +337,7 @@ test("F5: ⌘P anywhere on the desktop, Search in, recent files in the empty fie
   assert.match(goto, /role=\{phoneNow\(\) \? undefined : "combobox"\}/);
   assert.match(goto, /role=\{phoneNow\(\) \? undefined : "listbox"\}/);
   assert.match(goto, /export function GoTo\(\): JSX\.Element/, "mounted once in App.tsx, beside the search palette");
-  assert.match(goto, /export function openGoTo\(/);
+  assert.match(state, /export function openGoTo\(/);
   assert.equal(X.GOTO_RECENT, 12);
   const css = read("design/files-explorer.css");
   assert.match(css, /\.fx-goto\[data-at="desk"\] \{\s*top: calc\(var\(--vv-top, 0px\) \+ 96px\);\s*left: 50%;\s*width: min\(640px/, "640px wide, 96px from the top (of what an iPad's keys leave, #22178)");

@@ -141,6 +141,93 @@ async fn a_first_turn_waits_for_the_install_under_way() {
     machine.end();
 }
 
+/// The hub's order for Codex comes while a turn installs it by `install`:
+/// the machine, once both are answered, and the turn's answer.
+async fn order_behind_a_turns_install(name: &str, install: &str) -> (Machine, Applied) {
+    let machine = Machine::with(name, settings(&noted(&format!("sleep 3; {install}")), None)).await;
+    let thread = machine.hub.create("The first message", "codex").await;
+    let (turn, frame) = machine.hub.turn_frame(&thread, "hello", None);
+    assert!(machine.hub.send(&frame));
+    machine.hub.wait("the turn's install under way", SOON, |seen| seen.installing.iter().any(|frame| frame.id == "machine-turn:codex").then_some(())).await;
+    let (id, frame) = order("codex");
+    let ordered = machine.hub.order(&id, &frame).await;
+    assert!(ordered.ok, "{name}: {:?}\n{}", ordered.error, machine.node.log_tail());
+    let turn = machine.hub.wait("the turn's answer", SOON, |seen| seen.applied.get(&turn).cloned()).await;
+    // Whatever became of the turn's, the hub's last word on Codex here is
+    // that it is installed, and what setup finds.
+    machine.hub.seen(|seen| {
+        let last = seen.installing.last().unwrap();
+        assert_eq!((last.id.as_str(), last.state, last.version.as_deref(), &last.error), (id.as_str(), InstallState::Installed, Some("codex-cli 0.200.0"), &None), "{name}");
+        assert!(seen.carries.last().is_some_and(|carries| carries.harnesses.iter().any(|harness| harness.name == "codex" && harness.installed)), "{name}: {:?}", seen.carries.last());
+        assert!(seen.found.contains_key(&id), "{name}");
+    });
+    (machine, turn)
+}
+
+/// `after`, but the first time the installer runs `then`, which ends it.
+fn at_first(then: &str, after: &str) -> String {
+    format!(r#"if [ "$(wc -l < "$HOME/installs")" -lt 2 ]; then {then}; fi; {after}"#)
+}
+
+/// The other way round: the hub's order comes while a turn installs Codex.
+/// It waits for that install and then has nothing to do: a member's own
+/// command is not run twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_order_behind_a_turns_install_runs_nothing_again() {
+    let (machine, turn) = order_behind_a_turns_install("fresh-behind", &puts_codex("0.200.0")).await;
+    assert!(turn.ok, "{:?}", turn.error);
+    assert_eq!(machine.installs(), 1);
+    machine.end();
+}
+
+/// One that waited for an install that failed tries it itself, whether that
+/// one left nothing or a command that does not run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_order_behind_an_install_that_left_no_harness_that_runs_installs_it() {
+    let broken = r#"mkdir -p "$HOME/.local/bin" && printf '#!/bin/sh\nexit 1\n' > "$HOME/.local/bin/codex" && chmod +x "$HOME/.local/bin/codex"; exit 1"#;
+    for (name, first) in [("fresh-behind-none", "exit 1"), ("fresh-behind-broken", broken)] {
+        let (machine, turn) = order_behind_a_turns_install(name, &at_first(first, &puts_codex("0.200.0"))).await;
+        assert!(!turn.ok, "{name}");
+        assert_eq!(machine.installs(), 2, "{name}");
+        assert!(std::fs::read_to_string(machine.codex()).unwrap().contains("0.200.0"), "{name}");
+        machine.end();
+    }
+}
+
+/// One that waited for an install that failed, but only after it put a Codex
+/// there that runs, installs nothing and tells the hub it is there: the last
+/// the hub heard was that it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_order_behind_a_failed_install_that_left_a_harness_says_it_is_there() {
+    let (machine, turn) = order_behind_a_turns_install("fresh-behind-left", &format!("{}; exit 1", puts_codex("0.200.0"))).await;
+    assert!(!turn.ok);
+    assert_eq!(machine.installs(), 1);
+    let states: Vec<InstallState> = machine.hub.seen(|seen| seen.installing.iter().filter(|frame| frame.state != InstallState::Running).map(|frame| frame.state).collect());
+    assert_eq!(states, [InstallState::Failed, InstallState::Installed]);
+    machine.end();
+}
+
+/// A command Pill installed before its wrappers named their Node.js on a line
+/// of its own, that Node.js taken away since: the turn installs it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_repairs_an_older_wrapper_whose_node_is_gone() {
+    let machine = Machine::with("fresh-old-wrapper", settings(&noted(&puts_codex("0.200.0")), None)).await;
+    let (target, node) = (machine.home.join("codex.js"), machine.home.join("node"));
+    std::fs::write(&target, "").unwrap();
+    write_executable(&node, "#!/bin/sh\necho codex-cli 0.200.0\n");
+    std::fs::create_dir_all(machine.codex().parent().unwrap()).unwrap();
+    let wrapper = format!("#!/bin/sh\n# pill-harness: codex 0.200.0 sha512-x\n# pill-harness-target: {0}\nexec '{1}' '{0}' \"$@\"\n", target.display(), node.display());
+    write_executable(&machine.codex(), wrapper);
+    let (_, turn) = machine.first_turn().await;
+    assert!(turn.ok, "{:?}\n{}", turn.error, machine.node.log_tail());
+    assert_eq!(machine.installs(), 0, "it runs: left as it is");
+    std::fs::remove_file(&node).unwrap();
+    let (_, turn) = machine.first_turn().await;
+    assert!(turn.ok, "{:?}\n{}", turn.error, machine.node.log_tail());
+    assert_eq!(machine.installs(), 1);
+    machine.end();
+}
+
 /// No order came, or none is under way: the turn installs its harness
 /// itself. The next one finds it there and says nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

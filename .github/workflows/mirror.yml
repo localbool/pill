@@ -28,6 +28,12 @@
 # last, only forward (a higher manifest_seq, a version not below the one it
 # names), once everything it names is in place.
 #
+# install.sh and install.ps1, which pill.dev serves from channels/stable/, are
+# the tag's commit's own: the release's where it carries them (as attested),
+# else read from the commit. They are checked as `pill-release publish` checks
+# them, and move after the channel does. GitHub runs this file as it is at the
+# tag, so a release tagged before this was here mirrors no installer.
+#
 # Runs on GitHub's hosted ubuntu-24.04 once the repository is public (free;
 # the job is light), on a Boat CI VM (boat) while it is private, so it spends
 # no Actions minutes: the Rust toolchain, gh, jq and AWS CLI v2 come from the
@@ -247,6 +253,8 @@ jobs:
           }
           while IFS= read -r name; do attested "$name"; done <"$RUNNER_TEMP/names"
           [ ! -f dist/SHA256SUMS ] || attested SHA256SUMS
+          # An older release has neither.
+          for name in install.sh install.ps1; do [ ! -e "dist/$name" ] || attested "$name"; done
           # A hub-only release naming an older node build carries that
           # build's manifest, re-signed (`pill-release sign --node-manifest`):
           # checked as `publish` checks it, and mirrored before the channel
@@ -268,6 +276,30 @@ jobs:
             echo "ok node-manifest.json (v$node)"
           fi
           { echo "version=$version"; echo "channel=$channel"; echo "seq=$seq"; echo "carried=$carried"; } >>"$GITHUB_OUTPUT"
+
+      - name: Verify the installers pill.dev serves
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          TAG_SHA: ${{ steps.signed.outputs.tag_sha }}
+        run: |
+          set -euo pipefail
+          installers="$RUNNER_TEMP/installers"
+          mkdir -p "$installers"
+          for name in install.sh install.ps1; do
+            git show "$TAG_SHA:pill/scripts/$name" >"$installers/$name" || { echo "::error::$TAG_SHA has no pill/scripts/$name"; exit 1; }
+            if [ -e "dist/$name" ]; then
+              cmp "dist/$name" "$installers/$name" || { echo "::error::$TAG's $name is not its commit's"; exit 1; }
+            elif [ -f dist/SHA256SUMS ] && grep -qxF "$name" <(cut -c67- dist/SHA256SUMS); then
+              echo "::error::$TAG's SHA256SUMS lists $name, and the release does not hold it"
+              exit 1
+            fi
+          done
+          # Their size, form, last line and keys, as publish checks them; then
+          # the keys once more against the root built in, and bash's reading.
+          pr="$PWD/pill/target/release/pill-release"
+          "$pr" installers --root pill/crates/release/keys/root.json "$installers/install.sh" "$installers/install.ps1"
+          PILL_RELEASE_BIN="$pr" bash pill/scripts/check-install-keys.sh "$installers/install.sh" "$installers/install.ps1"
+          bash -n "$installers/install.sh"
 
       - name: Does the channel move forward?
         id: channel
@@ -332,6 +364,11 @@ jobs:
           forever="public, max-age=31536000, immutable"
           while IFS= read -r name; do put "dist/$name" "$TAG/$name" "$forever"; done <"$RUNNER_TEMP/names"
           [ ! -f dist/SHA256SUMS ] || put dist/SHA256SUMS "$TAG/SHA256SUMS" "$forever" text/plain
+          for name in install.sh install.ps1; do
+            put "$RUNNER_TEMP/installers/$name" "$TAG/$name" "$forever" "text/plain; charset=utf-8"
+            aws s3 cp "s3://$BUCKET/$TAG/$name" "$RUNNER_TEMP/back-$name" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+            cmp "$RUNNER_TEMP/installers/$name" "$RUNNER_TEMP/back-$name"
+          done
           # An older release has none.
           [ ! -f dist/slsa-provenance.sigstore.json ] || put dist/slsa-provenance.sigstore.json "$TAG/slsa-provenance.sigstore.json" "$forever" application/json
           put dist/manifest.json.sig "$TAG/manifest.json.sig" "$forever" text/plain
@@ -348,10 +385,16 @@ jobs:
             cmp dist/node-manifest.json "$RUNNER_TEMP/back-node.json"
           fi
           if [ "$MOVE" = true ]; then
-            # The channel last, once everything it names is in place. A reader
+            # The channel, once everything it names is in place. A reader
             # caught between these two writes gets a pair that does not
             # verify and is refused, never misled.
             put dist/manifest.json.sig "channels/$CHANNEL.json.sig" "public, max-age=60" text/plain
             put dist/manifest.json "channels/$CHANNEL.json" "public, max-age=60" application/json
+            # What pill.dev serves, once the channel names its release.
+            if [ "$CHANNEL" = stable ]; then
+              for name in install.sh install.ps1; do
+                put "$RUNNER_TEMP/installers/$name" "channels/stable/$name" "public, max-age=60, must-revalidate" "text/plain; charset=utf-8"
+              done
+            fi
           fi
           echo "mirrored $TAG to $PUBLIC_BASE/$TAG/ (channel moved: $MOVE)" >>"$GITHUB_STEP_SUMMARY"

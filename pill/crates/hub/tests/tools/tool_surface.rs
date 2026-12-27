@@ -341,7 +341,7 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
 /// longer says it, the same machine is held to the canonical shape again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_reading_every_shape_is_run_every_shape() {
-    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE];
+    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE];
     let mut w = start_saying("tool-surface-shapes", ToolSurfaces::all(ToolSurface::Tiered), &features).await;
     let thread = worker_thread(&mut w, "Every shape").await;
     let tid = thread_id(&thread);
@@ -355,11 +355,18 @@ async fn a_node_reading_every_shape_is_run_every_shape() {
     assert!(long.is_object(), "{long}");
     let written = call(&mut w, "shape-written", &tid, "pill_call_tool", json!({ "name": "board_read\", \"args\": {\"channel\": \"chores/todo\", \"wait\": 1}" })).await.expect("a long poll written into the name runs");
     assert!(written.is_object(), "{written}");
-    // Refused alike for any node: four deep, and `args` as text.
+    // Hill-Climb Wave 23D: `args` as the JSON text of an object, a read and
+    // a command, recorded as the command.
+    let text_read = call(&mut w, "shape-text-read", &tid, TOOL_RUN, json!({ "name": "board_read", "args": "{\"channel\":\"chores/todo\",\"wait\":1}" })).await.expect("a long poll with text args runs");
+    assert!(text_read.is_object(), "{text_read}");
+    call(&mut w, "shape-text-post", &tid, TOOL_RUN, json!({ "name": "board_post", "args": "{\"channel\":\"chores/todo\",\"body\":\"as text\"}" })).await.expect("a command with text args runs");
+    let cause = format!("tool:{tid}:shape-text-post");
+    assert!(w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "recorded as the command, under the call");
+    // Refused alike for any node: four deep, and `args` as any other text.
     let four = json!({ "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": TOOL_RUN, "args": { "name": "wiki_index" } } } });
     assert!(call(&mut w, "shape-four", &tid, TOOL_RUN, four).await.unwrap_err().contains("at most 3 deep"));
-    let text = call(&mut w, "shape-text", &tid, TOOL_RUN, json!({ "name": "board_read", "arguments": "{}" })).await.unwrap_err();
-    assert!(text.contains("not a JSON string"), "{text}");
+    let text = call(&mut w, "shape-text", &tid, TOOL_RUN, json!({ "name": "board_read", "arguments": "[\"zephyrine\"]" })).await.unwrap_err();
+    assert!(text.contains("not a JSON string") && !text.contains("zephyrine"), "{text}");
 
     // The same machine back on an older Pill, which no longer says
     // `tool_run_shapes`: held to the canonical shape again.
@@ -375,11 +382,52 @@ async fn a_node_reading_every_shape_is_run_every_shape() {
     assert!(long.contains("may wait long") && long.contains("{\"name\": \"board_read\", \"args\": {...}}"), "{long}");
     let nested = call(&mut w, "old-nested-post", &tid, TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": "board_post", "args": { "channel": "chores/todo", "body": "twice?" } } })).await.unwrap_err();
     assert!(nested.contains("{\"name\": \"board_post\", \"args\": {...}}"), "{nested}");
+    let text = call(&mut w, "old-text-post", &tid, TOOL_RUN, json!({ "name": "board_post", "args": "{\"channel\":\"chores/todo\",\"body\":\"twice?\"}" })).await.unwrap_err();
+    assert!(text.contains("not a JSON string"), "{text}");
+    let text = call(&mut w, "old-text-read", &tid, TOOL_RUN, json!({ "name": "board_read", "args": "{\"channel\":\"chores/todo\"}" })).await.expect("a read that does not wait runs");
+    assert!(text.is_object(), "{text}");
     let cause = format!("tool:{tid}:old-nested-post");
     assert!(!w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "a refused nested command does nothing");
     // The canonical shape still runs.
     let canonical = call(&mut w, "old-canonical", &tid, TOOL_RUN, json!({ "name": "board_read", "args": { "channel": "chores/todo", "wait": 1 } })).await.expect("the canonical shape runs");
     assert!(canonical.is_object(), "{canonical}");
+
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// Hill-Climb Wave 23D: a node that says `tool_run_shapes` and not
+/// `tool_run_text_args` (one from before it) is run every other shape, and
+/// `args` sent as JSON text only for a read that does not wait long; any
+/// other is told to send the object, and nothing of it is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_not_reading_text_args_is_run_them_only_for_a_short_read() {
+    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE];
+    let mut w = start_saying("tool-surface-text-args", ToolSurfaces::all(ToolSurface::Tiered), &features).await;
+    let thread = worker_thread(&mut w, "Text args").await;
+    let tid = thread_id(&thread);
+    opened(&mut w, &thread).await;
+
+    // The shapes it reads: run, a nested command and a long poll included.
+    let nested = json!({ "name": TOOL_RUN, "args": { "name": "board_post", "args": { "channel": "chores/todo", "body": "once" } } });
+    call(&mut w, "object-post", &tid, TOOL_RUN, nested).await.expect("a nested command runs");
+    let long = json!({ "name": "mcp__pill__board_read", "arguments": { "channel": "chores/todo", "wait": 1 } });
+    call(&mut w, "object-long", &tid, TOOL_RUN, long).await.expect("a long poll in another shape runs");
+
+    let read = call(&mut w, "text-read", &tid, TOOL_RUN, json!({ "name": "board_read", "args": "{\"channel\":\"chores/todo\"}" })).await.expect("a short read with text args runs");
+    assert!(read.is_object(), "{read}");
+    for (id, name, args) in [
+        ("text-long", "board_read", json!({ "channel": "chores/todo", "wait": 1 })),
+        ("text-long-quoted", "board_read", json!({ "channel": "chores/todo", "wait": "1" })),
+        ("text-refs", "git_remote_refs", json!({})),
+        ("text-post", "board_post", json!({ "channel": "chores/todo", "body": "zephyrine" })),
+    ] {
+        let said = call(&mut w, id, &tid, TOOL_RUN, json!({ "name": name, "args": args.to_string() })).await.unwrap_err();
+        assert!(said.contains(&format!("`args` for `{name}` must be a JSON object, not a JSON string")) && !said.contains("zephyrine"), "{id}: {said}");
+    }
+    let events = w.member.events();
+    let done = |id: &str| events.iter().any(|event| event["cause"]["id"] == format!("tool:{tid}:{id}").as_str());
+    assert!(done("object-post") && !done("text-post"), "a refused command does nothing");
 
     w.node.close().await;
     w.hub.stop().await;

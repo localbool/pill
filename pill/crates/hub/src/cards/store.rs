@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::cards::{Card, CardStatus, CardVisibility};
 use pill_proto::{AskId, CardId, Millis, ProjectId, ThreadId};
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{Clock, SystemClock};
@@ -289,23 +289,96 @@ fn let_go_expired(conn: &Connection, writing: &CardId, mut total: u64, most: u64
     Ok(total)
 }
 
-/// How long a connection waits for another's write.
+/// How long a connection waits for another's write: opening the store, all
+/// its waits together; once open, each write.
 const OPEN_WAIT: Duration = Duration::from_secs(15);
 /// How long [`write_ahead`] leaves between two tries.
 const WRITE_AHEAD_AGAIN: Duration = Duration::from_millis(5);
 
+/// Has `conn` wait for another's lock no later than `until`.
+fn wait_until(conn: &Connection, until: Instant) -> rusqlite::Result<()> {
+    conn.busy_timeout(until.saturating_duration_since(Instant::now()))
+}
+
 /// Puts the store in WAL mode. A new file is changed to it by a read turned
 /// into a write, which SQLite refuses at once when another opening the file
 /// is doing the same, whatever the busy timeout: so it is tried again here,
-/// for [`OPEN_WAIT`]. One already in WAL mode is only read.
-fn write_ahead(conn: &Connection) -> rusqlite::Result<()> {
-    let until = Instant::now() + OPEN_WAIT;
+/// till `until`, no try waiting past it. One already in WAL mode is only
+/// read.
+fn write_ahead(conn: &Connection, until: Instant) -> rusqlite::Result<()> {
     loop {
+        wait_until(conn, until)?;
         match conn.execute_batch("PRAGMA journal_mode = WAL") {
             Err(err) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && Instant::now() < until => std::thread::sleep(WRITE_AHEAD_AGAIN),
             done => return done,
         }
     }
+}
+
+/// The store's tables and indexes, each made if it is not there.
+const MADE: &str = "CREATE TABLE IF NOT EXISTS card (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    project TEXT,
+    thread TEXT,
+    updated_at INTEGER NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS card_project ON card (project, updated_at);
+CREATE INDEX IF NOT EXISTS card_thread ON card (thread, updated_at);
+CREATE TABLE IF NOT EXISTS card_file (
+    card TEXT NOT NULL,
+    name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (card, name)
+);
+CREATE INDEX IF NOT EXISTS card_file_sha ON card_file (sha256);
+CREATE TABLE IF NOT EXISTS card_approval (
+    ask TEXT PRIMARY KEY,
+    thread TEXT NOT NULL,
+    terms_sha256 TEXT NOT NULL,
+    used_by TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS card_released (
+    card TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS card_send (
+    card TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    address TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (card, channel, provider_id)
+);
+CREATE INDEX IF NOT EXISTS card_send_channel ON card_send (channel);
+CREATE TABLE IF NOT EXISTS card_word (
+    card TEXT PRIMARY KEY,
+    word TEXT NOT NULL,
+    at INTEGER NOT NULL
+);";
+
+/// Whether a store has all that opening it would make, by reading alone:
+/// everything [`MADE`] names, and `card_approval`'s later columns.
+fn up_to_date(conn: &Connection) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare("SELECT name FROM sqlite_master")?;
+    let has = stmt.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut made = MADE.split("IF NOT EXISTS ").skip(1).filter_map(|rest| rest.split_whitespace().next());
+    Ok(made.all(|name| has.iter().any(|one| one == name)) && approval_columns_missing(conn)?.is_empty())
+}
+
+/// A write of the store, taken as one from its start, so it waits its turn
+/// ([`OPEN_WAIT`]). One that reads first and then writes (a deferred
+/// transaction) is refused at once, "database is locked", where another
+/// connection holds the write or has written since: SQLite never waits while
+/// a read is held.
+fn writing(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 /// The columns an older `card_approval` was made without.
@@ -343,73 +416,42 @@ impl Store {
     /// Opens (or makes) the store under `dir`; `clock` says which cards
     /// have expired.
     pub fn open_with(dir: &Path, clock: Arc<dyn Clock>) -> Result<Store, String> {
+        Store::open_within(dir, clock, OPEN_WAIT)
+    }
+
+    /// [`Store::open_with`], waiting at most `wait` in all for others
+    /// writing to the store.
+    fn open_within(dir: &Path, clock: Arc<dyn Clock>, wait: Duration) -> Result<Store, String> {
         let blobs = dir.join("blobs");
         std::fs::create_dir_all(&blobs).map_err(|err| format!("{}: {err}", blobs.display()))?;
         let mut conn = Connection::open(dir.join("cards.db")).map_err(sql)?;
+        let until = Instant::now() + wait;
+        write_ahead(&conn, until).map_err(sql)?;
+        // One with nothing to make is only read, so it waits for no writer.
+        // What is missing is looked for again once the write is held:
+        // another may have made it meanwhile.
+        wait_until(&conn, until).map_err(sql)?;
+        if !up_to_date(&conn).map_err(sql)? {
+            Store::make(&mut conn, until).map_err(sql)?;
+        }
         conn.busy_timeout(OPEN_WAIT).map_err(sql)?;
-        write_ahead(&conn).map_err(sql)?;
+        Ok(Store { conn: Mutex::new(conn), blobs, clock, blobs_most: AtomicU64::new(BLOBS_MOST_DEFAULT) })
+    }
+
+    /// Makes what the store is without, waiting for its write till `until`.
+    fn make(conn: &mut Connection, until: Instant) -> rusqlite::Result<()> {
+        wait_until(conn, until)?;
         // All of it in one write, waited for once. With each table and index
         // made in a write of its own, several opening one store on a slow
         // disk waited on each other's for longer than the 5 s they had.
-        // Taken as a write from the start: a read turned into one can be
-        // refused at once when another writes, whatever the timeout.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS card (
-                 id TEXT PRIMARY KEY,
-                 token TEXT NOT NULL UNIQUE,
-                 project TEXT,
-                 thread TEXT,
-                 updated_at INTEGER NOT NULL,
-                 body TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS card_project ON card (project, updated_at);
-             CREATE INDEX IF NOT EXISTS card_thread ON card (thread, updated_at);
-             CREATE TABLE IF NOT EXISTS card_file (
-                 card TEXT NOT NULL,
-                 name TEXT NOT NULL,
-                 sha256 TEXT NOT NULL,
-                 mime TEXT NOT NULL,
-                 size INTEGER NOT NULL,
-                 PRIMARY KEY (card, name)
-             );
-             CREATE INDEX IF NOT EXISTS card_file_sha ON card_file (sha256);
-             CREATE TABLE IF NOT EXISTS card_approval (
-                 ask TEXT PRIMARY KEY,
-                 thread TEXT NOT NULL,
-                 terms_sha256 TEXT NOT NULL,
-                 used_by TEXT,
-                 created_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS card_released (
-                 card TEXT PRIMARY KEY,
-                 at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS card_send (
-                 card TEXT NOT NULL,
-                 channel TEXT NOT NULL,
-                 kind TEXT NOT NULL,
-                 address TEXT NOT NULL,
-                 provider_id TEXT NOT NULL,
-                 version INTEGER NOT NULL,
-                 at INTEGER NOT NULL,
-                 PRIMARY KEY (card, channel, provider_id)
-             );
-             CREATE INDEX IF NOT EXISTS card_send_channel ON card_send (channel);
-             CREATE TABLE IF NOT EXISTS card_word (
-                 card TEXT PRIMARY KEY,
-                 word TEXT NOT NULL,
-                 at INTEGER NOT NULL
-             );",
-        )
-        .map_err(sql)?;
+        let tx = writing(conn)?;
+        tx.execute_batch(MADE)?;
         // Approvals kept before the member could set a password with one, or
         // before they named the card they asked about.
-        for column in approval_columns_missing(&tx).map_err(sql)? {
-            tx.execute_batch(&format!("ALTER TABLE card_approval ADD COLUMN {column}")).map_err(sql)?;
+        for column in approval_columns_missing(&tx)? {
+            tx.execute_batch(&format!("ALTER TABLE card_approval ADD COLUMN {column}"))?;
         }
-        tx.commit().map_err(sql)?;
-        Ok(Store { conn: Mutex::new(conn), blobs, clock, blobs_most: AtomicU64::new(BLOBS_MOST_DEFAULT) })
+        tx.commit()
     }
 
     /// The most bytes the blobs cards name may take together.
@@ -440,7 +482,7 @@ impl Store {
     /// [`CARD_SENDS_MOST`] of each card alone.
     pub fn record_send(&self, send: &CardSend) -> Result<(), String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
+        let tx = writing(&mut conn).map_err(sql)?;
         tx.execute(
             "INSERT INTO card_send (card, channel, kind, address, provider_id, version, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (card, channel, provider_id) DO UPDATE SET version = excluded.version, at = excluded.at",
@@ -507,7 +549,7 @@ impl Store {
     /// [`Store::put_checked`], on the member's `word`.
     pub fn put_over(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<Card, PutError> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = writing(&mut conn)?;
         let before: Option<String> = tx.query_row("SELECT body FROM card WHERE id = ?1", [card.id.as_str()], |row| row.get(0)).optional()?;
         let before = before.and_then(Self::card_of);
         let released: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM card_released WHERE card = ?1)", [card.id.as_str()], |row| row.get(0))?;
@@ -640,7 +682,7 @@ impl Store {
     /// with every approval about it spent.
     pub fn say_kept(&self, card: &CardId, at: Millis) -> Result<(), String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
+        let tx = writing(&mut conn).map_err(sql)?;
         keep_in(&tx, card, at).map_err(sql)?;
         tx.commit().map_err(sql)
     }
@@ -1252,6 +1294,77 @@ mod tests {
             drop(store);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A store with nothing to make opens while another writes to it, and
+    /// waits for writers as ever once open.
+    #[test]
+    fn an_up_to_date_store_opens_without_waiting_for_a_writer() {
+        let dir = dir("fast-open");
+        drop(Store::open(&dir).unwrap());
+        let writer = Connection::open(dir.join("cards.db")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // No wait at all: any lock it asked for would refuse it.
+        let store = Store::open_within(&dir, Arc::new(SystemClock), Duration::ZERO).unwrap();
+        assert_eq!(store.conn().query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0)).unwrap(), OPEN_WAIT.as_millis() as i64);
+        writer.execute_batch("ROLLBACK").unwrap();
+        // One without an index, or a later column, is not up to date: it is
+        // made, once the writer is done.
+        for (gone, back) in [
+            ("DROP INDEX card_send_channel", "SELECT COUNT(*) FROM sqlite_master WHERE name = 'card_send_channel'"),
+            ("DROP TABLE card_word", "SELECT COUNT(*) FROM sqlite_master WHERE name = 'card_word'"),
+            ("ALTER TABLE card_approval DROP COLUMN always_given", "SELECT COUNT(*) FROM pragma_table_info('card_approval') WHERE name = 'always_given'"),
+        ] {
+            writer.execute_batch(&format!("{gone}; BEGIN IMMEDIATE")).unwrap();
+            assert!(!up_to_date(&writer).unwrap(), "{gone}");
+            let refused = Store::open_within(&dir, Arc::new(SystemClock), Duration::ZERO).map(|_| ()).unwrap_err();
+            assert!(refused.contains("locked"), "{gone}: {refused}");
+            writer.execute_batch("ROLLBACK").unwrap();
+            let made = Store::open(&dir).unwrap();
+            assert_eq!(made.conn().query_row(back, [], |row| row.get::<_, i64>(0)).unwrap(), 1, "{gone}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Putting a store in WAL mode waits till it is told to and no later,
+    /// whatever the connection waited for before.
+    #[test]
+    fn no_try_at_wal_mode_waits_past_the_time_given() {
+        let dir = dir("wal-until");
+        std::fs::create_dir_all(&dir).unwrap();
+        let writer = Connection::open(dir.join("cards.db")).unwrap();
+        writer.execute_batch("CREATE TABLE other (n INTEGER); BEGIN EXCLUSIVE").unwrap();
+        let conn = Connection::open(dir.join("cards.db")).unwrap();
+        conn.busy_timeout(Duration::from_secs(60)).unwrap();
+        let began = Instant::now();
+        let refused = write_ahead(&conn, began + Duration::from_millis(200)).unwrap_err();
+        assert_eq!(refused.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+        let took = began.elapsed();
+        assert!(took >= Duration::from_millis(150) && took < Duration::from_secs(30), "{took:?}");
+        writer.execute_batch("ROLLBACK").unwrap();
+        write_ahead(&conn, Instant::now() + OPEN_WAIT).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A card read and then written while another connection writes waits
+    /// for that write, never refused at once: a link taken back comes down.
+    #[test]
+    fn a_change_waits_for_another_connections_write() {
+        let dir = dir("waits-its-turn");
+        let store = Store::open(&dir).unwrap();
+        let out = card(1, None, 5);
+        store.put(&out, Some(&[])).unwrap();
+        let other = Connection::open(dir.join("cards.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO card_released (card, at) VALUES ('crd_other', 1);").unwrap();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let down = Card { visibility: CardVisibility::InAppOnly, version: 2, ..out.clone() };
+        store.put_over(&down, Some(1), None, Word::default()).unwrap();
+        done.join().unwrap();
+        assert_eq!(store.get(&out.id).unwrap().unwrap().visibility, CardVisibility::InAppOnly);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A store from before an approval named its card, opened by several at

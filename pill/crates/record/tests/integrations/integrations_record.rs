@@ -2920,6 +2920,7 @@ fn hosted(connection: &IntegrationConnectionId, tiers: &[CapabilityTier]) -> Int
         clear_default_node: true,
         valid_providers: Some(Vec::new()),
         clear_profile_nodes: true,
+        plugin_sha256: None,
     }
 }
 
@@ -3004,7 +3005,7 @@ fn the_sync_changes_only_what_the_manifest_no_longer_says() {
     let missing = connect(&mut w, "aws", None);
     w.ok(w.member(), Command::IntegrationDisconnect(IntegrationDisconnect { connection: missing.clone() }));
 
-    let entry = IntegrationCatalogSyncEntry { connection: emails.clone(), tier: IntegrationTier::OpenSourceCli, capability_tiers: vec![Standard, Admin], clear_default_node: false, valid_providers: Some(vec!["gmail".into()]), clear_profile_nodes: false };
+    let entry = IntegrationCatalogSyncEntry { connection: emails.clone(), tier: IntegrationTier::OpenSourceCli, capability_tiers: vec![Standard, Admin], clear_default_node: false, valid_providers: Some(vec!["gmail".into()]), clear_profile_nodes: false, plugin_sha256: None };
     w.hub(sync(vec![hosted(&missing, &[ReadOnly]), entry.clone()])).unwrap();
     let conn: IntegrationConnectionRow = get(&w, emails.as_str()).unwrap();
     assert_eq!((conn.default_node_id.as_ref(), conn.capability_tiers), (Some(&studio), vec![Standard, Admin]));
@@ -3035,10 +3036,58 @@ fn the_sync_never_touches_a_members_own_plugin_and_is_the_hubs_alone() {
     let before = (get::<IntegrationConnectionRow>(&w, own.as_str()), get::<IntegrationProfileRow>(&w, work.as_str()));
     assert!(skipped(&w.hub(sync(vec![hosted(&own, &[ReadOnly])])).unwrap()));
     assert_eq!((get::<IntegrationConnectionRow>(&w, own.as_str()), get::<IntegrationProfileRow>(&w, work.as_str())), before);
+    // Its own tier alone does not say it was updated.
+    assert!(skipped(&w.hub(sync(vec![IntegrationCatalogSyncEntry { tier: IntegrationTier::Custom, ..hosted(&own, &[ReadOnly]) }])).unwrap()));
+    assert_eq!(get::<IntegrationConnectionRow>(&w, own.as_str()), before.0);
 
     let linear = connect(&mut w, "linear", None);
     let t = w.thread(None, "Wants it moved");
     for actor in [w.member(), World::agent(&t)] {
         assert!(matches!(w.refused(actor, sync(vec![hosted(&linear, &[ReadOnly])])), Rejected::HubOnly { .. }));
     }
+}
+
+/// The owner's own plugin updated in place (`plugin_sha256`): its connection
+/// takes its levels, and says so whatever changed; every level given is held
+/// down to those offered, never raised back by a later update; and its
+/// machine, its way in and a built-in's connection are left alone.
+#[test]
+fn an_updated_plugin_brings_its_levels_alone_and_never_raises_one() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    let own: IntegrationConnectionId = made(&w.ok(
+        w.member(),
+        Command::IntegrationConnect(IntegrationConnect { integration_id: "my-tool".into(), tier: IntegrationTier::Custom, default_node: Some(studio.clone()), way: None, vault: None, enabled: None, capability_tiers: vec![ReadOnly, Standard, Admin] }),
+    ));
+    let work = profile(&mut w, "my-tool", "Work", Some(&studio), Admin);
+    w.ok(w.member(), update(&work, Some("token"), None, Vec::new()));
+    w.ok(w.member(), set_access(&IntegrationPlace::Home, "my-tool", None, &[(&work, Admin)]));
+    let updated = |tiers: &[CapabilityTier]| sync(vec![IntegrationCatalogSyncEntry { tier: IntegrationTier::Custom, plugin_sha256: Some("sha256:ab".into()), ..hosted(&own, tiers) }]);
+    let policy = |w: &World| get::<IntegrationAccessPolicy>(w, &integration_access_key(&IntegrationPlace::Home, "my-tool")).unwrap();
+
+    // The same levels: said, and nothing but its own row moves.
+    let before = (get::<IntegrationProfileRow>(&w, work.as_str()), policy(&w));
+    let applied = w.hub(updated(&[ReadOnly, Standard, Admin])).unwrap();
+    let told = events_of(&applied.events, EventKind::IntegrationUpdated);
+    assert_eq!((told.len(), applied.events.len()), (1, 1), "{:?}", applied.events);
+    assert_eq!((&told[0].detail["changed"], &told[0].detail["manifest_sha256"]), (&serde_json::json!(["plugin"]), &serde_json::json!("sha256:ab")));
+    assert_eq!((get::<IntegrationProfileRow>(&w, work.as_str()), policy(&w)), before);
+    let row: IntegrationConnectionRow = get(&w, own.as_str()).unwrap();
+    assert_eq!((row.default_node_id.as_ref(), row.tier), (Some(&studio), IntegrationTier::Custom));
+
+    // Fewer: held down, its machine and way in kept.
+    w.hub(updated(&[ReadOnly, Standard])).unwrap();
+    let row: IntegrationProfileRow = get(&w, work.as_str()).unwrap();
+    assert_eq!((row.capability_tier, row.node_id.as_ref(), row.provider.as_deref()), (Standard, Some(&studio), Some("token")));
+    assert_eq!(policy(&w).named(&work).unwrap().max_capability_tier, Standard);
+    // Offered again: nobody is given it back.
+    w.hub(updated(&[ReadOnly, Standard, Admin])).unwrap();
+    assert_eq!(get::<IntegrationConnectionRow>(&w, own.as_str()).unwrap().capability_tiers, vec![ReadOnly, Standard, Admin]);
+    assert_eq!((get::<IntegrationProfileRow>(&w, work.as_str()).unwrap().capability_tier, policy(&w).named(&work).unwrap().max_capability_tier), (Standard, Standard));
+
+    // A built-in's connection is never one.
+    let linear = connect(&mut w, "linear", None);
+    let entry = IntegrationCatalogSyncEntry { tier: IntegrationTier::Custom, plugin_sha256: Some("sha256:ab".into()), ..hosted(&linear, &[ReadOnly]) };
+    assert!(skipped(&w.hub(sync(vec![entry])).unwrap()));
 }

@@ -4689,7 +4689,7 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         _ => return invalid("there is no such thread to move"),
     };
     use super::native_ask_blocks::Shown;
-    let blocks = super::native_ask_blocks::setting(command, &Shown::Text { before: was.clone(), after: will.clone() }, &[], Some(machine), None);
+    let blocks = super::native_ask_blocks::setting(command, &Shown::Text { before: was.clone(), after: will.clone() }, &[], Some(machine), None, None);
     let part = NewPart {
         id: None,
         spec: PartSpec::Change { of: Some(ChangeOf::Setting { command: Box::new(command.clone()) }), before: was, after: will },
@@ -5054,12 +5054,13 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     // runs unasked only when it does no more than the thread could do
     // itself (`job::sandbox_unasked_reason` says when), and is asked otherwise. It
     // is the thread's own, so the record keeps it as the thread's.
-    // What holds one that is asked is kept with its `setting.asked`, for the
-    // thread to read: never which place, provider or compartment it is.
-    let mut sandbox_why: Option<String> = None;
+    // What holds a job that is asked, in a sandbox or on a machine, is kept
+    // with its `setting.asked`, for the thread to read, and shown on its
+    // ask: never which routine, place, provider or compartment it is.
+    let mut job_why: Option<String> = None;
     if let Command::JobStart(a) = command {
         if let Some(sandbox) = &a.sandbox {
-            sandbox_why = if uncovered {
+            job_why = if uncovered {
                 Some("a named target, place, or sandbox provider is outside this thread's reach".to_owned())
             } else if !super::containment::allows(ctx, &row, command)? {
                 // Never one that packs or unpacks on a machine the thread,
@@ -5068,7 +5069,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             } else {
                 super::job::sandbox_unasked_reason(ctx, &row, a, sandbox)?
             };
-            if sandbox_why.is_none() {
+            if job_why.is_none() {
                 return super::run(ctx, command);
             }
         }
@@ -5250,17 +5251,48 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     let mut gate = None;
     let mut remote_node = None;
     if let Command::JobStart(a) = command {
+        const EACH: &str = "approvals for this thread ask before every command on a machine";
+        const BEYOND: &str = "a named target, place, or machine is outside what this thread reaches unasked";
         let (target, remote) = super::job::checked(ctx, a)?;
         if let Some(node) = remote {
-            if !uncovered && !each_command {
-                if let Some(rule) = super::remote::covered(ctx, &row, &target, a, &node.id)? {
-                    super::rule::used(ctx, &RuleUsed { rule: rule.id, thread: Some(thread.clone()), item: None, thing: None, reason: None })?;
-                    return super::run(ctx, command);
+            let why = if each_command {
+                EACH
+            } else if uncovered {
+                BEYOND
+            } else {
+                match super::remote::cover_check(ctx, &row, &target, a, &node.id)? {
+                    Ok(rule) => {
+                        super::rule::used(ctx, &RuleUsed { rule: rule.id, thread: Some(thread.clone()), item: None, thing: None, reason: None })?;
+                        return super::run(ctx, command);
+                    }
+                    Err(why) => why,
                 }
-            }
+            };
+            job_why = Some(why.to_owned());
             // No `always` where no standing approval would carry it.
             gate = if each_command { None } else { super::remote::ask_gate(ctx, &row, a, &node.id)? };
             remote_node = Some(node.id);
+        } else if a.sandbox.is_none() {
+            // On the thread's own machine: what kept it from running on the
+            // member's turn or his direct word, above.
+            let why = if each_command {
+                EACH
+            } else if uncovered {
+                BEYOND
+            } else if !unasked {
+                "approvals for this thread ask before running commands"
+            } else if !carried {
+                "this thread's containment requires approval before running commands on a machine"
+            } else if held_off {
+                "the hub requires approval before running this command"
+            } else if super::routine::routine_mark(ctx, &ctx.actor.clone())?.is_some() {
+                "this turn is running on behalf of a routine, so commands on a machine require approval"
+            } else if super::direct::effective_direct_auth(ctx, &row)?.is_some() {
+                "the member's direct instruction does not reach commands from this thread's scope"
+            } else {
+                "this turn is not acting on a direct instruction from the member"
+            };
+            job_why = Some(why.to_owned());
         }
     }
     // A job asked of the member gets its id now, kept with the command in
@@ -5294,7 +5326,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }
         _ => command,
     };
-    let (title, part) = asked_part(ctx, &row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)))?;
+    let (title, part) = asked_part(ctx, &row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), job_why.as_deref())?;
     let mut parts = vec![part];
     if let Some(spec) = key_part.clone() {
         parts.push(NewPart {
@@ -5367,7 +5399,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         if let Some(themes) = themes {
             detail[THEMES_SAID] = themes;
         }
-        if let Some(why) = sandbox_why {
+        if let Some(why) = job_why {
             detail["why"] = json!(why);
         }
         ctx.emit(EventKind::SettingAsked, ctx::row_ref(&row), detail);
@@ -5380,9 +5412,10 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
 /// the command it applies, as `by_thread` raises it and `settings.propose`
 /// bundles it. `project` is the project the setting is in
 /// (`project_in`); `role_change` a role's change as it is and would be
-/// (`setup::role_update_checked`). Checks nothing it has not been given:
-/// the caller ran every check first.
-pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project: Option<&ProjectId>, role_change: Option<(&Role, &Role)>) -> R<(String, NewPart)> {
+/// (`setup::role_update_checked`); `job_why` why a job is asked first, shown
+/// beside its command. Checks nothing it has not been given: the caller ran
+/// every check first.
+pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project: Option<&ProjectId>, role_change: Option<(&Role, &Role)>, job_why: Option<&str>) -> R<(String, NewPart)> {
     // A role's change, field by field: what each is now and what it would
     // be, rows by their names.
     // The role's fields kept apart too, for the blocks that show them.
@@ -5805,7 +5838,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
         // value is.
         super::native_ask_blocks::plugin_ask(&facts)
     } else {
-        super::native_ask_blocks::setting(command, &shown, &sandbox, place.as_deref(), folder.as_deref())
+        super::native_ask_blocks::setting(command, &shown, &sandbox, place.as_deref(), folder.as_deref(), job_why)
     };
     let part = NewPart {
         id: None,
@@ -7111,8 +7144,11 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         return Ok(());
     }
     let id = format!("{key}:{}", ctx.ids.ulid(ctx.now));
-    // A turn of it that runs hears it now, not when the turn ends.
-    if super::run::steer_running(ctx, &row, &id, &told, &Actor::Hub, json!({}))? {
+    // A turn of it that runs hears it now, not when the turn ends: only one
+    // of the same routine's run as what made it lapse, or of none as that
+    // is (invariant 9); else it waits, marked, for a turn of its own.
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    if row.turn_routine == mark && super::run::steer_running(ctx, &row, &id, &told, &Actor::Hub, json!({}))? {
         return Ok(());
     }
     let message = QueuedMessage {
@@ -7130,7 +7166,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         via_reply_to: None,
         via_reply_to_text: None,
         via_parts: Vec::new(),
-        from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        from_routine: mark,
         via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
@@ -7219,7 +7255,7 @@ pub(crate) fn settings_propose(ctx: &mut Ctx, a: &SettingsPropose) -> R<Output> 
                 let role_change = bundle_checked(ctx, &row, &mine, &command)?;
                 let command = role_change.as_ref().map_or(command.clone(), |(_, _, only)| only.clone());
                 let project = project_in(ctx, &command)?;
-                let asked = asked_part(ctx, &row, &command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)))?;
+                let asked = asked_part(ctx, &row, &command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None)?;
                 settings.push(command.name());
                 asked
             }
@@ -7468,7 +7504,9 @@ pub(crate) fn reshown(ctx: &mut Ctx, ask: &Ask, at: usize, command: &Command) ->
     Ok((before, after, blocks))
 }
 
-/// [`reshown`]'s checks and words, as the thread that asked.
+/// [`reshown`]'s checks and words, as the thread that asked. Never a job's,
+/// whose ask no edit rewrites (`ask::setting_edited`): so with no reason it
+/// is asked for.
 fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command) -> R<(String, NewPart)> {
     // A new project's models are the member's alone to choose: set in his
     // edit, they were checked as his (`ask::edit`), so the thread's checks
@@ -7483,7 +7521,7 @@ fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command) -> R<(String, NewP
     let role_change = bundle_checked(ctx, row, &mine, &weighed)?;
     let command = role_change.as_ref().map_or(command, |(_, _, only)| only);
     let project = project_in(ctx, command)?;
-    asked_part(ctx, row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)))
+    asked_part(ctx, row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), None)
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ import { ISOLATED_MAC_ENV, PILL_ROOT, hubEnvVars, missingBinariesHint } from "..
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { HUB, PILL_NODE, STAND_IN, missing } from "../../client/app/test/integrations-live-node.mjs";
 
-const base = { bins: { hub: "/bin/pill-hub", node: "/bin/pill-node" }, data: "/tmp/hub", enginePort: 1, modelsPort: 2 };
+const base = { bins: { hub: "/bin/pill-hub", node: "/bin/pill-node" }, data: "/tmp/hub" };
 
 test("hub env: the coalition pool and the privacy probe are off by default", () => {
   assert.deepEqual({ ...ISOLATED_MAC_ENV }, { PILL_MACOS_COALITION_POOL: "0", PILL_OS_PERMISSIONS_PROBE: "0" });
@@ -26,8 +26,8 @@ test("hub env: the coalition pool and the privacy probe are off by default", () 
   const env = hubEnvVars({ ...base, bundledNode: true });
   assert.equal(env.PILL_HUB_LOCAL_NODE, "/bin/pill-node");
   assert.equal(env.PILL_HUB_DATA, "/tmp/hub");
-  assert.equal(env.PILL_ENGINE_PORT, "1");
-  assert.equal(env.PILL_HUB_MODELS_LISTEN, "127.0.0.1:2");
+  assert.equal(env.PILL_ENGINE_PORT, "0");
+  assert.equal(env.PILL_HUB_MODELS_LISTEN, "127.0.0.1:0");
   assert.equal(env.PILL_HUB_GATEWAY, "off");
   assert.equal(env.PILL_HUB_INTEGRATION_RECONCILE, "off");
 });

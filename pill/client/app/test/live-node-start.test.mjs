@@ -126,6 +126,11 @@ test("a node that comes is handed over, and its stop leaves nothing", async () =
   assert.deepEqual(readdirSync(scratch), []);
 });
 
+test("the node binds a free port itself: none is picked for it, which another process could take first", async () => {
+  const said = await why(nobody, node("node-says-port", 'echo "port=$PILL_ENGINE_PORT"\nexit 3'), { startMs: 30_000 });
+  assert.match(said, /\nits output:\nport=0\n/);
+});
+
 test("a cleanup that fails is said beside why the start failed, never in its place", async (t) => {
   const said = t.mock.method(console, "error", () => {});
   let asked;

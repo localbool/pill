@@ -425,9 +425,9 @@ fn hive_naming_an_unseen_item_to_hold_reads_as_a_ghost() {
     let done = ready_work(&mut w, &launch, &outcome, "Already printed");
     w.close(&done, "printed");
     let skipped = w.ok(World::agent(&hive), holding(None, &[(&done, "new words", "a new condition")], &[])).output;
-    assert_eq!(skipped, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: done.clone(), why: "not_open".into() }] }, "a seen closed item");
+    assert_eq!(skipped, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: done.clone(), why: "not_open".into() }], pruned_holds: vec![] }, "a seen closed item");
     let skipped = w.ok(World::agent(&hive), holding(None, &[(&seen, &reason("seen"), &recheck("seen"))], &[])).output;
-    assert_eq!(skipped, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: seen.clone(), why: "same_words".into() }] }, "a seen item held in the same words");
+    assert_eq!(skipped, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: seen.clone(), why: "same_words".into() }], pruned_holds: vec![] }, "a seen item held in the same words");
     w.ok(World::agent(&hive), holding(None, &[(&seen, "new words", "a new condition")], &[]));
     assert_eq!(stored(&w, &launch).iter().find(|h| h.item == seen).unwrap().reason, "new words");
 
@@ -485,7 +485,7 @@ fn holds_a_hive_does_not_see_are_never_counted_against_it() {
     // as it would be with none hidden.
     let full = || LedgerSkipped { item: items[CHECK_IN_HOLDS_MOST].clone(), why: format!("at_most_{CHECK_IN_HOLDS_MOST}_holds") };
     let over = w.ok(World::agent(&hive), holding(None, &upserts[CHECK_IN_HOLDS_MOST..], &[])).output;
-    assert_eq!(over, Output::LedgerSet { adjusted: vec![], skipped: vec![full()] });
+    assert_eq!(over, Output::LedgerSet { adjusted: vec![], skipped: vec![full()], pruned_holds: vec![] });
     assert_eq!(stored(&w, &launch).len(), CHECK_IN_HOLDS_MOST + 3, "left as it was");
 
     // Neither is stuck: a call adding no hold is accepted, by either.
@@ -494,11 +494,35 @@ fn holds_a_hive_does_not_see_are_never_counted_against_it() {
     w.ok(w.member(), holding(Some(&launch), &[(&items[0], "the member's words", "the member's condition")], &[]));
     // The member counts every hold: past the most, adding one is left out.
     let over = w.ok(w.member(), holding(Some(&launch), &[upserts[CHECK_IN_HOLDS_MOST]], &[])).output;
-    assert_eq!(over, Output::LedgerSet { adjusted: vec![], skipped: vec![full()] });
+    assert_eq!(over, Output::LedgerSet { adjusted: vec![], skipped: vec![full()], pruned_holds: vec![] });
     assert_eq!(stored(&w, &launch).len(), CHECK_IN_HOLDS_MOST + 3, "left as it was");
     // Letting go of one to hold another leaves no more: accepted.
     w.ok(World::agent(&hive), holding(None, &[upserts[CHECK_IN_HOLDS_MOST]], &[&items[1]]));
     assert_eq!(stored(&w, &launch).len(), CHECK_IN_HOLDS_MOST + 3);
+}
+
+/// Stale holds are let go of as the ledger is set (Wave 8B), but a Hive is
+/// neither told of one it does not see nor changes it: it stays as the
+/// member left it. The member's call lets go of it and names it.
+#[test]
+fn a_stale_hold_a_hive_does_not_see_is_neither_pruned_nor_told() {
+    let mut d = desk();
+    let Held { seen, his, hers, walled } = held_from_work(&mut d);
+    let Desk { mut w, launch, hive, .. } = d;
+    for item in [&seen, &hers] {
+        w.ok(w.member(), Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some("deployed".into()), epoch: None }));
+    }
+    assert_eq!(held_ids(&stored(&w, &launch)), [seen.clone(), his.clone(), hers.clone(), walled.clone()], "the premise: both stale holds stored");
+    let words = |project: Option<&ProjectId>| Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { project: project.cloned(), commitments: Some(vec!["Ship it".into()]), ..Default::default() });
+
+    let said = w.ok(World::agent(&hive), words(None)).output;
+    assert_eq!(said, Output::LedgerSet { adjusted: vec![], skipped: vec![], pruned_holds: vec![seen.clone()] }, "only the one it sees");
+    assert_eq!(held_ids(&stored(&w, &launch)), [his.clone(), hers.clone(), walled.clone()], "the hidden stale hold is kept");
+    assert_eq!(w.ok(World::agent(&hive), words(None)).output, Output::Done, "never told of the hidden one");
+
+    let said = w.ok(w.member(), words(Some(&launch))).output;
+    assert_eq!(said, Output::LedgerSet { adjusted: vec![], skipped: vec![], pruned_holds: vec![hers.clone()] }, "the member sees every hold");
+    assert_eq!(held_ids(&stored(&w, &launch)), [his, walled]);
 }
 
 // ------------------------------------------------------------ item.batch

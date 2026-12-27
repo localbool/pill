@@ -82,6 +82,7 @@ pub mod oauth_pkce;
 pub mod media_render;
 pub mod local_signin;
 mod owner_step;
+pub mod profile_import;
 pub mod reconcile;
 pub mod outward_email_cal;
 pub mod run_cloud_guard;
@@ -757,7 +758,6 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
     "microsoft-sentinel",
     "quickbooks",
-    "vdirsyncer",
 ];
 
 /// The variable that offers built-ins held back on this hub alone, by
@@ -780,43 +780,48 @@ fn held_back(id: &str, reviewed: &str) -> bool {
     HIDDEN_BUILT_IN_INTEGRATIONS.contains(&id) && !reviewed.split(',').any(|said| said.trim().eq_ignore_ascii_case(id))
 }
 
-/// The product feature a hub offers [`STAGED_BUILT_IN_INTEGRATIONS`] by
-/// (`pill_proto::features`, [`WayIn::offers_feature`]).
+/// The product feature a hub offers the hosting CLIs signed in through the
+/// browser by (`pill_proto::features`, [`WayIn::offers_feature`]).
 pub const DEV_CLIS_SIGN_IN: &str = "integration_dev_clis_native_login";
 
-/// The built-ins offered only where the hub says [`DEV_CLIS_SIGN_IN`], by
+/// The product feature a hub offers Calendar & Contacts by, as above.
+pub const VDIRSYNCER_SIGN_IN: &str = "integration_vdirsyncer";
+
+/// The built-ins offered only where the hub says each one's own feature, by
 /// catalog id, sorted: anywhere else held back as the
 /// [`HIDDEN_BUILT_IN_INTEGRATIONS`] are, one connected before still running.
-/// The app holds back the same ones on a hub that does not say it
-/// (`STAGED_CATALOG_IDS`, held 1:1 by `the_hidden_built_ins_are_the_clients`).
-pub const STAGED_BUILT_IN_INTEGRATIONS: &[&str] = &[
-    "flyctl",
-    "heroku",
-    "netlify",
-    "planetscale",
-    "railway",
+/// The app holds back the same ones by the same features
+/// (`STAGED_BUILT_INS`, held 1:1 by `the_hidden_built_ins_are_the_clients`).
+pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &[
+    ("flyctl", DEV_CLIS_SIGN_IN),
+    ("heroku", DEV_CLIS_SIGN_IN),
+    ("netlify", DEV_CLIS_SIGN_IN),
+    ("planetscale", DEV_CLIS_SIGN_IN),
+    ("railway", DEV_CLIS_SIGN_IN),
+    ("vdirsyncer", VDIRSYNCER_SIGN_IN),
 ];
 
 /// Whether `id` names a built-in this hub offers no one: a hidden one
 /// ([`is_hidden_built_in`]), or a staged one
-/// ([`STAGED_BUILT_IN_INTEGRATIONS`]) where the hub does not offer it
-/// (`dev_clis`: it says [`DEV_CLIS_SIGN_IN`]). By either of its ids, in any
+/// ([`STAGED_BUILT_IN_INTEGRATIONS`]) whose own feature the hub does not
+/// offer (`offers`: [`WayIn::offers_feature`]). By either of its ids, in any
 /// case.
-pub fn is_withheld_built_in(id: &str, dev_clis: bool) -> bool {
+pub fn is_withheld_built_in(id: &str, offers: impl Fn(&str) -> bool) -> bool {
     let said = id.trim().to_ascii_lowercase();
-    let staged = STAGED_BUILT_IN_INTEGRATIONS.contains(&said.strip_prefix("dev.pill.").unwrap_or(&said));
-    (staged && !dev_clis) || is_hidden_built_in(id)
+    let said = said.strip_prefix("dev.pill.").unwrap_or(&said);
+    let staged = STAGED_BUILT_IN_INTEGRATIONS.iter().find(|(id, _)| *id == said);
+    staged.is_some_and(|(_, feature)| !offers(feature)) || is_hidden_built_in(id)
 }
 
 /// A catalog as a hub's agents are told of it: what is in it, and which of
 /// that the hub offers no one. A catalog alone says nothing of its hub, so
-/// the staged built-ins are withheld: only [`AgentsCatalog`] offers them, on
-/// a hub that says [`DEV_CLIS_SIGN_IN`].
+/// the staged built-ins ([`STAGED_BUILT_IN_INTEGRATIONS`]) are withheld: only
+/// [`AgentsCatalog`] offers them, each on a hub that says its own feature.
 pub trait ToldOf {
     fn catalog(&self) -> &Catalog;
     /// [`is_withheld_built_in`], on this hub.
     fn withholds(&self, id: &str) -> bool {
-        is_withheld_built_in(id, false)
+        is_withheld_built_in(id, |_| false)
     }
 }
 
@@ -827,12 +832,20 @@ impl ToldOf for Catalog {
 }
 
 /// The catalog one hub's agents see (`custom_plugins::CustomPlugins::for_agents`),
-/// with whether that hub offers the staged built-ins (`dev_clis`: it says
-/// [`DEV_CLIS_SIGN_IN`]).
+/// with the features of [`STAGED_BUILT_IN_INTEGRATIONS`] that hub offers.
 #[derive(Clone)]
 pub struct AgentsCatalog {
-    pub known: crate::custom_plugins::Known,
-    pub dev_clis: bool,
+    known: crate::custom_plugins::Known,
+    offered: Vec<&'static str>,
+}
+
+impl AgentsCatalog {
+    /// `offers`: whether the hub offers a feature ([`WayIn::offers_feature`]).
+    pub fn new(known: crate::custom_plugins::Known, offers: impl Fn(&str) -> bool) -> AgentsCatalog {
+        let mut offered: Vec<&'static str> = STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(_, feature)| *feature).filter(|feature| offers(feature)).collect();
+        offered.dedup();
+        AgentsCatalog { known, offered }
+    }
 }
 
 impl ToldOf for AgentsCatalog {
@@ -840,16 +853,16 @@ impl ToldOf for AgentsCatalog {
         &self.known
     }
     fn withholds(&self, id: &str) -> bool {
-        is_withheld_built_in(id, self.dev_clis)
+        is_withheld_built_in(id, |feature| self.offered.contains(&feature))
     }
 }
 
 /// What an agent is told of an integration with no connection: to suggest
-/// it to the owner, but for one held back ([`is_withheld_built_in`], `dev_clis` as
-/// there), which `integration_suggest` never offers and nobody can connect
-/// now.
-fn not_connected(id: &str, dev_clis: bool) -> String {
-    if is_withheld_built_in(id, dev_clis) {
+/// it to the owner, but for one held back on this hub (`withheld`:
+/// [`is_withheld_built_in`]), which `integration_suggest` never offers and
+/// nobody can connect now.
+fn not_connected(id: &str, withheld: bool) -> String {
+    if withheld {
         format!("{id} is not connected, and cannot be now: it is temporarily disabled while its sign-in flow is being upgraded. Do the task another way")
     } else {
         format!("{id} is not connected: suggest it to the owner (`integration_suggest`)")
@@ -2955,14 +2968,15 @@ struct RunAs {
 }
 
 /// What `thread` runs the integration `key` as, naming the profile `named`
-/// or none: the one it may use, or why there is no such one. The one copy:
+/// or none: the one it may use, or why there is no such one (`withheld`: as
+/// [`not_connected`] is told). The one copy:
 /// a run ([`exec_inner`]) and what is checked before it ([`run_profile`]).
-fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], dev_clis: bool, now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
+fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], withheld: bool, now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
     let runtime = crate::access_policy::runtime_of(store, &row)?;
     let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
     let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
-        return Ok(Err(not_connected(key, dev_clis)));
+        return Ok(Err(not_connected(key, withheld)));
     };
     let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
     let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
@@ -2985,8 +2999,9 @@ fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>
 /// now ([`run_as`]); none where it has no profiles.
 pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
     let offered = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.offered_tiers();
-    let (thread, key, named, dev_clis, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.offers_feature(DEV_CLIS_SIGN_IN), way.clock.now());
-    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, dev_clis, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
+    let withheld = is_withheld_built_in(integration, |feature| way.offers_feature(feature));
+    let (thread, key, named, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.clock.now());
+    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, withheld, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
 }
 
 /// An approved draft's yes spent (`claim`) once its machine is `ready` for
@@ -3055,8 +3070,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     let named = text_arg(args, "profile").map(str::to_owned);
     let offered = entry.offered_tiers();
-    let (id, key, dev_clis, now) = (thread.clone(), integration.clone(), way.offers_feature(DEV_CLIS_SIGN_IN), way.clock.now());
-    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, dev_clis, now)).await.map_err(|err| err.to_string())??;
+    let withheld = is_withheld_built_in(&integration, |feature| way.offers_feature(feature));
+    let (id, key, now) = (thread.clone(), integration.clone(), way.clock.now());
+    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, withheld, now)).await.map_err(|err| err.to_string())??;
     let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decided;
     // A run of an integration that bounds what Pill keeps of its data
     // taints the thread: what it writes to the record from now on is
@@ -3569,7 +3585,8 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
 /// none until then, and is told what it may run there once placed. Never a
 /// contact's conversation, which uses no integration.
 ///
-/// For what a thread is told and listed alone. What runs a tool
+/// For what a thread is told and listed, and what its subscriptions wait on
+/// between turns ([`subscriptions::listens_from`]). What runs a tool
 /// ([`exec`]) holds the call to `runtime_of` itself.
 pub fn effective_runtime_for_opening(store: &SqliteStore, row: &Thread) -> Result<Option<EffectiveRuntime>, pill_record::StoreError> {
     use pill_proto::targets::{leaves_node, provider_covers, thread_candidates_for, ExecTarget};
@@ -3728,11 +3745,11 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let known = way.custom_plugins.for_agents();
     let all = &*known;
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
-    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
-    let entries: Vec<Entry> = all.iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis) || connected.contains(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
+    let withheld = |id: &str| is_withheld_built_in(id, |feature| way.offers_feature(feature));
+    let entries: Vec<Entry> = all.iter().filter(|e| !withheld(&e.id) || connected.contains(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
     let mut listed = described_for(way, thread, entries, usable_only).await?;
     // One held back and turned off is as one not connected.
-    listed.retain(|one| catalog_rank(one) < 2 || !one["id"].as_str().is_some_and(|id| is_withheld_built_in(id, dev_clis)));
+    listed.retain(|one| catalog_rank(one) < 2 || !one["id"].as_str().is_some_and(withheld));
     let total = listed.len();
     // A few looked up by name are about to be used: how to use them well is
     // said too. A broad listing stays compact, but always says which are
@@ -3744,8 +3761,11 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let polls_tools = way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE);
     for one in &mut listed {
         let Some(entry) = one["id"].as_str().and_then(|id| known.get(id)) else { continue };
+        // The one the query names is what was asked for, however many others
+        // its words match: its triggers are said in full.
+        let in_full = narrow || query.as_deref().is_some_and(|q| is_named(one, q));
         let Some(fields) = one.as_object_mut() else { continue };
-        if let Some(triggers) = subscriptions::catalog_triggers(entry, narrow, polls_tools).filter(|_| subscribes) {
+        if let Some(triggers) = subscriptions::catalog_triggers(entry, in_full, polls_tools).filter(|_| subscribes) {
             fields.insert("triggers".into(), triggers);
         }
         if narrow {
@@ -4742,13 +4762,12 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     // back, is never suggested.
     let known = way.custom_plugins.for_agents();
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
-    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
     // Where drafts are not offered, what is said of one says nothing of them.
     let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
     let said = |entry: &Entry| if drafts { entry.clone() } else { outward_email_cal::before_drafts(entry).into_owned() };
-    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_withheld_built_in(&e.id, dev_clis) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
+    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature)) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let suggested = way
@@ -4798,10 +4817,10 @@ static SUGGEST_ENTRY_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// `integration`), else the best one suggested that is not connected, alone
 /// (a ranked list is the catalog's guess, not the agent's ask), else, where
 /// every one is connected, those, said connected. One held back
-/// ([`is_withheld_built_in`]; `dev_clis` as there) is never shown, though the
+/// ([`is_withheld_built_in`]; `offers` as there) is never shown, though the
 /// agent named it. Its reason is the agent's own words (`reason`, else `task`, else
 /// `summary`). None where there is nothing to offer.
-fn suggestion_entry(args: &Value, suggested: &[Value], dev_clis: bool) -> Option<pill_proto::transcript::EntryBody> {
+fn suggestion_entry(args: &Value, suggested: &[Value], offers: impl Fn(&str) -> bool) -> Option<pill_proto::transcript::EntryBody> {
     let id_of = |v: &Value| -> Option<String> {
         let id = match v {
             Value::String(id) => Some(id.as_str()),
@@ -4825,7 +4844,7 @@ fn suggestion_entry(args: &Value, suggested: &[Value], dev_clis: bool) -> Option
     };
     let mut named = ids(args.get("integrations").or_else(|| args.get("integration")));
     if !named.is_empty() {
-        named.retain(|id| !is_withheld_built_in(id, dev_clis));
+        named.retain(|id| !is_withheld_built_in(id, &offers));
         // Only ones held back: no card, never another in their place.
         if named.is_empty() {
             return None;
@@ -4858,7 +4877,7 @@ fn suggestion_entry(args: &Value, suggested: &[Value], dev_clis: bool) -> Option
 /// would not read the frame at all. Anywhere else the call's answer is all
 /// there is, as before.
 fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, suggested: &[Value]) {
-    let Some(entry) = suggestion_entry(args, suggested, way.offers_feature(DEV_CLIS_SIGN_IN)) else { return };
+    let Some(entry) = suggestion_entry(args, suggested, |feature| way.offers_feature(feature)) else { return };
     let Some(nodes) = way.places.nodes.get() else { return };
     let Some(runner) = way.transcripts.view(thread).and_then(|view| view.runner()) else { return };
     if !nodes.says(&runner, pill_proto::wire::INTEGRATION_SUGGEST_ENTRY_FEATURE) {
@@ -5190,7 +5209,7 @@ pub fn catalog_drift(catalog: &Catalog, connections: &[IntegrationConnectionRow]
                 || profiles.iter().filter(|p| p.integration_id == c.integration_id).any(|p| {
                     (hosted && p.node_id.is_some()) || p.provider.as_ref().is_some_and(|way| !ways.contains(way)) || clamp_to_offered(&offered, p.capability_tier).is_some_and(|held| held != p.capability_tier)
                 });
-            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered, clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted })
+            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered, clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted, plugin_sha256: None })
         })
         .collect()
 }
@@ -5343,7 +5362,7 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
     }
     let named = text_arg(args, "profile").map(str::to_owned);
     let (id, key, now, kept) = (thread.clone(), integration.clone(), way.clock.now(), entry.clone());
-    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
+    let withheld = is_withheld_built_in(&integration, |feature| way.offers_feature(feature));
     let asked = way
         .record
         .read(move |store| {
@@ -5357,8 +5376,8 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
             let connections = store.all::<IntegrationConnectionRow>()?;
             // One held back is never one to suggest connecting instead, as
             // the record says of any other not connected.
-            if is_withheld_built_in(&key, dev_clis) && !connections.iter().any(|c| c.integration_id == key) {
-                return Ok(Err(not_connected(&key, dev_clis)));
+            if withheld && !connections.iter().any(|c| c.integration_id == key) {
+                return Ok(Err(not_connected(&key, withheld)));
             }
             let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
             // A profile is asked for by name; one not found is said so with
@@ -5596,6 +5615,25 @@ pub fn provider_switch_ok(entry: &Entry, row: &IntegrationProfileRow, provider: 
     Ok(())
 }
 
+/// The fields of the way in `provider` whose values say whose account a
+/// profile's own files were written for: those a template seed file
+/// (`profiles.seed_files`) is written with that are required, a `url` or an
+/// `email`. None for a way the manifest does not name.
+pub fn account_fields<'a>(manifest: &'a IntegrationManifest, provider: Option<&str>) -> Vec<&'a pill_plugin::integration::AuthField> {
+    let Ok(way) = manifest.way(provider) else { return Vec::new() };
+    let written = manifest.seed_template_fields(provider);
+    way.fields.iter().filter(|field| written.contains(&field.name) && (field.required || matches!(field.field_type, FieldType::Url | FieldType::Email))).collect()
+}
+
+/// [`account_fields`] by name for every way in that has any, under its id
+/// (`""` where the integration has one way): `profiles.account_fields` as
+/// the setup sheet reads it.
+pub fn account_fields_by_way(manifest: &IntegrationManifest) -> BTreeMap<String, Vec<String>> {
+    let ways = manifest.auth.ways();
+    let named = ways.iter().map(|way| (way.provider.unwrap_or_default().to_owned(), account_fields(manifest, way.provider).into_iter().map(|field| field.name.clone()).collect::<Vec<_>>()));
+    named.filter(|(_, fields)| !fields.is_empty()).collect()
+}
+
 /// Whether an update may leave a profile with `provider` and `fields`,
 /// where its manifest seeds its folder with files (`profiles.seed_files`):
 /// never the way in it has changed or cleared, nor a value it has that is
@@ -5606,7 +5644,6 @@ pub fn provider_switch_ok(entry: &Entry, row: &IntegrationProfileRow, provider: 
 /// not have yet is given freely, and one given again as it is changes
 /// nothing.
 pub fn seeded_profile_update_ok(entry: &Entry, row: &IntegrationProfileRow, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Result<(), String> {
-    use pill_plugin::integration::FieldType;
     let manifest = &entry.manifest;
     if manifest.profile_spec().seed_files.is_empty() {
         return Ok(());
@@ -5617,10 +5654,7 @@ pub fn seeded_profile_update_ok(entry: &Entry, row: &IntegrationProfileRow, prov
             return Err("Add a new profile to switch providers; changing this profile in place would leave the previous account's local data behind.".into());
         }
     }
-    let from = entry.provider_of(Some(row));
-    let Ok(way) = manifest.way(from) else { return Ok(()) };
-    let written = manifest.seed_template_fields(from);
-    for field in way.fields.iter().filter(|field| written.contains(&field.name) && (field.required || matches!(field.field_type, FieldType::Url | FieldType::Email))) {
+    for field in account_fields(manifest, entry.provider_of(Some(row))) {
         // The same address with or without the slash at its end (the sheet
         // drops it) is the same account.
         let value = |fields: &BTreeMap<String, String>| set(fields.get(&field.name).map(String::as_str)).map(|value| if field.field_type == FieldType::Url { value.trim_end_matches('/').to_owned() } else { value });
@@ -5659,7 +5693,7 @@ pub async fn check_member_command(way: &WayIn, command: &mut Command) -> Result<
     match command {
         Command::IntegrationConnect(connect) => {
             // A built-in held back until its sign-in is ready.
-            if is_withheld_built_in(&connect.integration_id, way.offers_feature(DEV_CLIS_SIGN_IN)) {
+            if is_withheld_built_in(&connect.integration_id, |feature| way.offers_feature(feature)) {
                 return Err(Rejected::invalid(format!("{} is temporarily disabled while its sign-in flow is being upgraded", connect.integration_id.trim())));
             }
             // One of the owner's plugins is connected once it is approved
@@ -6265,6 +6299,9 @@ pub const PLUGIN_ADD_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_P
 pub const PLUGIN_APPROVE_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[2];
 /// Forgets one of the owner's plugins, and its connection; its files stay.
 pub const PLUGIN_REMOVE_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[3];
+/// Puts one of the owner's approved plugins in force as its file says now,
+/// all that is kept under it left as it is.
+pub const PLUGIN_UPDATE_COMMAND: &str = pill_proto::integrations_exec::UNRECORDED_PLUGIN_COMMANDS[4];
 /// How long an install may take on its machine: the node's own 15 minutes
 /// (a download or a package manager), and room for the unpack or `uv tool
 /// list` after it.
@@ -6296,6 +6333,14 @@ pub fn catalog_entry(entry: &Entry) -> Value {
         }
     }
     let manifest = &entry.manifest;
+    // Which values name a profile's account, worked out here: the sheet
+    // makes a new profile for another account rather than changing one the
+    // hub would refuse ([`seeded_profile_update_ok`]).
+    let mut profiles = at("profiles");
+    let account = account_fields_by_way(manifest);
+    if let (false, Some(profiles)) = (account.is_empty(), profiles.as_object_mut()) {
+        profiles.insert("account_fields".into(), json!(account));
+    }
     json!({
         "id": entry.id,
         "manifest_id": manifest.id,
@@ -6323,7 +6368,7 @@ pub fn catalog_entry(entry: &Entry) -> Value {
             // that keeps it (`node_capabilities`).
             "offline": runs_offline(manifest),
         },
-        "profiles": at("profiles"),
+        "profiles": profiles,
         "triggers": at("triggers"),
         "quick_examples": hints.get("quick_examples").cloned().unwrap_or_else(|| json!([])),
         "official_remote_mcp": runtime.get("remote_mcp_url").or_else(|| runtime.pointer("/remote_mcp_servers/0/url")).cloned().unwrap_or(Value::Null),
@@ -6336,6 +6381,7 @@ pub fn catalog_entry(entry: &Entry) -> Value {
         "upstream_repo": at("upstream_repo"),
         "icon": at("icon"),
         "setup_url": at("setup_url"),
+        "setup_label": at("setup_label"),
         "setup_note": at("setup_note"),
         "setup_steps": at("setup_steps"),
     })
@@ -6426,9 +6472,8 @@ pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<
     }
     // A thread draws nothing: it starts the sign-in with its own tools
     // (`integration_owner_step_start`), and learns its way's id here.
-    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let in_app_login = way.offers_feature(IN_APP_LOGIN) && (matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_TELEGRAM_AUTH));
-    let entries: Vec<Value> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
+    let entries: Vec<Value> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature))).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
     // The owner reads every plugin kept, and where each file is; anyone else
     // the approved ones alone.
     let who = actor.clone();
@@ -6972,6 +7017,8 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
         INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => setup_command(way, actor, name, args).await,
         LOCAL_SIGNIN_DETECT_COMMAND | LOCAL_SIGNIN_ADOPT_COMMAND | LOCAL_SIGNIN_CANCEL_COMMAND => Box::pin(local_signin::command(way, actor, name, args)).await,
         OPEN_PRIVACY_PANE_COMMAND => open_privacy_pane(way, actor, args).await,
+        // A profile's secrets set up from another built-in's profile.
+        profile_import::PROFILE_IMPORT_COMMAND => Box::pin(profile_import::command(way, actor, args)).await,
         OWNER_STEP_START_COMMAND | OWNER_STEP_POLL_COMMAND | OWNER_STEP_CANCEL_COMMAND | OWNER_STEP_INPUT_COMMAND => owner_step::command(way, actor, name, args).await,
         pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return Box::pin(stripe_link::command(way, actor, name, args)).await,
         // A pull request's card refreshed or acted on by the member (NI-W2).
@@ -6981,7 +7028,7 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
         pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_LOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_REVOKE_COMMAND => {
             return Box::pin(crate::secret_leases::command(way, actor, name, args)).await
         }
-        PLUGIN_CHECK_COMMAND | PLUGIN_ADD_COMMAND | PLUGIN_APPROVE_COMMAND | PLUGIN_REMOVE_COMMAND => plugin_command(way, actor, name, args).await,
+        PLUGIN_CHECK_COMMAND | PLUGIN_ADD_COMMAND | PLUGIN_APPROVE_COMMAND | PLUGIN_REMOVE_COMMAND | PLUGIN_UPDATE_COMMAND => plugin_command(way, actor, name, args).await,
         // A hosted MCP server's sign-in, run by the hub itself (Bridge 2).
         pill_proto::integrations_exec::REMOTE_MCP_OAUTH_START_COMMAND | pill_proto::integrations_exec::REMOTE_MCP_OAUTH_POLL_COMMAND | pill_proto::integrations_exec::REMOTE_MCP_OAUTH_FINISH_COMMAND | pill_proto::integrations_exec::REMOTE_MCP_OAUTH_CANCEL_COMMAND => {
             crate::remote_mcp_oauth::command(way, actor, name, args).await
@@ -7022,8 +7069,8 @@ fn plugin_said(args: &Value, key: &str) -> Result<Option<String>, pill_proto::Re
 }
 
 /// The `manifest_sha256` `integration.plugin_check` answered, where a screen
-/// passes it back to `integration.plugin_add`: `sha256:` and 64 hex
-/// characters (or the 64 alone).
+/// passes it back to `integration.plugin_add` or `.plugin_update`:
+/// `sha256:` and 64 hex characters (or the 64 alone).
 fn plugin_pin(args: &Value) -> Result<Option<String>, pill_proto::Rejected> {
     let Some(pinned) = opt_text(args, "manifest_sha256")? else { return Ok(None) };
     let hex = pinned.trim().to_ascii_lowercase();
@@ -7047,8 +7094,9 @@ fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
 /// Reads the plugin file a command names (`file`, on `node`) on its
 /// machine, and checks it again here in full: refused for a machine that
 /// is not paired, is away or runs a pill.dev from before plugins of one's
-/// own, and for a file that machine or the hub refuses.
-async fn plugin_read(way: &WayIn, args: &Value) -> Result<PluginRead, pill_proto::Rejected> {
+/// own, and for a file that machine or the hub refuses. `of`: the plugin it
+/// must be the file of (an update's).
+async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>) -> Result<PluginRead, pill_proto::Rejected> {
     use pill_proto::integrations_exec::plugin_path_check;
     use pill_proto::Rejected;
     let file = opt_text(args, "file")?.ok_or_else(|| Rejected::invalid("name the plugin's `file`"))?;
@@ -7078,6 +7126,9 @@ async fn plugin_read(way: &WayIn, args: &Value) -> Result<PluginRead, pill_proto
     // What the machine answered is held to the same rules again.
     plugin_path_check(&canonical_file).map_err(|_| Rejected::invalid("the machine read a file not named pill-plugin.json"))?;
     let entry = crate::custom_plugins::custom_entry(&manifest_json, catalog()).map_err(Rejected::invalid)?;
+    if let Some(id) = of.filter(|id| *id != entry.id) {
+        return Err(Rejected::invalid(format!("{canonical_file} is the file of {} now, not {id}: add it as a plugin of its own", entry.id)));
+    }
     // Nor another kept plugin's program in Pill's installs (N1): said at
     // the check already, never first when it is added (M2 #41958).
     if let Some(why) = way.custom_plugins.program_taken(&entry.manifest) {
@@ -7128,12 +7179,12 @@ async fn connection_for(way: &WayIn, integration: &str) -> Result<Option<Integra
 }
 
 /// The owner's own plugins (§5.3, §7.3): `integration.plugin_check`,
-/// `.plugin_add`, `.plugin_approve` and `.plugin_remove`, the owner's
-/// alone and never written to the record. A plugin is added in test (no
-/// agent may use it); approved, it is connected on its machine (custom
-/// tier, the levels its manifest offers) so access can be given at once;
-/// removed, its connection goes with every profile, access and grant of
-/// it, and its files stay on its machine.
+/// `.plugin_add`, `.plugin_approve`, `.plugin_update` ([`plugin_update`])
+/// and `.plugin_remove`, the owner's alone and never written to the record.
+/// A plugin is added in test (no agent may use it); approved, it is
+/// connected on its machine (custom tier, the levels its manifest offers) so
+/// access can be given at once; removed, its connection goes with every
+/// profile, access and grant of it, and its files stay on its machine.
 ///
 /// A boxed future of a named type, never an opaque one: approving and
 /// removing send `integration.connect` and `.disconnect` on the way in
@@ -7151,7 +7202,8 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
     owner_only(way, actor, name).await?;
     let output = match name {
         PLUGIN_CHECK_COMMAND => {
-            let read = plugin_read(way, args).await?;
+            let read = plugin_read(way, args, None).await?;
+            let update = update_preview(way, &read).await?.map(Box::new);
             let manifest = &read.entry.manifest;
             Output::IntegrationPluginChecked {
                 id: read.entry.id.clone(),
@@ -7165,13 +7217,14 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 manifest_sha256: sha256_of(&read.manifest_json),
                 execution: Some(Box::new(execution_of(manifest))),
                 icon_svg: read.icon_svg,
+                update,
             }
         }
         PLUGIN_ADD_COMMAND => {
             let from = plugin_said(args, "from")?.unwrap_or_else(|| "file".to_owned());
             let written_by = plugin_said(args, "written_by")?;
             let pinned = plugin_pin(args)?;
-            let read = plugin_read(way, args).await?;
+            let read = plugin_read(way, args, None).await?;
             // What was checked is what is added: a file changed on its
             // machine since `integration.plugin_check` read it is refused,
             // never added unseen.
@@ -7302,9 +7355,144 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
             way.custom_plugins.remove(&id).map_err(|error| Rejected::Failed { error })?;
             Output::IntegrationPluginRemoved { id }
         }
+        PLUGIN_UPDATE_COMMAND => plugin_update(way, args).await?,
         other => return Err(Rejected::invalid(format!("`{other}` is not a plugin command"))),
     };
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
+}
+
+/// What is kept under a plugin's id: its connection and its profiles.
+async fn kept_under(way: &WayIn, id: &str) -> Result<(Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>), pill_proto::Rejected> {
+    let key = id.to_owned();
+    way.record
+        .read(move |store| {
+            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
+            Ok((connection, store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect()))
+        })
+        .await
+        .map_err(|err| pill_proto::Rejected::Failed { error: err.to_string() })
+}
+
+/// Why `new` may not take over what is kept under `old`
+/// ([`crate::custom_plugins::update::kept_refusal`]), or no longer runs on a
+/// machine one of its profiles, or its connection, is on.
+async fn update_refusal(way: &WayIn, old: &Entry, new: &Entry, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow]) -> Result<Option<String>, pill_proto::Rejected> {
+    if let Some(why) = crate::custom_plugins::update::kept_refusal(old, new, connection, profiles) {
+        return Ok(Some(why));
+    }
+    let on: BTreeSet<&NodeId> = connection.and_then(|c| c.default_node_id.as_ref()).into_iter().chain(profiles.iter().filter_map(|p| p.node_id.as_ref())).collect();
+    for node in on {
+        if let Some(why) = node_os_refusal(way, new, node).await? {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
+/// What `integration.plugin_update` would do with a file just checked: none
+/// unless it is the very file of a plugin approved already.
+async fn update_preview(way: &WayIn, read: &PluginRead) -> Result<Option<pill_proto::PluginUpdatePreview>, pill_proto::Rejected> {
+    use crate::custom_plugins::{update::changes, CustomPluginState};
+    let Some(Ok(plugin)) = way.custom_plugins.kept_as(&read.entry.id) else { return Ok(None) };
+    if plugin.state != CustomPluginState::Ok || plugin.node != read.node || plugin.file != read.canonical_file {
+        return Ok(None);
+    }
+    let old = plugin.entry(catalog()).map_err(|error| pill_proto::Rejected::Failed { error })?;
+    let (connection, profiles) = kept_under(way, &plugin.id).await?;
+    let refused = update_refusal(way, &old, &read.entry, connection.as_ref(), &profiles).await?;
+    Ok(Some(pill_proto::PluginUpdatePreview { installed_sha256: plugin.manifest_sha256, changes: changes(&old, &read.entry), refused }))
+}
+
+/// `integration.plugin_update`: an approved plugin (`plugin`) put in force
+/// as its own file says now, held to the hash the owner saw
+/// (`manifest_sha256`, from a check). Its file is read once more where it is
+/// kept, and the bytes hashed are the bytes kept: one that changed since, or
+/// that is found in another folder now (whose scripts would run), is
+/// refused. So is one whose profiles, secrets or sign-ins would not mean
+/// what they did ([`update_refusal`]). Its connection, profiles, access and
+/// secrets stay; a level no longer offered is held down in the record, as a
+/// built-in's is ([`sync_catalog`]), never raised.
+///
+/// On any failure the old one stays in force: the record's word is last, and
+/// one it does not take puts the old one back. That word
+/// (`IntegrationUpdated`, of its connection) is also what has routines,
+/// subscriptions and Views worked out against the new manifest.
+async fn plugin_update(way: &WayIn, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use crate::custom_plugins::{pin_matches, sha256_of, update::changes, CustomPluginState, StoredCustomPlugin};
+    use pill_proto::Rejected;
+    let pinned = plugin_pin(args)?.ok_or_else(|| Rejected::invalid("name the `manifest_sha256` `integration.plugin_check` answered"))?;
+    let was = match plugin_named(way, args)? {
+        Ok(plugin) => plugin,
+        Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
+    };
+    if was.state != CustomPluginState::Ok {
+        return Err(Rejected::invalid(format!("{} is in test, not approved: approve it, or remove it and add its new file", was.id)));
+    }
+    // From the file it was added from alone: a caller names no other.
+    let node = opt_text(args, "node")?.is_none_or(|node| node == was.node.as_str());
+    let file = opt_text(args, "file")?.is_none_or(|file| file == was.file);
+    if !(node && file) {
+        return Err(Rejected::invalid(format!("{} is updated from its own file, {}: to use another, remove it, then add that one", was.id, was.file)));
+    }
+    let read = plugin_read(way, &json!({ "file": was.file, "node": was.node }), Some(&was.id)).await?;
+    if !pin_matches(&pinned, &read.manifest_json) {
+        return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then update", read.canonical_file)));
+    }
+    if read.canonical_file != was.file {
+        return Err(Rejected::conflict(format!("the plugin's file is {} now, not {}: remove it, then add it again", read.canonical_file, was.file)));
+    }
+    // One owner's step at a time, from here to the record's word; one done
+    // while the file was read is not written over.
+    let _step = way.custom_plugins.steps.lock().await;
+    if way.custom_plugins.get(&was.id).as_ref() != Some(&was) {
+        return Err(Rejected::conflict(format!("{} was changed meanwhile: check it again, then update", was.id)));
+    }
+    let old = was.entry(catalog()).map_err(|error| Rejected::Failed { error })?;
+    let (connection, profiles) = kept_under(way, &was.id).await?;
+    if let Some(why) = update_refusal(way, &old, &read.entry, connection.as_ref(), &profiles).await? {
+        return Err(Rejected::invalid(why));
+    }
+    let changed = changes(&old, &read.entry);
+    let manifest_sha256 = sha256_of(&read.manifest_json);
+    let now = StoredCustomPlugin { manifest_sha256: manifest_sha256.clone(), manifest_json: read.manifest_json, icon_svg: read.icon_svg, approved_at: Some(way.clock.now()), ..was.clone() };
+    way.custom_plugins.reload(&was, now).map_err(|why| if why.ends_with(BIN_COLLISION_FIX) { Rejected::invalid(why) } else { Rejected::Failed { error: why } })?;
+    if let Some(connection) = &connection {
+        let entry = pill_proto::IntegrationCatalogSyncEntry {
+            connection: connection.id.clone(),
+            tier: pill_proto::IntegrationTier::Custom,
+            capability_tiers: read.entry.offered_tiers(),
+            clear_default_node: false,
+            valid_providers: None,
+            clear_profile_nodes: false,
+            plugin_sha256: Some(manifest_sha256.clone()),
+        };
+        // Each its own: the record moves on with every one.
+        let id = format!("integration-plugin-update:{}:{}:{}", connection.id, way.clock.now(), way.record.revision());
+        let refused = match way.record.hub(id, Command::HubIntegrationSyncCatalog(pill_proto::IntegrationSyncCatalog { entries: vec![entry] })).await {
+            Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => Some(Rejected::conflict(format!("{}'s connection changed meanwhile: check it again, then update", was.id))),
+            Ok(_) => None,
+            Err(refused) => Some(refused),
+        };
+        if let Some(refused) = refused {
+            let id = was.id.clone();
+            // A rollback that cannot be written is said, never in place of
+            // why the update did not go through.
+            if let Err(error) = way.custom_plugins.update(&id, |kept| *kept = was) {
+                eprintln!("pill-hub: {id} was not updated and what it was could not be put back: {error}");
+            }
+            return Err(refused);
+        }
+    }
+    // No server started from the old one is called again: its sessions end
+    // here and on their hosts, each harness opening a new one on its next
+    // call. A hosted server's is planned anew with every message
+    // (`McpHub::forward_remote`).
+    if let Some(mcp) = way.mcp() {
+        for key in profiles.iter().map(|p| p.id.as_str()).chain(connection.iter().map(|c| c.id.as_str())) {
+            mcp.end_stdio_sessions(&read.entry.id, key);
+        }
+    }
+    Ok(pill_proto::Output::IntegrationPluginUpdated { id: read.entry.id, state: CustomPluginState::Ok.as_str().to_owned(), manifest_sha256, changes: changed })
 }
 
 /// Whether `pane` is one an integration's setup sends its owner to: a
@@ -8266,7 +8454,7 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
     // As the routine narrows it, its parameters filled: every check below
     // reads the words that run.
     let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
-    plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch, None)
+    plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch)
 }
 
 /// The machine a hosted (`remote_mcp`) server's triggers run at: this hub,
@@ -8355,6 +8543,7 @@ fn plan_tool_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, tr
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: Some(call),
+            how: spec.how(entry.manifest.retention.as_ref()),
         },
     ))
 }
@@ -8374,7 +8563,7 @@ fn wire_params(spec: &pill_plugin::integration::TriggerSpec) -> std::collections
 /// that machine's words.
 pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, os_of: impl FnOnce(&NodeId) -> Option<&'a str>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
     let (spec, args) = entry.manifest.plan_subscription_trigger(&trigger.trigger_id, &trigger.params, trigger.match_filter.as_ref())?;
-    let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch, Some(&entry.tier_rules()))?;
+    let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch)?;
     // A tool's arguments are no words of a program's: each parameter's value
     // was held to name no such path as it was checked.
     if run.mcp.is_some() {
@@ -8388,10 +8577,8 @@ pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::Integr
 }
 
 /// The run a trigger the manifest let through (`spec`, its words `args`)
-/// makes, held to every check a call's words are. `named`: the commands each
-/// level names, where a call of these words by who asks would be let through
-/// by them.
-fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, named: Option<&IntegrationTierRules>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+/// makes, held to every check a call's words are.
+fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
     if spec.kind == pill_plugin::integration::TriggerKind::McpPoll {
         return plan_tool_run(entry, spec, trigger, used, cursor_epoch);
     }
@@ -8406,16 +8593,19 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
     // check are): held to the levels it offers and the read-only rule, but
     // not to a level's list (`tier_subcommands`), which names what a
     // caller may run. GitLab's read-only list leaves out `api`, which its
-    // pinned read-only polls run (`#20329` Review 1 P2-1).
+    // pinned read-only polls run (`#20329` Review 1 P2-1). One such a list
+    // does name runs at that level, as a call of the same words would.
     let allows = |rules: &IntegrationTierRules| tier_allows_offered(rules, &entry.offered_tiers(), used.access.capability_tier, own_tier, &args);
-    allows(&IntegrationTierRules::default()).or_else(|why| named.map_or(Err(why), allows))?;
+    allows(&IntegrationTierRules::default()).or_else(|_| allows(&entry.tier_rules()))?;
     bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
     // One that sets a parameter goes as its manifest wrote it, for the node
     // to check and fill again; one that sets none goes with those words
-    // already left out, as a trigger always has.
+    // already left out, as a trigger always has. A value within a query or a
+    // JSON argument is always the node's to fill: the cursor put in here as
+    // its placeholder would be filled there as plain text.
     let mut param_specs = std::collections::BTreeMap::new();
-    if !trigger.params.is_empty() {
+    if !trigger.params.is_empty() || spec.fills_structured() {
         run.argv = spec.command_args.clone();
         param_specs = wire_params(spec);
     }
@@ -8453,6 +8643,7 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
             mcp: None,
+            how: spec.how(entry.manifest.retention.as_ref()),
         },
     ))
 }
@@ -8674,8 +8865,7 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
     let asked = |entry: &Entry, own: bool| query.as_deref().is_none_or(|q| asked_for(&known, entry, q) || (own && plugin_says(entry, q)));
     let mut plugins: BTreeMap<String, Value> = way.custom_plugins.rows(false).into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))).filter(|(id, _)| catalog().get(id).is_none()).collect();
     let own: BTreeSet<String> = plugins.keys().cloned().collect();
-    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
-    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).filter(|e| asked(e, false)).cloned().collect();
+    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature))).filter(|e| asked(e, false)).cloned().collect();
     found.extend(plugins.keys().filter_map(|id| known.get(id)).filter(|e| asked(e, true)).cloned());
     let total = found.len();
     let machines = machines_for(node_capabilities(way, &actor).await?, query.is_some().then_some(found.as_slice()));
@@ -8991,7 +9181,15 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
         EXTENSION_PAIR_TOOL => pair_command(way, &owner, &args).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => owner_step::command_by(way, &owner, Some(thread), &name, &args).await,
-        PLUGIN_CHECK_TOOL => plugin_command(way, &owner, PLUGIN_CHECK_COMMAND, &args).await,
+        PLUGIN_CHECK_TOOL => plugin_command(way, &owner, PLUGIN_CHECK_COMMAND, &args).await.map(|mut applied| {
+            // What an update of a plugin it may not use would change, and
+            // whether profiles it may not see stand in its way, is the
+            // owner's to know: he alone may update it.
+            if let pill_proto::Output::IntegrationPluginChecked { update, .. } = &mut applied.output {
+                *update = None;
+            }
+            applied
+        }),
         OWNER_STEP_TOOL if step == "open_privacy_pane" => open_privacy_pane(way, &owner, &args).await,
         PROFILE_TEST_TOOL | OWNER_STEP_TOOL => setup_command(way, &owner, &name, &args).await,
         other => return Err(format!("`{other}` is not an integration setup tool")),
@@ -9133,7 +9331,7 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             // Read now, so the member's ask says what it runs, and pinned to
             // what was read: his yes adds that file or none
             // (`plugin_step`).
-            let read = plugin_read(way, &args).await?;
+            let read = plugin_read(way, &args, None).await?;
             if pinned.is_some_and(|pinned| !pin_matches(&pinned, &read.manifest_json)) {
                 return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
             }
@@ -9253,25 +9451,32 @@ pub(crate) mod tests {
             reason: reason.into(),
             state: Some("open".into()),
         };
-        assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked, true), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
+        let (all, none) = (|_: &str| true, |_: &str| false);
+        assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked, all), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
         assert_eq!(
-            suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked, true),
+            suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked, all),
             Some(open(&["asana", "github"], &["github"], "t")),
             "the ones it named, once each, those connected said so"
         );
-        assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked, true), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
+        assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked, all), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
         let all_in = vec![json!({ "id": "github", "connected": true }), json!({ "id": "slack", "connected": true })];
-        assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in, true), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
-        assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked, true).unwrap()).unwrap()["kind"], "integration_suggest");
-        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[], true), None);
-        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })], true), None);
+        assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in, all), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
+        assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked, all).unwrap()).unwrap()["kind"], "integration_suggest");
+        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[], all), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })], all), None);
         // One held back is never shown, though the agent named it; alone, no
         // card, and never another in its place.
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["microsoft-sentinel", "notion", "dev.pill.vdirsyncer"] }), &ranked, true), Some(open(&["notion"], &[], "t")));
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "quickbooks" }), &ranked, true), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["microsoft-sentinel", "notion", "dev.pill.quickbooks"] }), &ranked, all), Some(open(&["notion"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "quickbooks" }), &ranked, all), None);
         // A staged one is shown where the hub offers it, and nowhere else.
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "flyctl" }), &ranked, true), Some(open(&["flyctl"], &[], "t")));
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "dev.pill.flyctl" }), &ranked, false), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "flyctl" }), &ranked, all), Some(open(&["flyctl"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "dev.pill.flyctl" }), &ranked, none), None);
+        // Each staged one by its own feature, whatever the other's says.
+        let only = |one: &'static str| move |feature: &str| feature == one;
+        let both = json!({ "task": "t", "integrations": ["flyctl", "vdirsyncer"] });
+        assert_eq!(suggestion_entry(&both, &ranked, only(VDIRSYNCER_SIGN_IN)), Some(open(&["vdirsyncer"], &[], "t")));
+        assert_eq!(suggestion_entry(&both, &ranked, only(DEV_CLIS_SIGN_IN)), Some(open(&["flyctl"], &[], "t")));
+        assert_eq!(suggestion_entry(&both, &ranked, none), None);
     }
 
     pub(super) fn bundled() -> Catalog {
@@ -11217,6 +11422,35 @@ pub(crate) mod tests {
         assert!(run.proxied && run.needs_egress_cidrs_feature() && !run.allowed_cidrs.is_empty());
     }
 
+    /// `3A-CLI-2-R1`: a command its manifest names at Read-only runs as a
+    /// trigger at a place given that, whatever the profile's own sign-in may
+    /// do; any other is refused there, and `G4`: a value within a query or a
+    /// JSON argument is left for the machine to fill.
+    #[test]
+    fn a_routines_trigger_runs_at_read_only_where_its_command_is_one_of_those() {
+        let studio: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let mut entry = bundled().get("netlify").expect("netlify").clone();
+        let poll = |args: Value| json!({ "kind": "poll", "id": "x.changed", "name": "X", "command_args": args, "poll_interval_secs": 60, "dedupe_key": "id", "diff_fields": ["state"] });
+        let watch = pill_proto::IntegrationTriggerWatch { integration_id: entry.id.clone(), profile_id: "default".into(), trigger_id: "x.changed".into(), poll_interval_secs: None, debounce_ms: None, coalesce: true, params: BTreeMap::new(), match_filter: None };
+        let mut plan = |trigger: Value, tier: CapabilityTier| {
+            entry.manifest.triggers = vec![serde_json::from_value(trigger).unwrap()];
+            let used = RoutineUse { profile: None, access: EffectiveIntegrationAccess { node_id: Some(studio.clone()), capability_tier: tier, ..access() }, owner_proxy: None };
+            plan_trigger(&entry, &watch, &used, false, "").map(|(_, run)| run)
+        };
+        let listed = poll(json!(["sites:list"]));
+        let run = plan(listed.clone(), CapabilityTier::ReadOnly).unwrap();
+        assert_eq!((run.run.argv, run.how.is_plain()), (v(&["sites:list"]), true));
+        assert!(plan(listed, CapabilityTier::Standard).is_ok());
+        assert!(plan(poll(json!(["sites:create"])), CapabilityTier::ReadOnly).unwrap_err().contains("read-only"));
+        // None of its parameters set, its words go as the manifest wrote them.
+        let mut asks = poll(json!(["api", "listSiteDeploys", "--data", "{json:body}"]));
+        asks["json_args"] = json!({ "body": { "site_id": "x", "since": "{cursor}" } });
+        asks["emit_removed"] = json!(false);
+        let run = plan(asks, CapabilityTier::ReadOnly).unwrap();
+        assert_eq!(run.run.argv, v(&["api", "listSiteDeploys", "--data", "{json:body}"]));
+        assert!(run.needs_trigger_v3_feature() && run.how.quiet_removed && run.how.json_args.contains_key("body"));
+    }
+
     /// `#13499` P2-4: a run names the secrets its way in requires, so the
     /// node refuses it rather than run the program signed in as nobody (or
     /// as the host's own `~/.netrc`); never an optional one, a vault's
@@ -12751,6 +12985,9 @@ pub(crate) mod tests {
         let manifest = &catalog.get("aws").unwrap().manifest;
         assert_eq!(aws["runtime"]["per_machine"], json!(manifest.runtime.per_machine()));
         assert_eq!(aws["runtime"]["proxy_opt_in"], json!(manifest.runtime.proxy_allowed()));
+        let proxmox = catalog_entry(catalog.get("proxmox").unwrap());
+        assert_eq!(proxmox["setup_label"], "Proxmox API token guide");
+        assert!(aws["setup_label"].is_null(), "a page its site says enough of has none");
         let docker = catalog_entry(catalog.get("docker").unwrap());
         assert!(docker["runtime"]["per_machine"].is_boolean() && docker["runtime"]["proxy_opt_in"].is_boolean());
         assert!(aws["install"]["version"].is_string());
@@ -12759,7 +12996,7 @@ pub(crate) mod tests {
         let notion = catalog_entry(catalog.get("notion").unwrap());
         assert!(notion["official_remote_mcp"].as_str().is_some_and(|url| url.starts_with("https://")), "{notion}");
         let keys: Vec<&str> = aws.as_object().unwrap().keys().map(String::as_str).collect();
-        for key in ["id", "manifest_id", "name", "display_name", "summary_line", "category", "subcategory", "aliases", "tags", "about", "instead", "auth", "install", "runtime", "profiles", "triggers", "quick_examples", "official_remote_mcp", "agent_managed_node", "is_builtin", "program", "tier", "license", "upstream_repo", "icon", "setup_url", "setup_note", "setup_steps"] {
+        for key in ["id", "manifest_id", "name", "display_name", "summary_line", "category", "subcategory", "aliases", "tags", "about", "instead", "auth", "install", "runtime", "profiles", "triggers", "quick_examples", "official_remote_mcp", "agent_managed_node", "is_builtin", "program", "tier", "license", "upstream_repo", "icon", "setup_url", "setup_label", "setup_note", "setup_steps"] {
             assert!(keys.contains(&key), "{key}");
         }
         assert_eq!(secret_names(catalog.get("aws").unwrap(), None), [("secret_access_key".to_owned(), "AWS_SECRET_ACCESS_KEY".to_owned()), ("session_token".to_owned(), "AWS_SESSION_TOKEN".to_owned())].into());
@@ -12865,12 +13102,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// The built-ins held back: exactly three, sorted, each one carried
+    /// The built-ins held back: exactly two, sorted, each one carried
     /// (so one connected before still runs), told by its catalog id or its
     /// manifest's in any case, and never one whose name only begins alike.
     #[test]
-    fn the_hidden_built_ins_are_three_shipped_ones_known_by_either_id() {
-        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 3);
+    fn the_hidden_built_ins_are_two_shipped_ones_known_by_either_id() {
+        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 2);
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
         for id in HIDDEN_BUILT_IN_INTEGRATIONS {
@@ -12880,59 +13117,74 @@ pub(crate) mod tests {
                 assert!(is_hidden_built_in(&said), "{said:?}");
             }
         }
-        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "flyctl", "railway", "netlify", "heroku", "dev.pill.planetscale", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.quickbooks", "dev.pill.", ""] {
+        for id in ["cloudflare", "dev.pill.cloudflare", "vdirsyncer", "dev.pill.vdirsyncer", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "flyctl", "railway", "netlify", "heroku", "dev.pill.planetscale", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.quickbooks", "dev.pill.", ""] {
             assert!(!is_hidden_built_in(id), "{id:?}");
         }
         // A review hub offers the ones it names, and no other.
-        assert!(!held_back("dev.pill.quickbooks", "vdirsyncer, QuickBooks") && !held_back("vdirsyncer", "vdirsyncer,quickbooks"));
-        assert!(held_back("microsoft-sentinel", "vdirsyncer,quickbooks") && held_back("quickbooks", "") && held_back("quickbooks", "quick"));
+        assert!(!held_back("dev.pill.quickbooks", "microsoft-sentinel, QuickBooks") && !held_back("microsoft-sentinel", "microsoft-sentinel,quickbooks"));
+        assert!(held_back("microsoft-sentinel", "quickbooks") && held_back("quickbooks", "") && held_back("quickbooks", "quick"));
     }
 
     /// The hub and the app hold back the same built-ins: each here is in the
     /// client's `HIDDEN_CATALOG_IDS`, each staged one in its
-    /// `STAGED_CATALOG_IDS`, and no other.
+    /// `STAGED_BUILT_INS` by the same feature, and no other.
     #[test]
     fn the_hidden_built_ins_are_the_clients() {
         let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app/src/settings/integrations/catalog.ts")).unwrap();
-        for (name, held) in [("HIDDEN_CATALOG_IDS", HIDDEN_BUILT_IN_INTEGRATIONS), ("STAGED_CATALOG_IDS", STAGED_BUILT_IN_INTEGRATIONS)] {
-            let list = source.split_once(&format!("export const {name}")).and_then(|(_, rest)| rest.split_once("].flatMap((id) => [id, `dev.pill.${id}`])")).expect("the client's list, by both ids").0;
-            let client: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
-            assert_eq!(client, held, "{name}");
-        }
+        let quoted = |name: &str, end: &str| -> Vec<String> {
+            let list = source.split_once(&format!("export const {name}")).and_then(|(_, rest)| rest.split_once(end)).expect("the client's list").0;
+            list.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+        };
+        assert_eq!(quoted("HIDDEN_CATALOG_IDS", "].flatMap((id) => [id, `dev.pill.${id}`])"), HIDDEN_BUILT_IN_INTEGRATIONS);
+        let staged: Vec<&str> = STAGED_BUILT_IN_INTEGRATIONS.iter().flat_map(|(id, feature)| [*id, *feature]).collect();
+        assert_eq!(quoted("STAGED_BUILT_INS", "\n];"), staged);
     }
 
-    /// The hosting CLIs signed in through the browser
-    /// (`itm_01MAH8HM8XH85AXPADP0ZCZAZW`): five shipped ones, none of them
-    /// hidden for good, each withheld by either of its ids wherever the hub
-    /// does not offer them and nowhere else; no word of the hub's offers a
-    /// hidden one.
+    /// The staged built-ins: shipped ones, none of them hidden for good, each
+    /// withheld by either of its ids wherever the hub does not offer its own
+    /// feature and nowhere else, whatever it says of another's (the hosting
+    /// CLIs signed in through the browser, `itm_01MAH8HM8XH85AXPADP0ZCZAZW`;
+    /// Calendar & Contacts); no word of the hub's offers a hidden one.
     #[test]
     fn the_staged_built_ins_are_offered_only_where_the_hub_says_so() {
-        assert!(pill_proto::features::PRODUCT_FEATURES.iter().any(|part| part.id == DEV_CLIS_SIGN_IN), "{DEV_CLIS_SIGN_IN} is a part a hub may offer");
-        assert_eq!(STAGED_BUILT_IN_INTEGRATIONS, ["flyctl", "heroku", "netlify", "planetscale", "railway"]);
+        for feature in [DEV_CLIS_SIGN_IN, VDIRSYNCER_SIGN_IN] {
+            assert!(pill_proto::features::PRODUCT_FEATURES.iter().any(|part| part.id == feature), "{feature} is a part a hub may offer");
+        }
+        let by = |feature: &str| -> Vec<&'static str> { STAGED_BUILT_IN_INTEGRATIONS.iter().filter(|(_, own)| *own == feature).map(|(id, _)| *id).collect() };
+        assert_eq!(by(DEV_CLIS_SIGN_IN), ["flyctl", "heroku", "netlify", "planetscale", "railway"]);
+        assert_eq!(by(VDIRSYNCER_SIGN_IN), ["vdirsyncer"]);
+        assert!(STAGED_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0].0 < w[1].0), "sorted, each once: {STAGED_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
-        for id in STAGED_BUILT_IN_INTEGRATIONS {
+        for (id, own) in STAGED_BUILT_IN_INTEGRATIONS {
             let entry = embedded.get(id).unwrap_or_else(|| panic!("{id} is carried"));
             assert!(!is_hidden_built_in(id), "{id}");
             for said in [id.to_string(), entry.manifest.id.clone(), id.to_uppercase(), format!(" DEV.PILL.{id} ")] {
-                assert!(is_withheld_built_in(&said, false) && !is_withheld_built_in(&said, true), "{said:?}");
+                assert!(is_withheld_built_in(&said, |_| false) && !is_withheld_built_in(&said, |_| true), "{said:?}");
+                assert!(!is_withheld_built_in(&said, |feature| feature == *own), "{said:?}: its own feature alone offers it");
+                assert!(is_withheld_built_in(&said, |feature| feature != *own), "{said:?}: every other one does not");
             }
         }
-        for id in ["github", "vercel", "fly", "com.example.heroku", "railway-api", "dev.pill.", ""] {
-            assert!(!is_withheld_built_in(id, false), "{id:?}");
+        for id in ["github", "vercel", "fly", "com.example.heroku", "railway-api", "com.example.vdirsyncer", "dev.pill.", ""] {
+            assert!(!is_withheld_built_in(id, |_| false), "{id:?}");
         }
-        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| is_withheld_built_in(id, true) && is_withheld_built_in(id, false)));
+        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| is_withheld_built_in(id, |_| true) && is_withheld_built_in(id, |_| false)));
         // A catalog alone, with no hub's word on them: withheld.
-        assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|id| embedded.withholds(id)) && !embedded.withholds("github"));
+        assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|(id, _)| embedded.withholds(id)) && !embedded.withholds("github"));
     }
 
     /// The catalog a hub's agents are told of (`Tools::agents_catalog`)
-    /// offers the staged built-ins by their own feature and no other: on a
-    /// hub that says it alone, and not on one that says every other.
+    /// offers each staged built-in by its own feature and no other: on a hub
+    /// that says it alone, and not on one that says every other.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_agents_catalog_offers_the_staged_built_ins_by_their_own_feature() {
         use std::sync::Arc;
-        for (name, told, offered) in [("alone", "none,integration_dev_clis_native_login", true), ("others", "all,-integration_dev_clis_native_login", false)] {
+        let hubs: [(&str, &str, &[&str]); 4] = [
+            ("clis", "none,integration_dev_clis_native_login", &[DEV_CLIS_SIGN_IN]),
+            ("calendars", "none,integration_vdirsyncer", &[VDIRSYNCER_SIGN_IN]),
+            ("others", "all,-integration_dev_clis_native_login,-integration_vdirsyncer", &[]),
+            ("every", "all", &[DEV_CLIS_SIGN_IN, VDIRSYNCER_SIGN_IN]),
+        ];
+        for (name, told, offered) in hubs {
             let dir = std::env::temp_dir().join(format!("pill-hub-integrations-agents-catalog-{name}-{}-{}", std::process::id(), crate::now_ms()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -12942,10 +13194,9 @@ pub(crate) mod tests {
             crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
             let hub = crate::Hub::start(config, clock).await.unwrap();
             let agents = hub.tools.agents_catalog();
-            assert_eq!(agents.dev_clis, offered, "{name}");
-            for id in STAGED_BUILT_IN_INTEGRATIONS {
+            for (id, feature) in STAGED_BUILT_IN_INTEGRATIONS {
                 assert!(agents.catalog().get(id).is_some(), "{name}: {id} is carried");
-                assert_eq!(agents.withholds(id), !offered, "{name}: {id}");
+                assert_eq!(agents.withholds(id), !offered.contains(feature), "{name}: {id}");
             }
             assert!(!agents.withholds("github"), "{name}");
             hub.stop().await;
@@ -12957,12 +13208,56 @@ pub(crate) mod tests {
     /// never for a hidden one, nor a staged one where the hub withholds it.
     #[test]
     fn one_not_connected_is_suggested_only_where_it_is_offered() {
-        let suggested = |id, dev_clis| not_connected(id, dev_clis).contains("`integration_suggest`");
-        for id in STAGED_BUILT_IN_INTEGRATIONS {
-            assert!(!suggested(id, false) && suggested(id, true), "{id}");
+        let suggested = |id: &str, offered: &[&str]| not_connected(id, is_withheld_built_in(id, |feature| offered.contains(&feature))).contains("`integration_suggest`");
+        let all = [DEV_CLIS_SIGN_IN, VDIRSYNCER_SIGN_IN];
+        for (id, feature) in STAGED_BUILT_IN_INTEGRATIONS {
+            let others: Vec<&str> = all.into_iter().filter(|one| one != feature).collect();
+            assert!(!suggested(id, &[]) && !suggested(id, &others) && suggested(id, &[feature]) && suggested(id, &all), "{id}");
         }
-        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| !suggested(id, true) && !suggested(id, false)));
-        assert!(suggested("github", true) && suggested("github", false));
+        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| !suggested(id, &all) && !suggested(id, &[])));
+        assert!(suggested("github", &all) && suggested("github", &[]));
+    }
+
+    /// The setup sheet and the hub agree on which values name a profile's
+    /// account: the client's roster (its generator's own reading of each
+    /// manifest) and [`account_fields_by_way`], which
+    /// [`seeded_profile_update_ok`] refuses by, say the same for every
+    /// built-in; and the catalog read gives the hub's.
+    #[test]
+    fn the_rosters_account_fields_are_the_hubs() {
+        let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app/src/settings/integrations/roster.gen.ts")).unwrap();
+        let roster: BTreeMap<String, Value> = source
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix(',').filter(|line| line.starts_with("{\"id\":")))
+            .map(|line| serde_json::from_str::<Value>(line).expect("one manifest to a line"))
+            .map(|manifest| (manifest["folder"].as_str().unwrap().to_owned(), manifest["profiles"]["account_fields"].clone()))
+            .collect();
+        let catalog = bundled();
+        assert_eq!(roster.keys().cloned().collect::<Vec<_>>(), catalog.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(), "every built-in, and no other");
+        let mut some = 0;
+        for entry in catalog.iter() {
+            let hub = account_fields_by_way(&entry.manifest);
+            let hub = if hub.is_empty() { Value::Null } else { json!(hub) };
+            assert_eq!(roster[&entry.id], hub, "{}", entry.id);
+            assert_eq!(catalog_entry(entry)["profiles"]["account_fields"], hub, "{}: as the catalog read gives it", entry.id);
+            some += usize::from(!hub.is_null());
+        }
+        // Email, and Calendar & Contacts.
+        assert!(some >= 2, "read at all: {some}");
+        assert_eq!(roster["vdirsyncer"]["custom"], json!(["caldav_url", "carddav_url", "username"]));
+    }
+
+    /// A plugin of the owner's own that seeds its folder is told the same
+    /// way: the client's roster knows nothing of it.
+    #[test]
+    fn a_plugin_of_ones_own_is_given_its_account_fields() {
+        let mut raw = bundled().get("vdirsyncer").unwrap().raw.read();
+        raw["id"] = json!("com.example.calendars");
+        let mut entry = bundled().get("vdirsyncer").unwrap().clone();
+        (entry.manifest, entry.raw, entry.package_dir) = (IntegrationManifest::from_value(raw.clone()).unwrap(), raw.into(), Some("/home/me/calendars".into()));
+        assert_eq!(catalog_entry(&entry)["profiles"]["account_fields"]["nextcloud"], json!(["server", "username"]));
+        // One with no seeded file says none.
+        assert!(catalog_entry(bundled().get("github").unwrap())["profiles"].get("account_fields").is_none());
     }
 
     /// `PILL_HUB_PLUGINS` names the folder read when it holds
@@ -14342,6 +14637,90 @@ pub(crate) mod tests {
         assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy reads one profile's secrets into another's, so it is held to
+    /// both ([`crate::files::Files::integration_for_profile_copy`]): what a
+    /// removed one left under either slug is wiped before it goes; one planned
+    /// for a removed profile never goes, though another has its slug by then;
+    /// nor one whose other profile goes as the first is being wiped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_copy_is_held_to_the_profile_it_reads_and_the_one_it_writes() {
+        const SOON: Duration = Duration::from_millis(300);
+        const LONG: Duration = Duration::from_secs(20);
+        const SAVED: &str = "GH_COPY";
+        for gone in ["work", "home"] {
+            let (dir, hub, actor, node, work) = wiped_hub(&format!("copy-{gone}")).await;
+            let mut sent = wiped_machine(&hub, &node);
+            let files = hub.way.files().unwrap().clone();
+            let says = [pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE, pill_proto::integrations_exec::INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_PROFILE_SECRET_COPY_FEATURE];
+            files.note_features(&node, &says.map(str::to_owned), false);
+            let (hub_, actor_) = (&hub, &actor);
+            let add = |id: &'static str, slug: &'static str| async move {
+                send_wiped(hub_, actor_, id, json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": slug, "slug": slug, "capability_tier": "standard" } })).await;
+                hub_.record.read(move |store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.slug == slug).unwrap()
+            };
+            let home = add("add-home", "home").await;
+            let op = IntegrationOp::ProfileSecretCopy { from_integration: "github".into(), from_profile: "work".into(), to_integration: "github".into(), to_profile: "home".into(), map: [(SAVED.to_owned(), "GH_TOKEN".to_owned())].into() };
+            let saved = IntegrationResult::SecretsSaved { saved: vec![SAVED.into()] };
+            let copy = |from: &IntegrationProfileRow, to: &IntegrationProfileRow| {
+                let (files, node, op, from, to) = (files.clone(), node.clone(), op.clone(), from.id.clone(), to.id.clone());
+                tokio::spawn(async move { files.integration_for_profile_copy(&node, &from, &to, op, LONG).await })
+            };
+            let wipe = |slug: &str| IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: slug.into() };
+
+            // Both there: it goes at once.
+            let first = copy(&work, &home);
+            let order = wiped_order(&mut sent, LONG).await.expect("the copy");
+            assert_eq!(order.op, op);
+            wiped_answer(&hub, &node, order.id, saved.clone());
+            assert_eq!(first.await.unwrap(), Ok(saved.clone()));
+
+            // One removed and not wiped yet, and another added under its slug.
+            let old = if gone == "work" { &work } else { &home };
+            let key: crate::files::ProfileOnNode = (node.clone(), "github".into(), gone.into());
+            let turn = files.wipe_turn(&key).await;
+            send_wiped(&hub, &actor, "remove", json!({ "name": "integration.profile_remove", "args": { "profile": old.id } })).await;
+            files.mark_unwiped(&key);
+            let again = add("add-again", gone).await;
+            assert!(again.id != old.id);
+            let late = copy(&work, &home);
+            let (from, to) = if gone == "work" { (&again, &home) } else { (&work, &again) };
+            let fresh = copy(from, to);
+            assert!(wiped_order(&mut sent, SOON).await.is_none() && !late.is_finished() && !fresh.is_finished(), "{gone}: never beside the wipe's turn");
+            drop(turn);
+            let order = wiped_order(&mut sent, LONG).await.expect("the wipe");
+            assert_eq!(order.op, wipe(gone), "{gone}: first");
+            assert!(wiped_order(&mut sent, SOON).await.is_none(), "{gone}: never ahead of it");
+            wiped_answer(&hub, &node, order.id, WIPED);
+            let order = wiped_order(&mut sent, LONG).await.expect("the new one's copy");
+            assert_eq!(order.op, op);
+            wiped_answer(&hub, &node, order.id, saved.clone());
+            assert_eq!(fresh.await.unwrap(), Ok(saved.clone()));
+            let why = late.await.unwrap().expect_err("planned for the removed one");
+            assert!(why.contains("was removed"), "{gone}: {why}");
+            // Nor once nothing is pending there.
+            assert!(!files.wipes_pending_of(&node, "github"));
+            assert!(copy(&work, &home).await.unwrap().is_err_and(|why| why.contains("was removed")), "{gone}");
+            assert!(wiped_order(&mut sent, SOON).await.is_none(), "{gone}: neither was sent");
+
+            // The other one removed as this one's slug is being wiped.
+            drop({
+                let turn = files.wipe_turn(&key).await;
+                files.mark_unwiped(&key);
+                turn
+            });
+            let waiting = copy(from, to);
+            let order = wiped_order(&mut sent, LONG).await.expect("the wipe again");
+            assert_eq!(order.op, wipe(gone));
+            let other = if gone == "work" { &home } else { &work };
+            send_wiped(&hub, &actor, "remove-other", json!({ "name": "integration.profile_remove", "args": { "profile": other.id } })).await;
+            wiped_answer(&hub, &node, order.id, WIPED);
+            assert!(waiting.await.unwrap().is_err_and(|why| why.contains("was removed")), "{gone}");
+            assert!(wiped_order(&mut sent, SOON).await.is_none(), "{gone}: not sent");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// An order running as its profile is removed holds up no wipe, which is

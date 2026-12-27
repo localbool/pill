@@ -41,7 +41,8 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 
-use pill_proto::wire::{ATTACHMENT_PIECE_MOST, AttachmentPiece, NativeAttachment, NodeFrame, PREVIEW_VARIANT, ReadAttachment, StagedAttachment, TurnMessage};
+use pill_proto::wire::{ATTACHMENT_PIECE_MOST, AttachmentPiece, NativeAttachment, NodeFrame, PREVIEW_VARIANT, PreviewMade, ReadAttachment, StagedAttachment, TurnMessage};
+use pill_files::ingest::Cancel;
 use pill_proto::{AttachmentClass, AttachmentMeta, ThreadId};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -341,8 +342,10 @@ impl std::error::Error for StagingStopped {}
 /// What copying a message's files came to.
 #[derive(Debug)]
 pub enum Staged {
-    /// Each file, copied (its path here) or not (why).
-    Done(Vec<Result<PathBuf, String>>),
+    /// Each file, copied (its path here) or not (why); and what was given
+    /// natively of each the hub let this machine make a smaller copy of
+    /// ([`StagedAttachment::native_preview_max_bytes`]).
+    Done(Vec<Result<PathBuf, String>>, Vec<PreviewMade>),
     /// The thread was stopped while they were copied: the turn never begins.
     Stopped,
 }
@@ -353,8 +356,8 @@ pub fn staged_root(data: &Path, thread: &ThreadId) -> PathBuf {
 }
 
 /// A preview made on this machine of a copy, within the time given (what
-/// is left of the message's): its path and size.
-pub type MakePreview = fn(&AttachmentMeta, &Path, Duration) -> Option<(PathBuf, u64)>;
+/// is left of the message's) and ended once cancelled: its path and size.
+pub type MakePreview = fn(&AttachmentMeta, &Path, Duration, &Cancel) -> Option<(PathBuf, u64)>;
 
 /// What a conversion here leaves of the message's time
 /// ([`STAGE_WITHIN`]): it ends before the copying's deadline, so its own
@@ -385,6 +388,7 @@ where
     let by = tokio::time::Instant::now() + within;
     let staged = std::mem::take(&mut message.staged);
     let mut came_to = Vec::with_capacity(staged.len());
+    let mut told = Vec::new();
     // Once the hub stops answering, or the time is up, only copies here
     // already are used: nothing more is asked of it.
     let mut given_up: Option<String> = None;
@@ -422,6 +426,8 @@ where
             _ = tokio::time::sleep_until(by), if given_up.is_none() => Err(Failed { why: format!("copying its files took longer than {} s", within.as_secs()), hub_gone: true }),
             _ = stopped.wait() => return Staged::Stopped,
         };
+        // What a copy made here takes of what the hub kept for it.
+        let mut given = 0;
         match copied {
             Ok((local, preview)) => {
                 // The file itself named by its copy here; one left on the
@@ -474,6 +480,7 @@ where
                         let shown_too = if native && mime != "image/jpeg" { ", made here and shown inline" } else { "" };
                         note_in(message, &local_text, &format!(" ({}{shown_too}: {path})", preview_label(Some(mime))));
                         if native {
+                            given = size;
                             message.attachments.push(NativeAttachment { path: path.clone(), mime: mime.into() });
                         }
                     }
@@ -501,9 +508,12 @@ where
                 came_to.push(Err(why));
             }
         }
+        if att.native_preview_max_bytes.is_some() {
+            told.push(PreviewMade { attachment: att.id.clone(), size: given });
+        }
     }
     message.staged = staged;
-    Staged::Done(came_to)
+    Staged::Done(came_to, told)
 }
 
 /// Why a file was not copied, and whether the hub stopped answering (so
@@ -657,12 +667,16 @@ where
     }
     let (dir, local) = (dir.to_owned(), local.to_owned());
     let (id, sha256, size, mime, name) = (att.id.clone(), att.sha256.clone(), att.size, att.mime.clone(), att.name.clone());
+    // Stopped, or out of time, as it is made: ended with the turn's wait
+    // for it, never left running to put its copy in later.
+    let cancel = Cancel::default();
+    let _ends = cancel.on_drop();
     let made = tokio::task::spawn_blocking(move || {
         // Its size read from the copy, so one too large is never converted
         // and a small one never enlarged.
         let dims = if media { None } else { pill_files::ingest::image_dims_of_file(&local, &mime) };
         let meta = AttachmentMeta { pages: None, encrypted: false, id, sha256, size, mime, declared_mime: None, name, class, dims, runs_at: None, path: local.display().to_string(), derivatives: Vec::new() };
-        make_preview(&meta, &dir, within)
+        make_preview(&meta, &dir, within, &cancel)
     });
     match made.await {
         Ok(Some((path, size))) => Preview::Made { path, size },
@@ -1435,7 +1449,7 @@ mod tests {
         Fut: Future<Output = Result<AttachmentPiece, String>>,
     {
         match stage_message(message, thread, root, fetch, &mut Stopped::never()).await {
-            Staged::Done(came) => came,
+            Staged::Done(came, _) => came,
             Staged::Stopped => panic!("never stopped"),
         }
     }
@@ -1847,7 +1861,7 @@ mod tests {
         let mut message = turn(&files, &[]);
         let began = std::time::Instant::now();
         let came = stage_message_with(&mut message, &thread, &root, silent(waiting.clone(), Duration::from_secs(20)), &mut Stopped::never(), Duration::from_millis(200), pill_files::ingest::preview_into_within).await;
-        let Staged::Done(came) = came else { panic!("not stopped") };
+        let Staged::Done(came, _) = came else { panic!("not stopped") };
         assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
         assert!(came[0].as_ref().unwrap_err().contains("took longer than"), "{came:?}");
         assert!(came[1].as_ref().unwrap_err().starts_with("not copied, as copying its files took longer"), "{came:?}");
@@ -1857,7 +1871,7 @@ mod tests {
     }
 
     /// A converter's preview, as `preview_into` would make one.
-    fn fake_preview(meta: &AttachmentMeta, dir: &Path, _: Duration) -> Option<(PathBuf, u64)> {
+    fn fake_preview(meta: &AttachmentMeta, dir: &Path, _: Duration, _: &Cancel) -> Option<(PathBuf, u64)> {
         let path = dir.join("IMG_0454-preview.jpg");
         std::fs::write(&path, vec![0xFF; 100]).ok()?;
         assert!(meta.path.ends_with("IMG_0454.heic"), "made of the copy: {}", meta.path);
@@ -1877,7 +1891,10 @@ mod tests {
             heic.native_preview_max_bytes = most;
             let mut message = turn(std::slice::from_ref(&heic), &[]);
             let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), STAGE_WITHIN, fake_preview).await;
-            let Staged::Done(came) = came else { panic!("not stopped") };
+            let Staged::Done(came, told) = came else { panic!("not stopped") };
+            // What it took of what the hub kept for it: its bytes, or none.
+            let said = most.map(|_| PreviewMade { attachment: heic.id.clone(), size: if native { 100 } else { 0 } });
+            assert_eq!(told, Vec::from_iter(said), "{most:?}");
             let preview = came[0].as_ref().unwrap().with_file_name("IMG_0454-preview.jpg");
             assert!(message.text.contains(&format!("(JPEG preview: {})", preview.display())), "{}", message.text);
             assert_eq!(message.attachments.iter().any(|n| n.path == preview.display().to_string() && n.mime == "image/jpeg"), native, "{most:?}: {:?}", message.attachments);
@@ -1974,7 +1991,7 @@ mod tests {
     }
 
     /// A smaller copy of a recording, as `preview_into` would make one.
-    fn fake_media_copy(meta: &AttachmentMeta, dir: &Path, within: Duration) -> Option<(PathBuf, u64)> {
+    fn fake_media_copy(meta: &AttachmentMeta, dir: &Path, within: Duration, _: &Cancel) -> Option<(PathBuf, u64)> {
         assert!(within <= STAGE_WITHIN && within > Duration::from_secs(60), "what is left of the message's time: {within:?}");
         assert_eq!(meta.class, AttachmentClass::Audio, "made of a recording");
         let path = dir.join("PTT-preview.mp3");
@@ -1984,7 +2001,7 @@ mod tests {
 
     /// A recording made here of a clip with no picture, as `preview_into`
     /// would make one of a voice note in a WebM.
-    fn fake_recording_of_a_clip(meta: &AttachmentMeta, dir: &Path, _: Duration) -> Option<(PathBuf, u64)> {
+    fn fake_recording_of_a_clip(meta: &AttachmentMeta, dir: &Path, _: Duration, _: &Cancel) -> Option<(PathBuf, u64)> {
         assert_eq!(meta.class, AttachmentClass::Video, "made of a clip");
         let path = dir.join("note-preview.mp3");
         std::fs::write(&path, b"ID3 its sound").ok()?;
@@ -2007,7 +2024,8 @@ mod tests {
         note.native_preview_max_bytes = Some(9 << 20);
         let mut message = turn(std::slice::from_ref(&note), &[]);
         let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), STAGE_WITHIN, fake_recording_of_a_clip).await;
-        let Staged::Done(came) = came else { panic!("not stopped") };
+        let Staged::Done(came, told) = came else { panic!("not stopped") };
+        assert_eq!(told, [PreviewMade { attachment: note.id.clone(), size: 0 }], "made, and never given natively");
         let made = came[0].as_ref().unwrap().with_file_name("note-preview.mp3");
         assert!(message.attachments.is_empty(), "{:?}", message.attachments);
         assert!(message.text.contains(&format!("(smaller MP3 copy: {})", made.display())), "{}", message.text);
@@ -2030,18 +2048,63 @@ mod tests {
         voice.native_preview_max_bytes = Some(9 << 20);
         let mut message = turn(std::slice::from_ref(&voice), &[]);
         let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), STAGE_WITHIN, fake_media_copy).await;
-        let Staged::Done(came) = came else { panic!("not stopped") };
+        let Staged::Done(came, told) = came else { panic!("not stopped") };
+        assert_eq!(told, [PreviewMade { attachment: voice.id.clone(), size: 18 }]);
         let made = came[0].as_ref().unwrap().with_file_name("PTT-preview.mp3");
         assert!(message.text.contains(&format!("(smaller MP3 copy, made here and shown inline: {})", made.display())), "{}", message.text);
         assert_eq!(message.attachments, vec![NativeAttachment { path: made.display().to_string(), mime: "audio/mpeg".into() }]);
 
+        // One that cannot be copied here has none made: that is said too.
+        let mut lost = staged("PTT-2.ogg", "audio/ogg", b"OggS never kept");
+        lost.native_preview_max_bytes = Some(9 << 20);
+        let mut message = turn(std::slice::from_ref(&lost), &[]);
+        let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), STAGE_WITHIN, fake_media_copy).await;
+        let Staged::Done(came, told) = came else { panic!("not stopped") };
+        assert!(came[0].is_err(), "{came:?}");
+        assert_eq!(told, [PreviewMade { attachment: lost.id.clone(), size: 0 }]);
+
         // The hub did not say the model takes one: none made.
         voice.native_preview_max_bytes = None;
         let mut message = turn(std::slice::from_ref(&voice), &[]);
-        let never = |_: &AttachmentMeta, _: &Path, _: Duration| -> Option<(PathBuf, u64)> { panic!("never made") };
+        let never = |_: &AttachmentMeta, _: &Path, _: Duration, _: &Cancel| -> Option<(PathBuf, u64)> { panic!("never made") };
         let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), STAGE_WITHIN, never).await;
-        assert!(matches!(came, Staged::Done(ref c) if c[0].is_ok()), "{came:?}");
+        assert!(matches!(came, Staged::Done(ref c, ref told) if c[0].is_ok() && told.is_empty()), "{came:?}");
         assert!(message.attachments.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy still being made as the time for the message's files is up is
+    /// ended with it: never left to be put beside a turn that began.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_being_made_is_cancelled_as_its_time_is_up() {
+        static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn until_cancelled(_: &AttachmentMeta, _: &Path, _: Duration, cancel: &Cancel) -> Option<(PathBuf, u64)> {
+            let began = std::time::Instant::now();
+            while !cancel.cancelled() {
+                assert!(began.elapsed() < Duration::from_secs(20), "never cancelled");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ENDED.store(true, Ordering::SeqCst);
+            None
+        }
+        let dir = scratch("cancelled");
+        let thread: ThreadId = IdGen::new().id(3);
+        let root = staged_root(&dir, &thread);
+        let kept = Kept::default();
+        let bytes = b"OggS a voice note".to_vec();
+        let mut voice = staged("PTT.ogg", "audio/ogg", &bytes);
+        kept.keep(&voice.id, None, &bytes);
+        voice.native_preview_max_bytes = Some(9 << 20);
+        let mut message = turn(std::slice::from_ref(&voice), &[]);
+        let came = stage_message_with(&mut message, &thread, &root, kept.fetch(), &mut Stopped::never(), Duration::from_millis(500), until_cancelled).await;
+        let Staged::Done(came, told) = came else { panic!("not stopped") };
+        assert!(came[0].as_ref().unwrap_err().contains("took longer than"), "{came:?}");
+        assert_eq!(told, [PreviewMade { attachment: voice.id.clone(), size: 0 }]);
+        let began = std::time::Instant::now();
+        while !ENDED.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "left running");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

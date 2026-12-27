@@ -3750,6 +3750,8 @@ mod held_aside_tests {
             "integration.local_signin_detect",
             "integration.profile_local_signin_adopt",
             "integration.profile_local_signin_cancel",
+            // A connected profile's secrets copied to a new one, on one click.
+            "integration.profile_import",
         ] {
             assert!(held_aside(name), "{name}");
             assert!(UNRECORDED_SETUP.contains(&name), "{name}: a task of its own");
@@ -3760,7 +3762,7 @@ mod held_aside_tests {
         // The owner's own plugins: held aside, in the order the screen sent
         // them (a check before its add), and nothing secret in them, so a
         // repeat of the same id is answered as before.
-        for name in ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove"] {
+        for name in ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove", "integration.plugin_update"] {
             assert!(held_aside(name), "{name}");
             assert!(!UNRECORDED_SETUP.contains(&name), "{name}: on the held lane, never a task of its own");
             let added = pill_proto::Output::IntegrationPluginAdded { id: "com.example.weatherdesk".into(), state: "test".into() };

@@ -24,7 +24,9 @@ import { sidebarOff } from "./SidebarResize";
 import { swipePeeking } from "./swipePeek";
 import { FAILED_WORD, chromeSessions, chromeSummary, pendingWord, popRows } from "../thread/liveSession";
 import type { SessionRow } from "../thread/liveSession";
-import { stopAll, stopSession, useClock, useLiveSessions, usePending } from "../thread/LiveSessionPreview";
+import { stopAll, stopSession, useClock, useLiveSessions, usePending } from "../thread/sessionStore";
+// The preview's sheet, which no longer comes with the store: here, where it always stood in the order of the sheets.
+import "../thread/cua-preview.css";
 import "./session-chrome-pill.css";
 
 /** Where the one pill stands: the sidebar's foot, the phone's drawer, under a phone's thread head, or a screen's header. */

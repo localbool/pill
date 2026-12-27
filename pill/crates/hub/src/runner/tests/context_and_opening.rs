@@ -2985,10 +2985,10 @@ fn the_opening_lists_the_cli_integrations_a_thread_may_run() {
 /// listed as any other.
 #[test]
 fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
-    use crate::integrations::{has_usable_cli, usable_clis, AgentsCatalog, STAGED_BUILT_IN_INTEGRATIONS};
+    use crate::integrations::{has_usable_cli, usable_clis, AgentsCatalog, DEV_CLIS_SIGN_IN, STAGED_BUILT_IN_INTEGRATIONS, VDIRSYNCER_SIGN_IN};
     let (mut w, studio, _laptop) = sandbox_world();
     let project = w.project.clone();
-    for id in STAGED_BUILT_IN_INTEGRATIONS {
+    for (id, _) in STAGED_BUILT_IN_INTEGRATIONS {
         connect_cli(&mut w, id, Some(&studio));
         give_cli(&mut w, Some(&project), id, Some("standard"), &[], None);
     }
@@ -2996,14 +2996,17 @@ fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
     row.node = Some(studio);
     let tools = Exposed::held(catalog(), &caller_of_row(&w.store, &row).unwrap());
     assert!(!has_usable_cli(&w.store, &row, crate::integrations::catalog(), w.now).unwrap(), "a catalog alone");
-    for dev_clis in [false, true] {
-        let plugins = AgentsCatalog { known: crate::custom_plugins::Known::BuiltIn, dev_clis };
+    // Each by its own feature, whatever is said of the other's.
+    let all: &[&str] = &[DEV_CLIS_SIGN_IN, VDIRSYNCER_SIGN_IN];
+    for offered in [&all[..0], &all[..1], &all[1..], all] {
+        let plugins = AgentsCatalog::new(crate::custom_plugins::Known::BuiltIn, |feature| offered.contains(&feature));
         let mut ids: Vec<String> = usable_clis(&w.store, &row, &plugins, w.now).unwrap().into_iter().map(|cli| cli.id).collect();
         ids.sort();
-        assert_eq!(ids, if dev_clis { STAGED_BUILT_IN_INTEGRATIONS.to_vec() } else { Vec::new() });
-        assert_eq!(has_usable_cli(&w.store, &row, &plugins, w.now).unwrap(), dev_clis);
+        let wanted: Vec<&str> = STAGED_BUILT_IN_INTEGRATIONS.iter().filter(|(_, feature)| offered.contains(feature)).map(|(id, _)| *id).collect();
+        assert_eq!(ids, wanted, "{offered:?}");
+        assert_eq!(has_usable_cli(&w.store, &row, &plugins, w.now).unwrap(), !offered.is_empty(), "{offered:?}");
         let rules = opening_held(&w.store, &row, None, w.now, &tools, &plugins, false).unwrap().rules;
-        assert_eq!(rules.iter().any(|rule| rule.contains("Connected CLI integrations")), dev_clis, "{rules:?}");
+        assert_eq!(rules.iter().any(|rule| rule.contains("Connected CLI integrations")), !offered.is_empty(), "{offered:?}: {rules:?}");
     }
 }
 
@@ -3242,6 +3245,40 @@ fn work_left_in_a_sandbox_never_says_what_the_next_turn_may_run() {
             assert_eq!(read(&w, &row(&w, ThreadState::Running, false, holds_work)), in_box, "a turn placed in the sandbox stays there");
         }
     }
+}
+
+/// A thread's subscriptions are held to the turn that runs, once placed, and
+/// between turns to where its next one runs (`itm_01MASXFBS1JGNK8KA2775M10T2`):
+/// an idle thread in a cloud sandbox still listens, while a turn placed where
+/// the record knows of nothing is given nothing by its target.
+#[test]
+fn a_subscription_is_held_to_the_turn_that_runs_else_to_where_the_next_one_will() {
+    use crate::integrations::subscriptions::listens_from;
+    use pill_proto::targets::ExecTarget;
+    use pill_proto::EffectiveRuntime;
+    let (w, studio, _laptop) = sandbox_world();
+    let read = |row: &Thread| listens_from(&w.store, row).unwrap();
+    let placed = Thread { target: Some(ExecTarget::SandboxAuto), state: ThreadState::Running, turn_unsaid: false, ..placed_in_cloud(&w, &w.row(&w.task)) };
+    let in_box = Some(EffectiveRuntime::Sandbox { provider: placed.turn_sandbox_provider.clone().unwrap() });
+    assert_eq!(read(&placed), in_box, "its turn runs there");
+
+    let idle = Thread { state: ThreadState::Warm, turn: None, turn_in_sandbox: false, turn_sandbox_provider: None, ..placed.clone() };
+    assert_eq!(crate::access_policy::runtime_of(&w.store, &idle).unwrap(), None, "the premise: between turns it runs nowhere");
+    assert_eq!(read(&idle), in_box, "it waits for the turn that runs there");
+    let wanted = Thread { state: ThreadState::Running, turn_unsaid: true, ..idle.clone() };
+    assert_eq!(read(&wanted), in_box, "its next turn let in, not placed yet");
+
+    // Moved to a machine since: the turn placed in the sandbox is held to the
+    // sandbox to its end, the next to that machine.
+    let to_studio = Some(ExecTarget::Node { node: studio.clone() });
+    assert_eq!(read(&Thread { target: to_studio.clone(), ..placed.clone() }), in_box);
+    assert_eq!(read(&Thread { target: to_studio.clone(), ..idle.clone() }), Some(EffectiveRuntime::Node { node: studio }));
+
+    // A turn the hub said runs on no machine, where its target allows no
+    // sandbox: not known, never the machine it is set to.
+    let turn: pill_proto::TurnId = "trn_01JD0000000000000000000001".parse().unwrap();
+    let off = Thread { target: to_studio, turn: Some(turn.clone()), turn_off_machines: Some(turn), turn_in_sandbox: false, turn_sandbox_provider: None, ..placed };
+    assert_eq!(read(&off), None);
 }
 
 /// A CLI registered as a connection beside one of the catalog's, in one

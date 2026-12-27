@@ -14,7 +14,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openApp } from "./browser.mjs";
+import { APP_UP, openApp } from "./browser.mjs";
 import { J, askOf, cmd, madeId, rows, sleep, waitFor } from "./asks-interactive-world.mjs";
 
 // Software WebGL is WebGL here, the page's contexts are kept so a test can take them away, and nothing measures them.
@@ -54,7 +54,8 @@ async function opened(t, { less = false, also = "", width = 1440, height = 900 }
   if (less) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await app.send("Page.reload");
   await sleep(500);
-  await app.until(`typeof __pill !== "undefined" && !!document.querySelector(".col") && document.documentElement.hasAttribute("data-capsule")`, 30_000);
+  // Whole, as `openApp` has it: New project's hook comes with its own part.
+  await app.until(`${APP_UP} && document.documentElement.hasAttribute("data-capsule")`, 30_000);
   return app;
 }
 const page = (ask) => `document.querySelector(${J(`.main.akv[data-ask="${ask}"]`)})`;

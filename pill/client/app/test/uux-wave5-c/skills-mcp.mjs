@@ -22,8 +22,8 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
-async function loadTsx(rel, real = {}) {
-  const js = ts.transpileModule(source(`${rel}.tsx`), {
+async function loadTsx(rel, real = {}, ext = "tsx") {
+  const js = ts.transpileModule(source(`${rel}.${ext}`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__u5c_${Math.random().toString(36).slice(2)}`;
@@ -291,12 +291,12 @@ test("P1-2: a file in a skill's subfolder is one part of the address, so Back fr
 test("Micro-round: no root in U5-C's settings files is owned by the computation that makes it (source sweep)", () => {
   const files = ["Places", "Integrations", "Git", "Sandboxes", "Updates", "Skills", "areaPage", "PlaceTargetPicker"];
   let seen = 0;
-  for (const f of files) {
-    const text = source(`settings/${f}.tsx`);
+  for (const f of [...files.map((f) => `${f}.tsx`), "shared.ts"]) {
+    const text = source(`settings/${f}`);
     // Every call of createRoot (never the word in an import or a comment): each inside runWithOwner(null, ...).
     for (const m of text.matchAll(/(^|[^\w.])createRoot\(/gm)) {
       const before = text.slice(Math.max(0, m.index - 40), m.index + m[0].length);
-      assert.match(before, /runWithOwner\(null, \(\) => createRoot\($/, `${f}.tsx: a bare createRoot near "${before.trim()}"`);
+      assert.match(before, /runWithOwner\(null, \(\) => createRoot\($/, `${f}: a bare createRoot near "${before.trim()}"`);
       seen++;
     }
   }
@@ -307,7 +307,7 @@ test("Micro-round: no root in U5-C's settings files is owned by the computation 
 
 test("Micro-round: a skill added after the first title read is found, though that computation ran again (browser build)", async () => {
   const sol = await import(import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js"));
-  const ap = await loadTsx("settings/areaPage", { "solid-js": sol });
+  const ap = await loadTsx("settings/shared", { "solid-js": sol }, "ts");
   const [skillRowsNow, setSkillRows] = sol.createSignal([{ id: "sk_1", slug: "deploy", name: "Deploy preview" }]);
   // The rows as `useRowsLoaded` gives them: a memo owned by the root that asks, as the real one is.
   const rowsOf = (sig) => () => {

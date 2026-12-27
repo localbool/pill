@@ -680,7 +680,7 @@ if (!rows("account").some((a) => a.provider === "google-antigravity")) {
 // Every turn the hub starts is told entry by entry. Two discussions are
 // told slowly and asked again a little after each turn ends, so the
 // project always has work running while someone looks.
-const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
+const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
 const { TOUR, TOUR_HELPERS, tourWork } = await import("./discussionTour.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
@@ -824,6 +824,11 @@ async function tell(t, roles) {
     // A long reply streamed as a model streams it: about a minute at the default 48 parts (a number in the ask names more).
     if (t.origin?.kind !== "channel" && asked.startsWith(STREAM_ASK)) {
       await ask("say", { thread: t.id, entries: longStream(turn.text, OWNER), every_ms: 60, chunk: 12 });
+      return;
+    }
+    // A reply that ends in one long code block, at the same pace.
+    if (t.origin?.kind !== "channel" && CODE_ASK.test(asked)) {
+      await ask("say", { thread: t.id, entries: codeReply(turn.text, OWNER), every_ms: 60, chunk: 12 });
       return;
     }
     // A turn whose context is compacted on the way (compaction-row-shots).
@@ -1376,13 +1381,14 @@ const server = createServer(async (req, res) => {
   // What a node writes into a thread's transcript, said as it (`POST /__demo/say {"thread", "entries"}`): the tests put
   // a line's photo, or a message kept by an older node, in a thread this way. It comes in from outside the thread's
   // turns, so it joins the turn still being told there (`join`), never a turn of its own beside it whose end would end
-  // the hub's; and it is answered once written (`wait`), so what the test does next comes after it.
+  // the hub's; and it is answered once written (`wait`), so what the test does next comes after it. `every_ms` and
+  // `chunk`: its pace, for a test that needs a reply slower than 8 characters every 20 ms.
   if (path === "/__demo/say" && req.method === "POST") {
     const raw = await new Promise((done) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => done(b)); });
     try {
       // A body that is no JSON is refused as any other failure, never an unhandled rejection of the demo server.
       const body = JSON.parse(raw || "{}");
-      await ask("say", { thread: body.thread, entries: body.entries, every_ms: 20, chunk: 8, join: true, wait: true });
+      await ask("say", { thread: body.thread, entries: body.entries, every_ms: body.every_ms ?? 20, chunk: body.chunk ?? 8, join: true, wait: true });
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ ok: true }));
     } catch (e) {

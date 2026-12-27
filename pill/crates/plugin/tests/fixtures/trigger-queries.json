@@ -1,0 +1,85 @@
+{
+  "about": "Queries a trigger may fill a value in, and those it may not: read by crates/plugin/tests/routine_triggers.rs and scripts/audit-integrations.mjs --self-test, so both say the same.",
+  "taken": [
+    "*[site == {quoted:site} && _updatedAt > {quoted:cursor}] | order(_updatedAt asc)",
+    "{ search(first: {param:n}, q: {quoted:site}) { id } }",
+    "select * from t where a = 'it''s' and b = {sql:site} and n > {param:n}",
+    "T | where a == \"a\\\\\" and b == {quoted:site}",
+    "T | where a == \"x\" and b in ({quoted:site}, {quoted:cursor})",
+    "T | where a == 'it' | where b == {quoted:site} // done"
+  ],
+  "refused": [
+    [
+      "{ search(q: \"site:{quoted:site} \", n: 1) { id } }",
+      "bring their own"
+    ],
+    [
+      "a == \" {quoted:site} \"",
+      "bring their own"
+    ],
+    [
+      "a = ' {sql:site} '",
+      "bring their own"
+    ],
+    [
+      "a = ` {sql:site} `",
+      "bring their own"
+    ],
+    [
+      "a == \"{quoted:site}\"",
+      "bring their own"
+    ],
+    [
+      "a == \"say \\\" {quoted:site}\"",
+      "bring their own"
+    ],
+    [
+      "T | where p == @\"C:\\\" and a == \" {quoted:site}",
+      "bring their own"
+    ],
+    [
+      "at > '{cursor}' and site = {sql:site}",
+      "write {quoted:cursor}"
+    ],
+    [
+      "at > {cursor} and site == {quoted:site}",
+      "write {quoted:cursor}"
+    ],
+    [
+      "T | where a == @{quoted:site}",
+      "bring their own"
+    ],
+    [
+      "T | where a == h{quoted:site}",
+      "bring their own"
+    ],
+    [
+      "r_{sql:site}",
+      "bring their own"
+    ],
+    [
+      "{quoted:site}{param:n}",
+      "bring their own"
+    ],
+    [
+      "{param:n}{quoted:site}",
+      "bring their own"
+    ],
+    [
+      "{quoted:site}{sql:cursor}",
+      "bring their own"
+    ],
+    [
+      "a == {param:site} and b == {quoted:site}",
+      "write {quoted:<name>}"
+    ],
+    [
+      "{ q(a: \"\"\" x \" \"\"\", b: {quoted:site}) }",
+      "block string"
+    ],
+    [
+      "/* \" */ a == {quoted:site}",
+      "comment"
+    ]
+  ]
+}

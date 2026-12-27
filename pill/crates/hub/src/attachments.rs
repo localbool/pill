@@ -708,6 +708,20 @@ fn hub_ffmpeg(root: &Path) -> impl Fn(&str) -> Option<PathBuf> + '_ {
 /// in the background; the rest wait their turn.
 pub const MEDIA_PREVIEWS_AT_ONCE: usize = 2;
 
+/// Ends every smaller copy being made, and lets none begin
+/// ([`stop_media_previews`]).
+static MEDIA_PREVIEWS_END: std::sync::LazyLock<pill_files::ingest::Cancel> = std::sync::LazyLock::new(Default::default);
+
+/// This process is about to end: every smaller copy being made in the
+/// background is ended now, and none begins, so a stop, a restart or an
+/// update never waits out a conversion (up to
+/// [`pill_files::ingest::MEDIA_TOTAL`]). A file left without its copy is not
+/// marked: nothing is known of it. For good, and for every hub of the
+/// process, so only for the program that ends with it.
+pub fn stop_media_previews() {
+    MEDIA_PREVIEWS_END.cancel();
+}
+
 static MEDIA_PREVIEWS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MEDIA_PREVIEWS_AT_ONCE));
 
 /// Asks for a smaller copy of a clip or a recording kept under `root`
@@ -736,13 +750,16 @@ pub fn media_preview_later(root: &Path, meta: &AttachmentMeta) -> Option<tokio::
 /// machine's FFmpeg, else the hub's own, and keeps it on what the index
 /// holds of it now: its `preview`, else, where FFmpeg was there and made
 /// none, the mark that it tried ([`pill_proto::NO_MEDIA_PREVIEW`]), so no
-/// node is asked to try again. With no FFmpeg here nothing is marked: a
-/// node may make one, and so may this hub once it has FFmpeg. One
-/// forgotten meanwhile (or kept again under other bytes) is left as it is,
-/// its copy let go; and where the copy itself was let go of before it was
-/// listed (another file's, the same), nothing is marked either. Blocking.
+/// node is asked to try again. With no FFmpeg here that runs, or stopped
+/// before it was done ([`stop_media_previews`]), nothing is marked: a node
+/// may still make one. This hub does not come back to it by itself: it is
+/// asked for as a file is uploaded or fetched ([`media_preview_later`]),
+/// never for one kept before FFmpeg came. One forgotten meanwhile (or kept
+/// again under other bytes) is left as it is, its copy let go; and where the
+/// copy itself was let go of before it was listed (another file's, the
+/// same), nothing is marked either. Blocking.
 pub fn media_preview_now(root: &Path, meta: &AttachmentMeta) {
-    keep_media_preview(root, meta, |meta| pill_files::ingest::make_media_preview_using(meta, root, &hub_ffmpeg(root)));
+    keep_media_preview(root, meta, |meta| pill_files::ingest::make_media_preview_using(meta, root, &hub_ffmpeg(root), &MEDIA_PREVIEWS_END));
 }
 
 /// [`media_preview_now`], the copy made by `make`.
@@ -752,7 +769,7 @@ fn keep_media_preview(root: &Path, meta: &AttachmentMeta, make: impl FnOnce(&Att
         return;
     }
     let made = match make(meta) {
-        MediaPreview::NoConverter => return,
+        MediaPreview::NoConverter | MediaPreview::Cancelled => return,
         MediaPreview::Made(made) => Some(made),
         MediaPreview::NotMade => None,
     };
@@ -3001,6 +3018,7 @@ mod tests {
     /// background, kept on what the index holds then, once. One that cannot
     /// be made is marked so, never tried again; one forgotten meanwhile is
     /// left forgotten.
+    #[cfg(unix)]
     #[test]
     fn a_recordings_copy_is_made_after_it_is_kept_and_marked_when_none_can_be() {
         let dir = scratch("media-later");
@@ -3009,14 +3027,26 @@ mod tests {
         assert_eq!((voice.mime.as_str(), voice.class), ("audio/ogg", AttachmentClass::Audio));
         assert!(voice.derivatives.is_empty(), "nothing made while the upload waits");
         assert!(pill_files::ingest::wants_media_preview(&voice));
+        let never = pill_files::ingest::Cancel::default();
         // No FFmpeg here: nothing is tried, and nothing marked, so a node
         // (or this hub, once it has FFmpeg) may still make one.
-        keep_media_preview(&stores.uploads, &voice, |meta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| None));
+        keep_media_preview(&stores.uploads, &voice, |meta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| None, &never));
         assert!(recall(&stores.uploads, &voice.id).unwrap().derivatives.is_empty(), "never marked without FFmpeg");
-        // An FFmpeg that reads nothing of it (a stand-in that always fails):
-        // tried, none made, marked so.
-        let failing = ["/bin/false", "/usr/bin/false"].into_iter().map(PathBuf::from).find(|p| p.is_file()).expect("false");
-        let tried = |meta: &AttachmentMeta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| Some(failing.clone()));
+        // Nor by one that is there and cannot start (its libraries gone in
+        // an upgrade), nor where the hub stops before it is done.
+        let cannot_start = ["/bin/false", "/usr/bin/false"].into_iter().map(PathBuf::from).find(|p| p.is_file()).expect("false");
+        keep_media_preview(&stores.uploads, &voice, |meta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| Some(cannot_start.clone()), &never));
+        assert!(recall(&stores.uploads, &voice.id).unwrap().derivatives.is_empty(), "never marked by an FFmpeg that cannot start");
+        // An FFmpeg that starts and reads nothing of it (a stand-in that
+        // says its version and fails at all else): tried, none made, marked so.
+        let failing = dir.join("failing");
+        std::fs::write(&failing, "#!/bin/sh\n[ \"$*\" = -version ]\n").unwrap();
+        std::fs::set_permissions(&failing, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let tried = |meta: &AttachmentMeta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| Some(failing.clone()), &never);
+        let stopping = pill_files::ingest::Cancel::default();
+        stopping.cancel();
+        keep_media_preview(&stores.uploads, &voice, |meta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| Some(failing.clone()), &stopping));
+        assert!(recall(&stores.uploads, &voice.id).unwrap().derivatives.is_empty(), "never marked by a hub that stops");
         keep_media_preview(&stores.uploads, &voice, tried);
         let now = recall(&stores.uploads, &voice.id).unwrap();
         assert_eq!(now.derivatives, vec![pill_proto::Derivative::no_media_preview()]);

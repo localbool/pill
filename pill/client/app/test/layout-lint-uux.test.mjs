@@ -989,6 +989,17 @@ test("overlapping-controls: the sidebar's header is no modal, so .main and the s
         `<div style="position:absolute;left:412px;top:104px;width:200px;height:60px;z-index:2"><button style="${at(0, 0, 120)}">Stop</button></div></main></div>`,
     );
     assert.equal(groups.length, 1, `two positioned groups whose controls meet are said: ${JSON.stringify(groups)}`);
+    // A link wrapped in running text is its lines, not the box round them: another link beside its last line meets
+    // none of it. One drawn over a line of it is said.
+    const prose = (over = "") =>
+      `<div class="app"><main class="main" style="position:relative;height:300px"><p style="position:absolute;left:400px;top:100px;width:240px;margin:0;font:16px/24px monospace">` +
+      `Some words <a href="#a">a link long enough to wrap</a> and <a href="#b">next</a>${over}</p></main></div>`;
+    assert.deepEqual(await overlaps(prose()), [], "a link beside the last line of a wrapped one is not said");
+    assert.equal(await p.run(`document.querySelector('a[href="#a"]').getClientRects().length > 1`), true, "the link wraps");
+    const boxes = await p.run(`(() => { const [a, b] = ['#a', '#b'].map((h) => document.querySelector('a[href="' + h + '"]').getBoundingClientRect()); return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 4 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4; })()`);
+    assert.equal(boxes, true, "and the box round it takes in the other");
+    const laidOver = await overlaps(prose(`<button style="position:absolute;left:0;top:26px;width:60px;height:20px;padding:0">Stop</button>`));
+    assert.equal(laidOver.length, 1, `a control over a line of a wrapped link is said: ${JSON.stringify(laidOver)}`);
     // A dialog that says it is not modal (the enlarged computer-use view) leaves the page read under it.
     const nonModal = await overlaps(app(`<div class="cua-big" role="dialog" aria-modal="false" style="${at(900, 500, 200)}"><button>Close</button></div>`));
     assert.equal(nonModal.length, 2, `a non-modal dialog hides nothing of .main or the column: ${JSON.stringify(nonModal)}`);

@@ -170,6 +170,56 @@
     ],
     "test_args": ["account", "get-user-info", "-o", "json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "apps.status_changed",
+      "name": "App sync or health changed",
+      "description": "An Argo CD app's sync status (Synced, OutOfSync) or health (Healthy, Progressing, Degraded) changes, or an app is added or removed. An app's source, Helm values and parameters, plugin settings and annotations can hold secrets: Pill never reads them. It works only for a server at a public address on port 443 with a certificate the machine trusts. With many apps, name a project: over 4 MiB of answer, or 1,000 apps, the poll fails and says so.",
+      "command_args": ["app", "list", "--project", "{param:project}", "--grpc-web", "-o", "json"],
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "Only the apps of this Argo CD project. Left out: every app the token may see",
+          "pattern": "[a-z0-9]([a-z0-9.-]*[a-z0-9])?",
+          "max_len": 253,
+          "flag": "--project"
+        }
+      },
+      "poll_interval_secs": 60,
+      "dedupe_key": "metadata.uid",
+      "diff_fields": ["status.sync.status", "status.health.status", "metadata.name"],
+      "field_allowlist": ["metadata.uid", "metadata.name", "metadata.namespace", "spec.project", "status.sync.status", "status.health.status"],
+      "filter_fields": ["change", "changed_fields", "snapshot.metadata.name", "snapshot.metadata.namespace", "snapshot.spec.project", "snapshot.status.sync.status", "snapshot.status.health.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The fields Pill reads of it now, and no others. Null for one no longer listed.",
+            "properties": {
+              "metadata": { "type": "object", "properties": { "uid": { "type": "string" }, "name": { "type": "string" }, "namespace": { "type": "string" } } },
+              "spec": { "type": "object", "properties": { "project": { "type": "string" } } },
+              "status": {
+                "type": "object",
+                "properties": {
+                  "sync": { "type": "object", "properties": { "status": { "type": "string", "description": "Synced, OutOfSync or Unknown." } } },
+                  "health": { "type": "object", "properties": { "status": { "type": "string", "description": "Healthy, Progressing, Degraded, Suspended, Missing or Unknown." } } }
+                }
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Argo CD CLI: list apps, their sync and health, diffs against Git, history and pod logs; sync and roll back.",
     "recommend_when": "Use for GitOps on Argo CD: see which apps are out of sync or unhealthy, diff live state against Git, read history and pod logs, and sync or roll back an app. Not for installing charts by hand (Helm) or cloud resources (AWS, Google Cloud).",

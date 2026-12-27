@@ -64,15 +64,6 @@ export const cmd = (hub, name, args) => {
 export const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 export const createdId = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? null;
 
-const freePort = () =>
-  new Promise((res) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-  });
-
 /**
  * A WhatsApp pairing QR as `wacli --qr-format text` prints it, made up: `seed` picks which. v0.28.0 prints WhatsApp's
  * universal link to Linked devices around the payload (`https://wa.me/settings/linked_devices#2@<ref>,…,<n>`); `bare`,
@@ -334,7 +325,8 @@ export async function liveNode(app, { name: called = "Live studio", env: more = 
       PILL_NODE_ID: paired.node,
       PILL_NODE_KEY: paired.key,
       PILL_NODE_DATA: data,
-      PILL_ENGINE_PORT: String(await freePort()),
+      // Any free port, taken as the node binds it: one picked here first could be another process's by then.
+      PILL_ENGINE_PORT: "0",
       RUST_LOG: process.env.RUST_LOG ?? "info",
       ...more,
     };

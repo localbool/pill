@@ -30,6 +30,8 @@ const sheets = join(root, "contact-sheets");
 mkdirSync(out, { recursive: true });
 mkdirSync(sheets, { recursive: true });
 const J = JSON.stringify;
+// Calendar & Contacts is on Redpill alone until it has been lived with: said here by name.
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "integration_vdirsyncer", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const missed = [];
 const taken = [];

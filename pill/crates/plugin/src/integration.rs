@@ -77,6 +77,8 @@ pub const VAULT_TTL_DEFAULT_SECS: u64 = 3_600;
 /// The longest `display_name`, in characters: a noun phrase that still
 /// reads after "Add", "Remove" and "Let Atlas use".
 pub const DISPLAY_NAME_MOST: usize = 26;
+/// The longest `setup_label`, the words of the setup page's link.
+pub const SETUP_LABEL_MOST: usize = 40;
 /// The most `aliases`, and the longest one, in characters.
 pub const ALIASES_MOST: usize = 12;
 pub const ALIAS_MOST: usize = 32;
@@ -895,6 +897,38 @@ impl LocalSecretImport {
     }
 }
 
+/// Another built-in's connected profile this way in can be set up from, on
+/// the owner's one click (`auth.providers[].import_from`): the values it
+/// names are copied into the new profile, and the secrets it names go
+/// straight to the machine that keeps it, never to a screen. Built-ins only:
+/// a plugin of the owner's own never reads another integration's sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileImportSource {
+    /// The other integration's manifest id: `dev.pill.emails`.
+    pub integration_id: String,
+    /// The way in its profile signs in with; none for an integration with
+    /// one way in (Google Workspace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// This way's field, and the other's it is copied from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+    /// This way's secret, and the other's it is copied from.
+    pub secrets: BTreeMap<String, String>,
+    /// Said where what was copied is refused, as a vendor may hold a
+    /// password to less than this way needs (Fastmail's, to mail alone). On
+    /// an `oauth_pkce` way, said while its page waits: a client may take one
+    /// account alone, and refuses any other where Pill hears nothing of it.
+    /// One line of at most [`SCOPE_HINT_MOST`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_mismatch_hint: Option<String>,
+}
+
+/// The longest a [`ProfileImportSource::scope_mismatch_hint`] may be, in
+/// characters.
+pub const SCOPE_HINT_MOST: usize = 200;
+
 /// OS permissions a `local_permission` integration checks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1076,6 +1110,43 @@ pub struct TriggerSpec {
     /// it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_field: Option<String>,
+    /// A poll's: the codes other than 0 its program may end with and still
+    /// have printed its answer, one whole JSON object or array (`bao status`:
+    /// 2 for a sealed vault). Every other is a failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_exit_codes: Vec<i32>,
+    /// A poll's: what its program prints, whole, when it found nothing and
+    /// ends with 0: `""` for nothing at all, else its words (tea's `No
+    /// workflow runs found`). Read as an empty list, so a first poll of one is
+    /// a baseline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_stdout: Vec<String>,
+    /// With `diff_fields`: `items_path` holds a map (`{"<key>": {...}}`), each
+    /// of whose values is an item, given its key under this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_key_field: Option<String>,
+    /// The only fields of an item Pill reads, keeps or passes on, as dotted
+    /// paths (through each item of a list on the way): the rest go as the
+    /// answer is read, before anything of it is kept. For an answer that can
+    /// hold a secret, or data its provider lets nobody keep.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_allowlist: Vec<String>,
+    /// With `diff_fields`: false for a list that holds only the newest, where
+    /// one no longer listed only made room for another: it is no `removed`,
+    /// and stays known.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub emit_removed: bool,
+    /// A poll's: JSON its `command_args` pass as one word, by name:
+    /// `{json:<name>}`. `{cursor}` and `{param:<name>}` are filled in its
+    /// values, never put into its text
+    /// ([`pill_proto::integrations_exec::fill_trigger_args`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub json_args: BTreeMap<String, Value>,
+    /// What `{cursor}` is until there is one: for a query that cannot be
+    /// asked without. Left out: what reads `{cursor}` is left out of a first
+    /// poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_start: Option<String>,
 }
 
 /// Whether a tool's name says it changes something, or runs what it is
@@ -1120,6 +1191,28 @@ impl TriggerSpec {
     /// list of events by cursor.
     pub fn is_diff(&self) -> bool {
         !self.diff_fields.is_empty()
+    }
+
+    /// How its answer is read and how long what is kept of it stays, as
+    /// whoever polls it is told, under its integration's `retention`.
+    pub fn how(&self, retention: Option<&RetentionPolicy>) -> pill_proto::integrations_exec::TriggerHow {
+        pill_proto::integrations_exec::TriggerHow {
+            accepted_exit_codes: self.accepted_exit_codes.clone(),
+            empty_stdout: self.empty_stdout.clone(),
+            items_key_field: self.items_key_field.clone(),
+            field_allowlist: self.field_allowlist.clone(),
+            quiet_removed: !self.emit_removed,
+            json_args: self.json_args.clone(),
+            cursor_start: self.cursor_start.clone(),
+            keep_days: retention.and_then(|policy| policy.derived_max_days),
+            purge_on_disconnect: retention.is_some_and(|policy| policy.purge_on_disconnect),
+        }
+    }
+
+    /// Whether its words are filled in a way its machine alone can: within a
+    /// query, or as JSON.
+    pub fn fills_structured(&self) -> bool {
+        self.command_args.iter().any(|word| pill_proto::integrations_exec::fills_structured(word))
     }
 
     /// Whether a routine's filter may read `field`.
@@ -3721,6 +3814,15 @@ pub struct AuthProvider {
     /// sheet names the other entry in the heading and the button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead: Option<IntegrationInstead>,
+    /// Built-ins only: other built-ins' profiles it can be set up from
+    /// ([`ProfileImportSource`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_from: Vec<ProfileImportSource>,
+    /// What else this way needs done before signing in, with its page where
+    /// it has one (Google's two APIs turned on): the sheet's own steps,
+    /// after those that make its values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_steps: Vec<SetupStep>,
 }
 
 /// The longest a `qr_code` way's `scan_hint` may be, in characters.
@@ -3864,6 +3966,10 @@ pub struct AuthWay<'a> {
     pub local_secret_import: Option<LocalSecretImport>,
     /// The systems it works on; empty: the integration's own.
     pub os_support: &'a [OsKind],
+    /// The profiles it can be set up from ([`ProfileImportSource`]).
+    pub import_from: &'a [ProfileImportSource],
+    /// Its own steps at the vendor's, beside the pages its inputs name.
+    pub setup_steps: &'a [SetupStep],
 }
 
 impl AuthWay<'_> {
@@ -3990,6 +4096,8 @@ impl IntegrationAuth {
                     remote_mcp_api_key: p.remote_mcp_api_key.as_ref(),
                     local_secret_import: p.local_secret_import,
                     os_support: &p.os_support,
+                    import_from: &p.import_from,
+                    setup_steps: &p.setup_steps,
                 })
                 .collect();
         }
@@ -4026,6 +4134,8 @@ impl IntegrationAuth {
                 remote_mcp_api_key: self.remote_mcp_api_key.as_ref(),
                 local_secret_import: self.local_secret_import,
                 os_support: &self.os_support,
+                import_from: &[],
+                setup_steps: &[],
             })
             .into_iter()
             .collect()
@@ -4286,6 +4396,10 @@ pub struct IntegrationManifest {
     pub instead: Option<IntegrationInstead>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_url: Option<String>,
+    /// What the link to `setup_url` says ("Proxmox API token guide"): at most
+    /// [`SETUP_LABEL_MOST`] characters. Left out, it names the page's site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4737,6 +4851,9 @@ struct Header<'a> {
     icon: Option<&'a str>,
     summary: Option<&'a str>,
     setup_url: Option<&'a str>,
+    /// Two or more ways in each link their own page
+    /// ([`IntegrationManifest::ways_link_their_setup`]): no one page to name.
+    ways_link_setup: bool,
     setup_note: Option<&'a str>,
     setup_steps: &'a [SetupStep],
     tips: &'a [PluginTip],
@@ -4783,7 +4900,7 @@ impl Header<'_> {
                     wrong.push(why);
                 }
             }
-            None if self.built_in => wrong.push("a built-in plugin says where it is set up (`setup_url`, an https:// page)".into()),
+            None if self.built_in && !self.ways_link_setup => wrong.push("a built-in plugin says where it is set up (`setup_url`, an https:// page)".into()),
             None => {}
         }
         if self.setup_note.is_some_and(|note| note.trim().is_empty()) {
@@ -5151,8 +5268,8 @@ fn check_agent_managed_node(node: &AgentManagedNodeHint, wrong: &mut Vec<String>
     }
 }
 
-/// One line agents read: nonblank, no space or byte order mark at either
-/// end, at most `most` characters, and no newline or control character.
+/// One line agents or members read: nonblank, no space or byte order mark at
+/// either end, at most `most` characters, and no newline or control character.
 fn check_hint_line(field: &str, text: &str, most: usize, wrong: &mut Vec<String>) {
     if text.trim().is_empty() {
         wrong.push(format!("{field} is empty"));
@@ -5434,7 +5551,7 @@ impl IntegrationManifest {
             return Ok(None);
         }
         self.check_trigger_scope(trigger, params, filter)?;
-        pill_proto::integrations_exec::fill_tool_args(&trigger.tool_args, "", params, &trigger.params).map_err(|why| format!("`{}`: {why}", trigger.id))?;
+        pill_proto::integrations_exec::fill_tool_args(&trigger.tool_args, trigger.cursor_start.as_deref().unwrap_or_default(), params, &trigger.params).map_err(|why| format!("`{}`: {why}", trigger.id))?;
         let tool_name = trigger.tool_name.clone().ok_or_else(|| format!("`{}` names no tool", trigger.id))?;
         let named_read_only = self.names_read_only(&tool_name);
         Ok(Some(pill_proto::integrations_exec::McpPollRun {
@@ -5469,9 +5586,9 @@ impl IntegrationManifest {
     /// holds a caller's words, so it is held to every check a call is. The
     /// node checks the same again, on its own system.
     pub fn trigger_args(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<Vec<String>, String> {
-        use pill_proto::integrations_exec::{substitute_trigger_args, CURSOR_PLACEHOLDER};
+        use pill_proto::integrations_exec::{fill_trigger_args, CURSOR_PLACEHOLDER};
         self.check_trigger_scope(trigger, params, filter)?;
-        substitute_trigger_args(&trigger.command_args, CURSOR_PLACEHOLDER, params, &trigger.params)
+        fill_trigger_args(&trigger.command_args, CURSOR_PLACEHOLDER, params, &trigger.params, &trigger.json_args)
     }
 
     /// The variables secrets reach the program in, over every way in: each
@@ -5625,6 +5742,19 @@ impl IntegrationManifest {
             .collect()
     }
 
+    /// Whether two or more of its ways in link a page of their own, where
+    /// what they ask for is made (an input's `create_url`, a step's `url`):
+    /// a built-in one then names no `setup_url`, as no one page is every
+    /// way's.
+    fn ways_link_their_setup(&self) -> bool {
+        let links = |way: &&AuthProvider| {
+            way.fields.iter().any(|field| field.create_url.is_some())
+                || way.secrets.iter().any(|secret| secret.create_url.is_some())
+                || way.setup_steps.iter().any(|step| step.url.is_some())
+        };
+        self.auth.providers.iter().filter(links).count() >= 2
+    }
+
     /// Everything wrong with it, in words. `package_dir` is the package's
     /// folder, where the icon is looked for. `allow_built_in` is true only
     /// for the packages pill itself ships: anything else saying
@@ -5642,11 +5772,18 @@ impl IntegrationManifest {
             icon: self.icon.as_deref(),
             summary: self.summary.as_deref(),
             setup_url: self.setup_url.as_deref(),
+            ways_link_setup: self.ways_link_their_setup(),
             setup_note: self.setup_note.as_deref(),
             setup_steps: &self.setup_steps,
             tips: &self.tips,
         }
         .check("integration", package_dir, allow_built_in, &mut wrong);
+        if let Some(label) = &self.setup_label {
+            check_hint_line("setup_label", label, SETUP_LABEL_MOST, &mut wrong);
+            if self.setup_url.is_none() {
+                wrong.push("setup_label names the page `setup_url` opens: give both or neither".into());
+            }
+        }
         if self.built_in && self.icon.as_deref().is_none_or(|icon| icon.trim().is_empty()) {
             wrong.push("a built-in integration names its icon (`icon`, an SVG file in the package)".into());
         }
@@ -8182,8 +8319,15 @@ impl IntegrationManifest {
         if !way.secrets.is_empty() {
             wrong.push(format!("{at}.aws_sso takes no secrets: the session is kept on the hosting machine"));
         }
-        if !self.triggers.is_empty() {
-            wrong.push(format!("{at}.aws_sso: an integration that signs in to IAM Identity Center runs no triggers yet (its credentials are minted for a run, not a watch)"));
+        // Its credentials are minted for one run and last as long: each poll
+        // is a run, a stream would outlive them.
+        let read_only = self.runtime.tier_subcommands.as_ref().and_then(|levels| levels.read_only.as_deref()).unwrap_or_default();
+        for trigger in &self.triggers {
+            if trigger.kind != TriggerKind::Poll {
+                wrong.push(format!("{at}.aws_sso: trigger {} is no poll, and an IAM Identity Center role's credentials are minted for one run at a time", trigger.id));
+            } else if !pill_proto::integrations_exec::allowlisted(read_only, &trigger.command_args) {
+                wrong.push(format!("{at}.aws_sso: trigger {} runs a command that is not among runtime.tier_subcommands.read_only", trigger.id));
+            }
         }
         if sso.registration_scopes.len() > AWS_SSO_SCOPES_MOST {
             wrong.push(format!("{at}.aws_sso names more than {AWS_SSO_SCOPES_MOST} registration_scopes"));
@@ -8324,6 +8468,83 @@ impl IntegrationManifest {
         }
         if !way.fields.is_empty() || !way.login_args.is_empty() || way.login_stdin_code || !way.login_complete_args.is_empty() || way.oauth.is_some() || way.vault.is_some() {
             wrong.push(format!("{at}.local_secret_import is the whole sign-in: no fields, login_args, oauth or vault beside it"));
+        }
+    }
+
+    /// A way set up from another built-in's profile
+    /// ([`ProfileImportSource`]): a built-in's alone, of a way whose machine
+    /// keeps its secrets, each name its own, and everything it requires
+    /// copied, so one click is the whole of it. What it names at the other
+    /// integration is held by the built-ins' own tests: a manifest is
+    /// checked by itself.
+    fn check_import_from(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        if way.import_from.is_empty() {
+            return;
+        }
+        let at = format!("{}.import_from", way.at());
+        if !self.built_in {
+            wrong.push(format!("{at} is a built-in's alone: a plugin of your own never reads another integration's sign-in"));
+        }
+        if !matches!(way.flow, AuthFlow::ApiKeyGuided | AuthFlow::OauthPkce) {
+            wrong.push(format!("{at} is only for flow api_key_guided or oauth_pkce"));
+        }
+        if self.runtime.mode == RuntimeMode::RemoteMcp || way.hub_pkce() {
+            wrong.push(format!("{at} copies to a machine's kept secrets: the hub keeps this way's"));
+        }
+        let mut seen = BTreeSet::new();
+        for (i, source) in way.import_from.iter().enumerate() {
+            let here = format!("{at}[{i}]");
+            if !source.integration_id.strip_prefix("dev.pill.").is_some_and(|id| pill_proto::integration_id_check(id).is_ok_and(|said| said == id)) {
+                wrong.push(format!("{here}.integration_id {:?} is not a built-in's id (`dev.pill.<id>`)", source.integration_id));
+            }
+            if source.integration_id == self.id {
+                wrong.push(format!("{here}.integration_id names this integration itself"));
+            }
+            check_nonblank(&format!("{here}.provider_id"), source.provider_id.as_deref(), wrong);
+            if !seen.insert((source.integration_id.as_str(), source.provider_id.as_deref())) {
+                wrong.push(format!("{at} names one way of {} twice", source.integration_id));
+            }
+            if source.secrets.is_empty() {
+                wrong.push(format!("{here}.secrets is empty: name the secret to copy"));
+            }
+            for (own, theirs) in &source.fields {
+                if !way.fields.iter().any(|field| field.name == *own) {
+                    wrong.push(format!("{here}.fields names {own}, which this way does not ask for"));
+                }
+                check_nonblank(&format!("{here}.fields.{own}"), Some(theirs), wrong);
+            }
+            for (own, theirs) in &source.secrets {
+                match way.secrets.iter().find(|secret| secret.name == *own) {
+                    None => wrong.push(format!("{here}.secrets names {own}, which this way does not keep")),
+                    Some(secret) if secret.kind == SecretKind::File => wrong.push(format!("{here}.secrets.{own} is a file: only a text secret is copied")),
+                    Some(_) => {}
+                }
+                check_nonblank(&format!("{here}.secrets.{own}"), Some(theirs), wrong);
+            }
+            for name in way.fields.iter().filter(|field| field.required && !source.fields.contains_key(&field.name)).map(|field| &field.name) {
+                wrong.push(format!("{here}.fields leaves out {name}, which this way requires"));
+            }
+            for name in way.secrets.iter().filter(|secret| secret.required && !source.secrets.contains_key(&secret.name)).map(|secret| &secret.name) {
+                wrong.push(format!("{here}.secrets leaves out {name}, which this way requires"));
+            }
+            if let Some(hint) = &source.scope_mismatch_hint {
+                if hint.trim().is_empty() || hint.chars().any(char::is_control) || hint.chars().count() > SCOPE_HINT_MOST {
+                    wrong.push(format!("{here}.scope_mismatch_hint is one line of at most {SCOPE_HINT_MOST} characters"));
+                }
+            }
+        }
+    }
+
+    /// A way's own steps: words, and an `https://` page where it has one.
+    fn check_way_setup_steps(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        for (i, step) in way.setup_steps.iter().enumerate() {
+            let here = format!("{}.setup_steps[{i}]", way.at());
+            check_nonblank(&format!("{here}.text"), Some(&step.text), wrong);
+            if let Some(url) = &step.url {
+                if let Err(why) = check_https(&format!("{here}.url"), url) {
+                    wrong.push(why);
+                }
+            }
         }
     }
 
@@ -8747,6 +8968,8 @@ impl IntegrationManifest {
         self.check_way_os_support(way, wrong);
         self.check_way_env_overrides(way, wrong);
         self.check_local_secret_import(way, wrong);
+        self.check_import_from(way, wrong);
+        self.check_way_setup_steps(way, wrong);
         if way.flow != AuthFlow::ExtensionPair && way.extension_pair.is_some() {
             wrong.push(format!("{at}.extension_pair is only for flow extension_pair"));
         }
@@ -8980,6 +9203,7 @@ impl IntegrationManifest {
             }
             check_trigger_params_declared(&at, trigger, wrong);
             check_trigger_fields(&at, trigger, wrong);
+            check_trigger_how(&at, trigger, wrong);
             check_nonblank(&format!("{at} cursor_field"), trigger.cursor_field.as_deref(), wrong);
             check_nonblank(&format!("{at} dedupe_key"), trigger.dedupe_key.as_deref(), wrong);
             if let Some(key) = trigger.dedupe_key.as_deref().filter(|key| pill_proto::is_composite_key(key)) {
@@ -9080,11 +9304,6 @@ impl IntegrationManifest {
             (Some(id), false) if !servers.iter().any(|server| server.id == id) => wrong.push(format!("{at}: server_id {id:?} is none of runtime.remote_mcp_servers")),
             _ => {}
         }
-        // What a trigger keeps between polls (ids, the fields it watches) is
-        // no part of what a purge reaches yet.
-        if self.retention.is_some() {
-            wrong.push(format!("{at}: retention bounds how long Pill keeps this integration's data, and what an mcp_poll trigger keeps is not purged by it yet"));
-        }
         if serde_json::to_string(&trigger.tool_args).map_or(usize::MAX, |text| text.len()) > exec::MCP_TOOL_ARGUMENTS_MOST {
             wrong.push(format!("{at}: tool_args are at most {} bytes", exec::MCP_TOOL_ARGUMENTS_MOST));
         }
@@ -9115,22 +9334,14 @@ impl IntegrationManifest {
 /// keeps its type, and a string put within a longer one, where the tool may
 /// read it as part of a query, needs a `pattern`.
 fn check_tool_params_used(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
-    let names = match pill_proto::integrations_exec::tool_args_params(&trigger.tool_args) {
+    let names = match pill_proto::integrations_exec::tool_args_params(&trigger.tool_args, trigger.cursor_start.is_some()) {
         Ok(names) => names,
         Err(why) => {
             wrong.push(format!("{at}: tool_args: {why}"));
             return;
         }
     };
-    for (name, whole) in &names {
-        match trigger.params.get(name) {
-            None => wrong.push(format!("{at}: tool_args fill {{param:{name}}}, which params does not declare")),
-            Some(spec) if !whole && spec.kind == TriggerParamKind::String && spec.pattern.is_none() => {
-                wrong.push(format!("{at}: {{param:{name}}} is part of a longer text in tool_args: it needs a pattern, so no value says more than it should there"));
-            }
-            Some(_) => {}
-        }
-    }
+    check_json_params(at, "tool_args", &names, trigger, wrong);
     for (name, spec) in &trigger.params {
         if spec.flag.is_some() {
             wrong.push(format!("{at}: param {name:?} names a flag, and a tool has none"));
@@ -9139,6 +9350,148 @@ fn check_tool_params_used(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<Strin
             wrong.push(format!("{at}: param {name:?} fills nothing in tool_args"));
         }
     }
+}
+
+/// The parameters a trigger's JSON (`what`) fills: each declared, and a
+/// string within a longer text held to a `pattern` where it is no literal of
+/// its own.
+fn check_json_params(at: &str, what: &str, names: &[(String, bool)], trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    for (name, whole) in names {
+        match trigger.params.get(name) {
+            None => wrong.push(format!("{at}: {what} fill {{param:{name}}}, which params does not declare")),
+            Some(spec) if !whole && spec.kind == TriggerParamKind::String && spec.pattern.is_none() => {
+                wrong.push(format!("{at}: {{param:{name}}} is part of a longer text in {what}: it needs a pattern, so no value says more than it should there"));
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// How a trigger's answer is read and kept (`accepted_exit_codes`,
+/// `empty_stdout`, `items_key_field`, `field_allowlist`, `emit_removed`), and
+/// what fills a query or a JSON argument (`json_args`, `cursor_start`): as
+/// [`pill_proto::integrations_exec::TriggerHow::check`] holds it, and only on
+/// a trigger it says something of.
+fn check_trigger_how(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    use pill_proto::integrations_exec as exec;
+    if let Err(why) = trigger.how(None).check() {
+        wrong.push(format!("{at}: {why}"));
+    }
+    if trigger.kind != TriggerKind::Poll {
+        for (field, present) in [("accepted_exit_codes", !trigger.accepted_exit_codes.is_empty()), ("empty_stdout", !trigger.empty_stdout.is_empty()), ("json_args", !trigger.json_args.is_empty())] {
+            if present {
+                wrong.push(format!("{at}: {field} is a poll trigger's alone"));
+            }
+        }
+    }
+    if trigger.accepted_exit_codes.iter().any(|code| trigger.empty_exit.as_ref().is_some_and(|quiet| quiet.code == *code)) {
+        wrong.push(format!("{at}: one code is both empty_exit's and among accepted_exit_codes"));
+    }
+    if trigger.accepted_exit_codes.iter().collect::<BTreeSet<_>>().len() != trigger.accepted_exit_codes.len() {
+        wrong.push(format!("{at}: accepted_exit_codes names one twice"));
+    }
+    if !trigger.is_diff() && (trigger.items_key_field.is_some() || !trigger.emit_removed) {
+        wrong.push(format!("{at}: items_key_field and emit_removed go with diff_fields"));
+    }
+    if trigger.items_key_field.is_some() && (trigger.items_path.is_none() || trigger.dedupe_key.is_none()) {
+        wrong.push(format!("{at}: items_key_field needs items_path, which holds the map, and dedupe_key, which tells its items apart"));
+    }
+    if !trigger.emit_removed && trigger.dedupe_key.is_none() {
+        wrong.push(format!("{at}: emit_removed goes with a list, told apart by dedupe_key"));
+    }
+    // What is read of an item is read once only its allowed fields are left.
+    let keys = trigger.dedupe_key.iter().flat_map(|key| key.split(pill_proto::TRIGGER_KEY_PARTS)).chain(trigger.cursor_field.as_deref()).chain(trigger.diff_fields.iter().map(String::as_str));
+    let filtered = trigger.filter_fields.iter().filter_map(|field| if trigger.is_diff() { field.strip_prefix("snapshot.") } else { Some(field.as_str()) });
+    let mut said = BTreeSet::new();
+    for field in keys.chain(filtered).filter(|field| !exec::field_allowed(&trigger.field_allowlist, field)) {
+        if said.insert(field) {
+            wrong.push(format!("{at}: field_allowlist does not name {field:?}, which this trigger reads"));
+        }
+    }
+    let reads_cursor = trigger.command_args.iter().any(|word| exec::text_reads_cursor(word)) || trigger.json_args.values().any(exec::json_reads_cursor) || trigger.tool_args.values().any(exec::json_reads_cursor);
+    if trigger.cursor_start.is_some() && !reads_cursor {
+        wrong.push(format!("{at}: cursor_start starts a cursor nothing reads"));
+    }
+    for (name, _) in trigger.json_args.iter().filter(|(name, _)| !trigger.command_args.iter().any(|word| word.contains(&format!("{}{name}}}", exec::JSON_PLACEHOLDER_START)))) {
+        wrong.push(format!("{at}: json_args {name:?} fills nothing in command_args"));
+    }
+    if trigger.params.contains_key(exec::CURSOR_NAME) && (trigger.fills_structured() || trigger.tool_args.values().any(|value| value.to_string().contains(exec::QUOTED_PLACEHOLDER_START) || value.to_string().contains(exec::SQL_PLACEHOLDER_START))) {
+        wrong.push(format!("{at}: a parameter named cursor cannot be told from the cursor within a query"));
+    }
+    let texts = trigger.command_args.iter().cloned().chain(trigger.json_args.values().chain(trigger.tool_args.values()).flat_map(json_texts));
+    let strings: BTreeSet<&str> = trigger.params.iter().filter(|(_, spec)| spec.kind == TriggerParamKind::String).map(|(name, _)| name.as_str()).collect();
+    for text in texts {
+        if let Some(why) = query_problem(&text, &strings) {
+            wrong.push(format!("{at}: {text:?} {why}"));
+        }
+    }
+}
+
+/// Every text in a JSON value.
+fn json_texts(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items.iter().flat_map(json_texts).collect(),
+        Value::Object(map) => map.values().flat_map(json_texts).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Why a text that fills a value within a query (`{quoted:...}`, `{sql:...}`)
+/// could let one add to it, if it could; none for a text that fills none.
+/// `strings`: the parameters that are text of any kind.
+///
+/// Each brings its own quotes, so it stands where the query is in no string
+/// and touches nothing that would make another of it: read both ways a
+/// backslash in a string may be (an escape, or itself as in a KQL `@"..."`),
+/// and refused where the two could part (a block string, a comment). The
+/// audit script's `queryProblem` reads the same.
+fn query_problem(text: &str, strings: &BTreeSet<&str>) -> Option<&'static str> {
+    use pill_proto::integrations_exec::{fill_pieces, FillAs, FillPiece};
+    const QUOTED: &str = "puts quotes around {quoted:...} or {sql:...}, which bring their own";
+    let pieces = fill_pieces(text).ok()?;
+    let literal = |piece: &FillPiece<'_>| matches!(piece, FillPiece::Cursor(how) | FillPiece::Param(_, how) if *how != FillAs::Text);
+    if !pieces.iter().any(literal) {
+        return None;
+    }
+    let written: String = pieces.iter().filter_map(|piece| if let FillPiece::Text(text) = piece { Some(*text) } else { None }).collect::<Vec<_>>().join(" ");
+    if ["\"\"\"", "'''", "```", "/*"].iter().any(|mark| written.contains(mark)) {
+        return Some("fills a value in a query that holds a block string or a /* comment: write it without");
+    }
+    // The quote each reading is within, and whether a backslash came last.
+    let mut open: [Option<char>; 2] = [None, None];
+    for (n, piece) in pieces.iter().enumerate() {
+        match piece {
+            FillPiece::Text(text) => {
+                for (escapes, within) in [true, false].into_iter().zip(&mut open) {
+                    let mut escaped = false;
+                    for c in text.chars() {
+                        match *within {
+                            Some(_) if escaped => escaped = false,
+                            Some(_) if escapes && c == '\\' => escaped = true,
+                            Some(quote) if c == quote => *within = None,
+                            Some(_) => {}
+                            None if matches!(c, '"' | '\'' | '`') => *within = Some(c),
+                            None => {}
+                        }
+                    }
+                }
+            }
+            piece if literal(piece) => {
+                let ends = |text: &str| text.chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '"' | '\'' | '`' | '\\' | '@' | '_'));
+                let starts = |text: &str| text.starts_with(['"', '\'', '`', '\\']);
+                let before = n.checked_sub(1).and_then(|n| pieces.get(n)).is_some_and(|piece| !matches!(piece, FillPiece::Text(text) if !ends(text)));
+                let after = pieces.get(n + 1).is_some_and(|piece| !matches!(piece, FillPiece::Text(text) if !starts(text)));
+                if open.iter().any(Option::is_some) || before || after {
+                    return Some(QUOTED);
+                }
+            }
+            FillPiece::Cursor(_) => return Some("puts {cursor} into a query as it is: write {quoted:cursor} or {sql:cursor}"),
+            FillPiece::Param(name, _) if strings.contains(name) => return Some("puts a text parameter into a query as it is: write {quoted:<name>} or {sql:<name>}"),
+            FillPiece::Param(..) | FillPiece::Json(_) => {}
+        }
+    }
+    None
 }
 
 /// A trigger's `params`: each well formed, each used, and each only ever
@@ -9178,35 +9531,78 @@ fn check_trigger_params_declared(at: &str, trigger: &TriggerSpec, wrong: &mut Ve
         check_tool_params_used(at, trigger, wrong);
         return;
     }
-    let mut used = BTreeSet::new();
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    let mut in_json = Vec::new();
+    for template in trigger.json_args.values() {
+        match exec::json_params(template, trigger.cursor_start.is_some()) {
+            Ok(names) => in_json.extend(names),
+            // Said by `check_trigger_how`.
+            Err(_) => return,
+        }
+    }
+    check_json_params(at, "json_args", &in_json, trigger, wrong);
+    used.extend(in_json.iter().map(|(name, _)| name.as_str()));
     for (n, word) in trigger.command_args.iter().enumerate() {
-        let names = match exec::word_params(word) {
-            Ok(names) => names,
+        let pieces = match exec::fill_pieces(word) {
+            Ok(pieces) => pieces,
             Err(why) => {
                 wrong.push(format!("{at}: command_args: {why}"));
                 continue;
             }
         };
+        let reads_cursor = pieces.iter().any(|piece| matches!(piece, exec::FillPiece::Cursor(_)));
+        let names: Vec<(&str, exec::FillAs)> = pieces.iter().filter_map(|piece| if let exec::FillPiece::Param(name, how) = piece { Some((*name, *how)) } else { None }).collect();
+        let before = n.checked_sub(1).and_then(|n| trigger.command_args.get(n)).map(String::as_str);
+        // A flag's value within its own word, never part of its name.
+        let in_a_flags_name = word.starts_with('-') && word.split_once('=').is_none_or(|(flag, _)| flag.contains('{'));
+        if let Some(exec::FillPiece::Json(name)) = pieces.iter().find(|piece| matches!(piece, exec::FillPiece::Json(_))) {
+            let whole = match pieces.as_slice() {
+                [_] => n > 0,
+                [exec::FillPiece::Text(flag), exec::FillPiece::Json(_)] => flag.strip_suffix('=').is_some_and(is_flag_word),
+                _ => false,
+            };
+            if !whole {
+                wrong.push(format!("{at}: {{json:{name}}} is a word of its own, or all of a flag's value (--data={{json:{name}}}): {word:?}"));
+            }
+            if !trigger.json_args.contains_key(*name) {
+                wrong.push(format!("{at}: command_args fill {{json:{name}}}, which json_args does not declare"));
+            }
+            continue;
+        }
+        // Part of a query: its literal alone is filled, and the query is
+        // always asked whole.
+        let in_a_query = pieces.iter().any(|piece| matches!(piece, exec::FillPiece::Cursor(how) | exec::FillPiece::Param(_, how) if *how != exec::FillAs::Text));
+        if in_a_query {
+            if n == 0 || in_a_flags_name {
+                wrong.push(format!("{at}: {word:?} is no query a flag or a command takes: {{quoted:...}} and {{sql:...}} fill a value in one"));
+            }
+            if reads_cursor && trigger.cursor_start.is_none() {
+                wrong.push(format!("{at}: {word:?} reads the cursor within a query, which a first poll would leave out whole: say cursor_start"));
+            }
+        }
         // With no cursor yet its word is left out whole, and what narrows
         // the call would go with it.
-        if !names.is_empty() && word.contains(exec::CURSOR_PLACEHOLDER) {
+        if !names.is_empty() && reads_cursor && trigger.cursor_start.is_none() {
             wrong.push(format!("{at}: {word:?} fills both {} and a parameter: give each a word of its own, or a first poll, which has no cursor, runs without the parameter", exec::CURSOR_PLACEHOLDER));
         }
-        let before = n.checked_sub(1).and_then(|n| trigger.command_args.get(n)).map(String::as_str);
-        for name in names {
+        for (name, _) in names {
             let Some(spec) = trigger.params.get(name) else {
                 wrong.push(format!("{at}: command_args fill {{param:{name}}}, which params does not declare"));
                 continue;
             };
             used.insert(name);
-            if let Some(flag) = &spec.flag {
+            if in_a_query {
+                if !spec.required {
+                    wrong.push(format!("{at}: {{param:{name}}} is part of a query, which would go whole where it is not set: make it required"));
+                }
+            } else if let Some(flag) = &spec.flag {
                 if before != Some(flag.as_str()) {
                     wrong.push(format!("{at}: {{param:{name}}} does not follow its flag {flag} in command_args"));
                 }
             } else if word.starts_with('-') {
                 // `--repo={param:repo}`: one word, left out whole. A name the
                 // value could finish (`--{param:x}`) is no value of a flag.
-                if word.split_once('=').is_none_or(|(flag, _)| flag.contains(exec::PARAM_PLACEHOLDER_START)) {
+                if in_a_flags_name {
                     wrong.push(format!("{at}: {{param:{name}}} is part of a flag's name in {word:?}: it only ever fills a value"));
                 }
             } else if before.is_some_and(is_flag_word) {
@@ -9249,7 +9645,7 @@ fn check_trigger_fields(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>
     if trigger.kind == TriggerKind::Stream {
         wrong.push(format!("{at}: a stream trigger takes no diff_fields (a poll's, for a change of state)"));
     }
-    if trigger.cursor_field.is_some() || !trigger.order.is_oldest_first() || trigger.command_args.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER)) || (pill_proto::integrations_exec::McpPollRun { tool_args: trigger.tool_args.clone(), ..Default::default() }).reads_cursor() {
+    if trigger.cursor_field.is_some() || !trigger.order.is_oldest_first() || trigger.command_args.iter().any(|arg| pill_proto::integrations_exec::text_reads_cursor(arg)) || trigger.json_args.values().chain(trigger.tool_args.values()).any(pill_proto::integrations_exec::json_reads_cursor) {
         wrong.push(format!("{at}: a poll with diff_fields reads a state, not a list: it takes no cursor_field, no {{cursor}} and no order"));
     }
     // Its event is `{change, previous, current, changed_fields, snapshot}`,
@@ -9292,6 +9688,7 @@ impl PlaceManifest {
             icon: Some(&self.icon),
             summary: self.summary.as_deref(),
             setup_url: self.setup_url.as_deref(),
+            ways_link_setup: false,
             setup_note: self.setup_note.as_deref(),
             setup_steps: &self.setup_steps,
             tips: &self.tips,
@@ -9392,6 +9789,7 @@ impl SandboxManifest {
             icon: self.icon.as_deref(),
             summary: self.summary.as_deref(),
             setup_url: None,
+            ways_link_setup: false,
             setup_note: self.setup_note.as_deref(),
             setup_steps: &self.setup_steps,
             tips: &self.tips,

@@ -15,7 +15,7 @@ import { toast } from "../../kit/Toast";
 import { Ic } from "../../ui";
 import { useTouchOnlyPointer } from "../composerKeys";
 import { RESERVED_SLUGS } from "./registry";
-import { deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetsOf, uniqueSlug, SLUG_MOST, TITLE_MOST } from "./snippets";
+import { backInForm, deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetTaken, snippetTooLong, snippetsOf, uniqueSlug, SLUG_MOST, TITLE_MOST } from "./snippets";
 import type { Snippet } from "./snippets";
 
 /** A slug as it is typed: what a slug may hold, a dash at its end kept (`normalizeSlug` trims it once saved). */
@@ -176,8 +176,23 @@ export function SnippetModal(props: {
       body?.focus();
       return;
     }
-    const saved = saveSnippet(props.scope, e);
+    // Where the hub keeps snippets it holds shorter ones than this device could.
+    if (snippetTooLong(e.body)) {
+      setWhy("Prompt over 16 KB");
+      body?.focus();
+      return;
+    }
+    const scope = props.scope;
+    const saved = saveSnippet(scope, e);
     if (!saved) return;
+    // Refused by the hub after all (its slug taken on another device, say): back in its form with why, or said where
+    // the form is gone. It stays on this device as it was saved.
+    void snippetTaken(saved.id).then((no) => {
+      if (!no) return;
+      if (!backInForm({ scope }, { open: props.open, writing: !!untrack(editing), scope: props.scope })) return void toast({ text: "Snippet not saved", subtitle: `${saved.title} · ${no}`, tone: "fault" });
+      setEditing({ id: saved.id, title: saved.title, slug: saved.slug, body: saved.body });
+      setWhy(no);
+    });
     toast({ text: e.id ? "Snippet saved" : "Snippet added", subtitle: saved.slug ? `/${saved.slug}` : saved.title });
     back(saved.id);
   };

@@ -8,6 +8,7 @@ import { onCleanup } from "solid-js";
 import type { useVirtual } from "./virtual";
 import { isPassedThroughWheel } from "../shell/scrollPassThrough";
 import { paneOwnsKey } from "./paneScope";
+import { sayHeldEnd } from "./heldEnd";
 
 /** How long after its turns are first in a thread is still opening (held at its end whatever the layout does). */
 export const OPEN_MS = 1000;
@@ -460,6 +461,7 @@ export function createThreadFollow(o: {
     // code are drawn, a status row coming and going, the Desk and the composer growing. A resize is seen after layout
     // and before paint, so the correction is never drawn as a jump: at the end, it stays at the end.
     const scroller = o.scroller();
+    if (scroller) sayHeldEnd(scroller, follows);
     if (!scroller || typeof ResizeObserver === "undefined") return;
     const el = scroller;
     reads.set(el, noteMeasure);

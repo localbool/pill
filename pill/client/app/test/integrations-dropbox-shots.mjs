@@ -80,7 +80,8 @@ async function walk(app, tag, mode) {
   await app.run(`__pill.integrations.openSetup({ integration: "dropbox" })`);
   await shot(app, "b-connect", tag, { ready: `${text(".u-sheet")}.includes('Continue to Dropbox')`, scope: ".u-sheet", must: ["mcp.dropbox.com", "Continue to Dropbox"] });
 
-  await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => /^Continue to Dropbox$/.test((b.textContent || '').trim())); b?.click(); return !!b; })()`);
+  // A person's own press (`userGesture`): after a script's bare click() the sheet says the page is still to be opened.
+  await app.send("Runtime.evaluate", { expression: `(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => /^Continue to Dropbox$/.test((b.textContent || '').trim())); b?.click(); return !!b; })()`, returnByValue: true, userGesture: true });
   await shot(app, "c-paste", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, scope: ".u-sheet", must: ["Waiting for you to approve in Dropbox.", "Address you were sent to", "Finish", "Stop waiting"] });
   await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => /^Stop waiting$/.test((b.textContent || '').trim())); b?.click(); return !!b; })()`);
   await wait(600);

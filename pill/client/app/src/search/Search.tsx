@@ -19,10 +19,8 @@ import { type Place, type Screen, asJump, back, canGoBack, canGoForwardHistory, 
 import { lineReady, status, the, useListLoaded, usePage, usePicks, useRow, useRows, useRowsLoaded, workingSetActive } from "../sync";
 import { hasFeature } from "../features";
 import { toast } from "../kit/Toast";
-import { useSync } from "../shell/hub";
 import { announce } from "../shell/Announcer";
 import { composing } from "../shell/inlineRename";
-import { installHoldToggle, isSearchShortcut } from "../shell/shortcuts";
 import { lastTurnAt, shortAgo } from "../shell/threadOrder";
 import { hubCheckIn } from "../thread/messageable";
 import type { ListedRoles } from "../thread/messageable";
@@ -51,9 +49,7 @@ import { openDeliverable } from "../thread/DeliverableCard";
 import { findMoveRows, moveRows } from "../thread/blocks";
 import { moveThreadSaid } from "../thread/MoveTo";
 import type { MoveRow } from "../thread/blocks";
-import { focusedComposer } from "../thread/composerHold";
-import type { ComposerHold } from "../thread/composerHold";
-import { openVaultAdd } from "../settings/VaultAdd";
+import { openVaultAdd } from "../settings/vaultAddState";
 import { useVaultOwner } from "../settings/vaultParts";
 import { listDeliverables } from "../deliverables/hubBridge";
 import { openView, useViewsLoaded } from "../views/data";
@@ -62,15 +58,8 @@ import "./search.css";
 import { SyncChromeStatus, SyncHeadLine, SyncOfflineBar } from "../shell/InitialSync";
 import { terminalAway, terminalOffered } from "../terminal/offered";
 import { sessionLabel, terminalSessions } from "../terminal/sessions";
+import { openedFrom, searching as open, setSearching as setOpen } from "./state";
 
-const [open, setOpenNow] = createSignal(false, { ownedWrite: true });
-/** The composer the member was writing in as the palette opened, if any: what "Add item to vault" attaches to. */
-let openedFrom: ComposerHold | null = null;
-/** Opens or closes the palette. Which composer has the focus is read first: the palette's own field takes it at once. */
-const setOpen = (on: boolean): void => {
-  if (on && !open()) openedFrom = focusedComposer();
-  setOpenNow(on);
-};
 export { open as searching, setOpen as setSearching };
 
 /** The screens search goes to by name (16a's `goto` part). */
@@ -122,7 +111,7 @@ const besideWas = new Map<string, Beside>();
 
 /** The palette's commands' effects on the app (`commands.ts`). */
 const EFFECTS: Omit<PaletteEffects, "moveThread"> = {
-  addToVault: () => openVaultAdd(openedFrom),
+  addToVault: () => openVaultAdd(openedFrom()),
   setTheme: (t) => {
     setTheme(t);
     toast(`${t === "dark" ? "Dark" : t === "light" ? "Light" : "System"} theme`);
@@ -686,7 +675,6 @@ export function Search(): JSX.Element {
    */
   const readsHub = (g: { cat: SearchCategory; hits: unknown[] }) => kind() !== "all" && g.hits.length <= limit() && hubMore(g.cat);
   const readHub = (cat: SearchCategory) => (cat === "tasks" ? tasksPage.more() : titlePage.more());
-  const sync = useSync();
   // A lifted category (its grip pressed, or its head dragged past 4px), and where it would land.
   const [lifted, setLifted] = createSignal<SearchCategory | null>(null);
   /** A head was dragged by the mouse and dropped: the click that follows the drop is no press on it. */
@@ -877,10 +865,6 @@ export function Search(): JSX.Element {
     const sc = place().screen;
     moveThreadSaid({ thread: t.id, to: r, from, backTo: from ? from.id : t.project, title: t.title || undefined, follow: sc.kind === "thread" && sc.id === t.id });
   };
-
-  // ⌘K (Ctrl+K) opens and closes it; held down, it toggles once (`installHoldToggle`). Under the first sync's screen the
-  // app is out of reach: a search would open behind it.
-  onSettled(() => installHoldToggle(window, { match: isSearchShortcut, ready: () => !sync().gate, toggle: () => setOpen(!open()) }));
 
   // Escape in an empty search closes it at once: one press, heard first so that no other listener keeps it or acts on
   // it too. Words in the field are cleared first (the field's own Escape); an open project list or a lifted head takes

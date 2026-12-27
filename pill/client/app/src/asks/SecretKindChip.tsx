@@ -5,9 +5,9 @@ import type { JSX } from "@solidjs/web";
 import { KIND_NAMES } from "@pill/sync/vault";
 import type { SecretKind } from "@pill/sync/vault";
 import { Ic } from "../ui";
+import { KIND_ICON } from "./kindIcon";
 
-/** The kinds' marks. */
-export const KIND_ICON: Readonly<Record<SecretKind, string>> = { card: "i-card", password: "i-key", totp: "i-clock", api_key: "i-code", generic: "i-lock", custom: "i-layers" };
+export { KIND_ICON };
 
 /** A kind, as a chip. */
 export function KindChip(props: { kind: SecretKind }): JSX.Element {

@@ -319,7 +319,7 @@ describe("Iter 3B · Find and replace", () => {
     assert.match(fill, /window\.addEventListener\("keydown", cancel, true\);/, "on the capture phase: before the grid's own Escape");
     assert.match(fill, /const stop = \(\) => \{[\s\S]*?window\.removeEventListener\("keydown", cancel, true\);/, "let go with the drag");
     assert.match(fill, /onCleanup\(\(\) => fillDrag\?\.\(\)\);/, "and if the editor goes mid-drag");
-    assert.match(fill, /const end = \(ev: PointerEvent\) => \{\s*const t = live;\s*stop\(\);\s*if \(t\)/, "a release after Escape finds no target");
+    assert.match(fill, /const end = \(ev: PointerEvent\) => \{\s*const t = live;\s*stop\(\);\s*if \(!t\) return;\s*const to = ordered\(t\);\s*press\(to\.r1, to\.c1\);\s*void runFill\(from, t,/, "a release after Escape finds no target: nothing pressed, nothing filled");
   });
 
   test("its layout: floating over the grid, a row of its own only on a narrow container (never by device)", () => {
@@ -429,7 +429,7 @@ describe("Iter 3B · formula editing · Review 1", () => {
       assert.match(src, re, `the ${where}'s field`);
     }
     assert.match(src, /const hintOption = \(\) => `\$\{hintId\}-\$\{Math\.min\(hintAt\(\), hints\(\)\.length - 1\)\}`;/, "the option Tab or Enter takes");
-    assert.match(src, /const at = zoomHintPlace\(hintPlace\(box, field\.getBoundingClientRect\(\), area\), z\);/);
+    assert.match(src, /const at = zoomHintPlace\(hintPlace\(box, scaledBox\(field\.getBoundingClientRect\(\), k\), area\), z\);/);
     assert.match(src, /const clip = cell \? clientBox\(grid\?\.parentElement\) : \(el\.closest\("\.dlv-canvas"\) \?\? el\.closest\("\.dlv"\)\)\?\.getBoundingClientRect\(\);/, "a cell's hint within the grid's scroller");
     assert.match(src, /const area = clipArea\(win, clip\);/, "clipped to the window as well");
     assert.match(src, /const left = r\.left \+ el\.clientLeft;\s*const top = r\.top \+ el\.clientTop;\s*return \{ left, top, right: left \+ el\.clientWidth, bottom: top \+ el\.clientHeight \};/, "what the scroller shows: its scrollbars left out, so the hint's corners never slide under one");
@@ -538,7 +538,7 @@ describe("Wave 5C · Spreadsheets 9.5/10 parity (m1–m4, Find chevrons)", () =>
     const place = body("function placeHint() {", "createEffect(");
     assert.match(place, /const cell = untrack\(fxWhere\) === "cell";/);
     assert.match(place, /const z = cell \? Number\(\(el as HTMLElement & \{ currentCSSZoom\?: number \}\)\.currentCSSZoom\) \|\| untrack\(zoom\) \/ 100 : 1;/);
-    assert.match(place, /const at = zoomHintPlace\(hintPlace\(box, field\.getBoundingClientRect\(\), area\), z\);/);
+    assert.match(place, /const at = zoomHintPlace\(hintPlace\(box, scaledBox\(field\.getBoundingClientRect\(\), k\), area\), z\);/);
     assert.match(place, /el\.style\.setProperty\("--ss-hint-dx", `\$\{at\.dx\}px`\);/);
     assert.match(place, /el\.style\.setProperty\("--ss-hint-room", `\$\{at\.room\}px`\);/);
     assert.match(src, /style=\{zoom\(\) === 100 \? undefined : `zoom:\$\{zoom\(\) \/ 100\}`\}/, "the grid is what the zoom scales");

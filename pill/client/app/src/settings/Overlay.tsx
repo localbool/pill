@@ -14,6 +14,7 @@ import { Pagination, PaginationEllipsis, PaginationItem, PaginationLink, Paginat
 import { Ic } from "../ui";
 import { AFTER_MS } from "../kit/say";
 import { useLeaving } from "../kit/leaving";
+import { focusNow, holdUndo } from "../shell/focusBack";
 
 // An id for a part's title, unique in the page (its own count: no import of Form.tsx, which kit/Sheet's import of
 // `refocus` here would make a cycle of).
@@ -83,11 +84,14 @@ function near(holders: Array<{ el: HTMLElement; sel: string | null }>): HTMLElem
 
 // Focus back on the opener once the page lets it: a modal keeps the page inert until its exit has played. An opener
 // the action took away (Pause, once paused, is Resume) gives its place to the nearest control in its row or card.
+// Tried first as soon as what closed it has run, before any key can come, so none falls on the page's body between; not
+// where a focus given within the press would raise the software keyboard or open a select's menu (`focusNow`).
 export function refocus(opener: HTMLElement | null, frames = 90): void {
   if (!opener) return;
   let to: HTMLElement = opener;
   const was = { section: opener.closest<HTMLElement>("[id]")?.id ?? "", words: opener.textContent?.trim() ?? "", label: opener.getAttribute("aria-label"), tag: opener.tagName.toLowerCase() };
   const holders = holdersOf(opener);
+  const letGo = holdUndo(() => to);
   const tryIt = (left: number) => {
     const at = document.activeElement;
     // Redrawn while the drawer was open (a move started, then called off): the control as it is drawn now.
@@ -95,14 +99,15 @@ export function refocus(opener: HTMLElement | null, frames = 90): void {
       const now = again(was) ?? (frames - left > 6 || left === 0 ? near(holders) : null);
       if (now) to = now;
       else if (left > 0) return void requestAnimationFrame(() => tryIt(left - 1));
-      else return;
+      else return letGo();
     }
     // Done, or the person has moved on to something else.
-    if (at === to) return void requestAnimationFrame(() => keep(120));
-    if (at instanceof HTMLElement && at !== document.body && !at.closest(OVER)) return;
+    if (at === to) return letGo(), void requestAnimationFrame(() => keep(120));
+    if (at instanceof HTMLElement && at !== document.body && !at.closest(OVER)) return letGo();
     if (!to.closest("[inert]")) to.focus();
-    if (document.activeElement !== to && left > 0) requestAnimationFrame(() => tryIt(left - 1));
-    else if (document.activeElement === to) requestAnimationFrame(() => keep(120));
+    if (document.activeElement !== to && left > 0) return void requestAnimationFrame(() => tryIt(left - 1));
+    letGo();
+    if (document.activeElement === to) requestAnimationFrame(() => keep(120));
   };
   // Landed before the action's answer redrew the row: when that takes the control away, focus moves on with it.
   const keep = (left: number) => {
@@ -115,7 +120,10 @@ export function refocus(opener: HTMLElement | null, frames = 90): void {
     }
     if (left > 0) requestAnimationFrame(() => keep(left - 1));
   };
-  requestAnimationFrame(() => tryIt(frames));
+  queueMicrotask(() => {
+    if (focusNow(to)) to.focus();
+    requestAnimationFrame(() => tryIt(frames));
+  });
 }
 
 /** A drawer: its title, an optional Back, its body, and its foot. Closed by Escape, the scrim, Close or `onClose`. */

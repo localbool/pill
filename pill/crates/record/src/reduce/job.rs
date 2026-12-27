@@ -171,14 +171,15 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     // A sandbox job that sends no folder and brings nothing back touches no
     // machine of the member's; one that does reads or writes the thread's
     // folder on its machine, which a thread in an Isolated VM never has
-    // done there. The wall is the caller's as much as the thread's: a
+    // done there, nor one whose running turn is in one, whatever it is set
+    // to since. The wall is the caller's as much as the thread's: a
     // caller in an Isolated VM starts nothing on a machine, not even for a
     // thread outside it that it answers for (its Hive's worker, a helper
     // it started before it was moved in), on the thread's own machine or
     // another's alike.
     let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
     let target = super::targets::effective_target(ctx, &thread)?;
-    if on_machine && (super::targets::placed_in_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
+    if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
         return not_allowed(ISOLATED);
     }
     if let Some(place) = &a.place {
@@ -390,17 +391,24 @@ fn ephemeral_upload(folder: &str, workspace: Option<&str>) -> String {
 /// one, its turn runs in one, or, on no machine yet, it runs in one next
 /// ([`super::targets::placed_target`]). One on a machine whose target was
 /// moved to a sandbox is on that machine until a turn runs in the sandbox:
-/// its folders are packed there. Or it is a helper its harness started
+/// its folders are packed there. Or the hub said the turn at work runs on no
+/// machine ([`super::containment::runs_off_machines`]): what says it of a
+/// helper its parent's harness runs there, whoever waits on it by name.
+/// Before the hub has said, it is a helper its harness started
 /// (`ParentAs::Helper`, `helper_of_turn`) in a turn of such a thread that
 /// still runs, on no machine of its own, looked up at most
 /// [`HELPER_WALK_LIMIT`] parents ([`turn_sandbox`] walks the same chain, for
-/// what may be written).
+/// what may be written). Only by that very turn: one that names none may be
+/// on a machine, and its folders leave none unasked
+/// (`folder_access::leaves_unasked`). For the same reason a node its row
+/// names is taken as its own, though the hub placed it on none
+/// (`Thread::turn_node`): its harness may have begun it there.
 pub(crate) fn thread_in_cloud_sandbox(ctx: &Ctx, thread: &Thread) -> R<bool> {
     let in_one = |row: &Thread| -> R<bool> {
         Ok(said_in_cloud_sandbox(row)
             || (row.node.is_none() && row.place.is_none() && super::targets::placed_target(ctx, row)?.is_some_and(|t| t.kind() == TargetKind::Sandbox)))
     };
-    if in_one(thread)? {
+    if super::containment::runs_off_machines(thread) || in_one(thread)? {
         return Ok(true);
     }
     let mut at = thread.clone();
@@ -2651,6 +2659,44 @@ mod tests {
                     up.place = place;
                     ctx.put(&mut up).unwrap();
                     assert_eq!(thread_in_cloud_sandbox(ctx, &helper).unwrap(), sandboxed, "{:?} {:?}", up.node, up.place);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Once the hub said a helper's turn runs on no machine, it is in its
+    /// parent's sandbox by that word: whoever waits on it by name (which lets
+    /// go of `helper_of_turn`), and past its parent's turn; no longer once
+    /// that turn is over. Whom it helps alone says so of none.
+    #[test]
+    fn a_helper_waited_on_by_name_is_in_the_sandbox_the_hub_said() {
+        use super::thread_in_cloud_sandbox;
+        let (mut store, parent, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let create: Command = serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "Scout" } })).unwrap();
+        let Output::Created { row } = store.apply(&Envelope::new(String::from("c2"), Actor::Member { member: owner }, create), 1_000).unwrap().output else { panic!("no thread was made") };
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let turn = TurnId::parse("trn_01JD0000000000000000000001").unwrap();
+                let its_own = TurnId::parse("trn_01JD0000000000000000000002").unwrap();
+                let helper = Thread {
+                    parent: Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper }),
+                    helper_of_turn: None,
+                    state: ThreadState::Running,
+                    turn: Some(its_own.clone()),
+                    ..ctx.need::<Thread>(&row.id).unwrap()
+                };
+                let said = Thread { turn_off_machines: Some(its_own), ..helper.clone() };
+                for running in [true, false] {
+                    let mut up: Thread = ctx.need(parent.as_str()).unwrap();
+                    up.state = if running { ThreadState::Running } else { ThreadState::Asleep };
+                    up.turn = running.then(|| turn.clone());
+                    up.target = Some(ExecTarget::SandboxAuto);
+                    ctx.put(&mut up).unwrap();
+                    assert!(thread_in_cloud_sandbox(ctx, &said).unwrap(), "its parent running: {running}");
+                    assert!(!thread_in_cloud_sandbox(ctx, &helper).unwrap(), "nothing said of it: {running}");
+                    let over = Thread { state: ThreadState::Asleep, turn: None, ..said.clone() };
+                    assert!(!thread_in_cloud_sandbox(ctx, &over).unwrap(), "its turn over: {running}");
                 }
                 Ok(())
             })

@@ -14,7 +14,7 @@
 //   k-page-aws             AWS's page, not connected: no Setup section
 //   l-page-m365            Microsoft 365's page, not connected: no Setup section
 //
-// Not here, as the app draws no sheet for either: Calendar & Contacts (vdirsyncer), held back (`HIDDEN_CATALOG_IDS`), and
+// Not here, as the app draws no sheet for either: Calendar & Contacts (vdirsyncer), held back (`STAGED_BUILT_INS`), and
 // a plugin of the member's own, which the sheet's catalog does not list. integrations-wave-4a.test.mjs holds both.
 //
 // Each picture is checked as it is taken: that no guide is drawn, that the old line is not said, and

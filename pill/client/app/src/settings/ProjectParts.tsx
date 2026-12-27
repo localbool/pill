@@ -49,7 +49,7 @@ import { discussBrief } from "../route";
 import { gitLabel } from "./Git";
 import { connHealth, connMeta } from "./connections";
 import { newIntegration } from "./briefs";
-import { openSystem } from "./Settings";
+import { openSystem } from "./state";
 import { go, settingsAt } from "../route";
 import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
 import { integrationRows, useCatalog } from "./integrations/api";

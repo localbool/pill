@@ -435,7 +435,7 @@ fn second_wake_joins_waiting_wake_message_in_queue() {
     assert_eq!(row.state, ThreadState::Running);
     // The hub hands the turn the member's message, and says so.
     let (turn, head) = (row.turn.clone().expect("a turn, running"), row.queued.first().map(|m| m.id.clone()));
-    w.hub(Command::HubTurnStarted(TurnStart { thread: you.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: head, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: you.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: head, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
     let row = thread_row(&w, &you);
     assert!(row.turn_message.as_deref().is_some_and(|m| !m.starts_with("wake:")), "the premise: the turn took the member's message: {row:?}");
     let later: WakeId = made(&w.ok(World::agent(&you), wake_at(&you, w.now + MINUTE)));
@@ -509,11 +509,11 @@ fn project_routine(w: &mut World, project: &ProjectId) -> RoutineId {
     routine
 }
 
-/// Invariant 9: a wake a routine's run set, joining a member's wake
-/// message still waiting, makes that message the run's, and the word of it
-/// says whose.
+/// Invariant 9: a wake a routine's run set never joins a member's wake
+/// message still waiting: that one stays clean, and the run's waits beside
+/// it, saying whose it is, for its own later ones to join.
 #[test]
-fn a_routines_wake_joining_a_waiting_wake_makes_it_the_runs() {
+fn a_routines_wake_waits_beside_a_clean_wake_as_its_own() {
     let mut w = World::new();
     let p = w.project("Broker merges");
     let me = w.thread(Some(&p), "Merge #730");
@@ -531,19 +531,77 @@ fn a_routines_wake_joining_a_waiting_wake_makes_it_the_runs() {
     let ticked = w.tick();
     let queued = events_of(&ticked, EventKind::ThreadMessageQueued);
     assert_eq!(queued.len(), 1, "{ticked:?}");
-    assert_eq!(queued[0].detail["coalesced"], true, "{:?}", queued[0].detail);
-    assert_eq!(queued[0].detail["message"], waiting[0].id.as_str());
+    assert!(queued[0].detail.get("coalesced").is_none(), "{:?}", queued[0].detail);
     assert_eq!(queued[0].detail["routine"], routine.as_str(), "{:?}", queued[0].detail);
-    let joined = woken(&w, &me);
-    assert_eq!(joined.len(), 1, "{joined:?}");
-    assert_eq!(joined[0].from_routine.as_ref(), Some(&routine));
-    assert!(joined[0].text.contains(&format!("Your wake {runs} fired")), "{}", joined[0].text);
+    let beside = woken(&w, &me);
+    assert_eq!((beside.len(), &beside[0]), (2, &waiting[0]), "the member's as it was");
+    assert_eq!((beside[1].from_routine.as_ref(), queued[0].detail["message"].as_str()), (Some(&routine), Some(beside[1].id.as_str())));
+    assert!(beside[1].text.contains(&format!("Your wake {runs} fired")), "{}", beside[1].text);
+
+    // More of the run's joins the run's, and of the member's, the member's.
+    for (by, at) in [(Actor::Routine { routine: routine.clone() }, 1), (w.member(), 0)] {
+        let next: WakeId = made(&w.ok(by, wake_at(&me, w.now + MINUTE)));
+        w.pass(2 * MINUTE);
+        w.tick();
+        let now = woken(&w, &me);
+        assert_eq!(now.iter().map(|m| (&m.id, &m.from_routine)).collect::<Vec<_>>(), beside.iter().map(|m| (&m.id, &m.from_routine)).collect::<Vec<_>>());
+        assert!(now[at].text.contains(&format!("Your wake {next} fired")), "{}", now[at].text);
+    }
+
+    // Each is its own turn's: the member's first, clean, then the run's.
+    for mark in [None, Some(&routine)] {
+        assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+        let row = thread_row(&w, &me);
+        assert_eq!(row.turn_routine.as_ref(), mark, "{row:?}");
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: me.clone(), message: row.queued[0].id.clone() })).unwrap();
+        w.hub(Command::HubTurnEnded(OnThread { thread: me.clone() })).unwrap();
+    }
+}
+
+/// Invariant 9: a routine's run's wake never steers a turn that is not the
+/// run's: it waits, marked. The member's own still does, past it.
+#[test]
+fn a_routines_wake_never_steers_a_clean_running_turn() {
+    let mut w = World::new();
+    let p = w.project("Broker merges");
+    let me = w.thread(Some(&p), "Merge #732");
+    let routine = project_routine(&mut w, &p);
+    let runs: WakeId = made(&w.ok(Actor::Routine { routine: routine.clone() }, wake_at(&me, w.now + MINUTE)));
+    assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    assert_eq!(wake_row(&w, &runs).state, WakeState::Fired);
+    assert!(events_of(&ticked, EventKind::ThreadSteered).is_empty(), "{ticked:?}");
+    assert_eq!(thread_row(&w, &me).turn_routine, None, "the turn stays clean");
+    let waiting = woken(&w, &me);
+    assert_eq!(waiting.iter().map(|m| m.from_routine.as_ref()).collect::<Vec<_>>(), [Some(&routine)]);
+
+    // One of the member's is heard at once: the run's holds it back not.
+    made::<WakeId>(&w.ok(w.member(), wake_at(&me, w.now + MINUTE)));
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    assert_eq!(events_of(&ticked, EventKind::ThreadSteered).len(), 1, "{ticked:?}");
+    assert_eq!((thread_row(&w, &me).turn_routine, woken(&w, &me)), (None, waiting));
+
+    // In the run's own turn a clean one waits in turn, and the run's goes in.
+    w.hub(Command::HubTurnEnded(OnThread { thread: me.clone() })).unwrap();
+    assert_eq!(turn_aside(w.hub(wanted(&me)).unwrap().output), Output::Started);
+    let row = thread_row(&w, &me);
+    assert_eq!(row.turn_routine.as_ref(), Some(&routine), "the turn that takes it is the run's");
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: me.clone(), message: row.queued[0].id.clone() })).unwrap();
+    made::<WakeId>(&w.ok(w.member(), wake_at(&me, w.now + MINUTE)));
+    made::<WakeId>(&w.ok(Actor::Routine { routine: routine.clone() }, wake_at(&me, w.now + MINUTE)));
+    w.pass(2 * MINUTE);
+    let ticked = w.tick();
+    let steered = events_of(&ticked, EventKind::ThreadSteered);
+    assert_eq!(steered.iter().map(|e| e.detail["routine"].as_str()).collect::<Vec<_>>(), [Some(routine.as_str())]);
+    assert_eq!(woken(&w, &me).iter().map(|m| m.from_routine.clone()).collect::<Vec<_>>(), [None]);
 }
 
 /// Invariant 9: a member's wake and a routine's run's firing together on
-/// one thread tell it once, and that message and its word are the run's.
+/// one thread tell it apart: one message clean, one the run's.
 #[test]
-fn a_burst_of_a_members_wake_and_a_routines_is_the_runs() {
+fn a_burst_of_a_members_wake_and_a_routines_is_told_apart() {
     let mut w = World::new();
     let p = w.project("Broker merges");
     let me = w.thread(Some(&p), "Merge #731");
@@ -554,15 +612,16 @@ fn a_burst_of_a_members_wake_and_a_routines_is_the_runs() {
     let ticked = w.tick();
     assert_eq!(events_of(&ticked, EventKind::WakeFired).len(), 2, "{ticked:?}");
     let queued = events_of(&ticked, EventKind::ThreadMessageQueued);
-    assert_eq!(queued.len(), 1, "{ticked:?}");
-    assert!(queued[0].detail.get("coalesced").is_none(), "{:?}", queued[0].detail);
-    assert_eq!(queued[0].detail["routine"], routine.as_str(), "{:?}", queued[0].detail);
-    assert_eq!(queued[0].detail["wakes"].as_array().map(Vec::len), Some(2), "{:?}", queued[0].detail);
+    assert_eq!(queued.len(), 2, "{ticked:?}");
+    assert!(queued.iter().all(|e| e.detail.get("coalesced").is_none() && e.detail.get("wakes").is_none()), "{queued:?}");
     let messages = woken(&w, &me);
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert_eq!(messages[0].from_routine.as_ref(), Some(&routine));
-    for id in [&mine, &runs] {
-        assert!(messages[0].text.contains(&format!("Your wake {id} fired")), "{}", messages[0].text);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (id, other, mark) in [(&mine, &runs, None), (&runs, &mine, Some(&routine))] {
+        let told = messages.iter().find(|m| m.text.contains(&format!("Your wake {id} fired"))).expect("told");
+        assert!(!told.text.contains(other.as_str()), "{}", told.text);
+        assert_eq!(told.from_routine.as_ref(), mark, "{told:?}");
+        let said = queued.iter().find(|e| e.detail["message"] == told.id.as_str()).expect("said");
+        assert_eq!(said.detail.get("routine").and_then(|r| r.as_str()), mark.map(|r| r.as_str()));
     }
 }
 

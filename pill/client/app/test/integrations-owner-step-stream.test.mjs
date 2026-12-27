@@ -18,7 +18,7 @@ const api = await load("settings/integrations/api", {
   ...FEATURES_STUB,
   "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__osHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
   "@pill/sync": "const keptOffDevice = () => true;",
-  "../areaPage": "const shared = (f) => f;",
+  "../shared": "const shared = (f) => f;",
   "./roster.gen": "const BUNDLED_MANIFESTS = [];",
   "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
   "./types": "const LEVELS = [];",
@@ -204,7 +204,7 @@ test("a code is never sent where this device would keep it: neither way, whichev
     const unsafe = await load("settings/integrations/api", {
       "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__osHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
       "@pill/sync": `const keptOffDevice = (name) => name !== ${JSON.stringify(kept)};`,
-      "../areaPage": "const shared = (f) => f;",
+      "../shared": "const shared = (f) => f;",
       "./roster.gen": "const BUNDLED_MANIFESTS = [];",
       "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
       "./types": "const LEVELS = [];",
@@ -302,7 +302,7 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   assert.match(run, /const noEnd = \(r: string\) => no\(bareExit\(r\) \? "" : r, killed\(r\) \? cutOff\(\) : undefined\);/);
   assert.match(run, /if \(!t\.ok\) return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), f\.untested\?\.\(\)\)\);/, "the test");
   assert.match(run, /else if \(end\.state === "expired"\) return fell\(\(\) => to\("expired"\)\);/, "a live step that ran out");
-  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => noEnd\(end\.reason\)\);/, "a live step that failed");
+  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => \(bareExit\(end\.reason\) \? fail\(plainly\(killed\(end\.reason\) \? cutOff\(\) : failSays\(\), end\.reason, end\.output \?\? ""\)\) : noEnd\(end\.reason\)\)\);/, "a live step that failed");
   assert.doesNotMatch(run, /return void no\((s|t|end)\.reason\)/, "no failure of the step or the test leaves its rows");
   // A second sign-in keeps its profile; so does one whose secrets were handed over, on this try or an earlier one of
   // the sheet (their fields are emptied, M1: `madeRows.ts`, tested below). The failure is said at once, the take-back
@@ -567,7 +567,7 @@ test("#45188: a check that fails after a device code was approved is never said 
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
   assert.match(run, /const failSays = \(\) => f\.fail\?\.\(\) \?\? parts\.fail\?\.\(\) \?\? `\$\{e\.name\} did not connect\.`;/);
   assert.match(run, /const no = \(r: string, w = failSays\(\), more = ""\) => fail\(more \? [^\n]+ : words\(r, w\)\);/);
-  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => noEnd\(end\.reason\)\);/, "a live login that failed keeps the step's sentence, never its exit code");
+  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => \(bareExit\(end\.reason\) \? fail\(plainly\(killed\(end\.reason\) \? cutOff\(\) : failSays\(\), end\.reason, end\.output \?\? ""\)\) : noEnd\(end\.reason\)\)\);/, "a live login that failed keeps the step's sentence, its exit code under Details");
   assert.equal(words("", refused), refused);
   // A new run's page is not opened yet, though it may come before its code.
   assert.match(body, /setSeen\(0\);\s*(?:\/\/[^\n]*\s*)?setWent\(false\);\s*paste\.clear\(\);\s*void x\.run\(/);
@@ -658,4 +658,16 @@ test("a sign-in that asks twice hands over the page it waits on now, never the o
   hub([events("done", 1, code, { chunks: [out(1, "Enter it at https://github.com/login/device\nDocs: https://github.com/cli/cli\n")], exit_code: 0 })]);
   assert.equal((await api.runOwnerStepStream({ integration: "github" }, () => {}).done).found.url, "https://github.com/login/device");
   assert.equal(api.pageNow("", page("calendar")), page("calendar"), "nothing said: the machine's own");
+});
+
+test("what a failed sign-in printed is kept from a whole word on, so a code cut from its name is never shown", async () => {
+  const code = `4%2F0${"Ab1".repeat(20)}`;
+  const line = `GET /?state=s&code=${code}`;
+  // The cut falls inside the code: its `code=` is gone.
+  const rest = ` HTTP/1.1\n${"y".repeat(1960)}`;
+  hub([events("failed", 1, {}, { exit_code: 1, chunks: [{ seq: 1, stream: "stderr", text: line + rest }] })]);
+  const end = await api.runOwnerStepStream({ integration: "vdirsyncer" }, () => {}).done;
+  assert.match((line + rest).slice(-2000), /^[Ab1]+ HTTP/, "cut inside the code");
+  assert.doesNotMatch(end.output, /Ab1/);
+  assert.match(end.output, /^HTTP\/1\.1\ny+$/);
 });

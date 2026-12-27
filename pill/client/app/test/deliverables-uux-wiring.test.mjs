@@ -430,9 +430,11 @@ describe("addresses", async () => {
     assert.equal(R.parseHash("#/files/nod_1/%2Fwork%2Fa.xlsx?view=page").screen.view, "expanded", "the older word is still read");
   });
 
-  test("App mounts Expanded and Notice Focus, and registers every adapter at startup", () => {
+  test("App mounts Expanded and Notice Focus, and registers every adapter before anything draws a file", () => {
     const app = code(read("App.tsx"));
-    assert.match(app, /bootDeliverables\(\);/);
+    // A file is drawn by a later screen alone: each waits for the adapters with its own chunk.
+    assert.match(read("kit/later.tsx"), /Promise\.all\(\[load\(\), adaptersReady\(\), lateSheets\(\)\]\)\.then\(\s*\(\[m\]\) => \{\s*got = /);
+    assert.match(read("deliverables/ready.ts"), /import\("\.\/boot"\)\.then\(\s*\(m\) => m\.bootDeliverables\(\),/);
     assert.match(app, /<DeliverablePage /);
     assert.match(app, /<NoticeView id=\{id\} \/>/);
     assert.match(read("deliverables/boot.ts"), /registerDeliverableAdapters\(\.\.\.BUILTIN_MEDIA_ADAPTERS\)/);

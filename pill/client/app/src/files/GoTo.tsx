@@ -27,7 +27,6 @@ import { Empty, Fail, Note } from "../kit/States";
 import { useLeaving } from "../kit/leaving";
 import { go, phone } from "../route";
 import { Select } from "../Select";
-import { useSync } from "../shell/hub";
 import { filesOnNode, useHealth, useRowsLoaded } from "../sync";
 import { PressPill } from "../settings/Form";
 import { Ic, str } from "../ui";
@@ -67,19 +66,10 @@ import {
   baseName,
 } from "./explorer";
 import type { FilesTrouble, FindAnswer, FindHit, RecentAnswer } from "./explorer";
+import { asked, closeGoTo } from "./goToState";
 import "../design/files-explorer.css";
 
-/** Go to file is open: on which machine (left out, the one Files last showed) and with what typed. */
-const [asked, setAsked] = createSignal<{ node?: string; query?: string } | null>(null, { ownedWrite: true });
-
-/** Opens Go to file: Files' bar button, the phone root's search field, a folder's search button. */
-export function openGoTo(opts: { node?: string; query?: string } = {}): void {
-  setAsked({ ...opts });
-}
-export function closeGoTo(): void {
-  setAsked(null);
-}
-export const goToOpen = () => asked() !== null;
+export { closeGoTo, goToOpen, openGoTo } from "./goToState";
 
 /** The key that goes with P and Enter: ⌘ on Apple's systems, Ctrl elsewhere. */
 export const modKey = () => (typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl");
@@ -93,21 +83,8 @@ interface Shown {
   whole?: boolean;
 }
 
-/** The palette, mounted once in the app. ⌘P / Ctrl P toggles it on the desktop. */
+/** The palette, mounted once in the app. ⌘P / Ctrl P toggles it on the desktop (heard by `App.tsx`, before this has come). */
 export function GoTo(): JSX.Element {
-  const sync = useSync();
-  onSettled(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return;
-      // The phone has no keyboard shortcut; under the first sync's screen the app is out of reach.
-      if (phone() || sync().gate) return;
-      e.preventDefault();
-      if (asked()) closeGoTo();
-      else openGoTo();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  });
   let win: HTMLElement | undefined;
   useLeaving(
     () => asked() !== null,

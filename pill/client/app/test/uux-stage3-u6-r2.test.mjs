@@ -497,7 +497,8 @@ test("the wave stays in its files: runs2.css is imported by Runs.tsx, the kit an
   assert.match(RUNS, /import "\.\/runs2\.css";/);
   assert.ok(!/from "\.\.\/(App|main|route)"/.test(PARTS));
   // The shared exports other screens read are still there.
-  for (const name of ["RunThreads", "ownsThreads", "runsOf", "failing", "when", "Runs"]) assert.match(RUNS, new RegExp(`export (function|const) ${name}\\b`), name);
+  assert.match(RUNS, /export \{ failing, runsOf \};/);
+  for (const name of ["RunThreads", "ownsThreads", "when", "Runs"]) assert.match(RUNS, new RegExp(`export (function|const) ${name}\\b`), name);
 });
 
 // ------------------------------------------------------------------------------------ Step 4: the fix round

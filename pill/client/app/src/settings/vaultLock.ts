@@ -36,12 +36,23 @@ export function vaultLockOf(workspace: Row | Record<string, unknown> | null | un
 }
 
 /**
- * Tells the app whether the lock is on, from the workspace's row (`model.ts`, once). A row kept on the device is
- * believed before the hub's first welcome, so what was locked is never drawn open while the app waits for it.
+ * Tells the app whether the lock is on, from the workspace's row (`model.ts`, once for each model). A row kept on the
+ * device is believed before the hub's first welcome, so what was locked is never drawn open while the app waits for it.
+ * Nor is it while a second model (the Menu Bar's) waits for its own row: what was said before stands until that is in.
+ * Gives what takes its word back.
  */
-export function vaultLockFrom(workspace: () => Row | undefined): void {
-  vaultLockedBy(() => vaultLockOf(workspace()).enabled && (status()?.features == null || vaultPasswordOffered()));
-  createEffect(vaultLockOn, (on, was) => {
+export function vaultLockFrom(workspace: () => Row | undefined): () => void {
+  const before = untrack(vaultLockOn);
+  let known = false;
+  const off = vaultLockedBy(() => {
+    const row = workspace();
+    if (row) known = true;
+    else if (!known) return before;
+    return vaultLockOf(row).enabled && (status()?.features == null || vaultPasswordOffered());
+  });
+  // Its first run is held against what was said before this model came: one mounted beside another turns no lock on or off,
+  // so it ends no unlock on its way and takes back nothing a read said.
+  createEffect(vaultLockOn, (on, was = before) => {
     if (on === was) return;
     // The row says it itself now, whatever a read said before it.
     setSaidShut(false);
@@ -50,6 +61,7 @@ export function vaultLockFrom(workspace: () => Row | undefined): void {
     // Turned on from another screen: what was read here before it was goes.
     if (!held && !changer) hold("");
   });
+  return off;
 }
 
 // ---- This screen's unlock ----

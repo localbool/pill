@@ -866,6 +866,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         limit_ask: None,
         loops: false,
         gate: a.gate.clone(),
+        lifted: Vec::new(),
         claim: None,
         fenced: None,
         repo,
@@ -985,7 +986,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
                         "{GATED_CLAIM_REFUSED}; file it without `claim`, raise its gate ask naming the new item, and claim it once approved"
                     ));
                 }
-                item.gate.clear();
+                item.lift_gates(|_| true);
             }
             item.holder = for_agents(&item.holder);
             item.claim = Some(Claim::new(thread, lease_until, ctx.rev.0, ctx.now));
@@ -3906,13 +3907,9 @@ pub(crate) fn hold_release(ctx: &mut Ctx, a: &OnHold) -> R<Output> {
     // So a hold another project's item releases, or one whose wait was
     // taken off, is still that project's to let go.
     // Only a thread is held to a project here (`own_project` lets every
-    // other caller through), so no other caller pays for the scan.
+    // other caller through), so no other caller pays for the read.
     if matches!(ctx.actor, Actor::Thread { .. }) {
-        let held = ctx.list::<Item>(
-            "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w \
-             WHERE json_extract(w.value, '$.on.kind') = 'hold' AND json_extract(w.value, '$.on.hold') = ?)",
-            &[Sql::Text(row.id.to_string())],
-        )?;
+        let held = ctx.list::<Item>(crate::store::HELD_BY, &[Sql::Text(row.id.to_string())])?;
         for item in &held {
             own_project(ctx, item, "releases holds on")?;
         }

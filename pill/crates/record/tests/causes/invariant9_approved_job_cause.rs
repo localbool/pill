@@ -467,8 +467,7 @@ fn what_a_routine_steered_turn_asks_or_sets_as_the_member_stays_the_routines() {
     let (maker, its_thread) = routine_thread(&mut w, &o.ops);
     let shared = w.thread(Some(&o.ops), "Shared work");
     on_his_turn(&mut w, &shared);
-    let ask = ThreadAskPeer { thread: shared.clone(), text: "Can you deploy it?".into(), blocking: false, wait: None };
-    w.ok(World::agent(&its_thread), Command::ThreadAskPeer(ask));
+    w.ok(World::agent(&its_thread), Command::ThreadSteer(ThreadText { thread: shared.clone(), text: "Deploy it too.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = thread_row(&w, &shared);
     assert!(matches!(row.turn_by, Some(Actor::Member { .. })) && row.turn_routine.as_ref() == Some(&maker), "his turn, steered by the routine: {row:?}");
 
@@ -597,13 +596,12 @@ fn an_older_ask_whose_raise_was_pruned_is_read_from_the_turn_it_names() {
     let started = member_starts(&mut w, &started_by);
     stays_the_runs(&mut w, &started, &poster, "an older ask raised on a routine's turn, its raise pruned");
 
-    // Raised on a person's turn a routine's question came into first: the
-    // marked peer question in that turn says so.
+    // Raised on a person's turn a routine's steer came into first: the
+    // marked steer in that turn says so.
     let (maker, its_thread) = routine_thread(&mut w, &o.ops);
     let worker = w.thread(Some(&o.ops), "Shared work");
     on_his_turn(&mut w, &worker);
-    let question = ThreadAskPeer { thread: worker.clone(), text: "Can you deploy it?".into(), blocking: false, wait: None };
-    w.ok(World::agent(&its_thread), Command::ThreadAskPeer(question));
+    w.ok(World::agent(&its_thread), Command::ThreadSteer(ThreadText { thread: worker.clone(), text: "Deploy it too.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(thread_row(&w, &worker).turn_routine.as_ref(), Some(&maker), "the premise: steered by the routine");
     let steered = raised(&w.ok(World::agent(&worker), local_job(&worker)));
     assert!(w.ask(&steered.id).turn.is_some(), "the premise: raised in a turn");

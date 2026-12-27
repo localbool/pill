@@ -24,11 +24,16 @@
 //!    its exact path-inserted one (Brex's), may name its exact origin. What
 //!    it declared is
 //!    [`Discovery::resource`], the RFC 8707 `resource` every later request
-//!    names and a sign-in keeps.
+//!    names and a sign-in keeps, as the server wrote it (compared by its
+//!    canonical form alone, never sent as one: no trailing slash is added).
 //! 2. Each authorization server it names is read per RFC 8414 (path
 //!    inserted, then OpenID's two forms). Its `issuer` must be the one
 //!    asked for exactly ([`canonical_issuer`]), it must offer PKCE `S256`,
-//!    and every endpoint must be a public `https://` address.
+//!    and every endpoint must be a public `https://` address. The issuer
+//!    (before it is asked anything) and the endpoints a sign-in uses are held
+//!    to the server's own origin and the hosts the manifest names
+//!    ([`SignInHosts`]), so a server can never send the member to sign in,
+//!    or a code or a token, anywhere the integration was not read to reach.
 //! 3. A client is had ([`plan_client`]): the member's own (`byo_client`)
 //!    where given, else a Client ID Metadata Document where the server
 //!    takes one and the manifest names it (preferred over registration, as
@@ -64,6 +69,16 @@
 //! [`pill_proto::MCP_PROXY_REPLY_MOST`]), and no error repeats a secret, a code, a
 //! verifier or a token.
 //!
+//! **Revisions.** A server is opened with `initialize` first, as every
+//! revision to 2025-11-25 is. One that speaks 2026-07-28 alone refuses it
+//! (`400`, JSON-RPC `-32022`, naming what it speaks:
+//! [`failure::versions_named`]) and is then spoken to as that revision asks
+//! ([`McpEra::Stateless2026`]): each request says its version, the client
+//! and what it can do in its own `_meta` ([`stateless_message`]), its headers
+//! repeat what its body says ([`mcp_post_request`]), and there is no
+//! session to open, name or end. Of any refusal, only its JSON-RPC code is
+//! ever said on, never the server's words.
+//!
 //! **Tools.** What a server lists is never trusted as is:
 //!
 //! - A tool whose `_meta.ui.visibility` is given and does not list
@@ -91,7 +106,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, is_named_token_audience, remote_mcp_api_key_header, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
+use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, is_named_token_audience, remote_mcp_api_key_header, IntegrationPermissions, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::ip_is_public;
 use pill_proto::CapabilityTier;
 use serde_json::{json, Map, Value};
@@ -108,6 +123,9 @@ pub const META: &str = "_meta";
 pub const CLIENT_NAME: &str = "Pill";
 /// The MCP protocol version the unauthenticated probe says.
 pub const PROBE_PROTOCOL_VERSION: &str = "2025-11-25";
+/// The revision that holds no session: no `initialize`, each request on its
+/// own ([`McpEra::Stateless2026`]).
+pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 
 // ------------------------------------------------------------- transport
 
@@ -694,10 +712,22 @@ pub fn canonical_resource(url: &str) -> Result<String, String> {
     Ok(format!("{}{path}", parsed.origin()))
 }
 
+/// Whether two addresses are one server's ([`canonical_resource`]), path and
+/// all: never where either does not read as a resource.
+pub fn same_resource(a: &str, b: &str) -> bool {
+    matches!((canonical_resource(a), canonical_resource(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// An authorization server's issuer as RFC 8414 compares it: as
 /// [`canonical_resource`] reads an address.
 pub fn canonical_issuer(url: &str) -> Result<String, String> {
     canonical_resource(url).map_err(|_| format!("`{}` is not an issuer: an https:// address with no user, query or fragment", shown(url)))
+}
+
+/// Whether two issuers are one ([`canonical_issuer`]): never where either
+/// does not read as an issuer.
+pub fn same_issuer(a: &str, b: &str) -> bool {
+    matches!((canonical_issuer(a), canonical_issuer(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Whether two `https://` addresses share an origin (host and port).
@@ -853,7 +883,8 @@ pub fn parse_www_authenticate(header: &str) -> Option<BearerChallenge> {
 pub struct ProtectedResource {
     /// Where it was read.
     pub metadata_url: String,
-    /// [`canonical_resource`] of its `resource`, which is the server's.
+    /// Its `resource` as written, which is the server's
+    /// ([`canonical_resource`]).
     pub resource: String,
     /// Each a public `https://` address.
     pub authorization_servers: Vec<String>,
@@ -901,9 +932,11 @@ pub fn protected_resource_candidates(mcp_url: &str, challenge: Option<&BearerCha
 /// and for the exact origin alone (never a parent, sibling or other path).
 /// A document anywhere else (a sibling or deeper path, a trailing slash, a
 /// query, a user, another port or origin) must name the server's address
-/// exactly, as the RFC says. What is kept is what the server declared
-/// ([`canonical_resource`]), the RFC 8707 `resource` every request then
-/// names ([`Discovery::resource`]).
+/// exactly, as the RFC says. What is kept is what the server declared, as it
+/// wrote it: the RFC 8707 `resource` every request then names
+/// ([`Discovery::resource`]). A server at its root that declares
+/// `https://mcp.stripe.com` is never sent `https://mcp.stripe.com/`, which a
+/// strict one refuses (`invalid_target`).
 pub fn read_protected_resource(body: &[u8], metadata_url: &str, mcp_url: &str) -> Result<ProtectedResource, String> {
     let at = shown(metadata_url);
     let value: Value = serde_json::from_slice(body).map_err(|_| format!("{at} is not JSON"))?;
@@ -925,7 +958,7 @@ pub fn read_protected_resource(body: &[u8], metadata_url: &str, mcp_url: &str) -
             return Err(format!("{at} takes a token only outside the Authorization header, which pill never does"));
         }
     }
-    Ok(ProtectedResource { metadata_url: metadata_url.to_owned(), resource: declared, authorization_servers, scopes_supported: strings(value.get("scopes_supported")) })
+    Ok(ProtectedResource { metadata_url: metadata_url.to_owned(), resource: resource.to_owned(), authorization_servers, scopes_supported: strings(value.get("scopes_supported")) })
 }
 
 /// Whether `metadata_url` is exactly one of `mcp_url`'s own RFC 9728
@@ -1000,6 +1033,10 @@ pub struct AuthorizationServer {
     /// `None` where it says nothing (RFC 8414: `client_secret_basic`).
     pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
     pub client_id_metadata_document_supported: bool,
+    /// It names itself (`iss`) on every return it sends the browser back
+    /// with (RFC 9207): one without is then refused
+    /// ([`code_from_redirect`]).
+    pub authorization_response_iss_parameter_supported: bool,
 }
 
 impl AuthorizationServer {
@@ -1079,6 +1116,7 @@ pub fn read_authorization_server(body: &[u8], metadata_url: &str, issuer: &str) 
         code_challenge_methods_supported,
         token_endpoint_auth_methods_supported: value.get("token_endpoint_auth_methods_supported").and_then(Value::as_array).map(|_| strings(value.get("token_endpoint_auth_methods_supported"))),
         client_id_metadata_document_supported: value.get("client_id_metadata_document_supported").and_then(Value::as_bool) == Some(true),
+        authorization_response_iss_parameter_supported: value.get("authorization_response_iss_parameter_supported").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -1128,18 +1166,54 @@ pub fn probe_request(mcp_url: &str) -> HttpRequest {
     }
 }
 
-/// Whether a sign-in at `mcp_url` may use `url`, where the server is one
-/// company's own subdomain of a vendor's domain
-/// ([`pill_plugin::integration::IntegrationManifest::tenant_sign_in_hosts`]):
-/// the server's own origin, or `https://` at the standard port on a host
-/// `named` in full. Another company's subdomain is never one, though
-/// `permissions.network` covers it with a `*.`.
-fn held_to_tenant(what: &str, url: &str, mcp_url: &str, named: &[String]) -> Result<(), String> {
-    let known = parse_https(url).is_ok_and(|parsed| !parsed.user && parsed.port.is_none_or(|port| port == 443) && named.contains(&parsed.host));
-    if same_origin(url, mcp_url) || known {
-        return Ok(());
+/// The hosts a server's sign-in may use beside the server's own origin,
+/// always at the standard port: whatever the server's metadata names, its
+/// issuer and endpoints are held to these ([`discover`]).
+#[derive(Clone, Copy, Debug)]
+pub enum SignInHosts<'a> {
+    /// Those the manifest's `permissions.network` names
+    /// ([`IntegrationPermissions::allows`]).
+    Network(&'a IntegrationPermissions),
+    /// Where the server is one company's own subdomain of a vendor's domain
+    /// ([`pill_plugin::integration::IntegrationManifest::tenant_sign_in_hosts`]):
+    /// those written out in full alone. Another company's subdomain is never
+    /// one, though `permissions.network` covers it with a `*.`.
+    Tenant(&'a [String]),
+}
+
+impl SignInHosts<'_> {
+    /// Whether a sign-in at `mcp_url` may use `url`, its `what`. Where a host
+    /// `permissions.network` leaves out is all that stops it, the refusal
+    /// names that host and where its author adds it.
+    fn hold(&self, what: &str, url: &str, mcp_url: &str) -> Result<(), String> {
+        let named = |host: &str| match self {
+            SignInHosts::Network(permissions) => permissions.allows(host),
+            SignInHosts::Tenant(named) => named.iter().any(|named| named == host),
+        };
+        // Its host, where it is one a manifest could name.
+        let host = parse_https(url).ok().filter(|parsed| !parsed.user && parsed.port.is_none_or(|port| port == 443)).map(|parsed| parsed.host);
+        if same_origin(url, mcp_url) || host.as_deref().is_some_and(named) {
+            return Ok(());
+        }
+        let add = match (self, host) {
+            (SignInHosts::Network(_), Some(host)) => format!(". If the server does sign in there, add `{host}` to permissions.network in the plugin's manifest"),
+            _ => String::new(),
+        };
+        Err(format!("the server names its {what} at `{}`, on another host than its own: refused{add}", shown(url)))
     }
-    Err(format!("the server names its {what} at `{}`, on another host than its own: refused", shown(url)))
+
+    /// Whether a sign-in at `mcp_url` may use every endpoint of `server` it
+    /// is sent to. The revocation endpoint, which the hub never calls, is
+    /// held to a company's own subdomain alone.
+    fn hold_endpoints(&self, server: &AuthorizationServer, mcp_url: &str) -> Result<(), String> {
+        let endpoints = [
+            ("authorization_endpoint", Some(&server.authorization_endpoint)),
+            ("token_endpoint", Some(&server.token_endpoint)),
+            ("registration_endpoint", server.registration_endpoint.as_ref()),
+            ("revocation_endpoint", server.revocation_endpoint.as_ref().filter(|_| matches!(self, SignInHosts::Tenant(_)))),
+        ];
+        endpoints.into_iter().filter_map(|(what, url)| Some((what, url?))).try_for_each(|(what, url)| self.hold(what, url, mcp_url))
+    }
 }
 
 /// Finds a hosted MCP server's sign-in ([`self`] steps 1 and 2): its
@@ -1147,18 +1221,19 @@ fn held_to_tenant(what: &str, url: &str, mcp_url: &str, named: &[String]) -> Res
 /// resource metadata and then the first of its authorization servers
 /// whose metadata is found and checked.
 ///
-/// `tenant` is always said: none for a server whose hosts the manifest pins;
-/// for one company's subdomain
-/// ([`pill_plugin::integration::IntegrationManifest::tenant_sign_in_hosts`]),
-/// every address the sign-in would use is held to the server's own origin or
-/// a host it names ([`held_to_tenant`]): the issuer before anything is asked
+/// Every address the sign-in would use is held to the server's own origin or
+/// a host `hosts` names ([`SignInHosts`]): the issuer before anything is asked
 /// of it, then each endpoint its metadata names, so a code, a client secret
-/// or a token is never sent to another company's subdomain. A renewal goes
-/// to the token endpoint kept from here.
-pub async fn discover<T: Transport>(transport: &T, mcp_url: &str, tenant: Option<&[String]>) -> Result<Discovery, String> {
+/// or a token is never sent to a host the integration does not name, nor to
+/// another company's subdomain. A renewal goes to the token endpoint kept
+/// from here.
+pub async fn discover<T: Transport + Sync>(transport: &T, mcp_url: &str, hosts: SignInHosts<'_>) -> Result<Discovery, String> {
     check_runtime_public_https("remote_mcp_url", mcp_url)?;
     canonical_resource(mcp_url)?;
-    let probe = send(transport, probe_request(mcp_url)).await?;
+    // Its status and headers alone: a server that answers the `initialize`
+    // on an event stream it holds open is never waited on for its end.
+    let (probe, _) = transport.open(probe_request(mcp_url)).await?;
+    no_redirect(&probe, &shown(mcp_url))?;
     let challenge = if probe.status == 401 { probe.headers_named("www-authenticate").find_map(parse_www_authenticate) } else { None };
     let protected = discover_protected_resource(transport, mcp_url, challenge.as_ref()).await?;
     // What the server declared ([`read_protected_resource`]): its address,
@@ -1167,25 +1242,11 @@ pub async fn discover<T: Transport>(transport: &T, mcp_url: &str, tenant: Option
     let resource = protected.resource.clone();
     let mut first_error = None;
     for issuer in &protected.authorization_servers {
-        if let Some(Err(why)) = tenant.map(|named| held_to_tenant("sign-in server", issuer, mcp_url, named)) {
+        if let Err(why) = hosts.hold("sign-in server", issuer, mcp_url) {
             first_error.get_or_insert(why);
             continue;
         }
-        let found = discover_authorization_server(transport, issuer).await.and_then(|server| {
-            let Some(named) = tenant else { return Ok(server) };
-            let endpoints = [
-                ("authorization_endpoint", Some(&server.authorization_endpoint)),
-                ("token_endpoint", Some(&server.token_endpoint)),
-                ("registration_endpoint", server.registration_endpoint.as_ref()),
-                ("revocation_endpoint", server.revocation_endpoint.as_ref()),
-            ];
-            for (what, url) in endpoints {
-                if let Some(url) = url {
-                    held_to_tenant(what, url, mcp_url, named)?;
-                }
-            }
-            Ok(server)
-        });
+        let found = discover_authorization_server(transport, issuer).await.and_then(|server| hosts.hold_endpoints(&server, mcp_url).map(|()| server));
         match found {
             Ok(server) => return Ok(Discovery { mcp_url: mcp_url.to_owned(), resource, challenge, protected, server }),
             Err(why) => {
@@ -1582,7 +1643,11 @@ pub struct AuthorizationStart {
     pub state: String,
     pub verifier: String,
     pub redirect_uri: String,
+    /// The RFC 8707 `resource` it asks for, as the server declared it.
     pub resource: String,
+    /// The server names itself (`iss`) on every return
+    /// ([`AuthorizationServer::authorization_response_iss_parameter_supported`]).
+    pub iss_required: bool,
 }
 
 impl std::fmt::Debug for AuthorizationStart {
@@ -1646,11 +1711,11 @@ pub fn start_authorization_with_params(server: &AuthorizationServer, client_id: 
     if let Some(key) = extra_params.keys().find(|key| served.contains(key)) {
         return Err(format!("extra_params {key} is already in the server's own authorization address"));
     }
-    let resource = canonical_resource(resource)?;
+    canonical_resource(resource)?;
     let state = random(32)?;
     let verifier = random(32)?;
-    let url = authorize_url(server, client_id, redirect_uri, scopes, &resource, &state, &challenge(&verifier), extra_params);
-    Ok(AuthorizationStart { url, state, verifier, redirect_uri: redirect_uri.to_owned(), resource })
+    let url = authorize_url(server, client_id, redirect_uri, scopes, resource, &state, &challenge(&verifier), extra_params);
+    Ok(AuthorizationStart { url, state, verifier, redirect_uri: redirect_uri.to_owned(), resource: resource.to_owned(), iss_required: server.authorization_response_iss_parameter_supported })
 }
 
 /// The parts of an `http(s)` address that say where it goes, past its
@@ -1773,8 +1838,11 @@ pub(crate) fn canonicalize_pasted_return(returned: &str, expected_redirect_uri: 
 }
 
 /// The code a returned address carries, checked: the sign-in's own
-/// redirect address, its `state`, no `error`, and where it names an
-/// issuer (RFC 9207 `iss`), the server's.
+/// redirect address, its `state`, no `error`, and the issuer it names (RFC
+/// 9207 `iss`), the server's. One that names none is refused where the server
+/// says it always does ([`AuthorizationStart::iss_required`]): a return from
+/// another authorization server, passed off as this one's, would leave it
+/// out. Read before the `error`, which is another server's to say too.
 pub fn code_from_redirect(returned: &str, start: &AuthorizationStart, issuer: &str) -> Result<String, String> {
     let returned = canonicalize_pasted_return(returned, &start.redirect_uri, "that address is not this sign-in's redirect address", "that address carries no sign-in code")?;
     let query = returned.split_once('?').map(|(_, query)| query).unwrap_or_default();
@@ -1788,10 +1856,10 @@ pub fn code_from_redirect(returned: &str, start: &AuthorizationStart, issuer: &s
     if !params.get("state").is_some_and(|state| crate::remote_mcp_oauth::same(state.as_bytes(), start.state.as_bytes())) {
         return Err("that address is not from this sign-in (its state differs)".into());
     }
-    if let Some(iss) = params.get("iss") {
-        if canonical_issuer(iss).ok() != canonical_issuer(issuer).ok() {
-            return Err("that address is from another authorization server (its iss differs)".into());
-        }
+    match params.get("iss") {
+        Some(iss) if !same_issuer(iss, issuer) => return Err("that address is from another authorization server (its iss differs)".into()),
+        None if start.iss_required => return Err("that address does not name the authorization server it is from (it has no iss, which this server always gives)".into()),
+        _ => {}
     }
     if let Some(error) = params.get("error") {
         let code: String = error.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect();
@@ -1881,13 +1949,14 @@ impl std::fmt::Debug for Tokens {
     }
 }
 
-/// A token request: `fields`, the RFC 8707 `resource`, and the client as
+/// A token request: `fields`, the RFC 8707 `resource` as given, and the client as
 /// its method says (`none`: its id in the form; `client_secret_post`: id
 /// and secret in the form; `client_secret_basic`: both, form-encoded, in
 /// HTTP Basic, and neither in the form).
 pub fn token_request(client: &TokenClient, mut fields: Vec<(&'static str, String)>, resource: &str) -> Result<HttpRequest, String> {
     check_runtime_public_https("token_endpoint", &client.token_endpoint)?;
-    fields.push(("resource", canonical_resource(resource)?));
+    canonical_resource(resource)?;
+    fields.push(("resource", resource.to_owned()));
     let mut headers = vec![("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned()), ("accept".to_owned(), "application/json".to_owned())];
     let secret = || client.client_secret.clone().filter(|secret| !secret.is_empty()).ok_or_else(|| format!("token_endpoint_auth_method {} sends a client secret, and none is set", client.method.as_str()));
     match client.method {
@@ -1905,14 +1974,39 @@ pub fn token_request(client: &TokenClient, mut fields: Vec<(&'static str, String
     Ok(HttpRequest { method: "POST", url: client.token_endpoint.clone(), headers, body: body.into_bytes() })
 }
 
-async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: Vec<(&'static str, String)>, resource: &str, what: &str) -> Result<Tokens, String> {
+/// Why a token endpoint's answer gave no token to use. Its `Debug` never
+/// shows a token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TokenRefused {
+    pub why: String,
+    /// The refresh token that came with an access token refused here (one for
+    /// another audience). A server that rotates has already spent the one
+    /// before it, so a renewal keeps this one all the same, and never the
+    /// access token.
+    pub refresh_token: Option<String>,
+}
+
+impl std::fmt::Debug for TokenRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenRefused").field("why", &self.why).field("refresh_token", &self.refresh_token.is_some()).finish()
+    }
+}
+
+impl From<String> for TokenRefused {
+    fn from(why: String) -> Self {
+        Self { why, refresh_token: None }
+    }
+}
+
+async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: Vec<(&'static str, String)>, resource: &str, what: &str) -> Result<Tokens, TokenRefused> {
     let at = shown(&client.token_endpoint);
     let response = send(transport, token_request(client, fields, resource)?).await?;
     if !(200..300).contains(&response.status) {
         return Err(match oauth_error_of(&response.body) {
             Some((code, why)) => format!("{at} refused the {what}: {code}{why}"),
-            None => format!("{at} answered {}", response.status),
-        });
+            None => failure::answered(&at, response.status),
+        }
+        .into());
     }
     let value: Value = serde_json::from_slice(&response.body).map_err(|_| format!("{at} answered with no JSON"))?;
     // Slack's Web API (`oauth.v2.user.access`) answers a refusal with HTTP
@@ -1921,42 +2015,55 @@ async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: V
         return Err(match oauth_error_of(&response.body) {
             Some((code, why)) => format!("{at} refused the {what}: {code}{why}"),
             None => format!("{at} refused the {what}"),
-        });
+        }
+        .into());
     }
     let access_token = value.get("access_token").and_then(Value::as_str).filter(|token| !token.is_empty()).ok_or_else(|| format!("{at} answered with no access token"))?;
     if let Some(kind) = value.get("token_type").and_then(Value::as_str) {
         if !kind.eq_ignore_ascii_case("bearer") {
-            return Err(format!("{at} gave a token that is not a bearer token"));
+            return Err(format!("{at} gave a token that is not a bearer token").into());
         }
     }
-    verify_token_audience(access_token, resource, &client.issuer, &client.token_audiences, client.allow_issuer_subdomain_audiences, client.allow_named_audiences)?;
-    Ok(Tokens {
+    let tokens = Tokens {
         access_token: access_token.to_owned(),
         refresh_token: value.get("refresh_token").and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_owned),
         expires_in: value.get("expires_in").and_then(Value::as_i64),
         scope: GrantedScope::of(value.get("scope"), access_token),
-    })
+    };
+    match verify_token_audience(access_token, resource, &client.issuer, &client.token_audiences, client.allow_issuer_subdomain_audiences, client.allow_named_audiences) {
+        Ok(()) => Ok(tokens),
+        Err(why) => Err(TokenRefused { why, refresh_token: tokens.refresh_token }),
+    }
 }
 
 /// Trades a code for tokens, with its verifier, its redirect address and
 /// the `resource`.
 pub async fn exchange_code<T: Transport>(transport: &T, client: &TokenClient, code: &str, verifier: &str, redirect_uri: &str, resource: &str) -> Result<Tokens, String> {
     let fields = vec![("grant_type", "authorization_code".to_owned()), ("code", code.to_owned()), ("redirect_uri", redirect_uri.to_owned()), ("code_verifier", verifier.to_owned())];
-    post_token(transport, client, fields, resource, "code").await
+    post_token(transport, client, fields, resource, "code").await.map_err(|refused| refused.why)
 }
 
-/// Renews a sign-in, with the same `resource` and (where any) scopes.
+/// Renews a sign-in, with the same `resource`, for the scopes it was granted
+/// (RFC 6749 6: what a refresh that names none is given). `narrowed` asks for
+/// fewer, and is otherwise empty: never the scopes the sign-in asked for,
+/// since a member may have granted only some of them, and a refresh naming one
+/// that was not granted is refused.
+///
+/// The token it gives is for this server ([`verify_token_audience`]); one for
+/// another is refused, with the refresh token that came with it
+/// ([`TokenRefused::refresh_token`]) for the caller to keep.
 ///
 /// A refresh can grant more than the sign-in did (a server that adds
 /// scopes up per user and app, as Xero does), and its [`Tokens::scope`] is
 /// what the new access token holds. The hub's wiring **must** make the
-/// profile's [`ToolPolicy`] again from the refreshed [`Tokens::scope`] on
-/// every refresh, never keep the one the sign-in made: a Read-only grant
-/// verified by scopes holds only while the latest token says so.
-pub async fn refresh_tokens<T: Transport>(transport: &T, client: &TokenClient, refresh_token: &str, resource: &str, scopes: &[String]) -> Result<Tokens, String> {
+/// profile's [`ToolPolicy`] again from the renewed sign-in
+/// ([`RemoteMcpTokens::renewed`]) on every refresh, never keep the one the
+/// sign-in made: a Read-only grant verified by scopes holds only while what
+/// was last said of it does.
+pub async fn refresh_tokens<T: Transport>(transport: &T, client: &TokenClient, refresh_token: &str, resource: &str, narrowed: &[String]) -> Result<Tokens, TokenRefused> {
     let mut fields = vec![("grant_type", "refresh_token".to_owned()), ("refresh_token", refresh_token.to_owned())];
-    if !scopes.is_empty() {
-        fields.push(("scope", scopes.join(" ")));
+    if !narrowed.is_empty() {
+        fields.push(("scope", narrowed.join(" ")));
     }
     post_token(transport, client, fields, resource, "refresh token").await
 }
@@ -1966,8 +2073,9 @@ pub async fn refresh_tokens<T: Transport>(transport: &T, client: &TokenClient, r
 /// must name `expected_resource` ([`canonical_resource`]) or one of
 /// [`issuer_audiences`]: a manifest's `token_audiences` entry on the
 /// `issuer`'s own origin (or, with `allow_issuer_subdomains`, on a
-/// subdomain of its host), exactly. An opaque token, or a JWT without
-/// `aud`, is the server's to check.
+/// subdomain of its host), exactly. An opaque token, or a JWT that names no
+/// audience (no `aud`, or one that is `null`, `""` or `[]`), is the server's
+/// to check.
 ///
 /// With `allow_named_audiences`, an `aud` may also be one of
 /// [`named_audiences`], byte for byte. A name says nothing of whose it is,
@@ -1975,19 +2083,22 @@ pub async fn refresh_tokens<T: Transport>(transport: &T, client: &TokenClient, r
 /// ([`canonical_issuer`]): one with no `iss`, or another's, is refused.
 pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer: &str, token_audiences: &[String], allow_issuer_subdomains: bool, allow_named_audiences: bool) -> Result<(), String> {
     let Some(claims) = jwt_claims(access_token) else { return Ok(()) };
-    let Some(audience) = claims.get("aud") else { return Ok(()) };
+    let named_none = |audience: &&Value| match audience {
+        Value::Null => true,
+        Value::String(aud) => aud.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    };
+    let Some(audience) = claims.get("aud").filter(|audience| !named_none(audience)) else { return Ok(()) };
     let expected = canonical_resource(expected_resource)?;
     let mut accepted = issuer_audiences(issuer, token_audiences, allow_issuer_subdomains);
     accepted.push(expected.clone());
-    let issued_here = match (claims.get("iss").and_then(Value::as_str).map(canonical_issuer), canonical_issuer(issuer)) {
-        (Some(Ok(iss)), Ok(issuer)) => iss == issuer,
-        _ => false,
-    };
+    let issued_here = claims.get("iss").and_then(Value::as_str).is_some_and(|iss| same_issuer(iss, issuer));
     let named = if issued_here { named_audiences(token_audiences, allow_named_audiences) } else { Vec::new() };
     let names = |value: &Value| value.as_str().is_some_and(|aud| named.contains(&aud) || canonical_resource(aud).is_ok_and(|aud| accepted.contains(&aud)));
     let ok = match audience {
         Value::String(_) => names(audience),
-        Value::Array(items) => !items.is_empty() && items.iter().all(Value::is_string) && items.iter().any(names),
+        Value::Array(items) => items.iter().all(Value::is_string) && items.iter().any(names),
         _ => false,
     };
     if ok {
@@ -2004,12 +2115,15 @@ pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer
 /// a list's entries.
 const AUDIENCE_SHOWN: usize = 128;
 const AUDIENCES_SHOWN: usize = 3;
+/// What an `aud`, or an entry of one, that is no string is said as.
+const NOT_TEXT: &str = "a value that is not text";
 
 /// A refused token's `aud` as its error may repeat it: each string in
 /// backticks, an address without its user, query and fragment ([`shown`]),
 /// printable ASCII alone (anything else, and a backtick, as `?`), cut at
-/// [`AUDIENCE_SHOWN`], the first [`AUDIENCES_SHOWN`] of a list. None where
-/// it names no string.
+/// [`AUDIENCE_SHOWN`], the first [`AUDIENCES_SHOWN`] of a list. An entry that
+/// is no string refuses the whole list, whatever else it names, so it is said
+/// too, never its value.
 fn named_for_error(audience: &Value) -> Option<String> {
     let entries = match audience {
         Value::Array(items) => items.as_slice(),
@@ -2026,7 +2140,13 @@ fn named_for_error(audience: &Value) -> Option<String> {
     };
     let said: Vec<String> = strings.by_ref().take(AUDIENCES_SHOWN).map(one).collect();
     let more = if strings.next().is_some() { " and more" } else { "" };
-    (!said.is_empty()).then(|| format!("{}{more}", said.join(", ")))
+    let named = format!("{}{more}", said.join(", "));
+    match (named.is_empty(), entries.iter().all(Value::is_string)) {
+        (true, true) => None,
+        (false, true) => Some(named),
+        (true, false) => Some(NOT_TEXT.to_owned()),
+        (false, false) => Some(format!("{named}, and {NOT_TEXT}")),
+    }
 }
 
 /// The `token_audiences` a token may name for `issuer`, each canonical
@@ -2104,9 +2224,10 @@ pub enum GrantedScope {
     /// `scope` and the JWT access token's `scope` and `scp` claims together.
     Said(String),
     /// An answer `scope` that is not a string, or a JWT `scope` or `scp`
-    /// claim that is `null`, neither a space-separated string nor a list of
-    /// scope strings, or names nothing: it verifies nothing, whatever the
-    /// others say.
+    /// claim that is neither a space-separated string nor a list of scope
+    /// strings: it verifies nothing, whatever the others say. So does a claim
+    /// that names nothing (`null`, blank, `[]`) where the answer does not say
+    /// what was granted.
     Unreadable,
 }
 
@@ -2122,9 +2243,13 @@ impl GrantedScope {
     /// hide a wider claim, and a `scope` claim never hides a wider `scp`.
     ///
     /// - Any one that can't be read (an answer `scope` that is not a
-    ///   string; a claim that is `null` or of another type, an element that
-    ///   is not one scope token, or a claim naming nothing) makes it
-    ///   [`GrantedScope::Unreadable`], whatever the others say.
+    ///   string; a claim of another type, or an element that is not one scope
+    ///   token) makes it [`GrantedScope::Unreadable`], whatever the others
+    ///   say.
+    /// - A claim naming nothing (`null`, blank, `[]`) hides no wider grant, so
+    ///   it is passed over where the answer's own `scope` says what was
+    ///   granted; where the answer does not, it is
+    ///   [`GrantedScope::Unreadable`], never taken for what was asked for.
     /// - Else, where any says something, [`GrantedScope::Said`] holds them
     ///   all, deduplicated in one pass: the answer's scopes in order, then
     ///   the `scope` claim's not yet named, then the `scp` claim's.
@@ -2133,9 +2258,10 @@ impl GrantedScope {
     ///   opaque token, or a JWT without them).
     pub fn of(answered: Option<&Value>, access_token: &str) -> GrantedScope {
         let one = |scope: &str| !scope.is_empty() && !scope.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\');
-        // `None`: nothing said. `Some(None)`: said, unreadable. Only the
-        // answer may say nothing with `null` or a blank string: a claim
-        // that is there says something, or is unreadable.
+        // `None`: nothing said. `Some(None)`: said, unreadable. The answer
+        // says nothing with `null` or a blank string; a claim that is there
+        // says something or is unreadable, but for one naming nothing beside
+        // an answer that does say (`claim`, below).
         let read = |value: &Value, list_ok: bool| -> Option<Option<Vec<String>>> {
             let scopes: Option<Vec<String>> = match value {
                 Value::Null if !list_ok => return None,
@@ -2154,7 +2280,14 @@ impl GrantedScope {
         };
         let answer = answered.and_then(|value| read(value, false));
         let claims = jwt_claims(access_token);
-        let claim = |name: &str| claims.as_ref().and_then(|claims| claims.get(name)).and_then(|value| read(value, true));
+        let answers = matches!(answer, Some(Some(_)));
+        let names_nothing = |value: &Value| match value {
+            Value::Null => true,
+            Value::String(text) => text.trim().is_empty(),
+            Value::Array(items) => items.is_empty(),
+            _ => false,
+        };
+        let claim = |name: &str| claims.as_ref().and_then(|claims| claims.get(name)).filter(|value| !(answers && names_nothing(value))).and_then(|value| read(value, true));
         let mut said: Vec<Vec<String>> = Vec::with_capacity(3);
         for source in [answer, claim("scope"), claim("scp")].into_iter().flatten() {
             let Some(scopes) = source else { return GrantedScope::Unreadable };
@@ -2230,8 +2363,8 @@ pub fn is_read_only_tool(tool: &Value) -> bool {
 /// hold a Read-only grant: a caller never says so itself.
 ///
 /// It is good for one access token only: the hub's wiring **must** make it
-/// again from the refreshed [`Tokens::scope`] on every [`refresh_tokens`],
-/// since a refresh can grant more than the sign-in did.
+/// again from the renewed sign-in ([`RemoteMcpTokens::renewed`]) on every
+/// [`refresh_tokens`], since a refresh can grant more than the sign-in did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolPolicy {
     tier: CapabilityTier,
@@ -2347,6 +2480,12 @@ fn names_seen_twice(tools: &[Value]) -> std::collections::BTreeSet<String> {
     twice
 }
 
+/// Where a list's next page is (`nextCursor`): none where it is left out,
+/// `null` or empty, which some servers end a list with.
+pub fn next_cursor(result: &Value) -> Option<Value> {
+    result.get("nextCursor").filter(|cursor| !cursor.is_null() && cursor.as_str() != Some("")).cloned()
+}
+
 /// A `tools/list` result as the model sees it: only the tools `policy`
 /// allows, never a name the server lists twice, each with its `_meta`
 /// taken out, and the result's own `_meta` too. `nextCursor` is kept.
@@ -2368,8 +2507,8 @@ pub fn tools_for_model(result: &Value, policy: &ToolPolicy) -> Result<Value, Str
         .collect();
     let mut out = Map::new();
     out.insert("tools".into(), Value::Array(kept));
-    if let Some(cursor) = result.get("nextCursor").filter(|cursor| cursor.is_string()) {
-        out.insert("nextCursor".into(), cursor.clone());
+    if let Some(cursor) = next_cursor(result).filter(Value::is_string) {
+        out.insert("nextCursor".into(), cursor);
     }
     Ok(Value::Object(out))
 }
@@ -2594,6 +2733,16 @@ impl std::fmt::Debug for RemoteMcpTokens {
     }
 }
 
+/// Whether a sign-in made for `resource` is one for the server at `url`: the
+/// same address ([`canonical_resource`], path and all), or, where the server
+/// declared its whole origin (Slack's and Brex's do,
+/// [`read_protected_resource`]), any on that origin. Two servers that share a
+/// host (`/tenant-a/mcp`, `/tenant-b/mcp`) never share a sign-in.
+fn resource_covers(resource: &str, url: &str) -> bool {
+    let whole_origin = parse_https(resource).is_ok_and(|resource| matches!(resource.path.as_str(), "" | "/"));
+    same_resource(resource, url) || (whole_origin && canonical_resource(resource).is_ok() && canonical_resource(url).is_ok() && same_origin(resource, url))
+}
+
 /// How long before a token runs out it is renewed.
 pub const REFRESH_SKEW_MS: i64 = 60_000;
 
@@ -2604,10 +2753,24 @@ impl RemoteMcpTokens {
         [Some(self.access_token.clone()), self.refresh_token.clone(), self.client_secret.clone()].into_iter().flatten().filter(|secret| !secret.is_empty()).collect()
     }
 
-    /// Whether this sign-in was made for the server at `url`: its own
-    /// `resource`'s origin, or one of its bundle's ([`Self::bundle_resources`]).
+    /// Whether this sign-in was made for the server at `url`
+    /// ([`resource_covers`]): its own `resource`, or one of its bundle's
+    /// ([`Self::bundle_resources`]).
     pub fn signed_in_for(&self, url: &str) -> bool {
-        same_origin(&self.resource, url) || self.bundle_resources.iter().any(|resource| same_origin(resource, url))
+        self.resources().any(|resource| resource_covers(resource, url))
+    }
+
+    /// Whether this sign-in was made for a server on `url`'s origin, at any
+    /// path: for the hub's own callers alone, whose addresses are written in
+    /// its code and never taken from a manifest or a member (Google's
+    /// `/mcp/v1self`, which the Workspace sign-in for `/mcp/v1` is used at).
+    /// Everything else asks [`Self::signed_in_for`].
+    pub fn signed_in_on_origin(&self, url: &str) -> bool {
+        self.resources().any(|resource| same_origin(resource, url))
+    }
+
+    fn resources(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.resource).chain(&self.bundle_resources).map(String::as_str)
     }
 
     /// Whether the access token runs out within [`REFRESH_SKEW_MS`] of `now`.
@@ -2630,13 +2793,19 @@ impl RemoteMcpTokens {
     }
 
     /// These, renewed by `tokens` at `now`: a refresh token the server did
-    /// not rotate is kept.
+    /// not rotate is kept, and so is what was granted where the renewal says
+    /// nothing of it. A renewal names no scope, so it is for what was granted
+    /// before (RFC 6749 6), and Dropbox's says `scope` only where the request
+    /// named one. Taken as [`GrantedScope::Unsaid`] instead, a grant that was
+    /// too wide would come to read as what was asked for, and one held by
+    /// `require_granted_scope` would lose its tools at its first renewal. A
+    /// renewal that does say is taken at its word, wider or not.
     pub fn renewed(&self, tokens: Tokens, now: i64) -> RemoteMcpTokens {
         RemoteMcpTokens {
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token.or_else(|| self.refresh_token.clone()),
             expires_at_ms: tokens.expires_in.map(|secs| now.saturating_add(secs.saturating_mul(1000))),
-            granted_scope: KeptGrant::of(&tokens.scope),
+            granted_scope: if tokens.scope == GrantedScope::Unsaid { self.granted_scope.clone() } else { KeptGrant::of(&tokens.scope) },
             ..self.clone()
         }
     }
@@ -2785,6 +2954,10 @@ impl RemoteMcpTokenStore {
 
 /// The header a Streamable HTTP server names its session by.
 pub const MCP_SESSION_HEADER: &str = "mcp-session-id";
+/// The longest session id kept: a server that holds no state may seal all of
+/// it in the id (a JWT). A longer one, or one that is not visible ASCII, is
+/// taken as none given.
+pub const MCP_SESSION_ID_MOST: usize = 4096;
 /// The header the protocol version agreed by `initialize` is said in.
 pub const MCP_PROTOCOL_HEADER: &str = "mcp-protocol-version";
 
@@ -2811,9 +2984,333 @@ impl McpPosted {
     }
 
     /// The session named is no longer the server's (`404` with one given):
-    /// its caller opens it again.
+    /// its caller opens it again. A `404` that says a JSON-RPC error of its
+    /// own is an answer (2026-07-28's to a method it does not know).
     pub fn session_gone(&self) -> bool {
-        self.status == 404
+        self.status == 404 && self.answers.is_empty()
+    }
+
+    /// The code of the JSON-RPC error a 2026-07-28 request was refused with
+    /// before it ran (`400` or `404`).
+    pub fn refused_code(&self) -> Option<i64> {
+        if !matches!(self.status, 400 | 404) {
+            return None;
+        }
+        self.answers.iter().find_map(|answer| answer.pointer("/error/code").and_then(Value::as_i64))
+    }
+}
+
+// ---------------------------------------------------- 2026-07-28, stateless
+
+/// The method that says what a 2026-07-28 server is and speaks.
+pub const DISCOVER: &str = "server/discover";
+/// The header each 2026-07-28 request repeats its method in.
+pub const MCP_METHOD_HEADER: &str = "mcp-method";
+/// The header it repeats what it acts on in ([`NAMED_BY`]).
+pub const MCP_NAME_HEADER: &str = "mcp-name";
+/// What the headers a tool's own schema asks for begin with
+/// ([`mirrored_params`]).
+const MCP_PARAM_PREFIX: &str = "mcp-param-";
+/// A request's `_meta` keys the revision keeps for itself.
+const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
+/// The key of a result's `_meta` a server names itself under.
+pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+/// JSON-RPC's code for a protocol version the server does not speak.
+pub const UNSUPPORTED_VERSION: i64 = -32022;
+/// Its code for a request that needs a capability the client did not say it
+/// has (a tool that asks the person, called where nobody can be asked).
+pub const MISSING_CAPABILITY: i64 = -32021;
+/// Its code for headers that do not say what the body does: a tool's schema
+/// asks for other ones than when it was listed.
+pub const HEADER_MISMATCH: i64 = -32020;
+/// The most versions a server's list is read for, and the longest one.
+const VERSIONS_MOST: usize = 16;
+const VERSION_LEN_MOST: usize = 32;
+/// The parameter [`MCP_NAME_HEADER`] repeats, by method (SEP-2243, and
+/// SEP-2663's and SEP-3415's own rows).
+const NAMED_BY: [(&str, &str); 10] = [
+    ("tools/call", "name"),
+    ("prompts/get", "name"),
+    ("resources/read", "uri"),
+    ("tasks/get", "taskId"),
+    ("tasks/update", "taskId"),
+    ("tasks/cancel", "taskId"),
+    ("events/poll", "name"),
+    ("events/stream", "name"),
+    ("events/subscribe", "name"),
+    ("events/unsubscribe", "name"),
+];
+/// How long a refusal's body is waited for: it adds a word to an error
+/// already known by its status.
+const REFUSAL_WITHIN: Duration = Duration::from_secs(5);
+
+/// How a hosted server is spoken to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpEra {
+    /// Every revision to 2025-11-25: a session opened with `initialize`.
+    #[default]
+    Legacy,
+    /// [`STATELESS_PROTOCOL_VERSION`]: no session, each request on its own.
+    Stateless2026,
+}
+
+impl McpEra {
+    pub fn stateless(self) -> bool {
+        self == McpEra::Stateless2026
+    }
+
+    /// Whether an answer from a server of this era is its request's last
+    /// word: never one that asks for something first ([`asks_for_input`],
+    /// [`unfinished`]).
+    pub fn settles(self, answer: &Value) -> bool {
+        !asks_for_input(answer) && !(self.stateless() && unfinished(answer))
+    }
+
+    /// `message` as it goes to a server of this era ([`stateless_message`]).
+    pub fn dressed<'a>(self, message: &'a Value, client: &Value, forms: bool) -> std::borrow::Cow<'a, Value> {
+        match self {
+            McpEra::Legacy => std::borrow::Cow::Borrowed(message),
+            McpEra::Stateless2026 => std::borrow::Cow::Owned(stateless_message(message, client, forms)),
+        }
+    }
+}
+
+/// What a caller of the hub's own is named to a server as.
+pub fn client_info(name: &str) -> Value {
+    json!({ "name": name, "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// A client as it named itself (`clientInfo`): its name and version, where
+/// both are short words.
+pub fn read_client_info(said: Option<&Value>) -> Option<Value> {
+    let word = |key: &str| said?.get(key)?.as_str().filter(|word| !word.is_empty() && word.chars().count() <= 200);
+    Some(json!({ "name": word("name")?, "version": word("version")? }))
+}
+
+fn request_meta(message: &Value) -> Option<&Value> {
+    message.get("params")?.get(META)
+}
+
+/// The client a 2026-07-28 request says it is from.
+pub fn claimed_client(message: &Value) -> Option<Value> {
+    read_client_info(request_meta(message)?.get(META_CLIENT_INFO))
+}
+
+/// Whether `message` is a 2026-07-28 one, by its own `_meta`.
+pub fn is_stateless(message: &Value) -> bool {
+    message.get("method").is_some() && request_meta(message).and_then(|meta| meta.get(META_PROTOCOL_VERSION)).and_then(Value::as_str) == Some(STATELESS_PROTOCOL_VERSION)
+}
+
+/// `message` as 2026-07-28 asks: its version, the `client` and what it can
+/// do said in its `_meta`, over anything said there under those keys, the
+/// rest kept. `forms`: it can answer a form (`elicitation`, form mode
+/// alone); else it can do nothing.
+pub fn stateless_message(message: &Value, client: &Value, forms: bool) -> Value {
+    let mut message = message.clone();
+    let Some(object) = message.as_object_mut() else { return message };
+    fn object_at<'a>(within: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut Map<String, Value>> {
+        let held = within.entry(key).or_insert_with(|| json!({}));
+        if !held.is_object() {
+            *held = json!({});
+        }
+        held.as_object_mut()
+    }
+    if let Some(meta) = object_at(object, "params").and_then(|params| object_at(params, META)) {
+        meta.insert(META_PROTOCOL_VERSION.to_owned(), json!(STATELESS_PROTOCOL_VERSION));
+        meta.insert(META_CLIENT_CAPABILITIES.to_owned(), if forms { json!({ "elicitation": { "form": {} } }) } else { json!({}) });
+        meta.insert(META_CLIENT_INFO.to_owned(), client.clone());
+    }
+    message
+}
+
+/// `message` with nothing said under the keys 2026-07-28 keeps for itself,
+/// where it said any: in a session, they would have a server that speaks
+/// both revisions take it as a request of that one, under the caller's word
+/// for what it can do.
+pub fn without_claim(message: &Value) -> Option<Value> {
+    let keys = [META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO];
+    let meta = request_meta(message)?;
+    if !keys.iter().any(|key| meta.get(key).is_some()) {
+        return None;
+    }
+    let mut message = message.clone();
+    let meta = message.get_mut("params")?.get_mut(META)?.as_object_mut()?;
+    keys.iter().for_each(|key| drop(meta.remove(*key)));
+    Some(message)
+}
+
+/// The hub's own [`DISCOVER`], as `client`.
+pub fn discover_message(id: &str, client: &Value, forms: bool) -> Value {
+    stateless_message(&json!({ "jsonrpc": "2.0", "id": id, "method": DISCOVER }), client, forms)
+}
+
+fn names_stateless(versions: &[Value]) -> bool {
+    versions.iter().take(VERSIONS_MOST).filter_map(Value::as_str).filter(|version| version.len() <= VERSION_LEN_MOST && version.bytes().all(|b| b.is_ascii_graphic())).any(|version| version == STATELESS_PROTOCOL_VERSION)
+}
+
+/// Whether what came back to [`discover_message`] under `id` says the server
+/// speaks 2026-07-28.
+pub fn discovered_stateless(posted: &McpPosted, id: &str) -> bool {
+    let answer = posted.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id));
+    answer.and_then(|answer| answer.get("result")).is_some_and(names_stateless_in)
+}
+
+/// Whether a [`DISCOVER`] result names 2026-07-28 among what its server
+/// speaks.
+pub fn names_stateless_in(discovered: &Value) -> bool {
+    discovered.get("supportedVersions").and_then(Value::as_array).is_some_and(|versions| names_stateless(versions))
+}
+
+/// Whether an answer asks its caller for something before it goes on
+/// (`resultType: "input_required"`).
+pub fn asks_for_input(answer: &Value) -> bool {
+    answer.pointer("/result/resultType").and_then(Value::as_str) == Some("input_required")
+}
+
+/// Whether a 2026-07-28 answer is not the request's last word: it asks for
+/// something ([`asks_for_input`]), says it would have had to
+/// ([`MISSING_CAPABILITY`]), or is of a kind the hub does not know.
+pub fn unfinished(answer: &Value) -> bool {
+    answer.pointer("/result/resultType").is_some_and(|kind| kind.as_str() != Some("complete")) || answer.pointer("/error/code").and_then(Value::as_i64) == Some(MISSING_CAPABILITY)
+}
+
+/// A value as a header carries it: as it is where it is plain ASCII with no
+/// space at either end, else its UTF-8 in Base64 between `=?base64?` and
+/// `?=` (as is one that already looks so).
+fn header_value(value: &str) -> String {
+    use base64::Engine as _;
+    let plain = !value.is_empty() && value.trim() == value && value.bytes().all(|b| b == b'\t' || (0x20..=0x7e).contains(&b)) && !(value.starts_with("=?base64?") && value.ends_with("?="));
+    if plain { value.to_owned() } else { format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode(value)) }
+}
+
+/// The headers a 2026-07-28 request repeats its body in: its version, its
+/// method and what it acts on. Refused where its method is no plain word.
+fn stateless_headers(message: &Value) -> Result<Vec<(String, String)>, String> {
+    let method = message.get("method").and_then(Value::as_str).filter(|method| !method.is_empty() && method.bytes().all(|b| b.is_ascii_graphic())).ok_or("the message names no method a header can carry")?;
+    let mut headers = vec![(MCP_PROTOCOL_HEADER.to_owned(), STATELESS_PROTOCOL_VERSION.to_owned()), (MCP_METHOD_HEADER.to_owned(), method.to_owned())];
+    let named = NAMED_BY.iter().find(|(named, _)| *named == method).and_then(|(_, by)| message.get("params")?.get(by)?.as_str());
+    if let Some(name) = named {
+        headers.push((MCP_NAME_HEADER.to_owned(), header_value(name)));
+    }
+    Ok(headers)
+}
+
+/// The headers a `tools/call` repeats some of its arguments in, where the
+/// tool's own `inputSchema` (in `tools`, as listed) marks them
+/// `x-mcp-header` (SEP-2243): a server refuses a call without them
+/// ([`HEADER_MISMATCH`]). Only a string, a number or a boolean the call
+/// gives, under a header name that is one, and never the same one twice.
+pub fn mirrored_params(tools: &[Value], message: &Value) -> Vec<(String, String)> {
+    fn text(value: &Value) -> Option<String> {
+        /// The largest whole number the other side reads exactly.
+        const WHOLE_MOST: f64 = 9_007_199_254_740_991.0;
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Bool(yes) => Some(yes.to_string()),
+            Value::Number(number) => number.as_f64().filter(|n| n.is_finite() && (n.fract() != 0.0 || n.abs() <= WHOLE_MOST)).map(|n| n.to_string()),
+            _ => None,
+        }
+    }
+    fn walk(schema: &Value, given: &Value, out: &mut Vec<(String, String)>) {
+        let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return };
+        for (name, property) in properties {
+            let Some(value) = given.get(name) else { continue };
+            let header = property.get("x-mcp-header").and_then(Value::as_str).filter(|header| !header.is_empty() && header.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)));
+            let typed = matches!(property.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean" | "number"));
+            if let (Some(header), true, Some(text)) = (header, typed, text(value)) {
+                let header = format!("{MCP_PARAM_PREFIX}{}", header.to_ascii_lowercase());
+                if !out.iter().any(|(on, _)| *on == header) {
+                    out.push((header, header_value(&text)));
+                }
+            }
+            walk(property, value, out);
+        }
+    }
+    let mut out = Vec::new();
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return out;
+    }
+    let tool = message.pointer("/params/name").and_then(|name| tools.iter().find(|tool| tool.get("name") == Some(name)));
+    if let (Some(schema), Some(given)) = (tool.and_then(|tool| tool.get("inputSchema")), message.pointer("/params/arguments")) {
+        walk(schema, given, &mut out);
+    }
+    out
+}
+
+/// A message as it is posted: a JSON-RPC one, and, for a 2026-07-28
+/// `tools/call`, the arguments its headers repeat ([`mirrored_params`]).
+#[derive(Clone, Copy)]
+pub struct McpMessage<'a> {
+    body: &'a Value,
+    mirrored: &'a [(String, String)],
+}
+
+impl<'a> McpMessage<'a> {
+    pub fn mirroring(body: &'a Value, mirrored: &'a [(String, String)]) -> McpMessage<'a> {
+        McpMessage { body, mirrored }
+    }
+}
+
+impl<'a> From<&'a Value> for McpMessage<'a> {
+    fn from(body: &'a Value) -> McpMessage<'a> {
+        McpMessage { body, mirrored: &[] }
+    }
+}
+
+/// What a server that refuses a protocol version says it speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionsNamed {
+    /// [`STATELESS_PROTOCOL_VERSION`] among them.
+    Stateless,
+    /// Others alone.
+    Others,
+    /// None named: [`DISCOVER`] says.
+    Unsaid,
+}
+
+/// A refusal's JSON-RPC error, as far as it is ever read: its code, and the
+/// versions an [`UNSUPPORTED_VERSION`] names. Never its message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RpcRefusal {
+    code: i32,
+    versions: Option<VersionsNamed>,
+}
+
+impl RpcRefusal {
+    fn read(body: &[u8]) -> Option<RpcRefusal> {
+        let said: Value = serde_json::from_slice(body).ok()?;
+        let error = said.get("error")?;
+        let code = i32::try_from(error.get("code")?.as_i64()?).ok()?;
+        let versions = (i64::from(code) == UNSUPPORTED_VERSION).then(|| match error.pointer("/data/supported").and_then(Value::as_array) {
+            None => VersionsNamed::Unsaid,
+            Some(versions) if names_stateless(versions) => VersionsNamed::Stateless,
+            Some(_) => VersionsNamed::Others,
+        });
+        Some(RpcRefusal { code, versions })
+    }
+
+    /// The refusal in `chunks`, of at most `most` bytes and within
+    /// [`REFUSAL_WITHIN`]; none where it is anything else.
+    async fn of(mut chunks: BodyChunks, most: usize) -> Option<RpcRefusal> {
+        let read = async {
+            let mut body = Vec::new();
+            while let Some(chunk) = chunks.recv().await {
+                let chunk = chunk.ok()?;
+                if body.len().saturating_add(chunk.len()) > most {
+                    return None;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            RpcRefusal::read(&body)
+        };
+        tokio::time::timeout(REFUSAL_WITHIN, read).await.ok().flatten()
+    }
+
+    /// It as the answer to the request `id`, in the hub's own words.
+    fn answer(&self, id: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": self.code, "message": format!("the server refused this request (JSON-RPC error {})", self.code) } })
     }
 }
 
@@ -2897,18 +3394,22 @@ fn add_new_headers(headers: &mut Vec<(String, String)>, extra: &BTreeMap<String,
 /// key where there is one ([`McpAuth`]), the session and protocol version
 /// once known, and the manifest's fixed headers (`extra_headers`, a
 /// [`pill_plugin::integration::RemoteMcpEndpoint`]'s): an error, and
-/// nothing sent, where one may not be.
-pub fn mcp_post_request(url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value) -> Result<HttpRequest, String> {
+/// nothing sent, where one may not be. A 2026-07-28 message
+/// ([`is_stateless`]) goes in no session: its headers are read from its own
+/// body ([`stateless_headers`]), so the two never disagree.
+pub fn mcp_post_request<'a>(url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'a>>) -> Result<HttpRequest, String> {
+    let McpMessage { body: message, mirrored } = message.into();
     check_runtime_public_https("remote_mcp_url", url)?;
     let mut headers = vec![("content-type".to_owned(), "application/json".to_owned()), ("accept".to_owned(), "application/json, text/event-stream".to_owned())];
     if let Some(auth) = auth {
         headers.push(auth.pair());
     }
-    if let Some(session) = session {
-        headers.push((MCP_SESSION_HEADER.to_owned(), session.to_owned()));
-    }
-    if let Some(protocol) = protocol {
-        headers.push((MCP_PROTOCOL_HEADER.to_owned(), protocol.to_owned()));
+    if is_stateless(message) {
+        headers.extend(stateless_headers(message)?);
+        headers.extend_from_slice(mirrored);
+    } else {
+        headers.extend(session.map(|session| (MCP_SESSION_HEADER.to_owned(), session.to_owned())));
+        headers.extend(protocol.map(|protocol| (MCP_PROTOCOL_HEADER.to_owned(), protocol.to_owned())));
     }
     add_extra_headers(&mut headers, extra_headers)?;
     let body = serde_json::to_vec(message).map_err(|err| err.to_string())?;
@@ -3046,41 +3547,121 @@ fn sort_messages(said: Value, posted: &mut McpPosted) {
     }
 }
 
-/// One message to a hosted MCP server through `transport`, read whole
-/// (every frame at most `most` bytes): a JSON body or an event stream,
-/// never a redirect. A `401` or `404` is said in [`McpPosted::status`] for
-/// the caller to act on; any other status outside 2xx is an error that
-/// says only the status. `extra_headers`: as [`mcp_post_request`] sends
-/// them.
+/// What a hosted server answered a message with, its head and any JSON body
+/// read; an event stream's events are still to come (`events`).
+struct Answered {
+    posted: McpPosted,
+    events: Option<McpEvents>,
+}
+
+/// `message` sent to a hosted MCP server and its answer begun: never a
+/// redirect, a body of at most `most` bytes. A `401` or `404` is said in
+/// [`McpPosted::status`]; any other status outside 2xx is an error that says
+/// only the status, and a `400`'s JSON-RPC code ([`failure::refused`]),
+/// `refused` told of it and its `Retry-After` first. A 2026-07-28 request
+/// refused with a JSON-RPC error (`400`, or `404` for a method the server
+/// does not know) is answered with that error's code
+/// ([`McpPosted::refused_code`]).
 #[allow(clippy::too_many_arguments)]
-pub async fn mcp_post<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize) -> Result<McpPosted, String> {
+async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: McpMessage<'_>, most: usize, refused: impl Fn(u16, Option<&str>)) -> Result<Answered, String> {
     let at = shown(url);
-    let response = transport.send(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
+    let stateless = is_stateless(message.body);
+    let (response, chunks) = transport.open(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
     no_redirect(&response, &at)?;
-    if response.body.len() > most {
-        return Err(failure::too_long(&at, most));
-    }
-    let session_id = response.headers_named(MCP_SESSION_HEADER).next().map(str::trim).filter(|id| !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(str::to_owned);
+    let session_id = response.headers_named(MCP_SESSION_HEADER).next().map(str::trim).filter(|_| !stateless).filter(|id| (1..=MCP_SESSION_ID_MOST).contains(&id.len()) && id.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(str::to_owned);
     let mut posted = McpPosted { status: response.status, session_id, ..McpPosted::default() };
-    if posted.unauthorized() || posted.session_gone() {
-        return Ok(posted);
+    if posted.unauthorized() || (posted.session_gone() && !stateless) {
+        return Ok(Answered { posted, events: None });
     }
     if !(200..300).contains(&response.status) {
-        return Err(failure::answered(&at, response.status));
+        let said = if matches!(response.status, 400 | 404) { RpcRefusal::of(chunks, most).await } else { None };
+        if let (true, Some(said), Some(id)) = (stateless, said, awaited(message.body)) {
+            posted.answers.push(said.answer(id));
+        }
+        if posted.session_gone() || !posted.answers.is_empty() {
+            return Ok(Answered { posted, events: None });
+        }
+        refused(response.status, response.headers_named("retry-after").next().map(str::trim));
+        return Err(said.map_or_else(|| failure::answered(&at, response.status), |said| failure::refused(&at, response.status, said.code, said.versions)));
     }
-    if response.body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(posted);
-    }
+    let mut body = McpEvents { chunks, reader: SseReader::new(most), read: 0, most, at };
     let kind = response.headers_named("content-type").next().unwrap_or_default().to_ascii_lowercase();
     if kind.starts_with("text/event-stream") {
-        for data in sse_data(&response.body, most) {
-            if let Ok(said) = serde_json::from_str::<Value>(&data) {
-                sort_messages(said, &mut posted);
-            }
-        }
-    } else {
-        let said: Value = serde_json::from_slice(&response.body).map_err(|_| failure::not_json(&at))?;
+        return Ok(Answered { posted, events: Some(body) });
+    }
+    let mut whole = Vec::new();
+    while let Some(chunk) = body.chunk().await? {
+        whole.extend_from_slice(&chunk);
+    }
+    if !whole.iter().all(u8::is_ascii_whitespace) {
+        let said: Value = serde_json::from_slice(&whole).map_err(|_| failure::not_json(&body.at))?;
         sort_messages(said, &mut posted);
+    }
+    Ok(Answered { posted, events: None })
+}
+
+/// An event stream's messages, read as they come; let go, its connection
+/// closes ([`BodyChunks`]).
+struct McpEvents {
+    chunks: BodyChunks,
+    reader: SseReader,
+    read: usize,
+    most: usize,
+    at: String,
+}
+
+impl McpEvents {
+    /// The body's next piece, the whole held to `most` bytes; none at its end.
+    async fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let Some(chunk) = self.chunks.recv().await.transpose()? else { return Ok(None) };
+        self.read = self.read.saturating_add(chunk.len());
+        if self.read > self.most {
+            return Err(failure::too_long(&self.at, self.most));
+        }
+        Ok(Some(chunk))
+    }
+
+    /// The JSON-RPC messages the next piece of the stream ends, a batch's
+    /// each on its own; none once the stream has ended.
+    async fn next(&mut self) -> Result<Option<Vec<Value>>, String> {
+        let events = match self.chunk().await? {
+            Some(chunk) => self.reader.push(&chunk),
+            // The last event, where it ended without its blank line; the
+            // reader left has none.
+            None => match std::mem::take(&mut self.reader).finish() {
+                last if last.is_empty() => return Ok(None),
+                last => last,
+            },
+        };
+        let said = events.iter().filter_map(|data| serde_json::from_str::<Value>(data).ok());
+        Ok(Some(said.flat_map(|said| if let Value::Array(items) = said { items } else { vec![said] }).collect()))
+    }
+}
+
+/// The id a message's own answer carries: a request's, none for a
+/// notification, a response or a batch.
+fn awaited(message: &Value) -> Option<&Value> {
+    message.get("method").and(message.get("id")).filter(|id| !id.is_null())
+}
+
+/// One message to a hosted MCP server through `transport`: a JSON body, or an
+/// event stream read until the message's own answer comes (a request's: a
+/// server may hold the stream open after it, or say other things first,
+/// [`McpPosted::notices`]) or it ends. Every bound of [`post_message`]
+/// holds. `extra_headers`: as [`mcp_post_request`] sends them.
+#[allow(clippy::too_many_arguments)]
+pub async fn mcp_post<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize) -> Result<McpPosted, String> {
+    let message = message.into();
+    let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, |_, _| ()).await?;
+    let Some(mut events) = events else { return Ok(posted) };
+    let wanted = awaited(message.body);
+    let mut answered = false;
+    while !answered {
+        let Some(items) = events.next().await? else { break };
+        for item in items {
+            answered |= is_answer(&item) && wanted.is_some() && item.get("id") == wanted;
+            sort_messages(item, &mut posted);
+        }
     }
     Ok(posted)
 }
@@ -3116,6 +3697,51 @@ pub mod failure {
 
     pub fn answered(at: &str, status: u16) -> String {
         format!("{at}{ANSWERED}{status}")
+    }
+
+    /// `<at> refused it with JSON-RPC error <code>[ (…)] and answered
+    /// <status>`: the status is still the last word.
+    pub const REFUSED_WITH: &str = " refused it with JSON-RPC error ";
+    const SPEAKS_STATELESS: &str = " (it speaks 2026-07-28)";
+    const SPEAKS_UNSAID: &str = " (it does not say what it speaks)";
+
+    /// A refusal said by its JSON-RPC code, never by its server's words.
+    pub fn refused(at: &str, status: u16, code: i32, versions: Option<super::VersionsNamed>) -> String {
+        let speaks = match versions {
+            Some(super::VersionsNamed::Stateless) => SPEAKS_STATELESS,
+            Some(super::VersionsNamed::Unsaid) => SPEAKS_UNSAID,
+            Some(super::VersionsNamed::Others) | None => "",
+        };
+        format!("{at}{REFUSED_WITH}{code}{speaks} and{ANSWERED}{status}")
+    }
+
+    /// The JSON-RPC code a refusal said, where it said one.
+    pub fn code(why: &str) -> Option<i32> {
+        why.rsplit_once(REFUSED_WITH)?.1.split(' ').next()?.parse().ok()
+    }
+
+    /// What a server that refused the version it was spoken to in (`400`,
+    /// [`super::UNSUPPORTED_VERSION`]) says it speaks; none of any other
+    /// failure.
+    pub fn versions_named(why: &str) -> Option<super::VersionsNamed> {
+        if super::PostFailure::of(why) != super::PostFailure::Status(400) || code(why).map(i64::from) != Some(super::UNSUPPORTED_VERSION) {
+            return None;
+        }
+        let said = why.rsplit_once(REFUSED_WITH)?.1;
+        Some(if said.contains(SPEAKS_STATELESS) {
+            super::VersionsNamed::Stateless
+        } else if said.contains(SPEAKS_UNSAID) {
+            super::VersionsNamed::Unsaid
+        } else {
+            super::VersionsNamed::Others
+        })
+    }
+
+    /// How a failure is logged: its category, and its JSON-RPC code where it
+    /// said one.
+    pub fn logged(why: &str) -> String {
+        let kind = super::PostFailure::of(why).kind();
+        code(why).map_or_else(|| kind.to_owned(), |code| format!("{kind} code={code}"))
     }
 
     pub fn tls_failed(at: &str) -> String {
@@ -3271,100 +3897,49 @@ pub trait ServerRequests: Send + Sync {
 /// answer is read (a request's), or as it ends. Every bound of
 /// [`mcp_post`] holds: every frame and the whole at most `most` bytes, no
 /// redirect. Each answer carries `extra_headers` too, as the message did.
+/// A 2026-07-28 server asks in its result ([`asks_for_input`]), never so: a
+/// request of its own there is answered by nothing, and is among
+/// [`McpPosted::notices`].
 #[allow(clippy::too_many_arguments)]
-pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
-    let at = shown(url);
-    let (response, mut chunks) = transport.open(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
-    no_redirect(&response, &at)?;
-    let session_id = response.headers_named(MCP_SESSION_HEADER).next().map(str::trim).filter(|id| !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(str::to_owned);
-    let mut posted = McpPosted { status: response.status, session_id, ..McpPosted::default() };
-    if posted.unauthorized() || posted.session_gone() {
-        return Ok(posted);
-    }
-    if !(200..300).contains(&response.status) {
-        requests.refused(response.status, response.headers_named("retry-after").next().map(str::trim));
-        return Err(failure::answered(&at, response.status));
-    }
-    let kind = response.headers_named("content-type").next().unwrap_or_default().to_ascii_lowercase();
-    let mut read = 0usize;
-    if !kind.starts_with("text/event-stream") {
-        let mut body = Vec::new();
-        while let Some(chunk) = chunks.recv().await {
-            let chunk = chunk?;
-            read = read.saturating_add(chunk.len());
-            if read > most {
-                return Err(failure::too_long(&at, most));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        if body.iter().all(u8::is_ascii_whitespace) {
-            return Ok(posted);
-        }
-        let said: Value = serde_json::from_slice(&body).map_err(|_| failure::not_json(&at))?;
-        sort_messages(said, &mut posted);
-        return Ok(posted);
-    }
+pub async fn mcp_post_answering<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
+    let message = message.into();
+    let stateless = is_stateless(message.body);
+    let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, |status, retry_after| requests.refused(status, retry_after)).await?;
+    let Some(mut events) = events else { return Ok(posted) };
     // Where an answer to the server's request goes: the session it named
     // now, else the one this message went in.
     let answering = posted.session_id.clone().or_else(|| session.map(str::to_owned));
-    let wanted = message.get("method").and(message.get("id")).filter(|id| !id.is_null()).cloned();
+    let wanted = awaited(message.body);
     // An answer goes in the call's own header, its secret renewed as it goes.
     let header = auth.unwrap_or(McpAuth::bearer(""));
     let mut answering_bearer = auth.map(|auth| auth.secret().to_owned());
-    let mut reader = SseReader::new(most);
-    let mut ended = false;
-    while !ended {
-        let events = match chunks.recv().await {
-            Some(chunk) => {
-                let chunk = chunk?;
-                read = read.saturating_add(chunk.len());
-                if read > most {
-                    return Err(failure::too_long(&at, most));
+    let mut answered = false;
+    while !answered {
+        let Some(items) = events.next().await? else { break };
+        for item in items {
+            let asks = item.get("method").is_some() && item.get("id").is_some_and(|id| !id.is_null());
+            if asks && !stateless && requests.answers(&item) {
+                let reply = requests.answer(&item).await;
+                // Under a sign-in fresh as it goes, never one that ran
+                // out while the owner was asked.
+                if let Some(fresh) = requests.bearer(None).await {
+                    answering_bearer = Some(fresh);
                 }
-                reader.push(&chunk)
-            }
-            None => {
-                ended = true;
-                std::mem::take(&mut reader).finish()
-            }
-        };
-        let mut answered = false;
-        for data in events {
-            let Ok(said) = serde_json::from_str::<Value>(&data) else { continue };
-            let items = match said {
-                Value::Array(items) => items,
-                one => vec![one],
-            };
-            for item in items {
-                let asks = item.get("method").is_some() && item.get("id").is_some_and(|id| !id.is_null());
-                if asks && requests.answers(&item) {
-                    let reply = requests.answer(&item).await;
-                    // Under a sign-in fresh as it goes, never one that ran
-                    // out while the owner was asked.
-                    if let Some(fresh) = requests.bearer(None).await {
+                // Its own answer is an empty `202`: what comes back is
+                // let go, and the server says on this stream how the
+                // call went. Refused its token: renewed, and sent once
+                // more.
+                let sent = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), extra_headers, answering.as_deref(), protocol, &reply, most).await;
+                if sent.as_ref().is_ok_and(McpPosted::unauthorized) {
+                    if let Some(fresh) = requests.bearer(answering_bearer.as_deref()).await {
                         answering_bearer = Some(fresh);
+                        let _ = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), extra_headers, answering.as_deref(), protocol, &reply, most).await;
                     }
-                    // Its own answer is an empty `202`: what comes back is
-                    // let go, and the server says on this stream how the
-                    // call went. Refused its token: renewed, and sent once
-                    // more.
-                    let sent = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), extra_headers, answering.as_deref(), protocol, &reply, most).await;
-                    if sent.as_ref().is_ok_and(McpPosted::unauthorized) {
-                        if let Some(fresh) = requests.bearer(answering_bearer.as_deref()).await {
-                            answering_bearer = Some(fresh);
-                            let _ = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), extra_headers, answering.as_deref(), protocol, &reply, most).await;
-                        }
-                    }
-                    continue;
                 }
-                if is_answer(&item) && wanted.is_some() && item.get("id") == wanted.as_ref() {
-                    answered = true;
-                }
-                sort_messages(item, &mut posted);
+                continue;
             }
-        }
-        if answered {
-            break;
+            answered |= is_answer(&item) && wanted.is_some() && item.get("id") == wanted;
+            sort_messages(item, &mut posted);
         }
     }
     Ok(posted)
@@ -3377,10 +3952,209 @@ pub async fn mcp_delete<T: Transport>(transport: &T, url: &str, auth: Option<Mcp
     }
 }
 
+/// A server that speaks 2026-07-28 alone, for every path's tests: as strict
+/// of a request as MCP's own SDK's (2.6.0, `legacy: 'reject'`), and that
+/// SDK's own, where it is installed ([`strict::Sdk`]).
+#[cfg(test)]
+pub(crate) mod strict {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// What it says in every refusal's words, never to be said on.
+    pub(crate) const ECHOED: &str = "Bearer at-echoed-0123456789";
+    pub(crate) const TOKENS_AT: &str = "https://auth.example.com/token";
+
+    type Tool = Box<dyn Fn(&Value, usize) -> Value + Send + Sync>;
+
+    pub(crate) struct Strict {
+        pub(crate) seen: Mutex<Vec<HttpRequest>>,
+        /// Whether it names what it speaks as it refuses a version.
+        pub(crate) names: bool,
+        /// The one token it takes; none: any, or none.
+        pub(crate) takes: Mutex<Option<String>>,
+        /// The token a renewal gives, where it is not the one it takes.
+        pub(crate) renews: Mutex<Option<String>>,
+        /// Its tools, by page.
+        pub(crate) pages: Mutex<Vec<Vec<Value>>>,
+        /// What a call is answered with (its result), by its `params` and how
+        /// many calls came before it.
+        tool: Tool,
+        /// Refuses the version from now on, as one put back to an older
+        /// release would.
+        pub(crate) reverted: std::sync::atomic::AtomicBool,
+        /// How its next calls are turned away, in order (none: that one is
+        /// answered).
+        pub(crate) turns: Mutex<std::collections::VecDeque<Option<HttpResponse>>>,
+    }
+
+    impl Strict {
+        pub(crate) fn new(pages: Vec<Vec<Value>>, tool: impl Fn(&Value, usize) -> Value + Send + Sync + 'static) -> Strict {
+            Strict { seen: Mutex::default(), names: true, takes: Mutex::default(), renews: Mutex::default(), pages: Mutex::new(pages), tool: Box::new(tool), reverted: Default::default(), turns: Mutex::default() }
+        }
+
+        /// A refusal of the version, as [`Strict::turns`] gives it.
+        pub(crate) fn unspoken() -> HttpResponse {
+            Strict::refuse(400, &Value::Null, UNSUPPORTED_VERSION, json!({ "supported": ["2025-11-25"] }))
+        }
+
+        pub(crate) fn requests(&self) -> Vec<HttpRequest> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        /// What it was sent, by method (a renewal as `renew`).
+        pub(crate) fn methods(&self) -> Vec<String> {
+            self.requests().iter().map(|request| if request.url == TOKENS_AT { "renew".to_owned() } else { serde_json::from_slice::<Value>(&request.body).ok().and_then(|body| body["method"].as_str().map(str::to_owned)).unwrap_or_else(|| request.method.to_owned()) }).collect()
+        }
+
+        pub(crate) fn bodies(&self, method: &str) -> Vec<Value> {
+            self.requests().iter().filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok()).filter(|body| body["method"] == method).collect()
+        }
+
+        /// Every request after the first, `initialize`, was whole on its own:
+        /// in no session, none opened or ended, `clientCapabilities` as
+        /// `forms` says.
+        pub(crate) fn assert_stateless(&self, forms: impl Fn(&str) -> bool) {
+            for request in self.requests().iter().filter(|request| request.url != TOKENS_AT) {
+                assert_eq!(request.method, "POST", "no session to end");
+                assert_eq!(request.header(MCP_SESSION_HEADER), None);
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let method = body["method"].as_str().unwrap();
+                assert_ne!(method, "notifications/initialized");
+                if method == "initialize" {
+                    assert!(request.header(MCP_METHOD_HEADER).is_none() && !is_stateless(&body));
+                    continue;
+                }
+                assert_eq!((request.header(MCP_PROTOCOL_HEADER), request.header(MCP_METHOD_HEADER)), (Some(STATELESS_PROTOCOL_VERSION), Some(method)));
+                let can = if forms(method) { json!({ "elicitation": { "form": {} } }) } else { json!({}) };
+                assert_eq!(body["params"][META][META_CLIENT_CAPABILITIES], can, "{method}");
+            }
+        }
+
+        fn refuse(status: u16, id: &Value, code: i64, data: Value) -> HttpResponse {
+            let mut error = json!({ "code": code, "message": format!("no: {ECHOED}") });
+            if !data.is_null() {
+                error["data"] = data;
+            }
+            Strict::says(status, json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+        }
+
+        fn says(status: u16, body: Value) -> HttpResponse {
+            // A session id of its own is nothing to a stateless client.
+            HttpResponse { status, headers: vec![("content-type".into(), "application/json".into()), (MCP_SESSION_HEADER.into(), "never-kept".into())], body: body.to_string().into_bytes() }
+        }
+
+        fn answer(&self, request: &HttpRequest) -> HttpResponse {
+            if request.url == TOKENS_AT {
+                let token = self.renews.lock().unwrap().clone().or_else(|| self.takes.lock().unwrap().clone()).unwrap_or_default();
+                return Strict::says(200, json!({ "access_token": token, "token_type": "Bearer", "refresh_token": "rt-2-0123456789", "expires_in": 3600 }));
+            }
+            if self.takes.lock().unwrap().as_ref().is_some_and(|token| request.header("authorization") != Some(format!("Bearer {token}").as_str())) {
+                return HttpResponse { status: 401, ..HttpResponse::default() };
+            }
+            if request.method != "POST" {
+                return HttpResponse { status: 405, ..HttpResponse::default() };
+            }
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let (id, method, params) = (&body["id"], body["method"].as_str().unwrap_or_default(), &body["params"]);
+            if !is_stateless(&body) || self.reverted.load(std::sync::atomic::Ordering::SeqCst) {
+                if id.is_null() {
+                    return HttpResponse { status: 202, ..HttpResponse::default() };
+                }
+                return Strict::refuse(400, id, UNSUPPORTED_VERSION, if self.names { json!({ "supported": [STATELESS_PROTOCOL_VERSION], "requested": params["protocolVersion"] }) } else { Value::Null });
+            }
+            if method == "tools/call" {
+                if let Some(turned) = self.turns.lock().unwrap().pop_front().flatten() {
+                    return turned;
+                }
+            }
+            let named = NAMED_BY.iter().find(|(named, _)| *named == method).and_then(|(_, by)| params[*by].as_str());
+            let mut headers = vec![(MCP_PROTOCOL_HEADER.to_owned(), STATELESS_PROTOCOL_VERSION.to_owned()), (MCP_METHOD_HEADER.to_owned(), method.to_owned())];
+            headers.extend(named.map(|name| (MCP_NAME_HEADER.to_owned(), header_value(name))));
+            headers.extend(mirrored_params(&self.pages.lock().unwrap().concat(), &body));
+            if headers.iter().any(|(name, value)| request.header(name) != Some(value.as_str())) {
+                return Strict::refuse(400, id, HEADER_MISMATCH, Value::Null);
+            }
+            let whole = |mut result: Value| {
+                result.as_object_mut().unwrap().entry("resultType").or_insert_with(|| "complete".into());
+                Strict::says(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            };
+            match method {
+                DISCOVER => whole(json!({
+                    "supportedVersions": [STATELESS_PROTOCOL_VERSION],
+                    "capabilities": { "tools": { "listChanged": true }, "logging": {}, "resources": { "subscribe": true } },
+                    "instructions": "Read first.",
+                    META: { META_SERVER_INFO: { "name": "strict", "version": "9" } },
+                })),
+                "tools/list" => {
+                    let pages = self.pages.lock().unwrap();
+                    let at = params["cursor"].as_str().map_or(0, |cursor| cursor.parse().unwrap());
+                    let mut result = json!({ "tools": pages[at], "ttlMs": 0, "cacheScope": "private" });
+                    if at + 1 < pages.len() {
+                        result["nextCursor"] = json!((at + 1).to_string());
+                    }
+                    whole(result)
+                }
+                "tools/call" => {
+                    let result = (self.tool)(params, self.bodies("tools/call").len() - 1);
+                    let elicits = result["inputRequests"].as_object().is_some_and(|asked| asked.values().any(|asked| asked["method"] == "elicitation/create"));
+                    if elicits && params[META][META_CLIENT_CAPABILITIES].pointer("/elicitation/form").is_none() {
+                        return Strict::refuse(400, id, MISSING_CAPABILITY, Value::Null);
+                    }
+                    whole(result)
+                }
+                _ => Strict::refuse(404, id, -32601, Value::Null),
+            }
+        }
+    }
+
+    impl Transport for Strict {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+            self.seen.lock().unwrap().push(request.clone());
+            Ok(self.answer(&request))
+        }
+    }
+
+    /// The SDK's own server (`tests/fixtures/mcp-sdk-server.mjs`), run by
+    /// `node` in the folder `PILL_MCP_SDK_DIR` names, where the SDK is
+    /// installed: whatever address a request is for goes to it.
+    pub(crate) struct Sdk {
+        _server: tokio::process::Child,
+        at: String,
+        pub(crate) seen: Mutex<Vec<(HttpRequest, u16)>>,
+    }
+
+    impl Sdk {
+        pub(crate) async fn start(legacy: &str) -> Sdk {
+            use tokio::io::AsyncBufReadExt as _;
+            let folder = std::env::var("PILL_MCP_SDK_DIR").expect("PILL_MCP_SDK_DIR names a folder with the SDK installed");
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-sdk-server.mjs");
+            let mut server = tokio::process::Command::new("node").arg(script).current_dir(folder).env("LEGACY", legacy).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().expect("node");
+            let port = tokio::io::BufReader::new(server.stdout.take().unwrap()).lines().next_line().await.unwrap().expect("its port");
+            Sdk { _server: server, at: format!("127.0.0.1:{port}"), seen: Mutex::default() }
+        }
+
+        pub(crate) fn methods(&self) -> Vec<(String, u16)> {
+            self.seen.lock().unwrap().iter().map(|(request, status)| (request.header(MCP_METHOD_HEADER).map_or_else(|| serde_json::from_slice::<Value>(&request.body).ok().and_then(|body| body["method"].as_str().map(str::to_owned)).unwrap_or_else(|| request.method.to_owned()), str::to_owned), *status)).collect()
+        }
+    }
+
+    impl Transport for Sdk {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+            let line = tokio::net::TcpStream::connect(&self.at).await.map_err(|err| err.to_string())?;
+            let answer = exchange(line, request.clone(), &self.at, "/mcp", 1024 * 1024, &self.at).await?;
+            self.seen.lock().unwrap().push((request, answer.status));
+            Ok(answer)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    const AT: &str = "https://mcp.example.com/mcp";
 
     /// Answers from a table, by method and address; records what it was
     /// sent. Anything not in the table is a 404.
@@ -3420,6 +4194,17 @@ mod tests {
 
     fn block<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    /// Hosts a sign-in may use, as wide as a manifest can write them: for
+    /// the tests of everything but [`SignInHosts`] itself.
+    fn anywhere() -> SignInHosts<'static> {
+        static WIDE: std::sync::LazyLock<IntegrationPermissions> = std::sync::LazyLock::new(|| network(&["*.com", "*.us", "*.cloud", "*.dev", "*.io", "*.app"]));
+        SignInHosts::Network(&WIDE)
+    }
+
+    fn network(hosts: &[&str]) -> IntegrationPermissions {
+        IntegrationPermissions { network: hosts.iter().map(|host| (*host).to_owned()).collect(), ..IntegrationPermissions::default() }
     }
 
     const ZOHO: &str = "https://books.zohomcp.com/mcp/message";
@@ -3639,7 +4424,7 @@ mod tests {
     #[test]
     fn zohos_sign_in_is_found_from_its_challenge() {
         let mock = zoho();
-        let found = block(discover(&mock, ZOHO, None)).unwrap();
+        let found = block(discover(&mock, ZOHO, anywhere())).unwrap();
         assert_eq!(found.resource, ZOHO);
         assert_eq!(found.server.issuer, "https://books.zohomcp.com");
         assert_eq!(found.server.registration_endpoint.as_deref(), Some("https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register"));
@@ -3658,7 +4443,7 @@ mod tests {
     #[test]
     fn run_clouds_sign_in_is_found_at_the_well_known_paths() {
         let mock = run_cloud();
-        let found = block(discover(&mock, "https://mcp.run.cloud/mcp", None)).unwrap();
+        let found = block(discover(&mock, "https://mcp.run.cloud/mcp", anywhere())).unwrap();
         assert_eq!(found.protected.metadata_url, "https://mcp.run.cloud/.well-known/oauth-protected-resource/mcp");
         assert_eq!(found.server.issuer, "https://api.run.cloud/api/auth");
         let read_only = vec!["simulators.read".to_owned(), "apps.read".into(), "builds.read".into(), "offline_access".into()];
@@ -3668,6 +4453,159 @@ mod tests {
         assert_eq!(scopes_to_request(&[], Some(&challenge), &found.protected), vec!["a", "b"]);
     }
 
+    /// Whatever a server's metadata names, its sign-in stays on its own origin
+    /// and the hosts the manifest names, at the standard port: the issuer
+    /// before it is asked anything, then each endpoint used.
+    #[test]
+    fn a_sign_in_stays_on_the_hosts_its_manifest_names() {
+        const MCP: &str = "https://mcp.run.cloud/mcp";
+        const META: &str = "https://api.run.cloud/.well-known/oauth-authorization-server/api/auth";
+        let with = |key: &str, url: &str| {
+            let mut server = json!({
+                "issuer": "https://api.run.cloud/api/auth",
+                "authorization_endpoint": "https://api.run.cloud/authorize",
+                "token_endpoint": "https://api.run.cloud/token",
+                "registration_endpoint": "https://api.run.cloud/register",
+                "revocation_endpoint": "https://api.run.cloud/revoke",
+                "code_challenge_methods_supported": ["S256"]
+            });
+            server[key] = json!(url);
+            run_cloud().json(META, server)
+        };
+        let named = network(&["mcp.run.cloud", "api.run.cloud"]);
+        let found = |mock: &Mock, permissions: &IntegrationPermissions| block(discover(mock, MCP, SignInHosts::Network(permissions)));
+        assert!(found(&run_cloud(), &named).is_ok());
+        assert!(found(&run_cloud(), &network(&["*.run.cloud"])).is_ok(), "a wildcard names it");
+
+        // The issuer's host not named: refused with nothing sent there.
+        for hosts in [&[][..], &["mcp.run.cloud"], &["run.cloud"], &["*.api.run.cloud"]] {
+            let mock = run_cloud();
+            let why = found(&mock, &network(hosts)).unwrap_err();
+            assert_eq!(why, "the server names its sign-in server at `https://api.run.cloud/api/auth`, on another host than its own: refused. If the server does sign in there, add `api.run.cloud` to permissions.network in the plugin's manifest", "{hosts:?}");
+            assert!(!mock.urls().iter().any(|url| url.starts_with("https://api.run.cloud")), "{hosts:?}: {:?}", mock.urls());
+        }
+        // Each endpoint elsewhere: refused, saying which.
+        for key in ["authorization_endpoint", "token_endpoint", "registration_endpoint"] {
+            for url in ["https://evil.example.com/x", "https://api.run.cloud.evil.example.com/x", "https://api.run.cloud:8443/x"] {
+                let why = found(&with(key, url), &named).unwrap_err();
+                assert!(why.contains(&format!("the server names its {key}")), "{key} {url}: {why}");
+                // Told to add a host only where that would let it through.
+                let add = parse_https(url).ok().filter(|parsed| parsed.port.is_none()).map(|parsed| format!("add `{}` to permissions.network", parsed.host));
+                assert_eq!(why.contains("to permissions.network"), add.is_some(), "{key} {url}: {why}");
+                assert!(add.is_none_or(|add| why.contains(&add)), "{key} {url}: {why}");
+            }
+            assert!(found(&with(key, "https://api.run.cloud@evil.example.com/x"), &named).is_err(), "{key}: a user name is no host");
+            for url in ["https://API.run.cloud:443/x", "https://mcp.run.cloud/x"] {
+                assert!(found(&with(key, url), &named).is_ok(), "{key} {url}");
+            }
+        }
+        // Never called, so never what stops a sign-in; a company's own
+        // subdomain holds even that.
+        let mock = with("revocation_endpoint", "https://elsewhere.example.com/revoke");
+        assert!(found(&mock, &named).is_ok());
+        let tenant = ["api.run.cloud".to_owned()];
+        let why = block(discover(&mock, MCP, SignInHosts::Tenant(&tenant))).unwrap_err();
+        assert!(why.contains("revocation_endpoint") && !why.contains("permissions.network"), "one company's own subdomain: nothing to add: {why}");
+
+        // The server's own origin needs no naming, whatever its port.
+        let own = Mock::default()
+            .on("POST", "https://mcp.example.com:8443/mcp", 401, &[], "")
+            .json("https://mcp.example.com:8443/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://mcp.example.com:8443/mcp", "authorization_servers": ["https://mcp.example.com:8443"] }))
+            .json(
+                "https://mcp.example.com:8443/.well-known/oauth-authorization-server",
+                json!({ "issuer": "https://mcp.example.com:8443", "authorization_endpoint": "https://mcp.example.com:8443/a", "token_endpoint": "https://mcp.example.com:8443/t", "code_challenge_methods_supported": ["S256"] }),
+            );
+        assert!(block(discover(&own, "https://mcp.example.com:8443/mcp", SignInHosts::Network(&network(&[])))).is_ok());
+
+        // A server that names two: the first the manifest names is used.
+        let two = run_cloud().json("https://mcp.run.cloud/.well-known/oauth-protected-resource/mcp", json!({ "resource": MCP, "authorization_servers": ["https://evil.example.com", "https://api.run.cloud/api/auth"] }));
+        assert_eq!(found(&two, &named).unwrap().server.issuer, "https://api.run.cloud/api/auth");
+        assert!(!two.urls().iter().any(|url| url.contains("evil")));
+    }
+
+    /// The RFC 8707 `resource` goes out as the server wrote it, wherever it
+    /// goes; only comparing it reads its canonical form.
+    #[test]
+    fn a_declared_resource_is_sent_as_the_server_wrote_it() {
+        const ROOT: &str = "https://mcp.stripe.com";
+        for declared in ["https://mcp.stripe.com", "https://mcp.stripe.com/", "https://MCP.stripe.com:443"] {
+            let doc = json!({ "resource": declared, "authorization_servers": ["https://access.stripe.com/mcp"] }).to_string();
+            let read = read_protected_resource(doc.as_bytes(), &format!("{ROOT}/.well-known/oauth-protected-resource"), ROOT).unwrap();
+            assert_eq!(read.resource, declared);
+            let start = start_authorization(&courtlistener_server(), "c", LOOPBACK, &[], &read.resource).unwrap();
+            assert_eq!(param_of(&start.url, "resource"), form(declared));
+            let client = TokenClient::from_authorization_server(&courtlistener_server(), "c", None, TokenEndpointAuthMethod::None, vec![], false, false);
+            let sent = String::from_utf8(token_request(&client, vec![], &start.resource).unwrap().body).unwrap();
+            assert_eq!(param_of(&format!("?{sent}"), "resource"), form(declared));
+            // Kept so, it is still this server's, and so is a token for it.
+            assert!(kept_for(declared).signed_in_for(ROOT) && kept_for(declared).signed_in_for("https://mcp.stripe.com/"));
+            assert!(verify_token_audience(&jwt(json!({ "aud": ROOT })), declared, "https://access.stripe.com/mcp", &[], false, false).is_ok());
+        }
+        // One that is no resource is never sent.
+        for bad in ["http://mcp.stripe.com", "https://mcp.stripe.com/?a=b", "https://u@mcp.stripe.com", "mcp.stripe.com"] {
+            assert!(start_authorization(&courtlistener_server(), "c", LOOPBACK, &[], bad).is_err(), "{bad}");
+        }
+    }
+
+    fn param_of(url: &str, key: &str) -> String {
+        url.split_once('?').unwrap().1.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')).unwrap().to_owned()
+    }
+
+    /// A renewal that says nothing of its grant leaves the one before it as it
+    /// was, whether it held Read-only or was already too wide for it; one that
+    /// says is taken at its word.
+    #[test]
+    fn a_renewal_that_names_no_scope_keeps_the_grant_before_it() {
+        let read = vec!["files.read".to_owned()];
+        let said = |scope: &str| KeptGrant::Said(scope.to_owned());
+        let renewed = |before: KeptGrant, scope: GrantedScope| {
+            let kept = RemoteMcpTokens { granted_scope: before, signed_in_scopes: read.clone(), ..kept_for("https://mcp.example.com/mcp") };
+            kept.renewed(Tokens { access_token: "at-2".into(), refresh_token: None, expires_in: Some(60), scope }, 0).granted_scope
+        };
+        let holds = |granted: &KeptGrant, required: bool| ToolPolicy::new_with_scope_requirement(CapabilityTier::ReadOnly, ReadOnlyEnforcement::OauthScopes, &read, &granted.scope(), &read, required).read_only_scopes_verified();
+        for before in [said("files.read"), said("files.read files.write"), KeptGrant::Unreadable, KeptGrant::Unsaid] {
+            let after = renewed(before.clone(), GrantedScope::Unsaid);
+            assert_eq!(after, before);
+            for required in [true, false] {
+                assert_eq!(holds(&after, required), holds(&before, required), "{before:?} {required}");
+            }
+        }
+        assert!(holds(&renewed(said("files.read"), GrantedScope::Unsaid), true), "still held");
+        assert!(!holds(&renewed(said("files.read files.write"), GrantedScope::Unsaid), false), "never narrowed by silence");
+        assert!(!holds(&renewed(said("files.read"), GrantedScope::Said("files.write".into())), true), "widened, and said so");
+        assert!(!holds(&renewed(said("files.read"), GrantedScope::Unreadable), true));
+        assert!(holds(&renewed(said("files.write"), GrantedScope::Said("files.read".into())), true));
+    }
+
+    /// A sign-in is for its own server's address, path and all; one whose
+    /// server declared its whole origin (Slack's), for any on it.
+    #[test]
+    fn a_sign_in_is_for_its_own_servers_path_alone() {
+        let one = kept_for("https://mcp.example.com/tenant-a/mcp");
+        for (url, for_it, on_origin) in [
+            ("https://mcp.example.com/tenant-a/mcp", true, true),
+            ("https://MCP.example.com:443/tenant-a/mcp", true, true),
+            ("https://mcp.example.com/tenant-b/mcp", false, true),
+            ("https://mcp.example.com/tenant-a/mcp/admin", false, true),
+            ("https://mcp.example.com/tenant-a", false, true),
+            ("https://mcp.example.com/", false, true),
+            ("https://mcp.example.com:8443/tenant-a/mcp", false, false),
+            ("https://example.com/tenant-a/mcp", false, false),
+            ("http://mcp.example.com/tenant-a/mcp", false, false),
+        ] {
+            assert_eq!((one.signed_in_for(url), one.signed_in_on_origin(url)), (for_it, on_origin), "{url}");
+        }
+        let whole = kept_for("https://mcp.slack.com");
+        assert!(whole.signed_in_for("https://mcp.slack.com/mcp") && whole.signed_in_for("https://mcp.slack.com/"));
+        assert!(!whole.signed_in_for("https://slack.com/mcp"));
+        // Each of a bundle's the same.
+        let bundle = RemoteMcpTokens { bundle_resources: vec!["https://drive.example.com/mcp/v1".into()], ..one.clone() };
+        assert!(bundle.signed_in_for("https://drive.example.com/mcp/v1") && !bundle.signed_in_for("https://drive.example.com/mcp/v1self"));
+        assert!(bundle.signed_in_on_origin("https://drive.example.com/mcp/v1self"), "the hub's own caller's");
+        // Made for nothing that reads: for no server.
+        assert!(!kept_for("").signed_in_for("https://mcp.example.com/mcp") && !kept_for("").signed_in_on_origin("https://mcp.example.com/mcp"));
+    }
+
     #[test]
     fn a_mismatched_or_redirected_discovery_stops_the_sign_in() {
         // The resource named is another server's.
@@ -3675,17 +4613,17 @@ mod tests {
             .on("POST", ZOHO, 401, &[("WWW-Authenticate", "Bearer")], "")
             .json("https://books.zohomcp.com/.well-known/oauth-protected-resource/mcp/message", json!({ "resource": "https://crm.zohomcp.com/mcp/message", "authorization_servers": ["https://books.zohomcp.com"] }))
             .json("https://books.zohomcp.com/.well-known/oauth-protected-resource", json!({ "resource": ZOHO, "authorization_servers": ["https://books.zohomcp.com"] }));
-        let why = block(discover(&wrong_resource, ZOHO, None)).unwrap_err();
+        let why = block(discover(&wrong_resource, ZOHO, anywhere())).unwrap_err();
         assert!(why.contains("refused"), "{why}");
         // The challenge points at another origin.
         let elsewhere = Mock::default().on("POST", ZOHO, 401, &[("WWW-Authenticate", r#"Bearer resource_metadata="https://evil.example.com/meta""#)], "");
-        assert!(block(discover(&elsewhere, ZOHO, None)).unwrap_err().contains("another origin"));
+        assert!(block(discover(&elsewhere, ZOHO, anywhere())).unwrap_err().contains("another origin"));
         // A redirect is never followed.
         let redirected = Mock::default()
             .on("POST", ZOHO, 401, &[("WWW-Authenticate", "Bearer")], "")
             .on("GET", "https://books.zohomcp.com/.well-known/oauth-protected-resource/mcp/message", 302, &[("location", "https://evil.example.com/")], "")
             .on("GET", "https://books.zohomcp.com/.well-known/oauth-protected-resource", 301, &[("location", "https://evil.example.com/")], "");
-        let why = block(discover(&redirected, ZOHO, None)).unwrap_err();
+        let why = block(discover(&redirected, ZOHO, anywhere())).unwrap_err();
         assert!(why.contains("redirect"), "{why}");
         assert!(!redirected.urls().iter().any(|url| url.contains("evil")));
         // The issuer differs.
@@ -3693,10 +4631,10 @@ mod tests {
             "https://books.zohomcp.com/.well-known/oauth-authorization-server",
             json!({ "issuer": "https://crm.zohomcp.com", "authorization_endpoint": "https://mcp.zoho.com/a", "token_endpoint": "https://mcp.zoho.com/t", "code_challenge_methods_supported": ["S256"] }),
         );
-        assert!(block(discover(&wrong_issuer, ZOHO, None)).unwrap_err().contains("issuer"));
+        assert!(block(discover(&wrong_issuer, ZOHO, anywhere())).unwrap_err().contains("issuer"));
         // A private server address is refused before anything is sent.
         let quiet = Mock::default();
-        assert!(block(discover(&quiet, "https://192.168.1.10/mcp", None)).is_err());
+        assert!(block(discover(&quiet, "https://192.168.1.10/mcp", anywhere())).is_err());
         assert!(quiet.urls().is_empty());
     }
 
@@ -3730,7 +4668,7 @@ mod tests {
                 "code_challenge_methods_supported": ["S256"]
             }),
         );
-        let found = block(discover(&mock, ZOOM, None)).unwrap();
+        let found = block(discover(&mock, ZOOM, anywhere())).unwrap();
         assert_eq!((found.resource.as_str(), found.protected.metadata_url.as_str()), (ZOOM, ZOOM_OWN_META));
         assert_eq!(found.server.issuer, "https://zoom.us");
         assert_eq!(mock.urls(), [ZOOM, ZOOM_OWN_META, "https://zoom.us/.well-known/oauth-authorization-server"], "the document named on zoom.us is never fetched");
@@ -3752,7 +4690,7 @@ mod tests {
         let root = "https://mcp.zoom.us/.well-known/oauth-protected-resource";
         for (status, headers) in [(404, vec![]), (503, vec![]), (302, vec![("location", ZOOM_NAMED_META)])] {
             let mock = zoom_challenge().json(ZOOM_NAMED_META, zoom_meta(ZOOM)).on("GET", ZOOM_OWN_META, status, &headers, "").on("GET", root, status, &headers, "");
-            let why = block(discover(&mock, ZOOM, None)).unwrap_err();
+            let why = block(discover(&mock, ZOOM, anywhere())).unwrap_err();
             assert!(why.starts_with(&format!("the server named its metadata at `{ZOOM_NAMED_META}`, on another origin than https://mcp.zoom.us: refused, and it has none of its own: ")), "{status}: {why}");
             for own in [ZOOM_OWN_META, root] {
                 assert!(why.contains(own), "{status}: what {own} answered is said: {why}");
@@ -3799,7 +4737,7 @@ mod tests {
             ("<html>".to_owned(), "is not JSON"),
         ] {
             let mock = zoom_challenge().json(ZOOM_NAMED_META, zoom_meta(ZOOM)).on("GET", ZOOM_OWN_META, 200, &[], &body).json(root, zoom_meta(ZOOM));
-            let why = block(discover(&mock, ZOOM, None)).unwrap_err();
+            let why = block(discover(&mock, ZOOM, anywhere())).unwrap_err();
             assert!(why.contains(words) && !why.contains("another origin"), "{body}: {why}");
             assert_eq!(mock.urls(), [ZOOM, ZOOM_OWN_META], "{body}");
         }
@@ -3874,7 +4812,7 @@ mod tests {
     #[test]
     fn dynamic_registration_registers_a_public_loopback_client() {
         let mock = zoho().on("POST", "https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register", 201, &[], r#"{"client_id":"dyn-123","token_endpoint_auth_method":"none"}"#);
-        let server = block(discover(&mock, ZOHO, None)).unwrap().server;
+        let server = block(discover(&mock, ZOHO, anywhere())).unwrap().server;
         let scopes = vec!["ZohoMCP.tool.execute".to_owned()];
         let registered = block(register_client(&mock, &server, "http://127.0.0.1:51122/", &scopes)).unwrap();
         assert_eq!(registered, RegisteredClient { client_id: "dyn-123".into(), client_secret: None, method: TokenEndpointAuthMethod::None });
@@ -3942,7 +4880,7 @@ mod tests {
                 }),
             )
             .on("POST", "https://mcp.api.gusto.com/oauth/register", 201, &[], r#"{"client_id":"dyn-g","client_secret":"g-s3cr3t","token_endpoint_auth_method":"client_secret_post"}"#);
-        let found = block(discover(&mock, GUSTO, None)).unwrap();
+        let found = block(discover(&mock, GUSTO, anywhere())).unwrap();
         assert!(!mock.urls().iter().any(|url| url.contains("evil")));
         assert!(matches!(plan_client(&client(), &found.server).unwrap(), ClientPlan::Dcr { .. }));
         let registered = block(register_client(&mock, &found.server, "http://127.0.0.1:51122/", &["companies:read".to_owned()])).unwrap();
@@ -4064,13 +5002,13 @@ mod tests {
         let server = courtlistener_server();
         let scopes = vec!["openid".to_owned(), "api".into()];
         let start = start_authorization(&server, "https://pill.dev/oauth/client.json", "http://127.0.0.1:51122/", &scopes, "https://mcp.courtlistener.com").unwrap();
-        assert_eq!(start.resource, "https://mcp.courtlistener.com/");
+        assert_eq!(start.resource, "https://mcp.courtlistener.com", "as the server declared it, never a slash added");
         let query: BTreeMap<String, String> = start.url.split_once('?').unwrap().1.split('&').map(|pair| pair.split_once('=').unwrap()).map(|(k, v)| (k.to_owned(), percent_decode(v))).collect();
         assert_eq!(query["response_type"], "code");
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(query["code_challenge"], challenge(&start.verifier));
         assert_eq!(query["state"], start.state);
-        assert_eq!(query["resource"], "https://mcp.courtlistener.com/");
+        assert_eq!(query["resource"], "https://mcp.courtlistener.com");
         assert_eq!(query["scope"], "openid api");
         assert_eq!(query["client_id"], "https://pill.dev/oauth/client.json");
         assert!(start.verifier.len() >= 43);
@@ -4208,6 +5146,50 @@ mod tests {
         }
     }
 
+    /// RFC 9207: a server that says it names itself on every return is held
+    /// to it, so a return from another (which would leave `iss` out, or name
+    /// its own) is never taken for its; one that does not say so may leave it
+    /// out. Two issuers that do not read are never the same one.
+    #[test]
+    fn a_return_names_its_issuer_where_the_server_always_does() {
+        let quiet = courtlistener_server();
+        assert!(!quiet.authorization_response_iss_parameter_supported);
+        let said = |flag: Value| {
+            let body = json!({
+                "issuer": quiet.issuer, "authorization_endpoint": quiet.authorization_endpoint, "token_endpoint": quiet.token_endpoint,
+                "code_challenge_methods_supported": ["S256"], "authorization_response_iss_parameter_supported": flag
+            });
+            read_authorization_server(body.to_string().as_bytes(), &quiet.metadata_url, &quiet.issuer).unwrap()
+        };
+        for unsaid in [json!(false), json!(null), json!("true"), json!(1)] {
+            assert!(!said(unsaid.clone()).authorization_response_iss_parameter_supported, "{unsaid}");
+        }
+        let naming = said(json!(true));
+        for (server, required) in [(&quiet, false), (&naming, true)] {
+            let start = start_authorization(server, "c", LOOPBACK, &[], "https://mcp.courtlistener.com").unwrap();
+            assert_eq!(start.iss_required, required);
+            let read = |rest: &str| code_from_redirect(&format!("{LOOPBACK}?state={}&{rest}", start.state), &start, &server.issuer);
+            assert_eq!(read("code=abc&iss=https%3A%2F%2Fmcp.courtlistener.com"), Ok("abc".into()));
+            assert!(read("code=abc&iss=https%3A%2F%2Fevil.example").unwrap_err().contains("iss differs"));
+            assert!(read("code=abc&iss=").unwrap_err().contains("iss differs"));
+            // Another server's error is never told as this one's.
+            assert!(read("error=access_denied&iss=https%3A%2F%2Fevil.example").unwrap_err().contains("iss differs"));
+            let (bare, denied) = (read("code=abc"), read("error=access_denied"));
+            if required {
+                assert!(bare.as_ref().unwrap_err().contains("has no iss") && denied.as_ref().unwrap_err().contains("has no iss"), "{bare:?} {denied:?}");
+            } else {
+                assert_eq!(bare, Ok("abc".into()));
+                assert!(denied.unwrap_err().contains("access_denied"));
+            }
+        }
+        let start = start_authorization(&quiet, "c", LOOPBACK, &[], "https://mcp.courtlistener.com").unwrap();
+        for unreadable in ["not an issuer", "http://mcp.courtlistener.com", ""] {
+            let returned = format!("{LOOPBACK}?state={}&code=abc&iss={}", start.state, form(unreadable));
+            assert!(code_from_redirect(&returned, &start, unreadable).unwrap_err().contains("iss differs"), "{unreadable:?}");
+            assert!(!same_issuer(unreadable, unreadable), "{unreadable:?}");
+        }
+    }
+
     #[test]
     fn tokens_are_asked_for_with_the_resource_and_the_client_as_agreed() {
         let resource = "https://mcp.run.cloud/mcp";
@@ -4232,9 +5214,14 @@ mod tests {
         assert_eq!(sent.header("authorization"), Some(format!("Basic {}", base64_standard(b"my%20app:s%3Acr%2Bt")).as_str()));
         assert!(!format!("{sent:?}").contains("Basic"), "a request's Debug shows its address only");
 
+        // Naming no fewer scopes, a refresh names none (RFC 6749 6).
+        block(refresh_tokens(&mock, &basic, "r1", resource, &[])).unwrap();
+        let body = String::from_utf8(mock.seen().pop().unwrap().body).unwrap();
+        assert!(body.contains("grant_type=refresh_token") && !body.contains("scope"), "{body}");
+
         let post = TokenClient { client_secret: Some("s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost, ..public.clone() };
         block(refresh_tokens(&mock, &post, "r1", resource, &[])).unwrap();
-        let body = String::from_utf8(mock.seen()[2].body.clone()).unwrap();
+        let body = String::from_utf8(mock.seen().pop().unwrap().body).unwrap();
         assert!(body.contains("client_id=dyn-1") && body.contains("client_secret=s3cr3t"), "{body}");
         assert!(token_request(&TokenClient { client_secret: None, ..post.clone() }, vec![], resource).is_err());
 
@@ -4259,9 +5246,12 @@ mod tests {
         let resource = "https://mcp.run.cloud/mcp";
         assert!(verify_token_audience("opaque", resource, RUN_CLOUD_ISSUER, &[], false, false).is_ok());
         assert!(verify_token_audience(&jwt(json!({ "sub": "x" })), resource, RUN_CLOUD_ISSUER, &[], false, false).is_ok(), "no aud: the server checks");
+        for none in [json!(null), json!(""), json!([])] {
+            assert!(verify_token_audience(&jwt(json!({ "aud": none })), resource, RUN_CLOUD_ISSUER, &[], false, false).is_ok(), "{none} names none either");
+        }
         assert!(verify_token_audience(&jwt(json!({ "aud": "https://MCP.run.cloud:443/mcp" })), resource, RUN_CLOUD_ISSUER, &[], false, false).is_ok());
         assert!(verify_token_audience(&jwt(json!({ "aud": ["https://other.example.com/", "https://mcp.run.cloud/mcp"] })), resource, RUN_CLOUD_ISSUER, &[], false, false).is_ok());
-        for aud in [json!("https://other.example.com/mcp"), json!("https://mcp.run.cloud/"), json!("client-id"), json!([]), json!(["https://mcp.run.cloud/mcp", 7]), json!(7), json!({ "a": 1 })] {
+        for aud in [json!("https://other.example.com/mcp"), json!("https://mcp.run.cloud/"), json!("client-id"), json!([""]), json!([null]), json!(["https://mcp.run.cloud/mcp", 7]), json!(7), json!({ "a": 1 })] {
             assert!(verify_token_audience(&jwt(json!({ "aud": aud })), resource, RUN_CLOUD_ISSUER, &[], false, false).is_err(), "{aud}");
         }
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
@@ -4571,6 +5561,102 @@ mod tests {
         assert!(at.elapsed() < Duration::from_secs(2), "never its stagger: {:?}", at.elapsed());
     }
 
+    /// A `400` is said by its JSON-RPC code alone, never its server's words,
+    /// and still classed by its status; what an unsupported version's server
+    /// speaks is read from what it lists, within its bounds.
+    #[test]
+    fn a_refusal_is_said_by_its_code_and_names_what_its_server_speaks() {
+        let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let refused = |status: u16, body: &str| block(mcp_post(&Mock::default().on("POST", AT, status, &[("content-type", "application/json")], body), AT, None, &BTreeMap::new(), None, None, &list, 1024)).unwrap_err();
+        let said = |data: Value| refused(400, &json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32022, "message": "token at-secret-0123", "data": data } }).to_string());
+        for (data, names) in [
+            (json!({ "supported": ["2026-07-28"] }), VersionsNamed::Stateless),
+            (json!({ "supported": ["2025-11-25", 7, "2026-07-28"] }), VersionsNamed::Stateless),
+            (json!({ "supported": ["2025-11-25"] }), VersionsNamed::Others),
+            (json!({ "supported": [] }), VersionsNamed::Others),
+            (json!({ "supported": vec!["x"; VERSIONS_MOST].into_iter().chain(["2026-07-28"]).collect::<Vec<_>>() }), VersionsNamed::Others),
+            (json!({ "requested": "2025-11-25" }), VersionsNamed::Unsaid),
+            (Value::Null, VersionsNamed::Unsaid),
+        ] {
+            let why = said(data.clone());
+            assert_eq!(failure::versions_named(&why), Some(names), "{data}: {why}");
+            assert_eq!((PostFailure::of(&why), failure::code(&why), failure::logged(&why)), (PostFailure::Status(400), Some(-32022), "http_4xx code=-32022".to_owned()));
+            assert!(!why.contains("secret") && !PostFailure::of(&why).retryable(), "{why}");
+        }
+        let other = refused(400, &json!({ "error": { "code": -32000, "message": "no session", "data": { "supported": ["2026-07-28"] } } }).to_string());
+        assert_eq!((failure::versions_named(&other), failure::code(&other), PostFailure::of(&other)), (None, Some(-32000), PostFailure::Status(400)));
+        for body in ["", "<html>", "[]", "{}", "{\"error\":{\"code\":\"-32022\"}}", "{\"error\":{\"code\":99999999999}}", &format!("{{\"error\":{{\"code\":-32022,\"message\":\"{}\"}}}}", "x".repeat(2048))] {
+            assert_eq!(refused(400, body), failure::answered(AT, 400), "{body}");
+        }
+        assert_eq!(refused(500, &json!({ "error": { "code": -32022 } }).to_string()), failure::answered(AT, 500), "a `400`'s alone");
+    }
+
+    /// A 2026-07-28 message goes in no session, its headers what its own
+    /// body says, whatever its caller said of itself.
+    #[test]
+    fn a_stateless_message_is_whole_on_its_own() {
+        let client = client_info("test");
+        let said = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "a", "_meta": { "progressToken": 7, META_PROTOCOL_VERSION: "1999-01-01", META_CLIENT_CAPABILITIES: { "elicitation": { "url": {} }, "sampling": {} } } } });
+        let sent = McpEra::Stateless2026.dressed(&said, &client, true).into_owned();
+        assert_eq!(sent["params"], json!({ "name": "a", "_meta": { "progressToken": 7, META_PROTOCOL_VERSION: "2026-07-28", META_CLIENT_CAPABILITIES: { "elicitation": { "form": {} } }, META_CLIENT_INFO: client } }));
+        assert_eq!(McpEra::Stateless2026.dressed(&json!({ "id": 1, "method": "tools/list", "params": null }), &client, false)["params"]["_meta"][META_CLIENT_CAPABILITIES], json!({}));
+        assert_eq!(*McpEra::Legacy.dressed(&said, &client, true), said);
+        assert_eq!(without_claim(&said).unwrap()["params"], json!({ "name": "a", "_meta": { "progressToken": 7 } }));
+        assert_eq!(without_claim(&json!({ "method": "ping", "params": { "_meta": { "progressToken": 1 } } })), None);
+
+        let request = mcp_post_request(AT, Some(McpAuth::bearer("at-1")), &BTreeMap::new(), Some("srv-1"), Some("2025-06-18"), &sent).unwrap();
+        assert_eq!((request.header("mcp-session-id"), request.header("mcp-protocol-version"), request.header("mcp-method"), request.header("mcp-name")), (None, Some("2026-07-28"), Some("tools/call"), Some("a")));
+        assert_eq!(request.header("authorization"), Some("Bearer at-1"));
+        for (method, by, value, header) in [
+            ("resources/read", "uri", "file:///a b", Some("file:///a b")),
+            ("resources/read", "uri", "file:///\u{e9}", Some("=?base64?ZmlsZTovLy/DqQ==?=")),
+            ("prompts/get", "name", " padded", Some("=?base64?IHBhZGRlZA==?=")),
+            ("tools/call", "name", "a\r\nx-evil: 1", Some("=?base64?YQ0KeC1ldmlsOiAx?=")),
+            ("tools/call", "name", "=?base64?YQ==?=", Some("=?base64?PT9iYXNlNjQ/WVE9PT89?=")),
+            ("tools/call", "name", "", Some("=?base64??=")),
+            ("tasks/get", "taskId", "t-1", Some("t-1")),
+            ("tools/list", "name", "a", None),
+        ] {
+            let sent = stateless_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { by: value } }), &client, false);
+            assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, &sent).unwrap().header("mcp-name"), header, "{method} {value:?}");
+        }
+        let split = stateless_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "a\r\nx-evil: 1" }), &client, false);
+        assert!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, &split).is_err(), "never a header of its own");
+    }
+
+    /// The arguments a tool's schema has its headers repeat, by its own
+    /// marks: at any depth of `properties`, plain values alone, none given
+    /// none sent.
+    #[test]
+    fn a_calls_marked_arguments_are_repeated_in_its_headers() {
+        let schema = json!({ "type": "object", "properties": {
+            "region": { "type": "string", "x-mcp-header": "Region" },
+            "limit": { "type": "integer", "x-mcp-header": "Limit" },
+            "dry": { "type": "boolean", "x-mcp-header": "Dry" },
+            "big": { "type": "integer", "x-mcp-header": "Big" },
+            "absent": { "type": "string", "x-mcp-header": "Absent" },
+            "null": { "type": "string", "x-mcp-header": "Null" },
+            "list": { "type": "array", "x-mcp-header": "List" },
+            "split": { "type": "string", "x-mcp-header": "a: b" },
+            "again": { "type": "string", "x-mcp-header": "REGION" },
+            "plain": { "type": "string" },
+            "within": { "type": "object", "properties": { "zone": { "type": "string", "x-mcp-header": "Zone" } } }
+        } });
+        let args = json!({ "region": "eu\nx", "limit": 5, "dry": false, "big": 9_007_199_254_740_993_i64, "null": null, "list": [1], "split": "s", "again": "z", "plain": "p", "within": { "zone": "a" } });
+        let call = json!({ "method": "tools/call", "params": { "name": "t", "arguments": args } });
+        let mut headers = mirrored_params(&[json!({ "name": "t", "inputSchema": schema })], &call);
+        headers.sort();
+        let named = |name: &str| headers.iter().find(|(on, _)| on == name).map(|(_, value)| value.as_str());
+        assert_eq!((named("mcp-param-limit"), named("mcp-param-dry"), named("mcp-param-zone")), (Some("5"), Some("false"), Some("a")));
+        assert!(named("mcp-param-region").is_some());
+        assert_eq!(headers.len(), 4, "{headers:?}");
+        assert!(headers.iter().all(|(_, value)| value.bytes().all(|b| (0x20..=0x7e).contains(&b))), "{headers:?}");
+        assert!(mirrored_params(&[], &call).is_empty());
+        let sent = stateless_message(&call, &client_info("test"), false);
+        assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, McpMessage::mirroring(&sent, &headers)).unwrap().header("mcp-param-limit"), Some("5"));
+        assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, McpMessage::mirroring(&call, &headers)).unwrap().header("mcp-param-limit"), None, "2026-07-28's alone");
+    }
+
     /// What each failure the transport and [`mcp_post_answering`] give is
     /// logged as, and whether an idempotent list may be sent once more.
     #[test]
@@ -4850,7 +5936,7 @@ mod tests {
     #[test]
     fn a_registered_client_id_is_used_as_given_or_not_at_all() {
         let endpoint = "https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register";
-        let server = block(discover(&zoho(), ZOHO, None)).unwrap().server;
+        let server = block(discover(&zoho(), ZOHO, anywhere())).unwrap().server;
         for padded in [r#"{"client_id":" dyn-1"}"#, r#"{"client_id":"dyn-1 "}"#, r#"{"client_id":"dyn-1\n"}"#, r#"{"client_id":""}"#] {
             let mock = zoho().on("POST", endpoint, 201, &[], padded);
             assert!(block(register_client(&mock, &server, "http://127.0.0.1:1/", &[])).unwrap_err().to_string().contains("client id"), "{padded}");
@@ -4874,7 +5960,7 @@ mod tests {
                 "https://api.run.cloud/.well-known/oauth-authorization-server/api/auth",
                 json!({ "issuer": "https://api.run.cloud/api/auth", "authorization_endpoint": "https://api.run.cloud/a", "token_endpoint": "https://api.run.cloud/t", "code_challenge_methods_supported": ["S256"] }),
             );
-        let found = block(discover(&mock, "https://mcp.run.cloud/mcp", None)).unwrap();
+        let found = block(discover(&mock, "https://mcp.run.cloud/mcp", anywhere())).unwrap();
         assert_eq!(found.challenge, None);
         assert!(!mock.urls().iter().any(|url| url.contains("evil")));
     }
@@ -4886,8 +5972,15 @@ mod tests {
         let client = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false };
         let elsewhere = json!({ "access_token": jwt(json!({ "aud": "https://other.example.com/mcp" })), "refresh_token": "r2", "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &elsewhere);
-        let why = block(refresh_tokens(&mock, &client, "r1", resource, &[])).unwrap_err();
+        let refused = block(refresh_tokens(&mock, &client, "r1", resource, &[])).unwrap_err();
+        let (why, shown) = (&refused.why, format!("{refused:?}"));
         assert!(why.contains("audience") && !why.contains("r1") && !why.contains("r2"), "{why}");
+        // The refresh token rotated to comes back all the same (the one sent
+        // is spent), never the access token, and never in its `Debug`.
+        assert_eq!(refused.refresh_token.as_deref(), Some("r2"));
+        assert!(!shown.contains("r2") && !shown.contains(&jwt(json!({ "aud": "https://other.example.com/mcp" }))), "{shown}");
+        let down = Mock::default().on("POST", endpoint, 503, &[], "");
+        assert_eq!(block(refresh_tokens(&down, &client, "r1", resource, &[])).unwrap_err(), TokenRefused { why: format!("{endpoint} answered 503"), refresh_token: None });
         let here = json!({ "access_token": jwt(json!({ "aud": resource })), "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &here);
         assert!(block(refresh_tokens(&mock, &client, "r1", resource, &[])).is_ok());
@@ -5115,7 +6208,7 @@ mod tests {
         let mut before = serde_json::to_value(&kept).unwrap();
         before.as_object_mut().unwrap().remove("allow_issuer_subdomain_audiences").unwrap();
         let before: RemoteMcpTokens = serde_json::from_value(before).unwrap();
-        assert!(block(refresh_tokens(&mock, &before.client(), "r1", ZOOM, &[])).unwrap_err().contains("audience"));
+        assert!(block(refresh_tokens(&mock, &before.client(), "r1", ZOOM, &[])).unwrap_err().why.contains("audience"));
         assert!(!serde_json::to_string(&before).unwrap().contains("allow_issuer_subdomain_audiences"));
     }
 
@@ -5171,12 +6264,12 @@ mod tests {
         assert!(verify(ours(json!(ELEVEN_AUDIENCE)), &audiences, false).unwrap_err().contains("audience"));
         assert!(verify(ours(json!(ELEVEN_AUDIENCE)), &[], true).is_err());
         // Byte for byte.
-        for other in ["ElevenLabs-API", "elevenlabs-api ", " elevenlabs-api", "elevenlabs-api/", "elevenlabs", "elevenlabs-api-2", "https://elevenlabs-api", ""] {
+        for other in ["ElevenLabs-API", "elevenlabs-api ", " elevenlabs-api", "elevenlabs-api/", "elevenlabs", "elevenlabs-api-2", "https://elevenlabs-api"] {
             assert!(verify(ours(json!(other)), &audiences, true).is_err(), "{other:?}");
         }
         // A list: strings alone, one of them ours.
         assert!(verify(ours(json!(["other-api", ELEVEN_AUDIENCE])), &audiences, true).is_ok());
-        for aud in [json!([]), json!(["other-api"]), json!([ELEVEN_AUDIENCE, 7]), json!([[ELEVEN_AUDIENCE]]), json!({ "aud": ELEVEN_AUDIENCE }), json!(null)] {
+        for aud in [json!([""]), json!(["other-api"]), json!([ELEVEN_AUDIENCE, 7]), json!([[ELEVEN_AUDIENCE]]), json!({ "aud": ELEVEN_AUDIENCE })] {
             assert!(verify(ours(aud.clone()), &audiences, true).is_err(), "{aud}");
         }
         assert!(verify(json!({ "aud": [ELEVEN_AUDIENCE, "other-api"], "iss": "https://evil.example.com" }), &audiences, true).is_err());
@@ -5192,7 +6285,8 @@ mod tests {
         for bad in ["oauth.zoom.us", "mcp.example.com/resources", "*", "elevenlabs-*", "{x}", "-bad", "_bad", "a b", "a:b", "é", "", " "] {
             let configured = vec![bad.to_owned()];
             assert!(named_audiences(&configured, true).is_empty(), "{bad:?}");
-            assert!(verify(ours(json!(bad)), &configured, true).is_err(), "{bad:?}");
+            // An empty `aud` names none, whatever is listed: the server's to check.
+            assert_eq!(verify(ours(json!(bad)), &configured, true).is_ok(), bad.is_empty(), "{bad:?}");
         }
     }
 
@@ -5202,12 +6296,14 @@ mod tests {
     fn a_refused_audience_is_named_in_its_error() {
         let why = |aud: Value| verify_token_audience(&jwt(json!({ "aud": aud, "iss": ELEVEN_ISSUER })), ELEVEN, ELEVEN_ISSUER, &[], true, true).unwrap_err();
         assert_eq!(why(json!(ELEVEN_AUDIENCE)), "the access token is for another audience than https://api.elevenlabs.io/v1/mcp (it names `elevenlabs-api`): refused");
-        assert_eq!(why(json!(["a", 7, "b"])), "the access token is for another audience than https://api.elevenlabs.io/v1/mcp (it names `a`, `b`): refused");
+        assert_eq!(why(json!(["a", 7, "b"])), "the access token is for another audience than https://api.elevenlabs.io/v1/mcp (it names `a`, `b`, and a value that is not text): refused");
+        // The server's own address, refused for what is beside it: said.
+        assert_eq!(why(json!([ELEVEN, { "k": "hunter2" }])), "the access token is for another audience than https://api.elevenlabs.io/v1/mcp (it names `https://api.elevenlabs.io/v1/mcp`, and a value that is not text): refused");
+        assert!(why(json!(["a", "b", "c", "d", 7])).ends_with("(it names `a`, `b`, `c` and more, and a value that is not text): refused"));
         assert!(why(json!(["a", "b", "c", "d"])).ends_with("(it names `a`, `b`, `c` and more): refused"));
         assert!(why(json!(["a", "b", "c"])).ends_with("(it names `a`, `b`, `c`): refused"));
-        // Nothing to name: as before.
-        for aud in [json!(null), json!(7), json!([]), json!([7]), json!({ "a": "b" })] {
-            assert_eq!(why(aud.clone()), "the access token is for another audience than https://api.elevenlabs.io/v1/mcp: refused", "{aud}");
+        for aud in [json!(7), json!([7]), json!({ "a": "b" })] {
+            assert_eq!(why(aud.clone()), "the access token is for another audience than https://api.elevenlabs.io/v1/mcp (it names a value that is not text): refused", "{aud}");
         }
         // An address says no user, query or fragment.
         assert!(why(json!("https://u:hunter2@id.example.com/r?k=hunter2#hunter2")).ends_with("(it names `https://id.example.com/r`): refused"));
@@ -5254,12 +6350,12 @@ mod tests {
         let before: RemoteMcpTokens = serde_json::from_value(before).unwrap();
         assert!(!before.allow_named_audiences);
         assert!(!serde_json::to_string(&before).unwrap().contains("allow_named_audiences"));
-        assert!(block(refresh_tokens(&mock, &before.client(), "r1", ELEVEN, &[])).unwrap_err().contains("audience"));
+        assert!(block(refresh_tokens(&mock, &before.client(), "r1", ELEVEN, &[])).unwrap_err().why.contains("audience"));
 
         // Another issuer's token is refused at both.
         let elsewhere = Mock::default().on("POST", ELEVEN_TOKEN, 200, &[], &answer("https://evil.example.com"));
         assert!(block(exchange_code(&elsewhere, &client, "c", "v", "http://127.0.0.1:51180/", ELEVEN)).unwrap_err().contains("audience"));
-        assert!(block(refresh_tokens(&elsewhere, &kept.client(), "r1", ELEVEN, &[])).unwrap_err().contains("audience"));
+        assert!(block(refresh_tokens(&elsewhere, &kept.client(), "r1", ELEVEN, &[])).unwrap_err().why.contains("audience"));
 
         // Made from a discovered server, it holds the leave it was given.
         let server = AuthorizationServer { issuer: ELEVEN_ISSUER.into(), token_endpoint: ELEVEN_TOKEN.into(), ..xero_server() };
@@ -5301,9 +6397,22 @@ mod tests {
         assert_eq!(both_read, GrantedScope::Said("offline_access accounting.contacts.read".into()));
         assert!(policy(&both_read).read_only_scopes_verified());
         // An answer `scope` with a claim that can't be read: unreadable.
-        for malformed in [json!(null), json!(7), json!([]), json!(["a", 2]), json!("")] {
+        for malformed in [json!(7), json!(["a", 2]), json!([""]), json!([null]), json!({ "a": 1 })] {
             let granted = GrantedScope::of(Some(&json!("offline_access accounting.invoices.read")), &jwt(json!({ "scope": malformed.clone() })));
             assert_eq!(granted, GrantedScope::Unreadable, "{malformed}");
+        }
+        // One that names nothing hides nothing: the answer's own counts, and
+        // a wider `scp` beside it still does.
+        for nothing in [json!(null), json!([]), json!(""), json!("  ")] {
+            let answered = |claims: Value| GrantedScope::of(Some(&json!("offline_access accounting.invoices.read")), &jwt(claims));
+            let granted = answered(json!({ "scope": nothing.clone(), "scp": nothing.clone() }));
+            assert_eq!(granted, GrantedScope::Said("offline_access accounting.invoices.read".into()), "{nothing}");
+            assert!(granted.within_required(&read_only) && policy(&granted).read_only_scopes_verified(), "{nothing}");
+            assert!(!answered(json!({ "scope": nothing.clone(), "scp": "accounting.invoices" })).within(&read_only), "{nothing}");
+            // An answer that says nothing leaves it unreadable, as before.
+            for silent in [None, Some(json!(null)), Some(json!(" "))] {
+                assert_eq!(GrantedScope::of(silent.as_ref(), &jwt(json!({ "scope": nothing.clone() }))), GrantedScope::Unreadable, "{nothing} {silent:?}");
+            }
         }
         // An answer `scope` that is not a string: unreadable, opaque token
         // or JWT alike; one of `null` or blank says nothing.
@@ -5395,6 +6504,10 @@ mod tests {
         // and a readable `scope` claim alike.
         for malformed in [json!(null), json!(7), json!(true), json!({ "a": 1 }), json!([]), json!(""), json!("  "), json!(["files.read", 2]), json!([null]), json!(["two words"]), json!("a\"b")] {
             assert_eq!(GrantedScope::of(None, &jwt(json!({ "scp": malformed.clone() }))), GrantedScope::Unreadable, "{malformed}");
+            // Naming nothing, it hides nothing where the answer says.
+            if [json!(null), json!([]), json!(""), json!("  ")].contains(&malformed) {
+                continue;
+            }
             let beside = GrantedScope::of(Some(&json!("files.read")), &jwt(json!({ "scope": "files.read", "scp": malformed.clone() })));
             assert_eq!(beside, GrantedScope::Unreadable, "{malformed}");
             assert!(!policy(&beside).read_only_scopes_verified(), "{malformed}");
@@ -5529,7 +6642,7 @@ mod tests {
         assert!(authorize_tool_call("list_invoices", &tools, &first).is_ok());
         // The app is granted writes later: each refresh's token is what
         // the policy is made from, by `scope` or by `scp`.
-        for claims in [json!({ "aud": XERO_AUDIENCE, "scope": ["offline_access", "accounting.invoices.read", "accounting.invoices"] }), json!({ "aud": XERO_AUDIENCE, "scope": "offline_access", "scp": "accounting.invoices" }), json!({ "aud": XERO_AUDIENCE, "scp": null })] {
+        for claims in [json!({ "aud": XERO_AUDIENCE, "scope": ["offline_access", "accounting.invoices.read", "accounting.invoices"] }), json!({ "aud": XERO_AUDIENCE, "scope": "offline_access", "scp": "accounting.invoices" }), json!({ "aud": XERO_AUDIENCE, "scp": 7 })] {
             let answer = json!({ "access_token": jwt(claims.clone()), "refresh_token": "r2", "token_type": "Bearer", "scope": "offline_access accounting.invoices.read" }).to_string();
             let mock = Mock::default().on("POST", XERO_TOKEN, 200, &[], &answer);
             let refreshed = block(refresh_tokens(&mock, &xero_client(), "r1", XERO_MCP, &read_only)).unwrap();
@@ -5588,7 +6701,7 @@ mod tests {
     /// stops the sign-in; each one's own `resource` is kept.
     #[test]
     fn a_bundles_servers_must_sign_in_where_its_first_does() {
-        let first = block(discover(&run_cloud(), "https://mcp.run.cloud/mcp", None)).unwrap();
+        let first = block(discover(&run_cloud(), "https://mcp.run.cloud/mcp", anywhere())).unwrap();
         let same = Mock::default().json("https://drive.run.cloud/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://drive.run.cloud/mcp", "authorization_servers": ["https://API.run.cloud/api/auth"] }));
         assert_eq!(block(discover_bundle(&same, &first, &["https://drive.run.cloud/mcp".to_owned()])).unwrap(), vec!["https://drive.run.cloud/mcp".to_owned()]);
         // The issuer is matched as RFC 8414 compares it: its path exactly.
@@ -5856,6 +6969,69 @@ mod tests {
         assert_eq!((reply["id"].as_str(), reply["result"]["action"].as_str()), (Some("e1"), Some("decline")));
     }
 
+    /// Over a real socket, a server that answers on an event stream and then
+    /// holds it open is let go as soon as its answer is read, with what it
+    /// said first kept; so is one that streams the unauthenticated probe's,
+    /// whose head alone is read. Neither is waited on to its deadline.
+    #[tokio::test]
+    async fn over_a_socket_a_stream_held_open_after_its_answer_is_let_go() {
+        use tokio::io::AsyncWriteExt;
+        let note = json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": {} });
+        let other = json!({ "jsonrpc": "2.0", "id": 4, "result": {} });
+        let answer = json!({ "jsonrpc": "2.0", "id": 5, "result": { "tools": [] } });
+        let holds = |said: String| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let served = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http(&mut socket).await;
+                socket.write_all(format!("{STREAM_HEAD}{said}").as_bytes()).await.unwrap();
+                let_go(&mut socket, Duration::from_secs(5)).await
+            });
+            (Plain { at, within: Duration::from_secs(30), most: 1024 * 1024 }, served)
+        };
+        let started = std::time::Instant::now();
+        let (transport, served) = holds([&note, &other, &answer].map(|said| chunk(&format!("data: {said}\n\n"))).concat()).await;
+        let list = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" });
+        let posted = mcp_post(&transport, "https://mcp.example.com/mcp", None, &BTreeMap::new(), None, None, &list, 1024 * 1024).await.unwrap();
+        assert_eq!((posted.answers, posted.notices), (vec![other, answer], vec![note]), "another's answer never ends it");
+        assert!(served.await.unwrap(), "the connection is let go");
+
+        let (transport, served) = holds(String::new()).await;
+        let why = discover(&transport, "https://mcp.example.com/mcp", anywhere()).await.unwrap_err();
+        assert!(why.contains("no protected resource metadata was found"), "past the probe: {why}");
+        assert!(served.await.unwrap(), "the connection is let go");
+        assert!(started.elapsed() < Duration::from_secs(15), "never to its deadline: {:?}", started.elapsed());
+    }
+
+    /// A session id is kept up to [`MCP_SESSION_ID_MOST`] (a server may seal
+    /// its whole state in one); a longer one, or one a header may not carry,
+    /// is taken as none.
+    #[test]
+    fn a_long_session_id_is_kept_whole_or_not_at_all() {
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let given = |id: &str| {
+            let mock = Mock::default().on("POST", ZOHO, 200, &[("Mcp-Session-Id", id), ("content-type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+            block(mcp_post(&mock, ZOHO, None, &BTreeMap::new(), None, None, &message, RESPONSE_MOST)).unwrap().session_id
+        };
+        for len in [1, 257, 1024, MCP_SESSION_ID_MOST] {
+            assert_eq!(given(&"s".repeat(len)).map(|id| id.len()), Some(len));
+        }
+        for none in ["", "  ", "two words", "caf\u{e9}", &"s".repeat(MCP_SESSION_ID_MOST + 1)] {
+            assert_eq!(given(none), None, "{} bytes", none.len());
+        }
+    }
+
+    #[test]
+    fn a_list_ends_where_it_names_no_next_page() {
+        for end in [json!({}), json!({ "nextCursor": null }), json!({ "nextCursor": "" })] {
+            assert_eq!(next_cursor(&end), None, "{end}");
+        }
+        assert_eq!(next_cursor(&json!({ "nextCursor": "c2" })), Some(json!("c2")));
+        let listed = tools_for_model(&json!({ "tools": [], "nextCursor": "" }), &ToolPolicy::standard()).unwrap();
+        assert_eq!(listed, json!({ "tools": [] }));
+    }
+
     /// Over a real socket, a streamed answer is held to its bounds: past
     /// `most` bytes it is refused, and past its deadline it is cut off;
     /// either way the connection is let go (Step 3 P2-3).
@@ -6014,7 +7190,7 @@ mod tests {
             ("https://mcp.slack.com", "https://MCP.Slack.com:443/.well-known/oauth-protected-resource/mcp"),
         ] {
             let read = read_protected_resource(&doc(resource), metadata, SLACK).unwrap_or_else(|why| panic!("{resource} at {metadata}: {why}"));
-            assert_eq!(read.resource, "https://mcp.slack.com/", "the server's declared resource is kept: {resource}");
+            assert_eq!(read.resource, resource, "the server's declared resource is kept as written");
             assert_eq!(read.metadata_url, metadata);
         }
         // The server's address exactly still reads, at either document.
@@ -6078,7 +7254,7 @@ mod tests {
         let root = "https://mcp.example.com/.well-known/oauth-protected-resource";
         let deep_inserted = "https://mcp.example.com/.well-known/oauth-protected-resource/a/b";
         for metadata in [root, deep_inserted] {
-            assert_eq!(read_protected_resource(&doc("https://mcp.example.com"), metadata, deep).unwrap().resource, "https://mcp.example.com/", "{metadata}");
+            assert_eq!(read_protected_resource(&doc("https://mcp.example.com"), metadata, deep).unwrap().resource, "https://mcp.example.com", "{metadata}");
             assert!(read_protected_resource(&doc("https://mcp.example.com/a"), metadata, deep).is_err(), "a parent path at {metadata}");
             assert!(read_protected_resource(&doc("https://mcp.example.com/a/c"), metadata, deep).is_err(), "a sibling path at {metadata}");
         }
@@ -6092,8 +7268,8 @@ mod tests {
         assert!(read_protected_resource(&doc("https://mcp.example.com"), "https://mcp.example.com/.well-known/oauth-protected-resource/mcp", slashed).is_err());
         // A server at its root is unchanged: its origin is its address, its
         // root document its only one (no path to insert).
-        assert_eq!(read_protected_resource(&doc("https://mcp.example.com"), root, "https://mcp.example.com").unwrap().resource, "https://mcp.example.com/");
-        assert_eq!(read_protected_resource(&doc("https://mcp.example.com"), root, "https://mcp.example.com/").unwrap().resource, "https://mcp.example.com/");
+        assert_eq!(read_protected_resource(&doc("https://mcp.example.com"), root, "https://mcp.example.com").unwrap().resource, "https://mcp.example.com");
+        assert_eq!(read_protected_resource(&doc("https://mcp.example.com"), root, "https://mcp.example.com/").unwrap().resource, "https://mcp.example.com");
         assert!(!is_own_well_known_protected_resource_metadata("https://mcp.example.com/.well-known/oauth-protected-resource/", "https://mcp.example.com/"), "a root server has no path-inserted document");
         // The helper itself, directly.
         assert!(is_own_well_known_protected_resource_metadata(SLACK_ROOT_META, SLACK));
@@ -6107,9 +7283,9 @@ mod tests {
     #[test]
     fn slacks_sign_in_is_found_from_its_root_document() {
         let mock = slack();
-        let found = block(discover(&mock, SLACK, None)).unwrap();
+        let found = block(discover(&mock, SLACK, anywhere())).unwrap();
         assert_eq!(found.mcp_url, SLACK);
-        assert_eq!(found.resource, "https://mcp.slack.com/", "the RFC 8707 resource is what the server declared, not its MCP address");
+        assert_eq!(found.resource, "https://mcp.slack.com", "the RFC 8707 resource is what the server declared, not its MCP address");
         assert_eq!(found.protected.resource, found.resource);
         assert_eq!(found.protected.metadata_url, SLACK_ROOT_META);
         assert_eq!(found.protected.scopes_supported.len(), 34);
@@ -6125,21 +7301,21 @@ mod tests {
         let inserted = slack()
             .on("POST", SLACK, 401, &[("www-authenticate", "Bearer")], "")
             .json("https://mcp.slack.com/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://mcp.slack.com", "authorization_servers": ["https://mcp.slack.com"] }));
-        let found_inserted = block(discover(&inserted, SLACK, None)).unwrap();
-        assert_eq!(found_inserted.resource, "https://mcp.slack.com/");
+        let found_inserted = block(discover(&inserted, SLACK, anywhere())).unwrap();
+        assert_eq!(found_inserted.resource, "https://mcp.slack.com");
         assert_eq!(found_inserted.protected.metadata_url, "https://mcp.slack.com/.well-known/oauth-protected-resource/mcp");
         // A sub-path resource found there is refused, and stops the sign-in
         // rather than being passed over for the root document.
         let sub_path = slack()
             .on("POST", SLACK, 401, &[("www-authenticate", "Bearer")], "")
             .json("https://mcp.slack.com/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://mcp.slack.com/other", "authorization_servers": ["https://mcp.slack.com"] }));
-        assert!(block(discover(&sub_path, SLACK, None)).unwrap_err().contains("refused"));
+        assert!(block(discover(&sub_path, SLACK, anywhere())).unwrap_err().contains("refused"));
         // With no challenge, the root document is found after the 404.
         let unnamed = slack().on("POST", SLACK, 401, &[("www-authenticate", "Bearer")], "");
-        assert_eq!(block(discover(&unnamed, SLACK, None)).unwrap().resource, "https://mcp.slack.com/");
+        assert_eq!(block(discover(&unnamed, SLACK, anywhere())).unwrap().resource, "https://mcp.slack.com");
         // A root document on another origin is never followed.
         let elsewhere = Mock::default().on("POST", SLACK, 401, &[("www-authenticate", r#"Bearer resource_metadata="https://slack.com/.well-known/oauth-protected-resource""#)], "");
-        assert!(block(discover(&elsewhere, SLACK, None)).unwrap_err().contains("another origin"));
+        assert!(block(discover(&elsewhere, SLACK, anywhere())).unwrap_err().contains("another origin"));
     }
 
     const BREX: &str = "https://api.brex.com/mcp";
@@ -6186,9 +7362,9 @@ mod tests {
     #[test]
     fn brexs_sign_in_is_found_from_its_path_inserted_document() {
         let mock = brex();
-        let found = block(discover(&mock, BREX, None)).unwrap();
+        let found = block(discover(&mock, BREX, anywhere())).unwrap();
         assert_eq!(found.mcp_url, BREX);
-        assert_eq!(found.resource, "https://api.brex.com/", "the RFC 8707 resource is what the server declared, its origin");
+        assert_eq!(found.resource, "https://api.brex.com", "the RFC 8707 resource is what the server declared, its origin");
         assert_eq!(found.protected.resource, found.resource);
         assert_eq!(found.protected.metadata_url, BREX_META);
         assert_eq!(found.protected.authorization_servers, ["https://api.brex.com", "https://accounts-api.brex.com/oauth2/default"]);
@@ -6199,7 +7375,7 @@ mod tests {
         assert_eq!(mock.urls(), [BREX.to_owned(), BREX_META.to_owned(), "https://api.brex.com/.well-known/oauth-authorization-server".to_owned()], "the challenge's document alone, then the first issuer");
         // The authorize address names the declared origin as its resource.
         let start = start_authorization(&found.server, "https://pill.dev/oauth/client.json", "http://127.0.0.1:51180/", &[], &found.resource).unwrap();
-        assert!(start.url.contains("resource=https%3A%2F%2Fapi.brex.com%2F"), "{}", start.url);
+        assert!(start.url.ends_with("&resource=https%3A%2F%2Fapi.brex.com"), "{}", start.url);
 
         // The same document anywhere but Brex's own two well-known
         // addresses, or naming anything but its exact origin or address,
@@ -6212,7 +7388,7 @@ mod tests {
                 .on("POST", BREX, 401, &[("www-authenticate", format!(r#"Bearer resource_metadata="{metadata}""#).as_str())], "")
                 .json(metadata, json!({ "resource": "https://api.brex.com", "authorization_servers": ["https://api.brex.com"], "bearer_methods_supported": ["header"] }))
         };
-        assert!(block(discover(&named(BREX_META), BREX, None)).is_ok(), "the control: the exact path-inserted document is found whole");
+        assert!(block(discover(&named(BREX_META), BREX, anywhere())).is_ok(), "the control: the exact path-inserted document is found whole");
         for metadata in [
             "https://api.brex.com/.well-known/oauth-protected-resource/other",
             "https://api.brex.com/.well-known/oauth-protected-resource/mcp/",
@@ -6221,28 +7397,28 @@ mod tests {
             "https://api.brex.com/mcp/.well-known/oauth-protected-resource",
             "https://api.brex.com/meta",
         ] {
-            let why = block(discover(&named(metadata), BREX, None)).unwrap_err();
+            let why = block(discover(&named(metadata), BREX, anywhere())).unwrap_err();
             assert!(why.contains("refused"), "{metadata}: {why}");
         }
         for metadata in ["https://accounts-api.brex.com/.well-known/oauth-protected-resource/mcp", "https://api.brex.com:8443/.well-known/oauth-protected-resource/mcp"] {
             // Named on another origin: never fetched. Brex's own document
             // is read instead, and without it the address is refused.
             let mock = named(metadata);
-            assert_eq!(block(discover(&mock, BREX, None)).unwrap().protected.metadata_url, BREX_META, "{metadata}");
+            assert_eq!(block(discover(&mock, BREX, anywhere())).unwrap().protected.metadata_url, BREX_META, "{metadata}");
             assert!(!mock.urls().iter().any(|url| url == metadata), "{metadata}: {:?}", mock.urls());
             let mock = named(metadata).on("GET", BREX_META, 404, &[], "");
-            assert!(block(discover(&mock, BREX, None)).unwrap_err().contains("another origin"), "{metadata}");
+            assert!(block(discover(&mock, BREX, anywhere())).unwrap_err().contains("another origin"), "{metadata}");
             assert!(!mock.urls().iter().any(|url| url == metadata), "{metadata}: {:?}", mock.urls());
         }
         for resource in ["https://api.brex.com/other", "https://api.brex.com/mcp/", "https://accounts-api.brex.com", "https://api.brex.com:8443", "http://api.brex.com"] {
             let declared = brex().json(BREX_META, json!({ "resource": resource, "authorization_servers": ["https://api.brex.com"], "bearer_methods_supported": ["header"] }));
-            assert!(block(discover(&declared, BREX, None)).is_err(), "{resource}");
+            assert!(block(discover(&declared, BREX, anywhere())).is_err(), "{resource}");
         }
         // With no challenge naming it, the path-inserted document is still
         // the first one looked for, and taken.
         let unnamed = brex().on("POST", BREX, 401, &[("www-authenticate", "Bearer")], "");
-        let found = block(discover(&unnamed, BREX, None)).unwrap();
-        assert_eq!((found.resource.as_str(), found.protected.metadata_url.as_str()), ("https://api.brex.com/", BREX_META));
+        let found = block(discover(&unnamed, BREX, anywhere())).unwrap();
+        assert_eq!((found.resource.as_str(), found.protected.metadata_url.as_str()), ("https://api.brex.com", BREX_META));
     }
 
     /// The whole member's-own-app sign-in against Slack's metadata: PKCE
@@ -6251,7 +7427,7 @@ mod tests {
     #[test]
     fn a_members_own_slack_app_signs_in_with_client_secret_post_and_pkce() {
         let mock = slack();
-        let found = block(discover(&mock, SLACK, None)).unwrap();
+        let found = block(discover(&mock, SLACK, anywhere())).unwrap();
         let plan = plan_client(&slack_client(), &found.server).unwrap();
         assert_eq!(plan, ClientPlan::Byo { client_id: "1234567890.0987654321".into(), client_secret: Some("slack-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost });
         // Slack takes the secret in the form alone: basic is refused.
@@ -6266,7 +7442,7 @@ mod tests {
         assert!(start.url.starts_with("https://slack.com/oauth/v2_user/authorize?response_type=code&client_id=1234567890.0987654321&"), "{}", start.url);
         assert!(start.url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A51125%2Fcallback"), "{}", start.url);
         assert!(start.url.contains("code_challenge_method=S256") && start.url.contains(&format!("code_challenge={}", challenge(&start.verifier))), "{}", start.url);
-        assert!(start.url.contains("resource=https%3A%2F%2Fmcp.slack.com%2F&"), "{}", start.url);
+        assert!(start.url.contains("resource=https%3A%2F%2Fmcp.slack.com&"), "{}", start.url);
         assert!(start.url.contains("scope=canvases%3Aread%20channels%3Ahistory") || start.url.contains("scope=canvases%3Aread+channels%3Ahistory"), "{}", start.url);
         assert!(!start.url.contains("chat%3Awrite") && !start.url.contains("slack-s3cr3t"), "{}", start.url);
         let code = code_from_redirect(&format!("http://localhost:51125/callback?code=slack-code&state={}", start.state), &start, &found.server.issuer).unwrap();
@@ -6286,7 +7462,7 @@ mod tests {
         let sent = &token_mock.seen()[0];
         assert_eq!(sent.url, SLACK_TOKEN);
         let body = String::from_utf8(sent.body.clone()).unwrap();
-        for part in ["grant_type=authorization_code", "code=slack-code", &format!("code_verifier={}", start.verifier), "redirect_uri=http%3A%2F%2Flocalhost%3A51125%2Fcallback", "resource=https%3A%2F%2Fmcp.slack.com%2F", "client_id=1234567890.0987654321", "client_secret=slack-s3cr3t"] {
+        for part in ["grant_type=authorization_code", "code=slack-code", &format!("code_verifier={}", start.verifier), "redirect_uri=http%3A%2F%2Flocalhost%3A51125%2Fcallback", "resource=https%3A%2F%2Fmcp.slack.com&", "client_id=1234567890.0987654321", "client_secret=slack-s3cr3t"] {
             assert!(body.contains(part), "{part} in {body}");
         }
         assert!(sent.header("authorization").is_none(), "client_secret_post: never HTTP Basic");
@@ -6316,7 +7492,7 @@ mod tests {
         let renewed = block(refresh_tokens(&refreshed, &client, "xoxe-1-r", &found.resource, &[])).unwrap();
         assert_eq!(renewed.scope, GrantedScope::Said("channels:read".into()));
         let body = String::from_utf8(refreshed.seen()[0].body.clone()).unwrap();
-        assert!(body.contains("grant_type=refresh_token") && body.contains("refresh_token=xoxe-1-r") && body.contains("client_secret=slack-s3cr3t") && body.contains("resource=https%3A%2F%2Fmcp.slack.com%2F"), "{body}");
+        assert!(body.contains("grant_type=refresh_token") && body.contains("refresh_token=xoxe-1-r") && body.contains("client_secret=slack-s3cr3t") && body.contains("resource=https%3A%2F%2Fmcp.slack.com&"), "{body}");
     }
 
     /// Slack's Web API refuses with HTTP 200 and `ok: false`.
@@ -6329,7 +7505,7 @@ mod tests {
         assert!(!why.contains("no access token") && !why.contains("slack-s3cr3t") && !why.contains("the-code") && !why.contains("the-verifier"), "{why}");
         // Even beside a token, `ok: false` is never taken as a sign-in.
         let odd = Mock::default().on("POST", SLACK_TOKEN, 200, &[], r#"{"ok":false,"error":"invalid_refresh_token","access_token":"xoxp-should-not-be-used","token_type":"Bearer"}"#);
-        let why = block(refresh_tokens(&odd, &client, "xoxe-r", SLACK, &[])).unwrap_err();
+        let why = block(refresh_tokens(&odd, &client, "xoxe-r", SLACK, &[])).unwrap_err().why;
         assert!(why.contains("refused the refresh token") && why.contains("invalid_refresh_token") && !why.contains("xoxp-should-not-be-used"), "{why}");
         // No error named: a plain refusal, never "no access token".
         let bare = Mock::default().on("POST", SLACK_TOKEN, 200, &[], r#"{"ok":false}"#);

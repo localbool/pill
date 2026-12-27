@@ -117,7 +117,7 @@ test("no-focus-outline.css loads last and takes the focused element's ring off, 
   const main = source("main.tsx");
   const imports = [...main.matchAll(/^import "\.\/design\/([^"]+\.css)";/gm)].map((m) => m[1]);
   assert.equal(imports.at(-1), "no-focus-outline.css", "imported after every other design sheet");
-  assert.ok(main.indexOf('import "./design/no-focus-outline.css"') < main.indexOf('import { App } from "./App"'), "before the app (and its components' sheets) loads");
+  assert.ok(main.indexOf('import "./design/no-focus-outline.css"') < main.indexOf('import { App, firstScreen, frameReady, screensReady } from "./App"'), "before the app (and its components' sheets) loads");
   const off = noComments(source(OFF));
   assert.match(off, /html\{-webkit-tap-highlight-color:transparent\}/);
   assert.match(off, /:focus,\s*:focus-visible,\s*:focus::before,\s*:focus::after,\s*:focus-visible::before,\s*:focus-visible::after\{outline:none !important\}/);

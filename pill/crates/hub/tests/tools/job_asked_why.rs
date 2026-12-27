@@ -1,8 +1,9 @@
-//! `job_start` of a sandbox job that is asked first, through the hub with a
-//! stand-in node: its answer's `note` says why, and whether it went to the
-//! owner's Inbox or to the thread's Hive, so the thread can start it again
-//! another way. A job that runs unasked carries none. (An ask that is held or
-//! not open carries none either: `tools`' own unit test.)
+//! `job_start` of a job that is asked first (in a sandbox, on another machine
+//! or on the thread's own), through the hub with a stand-in node: its
+//! answer's `note` says why, and whether it went to the owner's Inbox or to
+//! the thread's Hive, so the thread can start it again another way. A job
+//! that runs unasked carries none. (An ask that is held or not open carries
+//! none either: `tools`' own unit test.)
 //!
 //! Run with `cargo test -p pill-hub --test tools job_asked_why::`.
 //!
@@ -68,9 +69,13 @@ impl World {
 
     /// `thread`'s `job_start` of its own job in `sandbox`: its answer.
     async fn job(&mut self, thread: &ThreadId, sandbox: Value) -> Value {
+        self.job_start(thread, json!({ "thread": thread, "command": "make", "sandbox": sandbox })).await
+    }
+
+    /// `thread`'s `job_start` with `arguments`: its answer.
+    async fn job_start(&mut self, thread: &ThreadId, arguments: Value) -> Value {
         self.calls += 1;
         let call = format!("job-{}", self.calls);
-        let arguments = json!({ "thread": thread, "command": "make", "sandbox": sandbox });
         self.node.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: "job_start".into(), arguments, at: now_ms() })).await;
         let result = self
             .node
@@ -118,4 +123,22 @@ async fn an_asked_sandbox_job_is_answered_with_why_and_where_it_went() {
     let answer = w.job(&worker, json!({ "upload": false })).await;
     assert!(answer["output"]["ask"]["for_hive"].is_string(), "{answer}");
     assert_eq!(answer["note"], "Sent to Hive for approval: this thread's approval policy requires asking before running sandbox jobs.", "{answer}");
+}
+
+/// A job on a machine asked first says why too: on another, and on the
+/// thread's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_asked_job_on_a_machine_is_answered_with_why() {
+    let mut w = start("tools-machine-job-asked-why").await;
+    let studio = NodeId::parse("nod_01JD0000000000000000000052").unwrap();
+    w.member.done("node.pair", json!({ "id": studio, "name": "Studio", "public_key": pill_hub::keys::digest("the-key-of-the-studio") }));
+    w.member.done("workspace.set_asks_first", json!({ "asks_first": "commands" }));
+    let home = w.member.created("thread.create", json!({ "title": "At home", "harness": "a-harness" }));
+    let home = w.opened(&home).await;
+    let answer = w.job_start(&home, json!({ "command": "ps", "node": studio })).await;
+    assert_eq!(answer["output"]["kind"], "raised", "{answer}");
+    assert_eq!(answer["note"], "Sent to Inbox for approval: no active standing approval covers remote commands on this machine for this scope (the member answering Always allows future commands).", "{answer}");
+    let answer = w.job_start(&home, json!({ "command": "make" })).await;
+    assert_eq!(answer["output"]["kind"], "raised", "{answer}");
+    assert_eq!(answer["note"], "Sent to Inbox for approval: approvals for this thread ask before running commands.", "{answer}");
 }

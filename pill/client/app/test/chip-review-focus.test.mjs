@@ -4,6 +4,7 @@
 // part here holds that nothing we do moves it). Held here, on a real hub:
 //   - with a finger, Done never focuses the words, for a picture and for a pasted text's editor alike; the draft, its
 //     chips and its scroll stand, and what is put in next still goes where the caret last stood;
+//   - with a finger, a pasted text's Remove, its toast's Undo and its chip's x never focus the words either;
 //   - opened from a keyboard, or on a screen with a mouse or a trackpad, the words take the focus back, the caret (or
 //     the selection, whichever way it was made) where it was.
 
@@ -50,6 +51,53 @@ test("raisesKeyboard: a field, on a finger's screen, not opened by a key; nothin
   } finally {
     globalThis.window = had.window;
     globalThis.matchMedia = had.matchMedia;
+  }
+});
+
+test("holdUndo: Undo pressed while the focus is on its way back to a field is taken, whatever else is up; any other press is not", async () => {
+  const had = { window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement, HTMLTextAreaElement: globalThis.HTMLTextAreaElement, HTMLInputElement: globalThis.HTMLInputElement, HTMLSelectElement: globalThis.HTMLSelectElement };
+  const heard = new Set();
+  class Element {
+    ownerDocument = null;
+    marked = false;
+    closest(sel) {
+      return sel === "[data-autofocused]" && this.marked ? this : null;
+    }
+    getAttribute() {
+      return null;
+    }
+  }
+  globalThis.window = { addEventListener: (type, fn, capture) => type === "keydown" && capture === true && heard.add(fn), removeEventListener: (_type, fn) => heard.delete(fn) };
+  Object.assign(globalThis, { HTMLElement: Element, HTMLTextAreaElement: class extends Element {}, HTMLInputElement: class extends Element {}, HTMLSelectElement: class extends Element {} });
+  try {
+    const F = await load("shell/focusBack");
+    const [body, button, words] = [new Element(), new Element(), Object.assign(new Element(), { isContentEditable: true })];
+    globalThis.document = { body, activeElement: body };
+    heard.clear();
+    let to = words;
+    const letGo = F.holdUndo(() => to);
+    const press = (over = {}) => {
+      let took = false;
+      for (const fn of heard) fn({ key: "z", code: "KeyZ", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, preventDefault: () => (took = true), ...over });
+      return took;
+    };
+    assert.equal(press(), true, "Ctrl+Z");
+    assert.equal(press({ ctrlKey: false, metaKey: true }), true, "⌘Z");
+    assert.equal(press({ shiftKey: true }), false, "Redo");
+    assert.equal(press({ key: "k", code: "KeyK" }), false, "another chord");
+    assert.equal(press({ ctrlKey: false }), false, "a letter");
+    globalThis.document.activeElement = button;
+    assert.equal(press(), false, "the focus somewhere: its own");
+    globalThis.document.activeElement = body;
+    to = button;
+    assert.equal(press(), false, "on its way to a button: anyone's");
+    to = Object.assign(new Element(), { isContentEditable: true, marked: true });
+    assert.equal(press(), false, "to words untouched since they took the focus on their own: anyone's, as typing.ts reads them");
+    to = words;
+    letGo();
+    assert.equal(press(), false, "let go");
+  } finally {
+    Object.assign(globalThis, had);
   }
 });
 
@@ -151,6 +199,27 @@ test("with a finger: Done on a chip's picture, and a pasted text's Cancel, never
       assert.equal(before.focused, true, `${what}: the words had the focus as it opened`);
       assert.deepEqual(after, { ...before, focused: false, focuses: 0 }, `${what}: no focus, so no keyboard; the draft as it was`);
     }
+    // The pasted text taken out in its editor, back by the toast's Undo, and off by its x: no focus at any of them.
+    const chips = `document.querySelectorAll('.th #msg .ich').length`;
+    const UNDO = ".u-toast-item:not([data-leaving]) .u-toast-a[data-undo], .u-toast-item:not([data-leaving]) .u-toast-a";
+    await app.run(select(7));
+    await sleep(100);
+    const { before: had, after: removed } = await openAndClose(app, tap, PASTE, EDITOR, ".pm-sheet .pm-rm");
+    assert.deepEqual([had.chips, removed.chips, removed.focused, removed.focuses], [2, 1, false, 0], `Remove: ${J(removed)}`);
+    await tap(app, UNDO);
+    await app.until(`${chips} === 2`, 5_000);
+    await sleep(900);
+    assert.deepEqual(await app.run(STATE).then((s) => [s.focused, s.focuses, s.value]), [false, 0, had.value], "the toast's Undo");
+    await tap(app, `${PASTE} .icx`);
+    await app.until(`${chips} === 1`, 5_000);
+    await sleep(900);
+    assert.deepEqual(await app.run(STATE).then((s) => [s.focused, s.focuses]), [false, 0], "its x");
+    await tap(app, UNDO);
+    await app.until(`${chips} === 2`, 5_000);
+    await sleep(900);
+    assert.deepEqual(await app.run(STATE).then((s) => [s.focused, s.focuses, s.value]), [false, 0, had.value], "and Undo again");
+    await app.run(select(7));
+    await sleep(100);
     // What is put in next (a pick, dictation) goes where the caret stood, never at the start.
     await app.run(`(${FIELD}.__api.insertText('HERE'), true)`);
     assert.match(await app.run(`${FIELD}.value`), /^Chips: HERE a draft/);
@@ -163,6 +232,13 @@ test("with a finger: Done on a chip's picture, and a pasted text's Cancel, never
     await tap(app, ".dlo .dlo-done");
     await app.until(`!${OVERLAY}`, 10_000);
     await app.until(`document.activeElement === ${FIELD}`, 5_000);
+    // The pasted text's editor too.
+    await app.run(`(() => { const c = document.querySelector(${J(PASTE)}); const h = c.closest('[data-slot=token-input-host]') ?? c; const r = document.createRange(); r.selectNode(h); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return true; })()`);
+    await sleep(150);
+    await enter(app);
+    await app.until(`!!${EDITOR}`, 15_000);
+    await tap(app, ".pm-sheet .pm-no");
+    await app.until(`!${EDITOR} && document.activeElement === ${FIELD}`, 5_000);
   } finally {
     await app.close();
   }

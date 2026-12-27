@@ -518,9 +518,9 @@ fn find_program_in(name: &str, named: Option<PathBuf>, beside: Option<&Path>, pa
     if let Some(beside) = beside.map(|dir| super::paths::plain(&dir.join(&file))).filter(|p| p.is_file()) {
         return Some(beside);
     }
-    // On Windows a `PATH` part that is not a full path is wherever the node
-    // happens to run: never looked in for a program it will start.
-    std::env::split_paths(path?).filter(|dir| cfg!(not(windows)) || dir.is_absolute()).map(|dir| dir.join(&file)).find(|p| p.is_file())
+    // A `PATH` part that is not a full path is wherever the node happens to
+    // run: never looked in for a program it will start.
+    std::env::split_paths(path?).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&file)).find(|p| p.is_file())
 }
 
 /// Windows' `CREATE_NO_WINDOW` (winbase.h): a console program started by a
@@ -793,8 +793,16 @@ mod find_tests {
             let verbatim = std::fs::canonicalize(&beside).unwrap();
             let found = find_program_in("pill-vm-test", None, Some(&verbatim), None).unwrap();
             assert!(!found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
-            assert_eq!(find_program_in("pill-vm-test", None, None, Some(std::ffi::OsStr::new(".;;path"))), None);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_is_never_taken_from_a_relative_path_entry() {
+        let planted = crate::test_files::Planted::new();
+        let good = planted.good();
+        let find = |last: Option<&Path>| find_program_in(&planted.command, None, None, Some(&planted.path(last)));
+        assert_eq!(find(None), None);
+        assert_eq!(find(Some(good)), Some(good.join(&planted.file)));
     }
 }

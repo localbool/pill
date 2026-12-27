@@ -254,8 +254,8 @@ fn check_in_declined_idea_stays_declined_for_hive_and_the_member_may_reopen_it()
     assert!(project_row(&w, &project).check_in_ledger.efficiency_marks.is_empty());
 }
 
-/// A mark's key is `[a-z0-9._/-]`, 1 to 48 characters; its note at most
-/// 120; at most 16 active ones are kept. Only the member or the project's
+/// A mark's key is `[a-z0-9._/-]`, 1 to 48 characters; its note cut
+/// to 120; at most 16 active ones are kept. Only the member or the project's
 /// own Hive keeps them.
 #[test]
 fn check_in_marks_are_bounded_and_kept_by_the_member_or_the_projects_hive_alone() {
@@ -266,8 +266,6 @@ fn check_in_marks_are_bounded_and_kept_by_the_member_or_the_projects_hive_alone(
         let refused = w.refused(World::agent(&hive), marks(None, vec![mark(key, Investigating, "")]));
         assert!(matches!(refused, Rejected::Invalid { .. }), "{key:?}: {refused:?}");
     }
-    let refused = w.refused(World::agent(&hive), marks(None, vec![mark("cache", Investigating, &"n".repeat(121))]));
-    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
     w.ok(World::agent(&hive), marks(None, vec![mark(&"k".repeat(48), Investigating, &"n".repeat(120))]));
     let sixteen: Vec<_> = (1..16).map(|i| mark(&format!("m{i}"), Proposed, "")).collect();
     w.ok(World::agent(&hive), marks(None, sixteen));
@@ -294,6 +292,51 @@ fn check_in_marks_are_bounded_and_kept_by_the_member_or_the_projects_hive_alone(
     let worker = w.thread_in(&project, &workhorse, "A worker");
     let refused = w.refused(World::agent(&worker), marks(None, vec![mark("cache", Investigating, "")]));
     assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+}
+
+/// A mark's note over 120 characters (never bytes) is cut to fit and said
+/// (`adjusted`, by its place in the call), never the call refused; at 120
+/// it is kept whole, and none is no note. The same words again, whole or
+/// as cut, change nothing.
+#[test]
+fn check_in_mark_notes_over_120_are_cut_and_said() {
+    let mut w = World::new();
+    let (project, hive) = launch(&mut w);
+    use CheckInEfficiencyStatus::*;
+    let notes = |w: &World| project_row(w, &project).check_in_ledger.efficiency_marks.into_iter().map(|m| m.note).collect::<Vec<_>>();
+    let cut = |at: usize, was: usize, now: usize| LedgerAdjusted { path: format!("efficiency_marks[{at}].note"), was, now };
+
+    // 120 characters of three bytes each fit; no note, or a blank one, is none.
+    let whole = "待".repeat(120);
+    let set = w.ok(World::agent(&hive), marks(None, vec![mark("whole", Proposed, &whole), mark("none", Proposed, ""), mark("blank", Declined, "  \n ")]));
+    assert_eq!(set.output, Output::Done);
+    assert_eq!(notes(&w), [whole.as_str(), "", ""]);
+
+    // One unbroken run is cut between characters, words at the last whole
+    // one: each by its own place, the one that fits not named.
+    let words = "é12345 ".repeat(20);
+    let long = || vec![mark("run", Investigating, &"待".repeat(121)), mark("fits", Applied, "split"), mark("words", Proposed, &words)];
+    let set = w.ok(World::agent(&hive), marks(None, long()));
+    let said = Output::LedgerSet { adjusted: vec![cut(0, 121, 120), cut(2, 139, 119)], skipped: vec![], pruned_holds: vec![] };
+    assert_eq!(set.output, said);
+    let kept_notes = notes(&w);
+    assert_eq!(kept_notes[3..], [format!("{}…", "待".repeat(119)), "split".to_owned(), format!("{}…", ["é12345"; 17].join(" "))]);
+    assert!(kept_notes.iter().all(|note| note.chars().count() <= CHECK_IN_EFFICIENCY_NOTE_MOST));
+
+    // Sent again whole: cut the same, so no mark lasts longer for it. Sent
+    // back as cut: nothing to cut.
+    let before = kept(&w, &project);
+    w.pass(HOUR);
+    assert_eq!(w.ok(World::agent(&hive), marks(None, long())).output, said);
+    assert_eq!((kept(&w, &project), notes(&w)), (before.clone(), kept_notes.clone()));
+    let back = vec![mark("run", Investigating, &kept_notes[3]), mark("words", Proposed, &kept_notes[5])];
+    assert_eq!(w.ok(World::agent(&hive), marks(None, back)).output, Output::Done);
+    assert_eq!((kept(&w, &project), notes(&w)), (before.clone(), kept_notes.clone()));
+
+    // A call refused for another mark keeps none of it.
+    let refused = w.refused(World::agent(&hive), marks(None, vec![mark("late", Proposed, &words), mark("Bad Key", Proposed, "")]));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+    assert_eq!((kept(&w, &project), notes(&w)), (before, kept_notes));
 }
 
 /// A mark expired since the last check-in opened (not yet pruned there) is

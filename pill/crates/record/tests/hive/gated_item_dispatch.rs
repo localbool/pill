@@ -3981,25 +3981,29 @@ fn an_asker_that_claims_or_starts_the_item_is_told_the_members_note() {
 
 /// An `always` rule edited to the member's answer in words says those words
 /// as theirs, though it names the ask they were said in: another ask, or the
-/// very one whose other part made the rule.
+/// very one whose other part made the rule. So does one edited to a wording
+/// they said yes to there.
 #[test]
 fn an_always_rule_edited_to_an_answer_in_words_tells_those_words() {
     const TERMS: &str = "Only staging, never production";
-    for same_ask in [false, true] {
+    let wording = || part("p2", serde_json::json!({ "kind": "change", "of": { "kind": "rule" }, "before": "Anywhere", "after": format!("{TERMS}.") }));
+    let restart = || approve("p2", "Restart it after");
+    let words = || AnswerValue::Text { text: TERMS.into() };
+    for (what, same_ask, second_part, said) in [("another ask", false, restart(), words()), ("the same ask", true, restart(), words()), ("a wording accepted", true, wording(), AnswerValue::Yes)] {
         let mut lab = lab(any_member);
         let (hive, member, owner) = (lab.hive(), lab.w.member(), lab.w.owner.clone());
         let first = parked(&mut lab, "The router", &[DEPLOY], &[]);
-        let (made_by, _) = raised(&mut lab, World::agent(&hive), None, None, &first, vec![approve("p1", IN_WORDS), approve("p2", "Restart it after")]);
+        let (made_by, _) = raised(&mut lab, World::agent(&hive), None, None, &first, vec![approve("p1", IN_WORDS), second_part]);
         lab.w.ok(member.clone(), answer(&made_by.id, "p1", AnswerValue::Always { limits: once_a_day() }, ""));
         let rule = deploy_rule(&lab);
         assert_eq!(rule.text, IN_WORDS, "the premise: the asker's words");
         let said_in = if same_ask {
-            lab.w.ok(member.clone(), answer(&made_by.id, "p2", AnswerValue::Text { text: TERMS.into() }, ""));
+            lab.w.ok(member.clone(), answer(&made_by.id, "p2", said, ""));
             made_by.id.clone()
         } else {
             let plain = parked(&mut lab, "Nothing gated", &[], &[]);
             let (ask, _) = raised(&mut lab, World::agent(&hive), None, None, &plain, vec![approve("p1", IN_WORDS)]);
-            lab.w.ok(member.clone(), answer(&ask.id, "p1", AnswerValue::Text { text: TERMS.into() }, ""));
+            lab.w.ok(member.clone(), answer(&ask.id, "p1", said, ""));
             ask.id
         };
         let asker = lab.worker("Asking");
@@ -4013,48 +4017,88 @@ fn an_always_rule_edited_to_an_answer_in_words_tells_those_words() {
         let create = start_with(&lab, &second, Some("Ship the site"));
         let worker: ThreadId = made(&lab.w.ok(World::agent(&hive), create));
         let queued = told(&lab, &worker);
-        assert!(queued[0].contains(rule.id.as_str()) && queued[0].contains(TERMS), "same ask: {same_ask}: {queued:?}");
+        assert!(queued[0].contains(rule.id.as_str()) && queued[0].contains(TERMS), "{what}: {queued:?}");
         let heard = told(&lab, &asker);
-        assert!(heard.iter().any(|t| t.contains(GO_ON) && t.contains(TERMS)), "same ask: {same_ask}: {heard:?}");
+        assert!(heard.iter().any(|t| t.contains(GO_ON) && t.contains(TERMS)), "{what}: {heard:?}");
     }
 }
 
-/// A rule added while an item sent back is asked about answers the ask only
-/// where it holds there now, with a use and a notice of its own, whatever
-/// took the gate off before: a lift of this round marked wrong, or the
-/// member's own yes in an earlier one. Two asks it answers are one use.
+/// The words of an `always` rule nobody edited stay its asker's, though the
+/// member's answer to another part of that ask holds them; and words another
+/// member gave there are never said as the rule's own member's.
 #[test]
-fn a_rule_added_never_answers_an_item_sent_back_unjudged() {
+fn an_always_rule_never_tells_words_its_member_did_not_give() {
+    const TERMS: &str = "Only staging, never production";
+    for by_another in [false, true] {
+        let (mut lab, path) = disk_lab(if by_another { "anothers-words" } else { "held-words" });
+        let (hive, member, owner) = (lab.hive(), lab.w.member(), lab.w.owner.clone());
+        let other = second_member(&lab, &path);
+        let first = parked(&mut lab, "The router", &[DEPLOY], &[]);
+        let (ask, _) = raised(&mut lab, World::agent(&hive), None, None, &first, vec![approve("p1", IN_WORDS), approve("p2", "Restart it after")]);
+        lab.w.ok(member.clone(), answer(&ask.id, "p1", AnswerValue::Always { limits: Limits::default() }, ""));
+        let rule = deploy_rule(&lab);
+        assert_eq!((rule.text.as_str(), &rule.origin.member), (IN_WORDS, &owner), "the premise: the asker's words, the owner's rule");
+        let (by, said) = if by_another { (Actor::Member { member: other.clone() }, TERMS.to_owned()) } else { (member.clone(), format!("{IN_WORDS} first, then restart")) };
+        lab.w.ok(by, answer(&ask.id, "p2", AnswerValue::Text { text: said }, ""));
+        if by_another {
+            let origin = Origin { member: owner, words: TERMS.into(), at: lab.w.now, said_in: Some(SaidIn::Ask { ask: ask.id.clone() }), thread: None };
+            lab.w.ok(member, Command::RuleEdit(RuleEdit { rule: rule.id.clone(), text: Some(TERMS.into()), origin: Some(origin), standing: None, private: None }));
+        }
+        let second = parked(&mut lab, "The site", &[DEPLOY], &[]);
+        let create = start_with(&lab, &second, Some("Ship the site"));
+        let worker: ThreadId = made(&lab.w.ok(World::agent(&hive), create));
+        let queued = told(&lab, &worker);
+        assert!(queued[0].contains(rule.id.as_str()) && queued[0].contains("every action behind the `deploy` gate"), "by another: {by_another}: {queued:?}");
+        assert!(!queued[0].contains(IN_WORDS) && !queued[0].contains(TERMS), "by another: {by_another}: {queued:?}");
+    }
+}
+
+/// Every day but this one.
+fn not_today(lab: &Lab) -> Limits {
     const ALL: [Weekday; 7] = [Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri, Weekday::Sat, Weekday::Sun];
-    for by_hand in [false, true] {
-        let what = if by_hand { "the member's own yes" } else { "a lift marked wrong" };
+    let today = Weekday::of(lab.w.now);
+    Limits { days: ALL.iter().copied().filter(|d| *d != today).collect(), ..Limits::default() }
+}
+
+/// A rule added while an item whose gate is off is asked about answers the
+/// ask only where it holds there now, with a use and a notice of its own, in
+/// its first round as in one it was sent back for, whatever took the gate off
+/// before: a lift of this round marked wrong, or the member's own yes. Two
+/// asks it answers are one use.
+#[test]
+fn a_rule_added_never_answers_an_ungated_item_unjudged() {
+    for (by_hand, round) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let what = format!("{}, round {round}", if by_hand { "the member's own yes" } else { "a lift marked wrong" });
         let mut lab = lab(any_member);
         let member = lab.w.member();
         let (worker, second) = (lab.worker("Deploying"), lab.worker("Deploying too"));
         let item = parked(&mut lab, "Deploy", &[DEPLOY], &[]);
         if by_hand {
             lab.approved(&worker, &item, DEPLOY);
-            sent_back(&mut lab, &item);
+            if round > 0 {
+                sent_back(&mut lab, &item);
+            }
         } else {
             let first = allow_here(&mut lab, None, Limits::default());
             lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
-            sent_back(&mut lab, &item);
-            answered_by(&ask_deploy(&mut lab, &worker, &item), &first, "the premise: lifted in its second round");
-            let seq = uses_on(&lab, &first, &item).into_iter().find(|u| u.item_round == Some(1)).expect("that lift").seq;
+            if round > 0 {
+                sent_back(&mut lab, &item);
+                answered_by(&ask_deploy(&mut lab, &worker, &item), &first, "the premise: lifted in its second round");
+            }
+            let seq = uses_on(&lab, &first, &item).into_iter().find(|u| u.item_round == Some(round)).expect("that lift").seq;
             lab.w.ok(member, Command::RuleMark(RuleMark { rule: first, seq, wrong: true }));
         }
-        assert_eq!((lab.w.item(&item).round, lab.gate(&item).len()), (1, 0), "{what}: the premise");
+        assert_eq!((lab.w.item(&item).round, lab.gate(&item).len()), (round, 0), "{what}: the premise");
         let asks = [ask_deploy(&mut lab, &worker, &item), ask_deploy(&mut lab, &second, &item)];
         for ask in &asks {
-            left_open(ask, what);
+            left_open(ask, &what);
         }
         let notices = use_notices(&lab).len();
 
         // Not today.
         let scope = in_lab(&lab);
-        let today = Weekday::of(lab.w.now);
-        let other_days = Limits { days: ALL.iter().copied().filter(|d| *d != today).collect(), ..Limits::default() };
-        let not_today = allow_with(&mut lab, scope.clone(), None, other_days, Vec::new(), false, true);
+        let limits = not_today(&lab);
+        let not_today = allow_with(&mut lab, scope.clone(), None, limits, Vec::new(), false, true);
         for ask in &asks {
             assert_eq!(lab.w.ask(&ask.id).state, AskState::Open, "{what}: not today");
         }
@@ -4067,8 +4111,197 @@ fn a_rule_added_never_answers_an_item_sent_back_unjudged() {
             assert_eq!(lab.w.ask(&ask.id).withdrawn.and_then(|w| w.rule), Some(holds.clone()), "{what}");
             assert!(told(&lab, by).iter().any(|t| t.contains(GO_ON)), "{what}: {:?}", told(&lab, by));
         }
-        assert_eq!(uses_on(&lab, &holds, &item).iter().map(|u| u.item_round).collect::<Vec<_>>(), vec![Some(1)], "{what}: one use");
+        assert_eq!(uses_on(&lab, &holds, &item).iter().map(|u| u.item_round).collect::<Vec<_>>(), vec![Some(round)], "{what}: one use");
         assert_eq!(use_notices(&lab).len(), notices + 1, "{what}: its notice");
+    }
+}
+
+/// An ask that names a gate its item never carried, in any round, though the
+/// member said yes to it before, lifts nothing: a rule added answers it, and
+/// its one use is left for an item that does carry the gate.
+#[test]
+fn a_rule_added_spends_no_use_on_a_gate_the_item_never_carried() {
+    for (round, yes_before) in [(0, false), (1, false), (0, true), (1, true)] {
+        let what = format!("round {round}, a yes before: {yes_before}");
+        let mut lab = lab(any_member);
+        let (worker, member) = (lab.worker("Asking"), lab.w.member());
+        let plain = parked(&mut lab, "Never gated", &[], &[]);
+        if yes_before {
+            let ask = lab.raise(&worker, &plain, Some(DEPLOY), vec![approve("p1", DEPLOY)]);
+            lab.w.ok(member, answer(&ask, "p1", AnswerValue::Yes, ""));
+            assert_eq!(used(&lab.w.ask(&ask), "p1"), None, "{what}: the premise: it lifted nothing");
+        }
+        if round > 0 {
+            sent_back(&mut lab, &plain);
+        }
+        assert_eq!(lab.w.item(&plain).round, round, "{what}: the premise");
+        let ask = ask_deploy(&mut lab, &worker, &plain);
+        left_open(&ask, &what);
+
+        let rule = allow_here(&mut lab, None, once_a_day());
+        assert_eq!(lab.w.ask(&ask.id).withdrawn.and_then(|w| w.rule), Some(rule.clone()), "{what}");
+        assert!(all_uses(&lab).is_empty(), "{what}: {:?}", all_uses(&lab));
+        let gated = parked(&mut lab, "Gated", &[DEPLOY], &[]);
+        lab.w.ok(World::agent(&worker), claim_cmd(&gated, None));
+        assert_eq!((uses_on(&lab, &rule, &gated).len(), all_uses(&lab).len()), (1, 1), "{what}: its one use");
+    }
+}
+
+/// The ways an item comes to be asked about for a gate it does not carry now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Off {
+    /// The member's yes to a part that is no approval lifted it.
+    Spend,
+    Draft,
+    /// The same, for the built-in `spends` gate.
+    SpendsGate,
+    /// A standing approval lifted it (as its item was claimed, as it was
+    /// filed claimed, or as it was asked for), and is for another gate since.
+    EditedClaimed,
+    EditedFiled,
+    EditedAsked,
+    /// The item never carried it.
+    Never,
+    /// Nor here, though the member said yes to a spend asked for that gate.
+    NeverSpend,
+}
+
+impl Off {
+    const ALL: [Off; 8] = [Off::Spend, Off::Draft, Off::SpendsGate, Off::EditedClaimed, Off::EditedFiled, Off::EditedAsked, Off::Never, Off::NeverSpend];
+
+    fn gate(self) -> &'static str {
+        if self == Off::SpendsGate { "spends" } else { DEPLOY }
+    }
+
+    fn carried(self) -> bool {
+        !matches!(self, Off::Never | Off::NeverSpend)
+    }
+
+    /// The item, its gate off.
+    fn item(self, lab: &mut Lab, worker: &ThreadId) -> ItemId {
+        let gates: &[&str] = if self.carried() { &[self.gate()] } else { &[] };
+        let member = lab.w.member();
+        let said_yes = |lab: &mut Lab, by: &ThreadId, part: NewPart| {
+            let item = parked(lab, "Its gate is off", gates, &[]);
+            let ask = lab.raise(by, &item, Some(self.gate()), vec![part]);
+            lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::Yes, ""));
+            item
+        };
+        let edited = |lab: &mut Lab, lift: &dyn Fn(&mut Lab) -> ItemId| {
+            let rule = allow_here(lab, None, Limits::default());
+            let item = lift(lab);
+            assert_eq!(uses_on(lab, &rule, &item).len(), 1, "{self:?}: the premise: lifted by the rule");
+            let standing = Standing { gate: "review".into(), limits: Limits::default(), per_thing: false, never: Vec::new(), notice_after_use: false };
+            lab.w.ok(member.clone(), Command::RuleEdit(RuleEdit { rule, text: None, origin: None, standing: Some(standing), private: None }));
+            item
+        };
+        match self {
+            Off::Spend | Off::SpendsGate | Off::NeverSpend => said_yes(lab, worker, spend("p1")),
+            Off::Draft => {
+                let press = lab.w.role("press", |role| role.drafts_outward = true);
+                let project = lab.project.clone();
+                let announcer = lab.w.thread_in(&project, &press, "Announcing the build");
+                said_yes(lab, &announcer, part("p1", serde_json::json!({ "kind": "draft", "recipient": "Dana Reyes", "text": "The build is out." })))
+            }
+            Off::EditedClaimed => edited(lab, &|lab| {
+                let item = parked(lab, "Its gate is off", gates, &[]);
+                lab.w.ok(World::agent(worker), claim_cmd(&item, None));
+                item
+            }),
+            Off::EditedFiled => edited(lab, &|lab| {
+                let mut file = gated_file(lab, "Its gate is off", gates, &[], false);
+                file.claim = Some(NewClaim { thread: None, lease: HOUR });
+                lab.w.file(World::agent(worker), file).0
+            }),
+            Off::EditedAsked => edited(lab, &|lab| {
+                let item = parked(lab, "Its gate is off", gates, &[]);
+                ask_deploy(lab, worker, &item);
+                item
+            }),
+            Off::Never => parked(lab, "Its gate is off", gates, &[]),
+        }
+    }
+}
+
+/// A rule for `gate` here, that posts a notice as it is used.
+fn allow_gate(lab: &mut Lab, gate: &str, limits: Limits) -> RuleId {
+    let mut add = standing_rule_with(lab, in_lab(lab), None, limits, Vec::new(), false, true);
+    if let Command::RuleAdd(RuleAdd { kind: RuleKind::Standing { standing }, .. }) = &mut add {
+        standing.gate = gate.into();
+    }
+    let member = lab.w.member();
+    made(&lab.w.ok(member, add))
+}
+
+/// However the gate came to be off, and in every round, an open ask for it is
+/// answered only by a rule that holds there now. That rule is used where the
+/// item carried the gate, counted by its limits, and not where it never did.
+#[test]
+fn a_rule_added_is_always_judged_and_used_only_where_the_gate_came_off() {
+    for (off, round) in Off::ALL.into_iter().flat_map(|off| [(off, 0), (off, 1)]) {
+        let what = format!("{off:?}, round {round}");
+        let mut lab = lab(any_member);
+        let worker = lab.worker("Deploying");
+        let item = off.item(&mut lab, &worker);
+        if round > 0 {
+            sent_back(&mut lab, &item);
+        }
+        assert_eq!((lab.w.item(&item).round, lab.gate(&item).len()), (round, 0), "{what}: the premise");
+        let asker = lab.worker("Asking again");
+        let ask = lab.raise(&asker, &item, Some(off.gate()), vec![approve("p1", IN_WORDS)]);
+        left_open(&lab.w.ask(&ask), &what);
+
+        let limits = not_today(&lab);
+        let refused = allow_gate(&mut lab, off.gate(), limits);
+        assert_eq!(lab.w.ask(&ask).state, AskState::Open, "{what}: a rule that does not hold today");
+        assert!(uses_on(&lab, &refused, &item).is_empty() && use_notices(&lab).is_empty(), "{what}");
+        assert!(told(&lab, &asker).iter().all(|t| !t.contains(GO_ON)), "{what}: {:?}", told(&lab, &asker));
+
+        let holds = allow_gate(&mut lab, off.gate(), once_a_day());
+        assert_eq!(lab.w.ask(&ask).withdrawn.and_then(|w| w.rule), Some(holds.clone()), "{what}: one that holds");
+        assert!(told(&lab, &asker).iter().any(|t| t.contains(GO_ON)), "{what}: {:?}", told(&lab, &asker));
+        let used = if off.carried() { vec![Some(round)] } else { Vec::new() };
+        assert_eq!(uses_on(&lab, &holds, &item).iter().map(|u| u.item_round).collect::<Vec<_>>(), used, "{what}");
+        assert_eq!(use_notices(&lab).len(), used.len(), "{what}: its notice");
+
+        // Once a day: spent, or still whole, for the next item.
+        let next = parked(&mut lab, "The next one", &[off.gate()], &[]);
+        let claim = claim_cmd(&next, None);
+        if off.carried() {
+            let refused = lab.w.refused(World::agent(&asker), claim);
+            conflict_says(&refused, GATED, &what);
+        } else {
+            lab.w.ok(World::agent(&asker), claim);
+            assert_eq!(uses_on(&lab, &holds, &next).len(), 1, "{what}");
+        }
+    }
+}
+
+/// A gate that came off before items kept which did is told by the use, or
+/// the used approval, it left: a rule added is used there as before.
+#[test]
+fn a_rule_added_is_used_on_an_item_ungated_before_items_kept_it() {
+    for by_hand in [false, true] {
+        let (mut lab, path) = disk_lab(if by_hand { "legacy-yes" } else { "legacy-use" });
+        let worker = lab.worker("Deploying");
+        let item = parked(&mut lab, "Deploy", &[DEPLOY], &[]);
+        if by_hand {
+            lab.approved(&worker, &item, DEPLOY);
+        } else {
+            let first = allow_here(&mut lab, None, Limits::default());
+            lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+            let seq = uses_on(&lab, &first, &item)[0].seq;
+            let member = lab.w.member();
+            lab.w.ok(member, Command::RuleMark(RuleMark { rule: first, seq, wrong: true }));
+        }
+        assert_eq!(lab.w.item(&item).lifted, vec![DEPLOY.to_owned()], "the premise: kept now");
+        rusqlite::Connection::open(&path).unwrap().execute("UPDATE r_item SET body = json_remove(body, '$.lifted')", []).unwrap();
+        assert!(snapshot(&lab.w.item(&item)).get("lifted").is_none(), "the premise: a legacy row");
+        let ask = ask_deploy(&mut lab, &worker, &item);
+        left_open(&ask, "the premise");
+        let rule = allow_here(&mut lab, None, once_a_day());
+        assert_eq!(lab.w.ask(&ask.id).withdrawn.and_then(|w| w.rule), Some(rule.clone()));
+        assert_eq!(uses_on(&lab, &rule, &item).len(), 1, "by hand: {by_hand}");
     }
 }
 

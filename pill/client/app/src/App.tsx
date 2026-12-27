@@ -1,35 +1,23 @@
-import { LaunchLayer } from "./craft/LaunchLayer";
-import { ShipHost } from "./craft/ShipLayer";
-import { REVIEW, ReviewBar } from "./craft/ReviewBar";
+import { REVIEW, offered } from "./craft/which";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Runs } from "./runs/Runs";
-import { Wiki } from "./wiki/Wiki";
 import { contactWiki, projectWiki } from "./wiki/scope";
-import { ReviewHost } from "./review/Review";
-import { DeliverableOverlayHost } from "./deliverables/DeliverableOverlay";
-import { HiveReviewModal } from "./wiki/HiveReviewModal";
-import { WikiMoveDialog } from "./wiki/WikiMove";
-import { DismissHost } from "./asks/DismissAsk";
-import { SettingsHost, SettingsPlace } from "./settings/Settings";
-import { VaultAddHost } from "./settings/VaultAdd";
 import { SentPasteHost } from "./thread/PasteModal";
-import { RolesScreen } from "./roles/RolesScreen";
 import { Project } from "./project/Project";
-import { Search, searching } from "./search/Search";
-import { GoTo } from "./files/GoTo";
+import { searching, setSearching } from "./search/state";
+import { closeGoTo, goToOpen, isGoToShortcut, openGoTo } from "./files/goToState";
 import { ModelContext, makeModel, useModel } from "./model";
 import { cleanWords } from "./attach/entityMeta";
 import { ShownOnce, holdsOnce } from "./asks/ShownOnce";
 import { back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, onNavTransition, openThread, outcomeKey, parseHash, phone, place, settingsAt, shownEntry } from "./route";
 import { installNavKeys } from "./shell/navKeys";
-import { installAppShortcuts } from "./shell/shortcuts";
+import { installAppShortcuts, installHoldToggle, isSearchShortcut } from "./shell/shortcuts";
 import { backLabel } from "./shell/backLabel";
 // Loaded with the app: it tells the router what stands above each screen (`registerStructure`).
 import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
 import type { Screen } from "./route";
-import { Column, Foot, Header, Rail, useChatThreadIds } from "./shell/Sidebar";
+import { Column, Foot, Header, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
 import { Dock, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
@@ -48,10 +36,9 @@ import { Notices, WaitingOnYou, WorkingNow } from "./glance/Glance";
 import { HomeOverview } from "./glance/HomeOverview";
 import { today } from "./glance/model";
 import { GettingStarted } from "./home/GettingStarted";
-import { OnboardingHost } from "./onboarding/Onboarding";
 import { LISTS } from "@pill/sync";
 import { mode } from "./theme";
-import { the, useList, useRow, warm } from "./sync";
+import { status, the, useList, useListLoaded, useRow, warm } from "./sync";
 import "./features";
 import { inboxHistoryActive } from "./asks/historyOffered";
 import { terminalAway, terminalOffered } from "./terminal/offered";
@@ -59,45 +46,107 @@ import { ASSISTANT_NAME, Ic, now, str } from "./ui";
 import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/threadOrder";
 import { hasDraft } from "./drafts";
 
-import { Composer, mayAutoFocusPointer } from "./thread/Composer";
+import { Composer, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
 import { UpdateBanner } from "./shell/Update";
-import { EntityHoverHost } from "./attach/EntityHover";
-import { ContextMenuHost } from "./kit/ContextMenuHost";
 import { UpdatingHub } from "./shell/Updating";
-import { WhatsNewHost } from "./shell/WhatsNew";
-import { ThreadPane } from "./thread/Thread";
-import { SplitWorkspace, primarySplit } from "./shell/SplitWorkspace";
-import { MiniActivityPill } from "./shell/MiniActivityPill";
-import { exposeSplitHooks, focusOtherSplitPane, isSplitShortcut, paneFocusKey, splitShown, toggleSplitPane } from "./shell/splitPane";
+import { exposeSplitHooks, focusOtherSplitPane, isSplitShortcut, mini, paneFocusKey, splitShown, toggleSplitPane } from "./shell/splitPane";
 import { PriorityDialog } from "./outcome/Priority";
 import { CopyToast } from "./CopyId";
 import { UndoToast } from "./asks/UndoToast";
 import { Announcer } from "./shell/Announcer";
-import { DeliverablePage } from "./deliverables/DeliverablePage";
-import { SharedSurfaceHost } from "./deliverables/sharedSurface";
-import { bootDeliverables } from "./deliverables/boot";
 import { registerDeliverableMic, registerDeliverableVoiceHost } from "./deliverables/mic";
 import { bootNoteAttach } from "./deliverables/notes/noteAttachRegistry";
+import { overlayShown } from "./deliverables/overlayStore";
 import { VoiceButton } from "./dictation/VoiceButton";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "./dictation/voiceHost";
-import { NoticeView } from "./asks/NoticeView";
 import { BridgeRuntime } from "./shell/BridgeRuntime";
 import { peeking, setPeeking } from "./shell/swipePeek";
 import { appLocked } from "./shell/appLockState";
 import { InitialSyncGate, SyncChromeHost, SyncChromeStatus, SyncOfflineBar, bindSyncChrome } from "./shell/InitialSync";
 import { SessionChromeHost } from "./shell/SessionChromePill";
-import { useSync } from "./shell/hub";
-import { NewProjectHost } from "./project/NewProject";
+import { syncSettled, useSync } from "./shell/hub";
 import { FRESH_PANE, focusAfterNew, focusFreshComposer, hasBlockingDialog, isApplePlatform, isNewThreadShortcut } from "./shell/newShortcut";
 import { NewTargetPicker } from "./shell/NewTargetPicker";
-import { useOpenOnBoot } from "./settings/OpenOnRow";
+import { useOpenOnBoot } from "./settings/openOnBoot";
+import { onSettingsRecord } from "./settings/state";
+import { readSettingsRecord } from "./settings/Auth";
+import { asked as addingToVault } from "./settings/vaultAddState";
+import { isOpen as addingProject } from "./project/newProjectState";
 import { isPopoutWindow, takePopoutClick, threadPopoutTarget, usePopoutNavigation } from "./shell/popout";
 import { PopoutBar } from "./shell/PopoutBar";
 import { nameDir } from "./hive/provenance";
+import { host, later, nothing } from "./kit/later";
+import { ahead, wakeOn } from "./shell/ahead";
+import type { Part } from "./shell/ahead";
+// The mark of a running thread (`.mk`) is drawn by the making screens' sheet too: with the first list that shows one.
+import "./design/making.css";
 
-// Screens off the first screen's path, each its own chunk: loaded the first time it is opened, or once the app is
-// idle after its first screen (`preloadScreens`), so the boot parses and runs only what it draws. Settings, Runs,
-// the wiki and a project's page stay in the boot chunk: the sidebar and the composer reach them anyway.
+// Screens off the first screen's path, each fetched after it: the boot parses and runs only what it draws. Two waves,
+// one part after another, once the launch is over (`shell/ahead.ts`). `SOON`: the thread pane, what any screen may open
+// over itself (Search, the menus, a review, a file), then the screens a press on the sidebar opens. `LATER`: the rest.
+// One needed sooner is asked for by what opens it (`wakeOn`, and `wanted` in the app below). A page opened at one of
+// the first wave's addresses waits for it before anything is drawn (`firstScreen`), as when it came with the app.
+const ThreadPane = later(() => import("./shell/SplitWorkspace"), "PrimaryThreadPane");
+const AskCard = later(() => import("./asks/AskCard"), "AskCard", nothing);
+const NoticeView = later(() => import("./asks/NoticeView"), "NoticeView");
+const DeliverablePage = later(() => import("./deliverables/DeliverablePage"), "DeliverablePage");
+const Wiki = later(() => import("./wiki/Wiki"), "Wiki");
+const Runs = later(() => import("./runs/Runs"), "Runs");
+const RolesScreen = later(() => import("./roles/RolesScreen"), "RolesScreen");
+const SettingsPlace = later(() => import("./settings/Settings"), "SettingsPlace");
+const ViewRoute = later(() => import("./views/ViewRoute"), "ViewRoute");
+// What the frame mounts once and draws only when something opens it (`host`).
+const Search = host(() => import("./search/Search"), "Search");
+const GoTo = host(() => import("./files/GoTo"), "GoTo");
+const EntityHoverHost = host(() => import("./attach/EntityHover"), "EntityHoverHost");
+const ContextMenuHost = host(() => import("./kit/ContextMenuHost"), "ContextMenuHost");
+const SettingsHost = host(() => import("./settings/Settings"), "SettingsHost");
+const VaultAddHost = host(() => import("./settings/VaultAdd"), "VaultAddHost");
+const NewProjectHost = host(() => import("./project/NewProject"), "NewProjectHost");
+const OnboardingHost = host(() => import("./onboarding/Onboarding"), "OnboardingHost");
+const HiveReviewModal = host(() => import("./wiki/HiveReviewModal"), "HiveReviewModal");
+const WikiMoveDialog = host(() => import("./wiki/WikiMove"), "WikiMoveDialog");
+const DismissHost = host(() => import("./asks/DismissAsk"), "DismissHost");
+const ReviewHost = host(() => import("./review/Review"), "ReviewHost");
+const DeliverableOverlayHost = host(() => import("./deliverables/DeliverableOverlay"), "DeliverableOverlayHost");
+const SharedSurfaceHost = host(() => import("./deliverables/sharedSurface"), "SharedSurfaceHost");
+const WhatsNewHost = host(() => import("./shell/WhatsNew"), "WhatsNewHost");
+const SplitWorkspace = host(() => import("./shell/SplitWorkspace"), "SplitWorkspace");
+const MiniActivityPill = host(() => import("./shell/MiniActivityPill"), "MiniActivityPill");
+const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
+const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
+// A review build's own, in no other.
+const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
+const SOON = [ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+/** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
+const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
+  // A split put back as it was, its second pane beside the first.
+  thread: [ThreadPane, SplitWorkspace],
+  // A file's own page is the surface's too: its host is part of that first screen, or the page is drawn empty first.
+  deliverable: [DeliverablePage, SharedSurfaceHost],
+  // A View's address may be a pinned file's, drawn in the same surface (which the route brings with it).
+  view: [ViewRoute, SharedSurfaceHost],
+  wiki: [Wiki],
+  runs: [Runs],
+  roles: [RolesScreen],
+  // Settings' list of areas is the sidebar's body beside its page.
+  "settings-page": [SettingsPlace, SettingsSide, SettingsHost],
+  // The setup guide lies over Home: without it, Home alone is drawn first.
+  onboarding: [OnboardingHost],
+};
+
+/**
+ * The chunk of the screen an address opens, for main.tsx to have before it draws: a page opened at a thread is drawn with
+ * its pane, never an empty one first. At once for a screen that came with the app, or one that draws its own wait; one
+ * that fails to come is drawn as any other late screen is, so the start never waits on it for good.
+ */
+export function firstScreen(screen: Screen): Promise<unknown> {
+  const parts: Part[] = [...(screen.kind === "needs" && screen.notice ? [NoticeView] : (FIRST[screen.kind] ?? []))];
+  // The thread left floating over every screen floats there again.
+  if (untrack(mini)) parts.push(MiniActivityPill);
+  return Promise.all(parts.map((p) => p.preload().catch(() => undefined)));
+}
+
 const NeedsYou = later(() => import("./asks/NeedsYou"), "NeedsYou");
 const InboxHistory = later(() => import("./asks/InboxHistory"), "InboxHistory");
 const AskView = later(() => import("./asks/AskView"), "AskView");
@@ -112,72 +161,45 @@ const AgentDiscussions = later(() => import("./agents/AgentDiscussions"), "Agent
 const ChannelChat = later(() => import("./chat/ChannelChat"), "ChannelChat");
 const ViewsIndex = later(() => import("./views/ViewsIndex"), "ViewsIndex");
 const DeliverablesIndex = later(() => import("./deliverables/DeliverablesIndex"), "DeliverablesIndex");
-const ViewRoute = later(() => import("./views/ViewRoute"), "ViewRoute");
 const InAppChat = later(() => import("./chat/InAppChat"), "InAppChat");
 const LATER = [NeedsYou, InboxHistory, AskView, Outcome, Board, Files, TerminalScreen, Assistant, Usage, Queue, AgentDiscussions, ChannelChat, ViewsIndex, DeliverablesIndex, ViewRoute, InAppChat];
 
 /**
- * A screen from a chunk of its own, as the component `name` that `load` brings. Loaded, it draws at once, as if it
- * were in the boot chunk: no boundary, nothing async in between, so the screen reads its rows exactly as before. Opened
- * before its chunk has come, the empty pane stands in for the moment it takes (never a spinner). A chunk that fails
- * leaves that empty pane: nothing is wedged (the next open asks for it again), but a browser may answer the same failed
- * fetch again, so the real recovery is main.tsx's `vite:preloadError`, which reloads a page with nothing to lose or
- * offers "Update ready" where words would be lost (a failed idle preload can so offer it with no new release behind it).
+ * The rest of the app, fetched by itself after its launch (`SOON`, then `LATER`), so opening any of it later draws at
+ * once. A chunk that fails to come is met as any other (main.tsx's `vite:preloadError`: the page is stale, so it
+ * reloads, or offers to where words would be lost), and its screen asks for it again when opened. Under the tests
+ * nothing waits for idle: what a screen's module gives them (`__pillAskView`…) follows the first screen in a moment.
  */
-function later<M extends Record<string, unknown>, K extends keyof M & string>(load: () => Promise<M>, name: K): M[K] & { preload: () => Promise<unknown> } {
-  let got: ((props: Record<string, unknown>) => JSX.Element) | undefined;
-  let loading: Promise<unknown> | undefined;
-  const [ready, setReady] = createSignal(false);
-  const preload = (): Promise<unknown> =>
-    (loading ??= load().then(
-      (m) => {
-        got = m[name] as typeof got;
-        setReady(true);
-      },
-      (e: unknown) => {
-        loading = undefined;
-        throw e;
-      },
-    ));
-  const draw = (props: Record<string, unknown>): JSX.Element => {
-    const C = got!;
-    return <C {...props} />;
-  };
-  const View = (props: Record<string, unknown>): JSX.Element => {
-    if (!got) void preload().catch(() => undefined);
-    return (
-      <Show when={ready()} fallback={<div class="main" />}>
-        {draw(props)}
-      </Show>
-    );
-  };
-  return Object.assign(View, { preload }) as unknown as M[K] & { preload: () => Promise<unknown> };
+const rest = ahead({
+  soon: SOON,
+  // The Terminal's, with xterm.js in it, only where it can be opened: opened elsewhere later, it loads then.
+  later: () => LATER.filter((screen) => screen !== TerminalScreen || terminalOffered()),
+  test: !!(globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__,
+  settled: () => !!untrack(status)?.caughtUp,
+  painted: afterPaint,
+});
+
+/** Resolves once every later screen is in (or failed to come): for a test to know their modules' hooks are there. */
+export const screensReady = rest.allIn;
+/** Resolves once the first wave is in and what the frame mounts from it is drawn: for the tests' hooks (main.tsx). */
+export const frameReady = rest.soonIn.then(() => flush());
+
+/** Once what is drawn now is on screen; a page in the background, which paints nothing, waits a moment instead. */
+function afterPaint(): Promise<void> {
+  return new Promise((done) => {
+    requestAnimationFrame(() => setTimeout(done, 0));
+    setTimeout(done, 300);
+  });
 }
 
-/**
- * Every screen chunk loaded once the first screen is drawn and the page is idle, one after another, so opening any
- * of them later draws at once. A chunk that fails to come is met as any other (main.tsx's `vite:preloadError`: the
- * page is stale, so it reloads, or offers to where words would be lost), and its screen asks for it again when opened.
- * Under the tests every chunk is asked for as the app starts: what a screen's module gives them (`__pillAskView`…) is
- * there with the app.
- */
-function preloadScreens(): void {
-  whenIdle(loadScreens);
-}
-
-function loadScreens(): void {
-  void (async () => {
-    // The Terminal's, with xterm.js in it, only where it can be opened: opened elsewhere later, it loads then.
-    for (const screen of LATER) if (screen !== TerminalScreen || terminalOffered()) await screen.preload().catch(() => undefined);
-  })();
-}
-if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) loadScreens();
-
-/** `run` when the page has nothing else to do (or after a second and a half, where there is no idle callback). */
-function whenIdle(run: () => void): void {
-  const w = globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
-  if (w.requestIdleCallback) w.requestIdleCallback(run, { timeout: 4000 });
-  else setTimeout(run, 1500);
+/** Whether the setup guide opens by itself where macOS quit Pill to apply a permission, as `resumeStep` has it (`onboarding/state.ts`). */
+function guideResumes(): boolean {
+  try {
+    const at = (JSON.parse(localStorage.getItem("pill.onboarding") ?? "null") as { resume?: { at?: number } } | null)?.resume?.at;
+    return typeof at === "number" && Date.now() - at < 30 * 60_000;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -486,8 +508,8 @@ function exposeSessionHooks(): void {
 }
 
 export function App(props: { mode: "ink" | "paper" }): JSX.Element {
-  // Every deliverable adapter, registered once at startup (DL-2C): a file of any kind opens in every placement.
-  bootDeliverables();
+  // Which models take pictures, files and sound, read with the settings record whoever asks for it (`settings/Auth.tsx`).
+  onSettingsRecord(readSettingsRecord);
   // A deliverable's note fields carry files and references through the app's own upload and Attach window.
   bootNoteAttach();
   // A deliverable's note fields speak through the app's own mic (Open point 12), and take spoken words as the
@@ -522,6 +544,46 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   bindSyncChrome({ side, overlay: searching, footSays: () => false });
   // A newly paired device's first sync covers the app until its first screen has come; the app runs under it.
   const sync = useSync();
+  // What the frame mounts, needed before it is in, or after it failed to come: fetched now, by itself, and it opens as
+  // it lands (what was asked is kept in its state, never in the sheet). The first sync's drawing once that sync has had
+  // the page a moment; the setup guide where it may open by itself, on a workspace with no thread yet or after macOS quit Pill to
+  // apply a permission; the thread taken out to float; the surface a file is drawn in, at its own address or a pin's,
+  // however it was gone to; and a file opened over the page, a chip pressed in the composer among them.
+  const threads = useListLoaded(() => ({ kind: "thread", limit: 1 }));
+  const [waiting, setWaiting] = createSignal(false, { ownedWrite: true });
+  createEffect(
+    () => sync().gate && offered(),
+    (on) => {
+      setWaiting(false);
+      if (!on) return;
+      const t = setTimeout(() => setWaiting(true), 250);
+      return () => clearTimeout(t);
+    },
+  );
+  const wanted = createMemo(() => ({
+    search: searching(),
+    goTo: goToOpen(),
+    project: addingProject(),
+    vault: !!addingToVault(),
+    guide: place().screen.kind === "onboarding" || (syncSettled() && threads()?.length === 0) || guideResumes(),
+    launch: waiting(),
+    mini: !!mini(),
+    surface: place().screen.kind === "deliverable" || place().screen.kind === "view",
+    overlay: !!overlayShown(),
+  }), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  createEffect(wanted, (w) => {
+    const parts: Part[] = [];
+    if (w.search) parts.push(Search);
+    if (w.goTo) parts.push(GoTo);
+    if (w.project) parts.push(NewProjectHost);
+    if (w.vault) parts.push(VaultAddHost);
+    if (w.guide) parts.push(OnboardingHost);
+    if (w.launch) parts.push(LaunchLayer);
+    if (w.mini) parts.push(MiniActivityPill);
+    if (w.surface) parts.push(SharedSurfaceHost);
+    if (w.overlay) parts.push(DeliverableOverlayHost);
+    for (const p of parts) if (!p.here()) void p.preload().catch(() => undefined);
+  });
   // Opened on no address of its own: where this device's Open on says (Settings, General, This device).
   useOpenOnBoot();
   // The pane's width, measured for what decides by it in code (spec 3.2; ruling 4): the app lives as long as the page.
@@ -533,7 +595,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   onCleanup(() => stopShortcuts?.());
   onSettled(() => {
     if (frame) watchPane(frame);
-    preloadScreens();
+    rest.start();
     // Cmd+[ and Cmd+] (Alt with an arrow) and a mouse's own Back and Forward: the app's one Back and its Forward, the keys
     // anywhere but in a field, both never under a sheet.
     stopNavKeys?.();
@@ -554,6 +616,22 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
     exposeSessionHooks();
     exposeSplitHooks();
   });
+  // ⌘K (Ctrl+K) opens and closes Search; held down, it toggles once (`installHoldToggle`). Heard here, not by Search, which
+  // may still be on its way: it opens as it lands. Under the first sync's screen the app is out of reach: a search would
+  // open behind it.
+  onSettled(() => installHoldToggle(window, { match: isSearchShortcut, ready: () => !untrack(sync).gate, toggle: () => setSearching(!untrack(searching)) }));
+  // ⌘P (Ctrl+P) opens Go to file and closes it, heard here for the same reason. The phone has no keyboard shortcut.
+  onSettled(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!isGoToShortcut(e) || phone() || sync().gate) return;
+      e.preventDefault();
+      if (goToOpen()) closeGoTo();
+      else openGoTo();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  onSettled(() => wakeOn(document, rest, { thread: ThreadPane, hover: EntityHoverHost, menu: ContextMenuHost }));
   // ⌘⇧\ (Ctrl+Shift+\): two threads side by side, or back to one; ⌘⌥[ / ⌘⌥] the other pane takes the keyboard
   // (Wave N12, shell/splitPane.ts). Not under the first sync's screen, the App lock or a dialog.
   onSettled(() => {
@@ -689,7 +767,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             </Match>
             <Match when={shown().kind === "thread"}>
               <Show when={(shown() as { id: string }).id} keyed>
-                {(id) => <ThreadPane id={id} split={splitShown() ? primarySplit : undefined} />}
+                {(id) => <ThreadPane id={id} />}
               </Show>
             </Match>
             <Match when={shown().kind === "deliverable"}>

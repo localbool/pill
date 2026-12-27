@@ -4,14 +4,31 @@
 // While it is on, a plain yes to a purchase on a vault card is refused by the hub: it takes the password with it
 // (`vault.unlock_for_ask`), so such a part is answered by its own controls and never in passing.
 
+import { createSignal } from "solid-js";
+
 type Obj = Record<string, unknown>;
 const o = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
 const s = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
-let on: () => boolean = () => false;
-export const vaultLockedBy = (says: () => boolean): void => void (on = says);
+// Each model on the page says it (the app's, the Menu Bar's beside it): the latest one still there is asked. `rev` moves as
+// one comes or goes, so what read through a model that is gone reads the one under it.
+const locked: Array<() => boolean> = [];
+const [rev, setRev] = createSignal(0, { ownedWrite: true });
+
+/** Says how to ask whether a Vault password is on. Gives what takes it back: whoever said it before is asked again. */
+export function vaultLockedBy(says: () => boolean): () => void {
+  const entry = () => says();
+  locked.push(entry);
+  setRev((n) => n + 1);
+  return () => {
+    const at = locked.indexOf(entry);
+    if (at < 0) return;
+    locked.splice(at, 1);
+    setRev((n) => n + 1);
+  };
+}
 /** Whether a Vault password is on: read as it draws, so it follows the workspace's row. */
-export const vaultLockOn = (): boolean => on();
+export const vaultLockOn = (): boolean => (rev(), (locked.length ? locked[locked.length - 1]! : () => false)());
 
 /** What a row says of a part the Vault password answers, in its answer's place: it has no tick. */
 export const UNLOCK_ROW = "Vault password";

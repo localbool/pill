@@ -243,6 +243,12 @@ exits "cask: not a version (letters)" 2 "$bash_bin" "$cask" --version 'x"; syste
 exits "cask: no checksum" 2 "$bash_bin" "$cask" --version 1.2.3
 exits "cask: a short checksum" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 abc123
 exits "cask: a checksum that is not hex" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$(printf 'z%.0s' $(seq 64))"
+for f in "$sha"$'\n' "$sha"$'\n\n' " $sha" "$sha " "${sha%????}"$'\n'"${sha#????}" "$sha"$'\n'"$sha"; do
+  exits "cask: a SHA-256 with whitespace: $(printf '%q' "$f")" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$f" --out "$tmp/no-cask.rb"
+  grep -qF "is not a SHA-256" "$tmp/err" && [ ! -e "$tmp/no-cask.rb" ] && ok "  ... said, and no cask is written" || bad "  ... $(cat "$tmp/err")"
+done
+exits "cask: --version v, of an empty variable" 2 "$bash_bin" "$cask" --version v --sha256 "$sha"
+grep -qF "v is not a version" "$tmp/err" && ok "  ... said" || bad "  ... $(cat "$tmp/err")"
 exits "cask: both --sha256 and --sums" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --sums "$tmp/SHA256SUMS"
 exits "cask: unreadable sums" 2 "$bash_bin" "$cask" --version 1.2.3 --sums "$tmp/none"
 exits "cask: an unknown flag" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --tap x
@@ -364,6 +370,7 @@ cv_calls "after both were asked" "$cv_verify" "$cv_gh"
 [ -L "$cv/out/pill.rb" ] && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$cv/out")" = pill.rb ] && ok "  ... the link left as it was, nothing written" || bad "  ... $(ls -lA "$cv/out")"
 check "cask: --out a regular file there already" "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/target.rb"
 grep -qF 'version "1.2.3"' "$co/target.rb" && ok "  ... is replaced" || bad "  ... is not replaced"
+exits "cask, verified: --version v, of an empty variable" 2 cv_run --version v; cv_none
 exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
 echo 1.2.4 >"$cv/version"
 exits "cask, verified: a manifest of another version than the disk image's" 1 cv_run; cv_none
@@ -3452,20 +3459,39 @@ FAKE
     echo 'gh version 2.107.0 (2026-12-10)' >"$wf/gh-version"
     # The bundle is written as JSON, before the manifest that is read first.
     wf_step mirror.yml "Mirror to R2" >"$wf/r2.sh"
+    # A bucket of its own: what is read back is what was put at that key, and
+    # a file that is not there, on either side, is an error.
     cat >"$wf/bin/aws" <<FAKE
 #!/bin/sh
 echo "\$*" >>"$wf/aws-calls"
-case "\$3" in s3:*) cp "$wf/repo/dist/manifest.json" "\$4" ;; esac
+case "\$3" in
+  s3://*) cp "$wf/r2/\${3#s3://}" "\$4" ;;
+  *) to="$wf/r2/\${4#s3://}"; mkdir -p "\${to%/*}" && cp "\$3" "\$to" ;;
+esac
 FAKE
     chmod 755 "$wf/bin/aws"
-    echo a.tar.gz >"$wf/t/names"
-    wf_r2() { : >"$wf/aws-calls"; wf_run r2 PATH="$wf/bin:$PATH" AWS_ACCESS_KEY_ID=k R2_ENDPOINT=https://r2 BUCKET=b PUBLIC_BASE=p TAG=v1.2.3 CHANNEL=stable MOVE=true CARRIED=false GITHUB_STEP_SUMMARY="$wf/summary"; }
+    echo a.tar.gz >"$wf/t/names"; echo tarball >"$wf/repo/dist/a.tar.gz"
+    # The installers, where the step before this one leaves them.
+    mkdir -p "$wf/t/installers"
+    for f in install.sh install.ps1; do echo "the $f" >"$wf/t/installers/$f"; done
+    # The keys written, in turn.
+    wf_puts() { awk '$4 ~ /^s3:/ { sub("^s3://b/", "", $4); print $4 }' "$wf/aws-calls"; }
+    wf_put_in_turn() { [ "$(wf_puts)" = "$(printf '%s\n' "$@")" ] && ok "  ... each in its turn" || bad "  ... put: $(wf_puts | tr '\n' ' ')"; }
+    wf_r2() { : >"$wf/aws-calls"; rm -rf "$wf/r2"; wf_run r2 PATH="$wf/bin:$PATH" AWS_ACCESS_KEY_ID=k R2_ENDPOINT=https://r2 BUCKET=b PUBLIC_BASE=p TAG=v1.2.3 CHANNEL=stable MOVE=true CARRIED=false GITHUB_STEP_SUMMARY="$wf/summary"; }
     exits "mirror: a release with no bundle is still mirrored" 0 wf_r2
     ! grep -q slsa-provenance "$wf/aws-calls" && ok "  ... without one" || bad "  ... $(cat "$wf/aws-calls")"
+    wf_put_in_turn v1.2.3/a.tar.gz v1.2.3/install.sh v1.2.3/install.ps1 v1.2.3/manifest.json.sig v1.2.3/manifest.json \
+      channels/stable.json.sig channels/stable.json channels/stable/install.sh channels/stable/install.ps1
+    for f in install.sh install.ps1; do
+      cmp -s "$wf/t/installers/$f" "$wf/r2/b/v1.2.3/$f" && cmp -s "$wf/t/installers/$f" "$wf/r2/b/channels/stable/$f" \
+        && ok "  ... $f byte for byte, its own and pill.dev's" || bad "  ... $f: $(cat "$wf/aws-calls")"
+    done
     echo '{}' >"$wf/repo/dist/slsa-provenance.sigstore.json"
     exits "mirror: a release with its bundle" 0 wf_r2
-    sed -n 2p "$wf/aws-calls" | grep -q '^s3 cp dist/slsa-provenance.sigstore.json s3://b/v1.2.3/slsa-provenance.sigstore.json .*--content-type application/json' && ok "  ... beside its artifacts, before the manifest" || bad "  ... $(cat "$wf/aws-calls")"
-    rm -f "$wf/repo/dist/slsa-provenance.sigstore.json"
+    grep -q '^s3 cp dist/slsa-provenance.sigstore.json s3://b/v1.2.3/slsa-provenance.sigstore.json .*--content-type application/json' "$wf/aws-calls" && ok "  ... beside its artifacts, as JSON" || bad "  ... $(cat "$wf/aws-calls")"
+    wf_put_in_turn v1.2.3/a.tar.gz v1.2.3/install.sh v1.2.3/install.ps1 v1.2.3/slsa-provenance.sigstore.json v1.2.3/manifest.json.sig v1.2.3/manifest.json \
+      channels/stable.json.sig channels/stable.json channels/stable/install.sh channels/stable/install.ps1
+    rm -f "$wf/repo/dist/slsa-provenance.sigstore.json" "$wf/repo/dist/a.tar.gz"
 
     # mirror.yml takes a published release that is no prerelease.
     wf_step mirror.yml "Download the published release" >"$wf/download.sh"

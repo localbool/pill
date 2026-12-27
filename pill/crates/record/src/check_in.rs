@@ -1076,8 +1076,12 @@ pub(crate) fn first_event_sql(kinds: &[EventKind]) -> String {
 }
 
 /// A project's (`?1`) items closed or dropped, written after a revision
-/// (`?2`): read down the index on `project, state`.
-pub(crate) const CLOSED_SINCE: &str = "SELECT id FROM r_item WHERE gone = 0 AND project = ?1 AND state IN ('closed', 'dropped') AND rev > ?2";
+/// (`?2`): read down the index on them (`schema::ITEM_PROJECT_STATE_REV`,
+/// its expression written exactly so).
+pub(crate) const CLOSED_SINCE: &str = "SELECT id FROM r_item WHERE gone = 0 AND ifnull(project, '') = ?1 AND state IN ('closed', 'dropped') AND rev > ?2";
+/// A project's (`?`) open items nobody claims that wait on nothing, written
+/// after a revision (`?`): read as [`CLOSED_SINCE`] is.
+pub(crate) const FREED_SINCE: &str = "ifnull(project, '') = ? AND state = 'open' AND claim_thread IS NULL AND IFNULL(waits_open, 0) = 0 AND rev > ?";
 /// A project's (`?1`) asks answered, written after a revision (`?2`): read
 /// down an index on `state`.
 pub(crate) const ANSWERED_SINCE: &str = "SELECT id FROM r_ask WHERE gone = 0 AND state = 'answered' AND rev > ?2 AND json_extract(body, '$.project') = ?1";
@@ -1142,7 +1146,7 @@ fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>,
     // item ready long before is never counted again.
     let mut unblocked: Vec<Item> = Vec::new();
     if let Some(from) = time_of(ctx, since)? {
-        for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NULL AND IFNULL(waits_open, 0) = 0 AND rev > ?", &[of, rev])? {
+        for item in ctx.list::<Item>(FREED_SINCE, &[of, rev])? {
             let freed = item.open_waits().next().is_none() && item.waits_on.iter().filter_map(|w| w.resolved.as_ref().map(|r| r.at)).max().is_some_and(|at| at >= from);
             if freed && behind_seen.sees(ctx, &item)? {
                 unblocked.push(item);
@@ -2247,11 +2251,29 @@ pub(crate) struct BehindSight<'a> {
     known: HashMap<ItemId, bool>,
     /// Each hold worked out once ([`BehindSight::sees_hold`]).
     known_holds: HashMap<HoldId, bool>,
+    /// The items every hold holds ([`held_by_hold`]), read once, for the
+    /// first hold weighed.
+    held_by: Option<HashMap<String, Vec<String>>>,
+}
+
+/// The items each hold holds, by the hold's id: every one that waits or
+/// waited on it (open and resolved waits alike). One read of the items that
+/// say a wait on a hold ([`crate::store::HOLD_WAITERS`]) for every hold a
+/// digest weighs, never a read for each.
+fn held_by_hold(ctx: &Ctx) -> R<HashMap<String, Vec<String>>> {
+    let mut stmt = ctx.conn.prepare_cached(crate::store::HOLD_WAITERS)?;
+    let mut rows = stmt.query([])?;
+    let mut by: HashMap<String, Vec<String>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let Some(hold) = row.get::<_, Option<String>>(0)? else { continue };
+        by.entry(hold).or_default().push(row.get(1)?);
+    }
+    Ok(by)
 }
 
 impl<'a> BehindSight<'a> {
     pub(crate) fn new(project: &ProjectId, caller: Option<&'a dyn Fn(&ThreadId) -> bool>) -> BehindSight<'a> {
-        BehindSight { project: project.clone(), work: None, caller, known: HashMap::new(), known_holds: HashMap::new() }
+        BehindSight { project: project.clone(), work: None, caller, known: HashMap::new(), known_holds: HashMap::new(), held_by: None }
     }
 
     /// Whether an item is seen: by the project's work
@@ -2292,17 +2314,44 @@ impl<'a> BehindSight<'a> {
         if !self.sees(ctx, releasing)? {
             return Ok(false);
         }
-        let held = ctx.list::<Item>(
-            "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w \
-             WHERE json_extract(w.value, '$.on.kind') = 'hold' AND json_extract(w.value, '$.on.hold') = ?)",
-            &[Sql::Text(hold.id.to_string())],
-        )?;
-        for item in &held {
-            if !self.sees(ctx, item)? {
+        if self.held_by.is_none() {
+            self.held_by = Some(held_by_hold(ctx)?);
+        }
+        let held = self.held_by.as_ref().and_then(|by| by.get(hold.id.as_str())).cloned().unwrap_or_default();
+        for id in held {
+            // An id that does not read cannot be told whose it is: not seen.
+            let Ok(id) = id.parse::<ItemId>() else { return Ok(false) };
+            if !self.sees_id(ctx, &id)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// [`BehindSight::sees`] of an item by where it is (its project and the
+    /// thread that owes it, as its columns have them): one of the project's
+    /// own owed by no thread is seen with no read, whoever asks, as `sees`
+    /// has it; any other is read and weighed by it.
+    fn sees_placed(&mut self, ctx: &Ctx, id: &str, place: &crate::derive::Place) -> R<bool> {
+        if place.thread.is_none() && place.project.as_deref() == Some(self.project.as_str()) {
+            return Ok(true);
+        }
+        match id.parse::<ItemId>() {
+            Ok(id) => self.sees_id(ctx, &id),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// [`BehindSight::sees`] of an item by its id: its row is read only when
+    /// it was not weighed yet. One that is not there is not seen.
+    fn sees_id(&mut self, ctx: &Ctx, id: &ItemId) -> R<bool> {
+        if let Some(seen) = self.known.get(id) {
+            return Ok(*seen);
+        }
+        match ctx.get::<Item>(id.as_str())? {
+            Some(item) => self.sees(ctx, &item),
+            None => Ok(false),
+        }
     }
 
     /// How many items wait behind `item` that are seen.
@@ -3311,6 +3360,26 @@ fn said_authors(authors: Vec<BoardAuthor>) -> Vec<BoardAuthor> {
     said
 }
 
+/// The threads in a role (`?`, a project's Hive) of a project (`?`), not
+/// archived and linked to an outcome: what [`active_outcomes`] weighs as
+/// coordinators. Read down the index on `role, state`, each live state
+/// named, so neither the project's workers nor the check-ins it archived
+/// (most of its threads) are read; the `+` keeps SQLite from reading every
+/// thread of the project down an index of its own instead.
+pub(crate) const LINKED_HIVES: &str = "role = ? AND state IN ('running', 'warm', 'asleep', 'queued', 'parked') AND +project = ? \
+     AND IFNULL(json_array_length(body, '$.outcomes'), 0) > 0";
+
+/// Whether [`LINKED_HIVES`] reads the threads in `state`: every state but
+/// archived. Its match names each state, so one added fails to build here
+/// until the query's list is looked at again.
+const fn linked_state_counts(state: ThreadState) -> bool {
+    match state {
+        ThreadState::Running | ThreadState::Warm | ThreadState::Asleep | ThreadState::Queued | ThreadState::Parked => true,
+        ThreadState::Archived => false,
+    }
+}
+const _: () = assert!(linked_state_counts(ThreadState::Parked) && !linked_state_counts(ThreadState::Archived));
+
 /// The project's open outcomes a check-in should see whole, not ready to
 /// close (`ready_outcomes`' own test: nothing owed under it, and offered or
 /// something settled): those more than one live thread coordinates, those
@@ -3354,9 +3423,8 @@ fn active_outcomes(ctx: &Ctx, project: &Project, seen: &mut AskSight<'_>, behind
     };
     let hive = may::project_role(ctx, id, ProjectRole::Hive)?;
     let mut coordinators: HashMap<OutcomeId, Vec<Coordinator>> = HashMap::new();
-    if hive.is_some() {
-        let linked = ctx.list::<Thread>("project = ? AND state != 'archived' AND IFNULL(json_array_length(body, '$.outcomes'), 0) > 0", &[Sql::Text(id.to_string())])?;
-        for thread in linked {
+    if let Some(role) = &hive {
+        for thread in ctx.list::<Thread>(LINKED_HIVES, &[Sql::Text(role.id.to_string()), Sql::Text(id.to_string())])? {
             // A top-level Hive thread that has been used: a seat linked and
             // never used coordinates nothing yet.
             let used = thread.last_at.is_some() || thread.last_turn.is_some() || thread.state == ThreadState::Running || !thread.queued.is_empty();
@@ -3402,11 +3470,9 @@ fn active_outcomes(ctx: &Ctx, project: &Project, seen: &mut AskSight<'_>, behind
         by.dedup_by(|a, b| a.thread == b.thread);
         let mut counted = |state: ItemState| -> R<usize> {
             let mut n = 0;
-            for item in crate::derive::items_under(ctx.conn, &outcome, state)? {
-                if let Some(item) = ctx.get::<Item>(&item)? {
-                    if behind_seen.sees(ctx, &item)? {
-                        n += 1;
-                    }
+            for (item, place) in crate::derive::item_places_under(ctx.conn, &outcome, state)? {
+                if behind_seen.sees_placed(ctx, &item, &place)? {
+                    n += 1;
                 }
             }
             Ok(n)
@@ -3503,6 +3569,16 @@ struct MemberDiscussions {
     at_work: Vec<ThreadId>,
 }
 
+/// What [`member_discussions`] reads: a project's (`?`) threads written
+/// after a revision (`?`) that a member wrote in after a time (`?`), the
+/// hub's hidden ones and its Wiki reviews (`?`, their `why`) aside. Read down
+/// the threads' index on them (`schema::THREAD_PROJECT_REV`, its expression
+/// written exactly so).
+pub(crate) const MEMBER_WROTE_SINCE: &str = "ifnull(project, '') = ? AND rev > ? \
+     AND COALESCE(json_extract(body, '$.last_member_at'), json_extract(body, '$.joined_at'), 0) > ? \
+     AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
+     OR json_extract(body, '$.origin.why') = ?))";
+
 /// The project's discussions a member wrote in after `since`, newest
 /// first, at most [`MEMBER_DISCUSSIONS_MOST`] named, and how many there
 /// are: when a member last wrote (`last_member_at`, which a member's turn
@@ -3527,10 +3603,7 @@ struct MemberDiscussions {
 fn member_discussions(ctx: &Ctx, project: &ProjectId, since: Millis, carried: &[ThreadId], caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<MemberDiscussions> {
     let written = ctx.keys(
         RowKind::Thread,
-        "project = ? AND rev > ? \
-         AND COALESCE(json_extract(body, '$.last_member_at'), json_extract(body, '$.joined_at'), 0) > ? \
-         AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
-         OR json_extract(body, '$.origin.why') = ?))",
+        MEMBER_WROTE_SINCE,
         &[Sql::Text(project.to_string()), Sql::Integer(hub::written_floor(ctx, since)?), Sql::Integer(since), Sql::Text(WIKI_REVIEW_WHY.to_owned())],
     )?;
     let mut threads: Vec<Thread> = Vec::new();
@@ -4769,21 +4842,9 @@ pub(crate) fn project_named(ctx: &Ctx, named: Option<&ProjectId>) -> R<Project> 
     ctx.need(id.as_str())
 }
 
-/// Trimmed words, refused empty or past `most` characters.
-pub(crate) fn words(what: &str, text: &str, most: usize) -> R<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return invalid(format!("{what} is empty: name it"));
-    }
-    if text.chars().count() > most {
-        return invalid(format!("{what} is over {most} characters"));
-    }
-    Ok(text.to_owned())
-}
-
 /// Trimmed words, refused empty; past `most` characters cut at a word
 /// (ending in `…`), with what was cut said for the caller at `path`.
-fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most: usize) -> R<(String, Option<LedgerAdjusted>)> {
+pub(crate) fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most: usize) -> R<(String, Option<LedgerAdjusted>)> {
     let text = text.trim();
     if text.is_empty() {
         return invalid(format!("{what} is empty: name it"));
@@ -4802,7 +4863,9 @@ fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most: usize) ->
 /// Text over its bound is cut at a word, never refused (`adjusted`); a
 /// hold on an item no longer open, or claimed, one in the same words as
 /// it is held already, or one past [`CHECK_IN_HOLDS_MOST`] is left out
-/// and the rest applied (`skipped`), its holds let go of first.
+/// and the rest applied (`skipped`), its holds let go of first. A hold it
+/// keeps that means nothing any more ([`still_held`]) goes, whatever the
+/// call sets, so it takes no room (`pruned_holds`).
 pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output> {
     let mut project = project_named(ctx, a.project.as_ref())?;
     // The Hive thread that keeps it, or none for the member.
@@ -4839,6 +4902,19 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
     };
     let mut work = viewer.as_ref().map(|_| BehindSight::new(&project.id, None));
     let mut ledger = project.check_in_ledger.clone();
+    // Of those it sees, the ones on an item since parked, moved, claimed or
+    // done: never one it is kept from, which it is neither told of nor
+    // changes (the next check-in prunes it).
+    let mut stale: HashSet<ItemId> = HashSet::new();
+    for hold in &ledger.holds {
+        let seen = match (&viewer, work.as_mut()) {
+            (Some(viewer), Some(work)) => hold_seen(ctx, viewer, work, &hold.item)?,
+            _ => true,
+        };
+        if seen && !still_held(ctx, &project.id, &hold.item)? {
+            stale.insert(hold.item.clone());
+        }
+    }
     for item in a.remove_holds.iter().flatten() {
         // A hold on an item it does not see stays as the member left it:
         // the call goes on as for an item nobody holds, refusing nothing.
@@ -4849,16 +4925,21 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         }
         ledger.holds.retain(|hold| &hold.item != item);
     }
+    // One the call let go of itself is not said again.
+    let pruned_holds: Vec<ItemId> = ledger.holds.iter().filter(|hold| stale.contains(&hold.item)).map(|hold| hold.item.clone()).collect();
+    ledger.holds.retain(|hold| !stale.contains(&hold.item));
     // Bounded by the holds the caller sees, never by those it is kept
     // from: a count of both would tell a Hive of those, so the stored
     // list may hold more than the most. A call that leaves no more holds
     // than there were is never cut short for the most, so neither the
     // member nor a Hive is stuck behind holds the other placed: a new
-    // hold past the most is left out (`skipped`), never refused.
+    // hold past the most is left out (`skipped`), never refused. The stale
+    // ones, all of them seen, are no part of what there was.
     let before = match (&viewer, work.as_mut()) {
         (Some(viewer), Some(work)) => seen_holds(ctx, viewer, work, &project.check_in_ledger.holds)?,
         _ => project.check_in_ledger.holds.len(),
-    };
+    }
+    .saturating_sub(stale.len());
     let room = before.max(CHECK_IN_HOLDS_MOST);
     let mut held = match (&viewer, work.as_mut()) {
         (Some(viewer), Some(work)) => seen_holds(ctx, viewer, work, &ledger.holds)?,
@@ -5039,7 +5120,7 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         ledger.pending_asks = tracked;
     }
     if let Some(marks) = &a.efficiency_marks {
-        set_efficiency_marks(ctx, &mut ledger, marks, caller.is_none())?;
+        adjusted.extend(set_efficiency_marks(ctx, &mut ledger, marks, caller.is_none())?);
     }
     ledger.updated_at = Some(ctx.now);
     project.check_in_ledger = ledger;
@@ -5051,10 +5132,10 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         ctx::row_ref(&project),
         json!({ "holds": l.holds.len(), "commitments": l.commitments.len(), "pending_asks": l.pending_asks.len(), "by": ctx.actor }),
     );
-    if adjusted.is_empty() && skipped.is_empty() {
+    if adjusted.is_empty() && skipped.is_empty() && pruned_holds.is_empty() {
         return Ok(Output::Done);
     }
-    Ok(Output::LedgerSet { adjusted, skipped })
+    Ok(Output::LedgerSet { adjusted, skipped, pruned_holds })
 }
 
 /// An efficiency mark's key: `[a-z0-9._/-]`, 1 to
@@ -5076,8 +5157,8 @@ fn mark_key(key: &str) -> R<String> {
 /// never raises it again. The member may do either. Active marks are
 /// bounded apart from declined ones, so declined ideas never keep a Hive
 /// from marking a new one: past [`CHECK_IN_DECLINED_MARKS_MOST`], the one
-/// declined longest ago goes.
-fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInEfficiencyMarkInput], member: bool) -> R<()> {
+/// declined longest ago goes. Answers the notes cut to fit.
+fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInEfficiencyMarkInput], member: bool) -> R<Vec<LedgerAdjusted>> {
     // Expired marks go first, as the next periodic check-in would prune
     // them: one the digest no longer says never counts against the cap.
     ledger.efficiency_marks.retain(|mark| mark.expires_at.is_none_or(|at| at > ctx.now));
@@ -5085,18 +5166,21 @@ fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInE
     let active_before = ledger.efficiency_marks.iter().filter(|m| is_active(m)).count();
     if marks.is_empty() {
         ledger.efficiency_marks.retain(|mark| !member && !is_active(mark));
-        return Ok(());
+        return Ok(Vec::new());
     }
-    for input in marks {
+    let mut adjusted = Vec::new();
+    for (at, input) in marks.iter().enumerate() {
         let key = mark_key(&input.key)?;
-        let note = input.note.trim();
-        if note.chars().count() > CHECK_IN_EFFICIENCY_NOTE_MOST {
-            return invalid(format!("an efficiency mark's note is over {CHECK_IN_EFFICIENCY_NOTE_MOST} characters"));
-        }
+        // A mark needs no note: an empty one is kept as none, never refused.
+        let (note, cut) = match input.note.trim() {
+            "" => (String::new(), None),
+            note => fitted("an efficiency mark's `note`", || format!("efficiency_marks[{at}].note"), note, CHECK_IN_EFFICIENCY_NOTE_MOST)?,
+        };
+        adjusted.extend(cut);
         let mark = CheckInEfficiencyMark {
             key,
             status: input.status,
-            note: note.to_owned(),
+            note,
             expires_at: input.status.lasts_ms().map(|lasts| ctx.now.saturating_add(lasts)),
             updated_at: ctx.now,
         };
@@ -5132,7 +5216,7 @@ fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInE
             None => break,
         }
     }
-    Ok(())
+    Ok(adjusted)
 }
 
 /// Whether a Hive (`viewer`) sees a hold on the item of this id: the item
@@ -6775,5 +6859,233 @@ mod ready_order_tests {
                 Ok(())
             })
             .unwrap();
+    }
+}
+
+/// What a digest reads is what it says and what is under way, never the
+/// project's whole history: no table is scanned, and no statement does more
+/// for the items closed, the threads done with and the holds let go of since
+/// the project began. (The one read that is a history's: the items a hold
+/// ever held, few, read once a digest that weighs a hold.)
+#[cfg(test)]
+mod digest_read_tests {
+    use std::collections::BTreeMap;
+    use std::ffi::CStr;
+
+    use pill_proto::command::{Command, Envelope};
+    use pill_proto::reads::CheckInStateArgs;
+    use pill_proto::{Actor, ItemId, Output, ProjectId, ProjectRole, Role, Scope};
+    use rusqlite::{ffi, Connection};
+    use serde_json::json;
+
+    use crate::{RecordStore, SqliteStore};
+
+    /// How many closed items, threads done with and released holds are added.
+    const HISTORY: i64 = 1_000;
+
+    /// The most virtual machine steps one statement may take more once they
+    /// are: far fewer than one for each.
+    const GROWTH: i64 = 200;
+
+    /// Each statement this connection keeps that ran since it was last
+    /// asked, with the virtual machine steps it took; counted from nothing
+    /// after.
+    fn ran(conn: &Connection) -> BTreeMap<String, i64> {
+        let mut out = BTreeMap::new();
+        let mut statement = std::ptr::null_mut();
+        loop {
+            // SAFETY: a live connection's handle, and the statement it gave
+            // before (none is finalized while they are walked).
+            statement = unsafe { ffi::sqlite3_next_stmt(conn.handle(), statement) };
+            if statement.is_null() {
+                return out;
+            }
+            // SAFETY: a statement of that connection, not finalized; its
+            // text is SQLite's own and is copied at once.
+            let (runs, steps, sql) = unsafe {
+                (
+                    ffi::sqlite3_stmt_status(statement, ffi::SQLITE_STMTSTATUS_RUN, 1),
+                    ffi::sqlite3_stmt_status(statement, ffi::SQLITE_STMTSTATUS_VM_STEP, 1),
+                    CStr::from_ptr(ffi::sqlite3_sql(statement)).to_string_lossy().into_owned(),
+                )
+            };
+            if runs > 0 {
+                *out.entry(sql).or_default() += i64::from(steps);
+            }
+        }
+    }
+
+    /// The steps of SQLite's plan for `sql` that read a whole table: never
+    /// what a statement made itself (a subquery the plan says it makes,
+    /// whose own steps are held to this too), nor a workspace's few roles
+    /// and connections.
+    fn scans(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        // Left unbound: a plan is made without the values.
+        let steps: Vec<String> = stmt.raw_query().mapped(|row| row.get(3)).collect::<Result<_, _>>().unwrap();
+        let made: Vec<&str> = steps.iter().filter_map(|s| s.strip_prefix("CO-ROUTINE ").or_else(|| s.strip_prefix("MATERIALIZE "))).collect();
+        let whole = |step: &&String| {
+            let Some(of) = step.strip_prefix("SCAN ").and_then(|rest| rest.split(' ').next()) else { return false };
+            !made.contains(&of) && !["r_role", "r_connection"].contains(&of) && *step != "SCAN CONSTANT ROW" && !step.contains("VIRTUAL TABLE")
+        };
+        steps.iter().filter(whole).cloned().collect()
+    }
+
+    /// A project mid-work: two items a hold holds, released by a ready one;
+    /// one closed that waited; a discussion with Hive linked to its outcome
+    /// and a worker's thread; a last check-in to say what changed since.
+    fn scene() -> (SqliteStore, ProjectId, ItemId) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut did = |store: &mut SqliteStore, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 2_000).unwrap_or_else(|e| panic!("{name}: {e:?}")).output {
+                Output::Created { row } => row.id.to_string(),
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let project = did(&mut store, "project.create", json!({ "name": "Launch" }));
+        let outcome = did(&mut store, "outcome.create", json!({ "project": project, "title": "The kit" }));
+        let mut file = |store: &mut SqliteStore, title: &str, waits: serde_json::Value| did(store, "item.file", json!({ "outcome": outcome, "title": title, "auto_dispatch": false, "waits_on": waits }));
+        let ready = file(&mut store, "Lands first", json!([]));
+        let held: Vec<String> = ["Held one", "Held two"].iter().map(|title| file(&mut store, title, json!([]))).collect();
+        let first = file(&mut store, "Went first", json!([]));
+        let waited = file(&mut store, "Waited", json!([{ "on": { "kind": "item", "item": first } }]));
+        did(&mut store, "hold.set", json!({ "reason": "until it lands", "releases": { "kind": "item", "item": ready }, "items": held }));
+        for item in [&first, &waited] {
+            did(&mut store, "item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "done" } }));
+        }
+        // An outcome with nothing left owed under it, ready to close.
+        let over = did(&mut store, "outcome.create", json!({ "project": project, "title": "The teaser" }));
+        let last = did(&mut store, "item.file", json!({ "outcome": over, "title": "Shipped", "auto_dispatch": false }));
+        did(&mut store, "item.close", json!({ "item": last, "proof": { "kind": "manual", "note": "done" } }));
+        let thread = did(&mut store, "thread.create", json!({ "project": project, "title": "Talk it over" }));
+        did(&mut store, "thread.link", json!({ "thread": thread, "outcome": outcome, "on": true }));
+        let project: ProjectId = project.parse().unwrap();
+        // A check-in opened near the start; and the thread Hive's own and
+        // used, so it coordinates the outcome it is linked to (one a member
+        // started never does). Written to the rows themselves: `with_ctx`
+        // keeps nothing.
+        let wrote = store
+            .test_conn()
+            .execute("UPDATE r_project SET body = json_set(body, '$.last_check_in_rev', 2, '$.last_check_in_at', 1500) WHERE id = ?", [project.as_str()])
+            .unwrap()
+            + store
+                .test_conn()
+                .execute("UPDATE r_thread SET body = json_set(body, '$.origin', json('{\"kind\":\"hub\",\"why\":\"a plan to carry out\"}'), '$.last_at', 1800) WHERE id = ?", [&thread])
+                .unwrap();
+        assert_eq!(wrote, 2, "the premise: both rows are there");
+        (store, project, ready.parse().unwrap())
+    }
+
+    /// What `project_check_in_state` reads of the project, as its member.
+    fn read(store: &SqliteStore, project: &ProjectId) -> (super::CheckInDigest, BTreeMap<String, i64>) {
+        ran(store.test_conn());
+        let asked = CheckInStateArgs { actionable_only: true, ready_limit: Some(50), ..Default::default() };
+        let gate = crate::board::ReadGate::open();
+        let (digest, _) = store.check_in_digest_filtered(project, 100_000_000, None, Some(&gate), None, None, &asked, true).unwrap();
+        (digest, ran(store.test_conn()))
+    }
+
+    /// Each read that walked a project's (or the workspace's) every row, by
+    /// the step that finds its rows now: with no statistics, as every live
+    /// record is, and with them.
+    #[test]
+    fn the_reads_of_what_changed_and_of_a_hold_seek_their_indexes() {
+        let (store, ..) = scene();
+        // Rows of ten projects, in every state: with statistics SQLite reads
+        // a table of a few rows whole, whatever its indexes.
+        let count = format!("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {HISTORY})");
+        store
+            .test_conn()
+            .execute_batch(&format!(
+                "{count} INSERT INTO r_item (id, rev, created_rev, body, project, state) \
+                   SELECT 'itm_' || n, 1, 1, '{{\"waits_on\":[]}}', 'prj_' || n % 10, CASE n % 4 WHEN 0 THEN 'open' WHEN 1 THEN 'dropped' ELSE 'closed' END FROM c; \
+                 {count} INSERT INTO r_thread (id, rev, created_rev, body, project, role, state, handle) \
+                   SELECT 'thr_' || n, 1, 1, '{{}}', 'prj_' || n % 10, 'rol_' || n % 10, CASE n % 4 WHEN 0 THEN 'asleep' ELSE 'archived' END, 'h-' || n FROM c;"
+            ))
+            .unwrap();
+        let rows = |table: &str, cond: &str| format!("SELECT body FROM {table} WHERE gone = 0 AND ({cond})");
+        let reads = [
+            ("closed since", super::CLOSED_SINCE.to_owned(), "SEARCH r_item USING INDEX r_item_j4 (<expr>=? AND state=? AND rev>?)"),
+            ("freed since", rows("r_item", super::FREED_SINCE), "SEARCH r_item USING INDEX r_item_j4 (<expr>=? AND state=? AND rev>?)"),
+            ("member discussions", rows("r_thread", super::MEMBER_WROTE_SINCE), "SEARCH r_thread USING INDEX r_thread_j9 (<expr>=? AND rev>?)"),
+            ("linked Hives", rows("r_thread", super::LINKED_HIVES), "SEARCH r_thread USING INDEX r_thread_i1 (role=? AND state=?)"),
+            ("held by one hold", rows("r_item", crate::store::HELD_BY), "SEARCH r_item USING INDEX r_item_j3 (<expr>=?)"),
+            ("held by every hold", crate::store::HOLD_WAITERS.to_owned(), "SEARCH i USING INDEX r_item_j3 (<expr>=?)"),
+        ];
+        for when in ["with no statistics", "analyzed"] {
+            for (what, sql, step) in &reads {
+                let mut stmt = store.test_conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let steps: Vec<String> = stmt.raw_query().mapped(|row| row.get(3)).collect::<Result<_, _>>().unwrap();
+                assert!(steps.iter().any(|s| s == step), "{what} {when}: {steps:?}");
+                assert!(scans(store.test_conn(), sql).is_empty(), "{what} {when}: {steps:?}");
+            }
+            store.test_conn().execute_batch("ANALYZE").unwrap();
+        }
+    }
+
+    /// A wait on a hold is written as `schema::ITEM_HOLD_WAITS` finds it,
+    /// with no spaces: one written otherwise would be left off that index,
+    /// and the hold told, or let go of, without the item it holds. Every
+    /// item the record wrote that waits on a hold is on it.
+    #[test]
+    fn a_wait_on_a_hold_is_written_as_its_index_finds_it() {
+        let hold: pill_proto::HoldId = "hld_01JD0000000000000000000001".parse().unwrap();
+        let written = serde_json::to_string(&pill_proto::WaitOn::Hold { hold }).unwrap();
+        assert_eq!(written, r#"{"kind":"hold","hold":"hld_01JD0000000000000000000001"}"#);
+        let (store, ..) = scene();
+        let count = |sql: &str| store.test_conn().query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        let waits = "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w WHERE json_extract(w.value, '$.on.kind') = 'hold')";
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM r_item WHERE {waits}")), 2, "the premise: two items wait on the hold");
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM r_item WHERE {waits} AND ({}) = 1", crate::schema::ITEM_HOLD_WAITS)), 2, "each is on the index");
+    }
+
+    #[test]
+    fn a_digest_scans_no_table_and_reads_no_more_for_a_longer_history() {
+        let (store, project, ready) = scene();
+        let (before, few) = read(&store, &project);
+        assert_eq!(before.ready.iter().find(|r| r.item == ready).map(|r| r.behind), Some(2), "the premise: the held wait behind it");
+        assert_eq!(before.active_outcomes.len(), 1, "the premise: an outcome its thread coordinates");
+        assert!(before.delta.as_ref().is_some_and(|d| d.closed_count == 3), "the premise: what changed since is read, {:?}", before.delta);
+        assert_eq!(before.outcomes_ready.len(), 1, "the premise: an outcome ready to close");
+        assert!(few.len() > 40, "the premise: what it runs is seen, {}", few.len());
+        let mut wrong: Vec<String> = few.keys().map(|sql| (scans(store.test_conn(), sql), sql)).filter(|(whole, _)| !whole.is_empty()).map(|(whole, sql)| format!("{whole:?}: {sql}")).collect();
+
+        // What the project did long ago (revision 1): items closed that had
+        // waited on another, holds let go of, its Hive's threads archived,
+        // and its workers' asleep, linked to the outcome they worked under.
+        let role = |of: ProjectRole| store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(of) && r.scope == Scope::Project { project: project.clone() }).unwrap().id;
+        let count = format!("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {HISTORY})");
+        let id = |prefix: &str| format!("'{prefix}' || printf('%026d', c.n)");
+        store
+            .test_conn()
+            .execute_batch(&format!(
+                "{count} INSERT INTO r_item (id, rev, created_rev, body, project, outcome, state, holder_kind, waits_open, rank) \
+                   SELECT {item}, 1, 1, json_set(body, '$.id', {item}), project, outcome, state, holder_kind, waits_open, rank \
+                   FROM r_item, c WHERE id = (SELECT id FROM r_item WHERE state = 'closed' AND json_array_length(body, '$.waits_on') > 0); \
+                 {count} INSERT INTO r_hold (id, rev, created_rev, body, state) SELECT {hold}, 1, 1, '{{}}', 'released' FROM c; \
+                 {count} INSERT INTO r_thread (id, rev, created_rev, body, project, state, role, handle) \
+                   SELECT {hive}, 1, 1, json_set(body, '$.id', {hive}, '$.state', 'archived'), project, 'archived', role, 'h-' || c.n \
+                   FROM r_thread, c WHERE id = (SELECT id FROM r_thread WHERE json_array_length(body, '$.outcomes') > 0); \
+                 {count} INSERT INTO r_thread (id, rev, created_rev, body, project, state, role, handle) \
+                   SELECT {work}, 1, 1, json_set(body, '$.id', {work}, '$.state', 'asleep', '$.role', '{workhorse}'), project, 'asleep', '{workhorse}', 'w-' || c.n \
+                   FROM r_thread, c WHERE id = (SELECT id FROM r_thread WHERE state != 'archived' AND json_array_length(body, '$.outcomes') > 0);",
+                item = id("itm_"),
+                hold = id("hld_"),
+                hive = id("thr_"),
+                work = "'thr_1' || printf('%025d', c.n)",
+                workhorse = role(ProjectRole::Workhorse),
+            ))
+            .unwrap();
+        let (after, many) = read(&store, &project);
+        assert_eq!(after.ready, before.ready);
+        assert_eq!(after.active_outcomes, before.active_outcomes);
+        assert_eq!(after.delta, before.delta);
+        wrong.extend(many.iter().map(|(sql, steps)| (steps - few.get(sql).copied().unwrap_or(0), sql)).filter(|(more, _)| *more > GROWTH).map(|(more, sql)| format!("{more} steps more for a longer history: {sql}")));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

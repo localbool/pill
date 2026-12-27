@@ -72,6 +72,7 @@ mod context;
 pub mod delegation;
 pub mod health;
 mod dispatch;
+pub mod inline;
 mod lifecycle;
 mod retry;
 mod limits;
@@ -288,6 +289,8 @@ pub enum Msg {
     /// A thread's draining slot on `node` is done, lost, or kept as the
     /// foreground after a handoff it refused (NH-3).
     SlotDrained { node: NodeId, frame: wire::SlotDrained },
+    /// What `node` made of the files a frame let it make a smaller copy of.
+    PreviewsMade { node: NodeId, frame: wire::PreviewsMade },
     /// The slots `node` says it still has draining, after its welcome
     /// (NH-3, Review 1 P2-5a).
     DrainingSlots { node: NodeId, frame: wire::DrainingSlots },
@@ -504,6 +507,7 @@ impl Msg {
             Msg::NodeUp { .. } => "msg:node_up",
             Msg::NodeDown { .. } => "msg:node_down",
             Msg::SlotDrained { .. } => "msg:slot_drained",
+            Msg::PreviewsMade { .. } => "msg:previews_made",
             Msg::DrainingSlots { .. } => "msg:draining_slots",
             Msg::LeasesLapse { .. } => "msg:leases_lapse",
             Msg::LostDrainsDue { .. } => "msg:lost_drains_due",
@@ -580,7 +584,7 @@ impl Msg {
                 let high = events.iter().map(|event| event.rev).max()?;
                 Some(format!("revs {low}..{high} n={}", events.len()))
             }
-            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::AwayCheck { node, .. } => Some(format!("node {node}")),
+            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } => Some(format!("node {node}")),
             Msg::ReconcileStep { generation } | Msg::StaleSweepStep { generation } => Some(format!("generation {generation}")),
             Msg::State { frame, .. } => Some(format!("thread {}", frame.thread)),
             Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } => Some(format!("thread {thread}")),
@@ -834,11 +838,10 @@ pub(crate) struct Runner {
     /// runs on holds nothing back.
     pub sent_on: HashMap<String, (NodeId, u64)>,
     /// What each thread's harness session holds natively since it last
-    /// started afresh or was compacted: raw bytes and PDF pages
-    /// ([`pill_proto::InlineSpent`], MM-2 P2-4), so a turn's files are
-    /// judged against what its request carries with its history. In
-    /// memory: a hub restart starts it again at nothing.
-    pub inline_spent: HashMap<ThreadId, pill_proto::InlineSpent>,
+    /// started afresh or was compacted ([`inline::SessionInline`], MM-2
+    /// P2-4), so a turn's files are judged against what its request carries
+    /// with its history.
+    pub inline_spent: HashMap<ThreadId, inline::SessionInline>,
     /// Handoffs sent with a turn and not yet settled, by thread: the
     /// transcript's `handoff` entry, open until the turn ends (done) or
     /// fails (failed) ([`crate::handoff::Pending`]).
@@ -956,13 +959,12 @@ pub(crate) struct Runner {
     /// node takes it, never before, so a turn refused where it moved is
     /// carried there again on the next try (Thread Mobility).
     pub host_sent: HashMap<ThreadId, (String, crate::transcripts::Host)>,
-    /// The threads whose last turn sent ran in a node's Isolated VM, and that
-    /// node: a turn it then begins by itself runs there too, though the thread
-    /// was set to run elsewhere since (`TurnBegun::in_vm`); one another node
-    /// begins does not. In memory: after a restart the record's own word
-    /// stands (`Thread::turn_in_vm`). Kept until a turn is sent elsewhere or
-    /// the thread is removed: one archived or parked may go on in its VM.
-    pub sent_to_vm: HashMap<ThreadId, NodeId>,
+    /// The threads whose turn the record refused in a cloud sandbox as they
+    /// were set to run elsewhere ([`pill_record::MOVED_OFF_SANDBOX`]), and the
+    /// message it was to take: placed again by itself, once for that message
+    /// ([`Runner::place_moved_off`]). Forgotten as a turn of theirs is
+    /// placed, and as the thread is parked, archived or removed.
+    pub moved_off_retried: HashMap<ThreadId, String>,
     /// The messages whose turn was refused because its node had lost the
     /// thread, and was made there again ([`Runner::remake_lost_thread`]):
     /// once each, never again for the same message.
@@ -1723,9 +1725,7 @@ impl Runner {
         let changed = self.settings.tools(crate::settings::tools_of(&places, &nodes));
         let connected = self.outbox.nodes();
         for node in changed.iter().filter(|node| connected.contains(node)) {
-            if let Some(settings) = self.settings.for_node(node) {
-                self.outbox.send(node, &HubFrame::Settings(settings));
-            }
+            self.settings.send(&self.outbox, node);
         }
     }
 
@@ -2052,6 +2052,14 @@ impl Runner {
                 }
                 Msg::SlotDrained { node, frame } => Box::pin(self.on_slot_drained(&node, frame)).await,
                 Msg::DrainingSlots { node, frame } => self.on_draining_slots(&node, frame),
+                // Of a thread that node holds alone.
+                Msg::PreviewsMade { node, frame } => {
+                    if self.transcripts.view(&frame.thread).is_some_and(|view| view.held_by(&node)) {
+                        if let Some(held) = self.inline_spent.get_mut(&frame.thread) {
+                            held.made(&frame.id, &frame.made);
+                        }
+                    }
+                }
                 Msg::LeasesLapse { thread } => self.on_leases_lapse(&thread),
                 Msg::LostDrainsDue { node } => {
                     if self.outbox.connected(&node) {
@@ -2884,9 +2892,7 @@ impl Runner {
                 let (pill_router, routing) = workspace.map(|ws| (ws.pill_router, ws.routing)).unwrap_or_default();
                 if self.settings.formats(crate::settings::formats_of(&accounts, &models, pill_router.as_ref(), &routing)).is_some() {
                     for node in self.outbox.nodes() {
-                        if let Some(settings) = self.settings.for_node(&node) {
-                            self.outbox.send(&node, &HubFrame::Settings(settings));
-                        }
+                        self.settings.send(&self.outbox, &node);
                     }
                 }
             }
@@ -2896,9 +2902,7 @@ impl Runner {
             if let Ok(harnesses) = self.record.read(|store| store.all::<Harness>()).await {
                 if self.settings.harnesses(harnesses).is_some() {
                     for node in self.outbox.nodes() {
-                        if let Some(settings) = self.settings.for_node(&node) {
-                            self.outbox.send(&node, &HubFrame::Settings(settings));
-                        }
+                        self.settings.send(&self.outbox, &node);
                     }
                 }
                 // A harness a node knows and has not installed is ordered.

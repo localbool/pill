@@ -67,7 +67,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_plugin::integration::{check_remote_mcp_redirect_uri, whole_placeholder, AuthFlow, RuntimeMode, SecretKind, TokenEndpointAuthMethod};
-use pill_proto::oauth_page::Returned;
+use pill_proto::oauth_page::{Returned, PAGE_STYLE_SHA256, SCRUB_URL_SCRIPT, SCRUB_URL_SCRIPT_SHA256};
 use pill_proto::integrations_exec::{REMOTE_MCP_OAUTH_CANCEL_COMMAND, REMOTE_MCP_OAUTH_FINISH_COMMAND, REMOTE_MCP_OAUTH_POLL_COMMAND, REMOTE_MCP_OAUTH_START_COMMAND};
 use pill_proto::{Actor, Applied, CapabilityTier, Command, IntegrationConnectionRow, IntegrationProfileRow, MemberId, Output, ProfileAuthState, Rejected};
 use pill_record::SqliteStore;
@@ -75,8 +75,8 @@ use serde_json::{json, Value};
 
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
-    discover, exchange_code, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_origin, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth,
-    RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
+    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, mirrored_params, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
+    RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, SignInHosts, TokenClient, Tokens, Transport, VersionsNamed, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
 
@@ -658,12 +658,13 @@ pub fn state_of(query: &str) -> Option<String> {
 }
 
 
-/// The callback page's one script: it wakes the sheet waiting on the same
-/// origin (every tab of it, `BroadcastChannel`) and closes the page where it
-/// may. Pinned by its hash in the page's CSP ([`callback_headers`]), never
-/// `'unsafe-inline'`. The sheet opens the vendor's page with `noopener`, so
-/// there is no opener to tell.
-const CALLBACK_SCRIPT: &str = "(function(){try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
+/// The callback page's one script: it takes the code and the `state` off the
+/// page's address ([`SCRUB_URL_SCRIPT`]'s own words, before anything else),
+/// wakes the sheet waiting on the same origin (every tab of it,
+/// `BroadcastChannel`) and closes the page where it may. Pinned by its hash in
+/// the page's CSP ([`callback_headers`]), never `'unsafe-inline'`. The sheet
+/// opens the vendor's page with `noopener`, so there is no opener to tell.
+const CALLBACK_SCRIPT: &str = "(function(){try{history.replaceState(null,\"\",location.pathname)}catch(e){}try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
 
 /// The page the callback answers a browser's return with, as every part of
 /// Pill does ([`pill_proto::oauth_page`]): no code, no state and nothing it
@@ -675,26 +676,44 @@ pub fn callback_page(returned: Returned) -> String {
 /// The callback page's CSP: nothing but its own style and its one script,
 /// each pinned by `sha256-`; never framed, no base, no form.
 pub fn callback_csp() -> &'static str {
-    static CSP: OnceLock<String> = OnceLock::new();
-    CSP.get_or_init(|| {
-        use base64::Engine as _;
-        use sha2::Digest as _;
-        let hash = |text: &str| base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()));
-        let (script, style) = (hash(CALLBACK_SCRIPT), hash(pill_proto::oauth_page::PAGE_STYLE));
-        format!("default-src 'none'; script-src 'sha256-{script}'; style-src 'sha256-{style}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-    })
+    callback_csp_for(200)
+}
+
+/// The CSP of the callback's answer with `status`: a `200` may run
+/// [`CALLBACK_SCRIPT`] alone, any other [`SCRUB_URL_SCRIPT`] alone.
+pub fn callback_csp_for(status: u16) -> &'static str {
+    static CAUGHT: OnceLock<String> = OnceLock::new();
+    static REFUSED: OnceLock<String> = OnceLock::new();
+    let policy = |script: &str| format!("default-src 'none'; script-src 'sha256-{script}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    if status == 200 {
+        CAUGHT.get_or_init(|| {
+            use base64::Engine as _;
+            use sha2::Digest as _;
+            policy(&base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(CALLBACK_SCRIPT.as_bytes())))
+        })
+    } else {
+        REFUSED.get_or_init(|| policy(SCRUB_URL_SCRIPT_SHA256))
+    }
 }
 
 /// The callback page's own headers: never cached, never sent on as a
 /// referrer (its address carries the code), its script pinned.
 pub fn callback_headers() -> [(&'static str, &'static str); 4] {
-    [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", callback_csp()), ("x-content-type-options", "nosniff")]
+    callback_headers_for(200)
+}
+
+/// [`callback_headers`], for the callback's answer with `status`
+/// ([`callback_csp_for`]).
+pub fn callback_headers_for(status: u16) -> [(&'static str, &'static str); 4] {
+    [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", callback_csp_for(status)), ("x-content-type-options", "nosniff")]
 }
 
 /// What the callback answers a request for `path_and_query` (its path
 /// [`CALLBACK_PATH`]) with: `200` and [`callback_page`] where its `state`
-/// is a flow's waiting for its return (kept beside it, once), else a plain
-/// `400` that says nothing of why.
+/// is a flow's waiting for its return (kept beside it, once), else a `400`
+/// whose page says the sign-in failed and nothing of why. That one is a page
+/// too: a browser titles an answer that has no title by its address, the code
+/// in it. It wakes no sheet and closes no tab.
 pub fn callback_answer(registry: Option<&RemoteMcpOauthRegistry>, path_and_query: &str) -> (u16, String) {
     let query = path_and_query.split_once('?').map_or("", |(_, query)| query);
     let query = query.split('#').next().unwrap_or_default();
@@ -705,7 +724,7 @@ pub fn callback_answer(registry: Option<&RemoteMcpOauthRegistry>, path_and_query
     if staged {
         (200, callback_page(Returned::of(query)))
     } else {
-        (400, "This sign-in link is not waiting any more. Start the sign-in again in Pill.".to_owned())
+        (400, Returned::Failed.page(Some(SCRUB_URL_SCRIPT)))
     }
 }
 
@@ -931,9 +950,11 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     };
     let mut redirect = client.redirect_uri.clone();
     let transport = way.remote_mcp_oauth.transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
-    // One company's own subdomain: its sign-in stays on it.
+    // One company's own subdomain: its sign-in stays on it. Any other
+    // server's stays on the hosts its manifest names.
     let tenant = entry.manifest.tenant_sign_in_hosts();
-    let found = discover(&transport, &mcp_url, tenant.as_deref()).await.map_err(|why| failed(why, &hidden))?;
+    let hosts = tenant.as_deref().map_or(SignInHosts::Network(&entry.manifest.permissions), SignInHosts::Tenant);
+    let found = discover(&transport, &mcp_url, hosts).await.map_err(|why| failed(why, &hidden))?;
     if reused.as_ref().is_some_and(|kept| !same_issuer(kept, &found.server.issuer)) {
         return Err(ask_again());
     }
@@ -1187,12 +1208,9 @@ fn same_client(kept: &RemoteMcpTokens, client_id: Option<&str>) -> bool {
 }
 
 /// Whether the authorization server found now is the one a kept sign-in's
-/// secret was sent to ([`crate::remote_mcp::canonical_issuer`]).
+/// secret was sent to ([`crate::remote_mcp::same_issuer`]).
 fn same_issuer(kept: &RemoteMcpTokens, issuer: &str) -> bool {
-    match (crate::remote_mcp::canonical_issuer(&kept.issuer), crate::remote_mcp::canonical_issuer(issuer)) {
-        (Ok(kept), Ok(now)) => kept == now,
-        _ => false,
-    }
+    crate::remote_mcp::same_issuer(&kept.issuer, issuer)
 }
 
 /// `integration.remote_mcp_oauth_poll` and `_finish`: how the flow stands,
@@ -1300,7 +1318,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     };
     // The server called with the new sign-in before anything is kept: one
     // it will not take is never kept, and one kept before is left as it is.
-    let mut tool_count = probe_tools(&probe_transport, &flow.mcp_url, &flow.headers, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
+    let mut tool_count = probe_new_sign_in(&probe_transport, &flow.mcp_url, &flow.headers, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
     // A bundle's other servers counted where they answer, all at once and
     // each within its own bound: one the account has not turned on (an API
     // not enabled), or one that stalls, leaves the rest usable and never
@@ -1576,7 +1594,7 @@ fn still_names(way: &WayIn, row: &IntegrationProfileRow, flow: &Flow) -> bool {
 /// Whether `row` with `fields` still names the server `flow` signed in at.
 fn still_names_with(way: &WayIn, row: &IntegrationProfileRow, flow: &Flow, fields: &BTreeMap<String, String>) -> bool {
     let provider = row.provider.as_deref().or(flow.provider.as_deref());
-    server_of_fields(way, &row.integration_id, provider, fields).is_some_and(|url| same_origin(&url, &flow.mcp_url))
+    server_of_fields(way, &row.integration_id, provider, fields).is_some_and(|url| same_resource(&url, &flow.mcp_url))
 }
 
 /// The hosted server's address a profile's values make now (a bundle's
@@ -1636,6 +1654,25 @@ fn held_to_level(flow: &Flow, granted: &GrantedScope) -> Result<(), Rejected> {
     }
 }
 
+/// How long a server that failed for now is left before a new sign-in is
+/// tried on it again ([`probe_new_sign_in`]).
+const PROBE_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+/// [`probe_tools`] with a sign-in just traded for, tried once more where the
+/// server failed for now ([`crate::remote_mcp::PostFailure::retryable`]: a
+/// timeout, the network, a `429` or a `5xx`). The code it was traded from is
+/// spent, so a passing failure would otherwise send the owner back to sign in
+/// all over again. A server that refuses the sign-in is never asked twice.
+async fn probe_new_sign_in<T: Transport + Sync>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: &str) -> Result<u64, String> {
+    match probe_tools(transport, url, headers, bearer).await {
+        Err(why) if crate::remote_mcp::PostFailure::of(&why).retryable() => {
+            tokio::time::sleep(PROBE_AGAIN_AFTER).await;
+            probe_tools(transport, url, headers, bearer).await
+        }
+        probed => probed,
+    }
+}
+
 /// How long each of a bundle's other servers is given to take a new
 /// sign-in and list its tools ([`probe_bundle`]).
 pub const BUNDLE_PROBE_WITHIN: Duration = Duration::from_secs(8);
@@ -1645,7 +1682,7 @@ pub const BUNDLE_PROBE_WITHIN: Duration = Duration::from_secs(8);
 /// `each`: the tools of those that answered, counted. One that refuses it,
 /// fails or does not answer in time counts none and holds up none of the
 /// rest.
-pub async fn probe_bundle<T: Transport>(transport: &T, urls: &[String], headers: &BTreeMap<String, String>, bearer: &str, each: Duration) -> u64 {
+pub async fn probe_bundle<T: Transport + Sync>(transport: &T, urls: &[String], headers: &BTreeMap<String, String>, bearer: &str, each: Duration) -> u64 {
     let probes = urls.iter().map(|url| async move { tokio::time::timeout(each, probe_tools(transport, url, headers, bearer)).await });
     futures_util::future::join_all(probes).await.into_iter().filter_map(|probed| probed.ok().and_then(Result::ok)).fold(0u64, u64::saturating_add)
 }
@@ -1655,14 +1692,14 @@ pub async fn probe_bundle<T: Transport>(transport: &T, urls: &[String], headers:
 /// `tools/list` (at most [`PROBE_PAGES_MOST`], and as many tools as a
 /// proxied session keeps); the session ended after. Every request carries
 /// the manifest's fixed `headers`. The tools kept, counted.
-pub async fn probe_tools<T: Transport>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: &str) -> Result<u64, String> {
+pub async fn probe_tools<T: Transport + Sync>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: &str) -> Result<u64, String> {
     probe_tools_as(transport, url, headers, Some(bearer)).await
 }
 
 /// [`probe_tools`] with a token or none: a server that signs in with
 /// nothing (the hub's health check, `crate::integrations::health`) is
 /// called with no `Authorization`.
-pub async fn probe_tools_as<T: Transport>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: Option<&str>) -> Result<u64, String> {
+pub async fn probe_tools_as<T: Transport + Sync>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: Option<&str>) -> Result<u64, String> {
     probe_session(transport, url, bearer.map(McpAuth::bearer), headers, None).await.map(|tools| tools.len() as u64)
 }
 
@@ -1675,8 +1712,11 @@ pub async fn probe_tools_as<T: Transport>(transport: &T, url: &str, headers: &BT
 /// through at the server's own list ([`crate::remote_mcp::authorize_tool_call`]),
 /// and passing only where its answer is neither a JSON-RPC error nor
 /// `isError`. A `401` anywhere is "it refused the key". No error repeats
-/// the secret or what the server said.
-pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, call: Option<(&pill_plugin::integration::McpTestTool, &crate::remote_mcp::ToolPolicy)>) -> Result<Vec<Value>, String> {
+/// the secret or what the server said. A server that speaks 2026-07-28
+/// alone ([`crate::remote_mcp::McpEra`]) is listed and called with no
+/// session opened or ended; one that asks for something first has not
+/// answered.
+pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, call: Option<(&pill_plugin::integration::McpTestTool, &crate::remote_mcp::ToolPolicy)>) -> Result<Vec<Value>, String> {
     let refused = if auth.is_none_or(|auth| auth.header() == "authorization") && call.is_none() { "it refused the token" } else { "it refused the key" };
     let init = json!({
         "jsonrpc": "2.0",
@@ -1684,16 +1724,36 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
         "method": "initialize",
         "params": { "protocolVersion": PROBE_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": { "name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION") } }
     });
-    let opened = mcp_post(transport, url, auth, headers, None, None, &init, PROBE_MOST).await?;
-    if opened.unauthorized() {
-        return Err(refused.into());
+    let client = client_info(CLIENT_NAME);
+    let (mut era, mut session, mut protocol) = (McpEra::Legacy, None, None);
+    match mcp_post(transport, url, auth, headers, None, None, &init, PROBE_MOST).await {
+        Ok(opened) if opened.unauthorized() => return Err(refused.into()),
+        Ok(opened) => {
+            let answer = opened.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-init"));
+            let Some(result) = answer.filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err("it did not open a session".into()) };
+            protocol = result.get("protocolVersion").and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
+            session = opened.session_id;
+            let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+            let _ = mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
+        }
+        Err(why) => {
+            match failure::versions_named(&why) {
+                Some(VersionsNamed::Stateless) => {}
+                Some(VersionsNamed::Unsaid) => {
+                    let discover = discover_message("pill-hub-probe-discover", &client, false);
+                    let said = mcp_post(transport, url, auth, headers, None, None, &discover, PROBE_MOST).await?;
+                    if said.unauthorized() {
+                        return Err(refused.into());
+                    }
+                    if !discovered_stateless(&said, "pill-hub-probe-discover") {
+                        return Err(why);
+                    }
+                }
+                Some(VersionsNamed::Others) | None => return Err(why),
+            }
+            era = McpEra::Stateless2026;
+        }
     }
-    let answer = opened.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-init"));
-    let Some(result) = answer.filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err("it did not open a session".into()) };
-    let protocol = result.get("protocolVersion").and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
-    let session = opened.session_id.clone();
-    let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    let _ = mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
     let mut tools: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
     let mut cursor: Option<Value> = None;
@@ -1702,7 +1762,7 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
         let id = format!("pill-hub-probe-list-{page}");
         let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-        let posted = match mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &message, PROBE_MOST).await {
+        let posted = match mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), era.dressed(&message, &client, false).as_ref(), PROBE_MOST).await {
             Ok(posted) => posted,
             Err(why) => {
                 listed = Err(why);
@@ -1713,20 +1773,21 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
             listed = Err(refused.into());
             break;
         }
+        let refusal = posted.refused_code();
         let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
-        let Some(result) = answer.as_ref().filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else {
-            listed = Err("it did not list its tools".into());
+        let Some(result) = answer.as_ref().filter(|answer| answer.get("error").is_none() && era.settles(answer)).and_then(|answer| answer.get("result")) else {
+            listed = Err(refusal.map_or_else(|| "it did not list its tools".to_owned(), |code| format!("it did not list its tools (JSON-RPC error {code})")));
             break;
         };
         let full = crate::mcp_proxy::take_page(&mut tools, &mut bytes, result);
         listed = Ok(());
-        cursor = result.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
+        cursor = crate::remote_mcp::next_cursor(result);
         if cursor.is_none() || full {
             break;
         }
     }
     if let (Ok(()), Some((tool, policy))) = (&listed, call) {
-        listed = probe_call(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
+        listed = probe_call(transport, url, auth, headers, (era, &client), session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
     }
     if let Some(session) = &session {
         mcp_delete(transport, url, auth, headers, session).await;
@@ -1736,15 +1797,17 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
 
 /// The probe's one tool call ([`probe_session`]).
 #[allow(clippy::too_many_arguments)]
-async fn probe_call<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
+async fn probe_call<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, (era, client): (McpEra, &Value), session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
     crate::remote_mcp::authorize_tool_call(&tool.name, tools, policy).map_err(|_| format!("its check tool {} is not one this server lists for reading", tool.name))?;
     let message = json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "method": "tools/call", "params": { "name": tool.name, "arguments": tool.arguments } });
-    let posted = mcp_post(transport, url, auth, headers, session, protocol, &message, PROBE_MOST).await?;
+    let sent = era.dressed(&message, client, false);
+    let mirrored = mirrored_params(tools, &message);
+    let posted = mcp_post(transport, url, auth, headers, session, protocol, McpMessage::mirroring(&sent, &mirrored), PROBE_MOST).await?;
     if posted.unauthorized() {
         return Err(refused.into());
     }
     let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-call"));
-    match answer.as_ref().and_then(|answer| if answer.get("error").is_some() { None } else { answer.get("result") }) {
+    match answer.as_ref().and_then(|answer| if answer.get("error").is_some() || !era.settles(answer) { None } else { answer.get("result") }) {
         Some(result) if result.get("isError").and_then(Value::as_bool) != Some(true) => Ok(()),
         _ => Err(format!("its check ({}) did not pass", tool.name)),
     }
@@ -2120,7 +2183,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::remote_mcp::{start_authorization, AuthorizationServer, RESPONSE_MOST};
 
-    pub(super) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    pub(crate) const OWNER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01";
     const OTHER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5F02";
 
     /// A bundle's servers as [`probe_tools`] finds them: each lists two
@@ -2172,6 +2235,53 @@ pub(crate) mod tests {
             };
             let body = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string().into_bytes();
             Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// A server that speaks 2026-07-28 alone is probed as any other: every
+    /// page listed and the key's check called, each request on its own and
+    /// saying it can be asked nothing; a check that asks for something
+    /// first has not passed, and one that speaks neither revision is not
+    /// probed.
+    #[tokio::test]
+    async fn a_stateless_server_is_listed_and_its_key_checked() {
+        use crate::remote_mcp::strict::{Strict, ECHOED};
+        use crate::remote_mcp::{HttpRequest, HttpResponse, ToolPolicy, Transport};
+        let url = "https://api.example.com/v3/mcp";
+        let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&["list_things".to_owned()]));
+        let check = pill_plugin::integration::McpTestTool { name: "list_things".into(), arguments: serde_json::Map::from_iter([("zone".to_owned(), json!("a"))]) };
+        let things = || vec![vec![json!({ "name": "make_thing" })], vec![json!({ "name": "list_things", "inputSchema": { "type": "object", "properties": { "zone": { "type": "string", "x-mcp-header": "Zone" } } } })]];
+        for names in [true, false] {
+            let mut server = Strict::new(things(), |_, _| json!({ "content": [] }));
+            server.names = names;
+            *server.takes.lock().unwrap() = Some("good-key-123".into());
+            let tools = probe_session(&server, url, Some(McpAuth::bearer("good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap();
+            assert_eq!(tools.len(), 2);
+            let mut methods = vec!["initialize", "server/discover", "tools/list", "tools/list", "tools/call"];
+            if names {
+                methods.remove(1);
+            }
+            assert_eq!(server.methods(), methods);
+            server.assert_stateless(|_| false);
+            let wrong = probe_session(&server, url, Some(McpAuth::bearer("bad-key-456")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err();
+            assert_eq!(wrong, "it refused the key");
+        }
+        for asks in [json!({ "requestState": "s", "resultType": "input_required" }), json!({ "resultType": "input_required", "inputRequests": { "a": { "method": "elicitation/create", "params": { "message": "?" } } } }), json!({ "resultType": "task" })] {
+            let server = Strict::new(things(), move |_, _| asks.clone());
+            assert_eq!(probe_session(&server, url, None, &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err(), "its check (list_things) did not pass");
+        }
+
+        /// Refuses every version, naming `0`.
+        struct Neither(Value);
+        impl Transport for Neither {
+            async fn send(&self, _: HttpRequest) -> Result<HttpResponse, String> {
+                let body = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32022, "message": ECHOED, "data": self.0 } }).to_string().into_bytes();
+                Ok(HttpResponse { status: 400, headers: vec![("content-type".into(), "application/json".into())], body })
+            }
+        }
+        for data in [json!({ "supported": ["2025-03-26"] }), Value::Null] {
+            let why = probe_session(&Neither(data), url, None, &BTreeMap::new(), None).await.unwrap_err();
+            assert!(why.contains("-32022") && why.ends_with("answered 400") && !why.contains(ECHOED), "{why}");
         }
     }
 
@@ -2390,6 +2500,60 @@ pub(crate) mod tests {
         }
     }
 
+    /// A server that fails in some way for its first `fails` messages, then
+    /// answers; its list ends with an empty `nextCursor`.
+    struct Shaky {
+        fails: Mutex<usize>,
+        how: Result<u16, &'static str>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl crate::remote_mcp::Transport for Shaky {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let method = message["method"].as_str().unwrap_or(request.method).to_owned();
+            self.seen.lock().unwrap().push(method.clone());
+            {
+                let mut fails = self.fails.lock().unwrap();
+                if *fails > 0 {
+                    *fails -= 1;
+                    return self.how.map(|status| crate::remote_mcp::HttpResponse { status, ..Default::default() }).map_err(str::to_owned);
+                }
+            }
+            let result = match method.as_str() {
+                "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
+                "tools/list" => json!({ "tools": [{ "name": "search" }], "nextCursor": "" }),
+                _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
+            };
+            let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string().into_bytes();
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// A sign-in just traded for is tried once more where the server failed
+    /// for now, its code being spent, and never where it was refused; and a
+    /// list that ends with an empty cursor is asked for no further.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_sign_in_is_tried_again_only_where_its_server_failed_for_now() {
+        let probe = |fails: usize, how: Result<u16, &'static str>| async move {
+            let server = Shaky { fails: Mutex::new(fails), how, seen: Mutex::default() };
+            let said = probe_new_sign_in(&server, "https://mcp.example.com/mcp", &BTreeMap::new(), "at-1").await;
+            let seen = server.seen.lock().unwrap().clone();
+            let asked = |what: &str| seen.iter().filter(|seen| *seen == what).count();
+            (said, asked("initialize"), asked("tools/list"))
+        };
+        assert_eq!(probe(0, Ok(503)).await, (Ok(1), 1, 1), "at once, its one page");
+        for passing in [Ok(503), Ok(429), Ok(500), Err("https://mcp.example.com/mcp could not be reached"), Err("https://mcp.example.com/mcp did not answer within 30 s")] {
+            assert_eq!(probe(1, passing).await, (Ok(1), 2, 1), "{passing:?}: once more");
+            let (said, asked, _) = probe(9, passing).await;
+            assert!(said.is_err() && asked == 2, "{passing:?}: no more than once: {said:?}");
+        }
+        for refused in [Ok(400), Ok(401), Ok(403), Err("https://mcp.example.com/mcp is not an https:// address")] {
+            let (said, asked, _) = probe(1, refused).await;
+            assert!(said.is_err() && asked == 1, "{refused:?}: never asked twice: {said:?}");
+        }
+    }
+
     /// A check keeps no more of a server's tools than a proxied session
     /// does, by bytes or by number: a list that goes on is asked for no
     /// further, and the server passes with what was kept, its session ended.
@@ -2496,6 +2660,7 @@ pub(crate) mod tests {
             code_challenge_methods_supported: vec!["S256".into()],
             token_endpoint_auth_methods_supported: None,
             client_id_metadata_document_supported: false,
+            authorization_response_iss_parameter_supported: false,
         }
     }
 
@@ -2630,19 +2795,27 @@ pub(crate) mod tests {
         let (status, body) = callback_answer(Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=state-a-0123456789");
         assert_eq!(status, 200);
         assert!(!body.contains("secret-code-123") && !body.contains("state-a-0123456789"));
-        assert!(body.contains("Sign-in received") && body.contains("BroadcastChannel") && !body.contains("opener"));
+        assert!(body.contains("<title>Sign-in received</title>") && body.contains("BroadcastChannel") && !body.contains("opener"));
+        // The code leaves the address before anything else is run.
+        assert!(CALLBACK_SCRIPT.starts_with(&format!("(function(){{{SCRUB_URL_SCRIPT}try{{var c=new BroadcastChannel(")), "{CALLBACK_SCRIPT}");
+        assert!(!CALLBACK_SCRIPT.contains("location.search") && !CALLBACK_SCRIPT.contains("location.href"));
         // Its one script and its style are the ones its CSP pins.
         use base64::Engine as _;
         use sha2::Digest as _;
-        let pinned = |tag: &str| {
+        let pinned = |body: &str, tag: &str| {
             let text = body.split(&format!("<{tag}>")).nth(1).and_then(|rest| rest.split(&format!("</{tag}>")).next()).unwrap();
             format!("{tag}-src 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes())))
         };
-        assert!(callback_csp().contains(&pinned("script")) && callback_csp().contains(&pinned("style")) && !callback_csp().contains("unsafe"), "{}", callback_csp());
-        assert_eq!(
-            callback_headers().map(|(name, value)| if name == "content-security-policy" { (name, "") } else { (name, value) }),
-            [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", ""), ("x-content-type-options", "nosniff")]
-        );
+        let policy = |body: &str| format!("default-src 'none'; {}; {}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", pinned(body, "script"), pinned(body, "style"));
+        let caught = policy(&body);
+        assert_eq!((callback_csp(), callback_csp_for(200)), (caught.as_str(), caught.as_str()));
+        assert_eq!(callback_headers(), callback_headers_for(200));
+        for status in [200, 400] {
+            assert_eq!(
+                callback_headers_for(status),
+                [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", callback_csp_for(status)), ("x-content-type-options", "nosniff")]
+            );
+        }
         // The vendor sent the member back with an error: said so.
         registry.add("rmo_b", flow(OWNER, "state-b-0123456789")).unwrap();
         let (status, body) = callback_answer(Some(&registry), "/oauth/remote-mcp/callback?error=access_denied&state=state-b-0123456789");
@@ -2666,12 +2839,27 @@ pub(crate) mod tests {
                 assert!(!page.contains(loads), "{loads}");
             }
         }
-        for asked in ["/oauth/remote-mcp/callback?code=x&state=state-a-0123456789", "/oauth/remote-mcp/callback?code=x&state=nope", "/oauth/remote-mcp/callback", "/oauth/remote-mcp/callback?state=<script>"] {
-            let (status, body) = callback_answer(Some(&registry), asked);
-            assert_eq!(status, 400, "{asked}");
-            assert!(!body.contains("state") && !body.contains("script>"), "{body}");
+        // Any other return (had already, unknown, called off, none, or no
+        // sign-ins here at all) is refused with one page, whatever it was
+        // sent: titled, its address scrubbed, no sheet told, no tab closed.
+        registry.add("rmo_d", flow(OWNER, "state-d-0123456789")).unwrap();
+        assert!(registry.cancel("rmo_d", &OWNER.parse().unwrap()));
+        let refused = Returned::Failed.page(Some(SCRUB_URL_SCRIPT));
+        for (registry, asked) in [
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=state-a-0123456789"),
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=state-d-0123456789"),
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123&state=nope"),
+            (Some(&registry), "/oauth/remote-mcp/callback?code=secret-code-123"),
+            (Some(&registry), "/oauth/remote-mcp/callback"),
+            (Some(&registry), "/oauth/remote-mcp/callback?state=<script>alert(1)</script>"),
+            (None, "/oauth/remote-mcp/callback?code=secret-code-123&state=state-a-0123456789"),
+        ] {
+            assert_eq!(callback_answer(registry, asked), (400, refused.clone()), "{asked}");
         }
-        assert_eq!(callback_answer(None, "/oauth/remote-mcp/callback?state=state-a-0123456789").0, 400);
+        assert!(refused.contains("<title>Sign-in failed</title>") && refused.contains("history.replaceState(null,\"\",location.pathname)"), "{refused}");
+        assert!(!refused.contains("BroadcastChannel") && !refused.contains("window.close") && refused.matches("<script").count() == 1, "{refused}");
+        assert_eq!(callback_csp_for(400), policy(&refused), "its own script and style, and no other");
+        assert_ne!(callback_csp_for(400), callback_csp_for(200));
     }
 
     /// P1-1 / P2-5: a finish is bounded by its deadline, how it ended is told
@@ -3424,6 +3612,8 @@ pub(crate) mod tests {
         /// Between a lowering's turn over and its machines asked for what
         /// they hold.
         Lowered,
+        /// Between a program's renewed sign-in kept and its profile marked.
+        Renewed,
     }
 
     /// What happens there, past every lock: straight to the record or the
@@ -3434,6 +3624,8 @@ pub(crate) mod tests {
         /// The flow of this id called off.
         Stop(String),
         Do(Box<dyn FnOnce(&WayIn) + Send>),
+        /// Waited for there.
+        Wait(futures_util::future::BoxFuture<'static, ()>),
     }
 
     /// `what` happens at the next pass of `seam` with nothing of it yet.
@@ -3455,6 +3647,10 @@ pub(crate) mod tests {
                 }
                 Some(Meanwhile::Do(what)) => {
                     what(way);
+                    return;
+                }
+                Some(Meanwhile::Wait(what)) => {
+                    what.await;
                     return;
                 }
                 Some(Meanwhile::Stop(id)) => {

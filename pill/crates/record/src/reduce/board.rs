@@ -604,6 +604,12 @@ fn being_read(row: &Thread, n: usize, message: &QueuedMessage) -> bool {
     row.state == ThreadState::Running && n == 0 && row.running_since.is_none_or(|since| message.at <= since)
 }
 
+/// The wake of `stem` on `mark`'s run's doing (or on none's) that waits in
+/// `row`'s queue for a turn to take it, if one does.
+fn waiting_wake(row: &Thread, stem: &str, mark: Option<&RoutineId>) -> Option<usize> {
+    row.queued.iter().enumerate().position(|(n, m)| is_wake_of(&m.id, stem) && m.from_routine.as_ref() == mark && !being_read(row, n, m))
+}
+
 /// Puts a message in a thread's queue from the hub, unless a wake of this
 /// stem waits there already. True when one was added. Each wake queued has
 /// an id of its own (`<stem>:<ulid>`), never one a wake had before: the
@@ -613,7 +619,10 @@ fn being_read(row: &Thread, n: usize, message: &QueuedMessage) -> bool {
 ///
 /// A thread whose turn runs now is steered the wake instead, durably, unless
 /// `queue_only`: a watch steers a turn once, and what matches after waits
-/// for the next one as before (see [`fire_watch`]).
+/// for the next one as before (see [`fire_watch`]). Only into a turn of the
+/// same routine's run as the wake's doing, or of none as it is; else it
+/// waits for a turn of its own, one wake of the stem for each provenance
+/// (invariant 9).
 fn queue_wake(ctx: &mut Ctx, thread: &ThreadId, stem: &str, text: String, queue_only: bool) -> R<bool> {
     queue_hub_wake(ctx, thread, stem, text, queue_only, json!({ "board": true }))
 }
@@ -637,22 +646,20 @@ fn queue_hub_wake_as(ctx: &mut Ctx, thread: &ThreadId, stem: &str, id_stem: &str
     }
     // Never into a peer-asked turn (`run::steer_running` takes nothing
     // into it): queued for a turn of its own (AHM-S2 Review 2d P2-R2d-1).
-    if !queue_only && row.state == ThreadState::Running && row.turn.is_some() && !row.peer_turn {
+    // Nor into a turn of another provenance (invariant 9): a routine's post
+    // never taints a clean turn, nor another routine's.
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    if !queue_only && row.state == ThreadState::Running && row.turn.is_some() && !row.peer_turn && row.turn_routine == mark {
         let id = format!("{id_stem}:{}", ctx.ids.ulid(ctx.now));
         return crate::reduce::run::steer_running(ctx, &row, &id, &text, &Actor::Hub, extra);
     }
-    // One waiting at a time: a message the turn has not taken yet stands
-    // for every match since.
-    if let Some(at) = row.queued.iter().enumerate().position(|(n, m)| is_wake_of(&m.id, stem) && !being_read(&row, n, m)) {
-        // A match on a routine's run's doing makes the wake that stands for
-        // it that run's (invariant 9).
-        if row.queued[at].from_routine.is_none() {
-            if let Some(mark) = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())? {
-                row.queued[at].from_routine = Some(mark);
-                crate::reduce::run::put_queue_changed(ctx, &mut row)?;
-            }
-        }
-        // So does one that goes back to the hub's local key.
+    // One waiting at a time of each provenance: a message the turn has not
+    // taken yet stands for every match since on the same routine's run's
+    // doing, or on none's. A routine's match never makes a clean wake its
+    // run's, nor rides on one as nobody's: it waits as its own.
+    if let Some(at) = waiting_wake(&row, stem, mark.as_ref()) {
+        // One that goes back to the hub's local key makes the wake that
+        // stands for it so.
         if !row.queued[at].local_key && super::direct::by_local_key(ctx)? {
             row.queued[at].local_key = true;
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
@@ -660,7 +667,7 @@ fn queue_hub_wake_as(ctx: &mut Ctx, thread: &ThreadId, stem: &str, id_stem: &str
         return Ok(false);
     }
     let id = format!("{id_stem}:{}", ctx.ids.ulid(ctx.now));
-    let message = QueuedMessage { id, text, by: Actor::Hub, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: super::direct::by_local_key(ctx)?, attached: Some(false) };
+    let message = QueuedMessage { id, text, by: Actor::Hub, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: mark, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: super::direct::by_local_key(ctx)?, attached: Some(false) };
     row.queued.push(message.clone());
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;
     let mut detail = json!({ "message": message.id, "waiting": row.queued.len() });
@@ -1020,17 +1027,19 @@ pub(crate) fn mark_stale_wake(ctx: &Ctx, row: &mut Thread) -> R<()> {
     Ok(())
 }
 
-/// A watch matched: one pending wake per watch, however many matches.
+/// A watch matched: one pending wake per watch, however many matches, for
+/// each routine's run whose doing they are and for all that are nobody's.
 fn fire_watch(ctx: &mut Ctx, mut watch: BoardWatch, post: &BoardPost, what: WatchOn) -> R<()> {
     let stem = format!("{BOARD_WAKE}{}", watch.id);
     // A wake still waiting stands for this match too. One the running turn
     // is reading (`being_read`: the head of its queue, queued before the
     // turn began) does not, and a fresh one is queued behind it
-    // (`queue_wake` lets it in).
+    // (`queue_wake` lets it in). Nor does one of another provenance: a
+    // routine's match and a person's wait apart, each for its own turn
+    // (invariant 9).
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     let thread = ctx.get::<Thread>(watch.thread.as_str())?;
-    let waiting = thread.as_ref().is_some_and(|t| {
-        t.queued.iter().enumerate().any(|(n, m)| is_wake_of(&m.id, &stem) && !being_read(t, n, m)) && watch.pending.is_some()
-    });
+    let waiting = watch.pending.is_some() && thread.as_ref().is_some_and(|t| waiting_wake(t, &stem, mark.as_ref()).is_some());
     let said = match what {
         WatchOn::Post => "a new thread",
         WatchOn::Reply => "a reply",
@@ -1043,19 +1052,12 @@ fn fire_watch(ctx: &mut Ctx, mut watch: BoardWatch, post: &BoardPost, what: Watc
         watch.cursor = watch.cursor.max(post.seq);
         // The wake waiting says this match too, in place: the same message
         // (its id, so no node is handed it twice), no event of its own, and
-        // within the wake's cap. A match on a routine's run's doing makes it
-        // that run's, as `queue_hub_wake` does (invariant 9).
-        // Once the wake says `+ more matches`, its words are final and the
-        // thread's row is written again only to mark the wake a routine's.
+        // within the wake's cap. Once the wake says `+ more matches`, its
+        // words are final and the thread's row is written again only to
+        // mark the wake the local key's.
         if let Some(mut row) = thread {
-            if let Some(at) = row.queued.iter().enumerate().position(|(n, m)| is_wake_of(&m.id, &stem) && !being_read(&row, n, m)) {
+            if let Some(at) = waiting_wake(&row, &stem, mark.as_ref()) {
                 let mut changed = fold_match(&mut row.queued[at].text, post, said);
-                if row.queued[at].from_routine.is_none() {
-                    if let Some(mark) = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())? {
-                        row.queued[at].from_routine = Some(mark);
-                        changed = true;
-                    }
-                }
                 if !row.queued[at].local_key && super::direct::by_local_key(ctx)? {
                     row.queued[at].local_key = true;
                     changed = true;
@@ -1092,8 +1094,10 @@ fn fire_watch(ctx: &mut Ctx, mut watch: BoardWatch, post: &BoardPost, what: Watc
     text.push_str(&post_preview(post, room));
     // The turn running now, if the watch may steer it: once a turn, so a
     // burst never steers it again and again. A match in a turn it steered
-    // already waits for the next turn, queued, and later ones join it.
-    let turn = thread.as_ref().filter(|t| t.state == ThreadState::Running).and_then(|t| t.turn.clone());
+    // already waits for the next turn, queued, and later ones join it. So
+    // does one of another provenance than the turn's, which then may still
+    // be steered by one of its own.
+    let turn = thread.as_ref().filter(|t| t.state == ThreadState::Running && t.turn_routine == mark).and_then(|t| t.turn.clone());
     let steer = turn.as_ref().is_some_and(|turn| watch.steered.as_ref() != Some(turn));
     let wake = crate::hub::add_wake(ctx, None, WakeTarget::Thread { thread: watch.thread.clone() }, None, Some("board".into()))?;
     let mut fired = wake.clone();

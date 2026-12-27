@@ -2130,6 +2130,17 @@ impl SandboxLinks {
         self.store.put(b)
     }
 
+    /// [`SandboxLinks::put_binding_for_tests`], its link up and welcomed, so
+    /// the thread's turns are handed over it; whoever takes its frames is the
+    /// test's to put on it.
+    #[cfg(test)]
+    pub(crate) fn put_live_for_tests(&self, b: &Binding) {
+        self.store.put(b).unwrap();
+        self.outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
+        let live = Live { link: b.link.clone(), provider: b.provider.clone(), generation: 0, meant: Arc::new(AtomicBool::new(false)), version: String::new(), welcomed: true };
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(b.thread.clone(), live);
+    }
+
     /// A dropped link's redial of `thread`'s sandbox at `provider`, as
     /// [`SandboxLinks::ended`] makes it, its lock held: tests alone, to
     /// reach the redial's gate ([`SandboxLinks::remake`]) with the thread

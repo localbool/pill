@@ -47,12 +47,13 @@ pub fn ssh_keygen() -> PathBuf {
 }
 
 /// Where `program` runs from: itself when it names a path, else the first
-/// match on `path` (a `PATH` value).
+/// match in the absolute folders on `path` (a `PATH` value); an empty or
+/// relative one would be looked up from the folder this happens to run in.
 pub fn located(program: &Path, path: Option<&OsStr>, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     if program.components().count() > 1 {
         return Some(program.to_path_buf());
     }
-    std::env::split_paths(path?).map(|dir| dir.join(program)).find(|p| is_file(p))
+    std::env::split_paths(path?).filter(|dir| dir.is_absolute()).map(|dir| dir.join(program)).find(|p| is_file(p))
 }
 
 /// What to say when signing with `program` failed: on macOS, when it is
@@ -101,6 +102,15 @@ mod tests {
     #[test]
     fn elsewhere_it_is_ssh_keygen_on_path() {
         assert_eq!(resolve(None, false, only(&HOMEBREW)), PathBuf::from("ssh-keygen"));
+    }
+
+    #[test]
+    fn a_program_is_located_in_absolute_folders_alone() {
+        let good = std::env::temp_dir();
+        let relative = [PathBuf::new(), ".".into(), "bin".into(), "./bin".into()];
+        let located = |path: OsString| located(Path::new("ssh-keygen"), Some(&path), |_| true);
+        assert_eq!(located(std::env::join_paths(&relative).unwrap()), None);
+        assert_eq!(located(std::env::join_paths(relative.iter().chain([&good])).unwrap()), Some(good.join("ssh-keygen")));
     }
 
     #[test]

@@ -94,13 +94,15 @@ export function makeModel(): Model {
   const places = useRows("place", () => ({ kind: "place", order: [{ field: "name" }] }));
   const ws = useRows("workspace", () => ({ kind: "workspace" }));
   // Whether a Vault password is on, for what answers an ask and for Settings' Vault.
-  vaultLockFrom(() => ws()[0]);
+  onCleanup(vaultLockFrom(() => ws()[0]));
   // Whether the member may have the Terminal: the owner alone, as the hub holds it. Not until their row is read.
   const me = useRow("member", () => status()?.member ?? null);
-  terminalOwnerBy(() => {
-    const m = me();
-    return m?.role === "owner" && !m.revoked;
-  });
+  onCleanup(
+    terminalOwnerBy(() => {
+      const m = me();
+      return m?.role === "owner" && !m.revoked;
+    }),
+  );
   const seen = makeSeen();
   // Quick review in the ⌘K palette, from any screen: its count read from these asks as the palette draws.
   onCleanup(registerQuickReviewPaletteCommand({ asks, askThreads, projectOf }));

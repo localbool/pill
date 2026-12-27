@@ -143,17 +143,28 @@ impl HubProviderCredentials {
         })?;
         let key = token_key(GOOGLE_WORKSPACE_INTEGRATION, chosen.profile.as_deref());
         let tokens = match way.mcp.get() {
-            Some(mcp) => mcp.fresh_sign_in(&key, &google_workspace::SERVERS, GOOGLE_WORKSPACE_INTEGRATION, stale).await.map_err(|why| ProviderError::NotConnected(why.to_owned()))?,
+            Some(mcp) => mcp.fresh_sign_in(&key, &google_workspace::SERVERS, GOOGLE_WORKSPACE_INTEGRATION, stale).await.map_err(refusal)?,
             // No hub of MCP servers (a hub's tests): what is kept, as it is.
             None => {
                 let (tokens, _) = store.load(&key).ok_or_else(not_connected)?;
-                if stale.is_some_and(|used| used == tokens.access_token) || !google_workspace::SERVERS.iter().all(|url| tokens.signed_in_for(url)) {
+                if stale.is_some_and(|used| used == tokens.access_token) || !google_workspace::SERVERS.iter().all(|url| tokens.signed_in_on_origin(url)) {
                     return Err(not_connected());
                 }
                 tokens
             }
         };
         Ok(token_of(&tokens, chosen.tier, chosen.profile))
+    }
+}
+
+/// Why a sign-in was not had ([`crate::mcp_proxy::McpHub::fresh_sign_in`]),
+/// as a provider's failure: Google away for now is never said to be an
+/// account not connected, which signing in again would not mend.
+fn refusal(why: &'static str) -> ProviderError {
+    if why == crate::mcp_proxy::REMOTE_AWAY {
+        ProviderError::Unavailable(why.to_owned())
+    } else {
+        ProviderError::NotConnected(why.to_owned())
     }
 }
 

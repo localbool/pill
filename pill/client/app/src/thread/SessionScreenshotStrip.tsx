@@ -14,7 +14,7 @@ import { PANEL_WIDTH } from "./lineage";
 import { searchMode } from "./sidePanel";
 import { STRIP_MOST, clockOf, frameNo, isDevice, kindName, stepSelection } from "./liveSession";
 import type { SessionRow } from "./liveSession";
-import { hydrateFrames, useFramesOnWake, useSessionFrames } from "./LiveSessionPreview";
+import { hydrateFrames, useFramesOnWake, useSessionFrames } from "./sessionStore";
 import { paneOwnsKey } from "./paneScope";
 import "./session-strip.css";
 

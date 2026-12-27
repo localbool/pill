@@ -21,7 +21,7 @@ function walk(dir, out = []) {
 
 test("U4-F + U1-B1: Go to file is mounted once, beside the search palette", () => {
   const app = code(read("App.tsx"));
-  assert.match(app, /import \{ GoTo \} from "\.\/files\/GoTo";/);
+  assert.match(app, /const GoTo = host\(\(\) => import\("\.\/files\/GoTo"\), "GoTo"\);/);
   assert.match(app, /<Search \/>\s*<GoTo \/>/);
   assert.equal(app.match(/<GoTo \/>/g)?.length, 1);
 });
@@ -33,11 +33,12 @@ test("U6-T: main.tsx no longer loads the emptied hive-activity sheet", () => {
 test("U1-B1 + U5-C: Settings mounts U5-C's areas in its slots, and a legacy item opens at its address", () => {
   const s = code(read("settings/Settings.tsx"));
   assert.match(s, /import \{ placesArea \} from "\.\/Places";/);
-  assert.match(s, /import \{ integrationsArea, legacyItem \} from "\.\/Integrations";/);
+  assert.match(s, /import \{ integrationsArea \} from "\.\/Integrations";/);
   assert.match(s, /import \{ skillsArea \} from "\.\/Skills";/);
   assert.doesNotMatch(s, /McpServers|mcpArea/, "MCP servers live in Integrations: no area of their own");
   assert.match(s, /import \{ updatesArea \} from "\.\/Updates";/);
-  const open = s.slice(s.indexOf("export function openSystem("), s.indexOf("onDictationSetup("));
+  const st = code(read("settings/state.ts"));
+  const open = st.slice(st.indexOf("export function openSystem("));
   assert.match(open, /const item = legacyItem\(account\);\s*if \(item\) return go\(settingsAt\("integrations", \.\.\.item\.slice\(1\)\)\);/);
   // The price of one model: its editor opens on it (Usage's "Set prices").
   const h = code(read("settings/Harnesses.tsx"));

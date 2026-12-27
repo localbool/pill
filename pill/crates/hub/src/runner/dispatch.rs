@@ -3671,6 +3671,7 @@ impl Runner {
                 // In its node's Isolated VM: held there to the turn's end,
                 // whatever its target becomes meanwhile.
                 in_vm: isolated.is_some(),
+                node_begun: false,
             });
             let at = if in_sandbox {
                 match &sandbox_provider {
@@ -3715,10 +3716,13 @@ impl Runner {
             }
             if let Err(Rejected::Invalid { reason }) = started {
                 if let Some(why) = placement_refusal(&reason) {
-                    self.refuse_placing(thread, &message.id, why).await;
+                    if why != pill_record::MOVED_OFF_SANDBOX || !Box::pin(self.place_moved_off(thread, &message.id, why)).await {
+                        self.refuse_placing(thread, &message.id, why).await;
+                    }
                     return None;
                 }
             }
+            self.moved_off_retried.remove(thread);
             self.chunked.preps.hop(thread, Hop::Placed);
             // Why it woke, so usage measures what each kind of wake costs
             // (Token Efficiency Fix 1 and 5.1b): its first message decides
@@ -3990,7 +3994,13 @@ impl Runner {
         // A fresh start in place of a pending rotation is told the
         // rotation's handoff note in its context, never dropped (RB-4); a
         // version's fork, which goes back before the note, takes it untold.
-        let subsumed = (starts_fresh && speaks.session_rotation)
+        // Never one that takes up a slot still draining: its live session
+        // goes on, nothing fresh, so the rotation stays pending, its note
+        // untold (known below, once the handoff is compiled, or as this very
+        // frame was sent before: [`crate::session_rotation::FreshSent::reclaimed`]).
+        let mut reclaimed = starts_fresh && kept.as_ref().is_some_and(|sent| sent.reclaimed);
+        let mut taken_up: Option<LiveSlot> = None;
+        let mut subsumed = (starts_fresh && !reclaimed && speaks.session_rotation)
             .then(|| crate::session_rotation::subsumed_for(&row, &frame, &message.by, kept.as_ref(), first_sent, fork_version.is_none()));
         // A thread that owes its harness session a purge for an
         // integration's retention policy (its node could not purge it, or
@@ -4248,25 +4258,6 @@ impl Runner {
         // (HM-10): told once, in the message's context, never the opening.
         let duplicate = self.active_duplicate_block(&row, &message, follow_on).await;
         let context = join_context(context.as_deref(), duplicate);
-        // Who wrote the words, last of all, right above them: past the pulse
-        // and anything else the turn is told, so the agent always reads who
-        // the exact words that follow are from, and whose they are when
-        // several's were folded into it ([`Runner::again_steered`]).
-        // The handoff note of a rotation this fresh start takes the place
-        // of (RB-4): above who wrote the words, which stay last.
-        let context = join_context(context.as_deref(), subsumed.as_ref().and_then(|subsumed| subsumed.note.clone()));
-        // A sandbox made fresh in place of one the thread lost: told, once
-        // and in the message's context (the opening stays as cached), of
-        // the unpublished commits that one's checkpoint kept on the hub
-        // and how to fetch them. Nothing for any other turn.
-        let backup = if sandbox_carryover && !reads_only && !crate::sandbox_links::opts_of(&row).contact {
-            self.sandbox_links.as_ref().and_then(|links| row.project.as_ref().and_then(|project| links.replacement_checkpoint_note(thread, project)))
-        } else {
-            None
-        };
-        let context = join_context(context.as_deref(), backup);
-        let sender = sender_message_context(&message.by, thread, &message.text, message.via.as_deref(), self.noted(thread, &message.id), &names);
-        let context = join_context(context.as_deref(), sender);
         let words = Box::pin(self.words_handed(thread, &message)).await;
         // Said apart from the context: the node puts it before the context
         // and words only once it has rotated the session.
@@ -4433,7 +4424,11 @@ impl Runner {
                     let covered = if view_now.ended_seq > 0 && !view_now.turn_open { view_now.ended_seq.min(last) } else { last };
                     let resume = self.nh3_fill(&mut compiled.payload, &row, speaks.draining_slots, covered, view_now.context_used, shrinks);
                     if let Some(version) = resume {
-                        compiled.payload.delta = Box::pin(self.delta_resume(thread, &node, &compiled.payload.to_slot, version, last, &row.versions, &handoff_caps)).await;
+                        let resumed = Box::pin(self.delta_resume(thread, &node, &compiled.payload.to_slot, version, last, &row.versions, &handoff_caps, row.rotation.is_pending())).await;
+                        if let Some((_, Some(live))) = &resumed {
+                            (reclaimed, subsumed, taken_up) = (true, None, Some(*live));
+                        }
+                        compiled.payload.delta = resumed.map(|(delta, _)| delta);
                     }
                     nh3_told(thread, &compiled, shrinks, handoff_caps.context_window);
                     // A fresh session in the same harness (Tier 0) is owed its
@@ -4460,6 +4455,25 @@ impl Runner {
         } else {
             None
         };
+        // Who wrote the words, last of all, right above them: past the pulse
+        // and anything else the turn is told, so the agent always reads who
+        // the exact words that follow are from, and whose they are when
+        // several's were folded into it ([`Runner::again_steered`]).
+        // The handoff note of a rotation this fresh start takes the place
+        // of (RB-4): above who wrote the words, which stay last.
+        let context = join_context(context.as_deref(), subsumed.as_ref().and_then(|subsumed| subsumed.note.clone()));
+        // A sandbox made fresh in place of one the thread lost: told, once
+        // and in the message's context (the opening stays as cached), of
+        // the unpublished commits that one's checkpoint kept on the hub
+        // and how to fetch them. Nothing for any other turn.
+        let backup = if sandbox_carryover && !reads_only && !crate::sandbox_links::opts_of(&row).contact {
+            self.sandbox_links.as_ref().and_then(|links| row.project.as_ref().and_then(|project| links.replacement_checkpoint_note(thread, project)))
+        } else {
+            None
+        };
+        let context = join_context(context.as_deref(), backup);
+        let sender = sender_message_context(&message.by, thread, &message.text, message.via.as_deref(), self.noted(thread, &message.id), &names);
+        let context = join_context(context.as_deref(), sender);
         // What the hub noted the thread ran on, put back should its sign-in
         // be refused below: a turn that never went anywhere moved nothing.
         let noted_before = (self.transcripts.runs_on_harness(thread), self.transcripts.runs_on_model(thread));
@@ -4656,6 +4670,7 @@ impl Runner {
                 brief: brief.clone().unwrap_or_default(),
                 kind: rotated.kind,
                 subsumed: false,
+                reclaimed: false,
                 stamp: rotated.stamp,
             }),
             (None, Some(subsumed)) => Some(crate::session_rotation::FreshSent {
@@ -4664,7 +4679,20 @@ impl Runner {
                 brief: subsumed.note.clone().unwrap_or_default(),
                 kind: pill_proto::RotationKind::Rotated,
                 subsumed: true,
+                reclaimed: false,
                 stamp: subsumed.stamp,
+            }),
+            // A slot still draining taken up again: no fresh session, so its
+            // node's answer starts none. Kept, so the frame sent again (its
+            // slot no longer draining as the hub knows it) says none either.
+            (None, None) if reclaimed && speaks.session_rotation => Some(crate::session_rotation::FreshSent {
+                frame: frame.clone(),
+                generation: row.rotation.session_generation,
+                brief: String::new(),
+                kind: pill_proto::RotationKind::Rotated,
+                subsumed: false,
+                reclaimed: true,
+                stamp: Some(0),
             }),
             // A purge's fresh session, told no brief, kept as telling none
             // of any rotation (`Some(0)`, N-b): once its node says it
@@ -4677,6 +4705,7 @@ impl Runner {
                 brief: String::new(),
                 kind: pill_proto::RotationKind::Cleared,
                 subsumed: false,
+                reclaimed: false,
                 stamp: Some(0),
             }),
             (None, None) => None,
@@ -4686,16 +4715,26 @@ impl Runner {
         let input = if speaks.native_pdf { input } else { input.without_pdf() };
         // What this thread's harness session already holds natively: nothing
         // where this turn starts it afresh (a fresh start, a rotation, a
-        // purge), else what its turns sent since (MM-2 P2-4).
-        if starts_fresh || rotated.is_some() || purge_owed {
+        // purge), else what its turns sent since (MM-2 P2-4). One taken up
+        // again live holds what it did, which is not known: what was sent
+        // since it was left stands for it.
+        let fresh_session = (starts_fresh && !reclaimed) || rotated.is_some() || purge_owed;
+        if fresh_session {
             self.inline_spent.remove(thread);
         }
-        let mut spent = self.inline_spent.get(thread).copied().unwrap_or_default().next_turn();
+        // Counted by this turn's frame: one made again (its line replaced
+        // before its node took it) takes the place of what it counted before.
+        let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
+        let held = self.inline_spent.entry(thread.clone()).or_default();
+        let kept = self.kept.get(thread);
+        held.next_turn(&frame_id, |steer| kept.is_some_and(|kept| kept.iter().any(|kept| kept.sent && crate::orders::frame_id(&kept.order) == steer)));
+        let beside = held.beside(&frame_id);
+        let mut spent = beside;
         // In a block of its own: a frame this large kept in scope across the
         // awaits below would sit in `dispatch`'s future (`future_sizes`).
         {
         let mut start = StartTurn {
-            id: turn_frame_id(thread, turn_key.as_deref(), &message.id),
+            id: frame_id.clone(),
             thread: thread.clone(),
             message: {
                 // Each attachment routed by what this turn's model
@@ -4705,7 +4744,7 @@ impl Runner {
                 // the background since it was kept is read now.
                 let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                 let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
-                self.inline_spent.insert(thread.clone(), spent);
+                self.inline_spent.entry(thread.clone()).or_default().sent(&frame_id, beside, spent, &staged);
                 // The node it goes to may copy them onto its machine.
                 self.staged_grants.grant(&node, thread, staged.iter().map(|file| file.id.clone()));
                 // The words as the queue held them, a carry-on's with its
@@ -4779,10 +4818,10 @@ impl Runner {
         // to say again, if it comes (Review 2 P2-9).
         self.drain_cap_refused.remove(thread);
         self.host_sent.insert(thread.clone(), (message.id.clone(), host.clone()));
-        match start.isolated.is_some() {
-            true => self.sent_to_vm.insert(thread.clone(), node.clone()),
-            false => self.sent_to_vm.remove(thread),
-        };
+        // On disk before the frame goes, as a rotation's is (below): a hub
+        // that restarts still knows a turn that VM's harness begins by itself
+        // for one in the VM.
+        self.note_sent_to_vm(thread, start.isolated.is_some().then_some(&node));
         // What the frame tells of a rotation is on disk before the frame
         // goes: a hub that restarts, or lets go of what it handed, says it
         // again for that very frame (P2-1).
@@ -4793,8 +4832,13 @@ impl Runner {
         self.chunked.preps.hop(thread, Hop::Sent);
         // Sent in a fresh session: the context the old one had in use is
         // no longer the thread's (#52276).
-        if starts_fresh || rotated.is_some() || purge_owed {
+        if fresh_session {
             self.clear_cached_context(thread);
+        } else if let Some(live) = taken_up {
+            // Or in one taken up again: the context in use is that one's, as
+            // it was left, of its own model's window, not the one's the
+            // thread comes from.
+            self.transcripts.set(thread, Meta::Context { used: live.used, limit: Some(handoff_caps.context_window).filter(|window| *window > 0) });
         }
         }
         // Noted as started only once the node says it rotated
@@ -5160,13 +5204,13 @@ impl Runner {
     /// and the thread was moved to the machine since. Told that machine, so
     /// its turn is never taken to run in the sandbox it left. And save one
     /// not placed itself yet that began in that machine's Isolated VM, where
-    /// the hub last sent it a turn (`sent_to_vm`): told so, or a thread set
+    /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
         let on_sandbox = self.outbox.is_sandbox_link(&link);
         let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
-        let in_vm = self.sent_to_vm.get(thread) == Some(&link);
+        let in_vm = self.sent_to_vm_of(thread, &link);
         if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
             return Ok(());
         }
@@ -5192,6 +5236,7 @@ impl Runner {
             sandbox_provider: provider,
             sandbox_workspace,
             in_vm,
+            node_begun: true,
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
@@ -5447,6 +5492,45 @@ impl Runner {
         self.fail_turn(thread, message, why).await;
     }
 
+    /// A turn placed in a cloud sandbox its thread was moved off meanwhile
+    /// ([`pill_record::MOVED_OFF_SANDBOX`]), nothing of it sent: it ends
+    /// Interrupted, with no notice and its message not refused
+    /// ([`Refusal::Quiet`]), so the thread asks for a turn again as that end
+    /// is heard and is let in where it runs now. Once for a message: `false`,
+    /// with nothing done, where that was tried for it already, and for a held
+    /// turn's run again, whose message has left the queue and has tries of its
+    /// own. The caller then refuses it, so none is placed again without end.
+    pub(super) async fn place_moved_off(&mut self, thread: &ThreadId, message: &str, why: &str) -> bool {
+        let held = self.in_flight.get(thread).is_some_and(|flight| flight.held && message.starts_with(AGAIN));
+        if held || self.moved_off_retried.get(thread).is_some_and(|tried| tried == message) {
+            return false;
+        }
+        self.moved_off_retried.insert(thread.clone(), message.to_owned());
+        self.no_longer_waits(thread);
+        self.sandbox_said.remove(thread);
+        self.lease_wait_said.remove(thread);
+        self.openings.remove(message);
+        self.fail_turn_as(thread, message, why, Refusal::Quiet).await;
+        true
+    }
+
+    /// Notes the node whose Isolated VM `thread`'s turn is sent to, or that
+    /// it is sent to none ([`ThreadView::sent_to_vm`]); written only as it
+    /// changes.
+    fn note_sent_to_vm(&self, thread: &ThreadId, node: Option<&NodeId>) {
+        let known = self.transcripts.view(thread).and_then(|view| view.sent_to_vm);
+        if known.as_deref() != node {
+            self.transcripts.set(thread, Meta::SentToVm(node.cloned()));
+        }
+    }
+
+    /// Whether the hub last sent `thread` a turn in `node`'s Isolated VM
+    /// ([`ThreadView::sent_to_vm`]), so one that node begins by itself runs
+    /// there too.
+    pub(super) fn sent_to_vm_of(&self, thread: &ThreadId, node: &NodeId) -> bool {
+        self.transcripts.view(thread).and_then(|view| view.sent_to_vm).as_deref() == Some(node)
+    }
+
     /// Says a handoff's `entry` into `thread`'s transcript under `key`, on
     /// `node`, behind everything handed to it before: only a node that takes
     /// the hub's handoffs is ever sent one (it says `thread_entry` too), as
@@ -5690,14 +5774,20 @@ impl Runner {
     /// many turns or tokens or too long since, past its window, or a resume
     /// of it its harness already refused), the handoff then carrying the
     /// whole conversation alone.
+    ///
+    /// With it, the session it takes up again where that slot still drains
+    /// ([`LiveSlot`]). With a rotation pending (`rotates`) only such a one is:
+    /// what it runs in the background is never cut off for a rotation, which
+    /// waits. Any other was left before the fresh session asked for since, so
+    /// it is not resumed: the thread starts afresh, as asked.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn delta_resume(&self, thread: &ThreadId, node: &NodeId, to_slot: &str, version: u32, last: u64, versions: &[pill_proto::ThreadVersion], caps: &crate::handoff::TargetCaps) -> Option<pill_proto::wire::DeltaResume> {
+    pub(super) async fn delta_resume(&self, thread: &ThreadId, node: &NodeId, to_slot: &str, version: u32, last: u64, versions: &[pill_proto::ThreadVersion], caps: &crate::handoff::TargetCaps, rotates: bool) -> Option<(pill_proto::wire::DeltaResume, Option<LiveSlot>)> {
         let left = self.left_slots.get(thread)?.get(to_slot)?.clone();
         // A slot still draining there is taken up again live, never started
         // beside itself: what came since is all it is told, however long the
         // detour, on the same node and version.
         let live = self.tokens.slot_is_draining(thread, to_slot);
-        if !live && self.resume_refused.contains(&(thread.clone(), to_slot.to_owned())) {
+        if !live && (rotates || self.resume_refused.contains(&(thread.clone(), to_slot.to_owned()))) {
             return None;
         }
         let (transcripts, id, versions_owned, from) = (self.transcripts.clone(), thread.clone(), versions.to_vec(), left.through_seq);
@@ -5720,7 +5810,7 @@ impl Runner {
             eprintln!("pill-hub: thread {thread}'s slot {to_slot} is not resumed natively ({why}): it is given the whole conversation");
             return None;
         }
-        Some(pill_proto::wire::DeltaResume {
+        let resume = pill_proto::wire::DeltaResume {
             from_seq: left.through_seq,
             expected_version: version,
             expected_fingerprint: String::new(),
@@ -5729,7 +5819,8 @@ impl Runner {
             budget_tokens: budget,
             text: delta.text,
             drift: delta.drift,
-        })
+        };
+        Some((resume, live.then_some(LiveSlot { used: left.used_tokens })))
     }
 
     /// A turn of `thread` ended `how`: the handoff sent with it settles
@@ -6122,6 +6213,7 @@ impl Runner {
         self.pending_lost_drains.remove(thread);
         self.drain_cap_refused.remove(thread);
         self.host_sent.remove(thread);
+        self.moved_off_retried.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
@@ -6230,7 +6322,8 @@ impl Runner {
         self.pending_lost_drains.remove(thread);
         self.drain_cap_refused.remove(thread);
         self.host_sent.remove(thread);
-        self.sent_to_vm.remove(thread);
+        self.note_sent_to_vm(thread, None);
+        self.moved_off_retried.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
@@ -6685,6 +6778,12 @@ impl Runner {
             if let Some(turn) = turn {
                 let started_seq = self.transcripts.view(&thread).map(|view| view.started_seq).unwrap_or_default();
                 self.later(STOP_SETTLE, Msg::StopCheck { thread: thread.clone(), turn, started_seq });
+            }
+        }
+        // The files it brought are the session's now, or never came into it.
+        if kind == "turn" || kind == "steer" {
+            if let Some(held) = self.inline_spent.get_mut(&thread) {
+                held.answered(&applied.id, applied.ok);
             }
         }
         // A steer or a stop the node answered, either way, is done with.
@@ -7696,6 +7795,13 @@ pub(super) fn model_options_of(window: Option<pill_proto::ContextWindow>) -> ser
         options.insert("contextWindow".into(), serde_json::json!(pill_proto::ContextWindow::Cap200k.as_str()));
     }
     options
+}
+
+/// The session of a slot still draining that a turn takes up again live
+/// ([`Runner::delta_resume`]): the context it had in use as it was left.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LiveSlot {
+    used: Option<u64>,
 }
 
 /// What a compaction turn is sent with, read as its message's turn would

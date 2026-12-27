@@ -34,10 +34,15 @@ impl Drop for Dir {
     }
 }
 
+/// No upkeep left running behind a command: it would pack a repository's
+/// loose objects and remove their folders while a test reads them.
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 /// Runs git as a person would, its output's first line.
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
+        .args(NO_UPKEEP)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -59,10 +64,17 @@ fn commit_file(repo: &Path, name: &str, body: &str, message: &str) -> String {
     sh(repo, &["rev-parse", "HEAD"])
 }
 
+/// A bare repository at `at` to push to. Its own config says it does no
+/// upkeep after a push: git hands the other side none of a push's `-c`.
+fn init_bare(at: &Path) {
+    sh(at.parent().unwrap(), &["init", "-q", "--bare", "-b", "main", at.to_str().unwrap()]);
+    sh(at, &["config", "receive.autogc", "false"]);
+}
+
 /// A bare `origin` with `main` at B0, and a working clone to advance it.
 fn origin(tmp: &Dir) -> (PathBuf, PathBuf, String) {
     let bare = tmp.at("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.at("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -1166,7 +1178,8 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_b
     sh(&tmp.0, &["clone", "-q", "--single-branch", &file_url(&bare), full.to_str().unwrap()]);
     assert!(!sh_ok(&full, &["cat-file", "-e", &format!("{p}^{{commit}}")]));
     let why = fetch_within(&git, &tmp, &cache, &bare, &full, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap_err();
-    assert!(why.contains("could not be fetched"), "{why}");
+    // (All git says, the bundle it was given named and all.)
+    assert!(why.contains("could not be fetched") && why.contains("did not send all necessary objects") && !why.contains("a place that is not"), "{why}");
     assert_eq!(sh(&full, &["rev-parse", "--is-shallow-repository"]), "false");
     assert!(!full.join(".git/shallow").exists());
     assert!(!sh_ok(&full, &["rev-parse", "--verify", "--quiet", "refs/pill/handoffs/feat/h"]));
@@ -1205,7 +1218,7 @@ fn a_hidden_parent_fetch_never_fetches_a_submodule_by(fetch_within: Fetch) {
     let git = Git::default();
     let (bare, dev, _b0) = origin(&tmp);
     let sub_bare = tmp.at("sub.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", sub_bare.to_str().unwrap()]);
+    init_bare(&sub_bare);
     let sub_dev = tmp.at("sub-dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&sub_bare), sub_dev.to_str().unwrap()]);
     sh(&sub_dev, &["checkout", "-q", "-b", "main"]);
@@ -2619,7 +2632,7 @@ fn a_detached_origin_head_refuses_what_needs_the_default_and_a_deleted_branch_is
     // An empty repository (no HEAD commit) is no error, whether or not
     // its unborn HEAD is advertised.
     let empty = tmp.at("empty.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", empty.to_str().unwrap()]);
+    init_bare(&empty);
     assert!(git.remote_default_branch(&tmp.at("empty-cache.git"), &local(&empty)).is_ok());
 }
 
@@ -3103,7 +3116,9 @@ fn commit_at(repo: &Path, name: &str, body: &str, message: &str, when: i64) -> S
     sh(repo, &["add", "--", name]);
     let date = format!("@{when} +0000");
     let out = Command::new("git")
-        .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", message])
+        .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false"])
+        .args(NO_UPKEEP)
+        .args(["commit", "-q", "-m", message])
         .current_dir(repo)
         .env("GIT_AUTHOR_DATE", &date)
         .env("GIT_COMMITTER_DATE", &date)
@@ -3414,7 +3429,7 @@ fn a_midx_bitmap_checkouts_export_needs_nothing_below_its_base() {
 /// Returns origin, its working clone, M and B3.
 fn merged_origin(tmp: &Dir) -> (PathBuf, PathBuf, String, String) {
     let bare = tmp.at("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.at("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -3668,7 +3683,7 @@ fn commit_bytes(repo: &Path, name: &str, body: &[u8], message: &str) -> String {
 /// A bare `origin` and its working clone on `main`, with no commit yet.
 fn bare_origin(tmp: &Dir) -> (PathBuf, PathBuf) {
     let bare = tmp.at("origin.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    init_bare(&bare);
     let dev = tmp.at("dev");
     sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
     sh(&dev, &["checkout", "-q", "-b", "main"]);
@@ -4552,6 +4567,7 @@ fn an_export_that_skips_the_working_tree_never_asks_its_status() {
     let (bin, ran) = (tmp.at("git"), tmp.at("ran"));
     std::fs::write(&bin, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", ran.display())).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    settle(&bin);
     let git = Git::new(&bin);
     for skip_dirty in [true, false] {
         let _ = std::fs::remove_file(&ran);
@@ -4685,7 +4701,7 @@ fn a_history_origin_replaced_never_goes_up_again_from_a_warm_cache() {
 
     // An empty origin has no default branch: its first push is any root.
     let empty = tmp.at("empty.git");
-    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", empty.to_str().unwrap()]);
+    init_bare(&empty);
     let (remote, cache) = (local(&empty), tmp.at("hub/empty.git"));
     let (default, there) = git.remote_branch_state(&cache, &remote, "main").unwrap();
     assert_eq!((&default, &there), (&None, &None));
@@ -5248,6 +5264,37 @@ fn what_origin_dropped_is_kept_in_the_cache_for_a_while_then_let_go() {
     assert!(pinned(&cache).is_empty(), "past its time");
     sh(&cache, &["gc", "-q", "--prune=now"]);
     assert!(!git.has_commit(&cache, &secret), "what was purged is not kept for good");
+}
+
+/// Taking a handoff into the hub's cache starts no clean-up of git's own,
+/// which would go on removing what the checks after it read; a sync's own
+/// clean-up is still done.
+#[test]
+fn taking_a_handoff_in_starts_no_clean_up_of_the_cache() {
+    let tmp = Dir::new("no-upkeep");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    git.ensure_cache(&cache).unwrap();
+    // Each fetch a pack of its own, two of them one too many, and any
+    // clean-up waited for. (The second no smaller than the first, or git's
+    // newer upkeep, which joins packs by size, leaves them be.)
+    for (name, value) in [("fetch.unpackLimit", "1"), ("gc.autoPackLimit", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")] {
+        sh(&cache, &["config", name, value]);
+    }
+    let packs = || std::fs::read_dir(cache.join("objects/pack")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "pack")).count();
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(packs(), 1);
+    sh(&dev, &["checkout", "-q", "-b", "feat/x"]);
+    let work = ["1", "2", "3"].map(|n| commit_file(&dev, "work.txt", &format!("{n}\n"), n));
+    let tip = &work[2];
+    let (info, bundle) = bundled(&git, &tmp, &dev, &b0);
+    git.import_bundle(&cache, &bundle, &info.branch, "refs/pill/handoffs/x", tip).unwrap();
+    assert_eq!(packs(), 2, "left as it was taken in");
+    git.sync_cache(&cache, &remote).unwrap();
+    assert_eq!(packs(), 1, "cleaned up in that sync");
+    assert!(git.has_commit(&cache, tip));
 }
 
 /// The cache keeps what origin dropped by whichever of its refs is the last

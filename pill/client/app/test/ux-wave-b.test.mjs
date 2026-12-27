@@ -63,7 +63,7 @@ test("UX-06: the Inbox's groups lie flat: no legacy .sec panel; snoozed and sett
 });
 
 test("UX-06: Home's Getting started lies flat, its rows' words on the heading's edge", () => {
-  const gs = source("home/GettingStarted.tsx");
+  const gs = source("home/GettingStartedCard.tsx");
   assert.doesNotMatch(gs, /class="sec gs"/);
   assert.match(gs, /<section class=\{props\.compact \? "gs gs-phn" : "gs"\}/);
   assert.doesNotMatch(gs, /style=\{\{ "margin-left": "auto" \}\}/, "the heading row spaces its link itself");

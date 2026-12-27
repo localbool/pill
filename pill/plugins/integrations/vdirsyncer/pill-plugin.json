@@ -29,7 +29,7 @@
     "meetings",
     "sync"
   ],
-  "setup_url": "https://vdirsyncer.pimutils.org/en/stable/tutorial.html",
+  "setup_note": "Connect one account at a time and add others later. Pill sets up the sync for you.",
   "category": "everyday_personal",
   "tier": "open_source_cli",
   "license": "BSD-3-Clause",
@@ -123,6 +123,15 @@
           "caldav_url": "https://caldav.icloud.com",
           "carddav_url": "https://contacts.icloud.com"
         },
+        "import_from": [
+          {
+            "integration_id": "dev.pill.emails",
+            "provider_id": "icloud",
+            "fields": { "email": "email" },
+            "secrets": { "password": "password" },
+            "scope_mismatch_hint": "Apple refused Email's address or password here. Use the email you sign in to your Apple Account with, and a new app-specific password."
+          }
+        ],
         "test_args": ["--version"]
       },
       {
@@ -139,9 +148,9 @@
             "label": "OAuth client ID",
             "pattern": "[0-9]+(-[A-Za-z0-9_-]+)?\\.apps\\.googleusercontent\\.com",
             "code": true,
-            "create_url": "https://console.cloud.google.com/apis/credentials",
-            "create_label": "Create an OAuth client",
-            "create_note": "Turn on the CalDAV and CardDAV APIs, then create a Desktop app client. Publish the app, or Google signs you out after 7 days. A browser opens twice on the machine this runs on: approve Calendar, then Contacts.",
+            "create_url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop",
+            "create_label": "Make a Desktop OAuth client",
+            "create_note": "Google makes the client. Copy its ID and secret. Already made one for Google Workspace or Email? Use the same one.",
             "placeholder": "1234567890-abc123.apps.googleusercontent.com"
           }
         ],
@@ -150,7 +159,37 @@
             "name": "client_secret",
             "env": "VDIRSYNCER_GOOGLE_CLIENT_SECRET",
             "label": "OAuth client secret",
-            "create_url": "https://console.cloud.google.com/apis/credentials"
+            "create_url": "https://console.cloud.google.com/auth/overview/personal?clientType=desktop",
+            "placeholder": "GOCSPX-..."
+          }
+        ],
+        "setup_steps": [
+          {
+            "text": "Pick your Google account and a project, then make a Desktop OAuth client. Have one from Google Workspace or Email? Use it."
+          },
+          {
+            "text": "Turn on the CalDAV API in the same project.",
+            "url": "https://console.cloud.google.com/apis/library/caldav.googleapis.com"
+          },
+          {
+            "text": "Turn on the Google Contacts CardDAV API in the same project.",
+            "url": "https://console.cloud.google.com/apis/library/carddav.googleapis.com"
+          },
+          { "text": "Paste the client ID and secret below, then continue in the browser on the machine it runs on. Approve Calendar, then Contacts, with the same Google account." }
+        ],
+        "import_from": [
+          {
+            "integration_id": "dev.pill.google-workspace",
+            "fields": { "client_id": "client_id" },
+            "secrets": { "client_secret": "client_secret" },
+            "scope_mismatch_hint": "Approve Calendar, then Contacts, with the Google account that made this client."
+          },
+          {
+            "integration_id": "dev.pill.emails",
+            "provider_id": "google_oauth",
+            "fields": { "client_id": "client_id" },
+            "secrets": { "client_secret": "client_secret" },
+            "scope_mismatch_hint": "Approve Calendar, then Contacts, with the Google account that made this client."
           }
         ],
         "oauth": {
@@ -194,6 +233,15 @@
           "caldav_url": "https://caldav.fastmail.com",
           "carddav_url": "https://carddav.fastmail.com"
         },
+        "import_from": [
+          {
+            "integration_id": "dev.pill.emails",
+            "provider_id": "fastmail",
+            "fields": { "email": "email" },
+            "secrets": { "password": "password" },
+            "scope_mismatch_hint": "Fastmail refused Email's app password here: it may allow mail alone. Make a new one with access to Calendars and Contacts."
+          }
+        ],
         "test_args": ["--version"]
       },
       {

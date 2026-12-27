@@ -11,8 +11,10 @@ a.btn.acx-go,a.btn.acx-go:is(:link, :visited, :hover, :focus, :focus-visible, :a
 
 /* The provider's page, then the address it lands on: one line, the button and the field the same height. */
 .acx .acx-open{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0}
-.acx .acx-open>.fld{flex:1 1 auto;min-width:0;height:32px;max-width:none}
-.acx .acx-open>.fld input{height:100%}
+.acx .acx-open>.fld{display:flex;align-items:center;flex:1 1 auto;min-width:0;height:32px;max-width:none}
+/* Its field fills the pill by its own rule, never a board's (`@scope (.bd)`), which WebKitGTK misses: it stood at a
+   browser's 20 letters there, its placeholder cut. */
+.acx .acx-open>.fld input{flex:1 1 0%;min-width:0;width:100%;height:100%;padding:0;border:0;outline:0;background:transparent;color:var(--u-text,var(--text));-webkit-appearance:none;appearance:none}
 :is(.phn, .phw) .acx :is(a, button).btn.acx-go{height:44px}
 :is(.phn, .phw) .acx .acx-open{flex-wrap:wrap}
 :is(.phn, .phw) .acx .acx-open>.btn.acx-go{flex:1 1 100%}
@@ -398,12 +400,24 @@ html[data-u-at="phone"] .u-set-bar {
   max-width: none;
 }
 .u-set-models :is(.stf, .acx-models) .fld {
+  display: flex;
+  align-items: center;
   height: var(--u-tap);
   gap: 8px;
 }
 .u-set-models :is(.stf, .acx-models) .fld input {
+  flex: 1 1 0%;
+  min-width: 0;
+  width: 100%;
   height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--u-text, var(--text));
   font: var(--u-t-ui);
+  -webkit-appearance: none;
+  appearance: none;
 }
 .u-set-models :is(.stf, .acx-models) .fld.cd input {
   font: var(--u-t-code);

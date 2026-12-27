@@ -68,6 +68,11 @@ function contextOf(role: PaneRole): SplitPaneContext {
 export const primarySplit: SplitPaneContext = contextOf("primary");
 const secondarySplit: SplitPaneContext = contextOf("secondary");
 
+/** The thread the address opens, alone or as the first of two panes: what App.tsx draws at a thread. */
+export function PrimaryThreadPane(props: { id: string }): JSX.Element {
+  return <ThreadPane id={props.id} split={splitShown() ? primarySplit : undefined} />;
+}
+
 /** A thread's project, in words: its project's name, or Home. */
 function useProjectName(): (project: string | null | undefined) => string {
   const m = useModel();

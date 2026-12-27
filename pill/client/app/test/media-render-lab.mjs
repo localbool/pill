@@ -5,11 +5,11 @@
 // the render test (test/media-render.test.mjs, on the server) and the contact sheet (test/media-render-shots.mjs, in a
 // browser). Runs with no hub and no node.
 
-import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
+import { appSheetImports } from "./app-sheets.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -93,9 +93,9 @@ const STUBS = {
 };
 const PILL_SYNC = `export const allTargets = () => []; export const rowId = (p) => p + "01TEST"; export const startOf = (p) => Number(p?.at ?? 0);`;
 
-/** Every stylesheet the app loads, in its own order (`src/main.tsx`), then those of the thread and the surface. */
+/** Every stylesheet the app loads, in its own order (`app-sheets.mjs`), then those of the thread and the surface. */
 function appCss() {
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = appSheetImports();
   const sheets = [...main.matchAll(/^import\s+"(\.\/[^"]+\.css)";/gm)].map((m) => resolve(SRC, m[1]));
   const late = ["design/thread-unified.css", "thread/thread-lineage.css", "deliverables/deliverables.css", "thread/media-render.css"].map((p) => resolve(SRC, p));
   const last = sheets.filter((p) => p.endsWith("no-focus-outline.css"));

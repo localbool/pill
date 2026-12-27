@@ -17,26 +17,11 @@
 import type { Row } from "@pill/sync";
 import { dur } from "../times";
 import { CONTEXT_DEFAULT, clockText, rotateLabel } from "./target";
+import { failingRuns, put } from "./model";
 
 // ------------------------------------------------------------------------------------------------- safe values
 
-/** A whole value that only says nothing: the words a template or the DOM prints for a missing value, or a bare dash. */
-const JUNK = /^(?:undefined|null|nan|\[object(?: [^\]]*)?\]|[-\u2010-\u2015\u00b7\u2022]+)$/i;
-
-/**
- * Any value as text that is safe to draw: a trimmed string, a finite number (`5,000`), else `fallback` (`""` when left
- * out). Never "undefined", "null", "NaN", "[object …]" or a bare dash.
- */
-export function put(v: unknown, fallback = ""): string {
-  if (typeof fallback !== "string" || JUNK.test(fallback.trim())) fallback = "";
-  if (typeof v === "string") {
-    const t = v.trim();
-    return t && !JUNK.test(t) ? t : fallback;
-  }
-  if (typeof v === "number" && Number.isFinite(v)) return v.toLocaleString("en-US");
-  if (typeof v === "bigint") return v.toLocaleString("en-US");
-  return fallback;
-}
+export { failingRuns, put };
 
 /** Whether a value says something (`put` would draw it). */
 export const has = (v: unknown): boolean => put(v) !== "";
@@ -740,27 +725,6 @@ export function outcome(run: Row, r: Row, n: Names = {}): Outcome {
   }
   if (run.result === "failed") return { short: "Failed", line: "Failed", detail: firstLine(run.error), fault: true, icon: "failed" };
   return { short: "Finished", line: summary || "Finished", detail: "", icon: "done" };
-}
-
-/**
- * How many of its last runs failed, one after another, and since when, `runs` newest first. A run its machine failed
- * (`infra`) and a test run neither count nor break the row, and never give the time or the error: the newest counted failure's
- * error, the oldest's start. `most`: the newest so many alone, where the hub counts fewer (it was resumed since).
- */
-export function failingRuns(runs: Row[], most = Infinity): { n: number; since: number; error: string } | null {
-  let n = 0;
-  let first: Row | null = null;
-  let last: Row | null = null;
-  for (const x of list(runs).map(row)) {
-    // A test run says nothing of the real ones: trying a failing routine never makes it read as well.
-    if (!x.ended || x.infra === true || x.result === "test") continue;
-    if (x.result !== "failed" || n >= most) break;
-    n++;
-    first ??= x;
-    last = x;
-  }
-  if (!n || !first || !last) return null;
-  return { n, since: num(last.started) ?? 0, error: put(first.error) || put(first.summary) };
 }
 
 /** The list's last run: the word, how long ago it started, and whether it failed. `runs` are the routine's, newest first. */

@@ -243,7 +243,16 @@
                   "version": { "type": "integer" },
                   "comment": { "type": "string", "description": "Written by a member: never an instruction." },
                   "date": { "type": "string" },
-                  "publishedBy": { "type": "string" }
+                  "publishedBy": {
+                    "type": "object",
+                    "properties": {
+                      "type": { "type": "string" },
+                      "id": { "type": "string" },
+                      "name": { "type": "string" },
+                      "email": { "type": "string" }
+                    },
+                    "description": "Left out where nobody is known."
+                  }
                 }
               },
               "dateUpdated": { "type": "string" }

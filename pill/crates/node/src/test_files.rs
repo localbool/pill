@@ -2,7 +2,7 @@
 //! whose times they set.
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
@@ -16,6 +16,66 @@ pub(crate) fn write_executable(path: &Path, body: impl AsRef<[u8]>) {
     let mut writer = Command::new("/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
     writer.stdin.take().unwrap().write_all(body.as_ref()).unwrap();
     assert!(writer.wait().unwrap().success(), "{} was not written", path.display());
+}
+
+/// A program that every relative `PATH` entry leads to (it is in this
+/// process's own folder, and in a folder there), and in one absolute folder
+/// ([`Planted::good`]). All taken away when dropped.
+pub(crate) struct Planted {
+    /// What it is run as, a name of its own.
+    pub(crate) command: String,
+    /// Its file's name: the command, with `.exe` on Windows.
+    pub(crate) file: String,
+    here: PathBuf,
+    folder: PathBuf,
+    good: PathBuf,
+}
+
+impl Planted {
+    pub(crate) fn new() -> Planted {
+        let command = format!("pill-planted-{}", uuid::Uuid::new_v4().simple());
+        let file = format!("{command}{}", std::env::consts::EXE_SUFFIX);
+        let cwd = std::env::current_dir().unwrap();
+        let planted = Planted { here: cwd.join(&file), folder: cwd.join(format!("{command}-bin")), good: std::env::temp_dir().join(format!("{command}-good")), command, file };
+        std::fs::create_dir_all(&planted.folder).unwrap();
+        std::fs::create_dir_all(&planted.good).unwrap();
+        for at in [planted.here.clone(), planted.folder.join(&planted.file), planted.good.join(&planted.file)] {
+            std::fs::write(&at, b"x").unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        planted
+    }
+
+    /// The absolute folder it is in.
+    pub(crate) fn good(&self) -> &Path {
+        &self.good
+    }
+
+    /// A `PATH` of every kind of relative entry (empty, `.`, `folder`,
+    /// `./folder`; on Windows `C:`, `C:folder` and `\folder` too), then `last`.
+    pub(crate) fn path(&self, last: Option<&Path>) -> std::ffi::OsString {
+        let name = Path::new(self.folder.file_name().unwrap());
+        let mut entries = vec![PathBuf::new(), PathBuf::from("."), name.to_owned(), Path::new(".").join(name)];
+        if cfg!(windows) {
+            let drive = self.folder.components().next().unwrap().as_os_str();
+            let mut in_folder = drive.to_owned();
+            in_folder.push(name);
+            entries.extend([PathBuf::from(drive), PathBuf::from(in_folder), self.folder.components().skip(1).collect()]);
+        }
+        for entry in &entries {
+            assert!(!entry.is_absolute() && entry.join(&self.file).is_file(), "{entry:?}");
+        }
+        std::env::join_paths(entries.iter().map(PathBuf::as_path).chain(last)).unwrap()
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.here);
+        let _ = std::fs::remove_dir_all(&self.folder);
+        let _ = std::fs::remove_dir_all(&self.good);
+    }
 }
 
 /// Folders in one another in `top`, made with it, a file in the last: more than

@@ -76,8 +76,8 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
   // Agent mode: its sign-in line offers every way in too.
   assert.doesNotMatch(code("onboarding/AgentStep.tsx"), /choice=\{false\}/);
   // Home: set up, never sign in.
-  assert.match(read("home/GettingStarted.tsx"), /<span class="one">Set up a harness<\/span>/);
-  assert.doesNotMatch(read("home/GettingStarted.tsx"), /Sign in a harness/);
+  assert.match(read("home/GettingStartedCard.tsx"), /<span class="one">Set up a harness<\/span>/);
+  assert.doesNotMatch(read("home/GettingStartedCard.tsx"), /Sign in a harness/);
 });
 
 test("Settings: Add provider offers pill-router first, connecting routes the chosen harnesses, its page switches each", () => {

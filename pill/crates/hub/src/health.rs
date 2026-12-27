@@ -19,16 +19,18 @@
 //! moves the record's revision, so the mark shows it at its next second.
 //!
 //! `well` is false only for a fault: a harness not working, or a place
-//! away. A harness only available, or a node revoked, is no fault.
+//! away. A harness only available, or a node revoked, is no fault; nor is
+//! a node away while it restarts into its update
+//! ([`crate::fleet::Fleet::restarting`]), or a harness only it has.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 
 pub use pill_proto::client::{CheckHealth, Diagnostic, HarnessHealth, Health, PlaceHealth, ProviderError, RecallHealth as Recall, RecallState, RECALL_BEHIND_ERROR_S};
-use pill_proto::{Harness, Millis, ThreadId};
+use pill_proto::{Harness, Millis, NodeId, ThreadId};
 
 use crate::nodes::NodeReport;
 
@@ -55,16 +57,20 @@ fn provider_error(record: &Value) -> Option<ProviderError> {
 /// `harnesses`: the record's harness rows. `harness_of`: a thread's harness,
 /// for the request records. `requests`: the request records of the last
 /// hour, newest first. `nodes`: the paired nodes as the hub has them now.
+/// `restarting`: those away only while they restart into their update.
 pub fn work_out(
     hub: &str,
     harnesses: &[Harness],
     harness_of: impl Fn(&ThreadId) -> Option<String>,
     requests: &[Value],
     nodes: &[NodeReport],
+    restarting: &HashSet<NodeId>,
     now: Millis,
 ) -> Health {
     let mut places = vec![PlaceHealth { kind: "hub".into(), id: None, name: hub.to_owned(), up: true, away_since: None, beat_at: None, diagnostic: None }];
+    let mut place_away = false;
     for node in nodes.iter().filter(|node| !node.revoked) {
+        place_away |= !node.now.connected && !restarting.contains(&node.id);
         let away_since = if node.now.connected { None } else { node.now.away_since.or(node.now.last_seen) };
         let beat_at = node.now.connected.then(|| node.now.heartbeat.as_ref().map(|beat| beat.at).or(node.now.since)).flatten();
         let diagnostic = (!node.now.connected).then(|| {
@@ -98,12 +104,12 @@ pub fn work_out(
         let errors: Vec<ProviderError> = mine.iter().filter_map(|record| provider_error(record)).collect();
         // Its newest request says whether its provider answers now.
         let failing = mine.first().is_some_and(|newest| provider_error(newest).is_some());
-        let installed = nodes.iter().filter(|node| node.now.connected).any(|node| {
-            node.now.carries.harnesses.iter().any(|state| state.name == harness.name && state.installed)
-        });
+        let has = |node: &NodeReport| node.now.carries.harnesses.iter().any(|state| state.name == harness.name && state.installed);
+        let installed = nodes.iter().any(|node| node.now.connected && has(node));
+        let coming_back = nodes.iter().any(|node| restarting.contains(&node.id) && has(node));
         let why = if failing {
             errors.first().map(|error| error.reason.clone())
-        } else if !installed {
+        } else if !installed && !coming_back {
             Some("no node that is up has it installed".into())
         } else {
             None
@@ -132,7 +138,7 @@ pub fn work_out(
             diagnostic,
         });
     }
-    let well = places.iter().all(|place| place.up) && parts.iter().all(|part| part.working);
+    let well = !place_away && parts.iter().all(|part| part.working);
     Health { well, at: now, recall: Recall::default(), harnesses: parts, places, checks: Vec::new() }
 }
 
@@ -430,6 +436,7 @@ pub fn keep(
     record: crate::record::Record,
     gateway: Option<Arc<crate::gateway::Kept>>,
     nodes: crate::nodes::Nodes,
+    fleet: Arc<crate::fleet::Fleet>,
     feed: pill_sync::Feed,
     sessions: Option<std::path::PathBuf>,
 ) -> tokio::task::JoinHandle<()> {
@@ -494,7 +501,9 @@ pub fn keep(
                 recall_at = now;
             }
             let (Some(inputs), Some(requests)) = (&inputs, &requests) else { continue };
-            let mut row = work_out(&hub, &inputs.harnesses, |thread| inputs.harness_of.get(thread).cloned(), requests, &nodes.list(), now);
+            let paired = nodes.list();
+            let restarting = fleet.restarting(&paired, now);
+            let mut row = work_out(&hub, &inputs.harnesses, |thread| inputs.harness_of.get(thread).cloned(), requests, &paired, &restarting, now);
             row.checks = checks(&inputs.health, now);
             // Memory in error is a fault of the system's.
             row.well &= recall.state != Some(RecallState::Error);
@@ -714,7 +723,7 @@ mod tests {
 
     use crate::nodes::NodeNow;
     use pill_proto::wire::{Carries, HarnessState};
-    use pill_proto::{HarnessStatus, IdGen, NodeId};
+    use pill_proto::{HarnessStatus, IdGen};
     use serde_json::json;
 
     fn harness(name: &str, state: HarnessStatus) -> Harness {
@@ -740,7 +749,7 @@ mod tests {
 
         // All up, a-harness answering: only b-harness, installed nowhere, is a fault.
         let fine = vec![json!({ "at": now - 10, "thread": one, "status": 200, "origin": "provider", "ended": "done" })];
-        let health = work_out("the hub", &harnesses, harness_of, &fine, &[node(&up, "desk", true)], now);
+        let health = work_out("the hub", &harnesses, harness_of, &fine, &[node(&up, "desk", true)], &HashSet::new(), now);
         assert_eq!(health.harnesses.iter().map(|part| (part.name.as_str(), part.working)).collect::<Vec<_>>(), [("a-harness", true), ("b-harness", false)]);
         assert!(!health.well);
         assert!(!health.recall.known && health.recall.answering.is_none());
@@ -757,7 +766,7 @@ mod tests {
             json!({ "at": now - 2 * HOUR_MS, "thread": one, "status": 500, "origin": "provider", "ended": "done" }),
             json!({ "at": now - 70, "thread": other, "status": 502, "origin": "gateway", "ended": "unreachable" }),
         ];
-        let health = work_out("the hub", &harnesses, harness_of, &records, &[node(&up, "desk", true), node(&away, "laptop", false)], now);
+        let health = work_out("the hub", &harnesses, harness_of, &records, &[node(&up, "desk", true), node(&away, "laptop", false)], &HashSet::new(), now);
         let a = &health.harnesses[0];
         assert_eq!((a.working, a.errors_last_hour), (false, 2), "{a:?}");
         assert_eq!(a.last_error.as_ref().map(|error| (error.status, error.reason.as_str())), Some((429, "the provider answered 429")));
@@ -767,6 +776,24 @@ mod tests {
         assert!(health.places[2].diagnostic.as_ref().is_some_and(|d| d.title == "laptop is away"));
         assert!(health.places[1].diagnostic.is_none());
         assert!(!health.well);
+    }
+
+    #[test]
+    fn a_node_restarting_into_its_update_is_no_fault_nor_is_a_harness_only_it_has() {
+        let mut ids = IdGen::new();
+        let (laptop, desk): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let carries = Carries { harnesses: vec![HarnessState { name: "a-harness".into(), installed: true, version: None }], ..Carries::default() };
+        let away = |id: &NodeId, name: &str| NodeReport { id: id.clone(), name: name.into(), revoked: false, paired_at: 0, now: NodeNow { away_since: Some(500), carries: carries.clone(), ..NodeNow::default() } };
+        let harnesses = [harness("a-harness", HarnessStatus::Added)];
+        let mark = |nodes: &[NodeReport], restarting: &[&NodeId]| work_out("the hub", &harnesses, |_| None, &[], nodes, &restarting.iter().map(|id| (*id).clone()).collect(), 1_000);
+
+        let health = mark(&[away(&laptop, "laptop")], &[&laptop]);
+        assert!(health.well && health.harnesses[0].working, "{health:?}");
+        assert_eq!((health.places[1].up, health.places[1].away_since), (false, Some(500)), "it is still said to be away");
+        // Its grace over, or another away beside it: a fault as before.
+        let health = mark(&[away(&laptop, "laptop")], &[]);
+        assert!(!health.well && !health.harnesses[0].working);
+        assert!(!mark(&[away(&laptop, "laptop"), away(&desk, "desk")], &[&laptop]).well);
     }
 
     #[test]

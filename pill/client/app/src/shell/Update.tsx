@@ -9,7 +9,7 @@ import { plainVersion } from "../fleet/words";
 import { go, phone, place, settingsAt } from "../route";
 import { phase as dictation } from "../dictation/record";
 import { dismissToast, toast } from "../kit/Toast";
-import { MODAL, stampReload } from "./WhatsNew";
+import { MODAL, stampReload } from "./whatsNewState";
 import { releaseNotes } from "./whatsNewLogic";
 import { dockSettled } from "./dockOn";
 import { announce } from "./Announcer";

@@ -343,7 +343,7 @@ test("focusAfterNew: a touch screen's pane not drawn yet is tried each frame, an
 
 test("App.tsx: ⌘N leaves the focus to the composer where it takes it itself (mayAutoFocusPointer), never inside the key press", () => {
   const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
-  assert.match(app, /import \{ Composer, mayAutoFocusPointer \} from "\.\/thread\/Composer";/);
+  assert.match(app, /import \{ Composer, VaultPicker, mayAutoFocusPointer \} from "\.\/thread\/Composer";/);
   assert.match(app, /stopFocus = focusAfterNew\(mayAutoFocusPointer\(\), \{/);
   assert.doesNotMatch(app, /focusWhenDrawn\(/, "never focused ahead of the composer's own (marked) autofocus");
 });

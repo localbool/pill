@@ -144,6 +144,35 @@ fn a_long_paste_stays_as_pasted_and_its_marks_never_name_a_thread() {
     assert_eq!(thread(&w, &plain).title, "INFO hub: tick 1");
 }
 
+/// A vault chip goes as the link the composer writes (`vaultLink`), nothing the hub resolves: a thread is named by what
+/// the entry is called, else its name, sent either way, and the message keeps the link for the agent.
+#[test]
+fn a_vault_chip_names_a_thread_by_its_label() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "Daily-Driver UX");
+    let card = "[vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD)";
+
+    for (words, title) in [
+        (format!("Renew the plan with {card}"), "Renew the plan with Travel card"),
+        ("Renew the plan with [vault: TRAVEL_CARD](pill-vault://TRAVEL_CARD)".to_owned(), "Renew the plan with TRAVEL_CARD"),
+    ] {
+        let to = w.discussion(&launch, "");
+        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: to.clone(), text: words.clone(), mentions: Vec::new(), execution_target: None, draft: None }));
+        assert_eq!(last(&w, &to).text, words, "kept as it was sent");
+        assert_eq!(thread(&w, &to).title, title);
+
+        let to = w.discussion(&launch, "");
+        w.ok(w.member(), Command::ThreadSendAttached(attached(&to, &words)));
+        assert_eq!(thread(&w, &to).title, title);
+    }
+
+    // Beside a chip the hub does resolve.
+    let to = w.discussion(&launch, "");
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&to, &format!("Pay for [[pill:ref:outcome:{outcome}]] with {card}"))));
+    assert_eq!(thread(&w, &to).title, "Pay for Daily-Driver UX with Travel card");
+}
+
 #[test]
 fn every_new_kind_resolves_inline_and_never_across_a_sealed_compartment() {
     let mut w = World::new();

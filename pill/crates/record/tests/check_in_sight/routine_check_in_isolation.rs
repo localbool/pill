@@ -562,7 +562,8 @@ fn no_heartbeat(w: &mut World, project: &ProjectId) {
 /// (a) The project's check-in failed holding clean work; a routine's run's
 /// question opens the next one and retires it. What it carried waits in a
 /// message of no routine's, with its own standing line, apart from the
-/// routine's: the routine's turn runs as its run, the carried one as none.
+/// routine's, and ahead of it, as it was told first: the carried turn runs as
+/// none, the routine's as its run.
 #[test]
 fn a_routines_opener_never_takes_a_failed_check_ins_clean_work() {
     let mut w = World::new();
@@ -591,12 +592,13 @@ fn a_routines_opener_never_takes_a_failed_check_ins_clean_work() {
     let carried = marked(&row, None);
     assert!(carried.text.contains(failed.as_str()) && carried.text.contains("Plain worker"), "what the failed one was told is carried as no routine's: {}", carried.text);
     assert!(lines_of(carried).contains(&REACT_LINE), "with its own standing line: {}", carried.text);
-    assert_eq!(next_turns(&mut w, &fresh, 2), vec![Some(routine.clone()), None], "each turn runs as what it carries");
+    assert_eq!(next_turns(&mut w, &fresh, 2), vec![None, Some(routine.clone())], "each turn runs as what it carries, the older first");
 }
 
 /// (b) A routine's turn of the project's check-in failed; a clean opener
 /// retires it. What it carried stays the routine's run's, in a message of
-/// its own told as a routine's turn: never run as no routine's.
+/// its own told as a routine's turn, ahead of the opener's: never run as no
+/// routine's.
 #[test]
 fn a_clean_opener_keeps_a_failed_routine_turns_mark() {
     let mut w = World::new();
@@ -619,7 +621,7 @@ fn a_clean_opener_keeps_a_failed_routine_turns_mark() {
     let carried = marked(&row, Some(&routine));
     assert!(carried.text.contains(failed.as_str()), "what the failed routine's turn held is carried as its run's: {}", carried.text);
     a_routines_turn_line(carried);
-    assert_eq!(next_turns(&mut w, &fresh, 2), vec![None, Some(routine.clone())]);
+    assert_eq!(next_turns(&mut w, &fresh, 2), vec![Some(routine.clone()), None], "the older first");
 }
 
 /// (c) An idle check-in whose routine's turn failed is archived by the

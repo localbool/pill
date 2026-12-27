@@ -21,7 +21,7 @@ import { Ic } from "../../ui";
 import { asSentence } from "../../shell/refusals";
 import { hubSaidFeatures, hubTakesSignInCodes } from "../../sync";
 import { LRow, LRows } from "../DetailParts";
-import { Apart, FaultNote, ToolSays } from "./parts";
+import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
@@ -35,6 +35,8 @@ import { ExtensionPairSetup } from "./ExtensionPairSetup";
 import { IMPORT_SOURCES, appOf, importsLocally, wayFits, waySystems } from "./localImport";
 import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
+import { sameSources } from "./profileImport";
+import type { ImportSource } from "./profileImport";
 import type { Act, FlowPhase, Setup } from "./SetupSheet";
 import type { Entry, RawWay, SetupStepItem } from "./types";
 import { hasFeature } from "../../features";
@@ -137,10 +139,16 @@ export const endsOnItsMachine = (url: string | undefined): boolean => {
   }
 };
 
-/** An address that wraps after a dot or a slash, where one has to: never in the middle of a name. */
+/**
+ * Where an address may wrap: after a slash, and after a dot in its host alone. A name with dots in its path
+ * (`caldav.googleapis.com`, in Google's API library) stays whole on the next line.
+ */
+export const addressParts = (text: string): string[] => text.split(/(?<=\/)(?=[^/])|(?<=^(?:[a-z][a-z\d+.-]*:\/\/)?[^/]*\.)(?=[^./])/i);
+
+/** An address that wraps where one has to (`addressParts`): never in the middle of a name. */
 function Address(props: { text: string }): JSX.Element {
   return (
-    <For each={props.text.split(/(?<=[./])(?=[^./])/)}>
+    <For each={addressParts(props.text)}>
       {(part, i) => (
         <>
           <Show when={i() > 0}>
@@ -174,12 +182,16 @@ const pagesOf = (w: RawWay): string[] => [...(w.fields ?? []), ...(w.secrets ?? 
 /** A page's address as its link reads: two that read the same are one page to the member (Slack's new app, its list of apps). */
 const readsAs = (url: string): string => Object.values(linkLabel(url)).join("");
 
+/** The steps at the vendor a way is set up by: its own where it has some, else the integration's. */
+const stepsOf = (entry: Pick<Entry, "setupStepItems">, way: RawWay): readonly SetupStepItem[] => (way.setup_steps?.length ? way.setup_steps : entry.setupStepItems);
+
 /**
  * The guide's steps, each with the page it opens. The page the app is made on is the first step's, unless a step names
  * it: a page that follows a choice (PagerDuty's region) cannot be written in the manifest as a step's own.
  */
-const guideOf = (x: Setup): SetupStepItem[] => {
-  const steps = captureOffered() === true ? caughtSteps(x.entry.setupStepItems, x.entry.name) : x.entry.setupStepItems;
+const guideOf = (x: Setup): readonly SetupStepItem[] => {
+  const own = stepsOf(x.entry, x.way);
+  const steps = captureOffered() === true ? caughtSteps(own, x.entry.name) : own;
   const page = pagesOf(x.way)[0];
   return !page || steps.some((s) => s.url === page) ? steps : steps.map((s, i) => (i || s.url ? s : { ...s, url: page }));
 };
@@ -237,7 +249,7 @@ function SetupGuide(props: { x: Setup; redirects?: readonly string[] }): JSX.Ele
  * (`wasConnected`) has its client: its sheet draws no guide, and says none of the steps elsewhere either.
  */
 export function showsInlineSetupGuide(entry: Pick<Entry, "setupStepItems">, way: RawWay | undefined): boolean {
-  if (!way || !entry.setupStepItems.length) return false;
+  if (!way || !stepsOf(entry, way).length) return false;
   if (way.flow === "remote_mcp_oauth") return !!way.remote_mcp_oauth?.client_id;
   return way.flow === "oauth_pkce" && !brokered(way) && (hubSignIn(way) || asksAnything(way));
 }
@@ -342,6 +354,41 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   };
 }
 
+/**
+ * The connected profiles this way is set up from in one press (`Setup.imports`), over the form for doing it by hand:
+ * each by its account, the integration it is from, and the machine that keeps it where there is more than one. Nothing
+ * is copied before the press. None there, nothing is drawn.
+ */
+function ImportFrom(p: { x: Setup; onUse: (s: ImportSource) => void }): JSX.Element {
+  // The machines' list is made anew at each beat of their health: the rows stay as drawn while they say the same, so a
+  // press that straddles a beat is never lost.
+  const list = createMemo(() => p.x.imports(), { equals: sameSources });
+  return (
+    <Show when={!working(p.x) && list().length}>
+      <div class="um-int-f um-int-from" data-k="import">
+        <span class="um-int-k">Use a connected account</span>
+        <LRows label="Connected accounts">
+          <For each={list()}>
+            {(s) => (
+              <LRow
+                lead={<IntegrationIcon id={s.from.id} size={26} />}
+                name={s.account}
+                line={s.from.name}
+                value={s.machine ? <Chip>{s.machine}</Chip> : undefined}
+                end={
+                  <Btn aria-label={`Use ${s.account} from ${s.from.name}`} onClick={() => p.onUse(s)}>
+                    Use
+                  </Btn>
+                }
+              />
+            )}
+          </For>
+        </LRows>
+      </div>
+    </Show>
+  );
+}
+
 // ------------------------------------------------------------------ none: a tool with no account, only added
 
 function NoneKind(p: { x: Setup }): JSX.Element {
@@ -431,17 +478,34 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   if (pastesCode(p.x.way)) return <PasteKind x={p.x} />;
   const x = p.x;
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
+  const hasGuide = showsInlineSetupGuide(x.entry, x.way);
+  const guided = !wasConnected(x) && hasGuide;
+  /** Its program was killed: no step of the member's is to be checked. */
+  const killed = () => couldNotFinish(x.who);
   // The program says only that it ended, or nothing plain: a page closed, turned down or never reached, or a machine or a
-  // network gone, all read alike here, so none of them is named.
-  const failSays = () => couldNotFinish(x.who);
+  // network gone, all read alike here, so none of them is named. A way with steps of its own first (Google's two APIs)
+  // fails for want of one as often.
+  const failSays = () => (guided && x.way.setup_steps?.length ? `${x.who} did not finish the sign-in. Check each step below, then try again.` : killed());
+  /** What this try is set up from: the form has nothing to ask then, and would show its secret as missing. */
+  const [copied, setCopied] = createSignal<ImportSource | null>(null, { ownedWrite: true });
+  /** Where such a sign-in has got to: its client copied, then the page. */
+  const [copying, setCopying] = createSignal<ImportSource | null>(null, { ownedWrite: true });
   const go = () => {
     if (!f.check()) return;
     setFound({});
+    setCopying(null);
+    setCopied(null);
     // Live (§15.3): the page comes while the step still waits for the approval, and again for a second one.
-    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: failSays });
+    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: failSays, killed });
   };
-  const hasGuide = showsInlineSetupGuide(x.entry, x.way);
-  const guided = !wasConnected(x) && hasGuide;
+  /** The same with another profile's OAuth client: its ID copied here, its secret by the hub, then straight to the page. */
+  const use = (s: ImportSource) => {
+    setFound({});
+    setCopying(s);
+    setCopied(s);
+    x.take(s);
+    void x.run({ step: "login", stream: true, copies: s, phase: (at) => at === "login" && setCopying(null), fields: () => s.fields, account: f.account, found: setFound, fail: failSays, killed });
+  };
   const guide = () => (
     <Show when={!working(x)}>
       <SetupGuide x={x} />
@@ -456,12 +520,29 @@ function OauthKind(p: { x: Setup }): JSX.Element {
     act: () => (working(x) ? null : { label: "Continue in browser", icon: "i-open", on: go }),
     alt: () => (working(x) && reopens() ? { label: "Open the page again", on: () => void openOut(found().url) } : null),
   });
+  // Its page comes back to the machine it runs on: away from it, which one is said.
+  const where = () => (!x.here() && endsOnItsMachine(found().url) ? ` on ${x.hostName()}` : "");
   return (
     <>
-      {f.el()}
+      <ImportFrom x={x} onUse={use} />
+      <Show when={f.has}>
+        <div hidden={working(x) && !!copied()}>{f.el()}</div>
+      </Show>
       <Show when={working(x)} fallback={f.can()}>
         <SettingUp x={x}>
-          <Wait>{`Waiting for you to approve at ${at()}.`}</Wait>
+          <Show
+            when={copying()}
+            fallback={
+              <>
+                <Wait>{`Waiting for you to approve at ${at()}${where()}.`}</Wait>
+                {/* A client that takes one account alone (Google's personal one) refuses any other on its own page: nothing of
+                    that comes back here, so it is said while the page waits. */}
+                <Show when={copied()?.hint}>{(hint) => <Note>{hint()}</Note>}</Show>
+              </>
+            }
+          >
+            {(s) => <Wait label="Copying">{`Copying the client from ${s().from.name}.`}</Wait>}
+          </Show>
         </SettingUp>
       </Show>
     </>
@@ -982,9 +1063,22 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
 
 function KeyKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
+  /** This try is set up from another profile: the form has nothing to ask, and would show its secret as missing. */
+  const [copied, setCopied] = createSignal(false, { ownedWrite: true });
+  /** The profile a secret is being copied from, until it is. */
+  const [copying, setCopying] = createSignal<ImportSource | null>(null, { ownedWrite: true });
   const test = () => {
     if (!f.check()) return;
+    setCopying(null);
+    setCopied(false);
     void x.run({ secrets: f.secrets, clear: f.clear, account: f.account, fail: f.failSays });
+  };
+  /** Set up from another profile: its address is in the form from here on, so a password refused is typed under it. */
+  const use = (s: ImportSource) => {
+    setCopying(s);
+    setCopied(true);
+    x.take(s);
+    void x.run({ copies: s, phase: (at) => at === "test" && setCopying(null), fields: () => s.fields, account: f.account, fail: f.failSays });
   };
   const f = useInputs(x, { onEnter: test });
   x.use({
@@ -993,10 +1087,15 @@ function KeyKind(p: { x: Setup }): JSX.Element {
   });
   return (
     <>
-      {f.el()}
+      <ImportFrom x={x} onUse={use} />
+      <Show when={f.has}>
+        <div hidden={working(x) && copied()}>{f.el()}</div>
+      </Show>
       <Show when={working(x)} fallback={f.can()}>
         <SettingUp x={x}>
-          <Wait label="Testing">{f.testSays()}</Wait>
+          <Show when={copying()} fallback={<Wait label="Testing">{f.testSays()}</Wait>}>
+            {(s) => <Wait label="Copying">{`Copying the password from ${s().from.name}.`}</Wait>}
+          </Show>
         </SettingUp>
       </Show>
     </>
@@ -1168,6 +1267,25 @@ function VaultKind(p: { x: Setup }): JSX.Element {
 export const toolAnnotationsReadOnly = (way: RawWay | undefined): boolean =>
   way?.flow === "remote_mcp_oauth" && (way.remote_mcp_oauth?.read_only_enforcement ?? "tool_annotations") === "tool_annotations";
 
+/** How long a page tried with no fresh press is watched for: opened after all, it takes the member from this one. */
+const OPENED_WATCH_MS = 2000;
+/** Two presses closer than this are one double press. */
+const DOUBLE_PRESS_MS = 500;
+
+/**
+ * Whether the browser opens a page now, with the member's press some way behind (a wait on the hub since). Chrome and
+ * Firefox do while the press is fresh, and say whether it is (`userActivation`). WebKit (Safari, and every browser on an
+ * iPhone or iPad) opens one only while it handles the press itself, yet calls it fresh for seconds after: never there.
+ * Edge and Opera say Chrome too, but where they are WebKit (Edge on an iPad, there as a Mac's). A browser that cannot say
+ * is taken to.
+ */
+const opensUnpressed = (): boolean => {
+  if (typeof navigator === "undefined") return true;
+  const ua = navigator.userAgent;
+  if (/iP(hone|ad|od)/.test(ua) || (/AppleWebKit\//.test(ua) && !/(Chrome|Chromium|Android)/.test(ua))) return false;
+  return !("userActivation" in navigator) || navigator.userActivation.isActive;
+};
+
 /** Two things to undo, as one. */
 const both = (a: (() => void) | undefined, b: () => void) => () => (a?.(), b());
 
@@ -1213,6 +1331,11 @@ export function listenAt(way: RawWay, cli: boolean, hubOrigin: string | undefine
  * ways, Zoho Cliq; Google Analytics and Search Console). The same sign-in, with the program added to the machine first
  * and tested there once the hub has handed it what it signs in with (a short-lived access token, or Google's
  * credentials file). The member's own client is shown the address to allow, but for a Desktop client made ready.
+ *
+ * A browser opens the vendor's page by itself only while the member's press is fresh, a few seconds, which an install
+ * outlasts (`opensUnpressed`). One it may have held back is the member's to open (`opened`): the sheet asks for that
+ * press alone, nothing spinning. One that opened after all takes the member from this page, which is watched for a
+ * moment, or gives them an address to paste. So it is only where nothing catches the return (`auto`).
  */
 export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const x = p.x;
@@ -1226,11 +1349,23 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const [pasted, setPasted] = createSignal("", { ownedWrite: true });
   const [miss, setMiss] = createSignal("", { ownedWrite: true });
   const [sending, setSending] = createSignal(false, { ownedWrite: true });
+  /** `cli`: approved, and the program is being checked on its machine. */
+  const [testing, setTesting] = createSignal(false, { ownedWrite: true });
+  /** Counts the tries, so one that was stopped never ends the check of the try after it. */
+  let tries = 0;
   let field: HTMLElement | undefined;
   let flow: RemoteMcpOauthWait | undefined;
   let unlisten: (() => void) | undefined;
-  /** Whether the hub catches returns (`feat:oauth_loopback_capture`): without it the sheet is as it was before. */
-  const auto = () => captureOffered() === true;
+  /** Stops watching for a page that opened with no press; there only while it is watched for. */
+  let unwatch: (() => void) | undefined;
+  /** When the member last pressed the page open (`performance.now()`). */
+  let pressed = -Infinity;
+  /**
+   * Whether the hub catches returns (`feat:oauth_loopback_capture`): without it the sheet is as it was before. Kept, so it
+   * is told of only as it changes: read off the hub's status, which is anew at each beat, the foot was drawn again with it,
+   * and the button pressed lost its focus.
+   */
+  const auto = createMemo(() => captureOffered() === true);
   const [catching, setCatching] = createSignal<Catching | null>(null, { ownedWrite: true });
   /** Its return is taken, by whichever way it came: only the end of it is waited on. */
   const [landed, setLanded] = createSignal(false, { ownedWrite: true });
@@ -1275,7 +1410,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // Its return is here, or it is over: there is no link to ask for. One begun is not taken away.
     return phase !== "finishing" && phase !== "ended" && !helping() && !!pasted();
   };
-  /** The vendor's page was opened: only then is there something to approve. */
+  /** The vendor's page is open, as far as can be told: only then is there something to approve; until it is, opening it is the next step. */
   const [opened, setOpened] = createSignal(false, { ownedWrite: true });
   let catcher: Catcher | undefined;
   let slowly: ReturnType<typeof setTimeout> | undefined;
@@ -1294,6 +1429,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     flow = undefined;
     unlisten?.();
     unlisten = undefined;
+    unwatch?.();
     clearTimeout(slowly);
     clearTimeout(following);
     clock.stop();
@@ -1382,7 +1518,60 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     }
     openOut(s?.authorize_url);
   };
+  const nowOpen = () => {
+    unwatch?.();
+    // What was said of a page to open goes with it: a screen reader never finds that over the wait for an approval.
+    if (!opened()) x.say("");
+    setOpened(true);
+  };
+  /** Told before the page is tried: it is open if the member is taken from this one within `OPENED_WATCH_MS`. */
+  const watchOpening = (live: () => boolean) => {
+    unwatch?.();
+    const left = () => {
+      if (live()) nowOpen();
+      else unwatch?.();
+    };
+    const hid = () => document.hidden && left();
+    const timer = setTimeout(() => unwatch?.(), OPENED_WATCH_MS);
+    window.addEventListener("blur", left);
+    document.addEventListener("visibilitychange", hid);
+    unwatch = () => {
+      unwatch = undefined;
+      clearTimeout(timer);
+      window.removeEventListener("blur", left);
+      document.removeEventListener("visibilitychange", hid);
+    };
+  };
+  /**
+   * The other half of a double press on the button that opened the page. That button has shrunk to "Finish" by then, or
+   * moved from under the pointer, which may be on "Stop waiting": it is no press of its own.
+   */
+  const twice = () => performance.now() - pressed < DOUBLE_PRESS_MS;
+  const reopen = () => {
+    if (twice()) return;
+    pressed = performance.now();
+    if (openOut(started()?.authorize_url)) nowOpen();
+  };
+  /** The primary's press, and Enter's in the address field: the page while it is still to be opened, then the address. */
+  const next = () => {
+    if (!pasting() || !opened()) reopen();
+    else if (!twice()) void paste();
+  };
+  const openSays = () => (opened() ? "Open the page again" : `Open ${who}`);
+  const asksToOpen = `Open ${who} to approve.`;
+  const checks = () => `Checking ${x.entry.name} on ${x.hostName()}.`;
+  /** Approved, and its program being tested: said as that, with nothing left to open or paste. */
+  const saysCheck = () => {
+    setTesting(true);
+    x.say(checks());
+    // The field and Finish go as the check begins: the focus one of them had is the sheet's, never the page's behind it.
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body) document.querySelector<HTMLElement>(".um-int-sheet")?.focus({ preventScroll: true });
+    });
+  };
   const go = async () => {
+    const mine = ++tries;
     if (!f.check()) return;
     // Read now, while the sealed field is on the page: "working" takes it off, and its cleanup empties it. Emptied here
     // at once, so a try that ends before the start leaves nothing to send again; the one copy is let go however it ends.
@@ -1395,6 +1584,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setPasted("");
       setMiss("");
       setSending(false);
+      setTesting(false);
       setCatching(null);
       setLanded(false);
       setLate(false);
@@ -1453,6 +1643,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const s = a.output;
       const at = auto() && s.callback_mode === "paste" ? loopbackOf(s.authorize_url, s.redirect_uri) : null;
       if (at) setCatching({ at, own: without });
+      // Read before the page is tried, which uses the press up. Tried either way: a browser told to allow Pill's pages,
+      // or the Android app, opens it with no press.
+      const heldBack = !auto() && !opensUnpressed();
+      setOpened(!auto() && !heldBack);
       setStarted(s);
       setPasting(s.callback_mode === "paste");
       const w: RemoteMcpOauthWait = waitRemoteMcpOauth(s.flow_id, undefined, s.expires_in_secs, (hub) => hearHub(w, hub, true));
@@ -1462,9 +1656,16 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       // Listening, or known not to be, before the page opens.
       const up = !!at && !without && (await catchHere(w, at, s));
       if (!x.live(gen)) return;
+      if (heldBack) watchOpening(() => x.live(gen));
       if (!up) openOut(s.authorize_url);
-      setOpened(true);
-      clock.again();
+      if (auto()) {
+        setOpened(true);
+        clock.again();
+      } else if (unwatch) {
+        // Still watched for: it did not open at once. (`opened` reads as it was until the next flush.)
+        x.say(asksToOpen);
+        requestAnimationFrame(toOpen);
+      }
       const end = await w.done;
       if (flow === w) drop();
       if (!x.live(gen) || end.state === "cancelled") return;
@@ -1479,8 +1680,11 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setSending(true);
       setMiss("");
       setLanded(true);
+      // Approved there, so it was open, whoever opened it.
+      if (!auto()) nowOpen();
       if (cli) {
         // The hub handed the machine its token: the program's own test, there.
+        if (!auto()) saysCheck();
         const t = await profileTest(x.entry.id, made.id, x.host());
         if (!x.live(gen)) return;
         if (!t.ok) {
@@ -1495,9 +1699,17 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       await x.finish({ lead: "Connected to ", profile: made.id, connection: k.id });
     } finally {
       secrets = undefined;
+      if (mine === tries) setTesting(false);
     }
   };
   const toField = () => field?.querySelector("input")?.focus({ preventScroll: true });
+  /** The focus the wait left on the sheet, or that was dropped, given to the button that opens the page. */
+  const toOpen = () => {
+    if (opened()) return;
+    const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
+    const at = document.activeElement;
+    if (sheet && (!at || at === document.body || at === sheet)) sheet.querySelector<HTMLElement>(".u-sheet-f .u-btn.pri:not(:disabled)")?.focus({ preventScroll: true });
+  };
   const paste = async () => {
     const url = pasted().trim();
     const wrong = auto() ? linkMiss(url, started()?.redirect_uri) : url ? "" : "Paste the whole address from the address bar.";
@@ -1525,13 +1737,17 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     });
   };
   // As PasteKind's: the address is pasted at once, and a phone's keyboard is not raised over the page it leaves for.
-  // As it comes to be asked for, never each time how the return stands is said again: an effect never compares.
+  // As it comes to be asked for, never each time how the return stands is said again: an effect never compares. Where
+  // nothing catches the return, only once that page is open: there is no address before it.
   let wasAsking = false;
-  createEffect(asks, (now) => {
-    const comes = now && !wasAsking;
-    wasAsking = now;
-    if (comes && !phone()) requestAnimationFrame(toField);
-  });
+  createEffect(
+    () => asks() && (auto() || opened()),
+    (now) => {
+      const comes = now && !wasAsking;
+      wasAsking = now;
+      if (comes && !phone()) requestAnimationFrame(toField);
+    },
+  );
   // The sheet turned to help, and back: what had the focus went with it. Into the field, but on a phone, whose keyboard
   // would cover the steps; back to "Not working?" where it still stands.
   let wasHelping = false;
@@ -1556,7 +1772,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const guide = () => (
     <>
       <SetupGuide x={x} redirects={redirects()} />
-      <Show when={!x.entry.setupStepItems.some((s) => s.copy === REDIRECT)}>
+      <Show when={!stepsOf(x.entry, x.way).some((s) => s.copy === REDIRECT)}>
         <Redirects />
       </Show>
     </>
@@ -1611,8 +1827,26 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     cancel: drop,
     act: () => {
       if (working(x)) {
-        const s = started();
-        if (!s) return null;
+        // Nothing to open before the sign-in has started, nor once it is approved.
+        if (!started() || testing()) return null;
+        if (!auto()) {
+          // The one next step: the page, until it is open; then, where the address is asked for, handing it over, with the
+          // page one press away under the field. Each part is read by the button alone: the one pressed is renamed in
+          // place, never drawn anew, so it keeps the focus.
+          const asked = pasting();
+          return {
+            get label() {
+              return asked && opened() ? "Finish" : openSays();
+            },
+            get icon() {
+              return asked && opened() ? undefined : "i-open";
+            },
+            on: next,
+            get busy() {
+              return asked && sending();
+            },
+          };
+        }
         // A bounce has nothing to paste: its page once more is the one next step.
         if (helping() && bounces()) return { label: "Open the page again", icon: "i-open", on: () => void openAgain() };
         // While the address is asked for, handing it over is the one next step; the page is one press away under the field.
@@ -1641,8 +1875,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       return {
         label: "Stop waiting",
         on: () => {
+          if (twice()) return;
           drop();
           setSending(false);
+          setTesting(false);
           x.to("idle");
           // A create still on its way lands first and goes with the rest (`Setup.takeBack`).
           takeBack();
@@ -1658,13 +1894,14 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   /** The address pasted by hand, and the vendor's page once more. */
   const address = () => (
     <>
-      {/* Enter finishes, as the primary does. */}
+      {/* Enter does what the primary does. */}
       <div
         ref={(el: HTMLElement) => (field = el)}
         onKeyDown={(ev: KeyboardEvent) => {
           if (ev.key !== "Enter" || ev.isComposing) return;
           ev.preventDefault();
-          void paste();
+          if (auto()) void paste();
+          else next();
         }}
       >
         <Field
@@ -1673,6 +1910,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           onInput={(v) => {
             setPasted(v);
             setMiss("");
+            // An address came from the page, however it was opened. Cleared again, it stays open.
+            if (!auto() && v.trim()) nowOpen();
           }}
           type="url"
           mono
@@ -1684,11 +1923,13 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           disabled={sending()}
         />
       </div>
-      <div class="um-int-f">
-        <Btn icon="i-open" onClick={() => void openAgain()}>
-          Open the page again
-        </Btn>
-      </div>
+      <Show when={auto() || opened()}>
+        <div class="um-int-f">
+          <Btn icon="i-open" onClick={() => (auto() ? void openAgain() : reopen())}>
+            Open the page again
+          </Btn>
+        </div>
+      </Show>
     </>
   );
   return (
@@ -1728,7 +1969,11 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       {/* Until the vendor's page is open (a take-back still going, the start on its way) there is nothing to approve. */}
       <Show when={!auto()}>
         <SettingUp x={x}>
-          <Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>
+          <Show when={!started() || testing() || opened()} fallback={<p class="um-int-say um-int-now">{asksToOpen}</p>}>
+            <Show when={testing()} fallback={<Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>}>
+              <Wait label="Checking">{checks()}</Wait>
+            </Show>
+          </Show>
         </SettingUp>
       </Show>
       <Show when={auto() && helping()}>
@@ -1766,12 +2011,19 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           </div>
         </SettingUp>
       </Show>
-      <Show when={started() && !auto()}>
+      <Show when={started() && !testing() && !auto()}>
         <Show
           when={pasting()}
           fallback={
             <div class="um-int-f" data-k="paste">
-              <WayLine words="Paste address instead" onPick={() => setPasting(true)} />
+              <WayLine
+                words="Paste address instead"
+                onPick={() => {
+                  setPasting(true);
+                  // Asked for by the member, whose field it is even before the page is open.
+                  if (!opened() && !phone()) requestAnimationFrame(toField);
+                }}
+              />
             </div>
           }
         >

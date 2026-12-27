@@ -1237,8 +1237,9 @@ export class Pill {
    * screen at once (the terminal's output is sent again from the start of its node's window a little after, the wait
    * growing while it keeps lagging); output that was still on its way from before is not passed on. Besides the hub's
    * events, this client says `resubscribing` as it asks to watch one again on its own (output from then until it is
-   * watched is what was missed, not what is said now), `resubscribed` once it is, and `gone` (it can't be: watched no
-   * longer).
+   * watched is what was missed, not what is said now), `reconnecting` each time that is refused for now (its machine
+   * offline while the line was down, say: asked again later), `resubscribed` once it is watched, and `gone` (it can't
+   * be: watched no longer).
    * An event of a kind this client does not know is `unknown`.
    */
   onTerminalEvent(fn: (event: TerminalEvent) => void): () => void {
@@ -1425,7 +1426,16 @@ export class Pill {
     const id = opts.id ?? ulid();
     const answer = new Promise<Answer>((resolve) => this.answers.set(id, resolve));
     this.post({ op: "cmd", id, name, args, ...(opts.expect ? { expect: opts.expect } : {}) });
+    for (const fn of [...this.sentListeners]) fn(name, args, answer);
     return { id, answer };
+  }
+
+  private sentListeners = new Set<(name: string, args: Json, answer: Promise<Answer>) => void>();
+
+  /** `fn` is told each command this page sends, as it does, with its answer to come. */
+  onSent(fn: (name: string, args: Json, answer: Promise<Answer>) => void): () => void {
+    this.sentListeners.add(fn);
+    return () => void this.sentListeners.delete(fn);
   }
 
   /** A new row id, for a command that creates a row: `newId("thr_")`. */

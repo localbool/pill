@@ -1226,9 +1226,20 @@ const CALL_NAME_BYTES: usize = 256;
 /// call kept ([`clip_fields`]). So the hub still reads whose data a step
 /// holds, and deletes it when that integration is let go of (its
 /// `retention::Matcher`).
-fn clip_input(input: Value) -> Value {
+fn clip_input(mut input: Value) -> Value {
     if input.to_string().len() <= TRACE_INPUT_BYTES {
         return input;
+    }
+    // Arguments a `tool_run` was sent as text are cut as the object they
+    // are: cut as words, they would no longer say what it ran.
+    let said = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+    let run = match said("kind") {
+        "mcp" => said("server") == pill_proto::tool_run::PILL_SERVER && pill_proto::tool_run::is_run(said("tool")),
+        "unknown" => pill_proto::tool_run::is_run(said("name")),
+        _ => false,
+    };
+    if let Some(given) = input.get_mut("input").filter(|_| run) {
+        pill_proto::tool_run::args_as_objects(given);
     }
     fn cut(value: Value) -> Value {
         match value {
@@ -8564,6 +8575,15 @@ mod tests {
             assert_eq!((&given["integration"], &given["profile"]), (&json!("gws"), &json!("work")), "{cut}");
             let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
             assert_eq!((run.tool.as_ref(), &run.arguments["integration"]), ("integration_exec", &json!("gws")), "read as it was: {cut}");
+        }
+        // Sent as text, at either level: cut as the object it is.
+        for input in [
+            json!({ "name": "integration_exec", "args": exec().to_string() }),
+            json!({ "name": "tool_run", "arguments": json!({ "name": "integration_exec", "args": exec().to_string() }).to_string() }),
+        ] {
+            let cut = clipped(json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": input }));
+            let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
+            assert_eq!((run.tool.as_ref(), &run.arguments["integration"], &run.arguments["profile"]), ("integration_exec", &json!("gws"), &json!("work")), "{cut}");
         }
         // Another server's call is told by its server; its `call_tool` is no
         // `tool_run`, so what it was given is cut as any other's.

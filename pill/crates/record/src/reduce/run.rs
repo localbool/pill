@@ -1440,10 +1440,11 @@ fn named_by(actor: &Actor, title: &str) -> NamedBy {
 }
 
 /// A title from a first message: its first line, cut at a word to at
-/// most sixty characters. A long paste's words are read with no mark around
-/// them.
+/// most sixty characters. An inline chip is read as its title or its name,
+/// never as its link, and a long paste's words with no mark around them
+/// ([`pill_proto::attach::plain_words`]).
 pub(crate) fn title_from(text: &str) -> String {
-    let words = pill_proto::attach::strip_paste_marks(text);
+    let words = pill_proto::attach::plain_words(text);
     let line = words
         .lines()
         .map(str::trim)
@@ -4076,8 +4077,9 @@ pub(crate) fn queued_sent(ctx: &mut Ctx, a: &QueuedOne) -> R<Output> {
 pub const TURN_PLACEMENT_REFUSED: &str = "this turn may not run where the hub placed it";
 
 /// Why a turn is not started in a cloud sandbox its thread was moved off as
-/// the turn was being placed there.
-const MOVED_OFF_SANDBOX: &str = "the thread was set to run elsewhere as its turn was starting in a cloud sandbox: tried again, it runs there";
+/// the turn was being placed there. The runner tries that turn again by
+/// itself, once, where its thread runs now.
+pub const MOVED_OFF_SANDBOX: &str = "the thread was set to run elsewhere as its turn was starting in a cloud sandbox: tried again, it runs there";
 
 /// How the id of a message folded back into a thread's queue starts.
 pub const FOLDED: &str = "folded-";
@@ -6405,14 +6407,15 @@ pub(crate) fn begun_refused(node: &str) -> String {
 /// In its node's Isolated VM when the hub says it began in one, or when the
 /// work its harness holds there (`Thread::holds_work`, which alone keeps
 /// `turn_in_vm` past a turn) is on the node that began it: that same harness
-/// began it, wherever the thread was set to run since.
+/// began it, wherever the thread was set to run since. A paired node named is
+/// where it began, whatever sandbox is named with it.
 fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub::Runs, begun: Begun<'_>) -> R<()> {
     row.state = ThreadState::Running;
     runs.write(row, ctx.now);
     row.running_since = Some(ctx.now);
     row.sandbox_status = None;
     row.lease_wait = None;
-    let works_there = row.turn_in_vm && begun.sandbox_provider.is_none() && (begun.node.is_none() || begun.node == row.node.as_ref());
+    let works_there = row.turn_in_vm && (begun.node.is_some() || begun.sandbox_provider.is_none()) && (begun.node.is_none() || begun.node == row.node.as_ref());
     row.turn_in_vm = begun.in_vm || works_there;
     // Begun over a sandbox's link, which is no node the record knows, and the
     // hub names its provider: it runs there whatever machine or place the row
@@ -8091,7 +8094,17 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     let directed = super::direct::down(ctx, parent, &helper)?;
     // Its parent's harness runs the task where it is, though a turn the hub
     // placed runs still: from here the hub's word says nothing of where.
-    if helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
+    // Nor of the cloud sandbox it was last placed in, where it is idle and
+    // its parent is in none: the hub lets no machine run one a sandbox's
+    // link still runs (`Runner::on_helper`), and says nothing of a run on a
+    // machine, so it would be held there for good. Still running or at work
+    // there, or asked for from a sandbox (it may wait in the queue, that link
+    // its runner still, as its parent moves), it stays held.
+    let leaves_sandbox = helper.turn_off_machines.is_some() && helper.state != ThreadState::Running && !helper.holds_work && !super::containment::left_off_machines(parent);
+    if leaves_sandbox {
+        helper.turn_off_machines = None;
+    }
+    if leaves_sandbox || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
@@ -9056,7 +9069,9 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // Said now: what it takes is the message named, or, naming none, nothing
     // that waits in the queue.
     row.turn_unsaid = false;
-    row.turn_node = a.node.clone();
+    // Only where the hub placed it: one its node began runs wherever its
+    // harness does, on that node or in a VM or sandbox there.
+    row.turn_node = a.node.clone().filter(|_| !a.node_begun);
     // Handed on: no longer held for its harness's account lease.
     row.lease_wait = None;
     if let Some(message) = &a.message {
@@ -11191,8 +11206,9 @@ fn peer_sees(ctx: &Ctx, asker: &Thread, row: &Thread) -> R<bool> {
 }
 
 /// One thread asks another of its project a question directly. It reaches
-/// the asked thread's running turn as a steer does, or waits for it as a
-/// message, which wakes it. A blocking question holds the asking turn until
+/// the asked thread's running turn as a steer does, when that turn is of
+/// the same routine's run as the asker's doing, or of none as it is; else
+/// it waits as a message for a turn of its own, which it wakes. A blocking question holds the asking turn until
 /// the answer or the time it set, of any length; with none set, until the
 /// answer, the question coming back, or the turn's end. The same blocking
 /// question asked again by the same turn, while it is still open there,
@@ -11349,6 +11365,18 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             return Ok(Output::PeerAsked { question: again });
         }
     }
+    // Only into a turn of the same routine's run, or of none (invariant 9,
+    // as `assistant::land`): a routine's question never taints a clean
+    // turn, nor an agent's a routine's turn, nor one routine's another's.
+    let same_run = row.turn_routine == mark;
+    // Turns waiting on each other in a ring, the question that closes it put
+    // into none, would each be held until one gave up: the thread asked
+    // waits for this one's answer already, itself or through others.
+    if a.blocking && !same_run {
+        if let Some((waiting, wait)) = waits_back_on(ctx, &row, &from)? {
+            return conflict(waits_back_words(&asker, &row.id, &waiting, &wait, mark.as_ref()));
+        }
+    }
     // It cannot answer while an ask of its own holds it.
     if let Some(ask) = ctx
         .list::<Ask>(
@@ -11378,13 +11406,15 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     // runs (Review 1 P1-1), nor any question into a contact's running
     // turn: it waits in the queue for a turn of its own, so a turn the
     // owner directed keeps his word and what it does, and a turn of the
-    // contact's own keeps its line (a peer's turn binds none).
+    // contact's own keeps its line (a peer's turn binds none). Nor is one
+    // put into a turn of another provenance (`same_run`): it waits too,
+    // marked, so the turn that takes it is the run's and this one is not.
     let turn = match (&row.state, &row.turn) {
-        (ThreadState::Running, Some(turn)) if !asker.contact_conversation() && !row.contact_conversation() => Some(turn.clone()),
+        (ThreadState::Running, Some(turn)) if !asker.contact_conversation() && !row.contact_conversation() && same_run => Some(turn.clone()),
         _ => None,
     };
     // Put into the turn it runs now (the hub steers it there), a question on
-    // a routine's run's doing makes the rest of that turn the run's, as a
+    // a routine's run's doing keeps the rest of that turn the run's, as a
     // steer does; one only queued marks only the message.
     let into_turn_mark = turn.as_ref().and(mark.clone());
     if let Some(routine) = &into_turn_mark {
@@ -11447,12 +11477,56 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     })
 }
 
+/// The most threads a ring of waits is followed through
+/// ([`waits_back_on`]), more than any real one has.
+const WAIT_RING_MOST: usize = 32;
+
+/// The thread whose running turn waits on `from`'s answer, with that wait,
+/// where `row`'s turn waits on it: itself, or through the turns of others
+/// each waiting on the next. None where any of them is free to go on.
+fn waits_back_on(ctx: &Ctx, row: &Thread, from: &ThreadId) -> R<Option<(ThreadId, PeerWait)>> {
+    let mut at = row.clone();
+    for _ in 0..WAIT_RING_MOST {
+        let Some(wait) = at.waiting_on.clone().filter(|wait| at.state == ThreadState::Running && wait.until > ctx.now) else { return Ok(None) };
+        if &wait.thread == from {
+            return Ok(Some((at.id, wait)));
+        }
+        let Some(next) = ctx.get::<Thread>(wait.thread.as_str())? else { return Ok(None) };
+        at = next;
+    }
+    Ok(None)
+}
+
+/// The most characters of a question shown where asking back is refused.
+const WAITS_BACK_SHOWN: usize = 300;
+
+/// Why `asker`'s blocking question to `asked` is refused: `waiting`'s turn
+/// waits on `asker`'s answer (`wait`), and `asked`'s on it. The question to
+/// answer first is told in its own words, but never where they wait in
+/// `asker`'s queue on another routine's run's doing than `mark`, or on the
+/// hub's local key alone: this turn would hear them unmarked, so it is told
+/// only that they come in a turn of their own (invariant 9).
+fn waits_back_words(asker: &Thread, asked: &ThreadId, waiting: &ThreadId, wait: &PeerWait, mark: Option<&RoutineId>) -> String {
+    let held = format!("{asked} cannot answer while this turn waits: it is waiting, itself or through others, on this thread's answer to `{}`", wait.question);
+    let kept_back = asker.queued.iter().find(|m| m.id == wait.question).is_some_and(|m| (m.from_routine.is_some() && m.from_routine.as_ref() != mark) || (m.local_key && !asker.local_key));
+    let words = asker.peer_questions.iter().find(|q| q.id == wait.question).filter(|_| !kept_back).map(|q| q.text.trim());
+    match words {
+        Some(words) => {
+            let shown: String = words.chars().take(WAITS_BACK_SHOWN).collect();
+            let more = if words.chars().count() > WAITS_BACK_SHOWN { "\u{2026}" } else { "" };
+            format!("{held}, from {waiting}: \u{201c}{shown}{more}\u{201d}. Answer that first (`thread_answer_peer`, saying there what you need to know), or ask with `blocking: false`")
+        }
+        None => format!("{held}, which comes to this thread in a turn of its own. Ask with `blocking: false` instead: that question comes once this turn ends"),
+    }
+}
+
 /// The open question `from` asked `row` not blocking, in these words
 /// (spaces around them aside), within [`THREAD_RETRY_DEDUP_WINDOW_MS`]: a
 /// blind retry of it is that question again. Asked on the asker's behalf
 /// as the first was: the same word of the member carried
 /// (`asker_directed_by`) and the same routine's run (`mark`, as its copy
-/// in the queue is marked, or the turn it was put into is). Any turn of
+/// in the queue is marked, or the turn it was put into, or that took that
+/// copy, is): so alike whether the first was queued or steered. Any turn of
 /// the asker's: a retry may land on its next one. Never a blocking
 /// question; one answered or given back is gone from `row`, so asked then
 /// it is new. The newest, should there be more than one.
@@ -11468,7 +11542,7 @@ fn asked_again(ctx: &Ctx, row: &Thread, from: &ThreadId, text: &str, asker_direc
                 && &q.asker_directed_by == asker_directed_by
                 && match row.queued.iter().find(|m| m.id == q.id) {
                     Some(m) => &m.from_routine == mark,
-                    None => mark.is_none() || &row.turn_routine == mark,
+                    None => &row.turn_routine == mark,
                 }
         })
         .max_by(|x, y| (x.at, x.id.as_str()).cmp(&(y.at, y.id.as_str())))
@@ -11476,8 +11550,10 @@ fn asked_again(ctx: &Ctx, row: &Thread, from: &ThreadId, text: &str, asker_direc
 }
 
 /// The asked thread answers. The answer goes back to the asking turn while
-/// it runs (into it, when it waits for it; at its next step, when not);
-/// once that turn has ended, to the asking thread as a message.
+/// it runs (into it, when it waits for it; at its next step, when not and
+/// the turn is of the same routine's run as the answer, or of none as it
+/// is); else, or once that turn has ended, to the asking thread as a
+/// message.
 pub(crate) fn thread_answer_peer(ctx: &mut Ctx, a: &ThreadAnswerPeer) -> R<Output> {
     named(&a.text, "an answer")?;
     let Actor::Thread { thread: me } = ctx.actor.clone() else {
@@ -11561,8 +11637,9 @@ pub fn peer_answer_text(question: &str, by: &str, answered: bool, text: &str) ->
 }
 
 /// What comes back to the asker of a peer question: into the turn that
-/// asked while it runs, else as a message for the asking thread. A wait
-/// for it ends. False when the asker is gone.
+/// asked while it runs and waits for it, or is of the same routine's run as
+/// the answer (or of none, as it is); else as a message for the asking
+/// thread. A wait for it ends. False when the asker is gone.
 fn back_to_asker(
     ctx: &mut Ctx,
     question: &PeerQuestion,
@@ -11576,8 +11653,6 @@ fn back_to_asker(
     else {
         return Ok(false);
     };
-    let into_turn =
-        asker.state == ThreadState::Running && asker.turn.is_some() && asker.turn == question.turn;
     let waited = asker
         .waiting_on
         .as_ref()
@@ -11589,6 +11664,13 @@ fn back_to_asker(
     // is marked; put into the asker's running turn (the hub steers it
     // there), the rest of that turn is the run's too, as with a steer.
     let mark = super::routine::routine_mark(ctx, &Actor::Thread { thread: by.clone() })?;
+    // A turn held on this very answer takes it, whoever's doing it is: it
+    // would wait on otherwise, and is marked for it below. One that goes on
+    // meanwhile takes only what is of its own provenance, as a question is
+    // put into a turn (`thread_ask_peer`): the rest waits for a turn of its
+    // own.
+    let asking = asker.state == ThreadState::Running && asker.turn.is_some() && asker.turn == question.turn;
+    let into_turn = asking && (waited || asker.turn_routine == mark);
     let into_turn_mark = mark.clone().filter(|_| into_turn);
     if let Some(routine) = &into_turn_mark {
         asker.turn_routine = Some(routine.clone());
@@ -11644,6 +11726,11 @@ fn back_to_asker(
     let mut detail = json!({ "question": question.id, "by": by, "text": text, "turn": question.turn.clone().filter(|_| into_turn), "queued": !into_turn, "waited": waited });
     if let Some(routine) = &into_turn_mark {
         detail["routine"] = json!(routine);
+    }
+    // Queued though the turn that asked still runs: said, so an `op_wait` of
+    // that turn knows it as news to it (`PeerWaits::settle_op_queued`).
+    if asking && !into_turn {
+        detail["asking_turn"] = json!(question.turn);
     }
     ctx.emit(kind, ctx::row_ref(&asker), detail);
     Ok(true)

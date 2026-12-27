@@ -377,6 +377,15 @@ struct PeerOp {
     trouble: Option<PeerTrouble>,
 }
 
+/// What came back for a peer question, read from its asker's transcript.
+struct SaidPeer {
+    question: String,
+    /// Who was asked.
+    by: ThreadId,
+    /// What a wait answers of it.
+    said: Value,
+}
+
 /// Why a question still open has not been started on: the asked thread's
 /// last turn was interrupted or failed since it was asked (its sandbox not
 /// reached, its node refusing the turn), the question still waiting in its
@@ -413,6 +422,10 @@ enum Handle {
     Consult(Waiter),
     /// One settled before, as its thread's transcript says it.
     Said(Value),
+    /// A peer question that came back before, in the words its thread's
+    /// transcript keeps: this hub keeps its outcome no more. The record may
+    /// hold the message that tells it all the same ([`HubOps::let_go`]).
+    SaidPeer(Box<SaidPeer>),
     /// A job, running or ended.
     Job(Box<JobOp>),
     /// A peer question.
@@ -423,7 +436,7 @@ impl Handle {
     fn settled(&self) -> bool {
         match self {
             Handle::Consult(waiter) => waiter.op().is_settled(),
-            Handle::Said(_) => true,
+            Handle::Said(_) | Handle::SaidPeer(_) => true,
             Handle::Job(job) => job.row.state.ended(),
             Handle::Peer(peer) => peer.watch.settled(),
         }
@@ -433,7 +446,7 @@ impl Handle {
     fn undelivered(&self) -> bool {
         match self {
             Handle::Consult(waiter) => waiter.undelivered(),
-            Handle::Said(_) => false,
+            Handle::Said(_) | Handle::SaidPeer(_) => false,
             Handle::Job(job) => job.row.state.ended() && job.undelivered,
             Handle::Peer(peer) => peer.watch.undelivered(),
         }
@@ -452,7 +465,7 @@ impl Handle {
                 None => return Some(Box::pin(std::future::pending())),
             },
             Handle::Peer(peer) => peer.watch.receiver(),
-            Handle::Said(_) => return None,
+            Handle::Said(_) | Handle::SaidPeer(_) => return None,
         };
         Some(Box::pin(async move {
             let _ = watch.wait_for(|settled| *settled).await;
@@ -950,17 +963,20 @@ impl HubOps {
         if watch.settled() || (asked_here && !matches!(earlier, Some(Earlier::Answered { .. } | Earlier::Unanswered { .. }))) {
             return live(watch, None, None);
         }
-        let said = |status: &str, by: ThreadId, more: Value| -> Result<Handle, String> {
+        let said = |status: &str, by: &ThreadId, more: Value| {
             let mut said = json!({ "status": status, "op": id, "question": question, "kind": "peer_ask", "by": by });
             if let (Some(said), Value::Object(more)) = (said.as_object_mut(), more) {
                 said.extend(more);
             }
-            Ok(Handle::Said(said))
+            said
         };
+        // Its own words, with the message that may still wait to tell them.
+        let came_back = |status: &str, by: ThreadId, more: Value| Ok(Handle::SaidPeer(Box::new(SaidPeer { question: question.clone(), said: said(status, &by, more), by })));
         match earlier {
-            Some(Earlier::Answered { by, answer }) => said("answered", by, json!({ "answer": answer })),
-            Some(Earlier::Unanswered { by, why }) => said("unanswered", by, json!({ "why": why })),
-            Some(Earlier::Open { by }) => said("unanswered", by, json!({ "why": PEER_SETTLED_BEFORE })),
+            Some(Earlier::Answered { by, answer }) => came_back("answered", by, json!({ "answer": answer })),
+            Some(Earlier::Unanswered { by, why }) => came_back("unanswered", by, json!({ "why": why })),
+            // None of what came back is said, so nothing is let go for it.
+            Some(Earlier::Open { by }) => Ok(Handle::Said(said("unanswered", &by, json!({ "why": PEER_SETTLED_BEFORE })))),
             None => Err(no_such(id)),
         }
     }
@@ -1014,19 +1030,24 @@ impl HubOps {
     /// where the thread asked could not start on it, `why` and its
     /// `peer_state`.
     fn peer_still_open(&self, peer: &PeerOp) -> Value {
+        self.peer_open_said(&peer.question, peer.peer.as_ref(), peer.asked_at, peer.trouble.as_ref())
+    }
+
+    /// [`HubOps::peer_still_open`], of what is known of the question.
+    fn peer_open_said(&self, question: &str, peer: Option<&ThreadId>, asked_at: Option<pill_proto::Millis>, trouble: Option<&PeerTrouble>) -> Value {
         let mut said = json!({
             "status": "still_running",
-            "op": peer_handle(&peer.question),
-            "question": peer.question,
+            "op": peer_handle(question),
+            "question": question,
             "kind": "peer_ask",
-            "peer": peer.peer,
-            "elapsed_ms": peer.asked_at.map(|at| u64::try_from(self.now().saturating_sub(at)).unwrap_or(0)),
+            "peer": peer,
+            "elapsed_ms": asked_at.map(|at| u64::try_from(self.now().saturating_sub(at)).unwrap_or(0)),
             "auto_deliver": true,
             "can_wait": true,
             "can_cancel": true,
-            "note": if peer.trouble.is_some() { PEER_NOT_STARTED } else { PEER_STILL_OPEN },
+            "note": if trouble.is_some() { PEER_NOT_STARTED } else { PEER_STILL_OPEN },
         });
-        if let Some(trouble) = &peer.trouble {
+        if let Some(trouble) = trouble {
             said["peer_state"] = json!(trouble.state);
             said["why"] = json!(trouble.why);
         }
@@ -1050,7 +1071,7 @@ impl HubOps {
 
     /// What came back for `question`, taken by a call of `thread` that
     /// answers with it: one the record queued as a message for the thread
-    /// (its asking turn was over) has that message let go
+    /// has that message let go
     /// (`hub.peer_observed`), so it is told once. Whether the thread had it
     /// already: a turn took the message first, or it reached the thread
     /// another way. It is the call's last await, and never sent for a call
@@ -1061,21 +1082,39 @@ impl HubOps {
     /// (`itm_01MA9JJHZ33TDWGEY2SABJDS5B`). Once the record let it go
     /// (`Done`), the kept outcome is no longer marked queued, so a later
     /// call never sends the command again.
-    async fn observe_peer(&self, thread: &ThreadId, question: &str, taken: &TakenPeer, held: &Held<'_>) -> bool {
+    ///
+    /// None when the call must not answer with it ([`HubOps::let_go`]).
+    async fn observe_peer(&self, thread: &ThreadId, question: &str, taken: &TakenPeer, held: &Held<'_>) -> Option<bool> {
         if !taken.queued || held.given_up() {
-            return taken.already;
+            return Some(taken.already);
         }
-        let Some(way) = &self.way else { return taken.already };
+        if self.way.is_none() {
+            return Some(taken.already);
+        }
+        self.let_go(thread, question).await
+    }
+
+    /// Has the record let go the message it queued to tell `thread` what
+    /// came back for `question`, if it holds one, as a call answers with it:
+    /// whether the thread had it already (a turn took the message, or none
+    /// was queued). With no record to tell, it had.
+    ///
+    /// None when the call must not answer with it. The record marks what
+    /// reads it as the routine's run whose doing the answer is (invariant
+    /// 9), so one it could not write down, or refused (no turn runs to
+    /// read it), stays in the queue, for a turn of its own or a later wait.
+    async fn let_go(&self, thread: &ThreadId, question: &str) -> Option<bool> {
+        let Some(way) = &self.way else { return Some(true) };
         let command = pill_proto::Command::HubPeerObserved(pill_proto::command::PeerObserved { asker: thread.clone(), question: question.to_owned() });
         match way.record.hub(self.send_id("op-peer-observed", question, thread), command).await {
             Ok(applied) if matches!(applied.output, Output::Done) => {
                 self.peer_waits.mark_queued_observed(thread, question);
-                false
+                Some(false)
             }
-            Ok(_) => true,
+            Ok(_) => Some(true),
             Err(err) => {
-                eprintln!("pill-hub: the answer to question {question}, answered to a wait of thread {thread}, could not be noted: {err:?}");
-                taken.already
+                eprintln!("pill-hub: the answer to question {question}, for a wait of thread {thread}, could not be noted, so it stays queued: {err:?}");
+                None
             }
         }
     }
@@ -1098,13 +1137,21 @@ impl HubOps {
         };
         let peer = match self.attach_peer(thread, id).await? {
             Handle::Said(said) => return Ok(settled(with_delivered(said, true), false)),
+            Handle::SaidPeer(back) => {
+                let already = if held.given_up() { None } else { self.let_go(thread, &back.question).await };
+                return Ok(match already {
+                    Some(already) => settled(with_delivered(back.said, already), false),
+                    None => json!({ "status": "settling", "op": id, "question": back.question, "kind": "peer_ask", "cancelled": false }),
+                });
+            }
             Handle::Peer(peer) => peer,
             _ => return Err(no_such(id)),
         };
         let cancelling = json!({ "status": "cancelling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true });
+        let settling = json!({ "status": "settling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": false });
         if !held.given_up() {
             if let Some(taken) = peer.watch.take() {
-                let already = self.observe_peer(thread, &peer.question, &taken, held).await;
+                let Some(already) = self.observe_peer(thread, &peer.question, &taken, held).await else { return Ok(settling) };
                 let (outcome, _) = taken.delivered();
                 return Ok(settled(Self::peer_settled(&peer.question, outcome, already), false));
             }
@@ -1134,12 +1181,12 @@ impl HubOps {
                 Ok(json!({ "status": "cancelled", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true }))
             }
             Some(taken) => {
-                let already = self.observe_peer(thread, &peer.question, &taken, held).await;
+                let Some(already) = self.observe_peer(thread, &peer.question, &taken, held).await else { return Ok(settling) };
                 let (outcome, _) = taken.delivered();
                 Ok(settled(Self::peer_settled(&peer.question, outcome, already), false))
             }
             None if withdrawn => Ok(json!({ "status": "cancelled", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true })),
-            None => Ok(json!({ "status": "settling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": false })),
+            None => Ok(settling),
         }
     }
 
@@ -1208,7 +1255,8 @@ impl HubOps {
     ///    should the call be cut short before it answers;
     /// 3. ended jobs' ends are counted told (`hub.job_observed`), then
     ///    peers' answers the record queued for the thread are let go
-    ///    (`hub.peer_observed`): the last of the call's awaits;
+    ///    (`hub.peer_observed`), those read from its transcript too: the
+    ///    last of the call's awaits;
     /// 4. consults' outcomes are taken, with no await after.
     ///
     /// A call given up takes and tells nothing: the thread is told it all
@@ -1228,7 +1276,7 @@ impl HubOps {
                 Handle::Said(said) => answers[at] = with_delivered(said.clone(), true),
                 Handle::Job(job) if job.row.state.ended() => ended.push((at, self.job_ended(job).await)),
                 Handle::Job(job) => answers[at] = self.job_still_running(thread, job),
-                Handle::Consult(_) | Handle::Peer(_) => {}
+                Handle::Consult(_) | Handle::Peer(_) | Handle::SaidPeer(_) => {}
             }
         }
         let mut peers = Vec::new();
@@ -1249,8 +1297,23 @@ impl HubOps {
         }
         let mut observed = Vec::with_capacity(peers.len());
         for (at, question, taken) in peers {
-            let already = self.observe_peer(thread, &question, &taken, held).await;
-            observed.push((at, question, taken, already));
+            match self.observe_peer(thread, &question, &taken, held).await {
+                Some(already) => observed.push((at, question, taken, already)),
+                None => {
+                    if let Handle::Peer(peer) = &handles[at] {
+                        answers[at] = self.peer_still_open(peer);
+                    }
+                }
+            }
+        }
+        for (at, handle) in handles.iter().enumerate() {
+            if let Handle::SaidPeer(back) = handle {
+                let already = if held.given_up() { None } else { self.let_go(thread, &back.question).await };
+                answers[at] = match already {
+                    Some(already) => with_delivered(back.said.clone(), already),
+                    None => self.peer_open_said(&back.question, Some(&back.by), None, None),
+                };
+            }
         }
         let given_up = held.given_up();
         for (at, handle) in handles.iter().enumerate() {

@@ -258,7 +258,7 @@ export function wikiStateLabel(w: { pinned?: boolean | null; stale?: boolean | n
 }
 
 /** When a routine runs, in words: the one helper the routines' page uses too. */
-export { scheduleWords } from "../runs/target";
+export { scheduleWords } from "../runs/scheduleWords";
 
 /** The kind of entity as a card's first line names it. */
 export const KIND_LABEL: Record<string, string> = {

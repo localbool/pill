@@ -218,7 +218,7 @@ test("M5/M6/M7: settle and snooze say so at once (OPT-1; a refusal turns the sam
   const r = read("settings/integrations/AccessRequestCard.tsx");
   assert.match(r, /\.\.\.\(d === "allow_once" \|\| known \? \[\{ label: "Undo", undo: true, run: undo \}\] : \[\]\),/);
   assert.match(r, /const policyKnown = \(\) => rows\.policiesLoaded\(\) && rows\.profilesLoaded\(\);/);
-  assert.match(read("settings/integrations/api.ts"), /policiesLoaded: a\.loaded,/);
+  assert.match(read("settings/integrations/rows.ts"), /policiesLoaded: a\.loaded,/);
 });
 
 test("M8: the last failures say so as faults", () => {

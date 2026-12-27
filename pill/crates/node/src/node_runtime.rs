@@ -379,28 +379,33 @@ fn place(into: &Path, name: &Path) -> anyhow::Result<Option<PathBuf>> {
     }
 }
 
-/// Counts what is unpacked against [`UNPACKED_CAP`] and [`ENTRIES_CAP`].
-#[derive(Default)]
-struct Tally {
+/// What may still be unpacked: [`ENTRIES_CAP`] entries of [`UNPACKED_CAP`]
+/// bytes in all.
+struct Left {
     entries: usize,
     bytes: u64,
 }
 
-impl Tally {
-    fn add(&mut self, bytes: u64) -> anyhow::Result<()> {
-        self.entries += 1;
-        self.bytes = self.bytes.saturating_add(bytes);
-        anyhow::ensure!(self.entries <= ENTRIES_CAP && self.bytes <= UNPACKED_CAP, "it is larger than Node.js ever is");
+impl Left {
+    fn new() -> Left {
+        Left { entries: ENTRIES_CAP, bytes: UNPACKED_CAP }
+    }
+
+    /// One more entry, of `bytes`.
+    fn take(&mut self, bytes: u64) -> anyhow::Result<()> {
+        let left = self.entries.checked_sub(1).zip(self.bytes.checked_sub(bytes));
+        (self.entries, self.bytes) = left.ok_or_else(|| anyhow::anyhow!("it is larger than Node.js ever is"))?;
         Ok(())
     }
 }
 
-fn write_out(from: &mut impl std::io::Read, to: &Path, mode: Option<u32>) -> anyhow::Result<()> {
+/// `from` written to the new file `to`: how many bytes it came to.
+fn write_out(from: &mut impl std::io::Read, to: &Path, mode: Option<u32>) -> anyhow::Result<u64> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    std::io::copy(from, &mut file)?;
+    let bytes = std::io::copy(from, &mut file)?;
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
@@ -408,15 +413,20 @@ fn write_out(from: &mut impl std::io::Read, to: &Path, mode: Option<u32>) -> any
     }
     #[cfg(not(unix))]
     let _ = mode;
-    Ok(())
+    Ok(bytes)
 }
 
+/// Its links are made last, each in a folder made before any of them: no
+/// file, folder or link is ever put through a link of the archive's, wherever
+/// that one leads.
 fn unpack_tar_gz(archive: &Path, into: &Path) -> anyhow::Result<()> {
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(std::fs::File::open(archive)?)));
-    let mut tally = Tally::default();
+    let mut left = Left::new();
+    let mut links = Vec::new();
     for entry in tar.entries()? {
         let mut entry = entry?;
-        tally.add(entry.size())?;
+        // As its header says: the reader gives no more of it than that.
+        left.take(entry.size())?;
         let name = entry.path()?.into_owned();
         let Some(to) = place(into, &name)? else { continue };
         let kind = entry.header().entry_type();
@@ -431,12 +441,15 @@ fn unpack_tar_gz(archive: &Path, into: &Path) -> anyhow::Result<()> {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            // `npm` and `npx` in `bin`: only for what an install script runs.
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&link, &to)?;
+            links.push((link.into_owned(), to));
         } else {
             anyhow::bail!("neither a file, a folder nor a link ({})", name.display());
         }
+    }
+    // `npm` and `npx` in `bin`: only for what an install script runs.
+    #[cfg(unix)]
+    for (link, to) in links {
+        std::os::unix::fs::symlink(&link, &to).map_err(|err| anyhow::anyhow!("a link that could not be made ({}): {err}", to.display()))?;
     }
     Ok(())
 }
@@ -482,11 +495,19 @@ pub(crate) fn zip_entry_is_dir<R: std::io::Read + ?Sized>(entry: &zip::read::Zip
 }
 
 fn unpack_zip(archive: &Path, into: &Path) -> anyhow::Result<()> {
+    unpack_zip_within(archive, into, Left::new())
+}
+
+/// [`unpack_zip`], of no more than is `left`.
+fn unpack_zip_within(archive: &Path, into: &Path, mut left: Left) -> anyhow::Result<()> {
+    use std::io::Read as _;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(archive)?))?;
-    let mut tally = Tally::default();
     for at in 0..zip.len() {
         let mut entry = zip.by_index(at)?;
-        tally.add(entry.size())?;
+        // What it unpacks to is counted below as it is written: its header may
+        // say less.
+        left.take(0)?;
+        anyhow::ensure!(entry.size() <= left.bytes, "it is larger than Node.js ever is");
         let name = entry.enclosed_name().ok_or_else(|| anyhow::anyhow!("an unsafe path ({})", entry.name()))?;
         let Some(to) = place(into, &name)? else { continue };
         if zip_entry_is_dir(&entry).map_err(|what| anyhow::anyhow!("{what} ({})", name.display()))? {
@@ -494,7 +515,9 @@ fn unpack_zip(archive: &Path, into: &Path) -> anyhow::Result<()> {
             continue;
         }
         let mode = entry.unix_mode();
-        write_out(&mut entry, &to, mode)?;
+        // One byte past what is left is enough to tell.
+        let written = write_out(&mut entry.by_ref().take(left.bytes.saturating_add(1)), &to, mode)?;
+        left.bytes = left.bytes.checked_sub(written).ok_or_else(|| anyhow::anyhow!("it is larger than Node.js ever is"))?;
     }
     Ok(())
 }
@@ -880,6 +903,92 @@ mod tests {
                 std::fs::remove_dir_all(&into).unwrap();
             }
         }
+    }
+
+    /// A zip whose header says an entry is smaller than it unpacks to is
+    /// held to the bytes it writes.
+    #[test]
+    fn a_zip_is_counted_by_what_it_writes() {
+        use std::io::Write as _;
+        let root = Scratch::new("lying-zip");
+        let (at, into) = (root.join("node.zip"), root.join("into"));
+        let body = vec![0u8; 64 * 1024];
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("node-v1/node.exe", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        zip.write_all(&body).unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let central = bytes.windows(4).rposition(|at| at == b"PK\x01\x02").unwrap();
+        assert_eq!(bytes[central + 24..central + 28], (body.len() as u32).to_le_bytes());
+        bytes[central + 24..central + 28].copy_from_slice(&1u32.to_le_bytes());
+        std::fs::write(&at, bytes).unwrap();
+        let unpack = |bytes: u64| {
+            let _ = std::fs::remove_dir_all(&into);
+            unpack_zip_within(&at, &into, Left { entries: 1, bytes })
+        };
+        let err = unpack(1024).unwrap_err().to_string();
+        assert!(err.contains("larger than Node.js"), "{err}");
+        assert_eq!(std::fs::metadata(into.join("node.exe")).unwrap().len(), 1025, "stopped there");
+        assert!(unpack(body.len() as u64 - 1).is_err());
+        unpack(body.len() as u64).unwrap();
+        assert_eq!(std::fs::read(into.join("node.exe")).unwrap(), body);
+        assert!(unpack_zip_within(&at, &root.join("none"), Left { entries: 0, bytes: u64::MAX }).is_err(), "nor more entries");
+    }
+
+    /// Links that each stay inside, but whose paths go through one another,
+    /// put nothing outside: no file is written through one, nor is another
+    /// link made through one.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_unpacked_through_an_archives_own_links() {
+        #[derive(Clone, Copy)]
+        enum Put {
+            Link(&'static str),
+            File(&'static str),
+        }
+        use Put::{File, Link};
+        let unpack = |entries: &[(&str, Put)]| {
+            let root = Scratch::new("links");
+            let (at, into) = (root.join("node.tar.gz"), root.join("a").join("into"));
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+            for (name, put) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_mode(0o644);
+                match put {
+                    Link(to) => {
+                        header.set_entry_type(tar::EntryType::Symlink);
+                        header.set_size(0);
+                        tar.append_link(&mut header, format!("top/{name}"), to).unwrap();
+                    }
+                    File(body) => {
+                        header.set_size(body.len() as u64);
+                        tar.append_data(&mut header, format!("top/{name}"), body.as_bytes()).unwrap();
+                    }
+                }
+            }
+            std::fs::write(&at, tar.into_inner().unwrap().finish().unwrap()).unwrap();
+            let done = unpack_tar_gz(&at, &into);
+            let beside: Vec<_> = std::fs::read_dir(root.join("a")).unwrap().flatten().map(|entry| entry.file_name()).collect();
+            assert_eq!(beside, ["into"], "nothing beside it");
+            (root, into, done)
+        };
+        // A link to the top, a file and a link through it: where the first is
+        // to be, there is a folder.
+        for (what, through) in [("a file", ("b/c/up/x", File("x"))), ("a link", ("b/c/up/x", Link("../../../y")))] {
+            for link_first in [true, false] {
+                let mut entries = vec![("b/c/up", Link("../..")), through];
+                if !link_first {
+                    entries.reverse();
+                }
+                let (_root, into, done) = unpack(&entries);
+                let err = done.expect_err(what).to_string();
+                assert!(err.contains("a link that could not be made"), "{what}: {err}");
+                assert!(std::fs::symlink_metadata(into.join("x")).is_err(), "{what} was put through the link");
+            }
+        }
+        // A link's file is written though it comes after the link.
+        let (_root, into, done) = unpack(&[("bin/npm", Link("../lib/npm.js")), ("lib/npm.js", File("npm"))]);
+        done.unwrap();
+        assert_eq!(std::fs::read(into.join("bin/npm")).unwrap(), b"npm");
     }
 
     #[test]

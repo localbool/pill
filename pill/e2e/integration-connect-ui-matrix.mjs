@@ -978,7 +978,9 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     return ready;
   }
   rec.checks.primary = ready.primary.label;
-  const press = () => app.run(`(() => { const p = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri')].at(-1); if (!p || p.disabled) return ''; p.scrollIntoView({ block: 'end' }); const t = p.innerText.trim(); p.click(); return t; })()`);
+  // As a person's own press (`userGesture`): after a script's bare click() the browser holds a vendor's page back, and the
+  // sheet asks for it to be opened instead of waiting on it.
+  const press = async () => (await app.send("Runtime.evaluate", { expression: `(() => { const p = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri')].at(-1); if (!p || p.disabled) return ''; p.scrollIntoView({ block: 'end' }); const t = p.innerText.trim(); p.click(); return t; })()`, returnByValue: true, userGesture: true })).result?.value ?? "";
   await press();
   if (fail) return ready;
   // The challenge (or the wait) as the machine's answer is held. A primary that only readies the next step (Uber's

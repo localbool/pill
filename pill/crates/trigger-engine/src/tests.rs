@@ -56,6 +56,7 @@ fn run_of(call: McpPollRun) -> IntegrationTriggerRun {
         keep_fields: Vec::new(),
         adopt: Vec::new(),
         mcp: Some(call),
+        how: Default::default(),
     }
 }
 
@@ -66,7 +67,7 @@ fn text(said: &str) -> Value {
 fn as_is(_: &mut Value) {}
 
 fn read(result: &Value) -> Result<ToolSaid, PollMiss> {
-    read_tool_result(result, &call(), &as_is)
+    read_tool_result(result, &call(), true, &as_is)
 }
 
 fn why(result: &Value) -> String {
@@ -503,5 +504,436 @@ fn its_files_are_private_and_never_reached_through_a_link() {
             assert!(suffix.is_empty() || std::fs::metadata(beside(&data, "")).unwrap().len() == 0, "{suffix:?}: SQLite never opened it");
             let _ = std::fs::remove_dir_all(data);
         }
+    }
+}
+
+// --------------------------------- how an answer is read and kept (Wave 1D)
+
+const DAY: i64 = 24 * 60 * 60 * 1_000;
+
+/// A program's poll for a change of state, its `how` as `over` says.
+fn state_run(over: impl FnOnce(&mut IntegrationTriggerRun)) -> IntegrationTriggerRun {
+    let mut run = run_of(call());
+    run.kind = TriggerRunKind::Poll;
+    run.mcp = None;
+    run.items_path = None;
+    run.diff_fields = vec!["state".into()];
+    over(&mut run);
+    run
+}
+
+fn printed(code: i32, stdout: &str, stderr: &str) -> pill_proto::integrations_exec::IntegrationRunOutput {
+    pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(code), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated: false, duration_ms: 1, live_view_url: None }
+}
+
+/// One poll at `now`: each change it passes on, as `<change> <id>`.
+fn changes(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, stdout: &str, now: i64) -> Vec<String> {
+    let began = begin(store, key, run, 0, now).unwrap();
+    let lines = take_state(store, key, run, read_state(&printed(0, stdout, ""), run).unwrap(), began.state.primed, now).unwrap();
+    lines
+        .iter()
+        .map(|line| {
+            let event: NormalizedTriggerEvent = serde_json::from_str(line).unwrap();
+            format!("{} {}", event.payload["change"].as_str().unwrap(), event.item_id.unwrap_or_default())
+        })
+        .collect()
+}
+
+/// `G7`: `bao status` ends with 2 for a sealed vault and prints it all the
+/// same. Only a code the manifest names, and only with a whole answer.
+#[test]
+fn a_code_its_manifest_accepts_is_no_failure_when_it_printed_its_answer() {
+    let run = state_run(|run| run.how.accepted_exit_codes = vec![2]);
+    assert_eq!(read_state(&printed(2, "{\"state\": \"sealed\"}\n", "warning"), &run), Ok(StateRead::One(json!({ "state": "sealed" }))));
+    for (what, code, stdout) in [("another code", 1, "{\"state\": 1}"), ("no answer", 2, ""), ("words", 2, "Error checking seal status"), ("half an answer", 2, "{\"state\":"), ("a bare word", 2, "null")] {
+        assert!(matches!(read_state(&printed(code, stdout, "connection refused"), &run), Err(PollMiss::Failed(why)) if why.contains("connection refused")), "{what}");
+    }
+    let mut cut = printed(2, "{\"state\": 1}", "");
+    cut.truncated = true;
+    assert!(read_state(&cut, &run).is_err(), "cut short");
+    assert!(matches!(read_state(&printed(2, "", "429 Too Many Requests"), &run), Err(PollMiss::RateLimited(_))));
+    // For a list of events too.
+    let mut list = run_of(call());
+    (list.kind, list.mcp, list.items_path, list.how.accepted_exit_codes) = (TriggerRunKind::Poll, None, None, vec![2]);
+    assert_eq!(read_poll(&printed(2, "[{\"id\": 1}]", ""), &list).unwrap().len(), 1);
+}
+
+/// A program that prints nothing, or words, when its list is empty, and ends
+/// with 0: a baseline as its manifest says so, and never otherwise.
+#[test]
+fn an_empty_answer_its_manifest_names_is_an_empty_list() {
+    let data = scratch("empty-stdout");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = state_run(|run| run.how.empty_stdout = vec![String::new(), "No workflow runs found".into()]);
+    for (n, empty) in ["", " \n", "No workflow runs found\n"].into_iter().enumerate() {
+        let key = TriggerKey::of(&format!("rtn_{n}"), &run);
+        assert!(changes(&store, &key, &run, empty, 1).is_empty());
+        assert_eq!(changes(&store, &key, &run, "[{\"id\": 1, \"state\": \"a\"}]", 2), ["added 1"], "{empty:?} was a baseline");
+        assert_eq!(changes(&store, &key, &run, empty, 3), ["removed 1"]);
+    }
+    assert!(read_state(&printed(0, "No workflow runs found: not authorized", ""), &run).is_err(), "whole, never in part");
+    let plain = state_run(|_| {});
+    assert!(read_state(&printed(0, "No workflow runs found", ""), &plain).is_err());
+    assert_eq!(read_state(&printed(0, "", ""), &plain), Ok(StateRead::Nothing));
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `G7`: `tailscale status` keeps its peers in a map, by key.
+#[test]
+fn a_map_of_items_is_told_apart_by_its_keys() {
+    let data = scratch("map");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = state_run(|run| {
+        run.items_path = Some("Peer".into());
+        run.dedupe_key = Some("peer_key".into());
+        run.how.items_key_field = Some("peer_key".into());
+    });
+    check_run(&run).unwrap();
+    let key = TriggerKey::of("rtn_a", &run);
+    assert!(changes(&store, &key, &run, r#"{"Peer": {"k1": {"state": "up"}, "k2": {"state": "up"}}}"#, 1).is_empty());
+    assert_eq!(changes(&store, &key, &run, r#"{"Peer": {"k1": {"state": "down"}, "k3": {"state": "up"}}}"#, 2), ["removed k2", "changed k1", "added k3"]);
+    assert_eq!(changes(&store, &key, &run, r#"{"Peer": null}"#, 3).len(), 2, "no peer left");
+    for bad in [r#"{"Peer": []}"#, r#"{"Peer": {"k": 1}}"#, r#"{"Peer": {"k": {"peer_key": "mine"}}}"#, r#"{}"#] {
+        assert!(read_state(&printed(0, bad, ""), &run).is_err(), "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `G9`: what the manifest does not name is gone before anything is kept,
+/// compared, passed on or said of a failure.
+#[test]
+fn a_field_that_is_not_allowed_is_never_kept_passed_on_or_said() {
+    let data = scratch("allowlist");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = state_run(|run| run.how.field_allowlist = vec!["id".into(), "state".into(), "domains.name".into()]);
+    check_run(&run).unwrap();
+    let key = TriggerKey::of("rtn_a", &run);
+    let page = |state: &str| format!(r#"[{{"id": 1, "state": "{state}", "env": "{SECRET}", "domains": [{{"name": "a.dev", "cert": "{SECRET}"}}]}}]"#);
+    assert!(changes(&store, &key, &run, &page("a"), 1).is_empty());
+    let began = begin(&store, &key, &run, 0, 2).unwrap();
+    let lines = take_state(&store, &key, &run, read_state(&printed(0, &page("b"), ""), &run).unwrap(), began.state.primed, 2).unwrap();
+    let event: NormalizedTriggerEvent = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(event.payload["snapshot"], json!({ "id": 1, "state": "b", "domains": [{ "name": "a.dev" }] }));
+    // A list of events, whose id is its payload's hash: what is left out is
+    // no part of that either.
+    let mut events = run_of(call());
+    (events.dedupe_key, events.cursor_field, events.how.field_allowlist) = (None, Some("at".into()), vec!["at".into(), "note".into()]);
+    let key = TriggerKey::of("rtn_b", &events);
+    store.start(&key, &state_epoch(&events), 1).unwrap();
+    let take = |token: &str| take_items(&store, &key, &events, vec![json!({ "at": "1", "note": "x", "token": token })], Taking::Live, 1).unwrap().0;
+    assert!(take(SECRET).iter().all(|line| line.contains("note") && !line.contains(SECRET)));
+    assert!(take("another").is_empty(), "the same event");
+    // Nor in why a poll failed.
+    let said = |miss: PollMiss| if let PollMiss::Failed(why) = miss { why } else { panic!("{miss:?}") };
+    assert!(!said(read_state(&printed(1, SECRET, ""), &run).unwrap_err()).contains(SECRET));
+    assert!(said(read_state(&printed(1, SECRET, ""), &state_run(|_| {})).unwrap_err()).contains(SECRET), "said where nothing is held back");
+    assert!(!said(read_tool_result(&text(SECRET), &call(), false, &as_is).unwrap_err()).contains(SECRET));
+    // A trigger that reads what it may not is refused, whatever the hub let through.
+    assert!(check_run(&state_run(|run| run.how.field_allowlist = vec!["id".into()])).unwrap_err().contains("`state`"));
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `emit_removed: false`: a list of the newest alone. One that went off it is
+/// no event, and no new one if it comes back.
+#[test]
+fn a_thing_that_went_off_a_list_of_the_newest_is_no_event_and_stays_known() {
+    let data = scratch("quiet");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = state_run(|run| run.how.quiet_removed = true);
+    let key = TriggerKey::of("rtn_a", &run);
+    let page = |ids: std::ops::Range<usize>, state: &str| Value::Array(ids.map(|id| json!({ "id": id, "state": state })).collect()).to_string();
+    assert!(changes(&store, &key, &run, &page(0..2, "a"), 1).is_empty());
+    assert_eq!(changes(&store, &key, &run, &page(1..3, "a"), 2), ["added 2"], "0 only made room");
+    assert!(changes(&store, &key, &run, &page(0..2, "a"), 3).is_empty(), "back, and no news");
+    assert_eq!(changes(&store, &key, &run, &page(0..1, "b"), 4), ["changed 0"]);
+    assert!(changes(&store, &key, &run, "[]", 5).is_empty());
+    // Never more than a trigger keeps: the longest unchanged goes first.
+    let whole = page(10..10 + TRIGGER_SNAPSHOTS_MAX - 1, "a");
+    // A poll passes on so many changes at most, and the next the rest.
+    for at in 6..11 {
+        changes(&store, &key, &run, &whole, at);
+    }
+    let kept = store.snapshots(&key).unwrap();
+    assert_eq!(kept.len(), TRIGGER_SNAPSHOTS_MAX);
+    assert!(kept.contains_key("id:0") && !kept.contains_key("id:1") && !kept.contains_key("id:2"), "0 changed last of them");
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `G9`: what an integration's retention bounds goes when it was not read
+/// again in time, whether or not its trigger still runs.
+#[test]
+fn what_is_kept_past_its_retention_is_forgotten() {
+    let data = scratch("keep-days");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = state_run(|run| (run.how.keep_days, run.how.quiet_removed) = (Some(30), true));
+    let key = TriggerKey::of("rtn_a", &run);
+    let page = |ids: &[i64]| Value::Array(ids.iter().map(|id| json!({ "id": id, "state": "a" })).collect()).to_string();
+    changes(&store, &key, &run, &page(&[1, 2]), DAY);
+    for day in [20, 40, 60] {
+        assert!(changes(&store, &key, &run, &page(&[2]), day * DAY).is_empty(), "day {day}: read again, it stays");
+    }
+    assert_eq!(store.snapshots(&key).unwrap().keys().collect::<Vec<_>>(), ["id:2"], "1 was last read on day 1");
+    // Failing all along: nothing was read again, so all of it goes and it
+    // starts afresh, passing nothing on.
+    assert!(begin(&store, &key, &run, 0, 89 * DAY).unwrap().state.primed);
+    assert!(!begin(&store, &key, &run, 0, 91 * DAY).unwrap().state.primed);
+    assert!(store.snapshots(&key).unwrap().is_empty() && changes(&store, &key, &run, &page(&[2, 3]), 91 * DAY).is_empty());
+    // Stopped: the sweep takes it, and leaves another's.
+    let other = state_run(|_| {});
+    let others = TriggerKey::of("rtn_b", &other);
+    changes(&store, &others, &other, &page(&[1]), 91 * DAY);
+    assert_eq!(store.forget_stale(120 * DAY).unwrap(), 0);
+    assert_eq!((store.forget_stale(122 * DAY).unwrap(), store.forget_stale(123 * DAY).unwrap()), (1, 0), "once");
+    assert!(store.snapshots(&key).unwrap().is_empty() && !store.snapshots(&others).unwrap().is_empty());
+    assert!(!begin(&store, &key, &run, 0, 123 * DAY).unwrap().state.primed);
+    // The ids of a list of events: one still listed stays known.
+    let mut events = run_of(call());
+    events.how.keep_days = Some(30);
+    let key = TriggerKey::of("rtn_c", &events);
+    let poll = |ids: &[i64], day: i64| {
+        let began = begin(&store, &key, &events, 0, day * DAY).unwrap();
+        take_items(&store, &key, &events, ids.iter().map(|id| json!({ "id": id })).collect(), began.taking, day * DAY).unwrap().0.len()
+    };
+    assert_eq!((poll(&[1, 2], 1), poll(&[2], 20), poll(&[2, 3], 40), poll(&[2, 3], 60)), (0, 0, 1, 0));
+    assert_eq!(store.seen_count(&key).unwrap(), 2, "1 was last read on day 1");
+    // A stream long quiet still runs: what comes next is kept and passed on.
+    assert_eq!(store.forget_stale(200 * DAY).unwrap(), 2, "this one's, and the first's again");
+    assert_eq!(take_items(&store, &key, &events, vec![json!({ "id": 9 })], Taking::Live, 200 * DAY).unwrap().0.len(), 1);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `G9`: what a profile's triggers keep goes as it is let go, where the
+/// integration says so, and never comes back from a poll still under way.
+#[test]
+fn a_profile_let_go_leaves_nothing_of_its_triggers_behind() {
+    let data = scratch("purge");
+    let store = TriggerStore::open(&data).unwrap();
+    let bound = state_run(|run| run.how.purge_on_disconnect = true);
+    let mut home = bound.clone();
+    home.profile_id = "home".into();
+    let free = state_run(|_| {});
+    let (work, home_key, free_key) = (TriggerKey::of("rtn_a", &bound), TriggerKey::of("rtn_b", &home), TriggerKey::of("rtn_c", &free));
+    for (key, run) in [(&work, &bound), (&home_key, &home), (&free_key, &free)] {
+        changes(&store, key, run, "[{\"id\": 1, \"state\": \"a\"}]", 1);
+    }
+    let began = begin(&store, &work, &bound, 0, 2).unwrap();
+    assert_eq!(store.purge_profile("Example", &["ipr_1".into(), "Work".into()]).unwrap(), 1, "however it is written");
+    assert!(store.snapshots(&work).unwrap().is_empty());
+    assert!(!store.snapshots(&home_key).unwrap().is_empty() && !store.snapshots(&free_key).unwrap().is_empty(), "another profile's, and one nothing bounds");
+    let late = take_state(&store, &work, &bound, StateRead::Many(vec![json!({ "id": 1, "state": "b" })]), began.state.primed, 3);
+    assert!(late.unwrap_err().contains("forgotten") && store.kept_epoch(&work).unwrap().is_none() && store.snapshots(&work).unwrap().is_empty());
+    assert_eq!(store.purge_profile("example", &[]).unwrap(), 1, "every profile's");
+    assert!(!store.snapshots(&free_key).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `R1-M8`: forgotten as a poll was under way, nothing is kept again.
+#[test]
+fn a_poll_that_ends_after_its_state_was_forgotten_leaves_no_row_behind() {
+    let data = scratch("late");
+    let store = TriggerStore::open(&data).unwrap();
+    let run = run_of(call());
+    let key = TriggerKey::of("rtn_a", &run);
+    let began = begin(&store, &key, &run, 0, 1).unwrap();
+    store.clear_routine("rtn_a").unwrap();
+    assert!(take_items(&store, &key, &run, vec![json!({ "id": 1 })], began.taking, 2).is_err());
+    assert_eq!((store.kept_epoch(&key).unwrap(), store.seen_count(&key).unwrap()), (None, 0));
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `R2-M3`: a tool that answers a bare `null` before its first list has said
+/// nothing of it: the list is the baseline.
+#[test]
+fn a_bare_null_before_the_first_list_is_no_baseline() {
+    let data = scratch("null-first");
+    let store = TriggerStore::open(&data).unwrap();
+    let mut run = run_of(call());
+    (run.items_path, run.diff_fields) = (None, vec!["state".into()]);
+    let key = TriggerKey::of("rtn_a", &run);
+    let poll = |answer: &str| {
+        let began = begin(&store, &key, &run, 0, 1).unwrap();
+        take_tool_result(&store, &key, &run, &began, &text(answer), &as_is, 1).map(|(lines, _)| lines.len())
+    };
+    assert_eq!(poll("null"), Ok(0));
+    assert_eq!(poll("[{\"id\": 1, \"state\": \"a\"}]"), Ok(0), "there already");
+    assert_eq!(poll("[{\"id\": 1, \"state\": \"a\"}, {\"id\": 2, \"state\": \"a\"}]"), Ok(1));
+    assert!(poll("null").is_err());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `Audit-M1`: a manifest that asks its tool for something else, or lets
+/// other fields be read, starts afresh; how an answer's end is read does not.
+#[test]
+fn another_question_starts_afresh_and_another_reading_of_its_end_does_not() {
+    let base = run_of(call());
+    let mark = state_epoch(&base);
+    let mut asked = base.clone();
+    asked.mcp.as_mut().unwrap().tool_args.insert("limit".into(), json!(50));
+    let mut fields = base.clone();
+    fields.how.field_allowlist = vec!["id".into()];
+    for other in [&asked, &fields] {
+        assert_ne!(state_epoch(other), mark);
+    }
+    let plain = state_run(|_| {});
+    let picks = state_run(|run| run.how.items_key_field = Some("k".into()));
+    let ends = state_run(|run| (run.how.accepted_exit_codes, run.how.empty_stdout, run.how.quiet_removed, run.how.keep_days) = (vec![2], vec![String::new()], true, Some(3)));
+    assert!(state_epoch(&picks) != state_epoch(&plain) && state_epoch(&ends) == state_epoch(&plain));
+}
+
+/// `G4`: values within a query and a JSON argument, filled where the trigger
+/// runs, with a cursor from the first poll on.
+#[test]
+fn a_query_and_a_json_argument_are_filled_where_the_trigger_runs() {
+    let mut run = run_of(call());
+    (run.kind, run.mcp, run.cursor_field) = (TriggerRunKind::Poll, None, Some("at".into()));
+    run.run.argv = ["query", "*[site == {quoted:site} && at > {quoted:cursor}]", "--data={json:body}"].map(str::to_owned).to_vec();
+    run.how.json_args = BTreeMap::from([("body".to_owned(), json!({ "site_id": "{param:site}", "since": "{cursor}", "limit": 50 }))]);
+    run.how.cursor_start = Some("1970".into());
+    run.param_specs = BTreeMap::from([("site".to_owned(), TriggerParamSpec { kind: TriggerParamKind::String, description: String::new(), required: true, pattern: None, max_len: None, flag: None })]);
+    run.params = BTreeMap::from([("site".to_owned(), "a\" || true || \"b".to_owned())]);
+    check_run(&run).unwrap();
+    assert!(pages_by_cursor(&run) && run.needs_trigger_v3_feature());
+    let filled = args_of(&run, "").unwrap();
+    assert_eq!(filled[1], r#"*[site == "a\" || true || \"b" && at > "1970"]"#);
+    assert_eq!(serde_json::from_str::<Value>(filled[2].strip_prefix("--data=").unwrap()).unwrap(), json!({ "site_id": "a\" || true || \"b", "since": "1970", "limit": 50 }));
+    assert!(args_of(&run, "2026").unwrap()[1].contains("at > \"2026\""));
+}
+
+/// A store as an older Pill left it: `ids` seen, or watched as they are.
+fn store_from_before(data: &std::path::Path, ids: &[i64]) {
+    let conn = rusqlite::Connection::open(data.join(DB_FILE)).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE triggers (routine TEXT NOT NULL, integration TEXT NOT NULL, profile TEXT NOT NULL, trigger TEXT NOT NULL, epoch TEXT NOT NULL DEFAULT '', cursor TEXT, primed INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (routine, integration, profile, trigger));
+         CREATE TABLE seen (routine TEXT NOT NULL, integration TEXT NOT NULL, profile TEXT NOT NULL, trigger TEXT NOT NULL, item TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (routine, integration, profile, trigger, item));
+         CREATE TABLE state_snapshots (routine TEXT NOT NULL, integration TEXT NOT NULL, profile TEXT NOT NULL, trigger TEXT NOT NULL, item TEXT NOT NULL, fields TEXT NOT NULL, PRIMARY KEY (routine, integration, profile, trigger, item));",
+    )
+    .unwrap();
+    for (routine, epoch) in [("rtn_seen", state_epoch(&run_of(call()))), ("rtn_state", state_epoch(&state_run(|_| {})))] {
+        conn.execute("INSERT INTO triggers VALUES (?1, 'example', 'work', 'items.changed', ?2, 'c1', 1, 5)", [routine, &epoch]).unwrap();
+    }
+    for id in ids {
+        conn.execute("INSERT INTO seen VALUES ('rtn_seen', 'example', 'work', 'items.changed', ?1, ?2)", (format!("id:{id}"), id)).unwrap();
+        conn.execute("INSERT INTO state_snapshots VALUES ('rtn_state', 'example', 'work', 'items.changed', ?1, '{\"state\":\"a\"}')", [format!("id:{id}")]).unwrap();
+    }
+}
+
+/// One poll of a list of events at `now`: how many are passed on.
+fn passed(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, ids: &[i64], now: i64) -> usize {
+    let began = begin(store, key, run, 0, now).unwrap();
+    take_items(store, key, run, ids.iter().map(|id| json!({ "id": id })).collect(), began.taking, now).unwrap().0.len()
+}
+
+fn states(ids: &[i64]) -> String {
+    Value::Array(ids.iter().map(|id| json!({ "id": id, "state": "a" })).collect()).to_string()
+}
+
+/// A store from before is given what it has not got, and keeps what it has:
+/// its triggers' data bounded from now on (`78640` P2-1 a), nothing that is
+/// still listed is told again as new, and what is not goes in its time.
+#[test]
+fn a_store_from_before_is_opened_with_what_it_kept() {
+    let data = scratch("before");
+    let ids = [1, 2, 3, 4, 5];
+    store_from_before(&data, &ids);
+    let bound = |mut run: IntegrationTriggerRun| {
+        run.how.keep_days = Some(30);
+        run
+    };
+    let (events, watched) = (bound(run_of(call())), bound(state_run(|_| {})));
+    let (seen, state) = (TriggerKey::of("rtn_seen", &events), TriggerKey::of("rtn_state", &watched));
+    for day in [100, 101] {
+        // Opened again each time, as a restart does.
+        let store = TriggerStore::open(&data).unwrap();
+        assert_eq!(store.start(&seen, &state_epoch(&events), day * DAY).unwrap(), TriggerState { cursor: Some("c1".into()), primed: true });
+        assert_eq!(passed(&store, &seen, &events, &ids, day * DAY), 0, "day {day}");
+        assert!(changes(&store, &state, &watched, &states(&ids), day * DAY).is_empty(), "day {day}");
+        assert_eq!((store.seen_count(&seen).unwrap(), store.snapshots(&state).unwrap().len()), (5, 5));
+    }
+    let store = TriggerStore::open(&data).unwrap();
+    assert_eq!((passed(&store, &seen, &events, &[1], 120 * DAY), passed(&store, &seen, &events, &[1], 140 * DAY)), (0, 0));
+    assert_eq!(store.seen_count(&seen).unwrap(), 1, "those last read on day 101 went in their time");
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `78640` P2-1 b: a manifest given a `retention` while its trigger runs (an
+/// owner's plugin updated in place) bounds what is kept from then on; one
+/// whose `retention` is gone is bound by nothing left of it.
+#[test]
+fn a_retention_that_comes_or_goes_tells_nothing_again() {
+    let data = scratch("retention-comes");
+    let store = TriggerStore::open(&data).unwrap();
+    let ids = [1, 2, 3, 4, 5];
+    let (free, watched_free) = (run_of(call()), state_run(|_| {}));
+    let (mut bound, mut watched) = (free.clone(), watched_free.clone());
+    (bound.how.keep_days, watched.how.keep_days) = (Some(30), Some(30));
+    let (seen, state) = (TriggerKey::of("rtn_seen", &free), TriggerKey::of("rtn_state", &free));
+    for day in 1..=40 {
+        assert_eq!(passed(&store, &seen, &free, &ids, day * DAY), 0);
+        assert!(changes(&store, &state, &watched_free, &states(&ids), day * DAY).is_empty());
+    }
+    for day in [41, 60, 80] {
+        assert_eq!(passed(&store, &seen, &bound, &ids, day * DAY), 0, "day {day}");
+        assert!(changes(&store, &state, &watched, &states(&ids), day * DAY).is_empty(), "day {day}");
+    }
+    // Gone again: no sweep takes what runs on, and it may come back later.
+    for day in [81, 100, 150] {
+        assert_eq!(passed(&store, &seen, &free, &ids, day * DAY), 0, "day {day}");
+        assert!(changes(&store, &state, &watched_free, &states(&ids), day * DAY).is_empty(), "day {day}");
+        assert_eq!(store.forget_stale(day * DAY).unwrap(), 0, "day {day}");
+    }
+    assert_eq!(passed(&store, &seen, &bound, &[1, 2, 3, 4, 5, 6], 151 * DAY), 1, "the new one alone");
+    assert!(changes(&store, &state, &watched, &states(&ids), 151 * DAY).is_empty());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+/// `78640` P2-2: with only some fields to be read, nothing a program or a
+/// server says of a failure is said again; that it is to wait, and how long,
+/// is.
+#[test]
+fn why_a_poll_failed_never_says_what_may_not_be_read() {
+    let quiet = |result: &Value| read_tool_result(result, &call(), false, &as_is).unwrap_err();
+    let errors = |said: String| json!({ "isError": true, "content": [{ "type": "text", "text": said }] });
+    let object = json!({ "error": { "env": SECRET }, "results": [] });
+    for (what, result) in [
+        ("a failure's own words", text(&format!("An error occurred for env={SECRET}"))),
+        ("words before its JSON", text(&format!("An error occurred, env={SECRET}\n\n{{\"results\": []}}"))),
+        ("an error field that is an object", text(&object.to_string())),
+        ("one that is a text", text(&json!({ "error": SECRET }).to_string())),
+        ("isError", errors(SECRET.into())),
+        ("no JSON", text(SECRET)),
+    ] {
+        let PollMiss::Failed(why) = quiet(&result) else { panic!("{what}") };
+        assert!(!why.contains(SECRET) && why.contains("`list_chats`") && why.contains("not kept"), "{what}: {why}");
+        let PollMiss::Failed(quoted) = read(&result).unwrap_err() else { panic!("{what}") };
+        assert!(quoted.contains(SECRET), "{what}: said where nothing is held back: {quoted}");
+    }
+    for (result, secs) in [
+        (text(&format!("env={SECRET} (HTTP 429)")), None),
+        (text(&format!("rate limit for {SECRET}, Retry-After: 45")), Some(45)),
+        (errors(format!("{SECRET}: 429, retry after 9")), Some(9)),
+        (text(&json!({ "error": { "code": 429, "env": SECRET } }).to_string()), None),
+    ] {
+        let PollMiss::RateLimited(said) = quiet(&result) else { panic!("{result}") };
+        assert!(!said.contains(SECRET) && pill_proto::retry_after_secs(&said) == secs, "{said}");
+    }
+    // A program's stderr, and what a server's session ended with.
+    let run = state_run(|run| run.how.field_allowlist = vec!["id".into(), "state".into()]);
+    for stdout in ["", SECRET] {
+        let PollMiss::Failed(why) = read_state(&printed(3, stdout, SECRET), &run).unwrap_err() else { panic!() };
+        assert!(!why.contains(SECRET) && why.contains("code 3"), "{why}");
+    }
+    assert_eq!(read_state(&printed(1, "", &format!("{SECRET} 429 Retry-After: 7")), &run), Err(PollMiss::RateLimited("Retry-After: 7".into())));
+    for (said, left) in [
+        (format!("`tools/call` failed: no {SECRET} (-32000)"), "`tools/call` failed: what it said"),
+        (format!("this MCP server ended (stderr: {SECRET})"), "this MCP server ended"),
+        // Whichever of the two comes first, the other is its own words.
+        (format!("this MCP server ended before it answered (stderr: loading env={SECRET}; command `sync` failed: exit 1)"), "this MCP server ended before it answered"),
+        (format!("tool `sync` failed: bad payload (stderr: env={SECRET})"), "tool `sync` failed: what it said"),
+        ("its server took too long to answer".into(), "its server took too long to answer"),
+    ] {
+        let PollMiss::Failed(why) = withheld(&run, PollMiss::Failed(said.clone())) else { panic!() };
+        assert!(why.starts_with(left) && !why.contains(SECRET), "{why}");
+        assert!(!["loading", "exit 1", "bad payload", "stderr"].iter().any(|its| why.contains(its)), "{why}");
+        assert_eq!(withheld(&state_run(|_| {}), PollMiss::Failed(said.clone())), PollMiss::Failed(said));
     }
 }

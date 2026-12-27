@@ -188,6 +188,33 @@ one the servers' RFC 9728 `scopes_supported` lists (checked 2026-12-18), written
 - **Tool annotations** are given by every server (`readOnlyHint` on each read tool, `destructiveHint` on trash,
   spam, unlabel and delete tools), which is what lets `both` list the read tools alone.
 
+## Triggers
+
+Four polls of tools that read one thing by its id. No webhook, no Gmail or Calendar push channel.
+
+| Trigger | Server, tool and arguments | Every | Watches |
+|---|---|---|---|
+| `thread.new_message` | `gmail` `get_thread` `threadId`, `messageFormat: "METADATA_ONLY"` | 120 s | `messageCount` |
+| `file.changed` | `drive` `get_file_metadata` `fileId`, `excludeContentSnippets: true` | 300 s | `modifiedTime`, `title`, `parentId`, `trashed` |
+| `event.changed` | `calendar` `get_event` `eventId`, `calendarId` | 120 s | `status`, start, end, `summary`, `location` |
+| `task.changed` | `tasks` `get_task` `taskId` | 120 s | `completed`, `deleted`, `title`, `taskListId` and its dates |
+
+- **Where it was read.** Each server's live `tools/list` at `/mcp/v1` on 2026-12-27, without a sign-in: name, arguments, output schema, `readOnlyHint: true` and `destructiveHint: false`. All four are within the Read-only scopes. No Google account was used, so no answer was seen.
+- **What Pill reads.** `field_allowlist` names every field. No message, sender, snippet, attendee, description, conference link, note or attachment is read. Titles and places written by others are marked as never an instruction.
+- **What it keeps.** The watched fields of the last poll, in the hub, bound by `retention`: forgotten 30 days after they were last read, and gone when the profile is disconnected. An event stays with the run it started, as any answer an agent reads does (see Retention).
+- **For a task the member set.** Each follows one thing the member or an agent named, and none scans a mailbox, a drive or a calendar.
+- **A task's id.** Google doesn't say what one is made of, so `task.changed` holds it to no pattern. Pill still refuses a value that reads as a path or a flag: one with a `/` in it that leads out of the run's folder, or that starts with `~` or `-`. To be checked against a real id.
+- **Times are compared as written.** The schema says a `dateTime` "might be in a different display time zone (for example the viewer's current time zone)". The same moment written another way is another text, so a member who changes time zone can be told of a move that did not happen. The description says so; compare the moments before acting on one.
+- **Left out when false.** Google leaves a field at its default out of its answers: `trashed`, `completed` and `deleted` are there only when true. A change between missing and true is an event.
+
+Held:
+
+| What | Why |
+|---|---|
+| Lists: `search_threads`, `search_files`, `list_recent_files`, `list_events`, `list_tasks`, `list_messages` (Chat) | With nothing to list, the answer has no list in it: `search_threads` says "An empty JSON object `{}` represents zero matching items". A poll reads that as a failure, and five in a row stop the trigger. They wait until a trigger can say that a missing list is an empty one. |
+| `docs`, `sheets`, `slides` | `file.changed` follows any of these files. |
+| `people` | It has no tool that says what changed. |
+
 ## Retention
 
 `retention`: `purge_on_disconnect: true`, `derived_max_days: 30`,

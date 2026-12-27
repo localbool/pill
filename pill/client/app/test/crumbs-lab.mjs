@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { appSheetImports } from "./app-sheets.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = resolve(APP, "src");
@@ -62,7 +63,7 @@ function rest() {
 }
 
 function appCss() {
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = appSheetImports();
   return [...main.matchAll(/^import\s+"(\.\/[^"]+\.css)";/gm)].map((m) => `import ${JSON.stringify(resolve(SRC, m[1]))};`).join("\n");
 }
 

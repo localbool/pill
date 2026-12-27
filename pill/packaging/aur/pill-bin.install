@@ -1,0 +1,27 @@
+# pacman's hooks for pill-bin: the Isolated VM helpers' AppArmor profiles
+# (pill-vm-krun and pill-vm-net, both in /etc/apparmor.d/pill-vm-krun) are
+# loaded as the package is installed or upgraded, and unloaded as it is
+# removed, as the .deb's postinst and postrm do. Without AppArmor there is
+# nothing to do, and nothing here ever fails pacman: the helpers then run
+# without the profiles.
+
+post_install() {
+  if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+    apparmor_parser -r -T -W /etc/apparmor.d/pill-vm-krun >/dev/null 2>&1 || true
+  fi
+}
+
+post_upgrade() {
+  post_install "$@"
+}
+
+# The profiles' file is gone by now, so apparmor_parser -R has none to read:
+# each is unloaded by name, through the kernel's own interface.
+post_remove() {
+  local apparmor=/sys/kernel/security/apparmor profile
+  for profile in pill-vm-krun pill-vm-net; do
+    if [ -w "$apparmor/.remove" ] && grep -q "^$profile " "$apparmor/profiles" 2>/dev/null; then
+      printf '%s' "$profile" 2>/dev/null >"$apparmor/.remove" || true
+    fi
+  done
+}

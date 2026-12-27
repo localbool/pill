@@ -6670,30 +6670,34 @@ pub(crate) mod tests {
     /// (canonicalize misses it, the second look finds it) is that file,
     /// never a link to nowhere: two first writes of one file at once both
     /// go. A link that leads nowhere is still one.
+    ///
+    /// The move is made between the two looks, not by a thread racing them:
+    /// on a file system in memory such a thread takes the file away and puts
+    /// it back fast enough to be met at every look `really` allows itself.
     #[cfg(unix)]
     #[test]
     fn a_file_moved_into_place_between_looks_is_never_taken_for_a_link_to_nowhere() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let dir = scratch("between");
         let (target, staged) = (dir.join("settings.json"), dir.join("staged"));
-        let stop = AtomicBool::new(false);
-        let refused = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !stop.load(Ordering::Relaxed) {
-                    std::fs::write(&staged, "x").unwrap();
-                    std::fs::rename(&staged, &target).unwrap();
-                    std::fs::remove_file(&target).unwrap();
+        let real = std::fs::canonicalize(&dir).unwrap().join("settings.json");
+        // Moved in between the first two looks, and between each two but the
+        // last: taken away again before every look that misses it.
+        for moved in [1, 8] {
+            let mut names = Vec::new();
+            let found = really_by(&target, false, |at| {
+                names.push(at.to_path_buf());
+                if names.len() > moved {
+                    return std::fs::canonicalize(at);
                 }
+                let _ = std::fs::remove_file(&target);
+                let missed = std::fs::canonicalize(at);
+                assert_eq!(missed.as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                std::fs::write(&staged, "x").unwrap();
+                std::fs::rename(&staged, &target).unwrap();
+                missed
             });
-            let began = Instant::now();
-            let mut refused = None;
-            while refused.is_none() && began.elapsed() < Duration::from_millis(500) {
-                refused = really(&target).err();
-            }
-            stop.store(true, Ordering::Relaxed);
-            refused
-        });
-        assert_eq!(refused, None, "a file moved in between taken for a link to nowhere");
+            assert_eq!((found, names), (Ok(real.clone()), vec![target.clone(); moved + 1]));
+        }
         std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling.json")).unwrap();
         assert!(really(&dir.join("dangling.json")).unwrap_err().contains("leads nowhere"));
         let _ = std::fs::remove_dir_all(&dir);

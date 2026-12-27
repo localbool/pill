@@ -296,11 +296,12 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   const td = src.slice(src.indexOf('role="gridcell"'), src.indexOf("onDblClick={() => startInline(r, c)}"));
   assert.match(td, /onMouseDown=\{\(e\) => \{\s*\/\/[^\n]*\n\s*if \(fillDrag\) return;/, "a cell press waits out a fill drag");
   assert.match(td, /e\.preventDefault\(\);\s*window\.getSelection\?\.\(\)\?\.removeAllRanges\?\.\(\);\s*const s = sel\(\);/, "no native text selection");
-  assert.match(td, /if \(e\.shiftKey && s\) \{[\s\S]*?const anchor = shiftAnchor\(s\);\s*dragFrom = anchor;\s*stretchTo\(extendSel\(anchor, r, c, liveMerges\(\)\), anchor\);/);
+  assert.match(td, /if \(e\.shiftKey && s\) \{[\s\S]*?const anchor = shiftAnchor\(s\);\s*dragFrom = anchor;\s*stretchTo\(extendSel\(anchor, r, c, liveMerges\(\)\), anchor, true\);/);
   assert.match(td, /focus\.focus\(\{ preventScroll: true \}\);/);
   assert.match(td, /onMouseEnter=\{\(e\) => \{\s*if \(fillDrag\) return;/);
   // A drag stretches from where it began as Shift does (its anchor kept over a merge), never re-picked top-left first.
-  assert.match(td, /if \(dragFrom && e\.buttons & 1\) stretchTo\(extendSel\(dragFrom, r, c, liveMerges\(\)\), dragFrom\);/);
+  // Only with a drag under way and its button down; the cell reached is the one pressed (`press`), before the stretch.
+  assert.match(td, /if \(!dragFrom \|\| !\(e\.buttons & 1\)\) return;\s*stretchTo\(extendSel\(dragFrom, r, c, liveMerges\(\)\), dragFrom, true\);\s*\}\}/);
   assert.doesNotMatch(td, /void pick\(grown\(\{ r0: dragFrom\.r/);
   // The active cell is the stretch's anchor (Review 1 P2-2): the focus, the bar's text, its commit, Enter/F2/typing.
   assert.match(src, /const shiftAnchor = \(s: Sel\) => stretchActive\(s, shiftFrom\);/);
@@ -344,7 +345,7 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   assert.match(fill, /const abort = \(\) => \{\s*live = null;\s*stop\(\);/);
   // The source's box survives the handle's own redraw: the corner cell found again by its address.
   assert.match(fill, /const cornerCell = \(\) => \(handle\.isConnected \?[\s\S]*?grid\?\.querySelector\(`\[data-cell="\$\{cornerAt\}"\]`\)/);
-  assert.match(fill, /const end = cornerCell\(\)\?\.getBoundingClientRect\(\);/);
+  assert.match(fill, /const \[a, z\] = \[[^;]*, cornerCell\(\)\];\s*if \(!z\) return null;\s*const end = boxOf\(z, grid\);/);
   assert.match(src, /class="dlv-fill-handle"[^>]*ref=\{\(el: HTMLElement\) => nativePress\(el, startFill\)\} onMouseDown=\{\(e: MouseEvent\) => \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);/);
   // No browser selection across cells; a cell typed in still selects its text.
   const css = readFileSync(resolve(HERE, "../src/deliverables/deliverables.css"), "utf8");

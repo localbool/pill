@@ -2218,13 +2218,14 @@ pub mod ask {
 /// What a thread is named from in its first message: the member's own
 /// words ([`pill_proto::attach::unsigned_member_words`]: what is attached, a
 /// brief's unseen context and a dictated message's signature, at its end or
-/// before a brief or an ask's context, left out); for a message of no words
+/// before a brief or an ask's context, left out), each inline chip as its
+/// title or its name, never its link; for a message of no words
 /// of its own (comments, references or files alone), the message with only
 /// a trailing signature read off, its `Attached:` list kept to name it by.
 fn naming_input(first: &str) -> std::borrow::Cow<'_, str> {
     let words = pill_proto::attach::unsigned_member_words(first);
     if !words.trim().is_empty() {
-        return words;
+        return if words.contains("](pill-") { pill_proto::attach::plain_words(&words).into() } else { words };
     }
     pill_proto::attach::strip_dictation_signature(first).into()
 }
@@ -2248,6 +2249,8 @@ mod tests {
         assert!(only.starts_with("Attached:\n- Payments (thread)"), "{only}");
         assert!(!only.trim().is_empty());
         assert_eq!(naming_input("plain typed words"), "plain typed words");
+        // A chip is what it is called, never its link.
+        assert_eq!(naming_input("Renew it with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD)"), "Renew it with Travel card");
         assert!(!naming_input(DICTATION_SIGNATURE).contains("dictation"));
     }
 

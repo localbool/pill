@@ -322,6 +322,19 @@ pub(crate) const THREAD_QUEUED: &str = "json_array_length(body, '$.queued')";
 /// `> 0` after it.
 pub(crate) const ITEM_WAITS: &str = "json_array_length(body, '$.waits_on')";
 
+/// An item whose body says a wait on a hold, resolved or not, as one value
+/// (`1`, else NULL), indexed: the few items a hold ever held
+/// (`store::HOLD_WAITERS`, `store::HELD_BY`) are found without reading each
+/// of the many that waited on anything else ([`ITEM_WAITS`]), let alone every
+/// item. Told by the words a wait's `on` is written with (`WaitOn`'s tag,
+/// as `serde_json` and SQLite's own JSON write it, no spaces; in a title or a
+/// brief its quotes are escaped, so those never match): at most too many, so
+/// a query walks the waits it finds as well. A query writes
+/// `({ITEM_HOLD_WAITS}) = 1` exactly so. An expression of its own and alone
+/// in its index, as [`ITEM_OPEN_LIVE`] is. Made on an existing record as it
+/// is opened: no new version.
+pub(crate) const ITEM_HOLD_WAITS: &str = "CASE WHEN instr(body, '\"kind\":\"hold\"') > 0 THEN 1 END";
+
 /// The thread a board task is reserved for (absent for every other post),
 /// then its task state: the tasks still open for a thread
 /// (`auto_settle::TASKS_FOR_A_THREAD`, read on every auto-settle sweep)
@@ -418,6 +431,24 @@ pub(crate) const THREAD_LAST_MEMBER_AT: &str = "json_extract(body, '$.last_membe
 /// opened: no new version.
 pub(crate) const THREAD_IMPORTED_FROM: &str = "CASE WHEN json_extract(body, '$.origin.kind') = 'import' THEN json_extract(body, '$.origin.from') END";
 
+/// A project's items of a state written since a revision (what a check-in's
+/// delta closed or freed: `check_in::CLOSED_SINCE`,
+/// `check_in::FREED_SINCE`), never each one it ever closed. A query writes
+/// `ifnull(project, '') = ?` exactly so. Led by an expression, never by
+/// `project` itself: with no statistics (as every live record is) SQLite
+/// takes the newest of the indexes that lead with a column for every read
+/// that names it, and so would read a project's open items in the order they
+/// were last written, not by id (what `hub::Busy` names a conflict by). Made
+/// on an existing record as it is opened: no new version.
+pub(crate) const ITEM_PROJECT_STATE_REV: &str = "ifnull(project, ''), state, rev";
+
+/// A project's threads written since a revision (a check-in's member
+/// discussions, `check_in::MEMBER_WROTE_SINCE`), never each one it ever had.
+/// Led by an expression as [`ITEM_PROJECT_STATE_REV`] is: led by `project`,
+/// it would be taken off `project, state` for the reads of a project's
+/// threads not archived, and each archived one's row opened to be told so.
+pub(crate) const THREAD_PROJECT_REV: &str = "ifnull(project, ''), rev";
+
 /// The indexes a kind needs on what is inside its JSON, as expressions.
 /// Made on an existing record too, when it is opened.
 fn json_indexes(kind: RowKind) -> &'static [&'static str] {
@@ -426,8 +457,8 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         // Appended only: an index is known by its place (`_j{n}`), so one
         // put before another would leave a record's own on the wrong
         // expression, refused by `verify` as it opens.
-        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM],
-        RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE],
+        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV],
+        RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV],
         RowKind::BoardPost => &[BOARD_TASK_FOR_THREAD],
         RowKind::Run => &[RUN_ROUTINE_STARTED],
         RowKind::Job => &[JOB_THREAD_AT, JOB_SANDBOX_ID, JOB_ACTIVE],
@@ -2765,7 +2796,7 @@ mod tests {
                     "SELECT json_extract(w.value, '$.on.hold'), i.id FROM {item} i, json_each(i.body, '$.waits_on') w \
                      WHERE i.gone = 0 AND instr(i.body, '\"hold\"') > 0 AND json_extract(w.value, '$.on.kind') = 'hold'"
                 ),
-                format!("SEARCH i USING INDEX {item}_j{} (<expr>>?)", at(RowKind::Item, ITEM_WAITS)),
+                format!("SEARCH i USING INDEX {item}_j{} (<expr>=?)", at(RowKind::Item, ITEM_HOLD_WAITS)),
             ),
         ]
     }
@@ -2949,8 +2980,11 @@ mod tests {
     /// record, without statistics) and with what its caller binds.
     fn lat_c2_check_plans(conn: &Connection, when: &str) {
         for (what, now, _, step) in lat_c2_reads() {
+            // An indexed expression is read off its index, not the row: the
+            // step below holds the read to that index.
+            let written = now.replace(&ITEM_HOLD_WAITS.replace("body", "i.body"), "");
             for word in ["instr(body", "instr(t.body", "instr(i.body"] {
-                assert!(!now.contains(word), "{what} still reads the whole row by a word: {now}");
+                assert!(!written.contains(word), "{what} still reads the whole row by a word: {now}");
             }
             let mut plans = vec![bound_steps(conn, &now, lat_c2_params(what, true))];
             if when != "analyzed" {
@@ -3272,7 +3306,7 @@ mod tests {
 
     #[test]
     fn the_tick_reads_keep_to_their_indexes_before_and_after_analyze() {
-        assert_eq!(json_indexes(RowKind::Item), &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE]);
+        assert_eq!(json_indexes(RowKind::Item), &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV]);
         assert_eq!(json_indexes(RowKind::Notice), &[NOTICE_HUB_AGE]);
         assert_eq!(indexes(RowKind::Outcome), &["project", "parent", "state, project"]);
         let empty = Connection::open_in_memory().unwrap();

@@ -252,7 +252,7 @@ fn a_hold_lives_two_check_ins_unless_renewed_with_new_words() {
     // The same words again renew nothing, and refuse nothing either: the
     // hold is skipped, said so (Wave 5C).
     let same = w.ok(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
-    assert_eq!(same.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: item.clone(), why: "same_words".into() }] });
+    assert_eq!(same.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: item.clone(), why: "same_words".into() }], pruned_holds: vec![] });
 
     let (_, digest) = scheduled(&mut w, &project);
     assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 1);
@@ -306,7 +306,7 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     set.commitments = Some(vec!["Ship the kit by Friday".into(), long.clone()]);
     set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: long.clone(), recorded_at: () }]);
     let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
-    let Output::LedgerSet { adjusted, skipped } = &done.output else { panic!("{:?}", done.output) };
+    let Output::LedgerSet { adjusted, skipped, .. } = &done.output else { panic!("{:?}", done.output) };
     assert_eq!(skipped, &[LedgerSkipped { item: claimed.clone(), why: "claimed".into() }]);
     let was = long.trim().chars().count();
     let paths: Vec<(&str, usize, usize)> = adjusted.iter().map(|a| (a.path.as_str(), a.was, a.now)).collect();
@@ -327,7 +327,7 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     let mut again = hold(&open, "the printer is closed", "it opens");
     again.commitments = Some(vec!["Ship on Monday".into()]);
     let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(again));
-    assert!(matches!(&done.output, Output::LedgerSet { skipped, adjusted } if adjusted.is_empty() && skipped[0].why == "not_open"), "{:?}", done.output);
+    assert!(matches!(&done.output, Output::LedgerSet { skipped, adjusted, .. } if adjusted.is_empty() && skipped[0].why == "not_open"), "{:?}", done.output);
     assert_eq!(project_row(&w, &project).check_in_ledger.commitments, ["Ship on Monday"]);
 
     // At the bound: holds let go of first make room; one past it is
@@ -353,6 +353,53 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     let holds = project_row(&w, &project).check_in_ledger.holds;
     assert_eq!(holds.len(), CHECK_IN_HOLDS_MOST);
     assert!(holds.iter().any(|h| h.item == items[CHECK_IN_HOLDS_MOST]) && !holds.iter().any(|h| h.item == items[0]));
+}
+
+/// Hill-Climb Wave 8B: a hold on an item since parked (nothing else ends
+/// it before the next check-in) goes as the ledger is set, so it takes no
+/// room and is said in `pruned_holds`; one the call lets go of itself is
+/// not said again. Holds on open, unclaimed items keep to the bound.
+#[test]
+fn stale_holds_are_pruned_before_the_bound() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let items: Vec<ItemId> = (0..CHECK_IN_HOLDS_MOST + 6).map(|n| w.file(World::agent(&hive), held_for(&outcome, &format!("Kit {n}"), &workhorse)).0).collect();
+    let full = |items: &[ItemId]| ProjectSetCheckInLedger {
+        upsert_holds: Some(items.iter().map(|item| CheckInHoldInput { item: item.clone(), reason: "the courier".into(), recheck_condition: "booked".into(), release_item: None, remaining_check_ins: (), updated_at: () }).collect()),
+        ..ledger(None)
+    };
+    let held = |w: &World| -> Vec<ItemId> { project_row(w, &project).check_in_ledger.holds.into_iter().map(|h| h.item).collect() };
+    let (first, more) = items.split_at(CHECK_IN_HOLDS_MOST);
+    assert_eq!(w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(full(first))).output, Output::Done);
+    for item in &first[..5] {
+        w.ok(w.member(), Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some("deployed".into()), epoch: None }));
+    }
+    assert_eq!(held(&w), first, "the premise: 32 holds, five on parked items");
+
+    // The first stale one is let go of by name: only the other four are
+    // said. Five new ones fit; the sixth is past 32 live ones.
+    let mut set = full(more);
+    set.remove_holds = Some(vec![first[0].clone()]);
+    let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
+    assert_eq!(
+        done.output,
+        Output::LedgerSet {
+            adjusted: vec![],
+            skipped: vec![LedgerSkipped { item: more[5].clone(), why: format!("at_most_{CHECK_IN_HOLDS_MOST}_holds") }],
+            pruned_holds: first[1..5].to_vec(),
+        }
+    );
+    assert_eq!(held(&w), [&first[5..], &more[..5]].concat());
+
+    // Nothing stale: nothing pruned, nothing said.
+    let words = || Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { commitments: Some(vec!["Ship it".into()]), ..ledger(None) });
+    assert_eq!(w.ok(World::agent(&hive), words()).output, Output::Done);
+    // A call that names no hold lets go of a stale one too.
+    w.ok(w.member(), Command::ItemPark(ItemPark { item: more[0].clone(), until: None, event: Some("deployed".into()), epoch: None }));
+    let said = w.ok(World::agent(&hive), words()).output;
+    assert_eq!(said, Output::LedgerSet { adjusted: vec![], skipped: vec![], pruned_holds: vec![more[0].clone()] });
+    assert_eq!(serde_json::to_value(&said).unwrap(), serde_json::json!({ "kind": "ledger_set", "pruned_holds": [more[0]] }));
+    assert!(!held(&w).contains(&more[0]));
 }
 
 /// Commitments and asks waited on are kept whole as given; an ask answered
@@ -2458,4 +2505,185 @@ fn an_ask_past_changing_is_still_named_to_be_left_or_withdrawn() {
     assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&worn));
     w.ok(World::agent(&hive), withdraw(&worn));
     assert!(to_refresh(&w, &project).is_empty());
+}
+
+// ------------------------------------------------------- a busy project
+
+/// A test's folder, removed with everything in it when the test ends.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `n` copies of a row the record made (of `table`, by id), each under an id
+/// of its own (`prefix`, then `from` and on, counted), at a revision that
+/// climbs with it, its body padded to a live row's size and set as `sets`
+/// says (JSON path and SQL value, `n` the copy's number) and its columns as
+/// `cols` says: every other column as the row had it.
+#[allow(clippy::too_many_arguments)]
+fn copies(raw: &rusqlite::Connection, table: &str, of: &str, prefix: &str, from: u64, n: u64, sets: &str, cols: &[(&str, &str)]) {
+    let names: Vec<String> = raw
+        .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let id = format!("'{prefix}' || printf('%026d', c.n)");
+    let values: Vec<String> = names
+        .iter()
+        .map(|name| match (name.as_str(), cols.iter().find(|(col, _)| col == name)) {
+            (_, Some((_, value))) => (*value).to_owned(),
+            ("id", None) => id.clone(),
+            // A thread's board handle is its own: each copy gets one.
+            ("handle", None) => "'copy-' || c.n".to_owned(),
+            ("body", None) => {
+                let handle = if names.iter().any(|name| name == "handle") { ", '$.handle', 'copy-' || c.n" } else { "" };
+                format!("json_set(r.body, '$.id', {id}{handle}, '$.padding', ?2{sets})")
+            }
+            (other, None) => format!("r.\"{other}\""),
+        })
+        .collect();
+    let list = names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
+    let sql = format!(
+        "WITH RECURSIVE c(n) AS (SELECT {from} UNION ALL SELECT n + 1 FROM c WHERE n + 1 < {}) \
+         INSERT INTO {table} ({list}) SELECT {} FROM {table} r, c WHERE r.id = ?1",
+        from + n,
+        values.join(", ")
+    );
+    assert_eq!(raw.execute(&sql, rusqlite::params![of, "words ".repeat(500)]).unwrap() as u64, n, "{table}");
+}
+
+/// A project the size of a busy hub's, beside another as big: 30,000 threads
+/// (most archived, 3,000 not, each linked to an outcome), 24,000 items
+/// closed or dropped, most of which waited on something, 2,000 open ones
+/// under 50 open outcomes, and 40 active holds that ready items release
+/// (told with it), each holding two items; and one item closed since its
+/// last check-in opened (told last).
+fn busy_project(path: &std::path::Path) -> (World, ProjectId, Vec<ItemId>, ItemId) {
+    let mut w = World::with(pill_record::SqliteStore::open(path).unwrap());
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let other = w.project("Another launch");
+    let their_outcome = w.outcome(&other, "Their work");
+    let outcomes: Vec<OutcomeId> = std::iter::once(outcome.clone()).chain((1..50).map(|n| w.outcome(&project, &format!("Outcome {n:02}")))).collect();
+
+    // 40 ready items, each releasing a hold on two more, all under the
+    // first outcome: the page asked for holds every one of them.
+    let mut releasing = Vec::new();
+    for n in 0..40 {
+        let (ready, _) = w.file(World::agent(&hive), held_for(&outcome, &format!("Releases {n:02}"), &workhorse));
+        let held: Vec<ItemId> = (0..2).map(|m| w.file(World::agent(&hive), held_for(&outcome, &format!("Held {n:02}.{m}"), &workhorse)).0).collect();
+        w.ok(World::agent(&hive), Command::HoldSet(HoldSet { id: None, reason: "until it lands".into(), releases: Releases::Item { item: ready.clone() }, items: held, retention_sources: Vec::new() }));
+        releasing.push(ready);
+    }
+    // One closed that waited on another, one dropped, one of the other
+    // project's: the rows to copy.
+    let (first, _) = w.file(World::agent(&hive), held_for(&outcome, "Went first", &workhorse));
+    let mut waited = held_for(&outcome, "Waited, then closed", &workhorse);
+    waited.waits_on = vec![waits_on_item(&first)];
+    let (waited, _) = w.file(World::agent(&hive), waited);
+    w.close(&first, "done");
+    w.close(&waited, "done");
+    assert_eq!(w.item(&waited).waits_on.len(), 1, "the premise: it keeps the wait it had");
+    let (theirs, _) = w.file(w.member(), item_under(&their_outcome, "Theirs"));
+    w.close(&theirs, "done");
+    let (open, _) = w.file(World::agent(&hive), held_for(&outcome, "Open work", &workhorse));
+    let worker = w.thread_in(&project, &workhorse, "Worker");
+    let their_worker = w.thread(Some(&other), "Their worker");
+    scheduled(&mut w, &project);
+    // One more closed since that check-in opened.
+    let (late, _) = w.file(World::agent(&hive), held_for(&outcome, "Closed since", &workhorse));
+    w.close(&late, "done");
+    w.pass(EVENT_COALESCE_MS);
+
+    let raw = rusqlite::Connection::open(path).unwrap();
+    raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    raw.execute_batch("BEGIN").unwrap();
+    let under = format!("(SELECT value FROM json_each('{}') WHERE key = c.n % 50)", serde_json::to_string(&outcomes).unwrap());
+    let set_outcome = format!(", '$.outcome', {under}");
+    // The open ones under the others, ranked after it.
+    let below = format!("(SELECT value FROM json_each('{}') WHERE key = 1 + c.n % 49)", serde_json::to_string(&outcomes).unwrap());
+    let set_below = format!(", '$.outcome', {below}");
+    let set_outcomes = format!(", '$.queued', json('[]'), '$.outcomes', json_array({under})");
+    copies(&raw, "r_item", waited.as_str(), "itm_", 100_000, 12_000, &set_outcome, &[("outcome", &under)]);
+    copies(&raw, "r_item", theirs.as_str(), "itm_", 200_000, 12_000, "", &[]);
+    copies(&raw, "r_item", open.as_str(), "itm_", 300_000, 2_000, &set_below, &[("outcome", &below)]);
+    copies(&raw, "r_thread", worker.as_str(), "thr_", 100_000, 12_000, &format!("{set_outcomes}, '$.state', 'archived'"), &[("state", "'archived'")]);
+    copies(&raw, "r_thread", worker.as_str(), "thr_", 200_000, 3_000, &set_outcomes, &[]);
+    copies(&raw, "r_thread", their_worker.as_str(), "thr_", 300_000, 15_000, ", '$.queued', json('[]')", &[]);
+    raw.execute_batch("COMMIT").unwrap();
+    drop(raw);
+    (w, project, releasing, late)
+}
+
+/// The check-in's state of a busy project ([`busy_project`]). A live
+/// `project_check_in_state` took 21 to 28 seconds: it read every item of the
+/// workspace several times over for each open outcome (`derive`'s reads of
+/// the items under one), and once more for each hold. Now it reads what it
+/// says alone, well under a second in a debug build.
+#[test]
+fn the_check_in_state_of_a_busy_project_is_read_well_under_a_second() {
+    use pill_proto::reads::CheckInStateArgs;
+    let dir = std::env::temp_dir().join(format!("pill-check-in-scale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _scratch = Scratch(dir.clone());
+    let (w, project, releasing, late) = busy_project(&dir.join("record.db"));
+
+    let asked = CheckInStateArgs { project: None, role: None, actionable_only: true, ready_limit: Some(50), ready_offset: None };
+    let mut best = std::time::Duration::MAX;
+    let mut read = None;
+    for _ in 0..3 {
+        let at = std::time::Instant::now();
+        read = Some(w.store.check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, None, &asked, true).unwrap());
+        best = best.min(at.elapsed());
+    }
+    let (digest, text) = read.unwrap();
+    eprintln!("project.check_in_state: best {best:?}");
+    // What it says is what the record holds.
+    assert_eq!(digest.ready_count, 40 + 1 + 2_000, "{text}");
+    assert_eq!(digest.ready.len(), 50, "a full page");
+    let behind: Vec<u32> = releasing.iter().filter_map(|item| digest.ready.iter().find(|r| r.item == *item)).map(|r| r.behind).collect();
+    assert!(behind.len() == 40 && behind.iter().all(|n| *n == 2), "each hold's two items wait behind what releases it: {behind:?}");
+    let delta = digest.delta.as_ref().expect("a check-in opened before");
+    assert_eq!(digest.active_outcomes_count, 0, "no thread coordinates one, and each has work open");
+    assert!(delta.closed_count == 1 && delta.closed[0].contains(late.as_str()), "{:?}", delta.closed);
+    assert!(best < std::time::Duration::from_secs(1), "the check-in's state took {best:?}");
+}
+
+/// An item that meets two claims is told one of them, and the same one
+/// whichever was written last: a lease renewed changes nothing it says.
+#[test]
+fn a_renewed_lease_never_changes_the_conflict_a_ready_item_is_told() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let touching = |title: &str, touches: &[&str]| {
+        let mut file = held_for(&outcome, title, &workhorse);
+        file.touches = touches.iter().map(|t| t.to_string()).collect();
+        file
+    };
+    let claims: Vec<(ThreadId, ItemId)> = ["svc/alpha/src/lib.rs", "svc/beta/src/lib.rs"]
+        .iter()
+        .map(|path| {
+            let (item, _) = w.file(World::agent(&hive), touching(path, &[*path]));
+            let worker = w.thread_in(&project, &workhorse, path);
+            w.claim(&worker, &item, 50 * HOUR).unwrap();
+            (worker, item)
+        })
+        .collect();
+    let (both, _) = w.file(World::agent(&hive), touching("Meets both", &["svc/alpha/src/lib.rs", "svc/beta/src/lib.rs"]));
+    w.pass(EVENT_COALESCE_MS);
+    let told = |w: &World| digest_now(w, &project).0.ready.iter().find(|r| r.item == both).expect("it is ready").conflict.clone();
+    let first = told(&w);
+    assert!(first.is_some(), "the premise: it meets a claim");
+    for (worker, item) in claims.iter().chain(&claims) {
+        let before = w.item(item).rev;
+        w.pass(MINUTE);
+        w.renew(worker, item, 50 * HOUR).unwrap();
+        assert!(w.item(item).rev > before, "the premise: the renewal wrote it");
+        assert_eq!(told(&w), first, "after {item} was renewed");
+    }
 }

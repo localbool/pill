@@ -146,6 +146,22 @@ export interface RawWay {
   os_support?: string[];
   /** Another integration recommended over this way in (`auth.providers[].instead`): `says` is one whole sentence. */
   instead?: { readonly id: string; readonly says: string };
+  /** The other built-ins' connected profiles this way is set up from in one click (`auth.providers[].import_from`). */
+  import_from?: RawImport[];
+  /** Its own steps at the vendor before signing in, in place of the integration's (Calendar & Contacts' Google). */
+  setup_steps?: SetupStepItem[];
+}
+
+/** One such source: this way's value, and the other's it is copied from. A secret is named, never sent here. */
+export interface RawImport {
+  integration_id: string;
+  /** The way in its profile signs in with; none where its integration has one. */
+  provider_id?: string;
+  fields?: Record<string, string>;
+  /** The secrets' names (the roster), or each with the other's name (the hub's manifest). */
+  secrets?: string[] | Record<string, string>;
+  /** Said where the vendor refuses what was copied: it may have been made for less than this way needs. Of an OAuth client, said while its page waits. */
+  scope_mismatch_hint?: string;
 }
 
 
@@ -185,6 +201,7 @@ export interface RawManifest {
   binary_name?: string;
   setup_note?: string;
   setup_url?: string;
+  setup_label?: string;
   setup_steps?: Array<{ text: string; copy?: string; url?: string }>;
   tips?: Array<{ title: string; text: string }>;
   /** The folder it was read from (the bundled roster's), which is its catalog id. */
@@ -210,7 +227,7 @@ export interface RawManifest {
   install?: { strategy?: string };
   triggers?: RawTrigger[];
   auth?: RawAuth;
-  /** `account_fields`: by way in, the values a profile's own files are written with that name its account (roster). */
+  /** `account_fields`: by way in, the values a profile's own files are written with that name its account. */
   profiles?: { multi_profile?: boolean; config_dir_scope?: string; account_fields?: Record<string, string[]> };
   /** A member's own plugin (`kind: "plugin"` in the hub's answer). */
   plugin?: boolean;
@@ -295,6 +312,8 @@ export interface Entry {
   setupNote?: string;
   /** Its setup page, as written: checked where it is drawn (`setupHref`). */
   setupUrl?: string;
+  /** What the link to it says, where its site does not tell what opens. */
+  setupLabel?: string;
   setupSteps: string[];
   /** The same steps with what each gives to copy and the page it opens, for the sign-in sheet's numbered guide. */
   setupStepItems: SetupStepItem[];

@@ -3,21 +3,18 @@
 // Each says how far its files are with a hairline and a few words, and offers Edit and Cancel (Retry once it failed).
 // Nothing here is a live region: what changes is said by the app's announcer (`uploadSend.ts`).
 
-import { For, Show, createEffect, createMemo, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
-import { EntityChip } from "../attach/EntityChip";
-import { SentText } from "../attach/Sent";
 import { fileIcon, fileKind } from "../attach/fileIcon";
 import { openKeptFile, openLocalFile } from "../files/threadFile";
-import { arriveSent, relaySent } from "../kit/motion";
 import { go } from "../route";
 import { isChip, serialize } from "./composerModel";
 import type { Value } from "./composerModel";
 import { pastesToSend } from "./pasteSend";
 import { pasteLabel, pasteOf } from "./smartPaste";
 import type { SmartPaste } from "./smartPaste";
-import { HELD_AS_SECRET, cancelOutgoing, editOutgoing, localFiles, outgoingBubbles, outgoingStrip, progressOf, retryOutgoing, spokenValue, transcribing } from "./uploadSend";
+import { HELD_AS_SECRET, cancelOutgoing, editOutgoing, localFiles, outgoingStrip, progressOf, retryOutgoing, spokenValue, transcribing } from "./uploadSend";
 import { WaveMark } from "../dictation/DictatedBadge";
 import type { OutgoingSend, UploadHandle } from "./uploadSend";
 
@@ -25,7 +22,7 @@ import type { OutgoingSend, UploadHandle } from "./uploadSend";
  * The words a waiting message shows: its own, with entities, node files and long pastes in place as it will be drawn once
  * sent; its uploads are drawn apart. `line`: read on one line (the strip), each paste by its name (`Log, 84 lines`).
  */
-function wordsOf(value: Value, line = false): string {
+export function wordsOf(value: Value, line = false): string {
   const shown: Value = [];
   const pastes: SmartPaste[] = [];
   for (const seg of value) {
@@ -40,7 +37,7 @@ function wordsOf(value: Value, line = false): string {
 }
 
 /** Its uploads and kept files, in the order they stand in its words: each with its upload, by its own id or the hub's. */
-function filesOf(item: OutgoingSend): Array<{ key: string; name: string; mime: string; handle: UploadHandle | null }> {
+export function filesOf(item: OutgoingSend): Array<{ key: string; name: string; mime: string; handle: UploadHandle | null }> {
   const by = new Map(item.handles.flatMap((h) => [[h.id, h] as const, ...(h.resolved() ? [[h.resolved()!.id, h] as const] : [])]));
   const out: Array<{ key: string; name: string; mime: string; handle: UploadHandle | null }> = [];
   for (const seg of item.value) {
@@ -61,7 +58,7 @@ function openFile(f: { key: string; name: string; handle: UploadHandle | null },
 }
 
 /** One file of a waiting message: its picture small (or its icon), its name, and a spinner while it goes. */
-function UpChip(props: { f: { key: string; name: string; mime: string; handle: UploadHandle | null }; thread: string | null; messageable: boolean }): JSX.Element {
+export function UpChip(props: { f: { key: string; name: string; mime: string; handle: UploadHandle | null }; thread: string | null; messageable: boolean }): JSX.Element {
   const h = () => props.f.handle;
   const image = () => props.f.mime.startsWith("image/");
   const state = () => h()?.state() ?? "done";
@@ -160,7 +157,7 @@ function editFrom(item: OutgoingSend, into?: string): void {
   if (into && went && went !== into) go({ project: item.brief?.project ?? null, screen: { kind: "new" } });
 }
 
-function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: string }): JSX.Element {
+export function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: string }): JSX.Element {
   const st = useStatus(() => props.item);
   const failed = () => props.item.phase() === "error";
   // Being sent: the hub may already have it, so there is nothing to take back or edit (`uploadSend.ts` refuses both).
@@ -244,75 +241,6 @@ function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: string }): 
         </span>
       </div>
     </div>
-  );
-}
-
-/** The thread's messages waiting on their files, as the bubbles they will be, after those drawn as sent. */
-export function UploadBubbles(props: { thread: string; messageable: boolean }): JSX.Element {
-  return (
-    <For each={outgoingBubbles(props.thread)} keyed={(i) => i.id}>
-      {(item) => {
-        const words = createMemo(() => wordsOf(spokenValue(item())));
-        const files = createMemo(() => filesOf(item()));
-        // Only its words still to come (a message all spoken): the foot alone, its hairline and "Transcribing…".
-        const bare = () => !words() && !files().length && !item().refs.length && !item().notes.length && !item().cites.length;
-        let bubble: HTMLElement | undefined;
-        onSettled(() => {
-          if (bubble) arriveSent(bubble, item().id, item().at);
-        });
-        // Its files kept, the message takes its place: arrived already.
-        onCleanup(() => relaySent());
-        return (
-          <article class={{ me: true, "me-snt": true, "me-up": true, "me-up-dic": !!item().dictation, "me-up-only": bare() }} data-up={item().id} data-phase={item().phase()} data-dictation={item().dictation?.handle.state()} ref={(el: HTMLElement) => (bubble = el)}>
-            <h3 class="sr">You</h3>
-            <Show when={files().length > 0}>
-              <ul class="acs sent me-up-files" aria-label="Files">
-                <For each={files()} keyed={(f) => f.key}>
-                  {(f) => (
-                    <li>
-                      <UpChip f={f()} thread={props.thread} messageable={props.messageable} />
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-            <Show when={item().refs.length > 0 || item().notes.length > 0}>
-              <ul class="acs sent me-up-refs" aria-label="References">
-                <For each={item().refs}>
-                  {(r) => (
-                    <li>
-                      <EntityChip kind={r.kind} id={r.id} label={r.title} sure />
-                    </li>
-                  )}
-                </For>
-                <Show when={item().notes.length > 0}>
-                  <li class="chip me-up-notes">
-                    <Ic i="i-note" class="ic s" />
-                    <span class="num">{item().notes.length}</span>
-                  </li>
-                </Show>
-              </ul>
-            </Show>
-            <For each={item().cites}>
-              {(c) => (
-                <figure class="cte">
-                  <blockquote>
-                    <p>{c.excerpt}</p>
-                  </blockquote>
-                  <Show when={c.comment}>
-                    <figcaption>{c.comment}</figcaption>
-                  </Show>
-                </figure>
-              )}
-            </For>
-            <Show when={words()}>
-              <SentText text={words()} thread={props.thread} messageable={props.messageable} tag={() => null} />
-            </Show>
-            <Foot item={item()} into={props.thread} />
-          </article>
-        );
-      }}
-    </For>
   );
 }
 

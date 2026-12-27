@@ -63,9 +63,8 @@ const has = (f, code, why) => assert.ok(flat(f).includes(code.replace(/\s+/g, ""
 
 test("source: the app hands its own mic in; the surface stays free of the recorder and speaks from the file", () => {
   const app = flat("App.tsx");
-  const boot = app.indexOf("bootDeliverables();");
   const reg = app.indexOf("registerDeliverableMic(VoiceButton);");
-  assert.ok(boot >= 0 && reg > boot, "registered at startup, after the adapters boot");
+  assert.ok(reg >= 0, "registered at startup");
   const mic = src("deliverables/mic.tsx");
   assert.doesNotMatch(mic, /from\s*["']\.\.\/(dictation|sync|route)/, "the surface's mic module imports none of the app");
   has("deliverables/mic.tsx", "scoped describedBy={props.describedBy}", "spoken from the file's thread and project, never the screen's");
@@ -203,7 +202,7 @@ test("source: every Notes field takes spoken words as the composer does (#32206)
   const app = flat("App.tsx");
   const mic = app.indexOf("registerDeliverableMic(VoiceButton);");
   const host = app.indexOf("registerDeliverableVoiceHost({useVoiceHost,VoiceBar,VoiceNotice});");
-  assert.ok(mic > app.indexOf("bootDeliverables();") && host > mic && host - mic < 120, "the composer's parts registered right after the mic");
+  assert.ok(mic >= 0 && host > mic && host - mic < 120, "the composer's parts registered right after the mic");
   for (const f of ["deliverables/mic.tsx", "deliverables/notes/NotesOverlay.tsx", "deliverables/notes/NoteAttach.tsx", "deliverables/notes/noteAttach.ts"]) {
     assert.doesNotMatch(src(f), /from\s*["'](\.\.\/)+(dictation\/(record|VoiceButton|voiceHost)|sync|route)["']/, `${f}: no recorder, no hub line, no router`);
   }

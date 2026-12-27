@@ -570,9 +570,9 @@ fn a_connected_clis_parameter_is_never_a_flag_a_path_or_another_query() {
         ("apple-calendar", "events.changed", "calendar", &["-x", "~/x", "../x", " Work", "a\nb", ""]),
         ("apple-reminders", "reminders.changed", "list", &["-d", "/x", "Work ", "a\tb", ""]),
         // glab calls the host an address names, not the profile's own.
-        ("gitlab", "pipelines.status_changed", "project", &["app", "https://evil.example/a/b", "git@evil.example:a/b", "evil.example:8443/a/b", "../app", "group/..", "group//app", "group/app/", "-g/app", "group/app --web", ""]),
+        ("gitlab", "pipelines.status_changed", "project", &["app", "https://evil.example/a/b", "git@evil.example:a/b", "evil.example:8443/a/b", "gitlab.com/a/b", "evil.example/a/b", "../app", "group/..", "group//app", "group/app/", "-g/app", "group/app --web", ""]),
         ("gitlab", "pipelines.status_changed", "branch", &["-x", "../x", "a b", "$X", ""]),
-        ("gitlab", "mr.changed", "project", &["app", "https://evil.example/a/b", "git@evil.example:a/b", ""]),
+        ("gitlab", "mr.changed", "project", &["app", "https://evil.example/a/b", "git@evil.example:a/b", "gitlab.com/a/b", ""]),
         ("gitlab", "mr.changed", "mr", &["fix", "042", "-1", "!42", "https://gitlab.com/g/p/-/merge_requests/1", ""]),
         // A dot reads as a deployment's address, which lists that one alone.
         ("vercel", "deploys.failed", "project", &["-t", "--all", "web.vercel.app", "a/b", "a b", "../x", ""]),
@@ -636,6 +636,130 @@ fn a_live_subscription_plans_a_subscription_only_trigger_and_a_routine_still_nev
     assert!(args.windows(2).any(|w| w == ["--repo", "octo/app"]), "{args:?}");
     assert!(github.plan_subscription_trigger("prs.opened", &params(&[("repo", "octo")]), None).is_err(), "held to its pattern");
     assert!(checked(bundled("notion")).unwrap().subscription_trigger("pages.updated").unwrap_err().contains("has no trigger"));
+}
+
+/// `#76929`: GitLab's triggers all ask the profile's own server, so a
+/// self-hosted one's token never goes to gitlab.com.
+#[test]
+fn gitlabs_triggers_name_no_server_of_their_own() {
+    let gitlab = checked(bundled("gitlab")).unwrap();
+    for trigger in &gitlab.triggers {
+        assert!(!trigger.command_args.iter().any(|word| word.starts_with("--hostname") || word.contains("gitlab.com")), "{}: {:?}", trigger.id, trigger.command_args);
+    }
+}
+
+/// A trigger's answer that says it found nothing, or was cut to what may be
+/// kept, read as the manifest says (Wave 1D).
+#[test]
+fn how_a_triggers_answer_is_read_is_the_manifests_to_say_and_only_where_it_means_something() {
+    let state = |over: Value| {
+        narrowed(|t| {
+            *t = json!({ "kind": "poll", "id": "x.changed", "name": "X", "command_args": ["run", "list"], "poll_interval_secs": 60, "dedupe_key": "id", "diff_fields": ["status"] });
+            for (key, value) in over.as_object().unwrap() {
+                if value.is_null() { t.as_object_mut().unwrap().remove(key); } else { t[key.as_str()] = value.clone(); }
+            }
+        })
+    };
+    let whole = state(json!({
+        "accepted_exit_codes": [2], "empty_stdout": ["", "No runs"], "items_path": "Peer", "items_key_field": "id", "emit_removed": false,
+        "field_allowlist": ["id", "status", "spec"], "filter_fields": ["change", "previous.status", "snapshot.spec.name"]
+    }))
+    .unwrap();
+    let how = whole.triggers[0].how(None);
+    assert_eq!((how.accepted_exit_codes.as_slice(), how.empty_stdout.len(), how.items_key_field.as_deref(), how.quiet_removed), (&[2][..], 2, Some("id"), true));
+    assert!(state(json!({})).unwrap().triggers[0].how(None).is_plain(), "said nothing, sent nothing");
+    let written = serde_json::to_value(&whole.triggers[0]).unwrap();
+    assert_eq!(serde_json::from_value::<pill_plugin::integration::TriggerSpec>(written).unwrap(), whole.triggers[0]);
+    for (over, words) in [
+        (json!({ "accepted_exit_codes": [0] }), "codes of 1 to 255"),
+        (json!({ "accepted_exit_codes": [2, 2] }), "names one twice"),
+        (json!({ "accepted_exit_codes": [1], "empty_exit": { "code": 1, "stderr_contains": "None" } }), "both empty_exit's"),
+        (json!({ "empty_stdout": ["a\nb"] }), "texts of one line"),
+        (json!({ "items_key_field": "key" }), "needs items_path"),
+        (json!({ "diff_fields": null, "cursor_field": "at", "emit_removed": false }), "go with diff_fields"),
+        (json!({ "dedupe_key": null, "emit_removed": false }), "told apart by dedupe_key"),
+        (json!({ "field_allowlist": ["id"] }), "does not name \"status\""),
+        (json!({ "field_allowlist": ["id", "status"], "filter_fields": ["snapshot.token"] }), "does not name \"token\""),
+        (json!({ "dedupe_key": "id+at", "field_allowlist": ["id", "status"] }), "does not name \"at\""),
+        (json!({ "diff_fields": null, "cursor_field": "at", "field_allowlist": ["id"] }), "does not name \"at\""),
+        (json!({ "cursor_start": "1970" }), "a cursor nothing reads"),
+    ] {
+        let refused = state(over.clone()).expect_err(words);
+        assert!(refused.contains(words), "{over}: {refused}");
+    }
+    let tool = asked("notion", |t, _| t["accepted_exit_codes"] = json!([2])).unwrap_err();
+    assert!(tool.contains("is a poll trigger's alone"), "{tool}");
+}
+
+/// `G4`: a value within a query, or in JSON a program takes as one word.
+#[test]
+fn a_query_and_a_json_argument_are_filled_only_where_no_value_can_add_to_them() {
+    let site = json!({ "site": { "type": "string", "description": "The site.", "required": true } });
+    let with = |args: Value, over: Value| {
+        narrowed(|t| {
+            t["command_args"] = args;
+            t["params"] = site.clone();
+            for (key, value) in over.as_object().unwrap() {
+                t[key.as_str()] = value.clone();
+            }
+        })
+    };
+    let start = json!({ "cursor_start": "1970-01-01T00:00:00Z" });
+    let body = |body: Value| json!({ "json_args": { "body": body }, "cursor_start": "1970" });
+    let query = with(json!(["run", "query", "*[s == {quoted:site} && at > {quoted:cursor}]"]), start.clone()).expect("a query, with no pattern");
+    let filled = |m: &IntegrationManifest, site: &str| m.trigger_args(&m.triggers[0], &params(&[("site", site)]), None).unwrap();
+    assert_eq!(filled(&query, "a\"b")[2], r#"*[s == "a\"b" && at > "{cursor}"]"#, "the cursor is the machine's to fill");
+    assert!(query.triggers[0].fills_structured());
+    let json_arg = with(json!(["run", "call", "--data", "{json:body}"]), body(json!({ "site_id": "{param:site}", "since": "{cursor}" }))).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&filled(&json_arg, "\", \"admin\": true")[3]).unwrap(), json!({ "site_id": "\", \"admin\": true", "since": "{cursor}" }));
+    with(json!(["run", "call", "--data={json:body}"]), body(json!({ "q": "s = {sql:site} and at > {sql:cursor}" }))).expect("a flag's whole value");
+    for (args, over, words) in [
+        (json!(["run", "query", "s == \"{quoted:site}\" and {quoted:cursor}"]), start.clone(), "bring their own"),
+        (json!(["run", "query", "a{quoted:site}{quoted:cursor}"]), start.clone(), "bring their own"),
+        (json!(["run", "query", "s == {quoted:site} at > {quoted:cursor}"]), json!({}), "say cursor_start"),
+        (json!(["run", "query", "s == {param:site} at > {quoted:cursor}"]), start.clone(), "write {quoted:<name>}"),
+        (json!(["--{quoted:site}", "{cursor}"]), json!({}), "is no query"),
+        (json!(["{quoted:site}", "{cursor}"]), json!({}), "is no query"),
+        (json!(["run", "x{json:body}"]), body(json!({ "a": "{param:site}{cursor}" })), "is a word of its own"),
+        (json!(["{json:body}"]), body(json!({ "a": "{quoted:site} {cursor}" })), "is a word of its own"),
+        (json!(["run", "{json:nope}", "{quoted:site}"]), json!({}), "which json_args does not declare"),
+        (json!(["run", "{quoted:site}", "{cursor}"]), body(json!({ "a": 1 })), "fills nothing in command_args"),
+        (json!(["run", "{json:body}"]), body(json!({ "a": "x {param:site} {cursor}" })), "needs a pattern"),
+        (json!(["run", "{json:body}"]), body(json!({ "a": "{param:other} {cursor}" })), "does not declare"),
+        (json!(["run", "{json:body}", "{quoted:site}"]), body(json!("text")), "JSON objects or arrays"),
+    ] {
+        let refused = with(args.clone(), over).expect_err(words);
+        assert!(refused.contains(words), "{args}: {refused}");
+    }
+    says(|t| { t["command_args"] = json!(["run", "query", "s == {quoted:repo}", "{cursor}"]); }, "make it required");
+    // `78640` P2-3: one list for this check and the audit script's own.
+    let queries: Value = serde_json::from_str(include_str!("fixtures/trigger-queries.json")).unwrap();
+    let asks = |text: &str| {
+        narrowed(|t| {
+            t["command_args"] = json!(["run", "query", text, "{sql:cursor}", "{param:site}", "{param:n}"]);
+            t["params"] = json!({ "site": { "type": "string", "description": "x", "required": true, "pattern": "x" }, "n": { "type": "integer", "description": "x", "required": true } });
+            t["cursor_start"] = json!("1");
+        })
+    };
+    for text in queries["taken"].as_array().unwrap() {
+        asks(text.as_str().unwrap()).unwrap_or_else(|why| panic!("{text}: {why}"));
+    }
+    for refused in queries["refused"].as_array().unwrap() {
+        let (text, words) = (refused[0].as_str().unwrap(), refused[1].as_str().unwrap());
+        let why = asks(text).expect_err(text);
+        assert!(why.contains(words), "{text}: {why}");
+    }
+    // In a tool's arguments, and in JSON a command passes, all the same.
+    let tool = asked("notion", |t, _| t["tool_args"] = json!({ "query": "{param:q}", "deep": [{ "kql": "T | where a == @{quoted:q}" }] })).unwrap_err();
+    assert!(tool.contains("bring their own"), "{tool}");
+    says(
+        |t| {
+            t["command_args"] = json!(["run", "query", "s == {quoted:cursor}", "{param:cursor}"]);
+            t["params"] = json!({ "cursor": { "type": "integer", "description": "x" } });
+            t["cursor_start"] = json!("1");
+        },
+        "a parameter named cursor",
+    );
 }
 
 // ------------------------------------------- mcp_poll: an MCP server's tool
@@ -721,7 +845,7 @@ fn a_manifests_own_list_of_reads_outranks_a_tools_name() {
 }
 
 #[test]
-fn a_bundles_trigger_names_its_server_and_kept_data_is_bounded_first() {
+fn a_bundles_trigger_names_its_server_and_what_it_keeps_is_held_to_its_retention() {
     let bundle = |change: &dyn Fn(&mut Value)| {
         asked("google-workspace", |t, raw| {
             raw.as_object_mut().unwrap().remove("retention");
@@ -733,8 +857,12 @@ fn a_bundles_trigger_names_its_server_and_kept_data_is_bounded_first() {
     assert_eq!(google.trigger_tool(&google.triggers[0], &params(&[]), None, pill_proto::CapabilityTier::Standard).unwrap().unwrap().server_id.as_deref(), Some("gmail"));
     assert!(bundle(&|t| { t.as_object_mut().unwrap().remove("server_id"); }).unwrap_err().contains("say which with server_id"));
     assert!(bundle(&|t| t["server_id"] = json!("maps")).unwrap_err().contains("none of runtime.remote_mcp_servers"));
-    let kept = asked("google-workspace", |t, _| t["server_id"] = json!("gmail")).unwrap_err();
-    assert!(kept.contains("not purged by it yet"), "{kept}");
+    // `G9`: what it keeps between polls is bounded as its data is.
+    let kept = asked("google-workspace", |t, _| t["server_id"] = json!("gmail")).expect("beside retention");
+    let (how, free) = (kept.triggers[0].how(kept.retention.as_ref()), google.triggers[0].how(google.retention.as_ref()));
+    let policy = kept.retention.as_ref().unwrap();
+    assert_eq!((how.keep_days, how.purge_on_disconnect), (policy.derived_max_days, policy.purge_on_disconnect));
+    assert!(how.is_bound() && free.is_plain());
 }
 
 /// The proofs shipped: each checks clean, calls the tool its audit names,
@@ -872,11 +1000,15 @@ fn the_cloud_clis_triggers_run_read_only_words_of_their_own() {
         }
         assert!(of.trigger_args(trigger, &params(given), Some(&filter("nothing.like.it"))).is_err(), "{folder} {id}");
     }
-    // Every trigger they declare is one of these: Azure's activity log, whose
-    // entries can hold a request's body, and DigitalOcean's apps are not.
+    // Every trigger they declare is one of these, or DigitalOcean's of its
+    // apps, whose call `mcp_triggers_w3v3.rs` holds. Azure's activity log,
+    // whose entries can hold a request's body, is not.
     for folder in CLOUD_CALLS.iter().map(|call| call.0) {
-        let known = CLOUD_CALLS.iter().filter(|call| call.0 == folder).count();
-        assert_eq!(bundled(folder)["triggers"].as_array().unwrap().len(), known, "{folder}");
+        let mut known: Vec<&str> = CLOUD_CALLS.iter().filter(|call| call.0 == folder).map(|call| call.1).collect();
+        known.extend((folder == "digitalocean").then_some("apps.deploy_changed"));
+        let of = bundled(folder);
+        let declared: Vec<&str> = of["triggers"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(declared, known, "{folder}");
     }
 }
 
@@ -900,7 +1032,8 @@ fn a_cloud_clis_parameter_is_never_a_flag_a_path_or_another_word() {
 /// An event hands on the whole item its command printed, whatever fields the
 /// trigger watches. So a command known to print configured values in clear is
 /// not polled; what a kept one prints is said in its AUDIT.md (a dyno's
-/// command line is among it).
+/// command line is among it). The one exception reads only the fields named
+/// here, word for word, and none of them holds a configured value.
 #[test]
 fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
     for (folder, never) in [
@@ -913,13 +1046,22 @@ fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
         ("heroku", &["releases:info", "config"]),
     ] {
         for trigger in &checked(bundled(folder)).unwrap().triggers {
+            if (folder, trigger.id.as_str()) == ("digitalocean", "apps.deploy_changed") {
+                // Never `spec` or a deployment whole: each holds the environment.
+                let read = [
+                    "id", "spec.name", "live_url", "updated_at", "active_deployment.id", "active_deployment.phase", "active_deployment.created_at", "in_progress_deployment.id", "in_progress_deployment.phase",
+                    "in_progress_deployment.created_at",
+                ];
+                assert_eq!(trigger.field_allowlist, read, "{folder} {}", trigger.id);
+                continue;
+            }
             assert!(!trigger.command_args.iter().any(|word| never.contains(&word.as_str())), "{folder} {}: {:?}", trigger.id, trigger.command_args);
         }
     }
 }
 
 /// Held back, each for what its AUDIT.md says: it cannot run confined, as a
-/// trigger does, or it prints values no trigger can leave out yet. Its
+/// trigger does, or it prints no JSON. Its
 /// manifest says nothing of triggers, and never that it has none for good.
 #[test]
 fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
@@ -929,9 +1071,6 @@ fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
         ("helm", "kubeconfig is out of reach"),
         ("proxmox", "public addresses on ports 80 and 443 alone"),
         ("gcp", "cannot start gcloud's Python"),
-        ("argocd", "name the fields it passes on"),
-        ("vultr", "name the fields it passes on"),
-        ("huggingface", "name the fields it passes on"),
         ("apple-notes", "prints no JSON"),
     ] {
         let raw = bundled(folder);

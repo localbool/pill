@@ -948,15 +948,20 @@ function mergedMessages(first: readonly ThreadMessage[], second: readonly Thread
 /**
  * Earlier messages added to a page: each message once (by its thread and number), in the order they were said. `asked`:
  * the cursors they were read from, where the page may have moved on meanwhile (`withLatest`, another press): a thread
- * whose cursor is no longer the one asked keeps its own.
+ * whose cursor is no longer the one asked keeps its own, or none where it was read to its start. A thread no longer
+ * theirs (`page.threads`) brings nothing back.
  */
 export function withEarlier(page: ThreadPage, older: ThreadPage, asked?: Readonly<Record<string, number>>): ThreadPage {
+  const listed = page.threads ? new Set(page.threads.map((t) => t.id)) : null;
+  const theirs = (id: string | undefined) => !id || !listed || listed.has(id);
   const moved = asked ? Object.entries(page.cursors ?? {}).filter(([id, seq]) => asked[id] !== seq) : [];
+  const read = Object.entries(older.cursors ?? {}).filter(([id]) => theirs(id) && (!asked || !(id in asked) || page.cursors?.[id] === asked[id]));
+  const cursors = Object.fromEntries([...read, ...moved]);
   return {
     ...page,
-    messages: mergedMessages(older.messages, page.messages),
-    more: older.more || moved.length > 0,
-    cursors: { ...older.cursors, ...Object.fromEntries(moved) },
+    messages: mergedMessages(older.messages.filter((m) => theirs(threadOf(m))), page.messages),
+    more: older.cursors ? Object.keys(cursors).length > 0 : older.more || moved.length > 0,
+    cursors,
   };
 }
 
@@ -1010,13 +1015,14 @@ export function withLatest(current: ThreadPage, latest: ThreadPage): ThreadPage 
 }
 
 /**
- * The threads `latest` does not reach back in to what `current` has of them, so that some of what came in between is in
- * neither. One begun since, not read to its start, is one: `current` has nothing of it.
+ * The threads `latest` does not reach back in to what `current` has of them, so that some of what came in between may be
+ * in neither. It reaches back only where it holds a piece `current` has too: with one that begins at the very next, a
+ * send made between the two is in neither. One begun since, not read to its start, is one: `current` has nothing of it.
  */
 export function skippedThreads(current: ThreadPage, latest: ThreadPage): string[] {
   const { newest } = current;
   if (!newest) return [];
-  return Object.entries(latest.cursors ?? {}).flatMap(([id, seq]) => (seq > (newest[id] ?? 0) + 1 ? [id] : []));
+  return Object.entries(latest.cursors ?? {}).flatMap(([id, seq]) => (seq > (newest[id] ?? 0) ? [id] : []));
 }
 
 /** A read with nothing of these threads but how they are now (`threads`): put in a page, it leaves its place in them. */
@@ -1300,21 +1306,22 @@ function pieceMessage(p: Bag, agent: boolean): ThreadMessage | null {
 
 /**
  * What an answer holds whole of a thread it read (`has`: it has older pieces still, `oldest` its first here). Its sends
- * come from its first piece's time on, or every one of them where there are no older pieces.
+ * come from the time it says on (`sent_from`; a hub from before that, its first piece's), or every one of them where
+ * there are no older pieces.
  */
 function coverOf(t: Bag, pieces: readonly Bag[], has: boolean, oldest: unknown): ThreadCover | null {
   const sent = Array.isArray(t.sent);
   if (!has) return { seq: 0, sentAt: sent ? 0 : null };
   if (oldest === undefined || oldest === null) return null;
-  const at = pieces[0]?.at;
+  const at = typeof t.sent_from === "number" ? t.sent_from : pieces[0]?.at;
   return { seq: num(oldest), sentAt: sent && typeof at === "number" ? at : null };
 }
 
 /**
  * The hub's `assistant.contact.thread` answer as one page, newest last. The hub gives each of the contact's threads
  * with its transcript `pieces`; a flat `messages` list (as the stand-in gives) is read as it is. `only`: the threads it
- * was asked to read, where not all. It lists the others too, with no pieces and every send they ever made: of those only
- * how they are now (`threads`) is taken.
+ * was asked to read, where not all. It lists the others too, with no pieces (and, from an older hub, every send they
+ * ever made): of those only how they are now (`threads`) is taken. None of those asked for still there: that alone.
  */
 export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit = THREAD_LIMIT, who?: ChatWho, only?: readonly string[]): ThreadPage {
   const g = (got && typeof got === "object" ? got : {}) as Bag;

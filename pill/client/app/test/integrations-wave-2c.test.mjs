@@ -117,6 +117,19 @@ test("Details never holds a secret-shaped word, and says nothing where the line 
   assert.ok(F.cleanDetails("x".repeat(9000)).length <= F.DETAILS_MOST);
 });
 
+test("an approval's return address keeps no code and no state under Details, nor in the line", () => {
+  // As vdirsyncer 0.21.0 logs Google's redirect, then what Google said to its first call.
+  const said = 'info: "GET /?state=Zk3pQmState81&code=4/0AbCdEfGhIjKlMnOpQrStUvWx-yz_12&scope=https://www.googleapis.com/auth/calendar HTTP/1.1" 200 78\nerror: CalDAV API has not been used in project 1234567890 before or it is disabled.';
+  for (const [name, text] of Object.entries({ details: F.cleanDetails(said), redacted: F.redact(said), ...F.failureCopy(said, "F") })) {
+    assert.doesNotMatch(text, /4\/0AbCd|OpQrStUv|Zk3pQm/, name);
+  }
+  assert.match(F.cleanDetails(said), /state=•••&code=•••&scope=https:\/\/www\.googleapis\.com/, "the rest of the line stays");
+  assert.match(F.cleanDetails(said), /CalDAV API has not been used/);
+  assert.doesNotMatch(F.redact("http://localhost:8080/?code=4%2F0AbCdEfGhIjKlMnOp#done"), /AbCdEf/, "its slash escaped");
+  assert.doesNotMatch(F.redact("Got 4/0AbCdEfGhIjKlMnOpQrStUvWx back"), /AbCdEf/, "one on its own");
+  assert.equal(F.redact("exited with code=1, state=failed"), "exited with code=1, state=failed", "no address: words as they are");
+});
+
 test("noisy: a terminal's noise is told from a plain sentence, even one wrapped over lines", () => {
   for (const n of ["╭─ x ─╮", '{"a":1}', "run: gh auth login", "2026-12-22T10:00:01Z DEBUG x", "\u001b[0m x"]) assert.equal(F.noisy(n), true, n);
   for (const p of ["HTTP 503\n from api.example.com", "gh: not found", "connection refused"]) assert.equal(F.noisy(p), false, p);

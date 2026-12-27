@@ -39,7 +39,7 @@ use common::*;
 use pill_hub::integrations::Catalog;
 use pill_hub::mcp_proxy::{integration_server_id, integration_server_name, integration_tier_server_id};
 use pill_proto::integrations_exec::{
-    IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepSessionState, INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_MCP_JSON_PROBE_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
+    IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepSessionState, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_MCP_JSON_PROBE_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
 };
 use pill_proto::wire::{HubFrame, NodeFrame};
 use pill_proto::{McpHostCatalog, McpHostSpec, McpProxyReply, McpTransport, MCP_ACCESS_DENIED};
@@ -574,4 +574,72 @@ async fn a_hosted_profile_with_a_value_no_longer_offered_is_given_to_no_turn() {
     hub.record.apply(Envelope::new("gone-option", Actor::Member { member: owner }, update)).await.unwrap();
     keep_for("mcp.ap.intercom.com");
     assert_eq!(given().await, (Vec::new(), ProfileAuthState::Ok), "still marked signed in, and given to no turn");
+}
+
+/// An MCP server of the owner's own updated in place: its host is sent how
+/// to run it now, and a session the old one held is closed there, its
+/// caller told it is gone so its harness opens a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_updated_plugins_mcp_server_is_started_again_from_its_new_manifest() {
+    const ID: &str = "com.example.askdesk";
+    const FILE: &str = "/home/sam/askdesk/pill-plugin.json";
+    let scratch = Scratch::new("mcp-bridge-plugin-update");
+    let plugins = plugins(&scratch.dir);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", plugins.to_str().unwrap())]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let docs = client.created("project.create", json!({ "name": "Docs" }));
+    let features: Vec<&str> = MCP_FEATURES.iter().copied().chain([INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE]).collect();
+    let (studio_id, mut studio) = machine(&hub, "Studio", &features).await;
+    let (laptop_id, mut laptop) = machine(&hub, "Laptop", MCP_FEATURES).await;
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(bundled().join("perplexity").join("pill-plugin.json")).unwrap()).unwrap();
+    manifest["id"] = json!(ID);
+    manifest["name"] = json!("Askdesk");
+    manifest["tier"] = json!("custom");
+    manifest["publisher"] = json!("Example");
+    manifest["binary_name"] = json!("askdesk-mcp");
+    manifest["runtime"]["command"] = json!("askdesk-mcp");
+    manifest.as_object_mut().unwrap().remove("built_in");
+    // A step its machine is asked about, answered `manifest`.
+    async fn step(hub: &HubProcess, studio: &mut StandIn, name: &'static str, args: Value, manifest: &Value) -> Value {
+        let mut client = hub.client();
+        let asked = tokio::task::spawn_blocking(move || client.cmd(name, args));
+        let id = studio.until("its file asked for", |frame| if let HubFrame::Integration(order) = frame { matches!(order.op, IntegrationOp::PluginCheck { .. }).then(|| order.id.clone()) } else { None }).await;
+        let icon_svg = manifest.get("icon").map(|_| "<svg viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>".to_owned());
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id, result: IntegrationResult::PluginChecked { manifest_json: manifest.to_string(), canonical_file: FILE.into(), icon_svg } })).await;
+        asked.await.unwrap().unwrap_or_else(|why| panic!("{name}: {why}"))["output"].clone()
+    }
+    step(&hub, &mut studio, "integration.plugin_add", json!({ "file": FILE, "node": studio_id }), &manifest).await;
+    client.done("integration.plugin_approve", json!({ "plugin": ID }));
+    grant(&mut client, ID, &docs, "read_only");
+    let of = |spec: &McpHostSpec| spec.integration.as_ref().is_some_and(|run| run.program == "askdesk-mcp");
+    let sent = catalog(&mut studio, "the plugin's server", |c| c.servers.iter().any(of)).await;
+    let was = sent.servers.into_iter().find(|spec| of(spec)).unwrap();
+    assert!(was.integration.as_ref().unwrap().fixed_args.is_empty(), "{was:?}");
+
+    // A session of it, opened from the laptop.
+    let (thread, turn) = running(&mut client, &mut laptop, &laptop_id, &docs).await;
+    assert!(turn.mcp_servers.iter().any(|server| server.id == was.id), "{:?}", turn.mcp_servers);
+    let server = was.id.to_string();
+    laptop.send(&request_in("u-1", &thread, &server, "session-1", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true)).await;
+    let opened = asked(&mut studio).await;
+    studio.send(&answer(&opened)).await;
+    reply(&mut laptop, "u-1").await;
+
+    manifest["runtime"]["args"] = json!(["--quiet"]);
+    let hash = pill_hub::custom_plugins::sha256_of(&manifest.to_string());
+    let updated = step(&hub, &mut studio, "integration.plugin_update", json!({ "plugin": ID, "manifest_sha256": hash }), &manifest).await;
+    assert_eq!((updated["kind"].as_str(), updated["changes"].clone()), (Some("integration_plugin_updated"), json!([{ "what": "program", "added": ["askdesk-mcp --quiet"], "removed": ["askdesk-mcp"] }])));
+    let (mut closed, mut now) = (false, None);
+    studio
+        .until("the old session closed and the new server sent", |frame| {
+            match frame {
+                HubFrame::McpProxyClose(close) if close.thread == thread && close.server == was.id => closed = true,
+                HubFrame::McpHostCatalog(sent) => now = sent.servers.iter().find(|spec| of(spec) && spec.integration.as_ref().is_some_and(|run| run.fixed_args == ["--quiet"])).cloned().or(now.take()),
+                _ => {}
+            }
+            (closed && now.is_some()).then_some(())
+        })
+        .await;
+    assert_eq!(now.map(|spec| spec.id), Some(was.id), "the same server to its threads");
 }

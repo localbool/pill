@@ -126,10 +126,10 @@ test("Settings 1: the window, its tab column, its search and its project page ar
   assert.match(app, /<Match when=\{shown\(\)\.kind === "settings-page"\}>\s*<SettingsPlace \/>/);
   assert.match(app, /<SettingsHost \/>/);
   // Every way in that still names a tab opens the tab's address.
-  const sys = fn(settings, "openSystem");
+  const sys = fn(source("settings/state.ts"), "openSystem");
   assert.match(sys, /if \(account && \(tab === "Harnesses" \|\| part === "Accounts"\)\) return go\(settingsAt\("models", "provider", account\)\);/);
   assert.match(sys, /go\(settingsOfTab\(part\)\);/);
-  assert.match(settings, /onDictationSetup\(\(\) => go\(settingsAt\("voice", "transcription"\)\)\);/);
+  assert.match(source("settings/state.ts"), /^onDictationSetup\(\(\) => go\(settingsAt\("voice", "transcription"\)\)\);/m, "with the app, not with the pages: a mic tapped as the app opens has somewhere to go");
   assert.match(settings, /onOpenProviders\(\(\) => go\(settingsAt\("models"\)\)\);/);
   assert.match(fn(settings, "signInLinks"), /go\(settingsAt\("models", "provider", decodeURIComponent\(/);
   // A sign-in link opens the account's page, unless the member is where it goes on already (`signInLinkStays`).
@@ -289,7 +289,7 @@ test("P1-2: a change of address puts away an item a shipped part opened in place
 });
 
 test("P1-3(a): asked for no tab, Settings opens the place itself (the phone's list of areas)", async () => {
-  assert.match(fn(settings, "openSystem"), /export function openSystem\(part\?: string,[\s\S]*if \(!part\) return go\(settingsAt\(\)\);/);
+  assert.match(fn(source("settings/state.ts"), "openSystem"), /export function openSystem\(part\?: string,[\s\S]*if \(!part\) return go\(settingsAt\(\)\);/);
   assert.match(source("shell/MoreSheet.tsx"), /return openSystem\(\);/);
   assert.match(source("shell/dock.ts"), /"Settings" opens the place, `#\/settings`/);
 });

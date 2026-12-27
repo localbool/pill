@@ -271,7 +271,7 @@ impl CallsHeld {
 /// are too: each waits on the forge in a task of its own, and none is kept
 /// for a replay (a merge asked again is asked of the forge again, which
 /// says it is merged).
-pub const UNRECORDED_SETUP_COMMANDS: [&str; 27] = [
+pub const UNRECORDED_SETUP_COMMANDS: [&str; 28] = [
     "integration.install",
     "integration.profile_secret_set",
     "integration.profile_secret_clear",
@@ -299,6 +299,7 @@ pub const UNRECORDED_SETUP_COMMANDS: [&str; 27] = [
     PR_ACTION_COMMAND,
     WEB_DEPLOY_PROMOTE_ASK_COMMAND,
     WEB_DEPLOY_ROLLBACK_COMMAND,
+    PROFILE_IMPORT_COMMAND,
 ];
 
 /// A pull request's snapshot fetched from its forge again and committed as
@@ -378,10 +379,12 @@ pub const EXTENSION_PAIR_COMMAND: &str = "integration.extension_pair";
 
 /// The owner's own plugins (`architecture/integrations` §5.3, §7.3): a
 /// `pill-plugin.json` on one of the owner's machines checked, added (in
-/// test: no agent may use it), approved or removed. The hub's own
-/// commands: held aside on the feed in the order a screen sent them,
-/// answered on the way in, never written to the record.
-pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 4] = ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove"];
+/// test: no agent may use it), approved, removed, or updated in place to
+/// what its file says now. The hub's own commands: held aside on the feed in
+/// the order a screen sent them, answered on the way in, never written to
+/// the record. An update is a screen's alone: no thread's tool asks for one
+/// ([`crate::INTEGRATION_SETUP_ASKED`] has none).
+pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 5] = ["integration.plugin_check", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove", "integration.plugin_update"];
 
 /// Every integration command a screen sends that is the hub's own, never a
 /// record command: [`EXTENSION_PAIR_COMMAND`],
@@ -848,6 +851,19 @@ pub enum LocalPermissionPane {
     #[serde(other)]
     Unknown,
 }
+/// The node copies kept secrets from one of its profiles to another by
+/// itself ([`IntegrationOp::ProfileSecretCopy`]): the values never cross the
+/// wire. A node without it is never sent one
+/// ([`IntegrationOp::needs_profile_secret_copy_feature`]).
+pub const INTEGRATION_PROFILE_SECRET_COPY_FEATURE: &str = "integration_profile_secret_copy";
+
+/// The owner's one click that sets a profile's secrets up from another
+/// built-in's connected profile (a manifest's
+/// `auth.providers[].import_from`): copied on the machine that keeps both
+/// ([`IntegrationOp::ProfileSecretCopy`]), or handed to it by the hub, which
+/// keeps an OAuth client's. Never a secret's value in it or its answer;
+/// answered once and never kept for a replay.
+pub const PROFILE_IMPORT_COMMAND: &str = "integration.profile_import";
 
 /// Where a node reads a built-in way's secret from: a closed list of
 /// importers the node carries in its own code, never a path or a query.
@@ -2911,6 +2927,19 @@ pub enum IntegrationOp {
     /// answered [`IntegrationResult::PrivacyPaneOpened`]. The owner's alone,
     /// only to a node with [`INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE`].
     OpenPrivacyPane { pane: LocalPermissionPane },
+    /// Copy kept secrets from one profile of this machine to another, each
+    /// variable of `map` (the target's) from the one it names (the
+    /// source's), all of them or none: answered
+    /// [`IntegrationResult::SecretsSaved`]. The values never leave this
+    /// machine: not in the answer, an error or a log. The owner's alone,
+    /// only to a node with [`INTEGRATION_PROFILE_SECRET_COPY_FEATURE`].
+    ProfileSecretCopy {
+        from_integration: String,
+        from_profile: String,
+        to_integration: String,
+        to_profile: String,
+        map: BTreeMap<String, String>,
+    },
     /// Threads that called a retention-bound integration whose data must
     /// go (its disconnect, or `derived_max_days`): each idle one's harness
     /// sessions and run journal are deleted at once and its next run starts
@@ -2923,6 +2952,14 @@ pub enum IntegrationOp {
     /// cursor and the seen items it kept for it are forgotten. Answered
     /// [`IntegrationResult::TriggerStateCleared`]. Only the hub's own.
     TriggerStateClear { routine: String },
+    /// A profile of an integration whose data goes with it
+    /// ([`TriggerHow::purge_on_disconnect`]) was let go: what this machine
+    /// keeps of its triggers is forgotten, whosever they are. `profiles`: the
+    /// names a trigger may have been given it by; none, every profile's.
+    /// Answered [`IntegrationResult::TriggerStateCleared`]. Only the hub's
+    /// own, and only to a node with
+    /// [`crate::wire::INTEGRATION_TRIGGER_V3_FEATURE`].
+    TriggerStatePurge { integration_id: String, profiles: Vec<String> },
     /// Read one of the owner's own plugin files on this machine (§5.3):
     /// `file` (an absolute path, or one under `~/`) must be a regular file
     /// named [`PLUGIN_FILE`] once every link is followed, no bigger than
@@ -3073,6 +3110,12 @@ impl IntegrationOp {
         matches!(self, IntegrationOp::PurgeThreadSessions { .. })
     }
 
+    /// Whether only a node with
+    /// [`crate::wire::INTEGRATION_TRIGGER_V3_FEATURE`] may be sent it.
+    pub fn needs_trigger_v3_feature(&self) -> bool {
+        matches!(self, IntegrationOp::TriggerStatePurge { .. })
+    }
+
     /// Whether only a node with [`INTEGRATION_APPDROP_FEATURE`] may be sent
     /// it: an AppDrop build read or uploaded.
     pub fn needs_appdrop_feature(&self) -> bool {
@@ -3114,6 +3157,12 @@ impl IntegrationOp {
     /// macOS asked for a permission, or a pane of its settings opened.
     pub fn needs_local_permission_native_feature(&self) -> bool {
         matches!(self, IntegrationOp::LocalPermissionAsk { .. } | IntegrationOp::OpenPrivacyPane { .. })
+    }
+
+    /// Whether only a node with [`INTEGRATION_PROFILE_SECRET_COPY_FEATURE`]
+    /// may be sent it: secrets copied between two of its profiles.
+    pub fn needs_profile_secret_copy_feature(&self) -> bool {
+        matches!(self, IntegrationOp::ProfileSecretCopy { .. })
     }
 
     /// Whether only a node with [`INTEGRATION_MCP_PROBE_FEATURE`] may be
@@ -3236,7 +3285,8 @@ impl IntegrationOp {
     /// The integration and the profile whose folder, secrets or sign-in it
     /// reads or writes on its machine, if any: what waits there for a removed
     /// profile of the same name to be gone. Not the removal itself, nor what
-    /// only stops a press or a session already under way.
+    /// only stops a press or a session already under way. A copy's is the one
+    /// it writes; the one it reads is [`IntegrationOp::copies_from`].
     pub fn profile_scope(&self) -> Option<(&str, &str)> {
         match self {
             IntegrationOp::ProfileSecretsStatus { integration_id, profile }
@@ -3244,7 +3294,17 @@ impl IntegrationOp {
             | IntegrationOp::ProfileSecretClear { integration_id, profile, .. }
             | IntegrationOp::ProfileSecretImport { integration_id, profile, .. }
             | IntegrationOp::ProfileGitToken { integration_id, profile, .. } => Some((integration_id, profile)),
+            IntegrationOp::ProfileSecretCopy { to_integration, to_profile, .. } => Some((to_integration, to_profile)),
             _ => self.run().map(|run| (run.integration_id.as_str(), run.profile.as_str())),
+        }
+    }
+
+    /// The integration and the profile it copies secrets from on its machine,
+    /// if any: beside [`IntegrationOp::profile_scope`], and waited for alike.
+    pub fn copies_from(&self) -> Option<(&str, &str)> {
+        match self {
+            IntegrationOp::ProfileSecretCopy { from_integration, from_profile, .. } => Some((from_integration, from_profile)),
+            _ => None,
         }
     }
 
@@ -3323,7 +3383,7 @@ impl IntegrationOp {
     pub fn needs_profiles_v2_feature(&self) -> bool {
         match self {
             IntegrationOp::Probe { run, cleanup_args, http, .. } => run.needs_profiles_v2_feature() || !cleanup_args.is_empty() || http.is_some(),
-            IntegrationOp::Install { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ProfileSecretSet { .. } | IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretImport { .. } | IntegrationOp::ProfileLocalSigninAdopt { .. } | IntegrationOp::ProfileWipe { .. } => true,
+            IntegrationOp::Install { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ProfileSecretSet { .. } | IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretImport { .. } | IntegrationOp::ProfileLocalSigninAdopt { .. } | IntegrationOp::ProfileSecretCopy { .. } | IntegrationOp::ProfileWipe { .. } => true,
             other => other.run().is_some_and(IntegrationRunSpec::needs_profiles_v2_feature),
         }
     }
@@ -5506,6 +5566,7 @@ pub fn http_probe_said(probe: &HttpProbe, status: u16, body: &str) -> Result<(),
     let key = probe.header.is_some();
     match status {
         300..=399 => Err("the site answered with a redirect, which is never followed: give its own https address".into()),
+        // The sheet reads the status in these words (`refusedSignIn`).
         401 | 403 if key => Err(format!("the site refused the key: not signed in (HTTP {status})")),
         401 | 403 => Err(format!("the site refused the user name or password: not signed in (HTTP {status})")),
         404 if probe.method == HttpProbeMethod::Propfind => Err("the site has no CalDAV/CardDAV endpoint at that address (HTTP 404)".into()),
@@ -8928,18 +8989,122 @@ fn check_params_for(
     }
 }
 
-/// The parameters a word of `command_args` names (`{param:<name>}`), in
-/// order; one that never closes is an error.
-pub fn word_params(word: &str) -> Result<Vec<&str>, String> {
-    let mut names = Vec::new();
-    let mut rest = word;
-    while let Some(at) = rest.find(PARAM_PLACEHOLDER_START) {
-        let after = &rest[at + PARAM_PLACEHOLDER_START.len()..];
-        let end = after.find('}').ok_or_else(|| format!("{word:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
-        names.push(&after[..end]);
-        rest = &after[end + 1..];
+/// What a parameter's or the cursor's place within a query starts with, where
+/// it is put as a double-quoted literal, its `"` and `\` escaped (GraphQL,
+/// GROQ and KQL read one as JSON does): `{quoted:site}`, `{quoted:cursor}`.
+pub const QUOTED_PLACEHOLDER_START: &str = "{quoted:";
+/// The same as a single-quoted literal (SQL, HogQL): a value that holds a
+/// `'` or a `\`, which dialects escape apart, is refused.
+pub const SQL_PLACEHOLDER_START: &str = "{sql:";
+/// What the place of one of a trigger's `json_args` starts with.
+pub const JSON_PLACEHOLDER_START: &str = "{json:";
+/// What `{quoted:...}` and `{sql:...}` call the cursor: no parameter's name
+/// where a trigger uses either.
+pub const CURSOR_NAME: &str = "cursor";
+/// The most templates one trigger's `json_args` holds.
+pub const TRIGGER_JSON_ARGS_MAX: usize = 4;
+
+/// How a value is written where it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillAs {
+    /// As it is.
+    Text,
+    /// [`QUOTED_PLACEHOLDER_START`].
+    Quoted,
+    /// [`SQL_PLACEHOLDER_START`].
+    Sql,
+}
+
+impl FillAs {
+    /// `value` as it is written: never one that could end its literal.
+    fn write(self, name: &str, value: &str) -> Result<String, String> {
+        match self {
+            FillAs::Text => Ok(value.to_owned()),
+            FillAs::Quoted => serde_json::to_string(value).map_err(|err| format!("`{name}` cannot be quoted: {err}")),
+            FillAs::Sql if value.contains(['\'', '\\']) || value.chars().any(char::is_control) => Err(format!("`{name}` holds a quote or a backslash, and is part of a query that takes neither")),
+            FillAs::Sql => Ok(format!("'{value}'")),
+        }
     }
-    Ok(names)
+}
+
+/// One piece of a trigger's word, or of a text in a tool's arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillPiece<'a> {
+    Text(&'a str),
+    Cursor(FillAs),
+    Param(&'a str, FillAs),
+    /// One of `json_args`, filled and written as JSON.
+    Json(&'a str),
+}
+
+/// A word or a text as what fills it, read once, left to right; a place that
+/// never closes is an error, and any other `{` is the text it is.
+pub fn fill_pieces(text: &str) -> Result<Vec<FillPiece<'_>>, String> {
+    let mut pieces = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    while let Some(open) = text[at..].find('{').map(|found| at + found) {
+        let rest = &text[open..];
+        let piece = if rest.starts_with(CURSOR_PLACEHOLDER) {
+            Some((FillPiece::Cursor(FillAs::Text), CURSOR_PLACEHOLDER.len()))
+        } else {
+            let start = [PARAM_PLACEHOLDER_START, QUOTED_PLACEHOLDER_START, SQL_PLACEHOLDER_START, JSON_PLACEHOLDER_START].into_iter().find(|start| rest.starts_with(start));
+            match start {
+                None => None,
+                Some(start) => {
+                    let end = rest.find('}').ok_or_else(|| format!("{text:?} opens {start} and never closes it"))?;
+                    let name = &rest[start.len()..end];
+                    let how = match start {
+                        QUOTED_PLACEHOLDER_START => FillAs::Quoted,
+                        SQL_PLACEHOLDER_START => FillAs::Sql,
+                        _ => FillAs::Text,
+                    };
+                    let piece = match start {
+                        JSON_PLACEHOLDER_START => FillPiece::Json(name),
+                        _ if how != FillAs::Text && name == CURSOR_NAME => FillPiece::Cursor(how),
+                        _ => FillPiece::Param(name, how),
+                    };
+                    Some((piece, end + 1))
+                }
+            }
+        };
+        let Some((piece, len)) = piece else {
+            at = open + 1;
+            continue;
+        };
+        if open > from {
+            pieces.push(FillPiece::Text(&text[from..open]));
+        }
+        pieces.push(piece);
+        from = open + len;
+        at = from;
+    }
+    if from < text.len() {
+        pieces.push(FillPiece::Text(&text[from..]));
+    }
+    Ok(pieces)
+}
+
+/// Whether a text is filled in a way only a node with
+/// [`crate::wire::INTEGRATION_TRIGGER_V3_FEATURE`] knows: an older one would
+/// pass the place on as text.
+pub fn fills_structured(text: &str) -> bool {
+    [QUOTED_PLACEHOLDER_START, SQL_PLACEHOLDER_START, JSON_PLACEHOLDER_START].iter().any(|start| text.contains(start))
+}
+
+/// Whether a text reads where its trigger stopped, however it is written.
+pub fn text_reads_cursor(text: &str) -> bool {
+    text.contains(CURSOR_PLACEHOLDER) || fill_pieces(text).is_ok_and(|pieces| pieces.iter().any(|piece| matches!(piece, FillPiece::Cursor(_))))
+}
+
+/// Whether anything in a JSON value reads where its trigger stopped.
+pub fn json_reads_cursor(value: &serde_json::Value) -> bool {
+    any_text(value, &text_reads_cursor)
+}
+
+/// The parameters a word of `command_args` names (`{param:<name>}`, or one
+/// within a query), in order; one that never closes is an error.
+pub fn word_params(word: &str) -> Result<Vec<&str>, String> {
+    Ok(fill_pieces(word)?.into_iter().filter_map(|piece| if let FillPiece::Param(name, _) = piece { Some(name) } else { None }).collect())
 }
 
 /// A trigger's `command_args` with `{cursor}` ([`substitute_cursor`]) and
@@ -8950,6 +9115,20 @@ pub fn word_params(word: &str) -> Result<Vec<&str>, String> {
 /// one declared, is an error. The values are the caller's to have checked
 /// ([`check_trigger_params`]).
 pub fn substitute_trigger_args(args: &[String], cursor: &str, params: &BTreeMap<String, String>, specs: &BTreeMap<String, TriggerParamSpec>) -> Result<Vec<String>, String> {
+    fill_trigger_args(args, cursor, params, specs, &BTreeMap::new())
+}
+
+/// [`substitute_trigger_args`], for a trigger with `json_args` too: each
+/// `{json:<name>}` becomes that template filled value by value
+/// ([`fill_tool_args`]'s way) and written as one JSON text, so no value adds
+/// a key, closes a string or changes a type.
+pub fn fill_trigger_args(
+    args: &[String],
+    cursor: &str,
+    params: &BTreeMap<String, String>,
+    specs: &BTreeMap<String, TriggerParamSpec>,
+    json_args: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<String>, String> {
     if cursor.starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
         return Err(format!("cursor {cursor:?} starts with - or holds a line break or NUL"));
     }
@@ -8958,29 +9137,27 @@ pub fn substitute_trigger_args(args: &[String], cursor: &str, params: &BTreeMap<
         let mut filled = String::with_capacity(arg.len());
         let mut no_cursor = false;
         let mut unset: Option<&TriggerParamSpec> = None;
-        let mut rest = arg.as_str();
-        while let Some(at) = rest.find('{') {
-            filled.push_str(&rest[..at]);
-            rest = &rest[at..];
-            if let Some(after) = rest.strip_prefix(CURSOR_PLACEHOLDER) {
-                no_cursor |= cursor.is_empty();
-                filled.push_str(cursor);
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix(PARAM_PLACEHOLDER_START) {
-                let (name, after) = after.split_once('}').ok_or_else(|| format!("{arg:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
-                let spec = specs.get(name).ok_or_else(|| format!("{arg:?} names a parameter the trigger does not declare"))?;
-                match params.get(name) {
-                    Some(value) => filled.push_str(value),
-                    None if spec.required => return Err(format!("this trigger needs the parameter `{name}`")),
-                    None => unset = Some(spec),
+        for piece in fill_pieces(arg)? {
+            match piece {
+                FillPiece::Text(text) => filled.push_str(text),
+                FillPiece::Cursor(_) if cursor.is_empty() => no_cursor = true,
+                FillPiece::Cursor(how) => filled.push_str(&how.write(CURSOR_NAME, cursor)?),
+                FillPiece::Param(name, how) => {
+                    let spec = specs.get(name).ok_or_else(|| format!("{arg:?} names a parameter the trigger does not declare"))?;
+                    match params.get(name) {
+                        Some(value) => filled.push_str(&how.write(name, value)?),
+                        None if spec.required => return Err(format!("this trigger needs the parameter `{name}`")),
+                        None => unset = Some(spec),
+                    }
                 }
-                rest = after;
-            } else {
-                filled.push('{');
-                rest = &rest[1..];
+                FillPiece::Json(name) => {
+                    let template = json_args.get(name).ok_or_else(|| format!("{arg:?} names JSON the trigger does not declare: `{name}`"))?;
+                    let whole = serde_json::Map::from_iter([(name.to_owned(), template.clone())]);
+                    let written = fill_tool_args(&whole, cursor, params, specs)?.remove(name).unwrap_or_else(|| serde_json::Value::Object(Default::default()));
+                    filled.push_str(&written.to_string());
+                }
             }
         }
-        filled.push_str(rest);
         if let Some(spec) = unset {
             if spec.flag.is_some() && out.last() == spec.flag.as_ref() {
                 out.pop();
@@ -8994,6 +9171,138 @@ pub fn substitute_trigger_args(args: &[String], cursor: &str, params: &BTreeMap<
         }
     }
     Ok(out)
+}
+
+// ----------------------------------------- how a trigger's answer is read
+
+/// The most codes `accepted_exit_codes` names.
+pub const TRIGGER_EXIT_CODES_MAX: usize = 8;
+/// The most texts `empty_stdout` holds.
+pub const TRIGGER_EMPTY_STDOUT_MAX: usize = 4;
+/// The most fields `field_allowlist` names.
+pub const TRIGGER_ALLOWLIST_MAX: usize = 64;
+
+/// What a trigger's manifest says of how its answer is read and how long
+/// what is kept of it stays, past what [`crate::wire::IntegrationTriggerRun`]
+/// has always said. A node from before would pass any of it over (and keep
+/// what it may not), so a trigger with any goes only to one with
+/// [`crate::wire::INTEGRATION_TRIGGER_V3_FEATURE`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerHow {
+    /// Codes other than 0 a poll may end with and still have printed its
+    /// answer, when what it printed is whole JSON (`bao status` ends with 2
+    /// for a sealed vault). Any other ending is a failure as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_exit_codes: Vec<i32>,
+    /// What a poll that ended with 0 prints, whole, when it found nothing:
+    /// `""` for nothing at all, else its words. Read as an empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_stdout: Vec<String>,
+    /// `items_path` holds a map rather than a list: each of its values is an
+    /// item, given its key under this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_key_field: Option<String>,
+    /// The only fields of an item that are read, kept or passed on
+    /// ([`allowed_fields`]): taken before anything else is. Empty: all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_allowlist: Vec<String>,
+    /// A thing no longer listed is no event, and stays known: the list holds
+    /// only the newest (`emit_removed: false`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet_removed: bool,
+    /// The JSON `{json:<name>}` in `run.argv` stands for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub json_args: BTreeMap<String, serde_json::Value>,
+    /// What the cursor is until there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_start: Option<String>,
+    /// The integration's `retention.derived_max_days`: what is kept and was
+    /// not read again within them is forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
+    /// The integration's `retention.purge_on_disconnect`: what is kept goes
+    /// as its profile is let go ([`IntegrationOp::TriggerStatePurge`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub purge_on_disconnect: bool,
+}
+
+impl TriggerHow {
+    /// Nothing said: a trigger as it always was.
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether how long what is kept stays is bound.
+    pub fn is_bound(&self) -> bool {
+        self.keep_days.is_some() || self.purge_on_disconnect
+    }
+
+    /// Whether what a poll that ended with 0 printed says it found nothing.
+    pub fn says_empty(&self, stdout: &str) -> bool {
+        self.empty_stdout.iter().any(|said| said.trim() == stdout.trim())
+    }
+
+    /// Whether it may be read, as the hub held its manifest to; a node holds
+    /// it again.
+    pub fn check(&self) -> Result<(), String> {
+        if self.accepted_exit_codes.len() > TRIGGER_EXIT_CODES_MAX || !self.accepted_exit_codes.iter().all(|code| (1..=255).contains(code)) {
+            return Err(format!("accepted_exit_codes are at most {TRIGGER_EXIT_CODES_MAX} codes of 1 to 255"));
+        }
+        let line = |text: &String| text.len() <= TRIGGER_TEXT_MATCH_LEN_MAX && !text.chars().any(char::is_control) && (text.is_empty() || !text.trim().is_empty());
+        if self.empty_stdout.len() > TRIGGER_EMPTY_STDOUT_MAX || !self.empty_stdout.iter().all(line) {
+            return Err(format!("empty_stdout is at most {TRIGGER_EMPTY_STDOUT_MAX} texts of one line, at most {TRIGGER_TEXT_MATCH_LEN_MAX} bytes each (\"\" for nothing at all)"));
+        }
+        if self.items_key_field.as_deref().is_some_and(|name| name.contains('.') || !trigger_items_path_ok(name)) {
+            return Err("items_key_field is one name of letters, digits, `_` and `-`".into());
+        }
+        if self.field_allowlist.len() > TRIGGER_ALLOWLIST_MAX || !self.field_allowlist.iter().all(|field| trigger_items_path_ok(field)) {
+            return Err(format!("field_allowlist is at most {TRIGGER_ALLOWLIST_MAX} dotted paths of letters, digits, `_` and `-`"));
+        }
+        if self.json_args.len() > TRIGGER_JSON_ARGS_MAX || !self.json_args.iter().all(|(name, template)| trigger_param_name_ok(name) && (template.is_object() || template.is_array())) {
+            return Err(format!("json_args are at most {TRIGGER_JSON_ARGS_MAX} JSON objects or arrays, each under a name of lower-case letters, digits and `_`"));
+        }
+        for template in self.json_args.values() {
+            json_params(template, self.cursor_start.is_some())?;
+        }
+        if self.cursor_start.as_deref().is_some_and(|start| start.is_empty() || start.len() > crate::TRIGGER_KEY_MAX || start.starts_with('-') || start.chars().any(char::is_control)) {
+            return Err("cursor_start is one line, not empty, and starts with no `-`".into());
+        }
+        Ok(())
+    }
+}
+
+/// `item` with only what `allowed` names (dotted paths, through each item of
+/// a list on the way) and nothing else of it: a field named is kept whole,
+/// one that is not there is left out.
+pub fn allowed_fields(item: &serde_json::Value, allowed: &[String]) -> serde_json::Value {
+    fn pick(value: &serde_json::Value, paths: &[&[&str]]) -> Option<serde_json::Value> {
+        if paths.iter().any(|path| path.is_empty()) {
+            return Some(value.clone());
+        }
+        match value {
+            serde_json::Value::Object(map) => Some(serde_json::Value::Object(
+                map.iter()
+                    .filter_map(|(key, item)| {
+                        let within: Vec<&[&str]> = paths.iter().filter(|path| path[0] == key).map(|path| &path[1..]).collect();
+                        if within.is_empty() { None } else { pick(item, &within).map(|item| (key.clone(), item)) }
+                    })
+                    .collect(),
+            )),
+            serde_json::Value::Array(items) => Some(items.iter().filter_map(|item| pick(item, paths)).collect()),
+            serde_json::Value::Null => Some(serde_json::Value::Null),
+            // Deeper was named, and nothing is there.
+            _ => None,
+        }
+    }
+    let paths: Vec<Vec<&str>> = allowed.iter().map(|path| path.split('.').collect()).collect();
+    let paths: Vec<&[&str]> = paths.iter().map(Vec::as_slice).collect();
+    pick(item, &paths).unwrap_or_default()
+}
+
+/// Whether `path` is still read once only `allowed` is ([`allowed_fields`]):
+/// one of them, or within one.
+pub fn field_allowed(allowed: &[String], path: &str) -> bool {
+    allowed.is_empty() || allowed.iter().any(|one| path == one || path.strip_prefix(one.as_str()).is_some_and(|rest| rest.starts_with('.')))
 }
 
 // ---------------------------------------------------- an MCP tool, polled
@@ -9051,11 +9360,11 @@ pub struct McpPollRun {
 impl McpPollRun {
     /// Whether its arguments read where it stopped (`{cursor}`).
     pub fn reads_cursor(&self) -> bool {
-        self.tool_args.values().any(|value| any_text(value, &|text| text.contains(CURSOR_PLACEHOLDER)))
+        self.tool_args.values().any(json_reads_cursor)
     }
 }
 
-fn any_text(value: &serde_json::Value, is: &dyn Fn(&str) -> bool) -> bool {
+pub(crate) fn any_text(value: &serde_json::Value, is: &dyn Fn(&str) -> bool) -> bool {
     match value {
         serde_json::Value::String(text) => is(text),
         serde_json::Value::Array(items) => items.iter().any(|item| any_text(item, is)),
@@ -9091,32 +9400,44 @@ pub fn check_polled_tool(call: &McpPollRun, tools: &[serde_json::Value]) -> Resu
     }
 }
 
-/// Every `{param:<name>}` in `tool_args`, each with whether it is the whole
-/// of its text (and so keeps its type); a placeholder in an argument's name,
-/// one that never closes, or arguments nested past [`TOOL_ARGS_DEPTH_MAX`]
-/// is an error. A text that fills both `{cursor}` and a parameter is one too:
-/// with no cursor yet it is left out whole, and what narrows the call with it.
-pub fn tool_args_params(tool_args: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<(String, bool)>, String> {
-    fn read(value: &serde_json::Value, depth: usize, names: &mut Vec<(String, bool)>) -> Result<(), String> {
+/// Every parameter in `tool_args`, each with whether it needs no `pattern`:
+/// it is the whole of its text (`{param:<name>}`, and so keeps its type), or
+/// a literal of its own within one (`{quoted:<name>}`, `{sql:<name>}`). A
+/// placeholder in an argument's name, one that never closes, or arguments
+/// nested past [`TOOL_ARGS_DEPTH_MAX`] is an error. A text that fills both
+/// `{cursor}` and a parameter is one too, unless there is always a cursor
+/// (`starts`: [`TriggerHow::cursor_start`]): with none yet it is left out
+/// whole, and what narrows the call with it.
+pub fn tool_args_params(tool_args: &serde_json::Map<String, serde_json::Value>, starts: bool) -> Result<Vec<(String, bool)>, String> {
+    json_params(&serde_json::Value::Object(tool_args.clone()), starts)
+}
+
+/// [`tool_args_params`] of any JSON value.
+pub fn json_params(value: &serde_json::Value, starts: bool) -> Result<Vec<(String, bool)>, String> {
+    fn read(value: &serde_json::Value, starts: bool, depth: usize, names: &mut Vec<(String, bool)>) -> Result<(), String> {
         if depth > TOOL_ARGS_DEPTH_MAX {
             return Err(format!("tool_args nest at most {TOOL_ARGS_DEPTH_MAX} deep"));
         }
         match value {
             serde_json::Value::String(text) => {
-                let found = word_params(text)?;
-                if !found.is_empty() && text.contains(CURSOR_PLACEHOLDER) {
+                let pieces = fill_pieces(text)?;
+                let found: Vec<(&str, FillAs)> = pieces.iter().filter_map(|piece| if let FillPiece::Param(name, how) = piece { Some((*name, *how)) } else { None }).collect();
+                if pieces.iter().any(|piece| matches!(piece, FillPiece::Json(_))) {
+                    return Err(format!("{text:?} puts JSON within a text: write the value where it goes"));
+                }
+                if !starts && !found.is_empty() && pieces.iter().any(|piece| matches!(piece, FillPiece::Cursor(_))) {
                     return Err(format!("{text:?} fills both {CURSOR_PLACEHOLDER} and a parameter: give each a value of its own"));
                 }
                 let whole = exact_param(text).is_some();
-                names.extend(found.into_iter().map(|name| (name.to_owned(), whole)));
+                names.extend(found.into_iter().map(|(name, how)| (name.to_owned(), whole || how != FillAs::Text)));
             }
-            serde_json::Value::Array(items) => items.iter().try_for_each(|item| read(item, depth + 1, names))?,
+            serde_json::Value::Array(items) => items.iter().try_for_each(|item| read(item, starts, depth + 1, names))?,
             serde_json::Value::Object(map) => {
                 for (key, item) in map {
-                    if key.contains(PARAM_PLACEHOLDER_START) || key.contains(CURSOR_PLACEHOLDER) {
+                    if key.contains(PARAM_PLACEHOLDER_START) || key.contains(CURSOR_PLACEHOLDER) || fills_structured(key) {
                         return Err(format!("{key:?} is an argument's name: only its value is filled"));
                     }
-                    read(item, depth + 1, names)?;
+                    read(item, starts, depth + 1, names)?;
                 }
             }
             _ => {}
@@ -9124,7 +9445,7 @@ pub fn tool_args_params(tool_args: &serde_json::Map<String, serde_json::Value>) 
         Ok(())
     }
     let mut names = Vec::new();
-    read(&serde_json::Value::Object(tool_args.clone()), 0, &mut names)?;
+    read(value, starts, 0, &mut names)?;
     Ok(names)
 }
 
@@ -9180,27 +9501,18 @@ pub fn fill_tool_args(
                 }));
             }
             let mut filled = String::with_capacity(text.len());
-            let mut rest = text;
-            while let Some(at) = rest.find('{') {
-                filled.push_str(&rest[..at]);
-                rest = &rest[at..];
-                if let Some(after) = rest.strip_prefix(CURSOR_PLACEHOLDER) {
-                    if self.cursor.is_empty() {
-                        return Ok(None);
+            for piece in fill_pieces(text)? {
+                match piece {
+                    FillPiece::Text(text) => filled.push_str(text),
+                    FillPiece::Cursor(_) if self.cursor.is_empty() => return Ok(None),
+                    FillPiece::Cursor(how) => filled.push_str(&how.write(CURSOR_NAME, self.cursor)?),
+                    FillPiece::Param(name, how) => {
+                        let Some((_, value)) = self.value(name)? else { return Ok(None) };
+                        filled.push_str(&how.write(name, value)?);
                     }
-                    filled.push_str(self.cursor);
-                    rest = after;
-                } else if let Some(after) = rest.strip_prefix(PARAM_PLACEHOLDER_START) {
-                    let (name, after) = after.split_once('}').ok_or_else(|| format!("{text:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
-                    let Some((_, value)) = self.value(name)? else { return Ok(None) };
-                    filled.push_str(value);
-                    rest = after;
-                } else {
-                    filled.push('{');
-                    rest = &rest[1..];
+                    FillPiece::Json(name) => return Err(format!("{text:?} puts JSON within a text: `{name}`")),
                 }
             }
-            filled.push_str(rest);
             Ok(Some(Value::String(filled)))
         }
 
@@ -11092,7 +11404,7 @@ mod tests {
     #[test]
     fn a_tools_arguments_name_their_parameters_in_values_alone() {
         use serde_json::json;
-        let names = |value: serde_json::Value| tool_args_params(&tool_args(value));
+        let names = |value: serde_json::Value| tool_args_params(&tool_args(value), false);
         assert_eq!(names(json!({ "a": "{param:x}", "b": ["in:{param:y} {param:x}"], "c": 3 })).unwrap(), [("x".to_owned(), true), ("y".to_owned(), false), ("x".to_owned(), false)]);
         for (bad, words) in [
             (json!({ "{param:x}": 1 }), "argument's name"),
@@ -11214,6 +11526,85 @@ mod tests {
         }
         assert_eq!(word_params("a{param:x}b{param:y}").unwrap(), ["x", "y"]);
         assert!(word_params("{param:x").is_err());
+    }
+
+    /// `G4`: a value within a query ends no string of it, and one in a JSON
+    /// argument adds nothing to it.
+    #[test]
+    fn a_value_in_a_query_or_a_json_argument_never_says_more_than_it_is() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let specs = BTreeMap::from([("site".to_owned(), a_param(TriggerParamKind::String)), ("n".to_owned(), a_param(TriggerParamKind::Integer))]);
+        let set = |params: &[(&str, &str)]| params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
+        let json_args = BTreeMap::from([("body".to_owned(), serde_json::json!({ "site_id": "{param:site}", "limit": "{param:n}", "since": "{cursor}", "q": ["at > {sql:cursor}"], "all": true }))]);
+        let fill = |args: &[&str], cursor: &str, params: &[(&str, &str)]| fill_trigger_args(&words(args), cursor, &set(params), &specs, &json_args);
+        for nasty in ["\" } } mutation { x", "a\\", "{cursor}", "{json:body}", "\u{2028}", "'; drop"] {
+            let filled = fill(&["{ s(id: {quoted:site}) { at } }"], "c", &[("site", nasty)]).unwrap();
+            let literal = filled[0].strip_prefix("{ s(id: ").and_then(|rest| rest.strip_suffix(") { at } }")).unwrap();
+            assert_eq!(serde_json::from_str::<String>(literal).unwrap(), nasty);
+            let filled = fill(&["--data={json:body}"], "c", &[("site", nasty), ("n", "5")]).unwrap();
+            let body: serde_json::Value = serde_json::from_str(filled[0].strip_prefix("--data=").unwrap()).unwrap();
+            assert_eq!(body, serde_json::json!({ "site_id": nasty, "limit": 5, "since": "c", "q": ["at > 'c'"], "all": true }));
+        }
+        // What is not set goes with its name; before there is a cursor too.
+        assert_eq!(fill(&["--data", "{json:body}"], "", &[]).unwrap(), words(&["--data", r#"{"all":true,"q":[]}"#]));
+        assert_eq!(fill(&["x = {sql:site} and at > {sql:cursor}"], "2026", &[("site", "a b")]).unwrap(), ["x = 'a b' and at > '2026'"]);
+        for refused in ["it's", "a\\"] {
+            assert!(fill(&["{sql:site}"], "c", &[("site", refused)]).unwrap_err().contains("takes neither"), "{refused}");
+            assert!(fill(&["{sql:cursor}"], refused, &[]).is_err());
+        }
+        assert!(fill(&["{json:nope}"], "c", &[]).unwrap_err().contains("does not declare") && fill(&["{quoted:nope}"], "c", &[]).is_err());
+        for open in ["{quoted:site", "{sql:site", "{json:body"] {
+            assert!(fill_pieces(open).unwrap_err().contains("never closes it"), "{open}");
+        }
+        assert_eq!(fill_pieces("a{b}{cursor}{param:x}{quoted:cursor}{param:cursor}").unwrap(), [FillPiece::Text("a{b}"), FillPiece::Cursor(FillAs::Text), FillPiece::Param("x", FillAs::Text), FillPiece::Cursor(FillAs::Quoted), FillPiece::Param("cursor", FillAs::Text)]);
+        // A literal needs no pattern; a text that is part of another does.
+        let names = |value: serde_json::Value, starts: bool| json_params(&value, starts);
+        assert_eq!(names(serde_json::json!(["x = {quoted:a}", "{param:b}", "y {param:c}"]), false).unwrap(), [("a".to_owned(), true), ("b".to_owned(), true), ("c".to_owned(), false)]);
+        let both = serde_json::json!("{quoted:a} {sql:cursor}");
+        assert!(names(both.clone(), false).is_err() && names(both, true).is_ok() && names(serde_json::json!("{json:body}"), true).is_err());
+        assert!(names(serde_json::json!({ "{quoted:a}": 1 }), true).is_err());
+    }
+
+    #[test]
+    fn only_the_fields_allowed_of_an_item_are_left() {
+        let item = serde_json::json!({ "id": 1, "env": { "KEY": "s", "NAME": "n" }, "domains": [{ "name": "a", "cert": "s" }, "b"], "none": null, "tags": ["x"] });
+        let left = |allowed: &[&str]| allowed_fields(&item, &allowed.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(left(&["id", "env.NAME", "domains.name", "none.deep", "tags", "id.deep", "missing"]), serde_json::json!({ "id": 1, "env": { "NAME": "n" }, "domains": [{ "name": "a" }], "none": null, "tags": ["x"] }));
+        assert_eq!(left(&["env", "env.NAME"])["env"], item["env"], "whole, where it is named whole");
+        assert_eq!(left(&["id.deep"]), serde_json::json!({}));
+        let allowed = ["env".to_owned(), "a.b".to_owned()];
+        for (path, is) in [("env", true), ("env.NAME", true), ("environment", false), ("a", false), ("a.b.c", true)] {
+            assert_eq!(field_allowed(&allowed, path), is, "{path}");
+        }
+        assert!(field_allowed(&[], "anything"));
+    }
+
+    #[test]
+    fn how_an_answer_is_read_is_held_to_its_bounds_and_only_said_where_it_is() {
+        let how = |over: serde_json::Value| serde_json::from_value::<TriggerHow>(over).unwrap();
+        assert!(how(serde_json::json!({})).is_plain() && serde_json::to_value(TriggerHow::default()).unwrap() == serde_json::json!({}));
+        for good in [
+            serde_json::json!({ "accepted_exit_codes": [2, 255], "empty_stdout": ["", "No runs"], "items_key_field": "key", "field_allowlist": ["a.b"], "quiet_removed": true }),
+            serde_json::json!({ "json_args": { "body": { "a": "{param:x}" } }, "cursor_start": "1970-01-01T00:00:00Z", "keep_days": 30, "purge_on_disconnect": true }),
+        ] {
+            assert_eq!(how(good.clone()).check(), Ok(()), "{good}");
+            assert_eq!(serde_json::to_value(how(good.clone())).unwrap(), good);
+        }
+        for bad in [
+            serde_json::json!({ "accepted_exit_codes": [0] }),
+            serde_json::json!({ "accepted_exit_codes": [256] }),
+            serde_json::json!({ "empty_stdout": ["a\nb"] }),
+            serde_json::json!({ "empty_stdout": ["  "] }),
+            serde_json::json!({ "items_key_field": "a.b" }),
+            serde_json::json!({ "field_allowlist": ["a..b"] }),
+            serde_json::json!({ "json_args": { "body": "text" } }),
+            serde_json::json!({ "json_args": { "Body": {} } }),
+            serde_json::json!({ "json_args": { "body": { "a": "{param:x} {cursor}" } } }),
+            serde_json::json!({ "cursor_start": "-1" }),
+            serde_json::json!({ "cursor_start": "" }),
+        ] {
+            assert!(how(bad.clone()).check().is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -16275,5 +16666,47 @@ mod tests {
         }
         assert_eq!(OPEN_PRIVACY_PANE_COMMAND, "integration.open_privacy_pane");
         assert!(UNRECORDED_SETUP_COMMANDS.contains(&OPEN_PRIVACY_PANE_COMMAND) && UNRECORDED_INTEGRATION_COMMANDS.contains(&OPEN_PRIVACY_PANE_COMMAND));
+    }
+
+    /// A profile's secrets copied on one machine: the order names variables,
+    /// never a value, and only a node that says it is sent one; the owner's
+    /// command is the hub's own, never kept for a replay.
+    #[test]
+    fn a_profile_secret_copy_names_variables_never_a_value() {
+        let op = IntegrationOp::ProfileSecretCopy {
+            from_integration: "emails".into(),
+            from_profile: "work".into(),
+            to_integration: "vdirsyncer".into(),
+            to_profile: "icloud".into(),
+            map: [("VDIRSYNCER_PASSWORD".to_owned(), "HIMALAYA_PASSWORD".to_owned())].into(),
+        };
+        let said = serde_json::to_value(&op).unwrap();
+        assert_eq!(said, json!({ "op": "profile_secret_copy", "from_integration": "emails", "from_profile": "work", "to_integration": "vdirsyncer", "to_profile": "icloud", "map": { "VDIRSYNCER_PASSWORD": "HIMALAYA_PASSWORD" } }));
+        assert_eq!(serde_json::from_value::<IntegrationOp>(said).unwrap(), op);
+        assert!(op.needs_profile_secret_copy_feature() && op.needs_profiles_v2_feature() && !op.needs_sandbox_feature() && !op.needs_local_secret_import_feature());
+        for other in [IntegrationOp::ProfileSecretSet { integration_id: "x".into(), profile: "y".into(), secrets: SecretMap::default() }, IntegrationOp::PluginCheck { file: "/x".into() }] {
+            assert!(!other.needs_profile_secret_copy_feature(), "{other:?}");
+        }
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_PROFILE_SECRET_COPY_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_PROFILE_SECRET_COPY_FEATURE));
+        assert_eq!(INTEGRATION_PROFILE_SECRET_COPY_FEATURE, "integration_profile_secret_copy");
+        assert_eq!(PROFILE_IMPORT_COMMAND, "integration.profile_import");
+        assert!(UNRECORDED_SETUP_COMMANDS.contains(&PROFILE_IMPORT_COMMAND) && UNRECORDED_INTEGRATION_COMMANDS.contains(&PROFILE_IMPORT_COMMAND));
+    }
+
+    /// A copy says both of its profiles, so it waits for a wipe of either: the
+    /// one it writes as any order says its own, and the one it reads, which no
+    /// other order has. A wipe says neither, or it would wait for itself.
+    #[test]
+    fn a_copy_names_the_profile_it_reads_beside_the_one_it_writes() {
+        let copy = IntegrationOp::ProfileSecretCopy { from_integration: "emails".into(), from_profile: "a".into(), to_integration: "vdirsyncer".into(), to_profile: "b".into(), map: BTreeMap::new() };
+        assert_eq!((copy.copies_from(), copy.profile_scope()), (Some(("emails", "a")), Some(("vdirsyncer", "b"))));
+        let run = IntegrationRunSpec { integration_id: "emails".into(), profile: "work".into(), ..IntegrationRunSpec::default() };
+        for (op, own) in [
+            (IntegrationOp::ProfileSecretSet { integration_id: "emails".into(), profile: "work".into(), secrets: SecretMap::default() }, Some(("emails", "work"))),
+            (IntegrationOp::OwnerStep { run, step: OwnerStep::Login, timeout_ms: 1, code: None }, Some(("emails", "work"))),
+            (IntegrationOp::ProfileWipe { integration_id: "emails".into(), profile: "work".into() }, None),
+        ] {
+            assert_eq!((op.copies_from(), op.profile_scope()), (None, own), "{op:?}");
+        }
     }
 }

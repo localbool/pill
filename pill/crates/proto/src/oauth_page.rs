@@ -25,6 +25,15 @@ pub const PAGE_STYLE: &str = ":root{color-scheme:light dark;--ground:#f4f4f1;--t
 /// [`PAGE_STYLE`]'s SHA-256, in base64, as a policy pins it.
 pub const PAGE_STYLE_SHA256: &str = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
 
+/// What a page a sign-in came back to runs first: it takes the query, the
+/// code and the `state` in it, off the address bar and the tab's current
+/// history entry. The browser's own history on disk may still have the address
+/// as it first came. It reads and sends nothing.
+pub const SCRUB_URL_SCRIPT: &str = "try{history.replaceState(null,\"\",location.pathname)}catch(e){}";
+
+/// [`SCRUB_URL_SCRIPT`]'s SHA-256, in base64, as a policy pins it.
+pub const SCRUB_URL_SCRIPT_SHA256: &str = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw=";
+
 /// The brand's wordmark, as drawn in `client/app/src/usage/pill-dev-wordmark-on-*.svg`
 /// (the two differ in the text's colour alone, taken from the page here).
 pub const WORDMARK: &str = r##"<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -73,7 +82,8 @@ impl Returned {
     }
 
     /// The page. `script` is what its server runs there, pinned by its hash
-    /// in the policy sent with it: the hub's callback alone has one.
+    /// in the policy sent with it: [`SCRUB_URL_SCRIPT`], or one that begins
+    /// by doing the same.
     pub fn page(self, script: Option<&str>) -> String {
         let (title, line) = self.words();
         let script = script.map(|script| format!("<script>{script}</script>")).unwrap_or_default();
@@ -155,13 +165,30 @@ mod tests {
         };
         use sha2::Digest as _;
         assert_eq!(PAGE_STYLE_SHA256, crate::sandbox_tunnel::b64_encode(&sha2::Sha256::digest(PAGE_STYLE.as_bytes())), "the style changed: pin it anew, here and there");
-        for name in ["PAGE_STYLE", "PAGE_STYLE_SHA256", "WORDMARK"] {
+        assert_eq!(SCRUB_URL_SCRIPT_SHA256, crate::sandbox_tunnel::b64_encode(&sha2::Sha256::digest(SCRUB_URL_SCRIPT.as_bytes())), "the script changed: pin it anew, here and there");
+        for name in ["PAGE_STYLE", "PAGE_STYLE_SHA256", "SCRUB_URL_SCRIPT", "SCRUB_URL_SCRIPT_SHA256", "WORDMARK"] {
             assert_eq!(written(here, name), written(desktop, name), "{name}");
         }
         for returned in [Returned::Received, Returned::Cancelled, Returned::Failed] {
             let (title, line) = returned.words();
             assert!(desktop.contains(&format!("(\"{title}\", \"{line}\")")), "{title}");
         }
-        assert!(desktop.contains("<style>{PAGE_STYLE}</style></head><body><main>{WORDMARK}<h1>{title}</h1><p>{line}</p></main></body></html>"));
+        assert!(desktop.contains("<style>{PAGE_STYLE}</style></head><body><main>{WORDMARK}<h1>{title}</h1><p>{line}</p></main><script>{SCRUB_URL_SCRIPT}</script></body></html>"));
+    }
+
+    /// The script takes the query off the address and does nothing else: it
+    /// never reads what was sent, nor keeps, says or sends it.
+    #[test]
+    fn the_scrub_takes_the_query_off_the_address_and_nothing_else() {
+        assert!(SCRUB_URL_SCRIPT.contains("history.replaceState(null,\"\",location.pathname)"));
+        for banned in ["console.", "localStorage", "sessionStorage", "fetch(", "XMLHttpRequest", "sendBeacon", "postMessage", "BroadcastChannel", "innerHTML", "document.", "location.search", "location.href", "window.close", "</"] {
+            assert!(!SCRUB_URL_SCRIPT.contains(banned), "{banned}");
+        }
+        for returned in [Returned::Received, Returned::Cancelled, Returned::Failed] {
+            let page = returned.page(Some(SCRUB_URL_SCRIPT));
+            assert!(page.contains(&format!("<title>{}</title>", returned.words().0)));
+            assert!(page.ends_with(&format!("</main><script>{SCRUB_URL_SCRIPT}</script></body></html>")) && page.matches("<script").count() == 1, "{page}");
+            assert!(!returned.page(None).contains("<script"));
+        }
     }
 }

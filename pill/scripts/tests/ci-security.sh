@@ -31,6 +31,12 @@
 # The rules are then broken one at a time in a small repository of its own,
 # and each break must be refused.
 #
+# Then the installers pill.dev serves (install.sh, install.ps1): release.yml
+# takes them from the released commit alone and before the sums are made, and
+# mirror.yml's own steps are run against stand-ins, so one that is not the
+# tag's commit's or does not pass its checks mirrors nothing, and pill.dev's
+# move after the channel, on stable alone.
+#
 # The workflows are read by a small YAML reader below, which stops at any
 # YAML it does not know (anchors, tags, a key twice, any whitespace but plain
 # spaces and line feeds), and every key of a workflow, a job and a step must
@@ -1038,8 +1044,141 @@ print(f"ci-security: {passed} breaks refused, {failed} not")
 sys.exit(1 if failed else 0)
 PY
 
+cat >"$tmp/installers.py" <<'PY'
+import hashlib, os, subprocess, sys, tempfile
+import rules
+
+repo, names, failed = sys.argv[1], ("install.sh", "install.ps1"), 0
+
+
+def check(said, good, got=""):
+    global failed
+    failed += not good
+    print(f"ok   {said}" if good else f"FAIL {said}: {got}", file=sys.stdout if good else sys.stderr)
+
+
+def steps(name, job):
+    return rules.read(os.path.join(repo, ".github/workflows", name))["jobs"][job]["steps"]
+
+
+def at(steps, name):
+    found = [i for i, step in enumerate(steps) if step.get("name") == name]
+    assert len(found) == 1, (name, found)
+    return found[0]
+
+
+# release.yml: from the commit prepare checked, checked, then summed.
+sums = steps("release.yml", "sums")
+took, summed = at(sums, "The installers"), at(sums, "Sums")
+out = [i for i, step in enumerate(sums) if "checkout@" in step.get("uses", "")]
+check("release.yml: the installers are the released commit's",
+      len(out) == 1 and out[0] < took and sums[out[0]]["with"]["ref"] == "${{ needs.prepare.outputs.commit_sha }}"
+      and sums[out[0]]["with"]["path"] == "src" and "if" not in sums[out[0]] and "if" not in sums[took]
+      and sums[out[0]]["with"]["sparse-checkout"].split() == [f"/pill/scripts/{n}" for n in names], sums[out[0]] if out else "no checkout")
+run = sums[took]["run"]
+into, tried = run.find("cp src/pill/scripts/install.sh src/pill/scripts/install.ps1 dist/\n"), run.find("pill-release\" installers dist/install.sh dist/install.ps1")
+check("release.yml: the installers are checked, then summed", -1 < into < tried and took < summed and "sums --dist dist" in sums[summed]["run"], run)
+
+mirror = steps("mirror.yml", "mirror")
+proved, verify, channel, put = (at(mirror, n) for n in ("Verify the manifest and every artifact", "Verify the installers pill.dev serves", "Does the channel move forward?", "Mirror to R2"))
+check("mirror.yml: the installers are verified before anything is mirrored", proved < verify < channel < put and all("if" not in mirror[i] and "continue-on-error" not in mirror[i] for i in (proved, verify, channel, put)))
+check("mirror.yml: an installer released is one attested", 'for name in install.sh install.ps1; do [ ! -e "dist/$name" ] || attested "$name"; done\n' in mirror[proved]["run"])
+
+# The steps themselves, in a repository of their own: `pill-release` and
+# check-install-keys.sh say no when a file `<name>-refuses` is there, and
+# `aws` keeps the bucket in a folder and a line for each upload.
+STUBS = {
+    "pill/target/release/pill-release": '#!/bin/bash\necho "pill-release $*" >>"$T/log"\n[ ! -e "$T/pill-release-refuses" ]\n',
+    "pill/scripts/check-install-keys.sh": 'echo "keys $*" >>"$T/log"\n[ -x "$PILL_RELEASE_BIN" ] && [ ! -e "$T/keys-refuses" ]\n',
+    "bin/aws": """#!/bin/bash
+[ "$1 $2" = "s3 cp" ] || exit 9
+from="$3" to="$4"
+shift 4
+cache= kind=
+while [ $# -gt 0 ]; do
+  case "$1" in --cache-control) cache="$2"; shift ;; --content-type) kind="$2"; shift ;; esac
+  shift
+done
+case "$to" in
+  s3://*) mkdir -p "$T/$(dirname "${to#s3://}")"; cp "$from" "$T/${to#s3://}"; echo "${to#s3://bucket/}|$cache|$kind" >>"$T/up"
+    [ ! -e "$T/bucket-garbles" ] || echo x >>"$T/${to#s3://}" ;;
+  *) cp "$T/${from#s3://}" "$to" ;;
+esac
+""",
+}
+
+
+def mirrored(channel="stable", move="true", carried=names, change=None):
+    """(whether both steps pass, what was uploaded in turn) for a release
+    whose commit holds both installers, `carried` of them released too."""
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as t:
+        def write(path, text, mode=0o644):
+            path = os.path.join(t, path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, mode)
+        for path, text in STUBS.items():
+            write(path, text, 0o755)
+        for name in names:
+            write(f"pill/scripts/{name}", f"echo {name}\n")
+        git = ["git", "-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "commit.gpgsign=false", "-C", t]
+        for args in (["init", "-q"], ["add", "pill/scripts"], ["commit", "-qm", "x"]):
+            subprocess.run(git + args, check=True)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        # The default branch, checked out, has moved on since the tag.
+        for name in names:
+            write(f"pill/scripts/{name}", f"echo newer {name}\n")
+        for name in ("manifest.json", "manifest.json.sig", *carried):
+            write(f"dist/{name}", f"echo {name}\n")
+        write("dist/SHA256SUMS", "".join(f"{hashlib.sha256(f'echo {n}{chr(10)}'.encode()).hexdigest()}  {n}\n" for n in carried))
+        write("runner/names", "")
+        if change:
+            change(write)
+        env = {**os.environ, "PATH": f"{t}/bin:{os.environ['PATH']}", "T": t, "RUNNER_TEMP": f"{t}/runner", "GITHUB_STEP_SUMMARY": f"{t}/summary",
+               "TAG": "v1.7.0", "TAG_SHA": sha, "CHANNEL": channel, "MOVE": move, "CARRIED": "false", "BUCKET": "bucket",
+               "PUBLIC_BASE": "https://example.com", "R2_ENDPOINT": "https://example.com", "AWS_ACCESS_KEY_ID": "x"}
+        good = True
+        for step in (verify, put):
+            ran = subprocess.run(["bash", "-c", mirror[step]["run"]], cwd=t, env=env, capture_output=True, text=True)
+            if ran.returncode:
+                good = False
+                break
+        up = open(f"{t}/up").read().splitlines() if os.path.exists(f"{t}/up") else []
+        for key in (f"{f}/{n}" for f in ("v1.7.0", "channels/stable") for n in names):
+            path = f"{t}/bucket/{key}"
+            if good and os.path.exists(path):
+                assert open(path).read() == f"echo {os.path.basename(key)}\n", f"{key} is not the commit's"
+        return good, up, ran.stderr
+
+
+FOREVER, LIVE, TEXT = "public, max-age=31536000, immutable", "public, max-age=60, must-revalidate", "text/plain; charset=utf-8"
+own, live = [f"v1.7.0/{n}|{FOREVER}|{TEXT}" for n in names], [f"channels/stable/{n}|{LIVE}|{TEXT}" for n in names]
+for carried in (names, ()):
+    good, up, err = mirrored(carried=carried)
+    pointers = [i for i, line in enumerate(up) if line.split("|")[0] in ("v1.7.0/manifest.json", "channels/stable.json", "channels/stable.json.sig")]
+    placed = good and len(pointers) == 3 and set(own) <= set(up[:pointers[0]]) and up[pointers[-1] + 1:] == live
+    check(f"mirror.yml: the installers {'released' if carried else 'of the commit alone'}, then the channel, then pill.dev's", placed, (up, err))
+for said, how in (("a channel that stays", {"move": "false"}), ("another channel", {"channel": "beta"})):
+    good, up, err = mirrored(**how)
+    check(f"mirror.yml: {said} leaves pill.dev's as they are", good and set(own) <= set(up) and not any(line.startswith("channels/stable/") for line in up), (up, err))
+gone = f"{'0' * 64}  install.ps1\n"
+for said, how in (
+    ("an installer that is not the commit's", {"change": lambda write: write("dist/install.sh", "echo other\n")}),
+    ("one listed that the release does not hold", {"carried": (), "change": lambda write: write("dist/SHA256SUMS", gone)}),
+    ("one pill-release refuses", {"change": lambda write: write("pill-release-refuses", "")}),
+    ("one with other keys", {"change": lambda write: write("keys-refuses", "")}),
+):
+    good, up, err = mirrored(**how)
+    check(f"mirror.yml: {said} mirrors nothing", not good and not up, (up, err))
+good, up, err = mirrored(change=lambda write: write("bucket-garbles", ""))
+check("mirror.yml: an installer not read back as it was put moves no channel", not good and not any(line.startswith("channels/") for line in up), (up, err))
+sys.exit(1 if failed else 0)
+PY
+
 failed=0
 export PYTHONDONTWRITEBYTECODE=1
 python3 "$tmp/rules.py" "$repo" || failed=1
 python3 "$tmp/broken.py" "$tmp" || failed=1
+python3 "$tmp/installers.py" "$repo" "$tmp" || failed=1
 [ "$failed" = 0 ]

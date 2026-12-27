@@ -403,7 +403,7 @@ fn a_whole_long_id_integrations_matcher_takes_its_held_profiles_by_every_name_an
         let catalog = Catalog::of([acme.clone(), entry(&sibling_id, &members, None)]);
         let (work, home, default) = (profile("work-account"), profile("home-account"), profile("default"));
         let connection = "con_01JZZZZZZZZZZZZZZZZZZZZZZZ";
-        let held = Held { profiles: vec![work.clone(), home.clone(), default.clone()], connections: vec![connection.to_owned()] };
+        let held = Held { profiles: vec![work.clone(), home.clone(), default.clone()], connections: vec![connection.to_owned()], nodes: Vec::new() };
         let scope = Scope { held, ..Scope::whole(id.clone()) };
         let matcher = Matcher::for_scope(&acme, &scope, &catalog);
         let without = Matcher::new(&acme, None, true, &catalog);
@@ -451,7 +451,7 @@ fn a_whole_long_id_integrations_matcher_takes_its_held_profiles_by_every_name_an
 #[test]
 fn a_whole_integrations_matcher_keeps_no_name_its_prefix_takes_and_the_rest_in_order() {
     let members = ["mail", "calendar"];
-    let held = Held { profiles: vec![profile("work"), profile("home"), profile("default")], connections: vec!["con_01JZZZZZZZZZZZZZZZZZZZZZZZ".to_owned()] };
+    let held = Held { profiles: vec![profile("work"), profile("home"), profile("default")], connections: vec!["con_01JZZZZZZZZZZZZZZZZZZZZZZZ".to_owned()], nodes: Vec::new() };
     let made = |id: &str| {
         let acme = entry(id, &members, bound());
         let catalog = Catalog::of([acme.clone()]);
@@ -523,7 +523,7 @@ fn a_stdio_profiles_matcher_takes_each_levels_server_named_apart() {
         [deduped_server_name("acme_work", &id), legacy_deduped_server_name("acme_work", &id), deduped_server_name("acme", &id)]
     };
     let one = Matcher::new(&acme, Some(&work), false, &catalog);
-    let whole = Matcher::for_scope(&acme, &Scope { held: Held { profiles: vec![work.clone()], connections: Vec::new() }, ..Scope::whole("acme".to_owned()) }, &catalog);
+    let whole = Matcher::for_scope(&acme, &Scope { held: Held { profiles: vec![work.clone()], connections: Vec::new(), nodes: Vec::new() }, ..Scope::whole("acme".to_owned()) }, &catalog);
     for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
         for server in apart(&work, tier) {
             assert!(one.matches(&mcp(&server), None) && whole.matches(&mcp(&server), None), "{tier:?} {server}");
@@ -802,6 +802,7 @@ fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
         page_blobs: blobs.iter().map(|blob| (*blob).to_owned()).collect(),
         kept_files: files.iter().map(|file| (*file).to_owned()).collect(),
         let_go_attempts: 0,
+        triggers: None,
     }
 }
 

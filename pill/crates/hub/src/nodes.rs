@@ -1773,9 +1773,7 @@ impl Nodes {
     /// when it changed and it is connected, else with its next welcome.
     pub fn set_node_address(&self, node: &NodeId, address: Option<String>) {
         if self.inner.settings.set_node_address(node, address) && self.inner.outbox.connected(node) {
-            if let Some(settings) = self.inner.settings.for_node(node) {
-                self.inner.outbox.send(node, &HubFrame::Settings(settings));
-            }
+            self.inner.settings.send(&self.inner.outbox, node);
         }
     }
 
@@ -2083,9 +2081,7 @@ impl Nodes {
         if inner.outbox.connection(link) != Some(conn) {
             return false;
         }
-        let mut settings = inner.settings.for_node(link).unwrap_or_else(|| inner.settings.base_settings());
         let id = format!("{BARRIER_PREFIX}{}", inner.next_barrier.fetch_add(1, Ordering::AcqRel));
-        settings.id = id.clone();
         // Waiting before it is sent: an answer can never come first. Let go
         // however this ends (in time, late, or called off).
         let rx = inner.barriers.wait(&id, link, conn);
@@ -2095,8 +2091,13 @@ impl Nodes {
                 self.0.barriers.forget(&self.1);
             }
         }
-        let _waiting = Waiting(inner, id);
-        if !inner.outbox.send_on(link, conn, &HubFrame::Settings(settings)) {
+        let _waiting = Waiting(inner, id.clone());
+        let sent = inner.settings.send_as(&inner.outbox, link, Some(conn), |settings| {
+            let mut settings = settings.unwrap_or_else(|| inner.settings.base_settings());
+            settings.id = id;
+            Some(settings)
+        });
+        if !sent {
             return false;
         }
         matches!(tokio::time::timeout(within, rx).await, Ok(Ok(true)))
@@ -3596,9 +3597,7 @@ impl Inner {
         // newer one nothing of its own, which is sent all of it by its own
         // welcome.
         if shown.is_some() {
-            if let Some(settings) = self.settings.for_node(&node) {
-                self.outbox.send_on(&node, conn, &HubFrame::Settings(settings));
-            }
+            self.settings.send_on(&self.outbox, &node, conn);
         }
         // The machines its threads may drive from here, and what it hosts
         // of the hub's MCP servers: never to a node a sandbox provider
@@ -4095,10 +4094,11 @@ impl Inner {
         // since to ones it took before would be passed over as done, leaving
         // it on those. On this connection alone, as a node's.
         if present {
-            if let Some(mut settings) = self.settings.for_node(&link) {
+            self.settings.send_as(&self.outbox, &link, Some(conn), |settings| {
+                let mut settings = settings?;
                 settings.id = format!("{}~{}", settings.id, self.next_barrier.fetch_add(1, Ordering::AcqRel));
-                self.outbox.send_on(&link, conn, &HubFrame::Settings(settings));
-            }
+                Some(settings)
+            });
         }
         // Never an order to install a harness: a sandbox installs the one a
         // turn needs as that turn starts, and nothing it is not asked to run
@@ -5396,6 +5396,10 @@ impl Inner {
             NodeFrame::SlotDrained(frame) => {
                 let _ = self.runner.send(Msg::SlotDrained { node: node.clone(), frame });
             }
+            // What came of the smaller copies a frame let it make.
+            NodeFrame::PreviewsMade(frame) => {
+                let _ = self.runner.send(Msg::PreviewsMade { node: node.clone(), frame });
+            }
             // The slots it still has draining (NH-3): their leases put back.
             NodeFrame::DrainingSlots(frame) => {
                 let _ = self.runner.send(Msg::DrainingSlots { node: node.clone(), frame });
@@ -5883,6 +5887,7 @@ fn link_scope(frame: &NodeFrame) -> Option<ThreadId> {
         NodeFrame::McpProxyClose(close) => &close.thread,
         NodeFrame::ReadAttachment(req) => &req.thread,
         NodeFrame::SlotDrained(frame) => &frame.thread,
+        NodeFrame::PreviewsMade(frame) => &frame.thread,
         NodeFrame::Applied(applied) => return applied.id.split(':').nth(1).and_then(|t| ThreadId::parse(t).ok()),
         _ => return None,
     };
@@ -12033,6 +12038,7 @@ mod silent_cut_tests {
                     sandbox_provider: None,
                     sandbox_workspace: None,
                     in_vm: false,
+                    node_begun: false,
                 }),
                 _ => Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false }),
             };

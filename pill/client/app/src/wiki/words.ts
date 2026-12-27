@@ -3,6 +3,11 @@
 // Hive Review cadence, what a slug may be, how pages sit in folders, and a
 // refusal said without the record's names in it.
 
+import type { Freshness } from "./freshness";
+
+export { AGING_AFTER, STALE_AFTER, freshness, wantsLook } from "./freshness";
+export type { Dated, Freshness } from "./freshness";
+
 /**
  * One name of a slug (`pill_proto::wiki::wiki_slug_ok`): lowercase letters, digits, dashes and dots, starting and
  * ending with a letter or a digit, never two dots together (`relay-protocol`, `pill.link`, `v1.2`).
@@ -46,38 +51,12 @@ export const SUMMARY_MOST = 120;
 /** The longest a title may be. */
 export const TITLE_MOST = 120;
 
-const DAY = 24 * 60 * 60 * 1000;
-/** Unverified this long, a page is aging; twice as long, stale. */
-export const AGING_AFTER = 7 * DAY;
-export const STALE_AFTER = 14 * DAY;
-
-export type Freshness = "fresh" | "aging" | "stale" | "needs_review";
-
-/** The fields freshness is worked out from. */
-export interface Dated {
-  needs_review?: unknown;
-  stale_reason?: unknown;
-  verified_at?: unknown;
-}
-
-/** How far a page can be trusted at `now`, as the record works it out. */
-export function freshness(p: Dated, now: number): Freshness {
-  if (p.needs_review === true) return "needs_review";
-  const unverified = now - Number(p.verified_at ?? 0);
-  if ((typeof p.stale_reason === "string" && p.stale_reason !== "") || unverified > STALE_AFTER) return "stale";
-  if (unverified > AGING_AFTER) return "aging";
-  return "fresh";
-}
-
 export const FRESHNESS_WORDS: Readonly<Record<Freshness, string>> = {
   fresh: "Fresh",
   aging: "Aging",
   stale: "Stale",
   needs_review: "Needs review",
 };
-
-/** Whether a page wants someone to look at it: stale, or a path it watches was touched. */
-export const wantsLook = (f: Freshness): boolean => f === "stale" || f === "needs_review";
 
 /** Hive Review's cadences, in the order the picker lists them, each with its words. */
 export const CADENCES: ReadonlyArray<readonly [key: string, words: string]> = [

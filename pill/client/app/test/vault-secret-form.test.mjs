@@ -57,7 +57,7 @@ test("main.tsx takes a secret link before it looks for a pairing link", () => {
   const at = main.indexOf("if (isSecretPage(location))");
   assert.ok(at > 0, "main routes /secret");
   assert.ok(at < main.indexOf("const c = await config();"), "before config() reads the fragment as a pairing link");
-  assert.ok(main.indexOf("takeSecretLink(location", at) < main.indexOf('await import("./secret-form/SecretForm")', at), "the link leaves the address before the form's chunk is even asked for");
+  assert.ok(main.indexOf("takeSecretLink(location", at) < main.indexOf('import("./secret-form/SecretForm")', at), "the link leaves the address before the form's chunk is even asked for");
 });
 
 test("a secret part's kind, label and fields", () => {

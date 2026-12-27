@@ -19,7 +19,7 @@ import { draft, nameState, nameWhy, saveName, setDraft, setNameState } from "./n
 import { AssistantAvatar, AssistantPicturePlaceholder, useAssistantPictureEdit } from "../assistant/AssistantAvatar";
 import { Seal } from "../kit/Seal";
 import { REVIEW, plays, sampleReady } from "../kit/pieces";
-import { useSettings } from "../settings/Settings";
+import { useSettings } from "../settings/state";
 import { generalDrawn } from "../settings/find";
 import { paletteFor } from "../appearance/palettes";
 import { appearanceOffered, synced } from "../appearance/store";

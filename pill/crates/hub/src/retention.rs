@@ -19,6 +19,11 @@
 //! - **Synced documents** (DL-4): what the deliverable provider it reaches
 //!   synced ([`crate::deliverable_providers::ProviderService::purge_for_integration`]).
 //!
+//! - **What its triggers keep** between polls (cursors, the ids seen, the
+//!   fields watched) in the hub's own store and on the machines that ran them
+//!   ([`IntegrationOp::TriggerStatePurge`]). What is past `derived_max_days`
+//!   each forgets by itself (`pill_trigger_engine::TriggerStore::hold`).
+//!
 //! All of it at once on a disconnect, a profile's removal, a profile's
 //! secrets cleared, a plugin's removal or a hosted sign-in let go
 //! ([`on_disconnect`]); what is older than `derived_max_days`, every hour
@@ -36,7 +41,7 @@ use serde_json::Value;
 use crate::custom_plugins::Known;
 use crate::integrations::{Catalog, Entry};
 use crate::mcp_proxy::{bundle_member_key, bundle_member_name, deduped_server_name, integration_server_id, integration_server_name, legacy_bundle_member_name, legacy_deduped_server_name, legacy_integration_server_name, stdio_server_ids};
-use crate::transcripts::{RetentionJob, RetentionOrder, RetentionScope, RetentionSpan};
+use crate::transcripts::{RetentionJob, RetentionOrder, RetentionScope, RetentionSpan, TriggerPurge};
 use crate::way_in::WayIn;
 
 /// How long a node is given to purge its threads' sessions.
@@ -96,6 +101,8 @@ pub struct Scope {
 pub struct Held {
     pub profiles: Vec<ProfileRef>,
     pub connections: Vec<String>,
+    /// The machines that keep its sign-ins, where its triggers run.
+    pub nodes: Vec<NodeId>,
 }
 
 impl Scope {
@@ -109,6 +116,7 @@ impl Scope {
     /// holds them now.
     pub fn whole_in(store: &pill_record::SqliteStore, integration_id: impl Into<String>) -> Scope {
         let mut scope = Scope::whole(integration_id);
+        scope.held.nodes = hosts(store, &scope.integration_id, None);
         let id = scope.integration_id.as_str();
         if let Ok(profiles) = store.all::<pill_proto::IntegrationProfileRow>() {
             scope.held.profiles = profiles.into_iter().filter(|p| p.integration_id.eq_ignore_ascii_case(id)).map(|p| ProfileRef { id: p.id, slug: p.slug, name: p.name }).collect();
@@ -123,6 +131,20 @@ impl Scope {
     pub fn transcripts(&self) -> RetentionScope {
         RetentionScope { integration_id: self.integration_id.clone(), profile_id: self.profile.as_ref().map(|p| p.id.to_string()), include_bare: self.profile.is_none() || self.include_bare }
     }
+}
+
+/// The machines that keep the sign-ins of `integration` (or of its one
+/// `profile`), as the record says: each profile's own, else its connection's.
+fn hosts(store: &pill_record::SqliteStore, integration: &str, profile: Option<&pill_proto::IntegrationProfileRow>) -> Vec<NodeId> {
+    let connections = store.all::<pill_proto::IntegrationConnectionRow>().unwrap_or_default();
+    let of_connections = connections.into_iter().filter(|c| c.integration_id.eq_ignore_ascii_case(integration)).filter_map(|c| c.default_node_id);
+    let mut nodes: Vec<NodeId> = match profile {
+        Some(profile) => profile.node_id.clone().into_iter().chain(of_connections).collect(),
+        None => store.all::<pill_proto::IntegrationProfileRow>().unwrap_or_default().into_iter().filter(|p| p.integration_id.eq_ignore_ascii_case(integration)).filter_map(|p| p.node_id).chain(of_connections).collect(),
+    };
+    nodes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    nodes.dedup();
+    nodes
 }
 
 /// Whether a profile's purge takes what was called under no profile: it
@@ -644,7 +666,7 @@ pub fn profile_scope(store: &pill_record::SqliteStore, row: &pill_proto::Integra
     let profiles = store.all::<pill_proto::IntegrationProfileRow>().map(|all| all.iter().filter(|p| p.integration_id == row.integration_id).count()).unwrap_or(1);
     let profile = ProfileRef { id: row.id.clone(), slug: row.slug.clone(), name: row.name.clone() };
     let include_bare = bare_for(&profile, profiles);
-    Scope { integration_id: row.integration_id.clone(), profile: Some(profile), include_bare, held: Held::default() }
+    Scope { integration_id: row.integration_id.clone(), profile: Some(profile), include_bare, held: Held { nodes: hosts(store, &row.integration_id, Some(row)), ..Held::default() } }
 }
 
 /// The integration (and profile) a disconnect-like command lets go of, read
@@ -853,7 +875,55 @@ pub fn new_job(way: &WayIn, scope: &Scope, matcher: &Matcher, span: RetentionSpa
         page_blobs: Vec::new(),
         kept_files: Vec::new(),
         let_go_attempts: 0,
+        triggers: (!sweep).then(|| {
+            let mut profiles: Vec<String> = scope.profile.iter().flat_map(|profile| [profile.id.to_string(), profile.slug.clone()]).collect();
+            if scope.include_bare && !profiles.is_empty() {
+                profiles.push(DEFAULT_PROFILE.to_owned());
+            }
+            TriggerPurge { profiles, nodes: scope.held.nodes.clone(), owed: scope.held.nodes.clone() }
+        }),
     }
+}
+
+/// The triggers' stage: what `purge` names is forgotten in the hub's own store
+/// and on each machine still owed it. One no longer paired, or from before
+/// triggers were held to a retention (never sent one that is), owes nothing;
+/// one away is asked when the job runs again.
+async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPurge) -> Result<(), String> {
+    let (data, integration, profiles) = (way.data.clone(), integration_id.to_owned(), purge.profiles.clone());
+    let here = tokio::task::spawn_blocking(move || {
+        if !pill_trigger_engine::TriggerStore::path(&data).exists() {
+            return Ok(0);
+        }
+        pill_trigger_engine::TriggerStore::open(&data)?.purge_profile(&integration, &profiles)
+    });
+    here.await.map_err(|err| err.to_string())??;
+    if purge.owed.is_empty() {
+        return Ok(());
+    }
+    let paired: HashSet<NodeId> = way.record.read(|store| Ok(store.all::<pill_proto::Node>()?.into_iter().filter(|node| !node.revoked).map(|node| node.id).collect())).await.map_err(|err| err.to_string())?;
+    let files = way.files().cloned();
+    let mut owed = Vec::new();
+    for node in std::mem::take(&mut purge.owed) {
+        let Some(files) = files.as_ref().filter(|_| paired.contains(&node)) else { continue };
+        match files.bounds_triggers(&node) {
+            Some(false) => continue,
+            None => owed.push(node),
+            Some(true) => {
+                let op = IntegrationOp::TriggerStatePurge { integration_id: integration_id.to_owned(), profiles: purge.profiles.clone() };
+                match files.integration(&node, op, PURGE_WAIT).await {
+                    Ok(IntegrationResult::TriggerStateCleared { .. }) => {}
+                    Ok(_) => owed.push(node),
+                    Err(why) => {
+                        eprintln!("pill-hub: what triggers keep was not purged on their machine: {why}");
+                        owed.push(node);
+                    }
+                }
+            }
+        }
+    }
+    purge.owed = owed;
+    if purge.owed.is_empty() { Ok(()) } else { Err(format!("{} machine(s) away", purge.owed.len())) }
 }
 
 /// Whether what a disconnect's purge of synced documents lets go of was
@@ -984,13 +1054,28 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
         done.sessions_owed = owed;
         job.done.sessions = found;
     }
-    let all = job.done.transcripts && job.done.record && job.done.documents && job.done.sessions;
+    // 5. What its triggers keep: never once connected again since, which
+    // would have the new sign-in's triggers start afresh.
+    if !job.done.triggers {
+        let again = reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await;
+        match job.triggers.as_mut().filter(|_| !again) {
+            None => job.done.triggers = true,
+            Some(purge) => match purge_triggers(way, &job.scope.integration_id, purge).await {
+                Ok(()) => job.done.triggers = true,
+                Err(err) => failed.push(format!("triggers: {err}")),
+            },
+        }
+    }
+    let all = job.done.transcripts && job.done.record && job.done.documents && job.done.sessions && job.done.triggers;
     if all && !job.reconciled {
         // Once more in a while: a call in flight as it ran, a write a node
         // deferred. Synced documents were let go of already: never again,
         // over a sign-in made since.
         job.reconciled = true;
         job.done = crate::transcripts::RetentionStages { documents: true, ..Default::default() };
+        if let Some(purge) = &mut job.triggers {
+            purge.owed.clone_from(&purge.nodes);
+        }
         job.due_at = now + RECONCILE_AFTER_MS;
         way.transcripts.keep_retention_job(job).await?;
     } else if all {
@@ -1323,6 +1408,7 @@ impl Sweep {
         let mut ran = replay(way).await;
         if self.last.is_none_or(|last| last.elapsed() >= crate::deliverable_providers::SWEEP_EVERY) {
             self.last = Some(std::time::Instant::now());
+            forget_stale_triggers(way).await;
             ran += self.run(way).await;
         }
         ran
@@ -1372,6 +1458,21 @@ impl Sweep {
             Err(err) => eprintln!("pill-hub: page contents no page names were not collected: {err}"),
         }
         acted
+    }
+}
+
+/// What the hub's own triggers keep past what their integration's retention
+/// gives it is forgotten, whether or not one runs now.
+async fn forget_stale_triggers(way: &WayIn) {
+    let (data, now) = (way.data.clone(), way.clock.now());
+    let done = tokio::task::spawn_blocking(move || {
+        if !pill_trigger_engine::TriggerStore::path(&data).exists() {
+            return Ok(0);
+        }
+        pill_trigger_engine::TriggerStore::open(&data)?.forget_stale(now)
+    });
+    if let Err(err) = done.await.map_err(|err| err.to_string()).and_then(|done| done) {
+        eprintln!("pill-hub: what triggers keep past its time was not forgotten: {err}");
     }
 }
 

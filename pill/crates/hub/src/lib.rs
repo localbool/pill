@@ -1356,7 +1356,7 @@ impl Hub {
             drain_cap_refused: Default::default(),
             refused_begun: HashMap::new(),
             host_sent: Default::default(),
-            sent_to_vm: Default::default(),
+            moved_off_retried: Default::default(),
             remade: Default::default(),
             again_steered: HashMap::new(),
             busy: HashMap::new(),
@@ -1727,7 +1727,7 @@ impl Hub {
             tasks.push(usage_ticks(usage_store.clone(), clock.clone(), move |tick| {
                 feed.usage_tick(tick);
             }));
-            tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
+            tasks.push(health::keep(clock.clone(), record.clone(), gateway.clone(), nodes.clone(), fleet.clone(), clients.feed.clone(), Some(config.data.join("sessions.db"))));
         }
         // Branch handoffs kept past their 14 days, and what a transfer left
         // on the way, swept.
@@ -1909,6 +1909,11 @@ impl Hub {
         // left behind.
         let routines = if runs_here {
             let every = Duration::from_millis(config.tick_ms.max(1)).min(Duration::from_secs(1));
+            if !way.offers_feature(integrations::subscriptions::FEATURE) {
+                if let Err(err) = way.subscriptions.drop_seats() {
+                    eprintln!("pill-hub: which watchers were shared was not forgotten: {err}");
+                }
+            }
             let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())), way.offers_feature(integrations::subscriptions::FEATURE).then(|| way.subscriptions.clone()), way.mcp().filter(|_| way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE)).map(|mcp| (config.data.clone(), mcp.clone())));
             for task in running {
                 stop_on_demotion.push(task.abort_handle());

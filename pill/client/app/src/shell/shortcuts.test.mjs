@@ -942,9 +942,11 @@ test("the bridge's ⌘K and ⌘\\ toggle once each through the held-toggle liste
   assert.deepEqual(w.did, ["search", "sidebar"], "a repeat never toggles");
 });
 
-test("Search.tsx's ⌘K and SidebarResize.tsx's ⌘\\ mount the held toggle; shortcuts.ts reads the focus through navKeys' deepActive", () => {
+test("Search's ⌘K (App.tsx, heard before Search is in) and SidebarResize.tsx's ⌘\\ mount the held toggle; shortcuts.ts reads the focus through navKeys' deepActive", () => {
   const search = readFileSync(new URL("../search/Search.tsx", import.meta.url), "utf8");
-  assert.match(search, /installHoldToggle\(window, \{ match: isSearchShortcut, ready: \(\) => !sync\(\)\.gate, toggle: \(\) => setOpen\(!open\(\)\) \}\)/);
+  const app = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+  assert.match(app, /installHoldToggle\(window, \{ match: isSearchShortcut, ready: \(\) => !untrack\(sync\)\.gate, toggle: \(\) => setSearching\(!untrack\(searching\)\) \}\)/);
+  assert.doesNotMatch(search, /isSearchShortcut/, "one listener");
   assert.doesNotMatch(search, /e\.key\.toLowerCase\(\) === "k"/);
   const side = readFileSync(new URL("./SidebarResize.tsx", import.meta.url), "utf8");
   assert.match(side, /onCleanup\(installHoldToggle\(window, \{ match: \(e\) => isToggleShortcut\(e, typing\(\)\), ready: \(\) => !phone\(\), toggle: toggleSidebar \}\)\)/);

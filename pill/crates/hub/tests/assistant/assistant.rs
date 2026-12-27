@@ -1141,4 +1141,136 @@ mod a_conversations_helpers_sends {
         assert_eq!(members, [true, true, true, true], "each went to him on his line: {read}");
         hub.stop().await;
     }
+
+    fn sent_words(entry: &Value) -> Vec<&str> {
+        entry["sent"].as_array().unwrap_or_else(|| panic!("no sends: {entry}")).iter().flat_map(|s| s["messages"].as_array().unwrap().iter().map(|m| m.as_str().unwrap())).collect()
+    }
+
+    /// `#77904` Minors 1 and 2: Assistant -> You -> Thread, read again for
+    /// some of his threads (`before`), gives the sends of those alone, and
+    /// says of the others only how they are now. And with older pieces left,
+    /// a page's sends go back past its oldest piece by what the node's clock
+    /// (the pieces') and the hub's (the sends') may disagree, and by as much
+    /// as the node's is seen to be ahead; `sent_from` says from when.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_scoped_read_gives_the_sends_of_the_threads_it_names_alone_and_a_page_says_from_when_its_own_are() {
+        let t0 = 1_900_000_000_000;
+        let scratch = Scratch::new("assistant-scoped-sends");
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = std::sync::Arc::new(ManualClock::at(t0));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+        member.harness("a-harness");
+        let me = Actor::Member { member: owner.clone() };
+        let plugin = PluginInstall {
+            id: SENDBLUE.into(),
+            name: "iMessage".into(),
+            version: "1.0.0".into(),
+            kind: "channel".into(),
+            manifest_hash: "sha256:1".into(),
+            source: PluginSource::BuiltIn,
+            package: format!("/hub/plugins/{SENDBLUE}"),
+            permissions: PluginPermissions::default(),
+            offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+        };
+        apply(&hub, "plugin", Actor::Hub, Command::HubPluginBuiltIn(plugin)).await;
+        let line = ChannelAdd { name: "imessage".into(), plugin: Some(SENDBLUE.into()), assistant: true, member_address: Some(ChannelAddress { kind: "phone".into(), address: OWNER_PHONE.into() }), ..ChannelAdd::default() };
+        apply(&hub, "line", me.clone(), Command::ChannelAdd(line)).await;
+        let assistant_thread = |hub: &Hub| {
+            let record = hub.record.clone();
+            async move { record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().assistant_thread.expect("the owner's assistant thread"))).await.unwrap() }
+        };
+
+        // He writes, so there is a contact of his. His first assistant thread answered him, then was settled and
+        // replaced: both are his.
+        let settled = assistant_thread(&hub).await;
+        let phone = ChannelAddress { kind: "phone".into(), address: OWNER_PHONE.into() };
+        apply(&hub, "he-asks", Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", phone, "Morning", t0 + 1))).await;
+        apply(&hub, "long-ago", Actor::Thread { thread: settled.clone() }, send(Some("member"), "Long ago")).await;
+        apply(&hub, "settle", me.clone(), Command::ThreadArchive(OnThread { thread: settled.clone() })).await;
+        let toggle = |on: bool| Command::ChannelUpdate(ChannelUpdate { channel: "imessage".into(), settings: None, secrets: None, place: None, clear_place: false, assistant: Some(on), own_address: None, member_address: None, setting_up: None, plugin: None });
+        apply(&hub, "off", me.clone(), toggle(false)).await;
+        apply(&hub, "on", me.clone(), toggle(true)).await;
+        let open = assistant_thread(&hub).await;
+        assert_ne!(open, settled, "the premise: a new assistant thread");
+
+        let you = hub.record.read(|store| Ok(store.all::<Contact>()?.into_iter().find(|c| c.tier() == Tier::Owner).expect("the owner's contact").id)).await.unwrap();
+        let read = |now: i64, args: Value| {
+            let (hub, me, you) = (&hub, &me, &you);
+            async move {
+                let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+                let mut asked = json!({ "contact": you });
+                asked.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+                pill_hub::assistant::read(&hub.record, &with, me, "assistant.contact.thread", asked).await.unwrap()
+            }
+        };
+        let entry = |answer: &Value, thread: &ThreadId| answer["threads"].as_array().unwrap().iter().find(|t| t["thread"] == thread.as_str()).unwrap_or_else(|| panic!("{thread} is not listed: {answer}")).clone();
+        // How a thread that was not read is said: how it is now, and nothing of what was said in it.
+        let unread = |entry: &Value| {
+            assert!(entry.get("sent").is_none() && entry.get("sent_from").is_none(), "{entry}");
+            assert_eq!((&entry["pieces"], &entry["more"], &entry["oldest_seq"]), (&json!([]), &json!(false), &Value::Null), "{entry}");
+            assert!(entry["title"].is_string() && entry["state"].is_string() && entry["current"].is_boolean(), "{entry}");
+        };
+
+        // One named: its sends, though it has none yet, and none of the other's.
+        let mut only_open = serde_json::Map::new();
+        only_open.insert(open.to_string(), json!(u64::MAX));
+        let only_open = json!({ "before": only_open });
+        let got = read(t0, only_open.clone()).await;
+        assert_eq!(entry(&got, &open)["sent"], json!([]), "a chat still, with nothing sent: {got}");
+        unread(&entry(&got, &settled));
+        // Only one that is no longer there: each of his is said, and none is read.
+        let got = read(t0, json!({ "before": { "thr_01JDAS00000000000000000009": u64::MAX } })).await;
+        for thread in [&open, &settled] {
+            unread(&entry(&got, thread));
+        }
+        // None named: each with its own.
+        let got = read(t0, json!({})).await;
+        assert_eq!(sent_words(&entry(&got, &settled)), ["Long ago"]);
+        assert_eq!(entry(&got, &open)["sent"], json!([]));
+        assert!(entry(&got, &settled).get("sent_from").is_none(), "every one it made: {got}");
+
+        // Four pieces by the node's clock, three to a page: the page begins at `t`. The sends by the hub's.
+        let t = t0 + 600_000;
+        for (before, words) in [(240_001, "Out of reach"), (182_000, "Three minutes behind"), (60_001, "A minute and more"), (50_000, "Fifty seconds"), (2_000, "Two seconds")] {
+            clock.set(t - before);
+            apply(&hub, words, Actor::Thread { thread: open.clone() }, send(Some("member"), words)).await;
+        }
+        let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        for (seq, at) in [(1, t - 300_000), (2, t), (3, t + 1_000), (4, t + 2_000)] {
+            let entry = Some(pill_proto::transcript::EntryBody::Text { text: format!("Step {seq}") });
+            let piece = pill_proto::wire::EntryFrame { thread: open.clone(), seq, at, block: seq, open: false, entry, detail: None, turn: None, ask: None, retract: false };
+            assert_eq!(hub.transcripts.take(&node, &piece), pill_hub::transcripts::Taken::Next);
+            hub.transcripts.write(&node, piece).await;
+        }
+        hub.transcripts.flush().await;
+        let page = |now: i64| {
+            let mut args = only_open.clone();
+            args["limit"] = json!(3);
+            let read = &read;
+            let entry = &entry;
+            let open = &open;
+            async move {
+                let page = entry(&read(now, args).await, open);
+                assert_eq!((&page["more"], &page["oldest_seq"], &page["pieces"][0]["at"]), (&json!(true), &json!(2), &json!(t)), "the premise: {page}");
+                page
+            }
+        };
+        // The clocks together: a minute's margin, and what is older waits for an earlier page.
+        let near = page(t + 2_000).await;
+        assert_eq!(sent_words(&near), ["Fifty seconds", "Two seconds"]);
+        assert_eq!(near["sent_from"], json!(t - 60_000));
+        // The node's three minutes ahead of the hub's: that much further back, and no further.
+        let ahead = page(t + 2_000 - 180_000).await;
+        assert_eq!(sent_words(&ahead), ["Three minutes behind", "A minute and more", "Fifty seconds", "Two seconds"]);
+        assert_eq!(ahead["sent_from"], json!(t - 240_000));
+        // Read to its start: every one, and no time said.
+        let whole = entry(&read(t + 2_000, only_open.clone()).await, &open);
+        assert_eq!((sent_words(&whole).len(), whole.get("sent_from")), (5, None), "{whole}");
+        hub.stop().await;
+    }
 }

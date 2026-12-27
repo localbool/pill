@@ -15,6 +15,9 @@ export interface DraftRecord {
   /** The values thrown away under this name, newest last, as `fingerprint`s, not the words: what the member deleted is
    *  not kept readable for the sake of knowing it again. No secret either (see there), and they outlive a sign-out. */
   cleared?: string[];
+  /** How many of `cleared`, its first, went as this device signed out or before then: what a sign-out takes off the device
+   *  the member did not throw away. */
+  past?: number;
 }
 
 /** The journal's own record, beside the names'. */

@@ -12,7 +12,7 @@ import { finishOf } from "./finishes";
 import { RAIL } from "./flight";
 import { mode, setTheme } from "../theme";
 import { playLaunch } from "./LaunchLayer";
-import { openNewProject } from "../project/NewProject";
+import { openNewProject } from "../project/newProjectState";
 import { isProjectSetup } from "../asks/askEdits";
 import { playShip } from "./ShipLayer";
 import { the } from "../sync";

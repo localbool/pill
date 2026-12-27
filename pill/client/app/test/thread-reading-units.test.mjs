@@ -1,13 +1,14 @@
 // A reply read flat and whole (md/Words.tsx, design/thread-reading.css): the pure parts, with no page. `isFigure` says
 // which cells hold a figure; `markFigures` marks a table's columns of them (never the first, never a column of one);
 // `foldCode` cuts a long code block at its height with "Show all N lines" under it, shows one a few lines over whole
-// with nothing to press, and keeps a block shown whole across a repaint. The DOM here is the least each helper reads.
+// with nothing to press, keeps a block shown whole across a repaint, reads the same however often it is run, and holds
+// off while the words are still arriving. The DOM here is the least each helper reads.
 // The real app's drawing of them is test/thread-reading-browser.test.mjs.
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { load } from "./ts.mjs";
+import { loadMany } from "./ts.mjs";
 
 // Everything Words.tsx imports that needs a page or the app's store, stood in for: only its plain functions are read.
 const STUBS = {
@@ -25,7 +26,7 @@ const STUBS = {
   "../shell/Announcer": "const announce = () => {};",
 };
 
-const words = await load("md/Words", STUBS);
+const [words, ends] = await loadMany(["md/Words", "thread/heldEnd"], STUBS);
 
 test("a figure: a number with its sign, currency, unit or percent; never an address, a version, a date or a word", () => {
   for (const yes of ["$45.00", "-3%", "−3%", "1.2 s", "14/18", "1,234", "(12)", "  42  ", "100 req", "~5 min", "12:30", "1.5", "1.234.567", "1.234.567,89", "€9", "≈ 40 ms"]) {
@@ -36,6 +37,20 @@ test("a figure: a number with its sign, currency, unit or percent; never an addr
   }
 });
 
+/**
+ * How often the page is laid out: a write that changes something leaves its layout stale, and the next measure read lays
+ * it out again (`block`'s measures, the line height).
+ */
+const page = {
+  stale: false,
+  layouts: 0,
+  wrote: () => void (page.stale = true),
+  read: () => {
+    if (page.stale) page.layouts++;
+    page.stale = false;
+  },
+};
+
 /** The least of an element `markFigures` and `foldCode` read: text, attributes, and the children they ask for. */
 class El {
   constructor(tag, text = "") {
@@ -45,6 +60,7 @@ class El {
     this.children = [];
     this.parent = null;
     this.listeners = {};
+    this.style = new Proxy({}, { set: (s, k, v) => ((s[k] ?? "") !== v && page.wrote(), (s[k] = v), true) });
   }
   hasAttribute(n) {
     return this.attrs.has(n);
@@ -53,24 +69,28 @@ class El {
     return this.attrs.has(n) ? this.attrs.get(n) : null;
   }
   setAttribute(n, v) {
+    if (this.attrs.get(n) !== String(v)) page.wrote();
     this.attrs.set(n, String(v));
   }
   removeAttribute(n) {
-    this.attrs.delete(n);
+    if (this.attrs.delete(n)) page.wrote();
   }
   toggleAttribute(n, force) {
     const on = force === undefined ? !this.attrs.has(n) : !!force;
+    if (on !== this.attrs.has(n)) page.wrote();
     if (on) this.attrs.set(n, "");
     else this.attrs.delete(n);
     return on;
   }
   append(...kids) {
+    page.wrote();
     for (const k of kids) {
       k.parent = this;
       this.children.push(k);
     }
   }
   remove() {
+    page.wrote();
     if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
     this.parent = null;
   }
@@ -180,21 +200,29 @@ let saved;
 before(() => {
   saved = { document: globalThis.document, getComputedStyle: globalThis.getComputedStyle };
   globalThis.document = { createElement: (tag) => new El(tag) };
-  globalThis.getComputedStyle = () => ({ lineHeight: `${LINE}px` });
+  globalThis.getComputedStyle = () => (page.read(), { lineHeight: `${LINE}px` });
 });
 after(() => {
   globalThis.document = saved.document;
   globalThis.getComputedStyle = saved.getComputedStyle;
 });
 
-/** A fenced block of `lines` lines, drawn `shown` lines tall: what it hides is what its `pre` scrolls past. */
-function block(lines, shown) {
+/**
+ * A fenced block of `lines` lines, drawn `shown` lines tall: what it hides is what its `pre` scrolls past. `pad`: the
+ * room under its lines, which a cut block draws none of (thread-reading.css). `rows`: how many rows its lines take, as
+ * it is wrapped or its pane resized (`b.rows`). `b.hidden`: in a pane that is not laid out.
+ */
+function block(lines, shown, pad = 0) {
   const b = new El("div"), pre = new El("pre"), code = new El("code", Array.from({ length: lines }, (_, i) => `line ${i}`).join("\n") + "\n");
   b.setAttribute("data-markdown", "code-block");
   pre.append(code);
+  b.rows = lines;
+  const tall = () => (page.read(), b.hidden ? 0 : b.rows * LINE + (b.hasAttribute("data-cut") ? 0 : pad));
   // Shown whole (`data-whole`, the stylesheet's `max-height:none`): as tall as its lines.
-  Object.defineProperty(pre, "clientHeight", { get: () => (b.hasAttribute("data-whole") ? lines : Math.min(lines, shown)) * LINE });
-  pre.scrollHeight = lines * LINE;
+  Object.defineProperty(pre, "clientHeight", { get: () => (b.hasAttribute("data-whole") ? tall() : Math.min(tall(), shown * LINE)) });
+  Object.defineProperty(pre, "scrollHeight", { get: tall, configurable: true });
+  // The least it stands, as the page would lay it out: never under what it is held at.
+  Object.defineProperty(b, "offsetHeight", { get: () => Math.max(pre.clientHeight, parseFloat(b.style.minHeight || "0")) });
   b.append(pre);
   return b;
 }
@@ -267,6 +295,172 @@ test("Show all opens its own block when a block was added above it since (its pl
   assert.deepEqual(state(added), { cut: false, whole: false, says: null, expanded: null }, "the block above is left be");
 });
 
+test("folded again with nothing changed, a block on the edge stays as it was: read neither cut nor whole", () => {
+  const root = new El("div");
+  // 31 lines and 12px under them, 24 shown: 7.6 lines over, so cut; read as cut (no room under it) it would be 7.
+  const edge = block(31, 24, 12);
+  root.append(edge);
+  for (let i = 0; i < 4; i++) {
+    words.foldCode(root, new Set());
+    assert.deepEqual(state(edge), { cut: true, whole: false, says: "Show all 31 lines", expanded: "false" }, `fold ${i}`);
+  }
+});
+
+test("wrapped or in a narrower pane, a block grown past its height is cut; back again, its cut and button go", () => {
+  const root = new El("div");
+  const b = block(20, 24);
+  root.append(b);
+  words.foldCode(root, new Set());
+  assert.deepEqual(state(b), { cut: false, whole: false, says: null, expanded: null });
+  b.rows = 60;
+  words.foldCode(root, new Set());
+  assert.deepEqual(state(b), { cut: true, whole: false, says: "Show all 20 lines", expanded: "false" }, "its lines counted as written, not as wrapped");
+  b.rows = 27;
+  words.foldCode(root, new Set());
+  assert.deepEqual(state(b), { cut: false, whole: true, says: null, expanded: null }, "a few rows over: whole");
+  b.rows = 20;
+  words.foldCode(root, new Set());
+  assert.deepEqual(state(b), { cut: false, whole: false, says: null, expanded: null });
+});
+
+test("a whole block is held as tall as it is while it is read, and let go of after", () => {
+  const root = new El("div");
+  const b = block(27, 24);
+  root.append(b);
+  words.foldCode(root, new Set());
+  assert.equal(b.offsetHeight, 27 * LINE);
+  // Each height the block has as its `pre` is read again.
+  const seen = [];
+  const pre = b.children[0], was = Object.getOwnPropertyDescriptor(pre, "scrollHeight").get;
+  Object.defineProperty(pre, "scrollHeight", { get: () => (seen.push(b.offsetHeight), was()) });
+  words.foldCode(root, new Set());
+  assert.deepEqual(seen, [27 * LINE], "never shorter for the reading, which would clamp a thread's scroll at its end");
+  assert.equal(b.style.minHeight, "");
+});
+
+test("however many blocks, the page is laid out once to measure them, once more where some were folded before", () => {
+  const layouts = (f) => {
+    page.stale = true;
+    page.layouts = 0;
+    f();
+    return page.layouts;
+  };
+  for (const many of [1, 5, 40]) {
+    const root = new El("div");
+    // Long, a few lines over, and short, in turn.
+    const all = Array.from({ length: many }, (_, i) => block([90, 27, 6][i % 3], 24, 12));
+    root.append(...all);
+    const whole = new Set();
+    assert.equal(layouts(() => words.foldCode(root, whole)), 1, `${many} blocks, just drawn`);
+    const first = all.map(state);
+    assert.equal(first.filter((s) => s.cut).length, Math.ceil(many / 3));
+    assert.equal(layouts(() => words.foldCode(root, whole)), 2, `${many} blocks, folded again: as they are, then neither cut nor whole`);
+    assert.deepEqual(all.map(state), first);
+    assert.ok(all.every((b) => !b.style.minHeight), "every one let go of");
+    // Drawn anew and still arriving: said whole, with nothing measured.
+    for (const b of all) for (const mark of ["data-cut", "data-whole"]) b.removeAttribute(mark);
+    assert.equal(layouts(() => words.foldCode(root, whole, true)), 0, `${many} blocks, still arriving`);
+    assert.ok(all.every((b) => b.hasAttribute("data-whole")));
+    // All in, the first being read past its cut: kept open, the rest folded as before.
+    assert.equal(layouts(() => words.foldCode(root, whole, false, new Map([[0, 60 * LINE]]))), 2, `${many} blocks, all in`);
+    assert.deepEqual(all.map((b) => state(b).says), ["Show less", ...first.slice(1).map((s) => s.says)]);
+  }
+});
+
+test("still arriving, a block is whole as it grows, with nothing to press; it is cut once, when the words are all in", () => {
+  const root = new El("div");
+  const b = block(4, 24);
+  root.append(b);
+  const whole = new Set();
+  for (const rows of [4, 25, 31, 32, 90]) {
+    b.rows = rows;
+    words.foldCode(root, whole, true);
+    assert.deepEqual(state(b), { cut: false, whole: true, says: null, expanded: null }, `${rows} rows in`);
+  }
+  words.foldCode(root, whole, false);
+  assert.equal(state(b).cut, true, "all in: cut");
+  assert.equal(state(b).whole, false);
+  // A short one is left be once the words are in.
+  const short = block(4, 24);
+  root.append(short);
+  words.foldCode(root, whole, true);
+  words.foldCode(root, whole);
+  assert.deepEqual(state(short), { cut: false, whole: false, says: null, expanded: null });
+});
+
+test("all in, a block whose lines past the cut are being read stays whole, with Show less; one read only above it is cut", () => {
+  const root = new El("div");
+  const below = block(90, 24), above = block(90, 24), short = block(27, 24);
+  root.append(below, above, short);
+  const whole = new Set();
+  words.foldCode(root, whole, true);
+  // On screen: down to the first's 40th line, the second's 20th, and all of the third (a few lines over).
+  words.foldCode(root, whole, false, new Map([[0, 40 * LINE], [1, 20 * LINE], [2, 27 * LINE]]));
+  assert.deepEqual(state(below), { cut: false, whole: true, says: "Show less", expanded: "true" });
+  assert.deepEqual(state(above), { cut: true, whole: false, says: "Show all 90 lines", expanded: "false" });
+  assert.deepEqual(state(short), { cut: false, whole: true, says: null, expanded: null }, "nothing to press for a few lines");
+  // Kept so by its place, and Show less cuts it as ever.
+  words.foldCode(root, whole);
+  assert.equal(state(below).says, "Show less");
+  more(below).click();
+  assert.deepEqual(state(below), { cut: true, whole: false, says: "Show all 90 lines", expanded: "false" });
+});
+
+test("a block in a hidden pane keeps its fold; it is read once it is shown", () => {
+  const root = new El("div");
+  const b = block(90, 24);
+  root.append(b);
+  words.foldCode(root, new Set());
+  const cut = state(b);
+  b.hidden = true;
+  words.foldCode(root, new Set());
+  assert.deepEqual(state(b), cut);
+  b.hidden = false;
+  words.foldCode(root, new Set());
+  assert.deepEqual(state(b), cut);
+});
+
+test("who reads back up as a reply ends is asked of the thread's follow, never of the gap a slow frame leaves", () => {
+  /** A reply's one block, 900px of it above the pane's bottom edge, in a pane `gap` short of its end. */
+  const at = (gap) => {
+    const pane = { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 - gap, getBoundingClientRect: () => ({ top: 0, bottom: 500 }) };
+    const pre = { getBoundingClientRect: () => ({ top: -400, bottom: 520 }) };
+    return { pane, root: { closest: () => pane, querySelectorAll: () => [{ querySelector: () => pre }] } };
+  };
+  const slow = at(72);
+  ends.sayHeldEnd(slow.pane, () => true);
+  assert.equal(words.readBlocks(slow.root).size, 0, "followed, a piece not caught up with yet: nobody reads back up");
+  const near = at(3);
+  ends.sayHeldEnd(near.pane, () => false);
+  assert.deepEqual([...words.readBlocks(near.root)], [[0, 900]], "let go of, however near the end: the lines on screen are read");
+  assert.equal(words.readBlocks(at(3).root).size, 0, "a pane no follow holds: at its end by its gap");
+  assert.deepEqual([...words.readBlocks(at(72).root)], [[0, 900]]);
+  let held = true;
+  ends.sayHeldEnd(near.pane, () => held);
+  assert.equal(ends.heldEnd(near.pane), true, "the latest follow of a pane counts");
+  held = false;
+  assert.equal(ends.heldEnd(near.pane), false, "read as it is now");
+  assert.equal(ends.heldEnd({}), undefined);
+});
+
+test("a block the renderer drew again is drawn as it was until it is measured; one it left alone is left be", () => {
+  const block = (...on) => {
+    const has = new Set(on);
+    return { has, hasAttribute: (n) => has.has(n), setAttribute: (n) => has.add(n) };
+  };
+  const blocks = [block("data-whole"), block("data-cut"), block(), block("data-cut")];
+  const root = { querySelectorAll: () => blocks };
+  const was = words.foldsOf(root);
+  assert.deepEqual(was, ["data-whole", "data-cut", undefined, "data-cut"]);
+  blocks[0].has.clear();
+  blocks[1].has.clear();
+  blocks[3].has.clear();
+  blocks[3].has.add("data-whole");
+  blocks.push(block());
+  words.putFolds(root, was);
+  assert.deepEqual(blocks.map((b) => [...b.has]), [["data-whole"], ["data-cut"], [], ["data-whole"], []]);
+});
+
 test("a reply in a thread's turns reads flat and whole; words anywhere else (the wiki, a notice, a page beside) do not", () => {
   const at = (sel) => ({ closest: (s) => (s === sel ? {} : null) });
   assert.equal(words.inReply(at(".th .msgs")), true);
@@ -277,10 +471,12 @@ test("a reply in a thread's turns reads flat and whole; words anywhere else (the
   // In the component (the helpers' own calls, a press folding again, are theirs).
   const from = src.indexOf("export function Words(");
   assert.ok(from > 0);
-  const calls = [...src.matchAll(/^(.*)\b(markFigures|foldCode)\(root(?:, whole)?\);/gm)].filter((m) => m.index > from);
-  assert.ok(calls.length >= 3, JSON.stringify(calls.map((m) => m[0])));
-  for (const m of calls) {
-    const before = src.slice(Math.max(0, m.index - 160), m.index + m[0].length);
-    assert.match(before, /if \(!props\.wiki && inReply\(root\)\)/, `gated: ${m[0].trim()}`);
-  }
+  const figures = [...src.matchAll(/^(.*)\bmarkFigures\(root\);/gm)].filter((m) => m.index > from);
+  assert.equal(figures.length, 2, JSON.stringify(figures.map((m) => m[0])));
+  for (const m of figures) assert.match(m[1], /if \(!props\.wiki && inReply\(root\)\)/, `gated: ${m[0].trim()}`);
+  // Code is folded in one place, gated the same: laid out, on each press of Wrap and on a resize alike.
+  const folds = [...src.matchAll(/\bfoldCode\(/g)].filter((m) => m.index > from);
+  assert.equal(folds.length, 1);
+  assert.match(src, /const folds = \(\) => !props\.wiki && inReply\(root\);/);
+  assert.match(src, /const fold = \(\) => \{\s*if \(gone \|\| !root \|\| !folds\(\)\) return;\s*foldCode\(root, whole, !!props\.live, reading\);/);
 });

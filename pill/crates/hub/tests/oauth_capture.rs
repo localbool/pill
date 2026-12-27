@@ -71,7 +71,7 @@ const LAPTOP: &str = "nod_01JD0000000000000000000001";
 const DESK: &str = "nod_01JD0000000000000000000002";
 const OLD: &str = "nod_01JD0000000000000000000003";
 const MCP: &str = "https://mcp.betterstack.com";
-const ISSUER: &str = "https://auth.betterstack.example";
+const ISSUER: &str = "https://betterstack.com";
 const PASTE: &str = "http://127.0.0.1:51180/";
 
 /// Taken by each test before it starts a hub, and held to its end. What a hub
@@ -821,10 +821,11 @@ async fn a_programs_own_sign_in_elsewhere_is_caught_here_and_handed_to_its_machi
 }
 
 /// A program's return that never got to it ends the sign-in at its next poll,
-/// saying why, and ends the program: refused there, nothing listening, its
-/// machine gone before it said or before it was sent. One taken goes on, as
-/// does one on a machine from before, which says nothing; and a program that
-/// ended by itself says how, whatever came of its return.
+/// saying why, and ends the program: refused there, nothing listening, or no
+/// sign-in there to take it. One taken goes on, as does one whose machine's
+/// line dropped before it said, until it says; so does one on a machine from
+/// before, which says nothing; and a program that ended by itself says how,
+/// whatever came of its return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_programs_return_that_never_got_to_it_ends_its_sign_in() {
     use OwnerStepSessionState::{Done, Running};
@@ -883,20 +884,25 @@ async fn a_programs_return_that_never_got_to_it_ends_its_sign_in() {
     let polled = step_polled(&hub, &who, &mut studio, &session, 8090, "state-lost", Done).await;
     assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("done"), None));
 
-    // The studio's line drops before it says: over as it is back, not caught
-    // for again. Said once it is back, that counts.
-    for (port, said) in [(8091, false), (8092, true)] {
+    // The studio's line drops before it says, as its program trades the code:
+    // the sign-in goes on as it is back, not caught for again. What it says
+    // then counts, a refusal too.
+    for (port, said) in [(8091, None), (8092, Some(None)), (8094, Some(Some("refused")))] {
         let session = sent!(port);
         studio.close().await;
         eventually("the studio is away", || !on_line_now(&hub, DESK)).await;
         studio = on_line(&hub, DESK, &runs).await;
-        if said {
-            studio.send(&came(&session, None)).await;
-            let polled = step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Running).await;
-            assert_eq!(polled["state"], "running", "{polled}");
-            step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Done).await;
+        let polled = step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Running).await;
+        assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("running"), None), "{polled}");
+        if let Some(reason) = said {
+            studio.send(&came(&session, reason)).await;
+        }
+        if said == Some(Some("refused")) {
+            assert!(step_ends(&hub, &who, &mut studio, &session).await.contains("did not accept it"));
         } else {
-            assert!(step_ends(&hub, &who, &mut studio, &session).await.contains("did not reach Studio"));
+            let polled = step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Running).await;
+            assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("running"), None), "{polled}");
+            step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Done).await;
         }
         left_alone(&mut laptop).await;
     }
@@ -908,6 +914,110 @@ async fn a_programs_return_that_never_got_to_it_ends_its_sign_in() {
     let session = sent!(8093);
     let polled = step_polled(&hub, &who, &mut studio, &session, 8093, "state-lost", Running).await;
     assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("running"), None));
+    hub.stop().await;
+}
+
+/// The machine's line is down as the screen polls, after it was sent the
+/// return: the sign-in goes on, the page still on the screen, and ends as its
+/// program does once it is back. So it does where a poll waited through all
+/// of its time for an answer that never came. A machine that says it runs no
+/// such sign-in ends it at once, as does one away that was sent no return.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_poll_while_the_machine_is_away_ends_no_sign_in_whose_return_it_was_sent() {
+    use OwnerStepSessionState::{Done, Running};
+    let _alone = alone().await;
+    let scratch = Scratch::new("oauth-capture-away");
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&scratch.dir);
+    config.tick_ms = 50;
+    config.features_override = Some("oauth_loopback_capture".into());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let who = json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() });
+    let mut member = Client::connect(&hub.config.socket, who.clone());
+    for (id, name) in [(LAPTOP, "Laptop"), (DESK, "Studio")] {
+        member.done("node.pair", json!({ "id": id, "name": name, "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
+    }
+    let runs: Vec<&str> = RUNS_STEPS.into_iter().chain([OAUTH_CALLBACK_DELIVER_FEATURE, OAUTH_CALLBACK_ACK_FEATURE]).collect();
+    let mut laptop = on_line(&hub, LAPTOP, &["durable_steer", OAUTH_CAPTURE_FEATURE]).await;
+    let mut studio = on_line(&hub, DESK, &runs).await;
+    member.done("integration.connect", json!({ "integration_id": "github", "default_node": DESK }));
+
+    // One whose return is sent to the studio: its session, and what its
+    // screen draws.
+    macro_rules! sent {
+        ($port:expr) => {{
+            let session = step_started(&hub, &who, &mut studio).await;
+            let drawn = step_polled(&hub, &who, &mut studio, &session, $port, "state-lost", Running).await["parsed"].clone();
+            let order = ordered(&mut laptop).await;
+            laptop.send(&caught(&order.id, "code=the-code&state=state-lost")).await;
+            assert_eq!(delivered(&mut studio).await.id, session);
+            (session, drawn)
+        }};
+    }
+    macro_rules! goes {
+        () => {{
+            studio.close().await;
+            eventually("the studio is away", || !on_line_now(&hub, DESK)).await;
+        }};
+    }
+    // Back, it says the return was taken, and its program ends well.
+    macro_rules! back_and_done {
+        ($session:expr, $port:expr) => {{
+            studio = on_line(&hub, DESK, &runs).await;
+            studio.send(&came(&$session, None)).await;
+            let polled = step_polled(&hub, &who, &mut studio, &$session, $port, "state-lost", Running).await;
+            assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("running"), None), "{polled}");
+            step_polled(&hub, &who, &mut studio, &$session, $port, "state-lost", Done).await;
+        }};
+    }
+    let goes_on = |polled: &Value, drawn: &Value| {
+        assert_eq!((polled["state"].as_str(), polled["error"].as_str(), polled["seq"].as_u64()), (Some("running"), None, Some(7)), "{polled}");
+        assert_eq!(&polled["parsed"], drawn, "the page stays on the screen");
+        assert!(drawn["verification_uri"].is_string());
+    };
+
+    // Polled while its line is down, more than once: never answered at once,
+    // or the screen would ask again and again.
+    let (session, drawn) = sent!(8101);
+    goes!();
+    for _ in 0..2 {
+        let began = std::time::Instant::now();
+        let polled = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "after_seq": 7, "wait_ms": 0 })).await.unwrap().unwrap()["output"].clone();
+        goes_on(&polled, &drawn);
+        assert!(began.elapsed() >= Duration::from_millis(400), "{:?}", began.elapsed());
+    }
+    back_and_done!(session, 8101);
+
+    // A poll on its way as the line drops, for longer than it waits (its own
+    // wait and what an answer is given beyond it, 19 s).
+    let (session, drawn) = sent!(8102);
+    let asked = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "after_seq": 7, "wait_ms": 4_000 }));
+    studio.until("the poll", |frame| matches!(frame, HubFrame::Integration(order) if matches!(order.op, IntegrationOp::OwnerStepPoll { .. })).then_some(())).await;
+    let began = std::time::Instant::now();
+    goes!();
+    goes_on(&asked.await.unwrap().unwrap()["output"], &drawn);
+    assert!(began.elapsed() >= Duration::from_secs(18), "it waited for all of it: {:?}", began.elapsed());
+    back_and_done!(session, 8102);
+
+    // Its machine does not run it any more: over, though its return was sent.
+    let (session, _) = sent!(8103);
+    let asked = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 }));
+    answers(&mut studio, |_| IntegrationResult::Refused { reason: "that sign-in session is not running here".into() }).await;
+    let polled = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("failed"), Some("that sign-in session is not running here")), "{polled}");
+    assert!(later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 })).await.unwrap().is_err(), "it is over");
+
+    // Sent none, though one is caught for: a machine away ends it.
+    let session = step_started(&hub, &who, &mut studio).await;
+    step_polled(&hub, &who, &mut studio, &session, 8104, "state-lost", Running).await;
+    let order = ordered(&mut laptop).await;
+    goes!();
+    called_off(&mut laptop, &order.id).await;
+    let polled = later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 })).await.unwrap().unwrap()["output"].clone();
+    assert_eq!(polled["state"], "failed", "{polled}");
+    assert!(polled["error"].as_str().is_some_and(|why| why.contains("Studio")), "{polled}");
+    assert!(later(&hub, &who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 })).await.unwrap().is_err(), "it is over");
     hub.stop().await;
 }
 

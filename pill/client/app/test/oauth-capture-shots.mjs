@@ -35,6 +35,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { DEVICE } from "./oauth-capture-device.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const out = resolve(process.argv[2] ?? "/tmp/oauth-capture-shots");
@@ -45,59 +46,6 @@ const PRINT = (process.env.SHOTS_PRINT ?? "").split(",").filter(Boolean);
 const taken = [];
 const missed = [];
 const printed = [];
-
-const DEVICE = `(() => {
-  const heard = new Set(), open = new Map();
-  let n = 0;
-  const minute = new Map(), set = globalThis.setTimeout.bind(globalThis), unset = globalThis.clearTimeout.bind(globalThis);
-  globalThis.setTimeout = (fn, ms, ...a) => { if (ms !== 60000) return set(fn, ms, ...a); const run = () => (minute.delete(id), fn(...a)); const id = set(run, ms); minute.set(id, run); return id; };
-  globalThis.clearTimeout = (id) => (minute.delete(id), unset(id));
-  const T = (globalThis.__oac = {
-    taken: [], starts: [], cmds: [], windows: [], hold: false, slow: 0, refuse: "", mode: "paste",
-    late: () => { const all = [...minute.entries()]; minute.clear(); for (const [id, fn] of all) (unset(id), fn()); return all.length; },
-    open: () => [...open.values()],
-    end: (e) => { const id = [...open.keys()].at(-1); const at = open.get(id); open.delete(id); heard.forEach((fn) => fn({ id, ...e, ...(e.query ? { query: e.query.replace('$STATE', at.state) } : {}) })); return !!at; },
-  });
-  const start = async (r) => { T.starts.push(r); if (T.taken.includes(r.port) || [...open.values()].some((o) => o.port === r.port)) return { status: 'port_in_use' }; const id = 'c' + ++n; open.set(id, r); return { status: 'listening', id, port: r.port || 60001 }; };
-  const phone = /iPhone|iPad/.test(navigator.userAgent), bare = /[?&]nobridge/.test(location.search);
-  if (!bare && !phone) globalThis.__PILL_DESKTOP__ = {
-    oauthCaptureStart: start,
-    oauthCaptureCancel: async (id) => ({ cancelled: open.delete(id) }),
-    onOauthCapture: (fn) => (heard.add(fn), () => heard.delete(fn)),
-  };
-  if (!bare && phone) {
-    const plugin = {
-      oauthCaptureStart: start,
-      oauthCaptureCancel: async ({ id }) => ({ cancelled: open.delete(id) }),
-      addListener: async (event, fn) => { if (event === 'oauthCapture') heard.add(fn); return { remove: async () => void heard.delete(fn) }; },
-    };
-    window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'ios', registerPlugin: () => plugin };
-  }
-  window.open = (u) => (T.windows.push(u), null);
-  const Real = globalThis.Worker;
-  globalThis.Worker = class extends Real {
-    constructor(...a) { super(...a); T.hub = (said) => void this.dispatchEvent(new MessageEvent('message', { data: { op: 'oauth_capture', said } })); }
-    postMessage(m, ...rest) {
-      if (m && m.op === 'cmd') T.cmds.push([m.name, m.args]);
-      // On its way to the provider for as long as it is held.
-      if (T.hold && m && m.op === 'cmd' && /finish(_sign_in)?$/.test(m.name)) return;
-      // A program's install, on its way for as long as it is held; done once let go.
-      if (T.install && m && m.op === 'cmd' && m.name === 'integration.install') {
-        const done = () => this.dispatchEvent(new MessageEvent('message', { data: { op: 'answer', answer: { id: m.id, ok: true, rev: 0, output: { kind: 'integration_installed', ok: true, installed: true } } } }));
-        return void T.install.push(done);
-      }
-      if (T.slow && m && m.op === 'cmd' && m.name === 'account.finish_sign_in') return void set(() => super.postMessage(m, ...rest), T.slow);
-      const name = m && m.op === 'cmd' && typeof m.name === 'string' && m.name.startsWith('integration.remote_mcp_oauth_') ? m.name.slice(29) : '';
-      if (!name) return super.postMessage(m, ...rest);
-      const answer = (a) => setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: { op: 'answer', answer: { id: m.id, ...a } } })), 30);
-      if (name === 'finish' && T.refuse) return answer({ ok: false, reason: T.refuse, rejected: { why: 'invalid' } });
-      const pinned = { paste: 'http://localhost:51130/callback', hub: 'https://hub.example.com/oauth/remote-mcp/callback', bounce: 'https://app.pill.link/oauth/callback' }[T.mode];
-      const output = name === 'start' ? { flow_id: 'rmo_shots', authorize_url: 'https://auth.example.com/authorize?state=shots', redirect_uri: pinned, callback_mode: T.mode, expires_in_secs: 600 }
-        : name === 'cancel' ? { flow_id: 'rmo_shots', cancelled: true } : { flow_id: 'rmo_shots', state: 'pending', ...(T.capture ? { capture: T.capture } : {}) };
-      answer({ ok: true, rev: 0, output });
-    }
-  };
-})();`;
 
 /** What a waiting sign-in shows, read off the page. */
 const FACTS = `(() => {
@@ -158,8 +106,14 @@ const check = (tag, what, ok, saw) => {
 };
 
 const COPY = "After you approve, the page may not load.";
-const press = (app, re) =>
-  app.until(`(() => { const root = document.querySelector('.u-sheet') ?? document.querySelector('.onb') ?? document.querySelector('.us-page'); const b = [...(root?.querySelectorAll('button, summary, a.btn') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && ${re}.test(b.textContent.trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`, 15_000);
+/** Pressed as a person presses (`userGesture`): after a script's bare click() a sheet says the page is still to be opened. */
+const press = async (app, re) => {
+  const expression = `(() => { const root = document.querySelector('.u-sheet') ?? document.querySelector('.onb') ?? document.querySelector('.us-page'); const b = [...(root?.querySelectorAll('button, summary, a.btn') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && ${re}.test(b.textContent.trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`;
+  for (const by = Date.now() + 15_000; ; await wait(100)) {
+    if ((await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value) return;
+    if (Date.now() > by) throw new Error(`nothing to press: ${re}`);
+  }
+};
 const open = async (app, mode, hash, q = "") => {
   await app.send("Page.navigate", { url: "about:blank" });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}${q}#/` });

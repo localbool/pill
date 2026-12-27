@@ -210,7 +210,7 @@ test("Add item to vault: offered where the hub offers it, found by what is kept 
   cmds.find((c) => c.id === "vault.add").run(ctx(), { addToVault: () => calls.push("add") });
   assert.deepEqual(calls, ["add"]);
   const search = read("search/Search.tsx");
-  assert.match(search, /if \(on && !open\(\)\) openedFrom = focusedComposer\(\);\s*setOpenNow\(on\);/, "the composer is read before the palette's field takes the focus");
+  assert.match(read("search/state.ts"), /if \(on && !open\(\)\) from = focusedComposer\(\);\s*setOpenNow\(on\);/, "the composer is read before the palette's field takes the focus");
   assert.match(search, /vaultAdd: hasFeature\("composer_superpowers"\) && vaultOwner\(\)/, "the hub takes a save from the owner alone");
   assert.match(read("thread/slash/VaultPicker.tsx"), /<Show when=\{owner\(\)\}>\s*<CommandItem class="mni vpk-r vpk-add"/);
 });

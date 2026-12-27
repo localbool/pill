@@ -16,6 +16,9 @@ import { cap, str } from "../ui";
 import { backgroundOf, backgroundThreadLabels, helperMode, peerMode, trayOrder } from "./blocks";
 import type { BgJob, TrayItem, Turn } from "./blocks";
 import { peerTitle } from "./PeerCard";
+import { peek } from "./keptRows";
+
+export { KEPT_ROWS_MOST, keptRows, peek } from "./keptRows";
 
 /** Two sorted id lists alike: a memo of ids keyed on this wakes only when the set it names changes. */
 export const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -68,18 +71,6 @@ export function threadStateOf(r: Row | null | undefined, fallback: string): stri
   if ((r.quiet as Row | null | undefined)?.stuck_at) return "stuck";
   if (r.state === "queued") return "queued";
   return runsNow(r) ? "running" : "done";
-}
-
-/**
- * A row the copy holds now, read as `the().row` reads it: none before the app has a line. Only for a row some view
- * watches already, or as the fallback while a watched one comes: it is never read again when the row comes.
- */
-export function peek(kind: string, id: string): Row | null | undefined {
-  try {
-    return the().row(kind, id);
-  } catch {
-    return undefined;
-  }
 }
 
 /** The threads a pane started and opened, by id, and the roles they name, each watched. */
@@ -194,35 +185,6 @@ export function useTrayRows(o: {
   return { watchedThreads, peerHolding, trayItems };
 }
 
-/** The most rows `keptRows` holds for one key: past it, the longest unseen goes first. */
-export const KEPT_ROWS_MOST = 64;
-
-/**
- * Rows kept for one key (a composer's draft) past the watch that brought them: a send clears the draft's references
- * at once, and the rows they named (no longer watched) are still read when a refusal of them comes back. `take` adds
- * what the watch holds now, and lets everything go when the key changes; at most `most` are kept.
- */
-export function keptRows(most = KEPT_ROWS_MOST) {
-  let key: string | null = null;
-  const rows = new Map<string, Row>();
-  return {
-    take(k: string, got: Iterable<readonly [string, Row]>): void {
-      if (k !== key) {
-        key = k;
-        rows.clear();
-      }
-      for (const [id, r] of got) {
-        rows.delete(id);
-        rows.set(id, r);
-        if (rows.size > most) rows.delete(rows.keys().next().value!);
-      }
-    },
-    get: (id: string): Row | undefined => rows.get(id),
-    get size(): number {
-      return rows.size;
-    },
-  };
-}
 
 /**
  * Who has the screen, as a queued computer use's wait line names it: its title, else its role's name. The watched

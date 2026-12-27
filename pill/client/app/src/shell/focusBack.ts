@@ -6,6 +6,8 @@
 // letter (#66306); Chrome puts the caret back itself.
 
 import { isTouchOnlyPointer } from "../thread/composerKeys";
+import { letterIs } from "./shortcuts";
+import { typingIn } from "./typing";
 
 /** What had the focus as something opened over it. */
 export interface FocusSpot {
@@ -30,6 +32,29 @@ const isField = (el: HTMLElement): boolean => el.isContentEditable === true || (
 
 /** Whether focusing `el` would raise the software keyboard: a field, on a screen whose only pointer is a finger. */
 export const raisesKeyboard = (el: HTMLElement, byKey = keyLast): boolean => !byKey && isField(el) && isTouchOnlyPointer();
+
+/** Whether nothing has the focus: the page's body, where it falls as what held it is taken off the page. */
+export const focusLost = (): boolean => !document.activeElement || document.activeElement === document.body;
+
+/**
+ * Whether `el` may take the focus back at once, within the press that closed what was over it: nothing else has it and
+ * its page has let it go. Not where that would open something by itself, which iOS does for a focus given within a tap:
+ * the software keyboard for a field, its menu for a `<select>`. Those wait for the next frame.
+ */
+export const focusNow = (el: HTMLElement): boolean => focusLost() && el.isConnected && !el.closest("[inert]") && !(el instanceof HTMLSelectElement) && !raisesKeyboard(el);
+
+/**
+ * Keeps ⌘Z / Ctrl+Z for the field `to()` names while the focus is still on its way back to it: pressed with nothing
+ * focused, it is taken here, so nothing else on the page answers it (a toast's Undo, kit/Toast.tsx). A field alone, as
+ * `typingIn` reads it: on its way back to a button the press is anyone's. Says how to let go.
+ */
+export function holdUndo(to: () => HTMLElement): () => void {
+  const onKey = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && letterIs(e, "z") && focusLost() && typingIn(to(), { includeSelect: true })) e.preventDefault();
+  };
+  window.addEventListener("keydown", onKey, true);
+  return () => window.removeEventListener("keydown", onKey, true);
+}
 
 /** `el` (what has the focus) as it stands now, to give the focus back to later. */
 export function focusSpot(el: HTMLElement | null): FocusSpot | null {

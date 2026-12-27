@@ -125,6 +125,15 @@ impl Pin {
         pill_proto::api::harness_display_name(&self.harness)
     }
 
+    /// Whether its maker has a build for `platform` ([`platform`]): an npm
+    /// package is taken to have one for each.
+    fn builds_for(&self, platform: Option<&str>) -> bool {
+        match &self.source {
+            Source::Npm { .. } => true,
+            Source::Binary { platforms } => platform.is_some_and(|platform| platforms.contains_key(platform)),
+        }
+    }
+
     pub fn is_npm(&self) -> bool {
         matches!(self.source, Source::Npm { .. })
     }
@@ -372,8 +381,13 @@ fn system_name() -> &'static str {
 /// Whether this build of Pill can install `harness` here: Muse Code has no
 /// build for Windows. None: Pill installs it and it has one; else why not.
 pub fn no_build_here(harness: &str) -> Option<String> {
+    no_build_for(harness, platform())
+}
+
+/// [`no_build_here`], on `platform`.
+pub(crate) fn no_build_for(harness: &str, platform: Option<&str>) -> Option<String> {
     let pin = pin(harness)?;
-    pin.digest().is_none().then(|| format!("{} has no build for {} ({}): its maker does not publish one", pin.name(), system_name(), std::env::consts::ARCH))
+    (!pin.builds_for(platform)).then(|| format!("{} has no build for {} ({}): its maker does not publish one", pin.name(), system_name(), std::env::consts::ARCH))
 }
 
 /// The variable that points the engine at a harness's own executable: a
@@ -449,6 +463,13 @@ fn said_versions(said: &str) -> Vec<semver::Version> {
         .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
         .filter_map(|word| semver::Version::parse(word).ok())
         .collect()
+}
+
+/// Whether what a harness says (`said`) names the very version `wanted`,
+/// never one it is only part of (`0.20.1` in `0.20.10`). No for a `wanted`
+/// that is no version in full.
+pub(crate) fn says_version(said: &str, wanted: &str) -> bool {
+    semver::Version::parse(wanted.trim_start_matches(['v', 'V'])).is_ok_and(|wanted| said_versions(said).contains(&wanted))
 }
 
 /// The version what a harness says (`said`) names, alone: a Muse release
@@ -1031,7 +1052,8 @@ pub(crate) fn drain<R: std::io::Read + Send + 'static>(from: Option<R>) -> std::
 /// `url` fetched into `to`, its SHA-256 checked as it streams in against
 /// `sha256` (lowercase hex): `to` is removed on any failure. A failure
 /// another attempt could fix (a dropped connection, a 5xx, a 408 or 429, a
-/// stall) is retried, from the start, after the shared installer pauses.
+/// stall) is retried, from the start, after the shared installer pauses. One
+/// that begins on `https` is never redirected off it.
 pub async fn download_verified(url: &str, sha256: &str, to: &Path, user_agent: &str) -> anyhow::Result<()> {
     download_verified_with(url, sha256, to, user_agent, zeron_harness::archive_install::DOWNLOAD_RETRY_DELAYS, DOWNLOAD_CAP).await
 }
@@ -1047,8 +1069,7 @@ async fn download_verified_with(url: &str, sha256: &str, to: &Path, user_agent: 
 }
 
 async fn download_retried(url: &str, sha256: &str, to: &Path, user_agent: &str, delays: &[Duration], cap: u64) -> anyhow::Result<()> {
-    let client = reqwest::Client::builder().user_agent(user_agent).connect_timeout(CONNECT_TIMEOUT).build()?;
-    let client = &client;
+    let client = &download_client(url, user_agent).build()?;
     zeron_harness::archive_install::retry_download(url, delays, move || async move {
         let result = download_inner(client, url, sha256, to, cap).await;
         if result.is_err() {
@@ -1059,6 +1080,19 @@ async fn download_retried(url: &str, sha256: &str, to: &Path, user_agent: &str, 
     })
     .await
     .map_err(|(error, attempts)| if attempts > 1 { anyhow::anyhow!("{error:#} (after {attempts} attempts)") } else { error })
+}
+
+/// What fetches `url`: where that is `https`, `https` alone, so no redirect
+/// leads to an address anyone on the way could answer for. (A test's own
+/// server is plain `http`.)
+fn download_client(url: &str, user_agent: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent(user_agent).connect_timeout(CONNECT_TIMEOUT).https_only(is_https(url))
+}
+
+/// Whether `url` is an `https` one, read as the client itself reads it (space
+/// before it, or its scheme in capitals, changes nothing).
+fn is_https(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https")
 }
 
 async fn download_inner(client: &reqwest::Client, url: &str, sha256: &str, to: &Path, cap: u64) -> Result<(), zeron_harness::archive_install::DownloadAttempt<anyhow::Error>> {
@@ -1271,6 +1305,14 @@ mod tests {
         assert!(version_meets_floor("a test stand-in", "2.1.351"), "unreadable: fresh");
         assert!(version_meets_floor("", "2.1.351"));
         assert!(version_meets_floor("v2.6.0", "2.6.0"));
+    }
+
+    #[test]
+    fn a_version_said_is_the_wanted_one_only_whole() {
+        assert!(says_version("codex-cli 0.20.1", "0.20.1") && says_version("v0.20.1", "v0.20.1"));
+        assert!(!says_version("codex-cli 0.20.10", "0.20.1") && !says_version("codex-cli 10.20.1", "0.20.1") && !says_version("codex-cli 0.20.1-alpha.1", "0.20.1"));
+        assert!(says_version("Muse Code 1.5.0 (1.5.0-R11039.1)", "1.5.0-R11039.1") && !says_version("Muse Code 1.5.0 (1.5.0-R11039.1)", "1.5.0-R11039"));
+        assert!(!says_version("codex-cli 0.20.1", "0.20") && !says_version("codex-cli", "0.20.1") && !says_version("codex-cli 0.20.1", ""));
     }
 
     #[test]
@@ -1493,6 +1535,9 @@ mod tests {
         } else {
             assert_eq!(muse, None);
         }
+        assert!(no_build_for("muse", Some("win32-x86_64")).is_some_and(|why| why.contains("Muse Code has no build for")));
+        assert!(no_build_for("muse", None).is_some(), "a platform Pill has no name for");
+        assert_eq!((no_build_for("muse", Some("darwin-aarch64")), no_build_for("codex", Some("win32-x86_64"))), (None, None));
         assert_eq!(no_build_here("codex"), None);
         assert_eq!(no_build_here("cursor"), None, "not one Pill installs");
     }
@@ -1867,6 +1912,80 @@ mod tests {
         assert_eq!(server.hits(), 4);
         assert!(err.to_string().ends_with("(after 4 attempts)"), "{err}");
         assert!(!to.exists(), "nothing is left at `to`");
+    }
+
+    /// A server that answers over TLS with `answer`, to `localhost`: its
+    /// address, and its authority's certificate.
+    async fn serve_tls(answer: String) -> (String, reqwest::Certificate) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio_rustls::rustls;
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap().self_signed(&key).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+            .unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://localhost:{}/muse", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Ok(mut stream) = tls.accept(stream).await else { continue };
+                let (mut head, mut buf) = (Vec::new(), [0u8; 4096]);
+                while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (url, reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap())
+    }
+
+    #[test]
+    fn an_https_address_is_known_however_it_is_written() {
+        for https in ["https://nodejs.org/x", "HTTPS://nodejs.org/x", " \t\nhttps://nodejs.org/x"] {
+            assert!(is_https(https), "{https:?}");
+        }
+        for other in ["http://127.0.0.1:1/x", "httpsx://nodejs.org/x", "nodejs.org/x", ""] {
+            assert!(!is_https(other), "{other:?}");
+        }
+    }
+
+    /// A download that begins on `https` follows a redirect to `https` and
+    /// none to `http`, which is refused at once with nothing asked there.
+    #[tokio::test]
+    async fn an_https_download_is_never_redirected_to_http() {
+        use zeron_harness::archive_install::DownloadAttempt;
+        let dir = scratch_dir();
+        let to = dir.join("muse");
+        let body = "#!/bin/sh\necho muse\n";
+        let sha = sha256_hex(body.as_bytes());
+        let moved = |to: &str| format!("HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let get = async |url: &str, roots: &[&reqwest::Certificate]| {
+            let client = roots.iter().fold(download_client(url, MUSE_USER_AGENT).no_proxy(), |client, root| client.add_root_certificate((*root).clone())).build().unwrap();
+            download_inner(&client, url, &sha, &to, DOWNLOAD_CAP).await
+        };
+
+        let plain = serve_script(vec![Scripted::Body(body.into())]);
+        let (url, root) = serve_tls(moved(&plain.url)).await;
+        match get(&url, &[&root]).await {
+            Err(DownloadAttempt::Fail(err)) => assert!(err.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_redirect), "{err:#}"),
+            Err(DownloadAttempt::Retry(err)) => panic!("tried again: {err:#}"),
+            Ok(()) => panic!("followed to http"),
+        }
+        assert_eq!(plain.hits(), 0, "nothing was asked of it");
+        assert!(!to.exists());
+
+        let (there, there_root) = serve_tls(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())).await;
+        let (url, root) = serve_tls(moved(&there)).await;
+        assert!(get(&url, &[&root, &there_root]).await.is_ok(), "from https to https");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), body);
     }
 
     /// The largest pinned build (Muse Code 1.5.4 for macOS on x86_64) is let

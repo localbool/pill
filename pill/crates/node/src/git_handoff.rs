@@ -2115,6 +2115,54 @@ mod tests {
         }
     }
 
+    /// Nor is anything of it told: where the `.git` of a checkout elsewhere
+    /// leads, be there a repository or none, is git's to say, and not ours. (The
+    /// same git, kept to no folder, says it each time.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_checkout_as_git_runs_does_not_tell_where_that_leads() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        for led in ["/hidden/worktrees/x", "hidden/worktrees/x", "a repository"] {
+            for step in ["index-pack", "verify", "fetch", "checkout"] {
+                for kept in [true, false] {
+                    let f = Fixture::new("told-as-run");
+                    let (src, outside, at) = (f.root.join("src"), f.root.join("outside"), f.own.join("repo"));
+                    sh(&f.own, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "repo"]);
+                    if led == "a repository" {
+                        sh(&f.root, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "hidden"]);
+                        sh(&f.root.join("hidden"), &["worktree", "add", "-q", "--detach", outside.to_str().unwrap()]);
+                    } else {
+                        std::fs::create_dir(&outside).unwrap();
+                        std::fs::write(outside.join(".git"), format!("gitdir: {led}\n")).unwrap();
+                    }
+                    let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+                    order.bridge.as_mut().unwrap().new_shallow_roots.clear();
+                    let mut said = String::new();
+                    as_git_runs(
+                        &f.root,
+                        step,
+                        || swap(&at, &outside),
+                        |git| {
+                            let git = if kept { git.clone().within(&f.own) } else { git.clone() };
+                            said = format!("{:?}", apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: at.clone(), undo: None, _busy: None })));
+                        },
+                    );
+                    if kept {
+                        assert!(said.starts_with("Err(") && !said.contains("hidden"), "{led}, {step}: {said}");
+                    } else {
+                        // (The one there is none to git either: what it shares is
+                        // looked for in the repository that was moved away.)
+                        let named = if led == "a repository" { "/hidden/.git/worktrees/outside" } else { "hidden/worktrees/x" };
+                        assert!(said.contains("not a git repository: ") && said.contains(named), "{led}, {step}: {said}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The test above steers git indeed: kept to no folder, it is led out.
     #[cfg(unix)]
     #[test]
@@ -2137,6 +2185,28 @@ mod tests {
             );
             assert_ne!(all_of(&outside), before, "{step}");
         }
+    }
+
+    /// What git says of the thread's own files is told whole, whatever they are
+    /// called: those not tracked that a checkout would write over.
+    #[test]
+    fn a_file_in_the_way_of_a_checkout_is_named() {
+        let names = ["app/[slug]/page.tsx", "app/(shop)/page.tsx"];
+        let write = |top: &Path, text: &str| {
+            for name in names {
+                std::fs::create_dir_all(top.join(name).parent().unwrap()).unwrap();
+                std::fs::write(top.join(name), text).unwrap();
+            }
+        };
+        let f = Fixture::with("in-the-way", |src| write(src, "theirs\n"));
+        let at = f.own.join("repo");
+        sh(&f.own, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "repo"]);
+        write(&at, "mine\n");
+        let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+        order.bridge = None;
+        let why = apply_to(&f.dir, &f.own, &within_for_fetch(&f.own, Some("repo")).unwrap(), false, &order).unwrap_err();
+        assert!(why.contains("could not be checked out") && names.iter().all(|name| why.contains(name)) && why.contains("Please move or remove them"), "{why}");
+        assert_eq!(std::fs::read_to_string(at.join(names[0])).unwrap(), "mine\n");
     }
 
     /// The same by chance: a writer that swaps the folder, or the one above

@@ -56,13 +56,13 @@ resource_metadata="https://<server>/.well-known/oauth-protected-resource"`, on t
 
 ## Signed-in checks (2026-12-26, global server)
 
-What a real sign-in gave, and what its token does:
+First, a probe outside Pill, which asked for `user_read` alone and revoked its tokens straight away. What it was given:
 
 | What | Found |
 |---|---|
 | Access token | A JWT, with `iss` `https://api.us.elevenlabs.io` (the issuer above, exactly) and `aud` `elevenlabs-api` |
 | `scope` | In the token answer and in the JWT's `scope` claim, space-separated |
-| Renewal | A `refresh_token`, with `expires_in: 3600` |
+| Refresh token | Given, with `expires_in: 3600`; not used by the probe |
 | `POST https://api.elevenlabs.io/v1/mcp` (`initialize`) with the token | HTTP 200, stateless Streamable HTTP |
 | `POST /v1/oauth/revoke` | HTTP 200 |
 
@@ -71,6 +71,22 @@ What a real sign-in gave, and what its token does:
   Such a name says nothing of whose it is, so the hub takes it from a built-in's manifest alone, byte for byte, and only
   in a token whose `iss` is the authorization server found at sign-in. A token naming the server's own address would
   still pass.
+Then three checks in Pill itself: an isolated hub running this manifest (`0.3.1`) against the live server, signed in
+through the browser, with nothing generated and no credits spent.
+
+| Check | Read-only | Standard |
+|---|---|---|
+| Connect (approve, paste the address back) | Connected, and its test passed | Connected, and its test passed |
+| Access token | JWT (`ES256`), `iss` `https://api.us.elevenlabs.io`, `aud` `elevenlabs-api`, one hour | The same `iss` and `aud` |
+| `scope` granted | The five read scopes, exactly | All 12 Standard scopes |
+| Renewal, forced by marking the token run out | The test passed on a new token (new `jti`, same `iss` and `aud`), kept in place of the old one | Not forced |
+| Calls | `initialize` and `tools/list` | `tools/list` page by page to its end (`nextCursor`), and three that only read: `creative_get_flow_node_types`, `creative_get_model_schema`, `creative_get_guide` |
+
+- **A renewal keeps the sign-in whole.** The renewed token names `elevenlabs-api` too and is held to the same issuer, so
+  a profile does not lose its sign-in after an hour. A hub test drives the shipped manifest from start to renewal
+  (`remote_mcp_oauth_bridge2.rs`).
+- **A renewal names no scope.** ElevenLabs lets the member approve permissions one by one, so the hub asks for what was
+  granted (RFC 6749 section 6), never again for all it first asked for.
 - The three isolated regions were not signed in to. Each has its own issuer, which is what a token's `iss` is held to
   there; that their `aud` is the same name is assumed. Another one would be refused, never let through.
 
@@ -78,7 +94,8 @@ What a real sign-in gave, and what its token does:
 
 `permissions.network` is the hosts of the table under Live checks and no other: the four servers (three of them their
 own authorization server), `api.us.elevenlabs.io` for the global one, and the four sign-in hosts. The `region` select
-fills the address only from its own options, so no other host can be reached. An isolated region is a separate
+fills the address only from its own options, so no other host can be reached: the hub also refuses a sign-in whose
+metadata names an issuer, sign-in page or token endpoint on any host not listed here. An isolated region is a separate
 environment with separate accounts, which the first setup step says.
 
 ## Sign-in
@@ -196,7 +213,8 @@ A profile made with an API key is signed in again in place, so the projects give
 ## Still to check with a signed-in workspace
 
 - A sign-in in the Europe, India and Singapore environments: the access token's `iss` and `aud`.
-- The real `tools/list` and its annotations, and that a Read-only profile is refused a generation.
+- The annotations on the real `tools/list`, and that a Read-only profile is refused a generation.
+- A forced renewal at Standard.
 - Whether a tool tells the plan's remaining credits (`user_read` is granted; the documentation names no such tool).
 
 ## Re-audit

@@ -20,7 +20,7 @@ import type { Current } from "../kit/Row";
 import { channelRowName } from "../settings/channelPlugins";
 import type { ChannelState } from "../settings/channelPlugins";
 import { changeWords } from "../settings/placesWords";
-import { openSystem } from "../settings/Settings";
+import { openSystem } from "../settings/state";
 import { announce } from "../shell/Announcer";
 import { focusRename, holdRestHeight } from "../shell/inlineRename";
 import { ACCESS_CHOICES, CAPS_META, HIVE_MIND_OPTIONS, MEMORY_OPTIONS, PRESETS, PRIVATE_STILL_SEES, TIER_ICON, TIER_NAME, WIKI_MODE_OPTIONS, missingTarget, stamp, stillSees } from "./logic";

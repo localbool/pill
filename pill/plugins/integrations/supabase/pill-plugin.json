@@ -221,7 +221,7 @@
       "kind": "mcp_poll",
       "id": "migrations.changed",
       "name": "A migration applied",
-      "description": "Each migration in one project's history: `added` when it is applied, `removed` when it is taken out of the history. Each poll reads the project's database, so a paused project fails it. A project with more than 1,000 migrations can't be followed: the trigger says so.",
+      "description": "Each migration in one project's history: `added` when it is applied, `removed` when it is taken out of the history. Each poll reads the project's database, so a paused project fails it: after five failures in a row the trigger stops, and the project coming back doesn't start it again. A project with more than 1,000 migrations can't be followed: the trigger says so.",
       "tool_name": "list_migrations",
       "tool_args": { "project_id": "{param:project}" },
       "params": {
@@ -261,7 +261,7 @@
       "kind": "mcp_poll",
       "id": "issues.found",
       "name": "A security, performance or health issue",
-      "description": "Each warning or critical issue Supabase's advisors find in one project, and again when its severity or the number of things it affects is one not seen before. One that is fixed and comes back the same is not told again. When Supabase can't run a check it lists no issues for it, and the trigger stays quiet: no event is no proof of a clean project.",
+      "description": "Each warning or critical issue Supabase's advisors find in one project, and again when its severity or the number of things it affects is one not seen before. One that is fixed and comes back the same is not told again. When Supabase can't run a check it lists no issues for it, and the trigger stays quiet: no event is no proof of a clean project. If that happens at the first poll, the issues that check already had come as new once it can run.",
       "tool_name": "get_issues",
       "tool_args": { "project_id": "{param:project}", "type": "{param:type}", "severity": "warning" },
       "params": {

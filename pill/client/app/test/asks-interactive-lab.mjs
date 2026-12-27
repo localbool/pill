@@ -5,11 +5,11 @@
 // `src/demo/asksInteractiveFixtures.ts`. Read by the Layer 3 contact sheet (test/asks-interactive-shots.mjs). Runs with
 // no hub and no node.
 
-import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
+import { appSheetImports } from "./app-sheets.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -74,9 +74,9 @@ const STUBS = {
 };
 const PILL_SYNC = `export const allTargets = () => []; export const rowId = (p) => p + "01TEST"; export const favoriteModelKey = (h, m) => h + "\\u0001" + m; export const resolveMemberUiPrefs = () => ({}); export const toggleFavoriteModel = (l) => l;`;
 
-/** Every stylesheet the app loads, in its own order (`src/main.tsx`), then those of the thread and the ask's page. */
+/** Every stylesheet the app loads, in its own order (`app-sheets.mjs`), then those of the thread and the ask's page. */
 function appCss() {
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = appSheetImports();
   const sheets = [...main.matchAll(/^import\s+"(\.\/[^"]+\.css)";/gm)].map((m) => resolve(SRC, m[1]));
   const late = ["design/thread-unified.css", "asks/ask-view.css", "asks/ask-origin.css", "design/asks-focus.css", "design/new-project.css", "design/asks-interactive.css"].map((p) => resolve(SRC, p));
   const last = sheets.filter((p) => p.endsWith("no-focus-outline.css"));

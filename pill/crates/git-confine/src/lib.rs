@@ -173,7 +173,9 @@ pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
 
 /// [`find_repo`] for a caller that keeps to the folder `within`: where `dir`
 /// is by now neither in it nor a folder it is in, nothing there is read.
-fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, String> {
+/// (`within` is a path as it really is, canonical, as `dir` is made here: one
+/// by way of a link has nothing in it.)
+pub fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, String> {
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     of_within(&dir, within)?;
     // (Each is opened before anything in it is read, and never through a link:
@@ -218,7 +220,7 @@ fn checkout_at(held: &Folder, within: Option<&Path>) -> Result<Option<Repo>, Str
     }
     let repo = Repo { common_dir: common_of(&git_dir)?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
     if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
-        names_back(&repo, at, within)?;
+        names_back(&repo, held, within)?;
     }
     Ok(Some(repo))
 }
@@ -247,7 +249,13 @@ fn dot_git_in(at: &Folder) -> Result<Option<(Kind, PathBuf)>, String> {
 /// a link.
 fn git_folder(at: &Folder, kind: Kind, led: &Path) -> Result<std::io::Result<Folder>, String> {
     if kind == Kind::Folder {
-        return at.inner(OsStr::new(".git")).map(Ok).map_err(|e| not_told(led, &e));
+        return match at.inner(OsStr::new(".git")) {
+            // One this user may not enter, nor git: said as such, for a look
+            // further up to pass over it as git does. (A Mac says so here,
+            // Linux once something in it is looked for.)
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(Err(e)),
+            opened => opened.map(Ok).map_err(|e| not_told(led, &e)),
+        };
     }
     let git_dir = match led.canonicalize() {
         Ok(git_dir) => git_dir,
@@ -272,7 +280,8 @@ fn leads_to(at: &Path, led: &Path, why: &str) -> String {
 /// made, where the node noted it), or its superproject's own `modules`
 /// (whose config must name `at` too: [`hold`] reads it). That one is looked for
 /// as [`find_repo_in`] does, by a caller that keeps to `within`.
-fn names_back(repo: &Repo, at: &Path, within: Option<&Path>) -> Result<(), String> {
+fn names_back(repo: &Repo, held: &Folder, within: Option<&Path>) -> Result<(), String> {
+    let at = held.path();
     let led = if repo.git_dir.starts_with(at) { &repo.common_dir } else { &repo.git_dir };
     let refused = |why: &str| Err(leads_to(at, led, why));
     let dot_git = at.join(".git");
@@ -281,7 +290,13 @@ fn names_back(repo: &Repo, at: &Path, within: Option<&Path>) -> Result<(), Strin
     }
     if repo.git_dir.parent() == Some(&repo.common_dir.join("worktrees")) {
         let back = small_file(&repo.git_dir.join("gitdir"), 64 << 10).ok().and_then(|named| path_in(&named, &repo.git_dir).canonicalize().ok());
-        if back.as_deref() != Some(&*dot_git) {
+        // (Or by another name of that same folder: a Mac's disk takes `Sub` for
+        // `sub`, which an index may have it by.)
+        let is_it = |back: &Path| {
+            let same = || back.ends_with(".git") && back.parent().and_then(|named| Folder::open(named).ok()?.id()).is_some_and(|id| held.id() == Some(id));
+            back == dot_git || same()
+        };
+        if !back.as_deref().is_some_and(is_it) {
             return refused("which does not name it back (a worktree that was moved? `git worktree repair` says so there)");
         }
         let pin = at.file_name().map(|name| {
@@ -1503,10 +1518,10 @@ impl Confined {
             Err(e) if is_gone(&e) => return Ok(()),
             git_dir => git_dir.map_err(|e| not_told(&led, &e))?,
         };
-        let at = at.path();
+        let (held, at) = (&at, at.path());
         let repo = Repo { common_dir: common_of(&git_dir).map_err(|e| format!("{e}, so {REFUSED}"))?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
         if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
-            names_back(&repo, at, Some(top.path()))?;
+            names_back(&repo, held, Some(top.path()))?;
         }
         let common = if repo.git_dir == repo.common_dir { again(&git_dir)? } else { open(&repo.common_dir)? };
         looked_through(&repo, &common, &git_dir, true)?;
@@ -2574,6 +2589,26 @@ impl Held {
         Ok(String::from_utf8_lossy(&confined.named(said.as_bytes())).into_owned())
     }
 
+    /// What of `said`, git's words as [`Held::finish`] gives them, a caller
+    /// that keeps to `within` may pass on; none where that is all of it.
+    ///
+    /// git goes to the repository by its path, which may be a link elsewhere by
+    /// then: to a checkout whose `.git` is a file, say, whose words on where it
+    /// leads git repeats. So where a path is in neither the repository, nor
+    /// `within`, nor what git was given, only the line that names it is told,
+    /// and that up to there.
+    ///
+    /// For a git run in the C locale (`LC_ALL=C`): what it says of a `.git` that
+    /// leads to no repository is known by its words ([`before_elsewhere`]).
+    pub fn told(&self, said: &str, within: &Path) -> Option<String> {
+        let repo = &self.confined.as_ref()?.repo;
+        let text = |path: &Path| slashed(&plain(path).to_string_lossy(), cfg!(windows));
+        let main = repo.common_dir.parent().filter(|_| repo.common_dir.ends_with(".git"));
+        let own: Vec<String> = [Some(within), repo.work_tree.as_deref(), Some(&repo.git_dir), Some(&repo.common_dir), main].into_iter().flatten().map(text).collect();
+        let given: Vec<String> = self.args.iter().map(Path::new).filter(|arg| arg.is_absolute()).map(text).collect();
+        said.lines().find_map(|line| before_elsewhere(line, &own, &given, cfg!(windows))).map(|told| format!("{told} (a place that is not this repository's)"))
+    }
+
     /// Its answer, about the repository again where it is asked of a folder.
     pub fn answer(&self, out: Vec<u8>) -> Vec<u8> {
         if let Some(made) = &self.made {
@@ -2584,6 +2619,59 @@ impl Held {
             _ => out,
         }
     }
+}
+
+/// A path's text with `/` alone between its parts, as long as it was.
+fn slashed(text: &str, windows: bool) -> String {
+    if windows { text.replace('\\', "/") } else { text.to_owned() }
+}
+
+/// What `line`, of git's words, says before it names a path that is neither in
+/// one of the folders `own` nor one of `given` (as [`slashed`] has them); none
+/// where it names no such path. `windows`: where a path is by a drive's letter.
+///
+/// Whatever may be such a path is taken for one, as is any that goes up. So is
+/// all that comes after git's word that a `.git` leads to no repository: that
+/// file's own, put after the folder it is in where it is not a full path.
+fn before_elsewhere<'a>(line: &'a str, own: &[String], given: &[String], windows: bool) -> Option<&'a str> {
+    const LEADS_TO: &str = "not a git repository: ";
+    let in_name = |c: char| c.is_alphanumeric() || "._-+@~%".contains(c);
+    let text = slashed(line, windows);
+    let led = text.find(LEADS_TO).map(|at| at + LEADS_TO.len());
+    let mut from = 0;
+    let named = loop {
+        let Some(slash) = text[from..].find('/').map(|at| from + at) else { break None };
+        from = slash + 1;
+        let before = &text[..slash];
+        // The name before it, as far as it is surely one.
+        match &before[before.trim_end_matches(in_name).len()..] {
+            "" => {}
+            ".." => break Some(slash - 2),
+            _ => continue,
+        }
+        // (Else it is in a path: after a name that ends so, `[slug]` or `(a)`.)
+        if !before.chars().next_back().is_none_or(|c| c.is_whitespace() || "'\"`:=([{<".contains(c)) {
+            continue;
+        }
+        // (`C:/`, and neither `http:/` nor `\u{e9}:/`.)
+        let drive = before.strip_suffix(|c| c == ':').and_then(|rest| rest.strip_suffix(|c: char| c.is_ascii_alphabetic())).filter(|rest| windows && !rest.ends_with(in_name));
+        let start = drive.map_or(slash, str::len);
+        let quote = text[..start].chars().next_back().filter(|c| matches!(c, '\'' | '"'));
+        // A folder is followed by what is in it. (After a space may be more of
+        // the name of another one, which git does not quote each time.)
+        let is_own = |rest: &str| rest.is_empty() || rest.starts_with('/') || quote.is_some_and(|quote| rest.starts_with(quote));
+        let is_given = |rest: &str| is_own(rest) || rest.starts_with([' ', ':']);
+        let after = |path: &String| text[start..].strip_prefix(path.as_str());
+        let ours = own.iter().filter(|path| after(path).is_some_and(is_own)).chain(given.iter().filter(|path| after(path).is_some_and(is_given))).map(String::len).max();
+        match ours.filter(|_| !text[start..].contains("/..")) {
+            // (Past what comes after it, which begins no other.)
+            Some(len) => from = text.len().min(start + len + 1),
+            None => break Some(start),
+        }
+    };
+    // (`text` is as long as `line`, part for part.)
+    let end = [led, named].into_iter().flatten().min()?;
+    Some(line[..end].trim_end_matches([' ', '\'', '"', ':']))
 }
 
 impl Drop for Held {

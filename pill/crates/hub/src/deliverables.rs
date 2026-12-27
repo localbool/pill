@@ -3628,7 +3628,8 @@ enum FileAt {
 
 /// Where `row`'s `file_path` is read: nowhere in an isolated VM; in its
 /// cloud sandbox when it runs in one (its own target, else what it
-/// inherits, a cloud sandbox: [`crate::file_write::isolated_kind`]), or
+/// inherits, a cloud sandbox, or its running turn is in one, whatever it is
+/// set to since: [`crate::file_write::isolated_kind`]), or
 /// when it helps in another thread's (`helps_in_sandbox`, as
 /// [`crate::sandbox_links::SandboxLinks::helps_in_sandbox`] reads what
 /// runs it: over that sandbox's link, never once a machine ran it since);
@@ -6742,6 +6743,12 @@ mod tests {
         assert_eq!(file_at(&store, &on(None), true).unwrap(), FileAt::Sandbox, "never the machine its row names");
         assert_eq!(file_at(&store, &on(Some(ExecTarget::Node { node: machine.clone() })), true).unwrap(), FileAt::Sandbox, "its own target a machine, still run over the sandbox's link: the sandbox's");
         assert_eq!(file_at(&store, &Thread { node: None, place: None, ..row.clone() }, false).unwrap(), FileAt::Nowhere);
+        // Its running turn in a sandbox, its thread set to the machine since;
+        // set to a VM there, still none.
+        let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(12);
+        let begun = |target: ExecTarget| Thread { state: pill_proto::ThreadState::Running, turn: Some(turn.clone()), turn_off_machines: Some(turn.clone()), ..on(Some(target)) };
+        assert_eq!(file_at(&store, &begun(ExecTarget::Node { node: machine.clone() }), false).unwrap(), FileAt::Sandbox);
+        assert_eq!(file_at(&store, &begun(ExecTarget::Vm { node: machine.clone() }), false).unwrap(), FileAt::Nowhere);
     }
 
     /// A read takes no more pieces than its size needs: every whole piece

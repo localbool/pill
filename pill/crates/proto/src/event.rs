@@ -1280,6 +1280,39 @@ pub struct PluginTriggerRun {
     pub every_secs: Option<u64>,
 }
 
+/// One kind of thing a plugin's new manifest changes of what its owner
+/// approved (`integration.plugin_update`): the lines it adds and those it
+/// takes away, as the manifest writes them; a line changed is one of each.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginChange {
+    /// `mode`, `program` (with its fixed arguments), `server`, `network`,
+    /// `other_machines`, `helpers`, `files`, `levels`, `level_commands`,
+    /// `blocked`, `triggers`, `install`, `variables`, `more_variables`,
+    /// `secret_variables` (names alone), `setup` or `sign_ins`; or `other`:
+    /// what else changed, each by its place in the manifest alone
+    /// (`agent_hints.safety_notes`), all in `added`.
+    pub what: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+/// What updating an approved plugin to the file checked would do
+/// (`integration.plugin_check`): said to the owner alone, never to a thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginUpdatePreview {
+    /// The hash of the manifest in force now.
+    pub installed_sha256: String,
+    /// None: the file says what is in force already.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<PluginChange>,
+    /// Why `integration.plugin_update` would refuse it, as its kept
+    /// profiles are now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
 /// What a command gives back besides the revision.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1553,22 +1586,28 @@ pub enum Output {
         reminder: String,
     },
     /// A check-in ledger was set, with what was changed to fit: text cut
-    /// at a word (`adjusted`), and holds left out (`skipped`), never the
-    /// whole call refused for them. A call with neither is `Done`.
+    /// at a word (`adjusted`), holds left out (`skipped`), and holds it
+    /// kept that meant nothing any more let go of (`pruned_holds`, their
+    /// items), never the whole call refused for them. A call with none of
+    /// these is `Done`.
     LedgerSet {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adjusted: Vec<LedgerAdjusted>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped: Vec<LedgerSkipped>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pruned_holds: Vec<ItemId>,
     },
     /// What `item.batch` did, item by item: a refused item never undoes
-    /// another.
+    /// another. `warnings`: what of the call was cut to fit or ignored.
     Batched {
         action: String,
         attempted: u32,
         succeeded: u32,
         failed: u32,
         results: Vec<BatchResult>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// A picture was uploaded: where the hub keeps it, for an icon.
     Picture {
@@ -1616,8 +1655,9 @@ pub enum Output {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// `integration.profile_secret_set`: the secrets now kept for the
-    /// profile on its machine, by the manifest's names; never a value.
+    /// `integration.profile_secret_set` and `integration.profile_import`: the
+    /// secrets now kept for the profile on its machine, by the manifest's
+    /// names; never a value.
     IntegrationSecretsSaved { ok: bool, saved_keys: Vec<String> },
     /// `integration.profile_secret_import`: the secrets the profile's
     /// machine read itself from an app signed in there and now keeps, by
@@ -1699,6 +1739,10 @@ pub enum Output {
         /// adding it. Left out when it names none (the default icon shows).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon_svg: Option<String>,
+        /// What it changes, where it is the file of a plugin approved
+        /// already: what `integration.plugin_update` would do.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<Box<PluginUpdatePreview>>,
     },
     /// `integration.plugin_add`: the plugin kept by the hub, in test
     /// (`state: "test"`): no agent may use it until the owner approves it.
@@ -1709,6 +1753,16 @@ pub enum Output {
     /// `integration.plugin_remove`: gone from the hub, its connection with
     /// it; its files left on its machine.
     IntegrationPluginRemoved { id: String },
+    /// `integration.plugin_update`: the plugin in force as its file says now
+    /// (`manifest_sha256`), its connection, profiles, access and secrets as
+    /// they were, and what that changed.
+    IntegrationPluginUpdated {
+        id: String,
+        state: String,
+        manifest_sha256: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<PluginChange>,
+    },
     /// `integration.owner_step`: one of the manifest's own setup commands
     /// run for the owner on the profile's machine, what it printed scrubbed
     /// of every secret there.
@@ -2687,8 +2741,10 @@ mod tests {
                 ..PluginExecution::default()
             })),
             icon_svg: Some("<svg viewBox=\"0 0 24 24\"/>".into()),
+            update: Some(Box::new(PluginUpdatePreview { installed_sha256: "sha256:aa".into(), changes: vec![PluginChange { what: "network".into(), added: vec!["api.example.net".into()], removed: Vec::new() }], refused: None })),
         };
         let said = serde_json::to_value(&checked).unwrap();
+        assert_eq!(said["update"], serde_json::json!({ "installed_sha256": "sha256:aa", "changes": [{ "what": "network", "added": ["api.example.net"] }] }));
         assert_eq!((said["kind"].as_str(), said["plugin_kind"].as_str()), (Some("integration_plugin_checked"), Some("mcp")));
         assert_eq!(said["icon_svg"], "<svg viewBox=\"0 0 24 24\"/>");
         assert!(said.get("subcategory").is_none() && said.get("summary").is_none());
@@ -2700,12 +2756,13 @@ mod tests {
         assert_eq!(serde_json::from_value::<Output>(said).unwrap(), checked);
         // A hub from before the pin said neither: still read.
         let older = serde_json::json!({ "kind": "integration_plugin_checked", "id": "x.y", "name": "X", "plugin_kind": "cli", "file": "/x/pill-plugin.json" });
-        let Output::IntegrationPluginChecked { manifest_sha256, execution, icon_svg, .. } = serde_json::from_value::<Output>(older).unwrap() else { panic!() };
-        assert!(manifest_sha256.is_empty() && execution.is_none() && icon_svg.is_none());
+        let Output::IntegrationPluginChecked { manifest_sha256, execution, icon_svg, update, .. } = serde_json::from_value::<Output>(older).unwrap() else { panic!() };
+        assert!(manifest_sha256.is_empty() && execution.is_none() && icon_svg.is_none() && update.is_none());
         for (output, kind) in [
             (Output::IntegrationPluginAdded { id: "x.y".into(), state: "test".into() }, "integration_plugin_added"),
             (Output::IntegrationPluginApproved { id: "x.y".into(), state: "ok".into() }, "integration_plugin_approved"),
             (Output::IntegrationPluginRemoved { id: "x.y".into() }, "integration_plugin_removed"),
+            (Output::IntegrationPluginUpdated { id: "x.y".into(), state: "ok".into(), manifest_sha256: "sha256:ab".into(), changes: Vec::new() }, "integration_plugin_updated"),
         ] {
             let said = serde_json::to_value(&output).unwrap();
             assert_eq!(said["kind"], kind);

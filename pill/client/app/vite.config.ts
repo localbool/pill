@@ -8,7 +8,10 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlib } from "node:zlib";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
 import type { Plugin } from "vite";
+import MagicString from "magic-string";
+import { licenseIndex } from "./tools/license-index.mjs";
 import { pillAppearance } from "./tools/postcss-appearance.mjs";
+import { cascade, cascadeInDev, codeSplitting, quietSync } from "./chunks.ts";
 
 /** What a build says it was built from: a full commit, and whether `pill/client` or `pill/docs` differed from it. */
 export type Stamp = { commit: string | null; dirty: boolean | null };
@@ -245,8 +248,24 @@ export const SYNC_ALIAS = [
 /** `r.toString=i;`, as a minifier writes it: a name `Object.prototype` holds, assigned as a statement of its own. */
 const HELD_NAME = /(?<=[;{}])([\w$]+)\.(constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=([\w$]+)(?=[;}])/g;
 
-/** `code` with each such assignment made a property of the object's own, which a frozen `Object.prototype` allows. */
-export const ownNames = (code: string): string => code.replace(HELD_NAME, 'Object.defineProperty($1,"$2",{value:$3,writable:!0,enumerable:!0,configurable:!0})');
+/**
+ * `code` with each such assignment made a property of the object's own, which a frozen `Object.prototype` allows, or null
+ * where it has none. The object and the value stay where they were, so the source map places both exactly.
+ */
+export function ownNamesIn(code: string): MagicString | null {
+  let out: MagicString | null = null;
+  for (const m of code.matchAll(HELD_NAME)) {
+    const [whole, object, name, value] = m as unknown as [string, string, string, string];
+    const end = m.index + whole.length;
+    out ??= new MagicString(code);
+    out.appendLeft(m.index, "Object.defineProperty(");
+    out.update(m.index + object.length, end - value.length, `,"${name}",{value:`);
+    out.appendRight(end, ",writable:!0,enumerable:!0,configurable:!0})");
+  }
+  return out;
+}
+
+export const ownNames = (code: string): string => ownNamesIn(code)?.toString() ?? code;
 
 /**
  * xterm.js and its WebGL addon assign `toString` on a plain object as they load (their `KeyCodeUtils`). The desktop app
@@ -259,24 +278,80 @@ function frozenPrototype(): Plugin {
     apply: "build",
     transform: {
       filter: { id: /[\\/]node_modules[\\/]@xterm[\\/].+\.m?js$/ },
-      handler(code) {
-        const next = ownNames(code);
-        return next === code ? null : { code: next, map: null };
+      handler(code, id) {
+        const next = ownNamesIn(code);
+        // Column by column: each of these files is one long line.
+        return next && { code: next.toString(), map: next.generateMap({ hires: true, source: id, includeContent: true }) };
+      },
+    },
+  };
+}
+
+/** `H.valueOf=function(){…}`: such a name assigned on anything named plainly (`a`, `a.prototype`), whatever its value. */
+const HELD_TARGET = /(?<![\w$.\])])((?:[\w$]+\.)*[\w$]+)\.(constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=(?![=>])/g;
+
+/** `Object.assign`, called or handed on: it assigns too, whatever names its sources carry. */
+const ASSIGN = /(?<![\w$.])Object\.assign(?![\w$])/g;
+
+/**
+ * `pillOwnName` gives `o` a `k` of its own, with what it reads now, unless it has one, and answers `k`. `pillAssign` is
+ * `Object.assign`, a source that carries a held name copied key by key, in the same order.
+ */
+const OWN_HELPERS =
+  "const pillOwnName=(o,k)=>(Object.hasOwn(o,k)||Object.defineProperty(o,k,{value:o[k],writable:!0,enumerable:!0,configurable:!0}),k);" +
+  'const pillHeld=["constructor","toString","toLocaleString","valueOf","hasOwnProperty","isPrototypeOf","propertyIsEnumerable"];' +
+  "const pillAssign=(o,...from)=>{o=Object.assign(o);const has=Object.prototype.propertyIsEnumerable;" +
+  "for(const s of from)if(s!=null&&pillHeld.some(k=>has.call(s,k))){for(const k of Reflect.ownKeys(s))if(has.call(s,k))o[pillHeld.includes(k)?pillOwnName(o,k):k]=s[k]}else Object.assign(o,s);return o};";
+
+/**
+ * `script` (a classic one) with each such name made the object's own just before it is assigned, so the assignment is
+ * made as written where `Object.prototype` is frozen, and does the same where it is not (but for an object that inherits
+ * a setter for the name: it gets a property of its own, and the setter is not called). A value may be a whole function,
+ * whose end no pattern finds, so only the name's place is rewritten: `H[pillOwnName(H,"valueOf")]=function…`.
+ * `ownTargets`, `frozenMermaid` and the own-property helpers they inject are, to the extent they modify elkjs, offered
+ * under EPL-2.0 as well as MIT (THIRD_PARTY_NOTICES.md).
+ */
+export function ownTargets(script: string): string {
+  const next = script.replace(HELD_TARGET, '$1[pillOwnName($1,"$2")]=').replace(ASSIGN, "pillAssign");
+  if (next === script) return script;
+  // After the directive, which counts only as a script's first statement.
+  const strict = /^\s*(["'])use strict\1;/.exec(next)?.[0] ?? "";
+  return `${strict}${OWN_HELPERS}${next.slice(strict.length)}`;
+}
+
+/**
+ * Mermaid's bundle, taken as text (`src/wiki/mermaidScript.ts`) and run in the diagram frame. WebView2 runs the desktop
+ * app's `freezePrototype` in every frame, not the page's alone, and there Mermaid's own libraries threw: dayjs, d3 and
+ * js-yaml as they loaded, so no diagram was drawn on Windows, and cytoscape as it drew a mindmap. Before Vite's own
+ * `?raw`, so the text is still a script. `test/freeze-prototype-chunks.test.mjs` draws every kind of diagram so.
+ * THIRD_PARTY_NOTICES.md says what this changes, elkjs (EPL-2.0) by its two places: keep it true.
+ */
+function frozenMermaid(): Plugin {
+  return {
+    name: "pill-frozen-mermaid",
+    apply: "build",
+    enforce: "pre",
+    load: {
+      filter: { id: /[\\/]node_modules[\\/]mermaid[\\/]dist[\\/]mermaid\.min\.js\?raw$/ },
+      async handler(id) {
+        return `export default ${JSON.stringify(ownTargets(await readFile(id.slice(0, -"?raw".length), "utf8")))};`;
       },
     },
   };
 }
 
 export default defineConfig({
-  plugins: [solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
-  define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION) },
+  plugins: [cascade(), cascadeInDev(), quietSync(), solid(), frozenPrototype(), frozenMermaid(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
+  // `__PILL_LICENSES__`: every text in public/licenses, for Open Source Licenses (src/settings/licenses/catalog.ts).
+  define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION), __PILL_LICENSES__: JSON.stringify(licenseIndex(fileURLToPath(new URL("public/licenses", import.meta.url)))) },
   resolve: { alias: SYNC_ALIAS },
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
   worker: { format: "es" },
   // The app's sheets follow the member's text size and motion (wiki design/appearance-and-theming): said once, there.
   css: { postcss: { plugins: [pillAppearance()] } },
   // A capsule's pictures (craft/art) are fetched when one is drawn, never carried by everyone in the script.
-  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined) },
+  // Its files, scripts and stylesheets both, are chunks.ts's to say.
+  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined), rolldownOptions: { output: { codeSplitting } } },
   // The dev server may read the sync package and the docs it serves as downloads (the sandbox plugin spec, `?raw`).
   server: { host: "127.0.0.1", fs: { allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL("../sync", import.meta.url)), fileURLToPath(new URL("../../docs", import.meta.url))] } },
 });

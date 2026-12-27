@@ -11,7 +11,8 @@
 //! - `integration.owner_step_poll`: the owner who started it alone (any
 //!   other member, or an id not known, is refused); what the machine read
 //!   since `after_seq`, scrubbed there and checked again here
-//!   ([`rescrub`]); a machine away ends it as `failed`.
+//!   ([`rescrub`]); a machine away ends it as `failed`, but for one that
+//!   was just sent the sign-in's return ([`OwnerStepRegistry::still_to_say`]).
 //! - `integration.owner_step_input`: the owner who started it alone; what
 //!   the session asks for now (a phone number, a code, a password), checked
 //!   ([`owner_step_input_check`]), handed to its machine and dropped: never
@@ -32,7 +33,8 @@
 //! The hub keeps only which member started which session on which machine,
 //! in memory ([`OwnerStepRegistry`], at most [`OWNER_STEP_REGISTRY_MOST`]):
 //! never the record, never an event, never a log line, never what the step
-//! printed. Every answer is `Applied` with no event.
+//! printed, but for what the screen draws of one that listens for its return
+//! ([`Shown`]). Every answer is `Applied` with no event.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -70,6 +72,10 @@ const CODE_WAIT: Duration = Duration::from_secs(10);
 /// the longest it takes itself, a connection on each loopback, the request
 /// and the answer.
 const ACK_WITHIN: Duration = Duration::from_secs(60);
+/// How long a poll waits on, at most and at least, before it says a sign-in
+/// goes on whose machine is away: the screen asks again at once.
+const AWAY_PAUSE_MOST: Duration = Duration::from_secs(2);
+const AWAY_PAUSE_LEAST: Duration = Duration::from_millis(500);
 /// What a thread that would type a password is told.
 const NO_PASSWORD_BY_A_THREAD: &str = "a password is never given through a thread, which keeps what it is given: call this sign-in off and ask the owner to sign in from Settings, Integrations";
 /// The unknown or another's session, said the same way.
@@ -78,7 +84,7 @@ const NO_SESSION: &str = "that sign-in session is not running: start it again";
 /// Why a return never got to the program that waits for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lost {
-    /// Its machine was away, went away before it said, never said, or says
+    /// Its machine was away as it came, never said what came of it, or says
     /// no sign-in waits for it there.
     NotReached,
     /// Nothing listened for it on its machine.
@@ -111,8 +117,21 @@ enum Handed {
     Lost(Lost),
 }
 
+/// What the screen draws of a session, as its last poll told it: said again
+/// while its machine is away, as a poll that said none would clear the page
+/// off the screen. Its `Debug` says nothing of it: the page's address holds
+/// the sign-in's `state`.
+#[derive(Clone, Default)]
+struct Shown(OwnerStepParsed);
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Shown(..)")
+    }
+}
+
 /// One live session the hub started: whose, where, and what of its output
-/// the hub scrubs again. Nothing it printed.
+/// the hub scrubs again. Nothing it printed but [`Shown`].
 #[derive(Clone, Debug)]
 struct Kept {
     member: MemberId,
@@ -138,6 +157,9 @@ struct Kept {
     said_at: u64,
     /// Its return, once one came: no other is caught.
     handed: Handed,
+    /// What its screen draws, once its program listened for a return: none
+    /// of any other sign-in's.
+    shown: Option<Shown>,
     created: Instant,
     seen: Instant,
 }
@@ -242,8 +264,8 @@ impl OwnerStepRegistry {
     }
 
     /// What came of the return handed over for the session `id`, as `node`,
-    /// the machine it runs on alone, says: `lost`, or taken. Said late, after
-    /// its line dropped, it still counts; said again, it does not.
+    /// the machine it runs on alone, says: `lost`, or taken. Said late, once
+    /// its line is back, it still counts; said again, it does not.
     pub(crate) fn delivered(&self, id: &str, node: &NodeId, lost: Option<Lost>) {
         let mut sessions = self.lock();
         let waits = |kept: &&mut Kept| &kept.node == node && matches!(kept.handed, Handed::Sent(_) | Handed::Lost(Lost::NotReached));
@@ -262,16 +284,40 @@ impl OwnerStepRegistry {
         }
     }
 
+    /// How long the machine of the session `id` still has to say what came of
+    /// the return it was sent ([`ACK_WITHIN`] in all), so a line that is down
+    /// meanwhile ends nothing. None where it was sent none, or its time is
+    /// over. `began` is how it stood as the poll that asks began: one its
+    /// machine said was taken while that poll waited counts too.
+    fn still_to_say(&self, id: &str, began: Handed) -> Option<Duration> {
+        let at = match (self.lock().get(id)?.handed, began) {
+            (Handed::Sent(at), _) | (Handed::Taken, Handed::Sent(at)) => at,
+            _ => return None,
+        };
+        ACK_WITHIN.checked_sub(at.elapsed()).filter(|left| !left.is_zero())
+    }
+
+    /// Its screen was told `parsed` of the session `id`. Kept only where its
+    /// program listens for a return (`listens`), or did.
+    fn told(&self, id: &str, parsed: &OwnerStepParsed, listens: bool) {
+        if let Some(kept) = self.lock().get_mut(id).filter(|kept| listens || kept.shown.is_some()) {
+            kept.shown = Some(Shown(parsed.clone()));
+        }
+    }
+
+    /// What its screen draws of the session `id`.
+    fn shown(&self, id: &str) -> OwnerStepParsed {
+        self.lock().get(id).and_then(|kept| kept.shown.clone()).unwrap_or_default().0
+    }
+
     /// `node` went away: the orders its sessions' returns were caught for
     /// under, no longer. A session it still runs as it is back is caught for
-    /// again by its next poll, but for one whose return was on its way: it is
-    /// lost, unless its machine says otherwise once it is back.
+    /// again by its next poll, but for one whose return was sent already: a
+    /// line that drops for a moment says nothing of a program that has it, so
+    /// that stands until its machine says, or [`ACK_WITHIN`] is over.
     pub(crate) fn uncaught_on(&self, node: &NodeId) -> Vec<String> {
         let mut orders = Vec::new();
         for kept in self.lock().values_mut().filter(|kept| &kept.node == node) {
-            if matches!(kept.handed, Handed::Sent(_)) {
-                kept.handed = Handed::Lost(Lost::NotReached);
-            }
             orders.extend(kept.catching.take().map(|(_, order)| order));
         }
         orders
@@ -281,7 +327,7 @@ impl OwnerStepRegistry {
     #[cfg(test)]
     pub(crate) fn add_for_tests(&self, id: &str, member: &MemberId, node: &NodeId) {
         let now = Instant::now();
-        let kept = Kept { member: member.clone(), by: None, node: node.clone(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now };
+        let kept = Kept { member: member.clone(), by: None, node: node.clone(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: Handed::No, shown: None, created: now, seen: now };
         self.add(id, kept).unwrap();
     }
 
@@ -469,7 +515,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let presets = run.output_redaction.as_ref().map(|rule| rule.presets.clone()).unwrap_or_default();
             let session_id = format!("ostep_{}", way.fresh_ulid()).to_lowercase();
             let now = Instant::now();
-            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now })?;
+            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: Handed::No, shown: None, created: now, seen: now })?;
             let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
             match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
@@ -494,7 +540,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let kept = way.owner_steps.bound(&session_id, member, by)?;
             let op = IntegrationOp::OwnerStepPoll { session_id: session_id.clone(), after_seq, wait_ms };
             let ended = |error: String| Output::IntegrationOwnerStepEvents { session_id: session_id.clone(), state: OwnerStepSessionState::Failed, seq: after_seq, chunks: Vec::new(), parsed: Box::default(), exit_code: None, error: Some(error) };
-            match files.integration(&kept.node, op, Duration::from_millis(wait_ms) + ANSWER_GRACE).await {
+            match files.integration_checked(&kept.node, op, Duration::from_millis(wait_ms) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepEvents { session_id: polled, state, seq, chunks, parsed, exit_code, error }) if polled == session_id => {
                     // Its return never got to its program, which waits on for
                     // it: over, and ended there, so nothing of it is in the
@@ -518,16 +564,18 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                     let (chunks, mut parsed, error) = rescrub(chunks, parsed, error, &kept.presets);
                     let error = lost.map(|lost| lost.said(&files.name_of(&kept.node))).or(error);
                     // The hub's own: no screen or thread is told it.
-                    if let Some(callback) = parsed.callback.take().filter(|_| !state.is_terminal()) {
-                        crate::oauth_capture::for_step(way, &session_id, &callback, seq).await;
-                    }
+                    let callback = parsed.callback.take().filter(|_| !state.is_terminal());
                     if by.is_some() {
                         parsed.prompt = parsed.prompt.map(told_to_a_thread);
                     }
+                    way.owner_steps.told(&session_id, &parsed, callback.is_some());
+                    if let Some(callback) = callback {
+                        crate::oauth_capture::for_step(way, &session_id, &callback, seq).await;
+                    }
                     Output::IntegrationOwnerStepEvents { session_id, state, seq, chunks, parsed: Box::new(parsed), exit_code, error }
                 }
-                // Its machine does not run it any more (it restarted), or is
-                // away, or answered otherwise: it ended, as failed.
+                // Its machine does not run it any more (it restarted), or
+                // answered otherwise: it ended, as failed.
                 Ok(IntegrationResult::Refused { reason }) => {
                     let_go(way, &session_id);
                     ended(reason)
@@ -536,10 +584,24 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                     let_go(way, &session_id);
                     ended(format!("the machine answered something else: {}", kind(&other)))
                 }
-                Err(why) => {
-                    let_go(way, &session_id);
-                    ended(why)
-                }
+                // Its machine is away, or silent. Sent the sign-in's return a
+                // moment ago, its program has it and goes on: so does the
+                // sign-in, until that machine is back or its time to say is
+                // over. Any other ends, as failed.
+                Err(why) => match way.owner_steps.still_to_say(&session_id, kept.handed).filter(|_| why.is_transport()) {
+                    Some(left) => {
+                        let parsed = way.owner_steps.shown(&session_id);
+                        tokio::time::sleep(Duration::from_millis(wait_ms).clamp(AWAY_PAUSE_LEAST, AWAY_PAUSE_MOST).min(left)).await;
+                        Output::IntegrationOwnerStepEvents { session_id, state: OwnerStepSessionState::Running, seq: after_seq, chunks: Vec::new(), parsed: Box::new(parsed), exit_code: None, error: None }
+                    }
+                    None => {
+                        // A return that never got there says more than that
+                        // its machine is away.
+                        let lost = way.owner_steps.lost(&session_id).map(|lost| lost.said(&files.name_of(&kept.node)));
+                        let_go(way, &session_id);
+                        ended(lost.unwrap_or_else(|| why.into_message()))
+                    }
+                },
             }
         }
         OWNER_STEP_INPUT_COMMAND => {
@@ -596,7 +658,7 @@ mod tests {
 
     fn kept(member: &str) -> Kept {
         let now = Instant::now();
-        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now }
+        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: Handed::No, shown: None, created: now, seen: now }
     }
 
     #[test]
@@ -673,8 +735,8 @@ mod tests {
         assert!(catch("ostep_c", "s", 1, "7").is_none());
     }
 
-    /// What became of a return handed over: its own machine's word alone, a
-    /// line that dropped, or none in time. None lost is waited on.
+    /// What became of a return handed over: its own machine's word alone, no
+    /// line to send it on, or no word in time. None lost is waited on.
     #[test]
     fn a_return_that_never_got_to_its_program_is_known_to_be_lost() {
         let node = kept(OWNER).node;
@@ -707,18 +769,14 @@ mod tests {
         registry.uncaught_on(&node);
         assert_eq!(registry.lost("ostep_a"), None, "taken: its machine may go");
 
-        // Its line dropped before it said: lost, unless it says so yet.
-        for (said, stands) in [(None, None), (Some(Lost::Refused), Some(Lost::Refused))] {
-            let registry = sent(true);
-            assert!(registry.uncaught_on(&elsewhere).is_empty() && registry.lost("ostep_a").is_none());
-            registry.uncaught_on(&node);
-            assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
-            registry.delivered("ostep_a", &node, said);
-            assert_eq!(registry.lost("ostep_a"), stands);
-        }
+        // Never sent: its line was gone. Lost at once, however long is left.
         let registry = sent(true);
         registry.unsent("ostep_a");
         assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+        registry.uncaught_on(&node);
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached), "its machine going after changes nothing");
+        registry.unsent("ostep_b");
+        assert_eq!(registry.lost("ostep_b"), None, "one not known");
 
         // Away as its return came, before or after that was noted.
         let registry = caught();
@@ -729,15 +787,124 @@ mod tests {
         assert!(registry.hand_over("ostep_a", "1", true, true).is_none());
         assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
 
-        // No word in time; and a machine from before, which says none.
-        let registry = sent(true);
-        if let Some(long_ago) = Instant::now().checked_sub(ACK_WITHIN) {
-            registry.lock().get_mut("ostep_a").unwrap().handed = Handed::Sent(long_ago);
-            assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
-        }
+        // A machine from before, which says nothing of it.
         let registry = sent(false);
         registry.uncaught_on(&node);
         assert_eq!(registry.lost("ostep_a"), None);
+    }
+
+    /// The machine's line drops for a moment as its program trades the code:
+    /// the sign-in goes on, and what its machine says once it is back stands.
+    /// One that never comes back is lost once its time to say is over.
+    #[test]
+    fn a_line_that_drops_after_a_return_was_sent_does_not_lose_it() {
+        let node = kept(OWNER).node;
+        let elsewhere: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap();
+        let at = OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/cb".into(), state: "s".into() };
+        let sent_at = |registry: &OwnerStepRegistry| match registry.lock()["ostep_a"].handed {
+            Handed::Sent(at) => Some(at),
+            _ => None,
+        };
+        let dropped = || {
+            let registry = OwnerStepRegistry::default();
+            registry.add("ostep_a", kept(OWNER)).unwrap();
+            registry.catch_at("ostep_a", &at, 1, |_| true, |_, _, _| Some(("1".to_owned(), ()))).unwrap();
+            assert!(registry.hand_over("ostep_a", "1", true, true).is_some());
+            let sent = sent_at(&registry);
+            assert!(sent.is_some());
+            // Its order went as it was handed over: none is left to call off.
+            assert!(registry.uncaught_on(&elsewhere).is_empty() && registry.uncaught_on(&node).is_empty());
+            assert_eq!(registry.lost("ostep_a"), None, "a moment away is not a return lost");
+            assert_eq!(sent_at(&registry), sent, "nor does it have longer to say");
+            let caught = registry.catch_at("ostep_a", &at, 2, |_| true, |_, _, _| Some(("2".to_owned(), ())));
+            assert!(caught.is_none(), "nor is another caught for");
+            registry
+        };
+
+        // Back, it says: taken, or why not. Said once.
+        for (said, stands) in [(None, None), (Some(Lost::Refused), Some(Lost::Refused)), (Some(Lost::NotListening), Some(Lost::NotListening))] {
+            let registry = dropped();
+            registry.delivered("ostep_a", &elsewhere, Some(Lost::NotReached));
+            assert_eq!(registry.lost("ostep_a"), None, "another machine's word");
+            registry.delivered("ostep_a", &node, said);
+            assert_eq!(registry.lost("ostep_a"), stands);
+            assert_eq!(sent_at(&registry), None, "said: no longer waited on");
+            registry.uncaught_on(&node);
+            assert_eq!(registry.lost("ostep_a"), stands, "its line dropping again changes nothing");
+        }
+
+        // Away for good, or back and silent: lost once its time is over, never before.
+        let Some(over) = Instant::now().checked_sub(ACK_WITHIN) else { return };
+        let registry = dropped();
+        let sent = |at: Instant| registry.lock().get_mut("ostep_a").unwrap().handed = Handed::Sent(at);
+        sent(over + Duration::from_secs(30));
+        registry.uncaught_on(&node);
+        assert_eq!(registry.lost("ostep_a"), None, "within its time");
+        sent(over);
+        registry.uncaught_on(&node);
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+    }
+
+    /// A machine away is waited for only once it was sent the return, and
+    /// only for the time it has to say what came of it.
+    #[test]
+    fn a_machine_away_is_waited_for_only_while_it_has_a_return_to_answer_for() {
+        let node = kept(OWNER).node;
+        let at = OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/cb".into(), state: "s".into() };
+        let sent = |acks: bool| {
+            let registry = OwnerStepRegistry::default();
+            registry.add("ostep_a", kept(OWNER)).unwrap();
+            registry.catch_at("ostep_a", &at, 1, |_| true, |_, _, _| Some(("1".to_owned(), ()))).unwrap();
+            assert_eq!(registry.still_to_say("ostep_a", Handed::No), None, "caught for, none sent: it ends");
+            registry.hand_over("ostep_a", "1", true, acks).unwrap();
+            registry
+        };
+        let began = |registry: &OwnerStepRegistry| registry.lock()["ostep_a"].handed;
+
+        let registry = sent(true);
+        registry.uncaught_on(&node);
+        assert!(registry.still_to_say("ostep_a", began(&registry)).is_some_and(|left| left <= ACK_WITHIN));
+        assert!(registry.still_to_say("ostep_a", Handed::No).is_some(), "sent while the poll waited");
+        assert_eq!(registry.still_to_say("ostep_b", Handed::No), None, "one not known");
+
+        // Its machine was back and said so, but the poll's own answer was lost.
+        let before = began(&registry);
+        registry.delivered("ostep_a", &node, None);
+        assert!(registry.still_to_say("ostep_a", before).is_some());
+        assert_eq!(registry.still_to_say("ostep_a", began(&registry)), None, "said already: nothing more is waited for");
+        // Refused, or never sent: over, whatever it was as the poll began.
+        for lose in [|r: &OwnerStepRegistry, n: &NodeId| r.delivered("ostep_a", n, Some(Lost::Refused)), |r: &OwnerStepRegistry, _: &NodeId| r.unsent("ostep_a")] {
+            let registry = sent(true);
+            let before = began(&registry);
+            lose(&registry, &node);
+            assert_eq!(registry.still_to_say("ostep_a", before), None);
+        }
+        // A machine that says nothing of a return is not waited for.
+        let registry = sent(false);
+        assert_eq!(registry.still_to_say("ostep_a", began(&registry)), None);
+
+        let Some(over) = Instant::now().checked_sub(ACK_WITHIN) else { return };
+        let registry = sent(true);
+        registry.lock().get_mut("ostep_a").unwrap().handed = Handed::Sent(over);
+        assert_eq!(registry.still_to_say("ostep_a", Handed::Sent(over)), None, "its time is over");
+    }
+
+    /// What a screen draws is kept for a sign-in that listens for its return
+    /// alone, as last told, and never said in a log.
+    #[test]
+    fn what_a_screen_draws_is_kept_only_of_a_sign_in_that_listens() {
+        let registry = OwnerStepRegistry::default();
+        registry.add("ostep_a", kept(OWNER)).unwrap();
+        let page = |state: &str| OwnerStepParsed { verification_uri: Some(format!("https://auth.example.com/authorize?state={state}")), ..OwnerStepParsed::default() };
+        registry.told("ostep_a", &page("one"), false);
+        assert_eq!(registry.shown("ostep_a"), OwnerStepParsed::default());
+        registry.told("ostep_a", &page("two"), true);
+        assert_eq!(registry.shown("ostep_a"), page("two"));
+        registry.told("ostep_a", &page("three"), false);
+        assert_eq!(registry.shown("ostep_a"), page("three"), "as last told");
+        assert!(!format!("{registry:?}").contains("three"));
+        registry.remove("ostep_a");
+        assert_eq!(registry.shown("ostep_a"), OwnerStepParsed::default(), "gone with it");
     }
 
     /// `itm_01MA7KBN3MNKNZXSTJW38FBPSA` (P2-2): a background check leaves a

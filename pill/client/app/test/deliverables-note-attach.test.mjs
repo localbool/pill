@@ -419,11 +419,11 @@ test("source: Notes stays free of the hub's line, the router and the recorder; t
     assert.doesNotMatch(s, /from\s*["'][^"']*asks\/(held|fileUploads|FileUpload|NoteAttach|noteAttach)["']/, `${f}: never the asks' own store`);
   }
   const app = flat("App.tsx");
-  const boot = app.indexOf("bootDeliverables();");
   const attach = app.indexOf("bootNoteAttach();");
   const mic = app.indexOf("registerDeliverableMic(VoiceButton);");
   const host = app.indexOf("registerDeliverableVoiceHost({useVoiceHost,VoiceBar,VoiceNotice});");
-  assert.ok(boot >= 0 && attach > boot && attach - boot < 140, "Attach handed in right after the adapters boot");
+  assert.ok(attach >= 0, "Attach handed in at startup");
+  assert.ok(!app.includes("bootDeliverables"), "the adapters come with the first screen that may draw a file, never with the app (deliverables/ready.ts)");
   assert.ok(mic > attach && host > mic && host - mic < 60, "the composer's parts right beside the mic");
   // The registry is the one that holds the hub's parts.
   const reg = "deliverables/notes/noteAttachRegistry.tsx";

@@ -599,7 +599,7 @@ describe("DL-3B-UI #4: the pin is read as the file is here (#16423)", () => {
 describe("DL-3B-UI #3: one surface beside the thread and Expanded (#16411, 2.2, 2.3)", () => {
   test("the app mounts the one shared surface; the thread and Expanded each draw its slot, never a surface of their own", () => {
     const app = code(read("App.tsx"));
-    assert.match(app, /import \{ SharedSurfaceHost \} from "\.\/deliverables\/sharedSurface";/);
+    assert.match(app, /const SharedSurfaceHost = host\(\(\) => import\("\.\/deliverables\/sharedSurface"\), "SharedSurfaceHost"\);/);
     assert.match(app, /<SharedSurfaceHost \/>/);
     const thread = code(read("thread/Thread.tsx"));
     assert.match(thread, /<FileFrame[\s\S]*?<SharedSurface\s[\s\S]*?placement=\{surfacePlacement\(\)\}[\s\S]*?<\/FileFrame>/);

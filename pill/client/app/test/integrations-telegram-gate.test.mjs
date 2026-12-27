@@ -22,7 +22,7 @@ const STUBS = {
 const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
   // The app's own table of what a hub offers (`features.ts`), on the same line.
   "./sync": "const status = () => globalThis.__tgGate.status;",
-  "../areaPage": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
+  "../shared": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
   "@pill/sync": "const keptOffDevice = () => true;",
 };
 globalThis.__tgGate = { status: null, catalog: {} };
@@ -73,16 +73,16 @@ test("the hub's welcome alone says it is offered", () => {
 
 test("without it Telegram has the one way in from before, whichever hub answers; with it, both", () => {
   for (const [where, hub] of [["no answer yet", null], ["an older hub", hubs(OLD)], ["a hub told to leave it out that gives both ways", hubs(NEW)]]) {
-    const list = A.catalogOf(R.BUNDLED_MANIFESTS, hub, false, true, true);
+    const list = A.catalogOf(R.BUNDLED_MANIFESTS, hub, false, true, () => true);
     asBefore(telegram(list).setup, where);
     // No other integration's ways are touched.
     if (!hub) for (const e of C.buildCatalog(R.BUNDLED_MANIFESTS)) if (e.id !== "telegram") assert.deepEqual(list.find((x) => x.id === e.id).setup, e.setup, e.id);
   }
-  const both = telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(NEW), true, true, true)).setup;
+  const both = telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(NEW), true, true, () => true)).setup;
   assert.deepEqual(both.providers.map((w) => w.id), ["telegram_login", "session_string"]);
   assert.deepEqual([both.legacy_provider, both.providers[0].telegram_auth], ["session_string", { modes: ["qr", "phone"] }]);
   // Said to be offered by a hub whose own entry has one way all the same: that hub's word on its ways stands.
-  asBefore(telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(OLD), true, true, true)).setup, "one way, whatever is said");
+  asBefore(telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(OLD), true, true, () => true)).setup, "one way, whatever is said");
 });
 
 test("what the screens read waits for the welcome and for the catalog, both", async () => {
@@ -256,7 +256,7 @@ async function heldCatalog(features = [OFFERED]) {
 const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
     "./sync": "const { status } = globalThis.__tgHeld;",
     "solid-js": `import { createEffect, createMemo, createSignal } from ${JSON.stringify(SOLID_AT)};`,
-    "../areaPage": `import { createRoot } from ${JSON.stringify(SOLID_AT)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
+    "../shared": `import { createRoot } from ${JSON.stringify(SOLID_AT)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
   });
   const catalog = api.useCatalog();
   await settle();
@@ -553,7 +553,7 @@ test("Connect and a new profile before the catalog: the wait under the frame's o
     }
   }
   // The frame's title is made of the same two words.
-  assert.match(source("settings/integrations/SetupSheet.tsx"), /titleOf\(\{ name: e\.name, kind: kind\(\), again, more: !first && hadProfiles \}\)/);
+  assert.match(source("settings/integrations/SetupSheet.tsx"), /titleOf\(\{ name: e\.name, kind: kind\(\), again, more: !first && hadProfiles, picking: listing\(\) \}\)/);
 });
 
 test("Connect with a catalog that fails, or never answers: said, tried again, and closed once", async (t) => {

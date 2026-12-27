@@ -46,9 +46,25 @@ The update check honours `NO_UPDATE_NOTIFIER` (baseline). `upgrade` is blocked.
 ## Checks
 
 - argv only: `runtime.command` is the bare program name; nothing runs through a shell.
-- No webhooks: no listener is reachable through allowed commands, `permissions.public_webhook` is absent, and there are no triggers.
+- No webhooks: no listener is reachable through allowed commands, `permissions.public_webhook` is absent, and the one trigger is a poll.
 - No TLS downgrades: no `*_VERIFY_SSL`, `NODE_TLS_REJECT_UNAUTHORIZED`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences: the safety notes ask for confirmation only where the upstream action is destructive or reaches other people.
+
+## Triggers
+
+One poll of a read. No webhook: `hook` and `hooks` stay blocked.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `documents.published` | `sanity documents query '<GROQ>' --project <id> --dataset <name> --api-version 2025-08-15` | 60 s | `_id+_rev`, from `_updatedAt` on |
+
+The query: `*[_type == {quoted:type} && _updatedAt >= {quoted:cursor}] | order(_updatedAt desc) [0..99] {_id, _type, _createdAt, _updatedAt, _rev}`
+
+- **How it was checked.** Run on 2026-12-27 on the pinned 8.40.1 (Linux x86-64) in a network namespace whose only way out was a `CONNECT` proxy taking port 443 alone, as a trigger's network is, against a local stand-in for the API. No Sanity account was used. It makes one `GET` of `/data/query/<dataset>` and prints the bare result, `[]` for none.
+- **Only a query.** `documents query` reads. The type and the cursor go in as quoted literals, escaped, so neither can add to the query; project and dataset are flags with a pattern.
+- **No content.** The query asks for the document's id, type, revision and dates alone, and `field_allowlist` holds the event to those.
+- **Newest first, from the cursor.** The first poll notes the newest page and passes nothing on, whatever the size of the dataset. Nor do the polls after it, until one finds nothing new (`take_items`, `crates/trigger-engine/src/take.rs`): that is the second poll on a quiet dataset, so what is published in the first minute isn't told, and later on a busy one. More than 100 published between two polls: the oldest of them are missed.
+- **Drafts.** `--api-version` is pinned: from `v2025-02-19` on a query reads published documents unless told otherwise. Deletions leave nothing to list and are not told.
 
 ## Known gaps
 

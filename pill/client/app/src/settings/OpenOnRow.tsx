@@ -1,20 +1,19 @@
 // Settings, General, This device: Open on. The row ends in a pill naming where this device opens (its mark and its
 // name); pressed, a menu beside it on the desktop (a sheet from the foot on the phone) offers Home (the default), New
 // thread, Inbox, the assistant's In-app chat when In-app is on, and every open project under Projects. Kept on this
-// device only (`openOn.ts`). `useOpenOnBoot`: the app's cold start on no address of its own opens there.
+// device only (`openOn.ts`). The app's cold start opens there (`openOnBoot.ts`).
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Menu as UiMenu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { useModel } from "../model";
-import { go, place } from "../route";
 import { phone } from "../kit/frame";
-import { useRows, useRowsLoaded } from "../sync";
+import { useRows } from "../sync";
 import { ASSISTANT_NAME, Ic, ProjectIcon, str } from "../ui";
 import { inAppOn } from "../chat/inApp";
 import { usingStandIn } from "../chat/inAppData";
 import { LRow } from "./DetailParts";
-import { COLD_HASH, bareAddress, keepOpenOn, openOnOfValue, openOnValue, readOpenOn, resolveOpenOn, waitsForRows } from "./openOn";
+import { keepOpenOn, openOnOfValue, openOnValue, readOpenOn } from "./openOn";
 import type { OpenOn } from "./openOn";
 
 interface Choice {
@@ -108,47 +107,5 @@ export function OpenOnRow(): JSX.Element {
         }
       />
     </>
-  );
-}
-
-
-/**
- * Once, as the app first starts: when it was opened on no address of its own (``, `#`, `#/`) and nothing has moved it
- * since, it opens where this device's Open on says. A project or the In-app chat waits for the device's rows (never
- * more than `GIVE_UP_MS`), and anything already opened by then (a link, a press) wins.
- */
-const GIVE_UP_MS = 8000;
-/** The start this page load opened on was decided: never again, whatever is drawn again (M13). */
-let booted = false;
-export function useOpenOnBoot(): void {
-  const pref = readOpenOn();
-  if (booted || pref.kind === "home" || !bareAddress(COLD_HASH)) return void (booted = true);
-  const started = Date.now();
-  // Only a project or the In-app chat waits on rows; any other start asks for none.
-  const waits = waitsForRows(pref);
-  const projects = useRowsLoaded("project", () => (waits && pref.kind === "project" ? { kind: "project" } : null));
-  const channels = useRowsLoaded("channel", () => (waits && pref.kind === "in_app" ? { kind: "channel" } : null));
-  createEffect(
-    () => ({
-      ready: usingStandIn() || !waits || (pref.kind === "project" ? projects.loaded() : channels.loaded()),
-      projects: projects.rows(),
-      channels: channels.rows(),
-    }),
-    (s) => {
-      if (booted) return;
-      const here = place();
-      // Moved already (a link, a notification, a press): that wins.
-      if (!bareAddress(location.hash) || here.project || here.screen.kind !== "none" || Date.now() - started > GIVE_UP_MS) {
-        booted = true;
-        return;
-      }
-      if (!s.ready) return;
-      booted = true;
-      const to = resolveOpenOn(pref, {
-        projects: s.projects.map((p) => ({ id: str(p.id), archived: str(p.state) === "archived" })),
-        hasInApp: usingStandIn() || s.channels.some((c) => inAppOn(c)),
-      });
-      if (to.project || to.screen.kind !== "none") go(to, { replace: true });
-    },
   );
 }

@@ -207,6 +207,12 @@ const OWN_SETTINGS: [&str; 12] = [
     "log.showSignature=false",
 ];
 
+/// No upkeep begun by a command that is not asked for it: git leaves it
+/// running behind (2.54 after nearly any fetch, however small the
+/// repository), packing loose objects and removing their folders under
+/// whatever reads them next.
+const NO_AUTO_UPKEEP: [&str; 2] = ["gc.auto=0", "maintenance.auto=false"];
+
 /// Where the hub's cache keeps a commit a branch of origin's was at and none
 /// has any more, as `<prefix><unix seconds>-<commit>`: the cache holding it
 /// is how it is known for dropped ([`Git::none_dropped`]). Never read as
@@ -369,7 +375,12 @@ fn create_private(path: &Path) -> Result<std::fs::File, String> {
 struct Ran {
     ok: bool,
     stdout: Vec<u8>,
+    /// Its words: those that may be passed on, where it failed in a folder it
+    /// is kept to.
     stderr: String,
+    /// Those that may be, where it did not and they are not all of them
+    /// ([`pill_git_confine::Held::told`]).
+    told: Option<String>,
     /// Its output went past an [`Output::FileMost`] cap, and it was ended.
     overflowed: bool,
 }
@@ -1265,7 +1276,8 @@ impl Linked {
     /// is by our own hand, which the system does not hold. It is this look that
     /// is asked, as another may find another one.
     fn at(root: &Path, within: &Path) -> Result<Option<Linked>, String> {
-        let Some(repo) = pill_git_confine::find_repo(root)?.filter(|repo| cfg!(unix) && repo.git_dir != repo.common_dir) else { return Ok(None) };
+        // (Asked of `within` alone: what a `.git` elsewhere says is not told.)
+        let Some(repo) = pill_git_confine::find_repo_in(root, Some(within))?.filter(|repo| cfg!(unix) && repo.git_dir != repo.common_dir) else { return Ok(None) };
         if !repo.work_tree.as_ref().is_some_and(|work_tree| work_tree.starts_with(within)) {
             return Err(format!("{} is outside {}, which a checkout is kept to", repo.work_tree.as_ref().unwrap_or(&repo.git_dir).display(), within.display()));
         }
@@ -1834,7 +1846,16 @@ impl Git {
         // It may have ended by itself just as its cap was passed: overflowed
         // all the same.
         let overflowed = overflowed.load(Ordering::SeqCst);
-        Ok(Ran { ok: !overflowed && status.is_some_and(|status| status.success()), stdout, stderr, overflowed })
+        let ok = !overflowed && status.is_some_and(|status| status.success());
+        // Its folder may have been a link elsewhere as it ran: what it says of
+        // another repository is not passed on. (Where it ended well, its words
+        // are read here first, whole.)
+        let told = held.as_ref().zip(self.within.as_deref()).and_then(|(held, within)| held.told(&stderr, within));
+        let (stderr, told) = match told {
+            Some(told) if !ok => (told, None),
+            told => (stderr, told),
+        };
+        Ok(Ran { ok, stdout, stderr, told, overflowed })
     }
 
     /// Runs git in `dir` (a working tree or a bare repository), its output
@@ -2733,7 +2754,7 @@ impl Git {
             let but_for_the_lock = linked.as_ref().and_then(|linked| linked.but_for_the_lock(&ran.stderr));
             let complaint = but_for_the_lock.as_deref().unwrap_or(&ran.stderr);
             if self.within.is_some() && self.left_undone(root, complaint).map_err(untold)? {
-                let why = if complaint.trim().is_empty() { "files are missing".to_owned() } else { said(complaint) };
+                let why = if complaint.trim().is_empty() { "files are missing".to_owned() } else { said(ran.told.as_deref().unwrap_or(complaint)) };
                 let put_aside = complaint.lines().filter_map(|line| line.strip_prefix(NOT_STORED)).find(|id| check_commit_sha(id).is_ok());
                 let hint = put_aside.map(|id| format!(". Changes a merge had put aside could not be stashed: `git stash apply {id}` brings them back")).unwrap_or_default();
                 return Err(format!("the handoff was fetched onto `{}`, but its checkout is incomplete (`git status` says what is missing or changed): {why}{hint}", req.target_ref));
@@ -3172,7 +3193,7 @@ impl Git {
         // No clean-up by a fetch itself: it may move the last ref off a
         // commit that is to be kept first ([`Git::clean_up`] is run after).
         if args.first() == Some(&"fetch") {
-            for setting in ["gc.auto=0", "maintenance.auto=false"] {
+            for setting in NO_AUTO_UPKEEP {
                 full.push("-c".into());
                 full.push(setting.into());
             }
@@ -3680,7 +3701,8 @@ impl Git {
     }
 
     /// Runs git in the hub's cache as its remote runs are: none of anyone's
-    /// settings, hooks or credential helpers.
+    /// settings, hooks or credential helpers, and no upkeep of git's own but
+    /// when it is what is asked for ([`Git::clean_up`]).
     fn hub_git(&self, cache: &Path, args: &[&str]) -> Result<Ran, String> {
         self.hub_git_with(cache, args, Input::Null)
     }
@@ -3691,6 +3713,13 @@ impl Git {
         for setting in ["credential.helper=", NO_HOOKS, "protocol.allow=never", "protocol.file.allow=always"] {
             full.push("-c".into());
             full.push(setting.into());
+        }
+        // (`gc.auto=0` would have `gc --auto` itself do nothing.)
+        if args.first() != Some(&"gc") {
+            for setting in NO_AUTO_UPKEEP {
+                full.push("-c".into());
+                full.push(setting.into());
+            }
         }
         full.extend(args.iter().map(OsString::from));
         let env: Vec<(OsString, OsString)> = vec![
@@ -5980,6 +6009,22 @@ mod tests {
         assert!(Linked::at(&sibling, &sibling.join("part")).is_err());
     }
 
+    /// A link to a stale checkout, put in the worktree's place as it is looked
+    /// for: where that one's `.git` leads is not told.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_stale_checkout_does_not_tell_where_it_led() {
+        let (_tmp, root, _) = linked("stale");
+        let (own, out) = (root.join("tree"), root.join("out"));
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join(".git"), "gitdir: /hidden/worktrees/x\n").unwrap();
+        std::fs::rename(&own, root.join("aside")).unwrap();
+        std::os::unix::fs::symlink(&out, &own).unwrap();
+        assert!(pill_git_confine::find_repo(&own).unwrap_err().contains("hidden"), "it is there to be told");
+        let why = Linked::at(&own, &own).err().unwrap();
+        assert!(why.contains("is outside") && !why.contains("hidden"), "{why}");
+    }
+
     /// Of a pick, a revert or a merge under way, what git takes away by the lock
     /// is taken away, in the worktree's own Git folder as it was held open: not
     /// what it leaves, nor the repository's own.
@@ -6089,7 +6134,7 @@ mod tests {
     /// Runs git as a person would in `dir`, its output trimmed.
     fn sh(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
-            .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")

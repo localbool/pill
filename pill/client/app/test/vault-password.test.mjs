@@ -123,6 +123,24 @@ test("nothing answers what the Vault password answers in passing: no tick, no sw
   }
 });
 
+test("whoever says whether a Vault password is on can take it back, once, in any order: read at once each time", () => {
+  const under = L.vaultLockedBy(() => false);
+  const says = () => true;
+  const one = L.vaultLockedBy(says);
+  const two = L.vaultLockedBy(says);
+  assert.equal(L.vaultLockOn(), true);
+  one();
+  one();
+  assert.equal(L.vaultLockOn(), true, "the same words said twice are two sayings");
+  two();
+  assert.equal(L.vaultLockOn(), false);
+  const last = L.vaultLockedBy(says);
+  under();
+  assert.equal(L.vaultLockOn(), true);
+  last();
+  assert.equal(L.vaultLockOn(), false);
+});
+
 test("with no Vault password on, a purchase on a vault card is answered as it always was", () => {
   const a = ask(part(SPEND));
   assert.equal(L.isLockedSpendPart(a.parts[0]), false);
@@ -640,6 +658,103 @@ test("an ask's part is answered in one command: the password, the recovery key, 
   ]);
   g.answer = () => ({ ok: false, reason: "that is not the Vault password" });
   assert.deepEqual(await V.unlockForAsk("ask_1", "p1", { password: "x" }, {}), { ok: false, why: "Wrong password", wrong: true, changed: false });
+});
+
+// ---- A second model beside the app's (the Menu Bar's) ----
+
+/** `vaultLock.ts` with Solid's client build, whose effects run, and models that say the lock from one workspace row. */
+const models = async (enabled) => {
+  const solidUrl = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+  const { createRoot, createSignal, flush, onCleanup } = await import(solidUrl);
+  const [M] = await loadMany(["settings/vaultLock"], {
+    "solid-js": `import { createEffect, createSignal, untrack } from ${JSON.stringify(solidUrl)};`,
+    "../sync": SYNC,
+    "../features": "const hasFeature = () => true;",
+  });
+  const rowOf = (is) => ({ vault_lock: { enabled: is } });
+  const [row, setRow] = createSignal(rowOf(enabled));
+  const seen = { closed: 0 };
+  M.onVaultShut(() => seen.closed++);
+  const mount = () => {
+    const dispose = createRoot((end) => (onCleanup(M.vaultLockFrom(row)), end));
+    flush();
+    return () => (dispose(), flush());
+  };
+  const locked = (is) => (setRow(rowOf(is)), flush());
+  const shut = () => (flush(), M.vaultShut());
+  /** How often what was read was let go, since last asked. */
+  const closings = () => seen.closed - (seen.closed = 0);
+  return { M, mount, locked, shut, closings };
+};
+
+test("the Menu Bar turned on while an unlock is on its way: the vault opens all the same", async () => {
+  const { M, mount, shut, closings } = await models(true);
+  const app = mount();
+  assert.equal(shut(), true);
+  assert.equal(closings(), 1, "the app's own model, with the lock on already: what was read before it goes");
+  let answer;
+  const wait = new Promise((r) => (answer = r));
+  g.answer = (name) => (name === "vault.settings_unlock" ? wait : { ok: true });
+  const going = M.unlockVault({ password: "correct horse" });
+  const pulse = mount();
+  assert.equal(closings(), 0, "no lock was turned on: nothing is let go");
+  answer({ ok: true, output: { settings_token: "vsu_a" } });
+  assert.deepEqual(await going, { ok: true });
+  assert.equal(shut(), false);
+  assert.deepEqual(g.sent.map(([name]) => name), ["vault.settings_unlock"], "its token is not given back");
+  // Turned off, and on again, with the vault open.
+  pulse();
+  const again = mount();
+  assert.equal(shut(), false);
+  assert.equal(closings(), 0);
+  M.lockVault();
+  again();
+  app();
+});
+
+test("the Menu Bar turned on while a read says the vault is locked and the row does not yet: it stays shut", async () => {
+  const { M, mount, locked, shut, closings } = await models(false);
+  const app = mount();
+  assert.equal(shut(), false);
+  g.list = () => ({ vault_locked: true });
+  assert.deepEqual(await M.vaultRead(), { shut: true, answer: null });
+  assert.equal(shut(), true);
+  const pulse = mount();
+  assert.equal(shut(), true, "no moment with it drawn open");
+  pulse();
+  assert.equal(shut(), true);
+  assert.equal(closings(), 0);
+  // The row's own word, once it changes, is what counts.
+  locked(true);
+  assert.equal(shut(), true);
+  locked(false);
+  assert.equal(shut(), false);
+  app();
+});
+
+test("the lock turned on or off is followed with one model or two, and by the one left", async () => {
+  const { M, mount, locked, shut, closings } = await models(false);
+  const app = mount();
+  const follows = async (name) => {
+    closings();
+    locked(true);
+    assert.equal(shut(), true, name);
+    assert.ok(closings() > 0, `${name}: what was read before it was on goes`);
+    g.answer = (n) => (n === "vault.settings_unlock" ? { ok: true, output: { settings_token: "vsu_a" } } : { ok: true });
+    assert.deepEqual(await M.unlockVault({ password: "correct horse" }), { ok: true });
+    assert.equal(shut(), false, name);
+    locked(false);
+    assert.equal(shut(), false, name);
+    assert.equal(closings(), 0, `${name}: turned off, what was read stands`);
+    await M.vaultRead();
+    assert.deepEqual(g.reads.at(-1), ["secrets.list", {}], `${name}: the unlock is let go`);
+  };
+  await follows("one model");
+  const pulse = mount();
+  await follows("two models");
+  pulse();
+  await follows("the one left");
+  app();
 });
 
 // ---- The source ----

@@ -103,11 +103,9 @@ import { WikiFindBar, WikiFindOpen, useWikiFind } from "./WikiFindBar";
 import { wikiPinOf, wikiPinState } from "../views/model";
 import { toggleWikiPin } from "../views/pins";
 import { lessMotion } from "../appearance/motion";
+import { useWikiPages } from "./pages";
 
-/** A project's pages, archived ones too, kept current. */
-export function useWikiPages(project: () => string | null) {
-  return useRows("wiki_page", () => (project() ? { kind: "wiki_page", where: { project: project()! } } : null));
-}
+export { useWikiPages };
 
 /** Who wrote a version, by name: never their id. */
 function Who(props: { actor: unknown }): JSX.Element {

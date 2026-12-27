@@ -49,6 +49,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 // layout-lint do; some older tests still write 600 themselves).
 export const PHONE_MAX = 600;
 
+/**
+ * The app is up in the page: its debug hooks, its first screen, and every later screen's module with the hooks of its own
+ * (`__pill.whole`, main.tsx), which come after the first screen is drawn. An older build says nothing of the last.
+ */
+export const APP_UP = "typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.col')";
+
 /** The hub's own CLI, as demo/run.mjs runs it (pill/target/release). */
 const HUB_BIN = resolve(here, "../../../target/release/pill-hub");
 /** How long one call of the hub's CLI may take (`hubCall`): two of them stay well under a test's own timeout. */
@@ -502,6 +508,8 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
   const dialogs = [];
   // Once `watchFrames()`: every frame in a process of its own, and worker, the page starts is attached, its requests
   // watched too, then let run.
+  /** What a test hears of the browser's own events (`app.on`), by the event's name. */
+  const heard = new Map();
   let watchFrames = false;
   // What the lines of what is watched carried, while it is watched: `{ sent, binary, data }` (`data` in base64 when `binary`).
   const wsFrames = [];
@@ -648,6 +656,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     };
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
+      if (m.method) heard.get(m.method)?.(m.params);
       if (m.method === "Runtime.consoleAPICalled") said.push({ level: m.params.type, text: (m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" ") });
       else if (m.method === "Log.entryAdded") said.push({ level: m.params.entry.level, text: `[${m.params.entry.source}] ${m.params.entry.text}` });
       else if (m.method === "Runtime.exceptionThrown") said.push({ level: "error", text: m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception" });
@@ -693,7 +702,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       await send("Log.enable", {}, sessionId);
     }
     await send("Page.navigate", { url: `http://127.0.0.1:${port}/` }, sessionId);
-    await until(gate || pages ? "!!document.querySelector('.gate')" : "typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000).catch((e) => {
+    await until(gate || pages ? "!!document.querySelector('.gate')" : APP_UP, 30_000).catch((e) => {
       // Heard from the start (`listen`): what the page said as it failed to start is the reason.
       if (!listen) throw e;
       const errors = said.filter((s) => s.level === "error").slice(0, 10).map((s) => s.text.slice(0, 600));
@@ -748,8 +757,10 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       }
       await send("Page.navigate", { url: href || "about:blank" }, sessionId);
       await send("Target.closeTarget", { targetId: was }).catch(() => {});
-      await until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
+      await until(APP_UP, 30_000);
     },
+    /** Hears one of the browser's events (`Fetch.requestPaused`, say, once its domain is on); one listener an event. */
+    on: (method, fn) => void heard.set(method, fn),
     /** Sends to the browser itself, or to another session (an out-of-process frame's). */
     cdp: send,
     /** The file pickers opened while intercepted (`Page.setInterceptFileChooserDialog`): `{ frameId, mode, backendNodeId }`. */

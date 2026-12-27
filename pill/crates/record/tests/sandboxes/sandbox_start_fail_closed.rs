@@ -560,7 +560,7 @@ fn a_contacts_isolated_conversation_fails_closed_on_a_cyclic_or_truncated_lineag
 fn turn_started_on(lab: &mut Lab, thread: &ThreadId, node: Option<NodeId>) {
     let turn = lab.row(thread).turn.expect("a turn, running");
     lab.w
-        .hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }))
+        .hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false }))
         .unwrap();
 }
 
@@ -775,7 +775,7 @@ fn a_node() -> NodeId {
 fn placing_refused(lab: &mut Lab, thread: &ThreadId, node: Option<NodeId>, what: &str) -> String {
     let before = lab.row(thread);
     let turn = before.turn.clone().expect("a turn, running");
-    let refused = lab.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
+    let refused = lab.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false }));
     let Err(Rejected::Invalid { reason }) = refused else { panic!("{what}: refused as invalid, but gave {refused:?}") };
     assert!(reason.starts_with(pill_record::TURN_PLACEMENT_REFUSED), "{what}: says it may not run there: {reason}");
     let after = lab.row(thread);
@@ -922,7 +922,7 @@ fn a_seal_waits_for_a_turn_not_placed_though_its_thread_works_in_a_sandbox() {
 /// `id`, on `node` (none: its sandbox) at `place`.
 fn started_as(lab: &mut Lab, id: &str, thread: &ThreadId, node: Option<NodeId>, place: Option<PlaceId>) -> Result<Applied, Rejected> {
     let turn = lab.row(thread).turn.expect("a turn, running");
-    let start = Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false });
+    let start = Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false });
     lab.w.store.apply(&Envelope::new(id, Actor::Hub, start), lab.w.now)
 }
 
@@ -939,7 +939,7 @@ fn a_place_that_does_not_reach_the_work_is_refused_at_turn_started() {
     let sealed = lab.thread(Some(&client_a), "Sealed work");
     starts(&mut lab, &sealed, "wholly in Client A");
     let turn = lab.row(&sealed).turn.expect("running");
-    let start = Command::HubTurnStarted(TurnStart { thread: sealed.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: Some(desk.clone()), message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false });
+    let start = Command::HubTurnStarted(TurnStart { thread: sealed.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: Some(desk.clone()), message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false });
     let refused = lab.w.hub(start);
     let Err(Rejected::Invalid { reason }) = refused else { panic!("a place out of reach is refused: {refused:?}") };
     assert!(reason.starts_with(pill_record::TURN_PLACEMENT_REFUSED) && reason.contains("Desk does not reach its work"), "{reason}");

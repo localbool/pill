@@ -373,7 +373,7 @@ function distState() {
   const index = join(APP, "dist", "index.html");
   if (!existsSync(index)) return { fresh: false, why: "client/app/dist has no index.html" };
   const built = statSync(index).mtimeMs;
-  const inputs = [join(APP, "src"), join(APP, "public"), join(APP, "index.html"), join(APP, "vite.config.ts"), join(APP, "vite.config.mjs"), join(APP, "../sync/src")];
+  const inputs = [join(APP, "src"), join(APP, "public"), join(APP, "index.html"), join(APP, "vite.config.ts"), join(APP, "chunks.ts"), join(APP, "vite.config.mjs"), join(APP, "../sync/src")];
   const src = Math.max(...inputs.map((p) => (!existsSync(p) ? 0 : statSync(p).isDirectory() ? newest(p) : statSync(p).mtimeMs)));
   return src > built ? { fresh: false, why: `client/app/dist (built ${new Date(built).toISOString()}) is older than its sources (changed ${new Date(src).toISOString()})` } : { fresh: true };
 }
@@ -810,6 +810,12 @@ const AUDIT_EXPR = `(() => {
           return !!h && !(h === outer || outer.contains(h));
         };
         if (inlaid(aEl, bEl) || inlaid(bEl, aEl)) continue;
+        // A link wrapped in running text is drawn as a box a line, never as the one box round them all, which takes in
+        // the words and the links beside its ends: it meets another only where a line of it does.
+        const lines = (el) => (getComputedStyle(el).display === 'inline' ? [...el.getClientRects()] : [el.getBoundingClientRect()]);
+        const aLines = lines(aEl);
+        const bLines = lines(bEl);
+        if ((aLines.length > 1 || bLines.length > 1) && !aLines.some((p) => bLines.some((q) => Math.min(p.right, q.right) - Math.max(p.left, q.left) > 4 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 4))) continue;
         // What can be seen of each: a row scrolled under a scroller's edge does not meet the header above it.
         const a = cut(aEl, aEl.getBoundingClientRect());
         const b = cut(bEl, bEl.getBoundingClientRect());
@@ -1643,6 +1649,7 @@ export async function auditView(app, name, vpLabel, findings, shotName, want, { 
   }
   // The copy floor, on whatever is drawn: no mid-dot, no Held by, no Ink or Paper for a theme, no Program
   // for a harness, no Default badge. System's "Default model" line (owner, 30 Nov) is the one Default that stays.
+  // A licence's own text is its writer's (the GPL's "the Program"), given to the letter.
   for (const bad of await app.run(COPY_FLOOR)) findings.push({ view: `${name} [${vpLabel}]`, rule: "copy-floor", detail: bad });
   // The locked glossary (UUX, held against UUX_DEBT): no retired name drawn anywhere on the view.
   for (const g of await app.run(GLOSSARY_FLOOR)) findings.push({ view: `${name} [${vpLabel}]`, ...g, uux });
@@ -1716,7 +1723,7 @@ const COPY_FLOOR = String.raw`(() => {
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let t = walk.nextNode(); t; t = walk.nextNode()) {
     const el = t.parentElement;
-    if (!el || el.closest('svg, script, style, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea')) continue;
+    if (!el || el.closest('svg, script, style, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea, .lic-text, .lic-quote')) continue;
     const s = el.closest('${DOTTED_FACTS}') ? t.textContent.replace(/(?<=\S) \u00b7 (?=[^\s\u00b7])/g, ' ') : t.textContent;
     // Appearance (the owner's scope, ask_01MAPVMH1QFZPNV7KHCJPX104B): Default is a choice's own name there (Density, Reading
     // width, the accent), and the list of areas says its mode and theme as one value (Dark, a mid-dot, Nord).
@@ -2050,7 +2057,7 @@ export const UUX_EXPR = String.raw`(() => {
 
 // The locked glossary (UUX_RULES' uux-glossary), on every word drawn, a dialog's or sheet's outside the app's frame
 // included: none of the retired names. The longer phrase is matched first and taken out, so one label is said once.
-// Code, logs and messages aside (as COPY_FLOOR), any case: Node.js, node_modules, node:fs, pill-node and .node are
+// Code, logs, messages and a licence's own text aside (as COPY_FLOOR), any case: Node.js, node_modules, node:fs, pill-node and .node are
 // not the retired Node; "Node: <machine>", "nodes" and "Add nodes" are.
 export const GLOSSARY_FLOOR = String.raw`(() => {
   const out = [];
@@ -2084,7 +2091,7 @@ export const GLOSSARY_FLOOR = String.raw`(() => {
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t = walk.nextNode(); t; t = walk.nextNode()) {
     const el = t.parentElement;
-    if (!el || el.closest('svg, script, style, option, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea, [inert]') || hiddenUp(el) || !rendered(el)) continue;
+    if (!el || el.closest('svg, script, style, option, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea, .lic-text, .lic-quote, [inert]') || hiddenUp(el) || !rendered(el)) continue;
     let s = t.textContent;
     for (const [id, re, word] of TERMS) {
       re.lastIndex = 0;
@@ -2405,6 +2412,28 @@ async function notificationsPages(app, vp, findings, shot) {
   return n;
 }
 
+// General's Open Source Licenses: the list, a licence's text and the third-party notices (its tables and headings), each
+// audited, and left by Back.
+async function licensePages(app, vp, findings, shot) {
+  let n = 0;
+  for (const [path, title, drawn] of [
+    ["", "Open Source Licenses", ".lic-list .us-row"],
+    ["/license-gpl-3.0", "GNU General Public License 3.0", ".lic-doc .lic-text"],
+    ["/third_party_notices", "Third-party notices", ".lic-doc .lic-md:not(.plain) .pz-tw"],
+  ]) {
+    const view = `Settings > General > ${title}`;
+    if (!(await openSettings(app, `general/licenses${path}`, title)) || !(await app.until(`!!document.querySelector(${JSON.stringify(`.us-page ${drawn}`)})`, 10_000).then(() => true, () => false))) {
+      findings.push({ view: `${view} [${vp} ${MODE}]`, rule: "missing-view", detail: "the page did not draw" });
+      continue;
+    }
+    await sleep(250);
+    n++;
+    await auditView(app, view, vp, findings, shot && `${shot}${path.replace("/", "-")}`, AT.settings(title, "general/licenses"));
+  }
+  await openSettings(app, "general", "General");
+  return n;
+}
+
 // Appearance's theme builder, on a theme with a color that does not read (so the row's Fix, Fix all and Fix and save are
 // drawn), audited, its draft let go of and left by Back.
 async function themeBuilder(app, vp, findings, shot) {
@@ -2482,6 +2511,8 @@ async function systemParts(app, vp, findings, shot) {
     await sleep(250);
     n++;
     await auditView(app, view, vp, findings, shot && `${shot}-${i}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, AT.settings(name, AREA_IDS[name] ?? ""));
+    // Open Source Licenses and its texts, at this width.
+    if (name === "General") n += await licensePages(app, vp, findings, shot && `${shot}-${i}-licenses`);
     // The theme builder, at this width.
     if (name === "Appearance") n += await themeBuilder(app, vp, findings, shot && `${shot}-${i}-builder`);
     // Notifications' device and project pages, at this width.

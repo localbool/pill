@@ -378,6 +378,29 @@ async fn keep_in_app_only_takes_a_live_link_down_from_the_answer_itself() {
     assert!(is_public(&s, &other));
 }
 
+/// A link the hub could not take down as the answer came is tried again on
+/// its own: it never stays public till the hub's next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_not_taken_down_at_first_is_taken_down_again() {
+    let s = start("cards-keep-in-app-again").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    blanket(&s, &atlas).await;
+    let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22" }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    let ask = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+    let cards = rusqlite::Connection::open(s.hub.config.data.join("cards").join("cards.db")).unwrap();
+    cards.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // Every write of a card is refused, as a disk that fails would.
+    cards.execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON card BEGIN SELECT RAISE(ABORT, 'refused by the test'); END").unwrap();
+    answer(&s, &ask, "in_app_only").await;
+    heard().await;
+    assert!(is_public(&s, &card), "the first try failed");
+    cards.execute_batch("DROP TRIGGER refused").unwrap();
+    wait("the link, down at a later try", SOON, || (!is_public(&s, &card)).then_some(()));
+    assert!(spent(&s, &ask).await);
+}
+
 /// P2-1: what else was asked about a card goes with the answer that kept it
 /// in Pill: a yes not used yet opens nothing any more, and an ask that waits
 /// is withdrawn, its thread told when the answer was another's.
@@ -2250,14 +2273,14 @@ async fn his_word_opens_a_public_card(case: &str) {
             assert!(row(home.clone()).await.directed_by.is_none(), "the premise: it let go");
         }
         "routine" => {
-            // A run steers through the thread it opened, which asks a peer.
+            // A run steers through the thread it opened.
             let does = json!({ "kind": "turn", "text": "Post the summary", "to": { "kind": "same_thread" } });
             let made = apply(&s.hub, member.clone(), "routine.create", json!({ "scope": { "kind": "project", "project": atlas }, "name": "Morning post", "when": { "kind": "manual" }, "does": does })).await;
             let routine: RoutineId = created(&made).parse().unwrap();
             apply(&s.hub, member.clone(), "routine.run_now", json!({ "routine": routine })).await;
             let threads = s.hub.record.read(move |store| store.all::<Thread>()).await.unwrap();
             let its = threads.into_iter().find(|t| matches!(&t.origin, ThreadOrigin::Routine { routine: of, .. } if *of == routine)).expect("the thread its run opened").id;
-            apply(&s.hub, Actor::Thread { thread: its }, "thread.ask_peer", json!({ "thread": home, "text": "Can you share the summary too?" })).await;
+            apply(&s.hub, Actor::Thread { thread: its }, "thread.steer", json!({ "thread": home, "text": "Share the summary too." })).await;
             assert_eq!(row(home.clone()).await.turn_routine, Some(routine), "the premise: steered by its run");
         }
         "peer" => {

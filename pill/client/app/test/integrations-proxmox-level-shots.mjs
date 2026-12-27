@@ -31,7 +31,7 @@ const levels = {};
 /** Each sheet: its level's words, the level it opens at, what each level pressed shows, and the note it says once. */
 const SHEETS = [
   {
-    id: "proxmox", title: "Proxmox VE", guide: "Signs in with an API token you create on your own Proxmox server.", page: true, label: "Give it these permissions", opens: "Admin", note: "Datacenter, Permissions, API Tokens, Add:",
+    id: "proxmox", title: "Proxmox VE", guide: "Signs in with an API token you create on your own Proxmox server.", link: "Proxmox API token guide", page: true, label: "Give it these permissions", opens: "Admin", note: "Datacenter, Permissions, API Tokens, Add:",
     levels: { Admin: ["Administrator role: full access"], "Read-only": ["Auditor role: view everything"], Standard: ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"] },
     // The page's link comes with the address: empty, the step says what to type first.
     empty: "Type the server address above first.", type: ["https://pve.example.lan:8006", "https://pve.example.lan:8006"],
@@ -82,7 +82,12 @@ async function shot(app, key) {
 
 /** One sheet, opened from its page, at each of its levels. What it shows is held to what SHEETS says. */
 async function pictures(app, sheet, tag) {
-  const { id, title, label, opens, levels: pressed, note, way, empty, type, guide, page } = sheet;
+  const { id, title, label, opens, levels: pressed, note, way, empty, type, guide, page, link = "" } = sheet;
+  // What the guide's own link says, whole: never cut short.
+  const linked = async (key) => {
+    const g = await app.run(`(() => { const s = (${SHEET} ?? document.querySelector('.us-page'))?.querySelector('.um-int-setup-guide-u > span'); return s ? [s.textContent, s.scrollWidth > s.clientWidth] : ['', false]; })()`);
+    if (J(g) !== J([link, false])) missed.push(`${key}: its guide links ${J(g)}, not ${J(link)} whole`);
+  };
   const holds = (key, level, roles) => {
     const s = levels[key];
     const said = note ? (s?.says ?? "").split(note).length - 1 : 1;
@@ -96,6 +101,7 @@ async function pictures(app, sheet, tag) {
     if (page) {
       const key = `${id}-page-${tag}`;
       await shot(app, key);
+      await linked(key);
       const says = await app.run(`document.querySelector('.us-page').innerText.replace(/\\s+/g, ' ')`);
       if (says.split(guide).length !== 2) missed.push(`${key}: its guide is not said once: ${says.slice(0, 400)}`);
       levels[key] = { page: true, says };
@@ -110,6 +116,7 @@ async function pictures(app, sheet, tag) {
     }
     await app.until(`!!${SHEET}?.querySelector('[data-k="can"]')`, 10_000);
     await shot(app, `${id}-open-${tag}`);
+    await linked(`${id}-open-${tag}`);
     holds(`${id}-open-${tag}`, opens, pressed[opens] ?? []);
     if (empty && !levels[`${id}-open-${tag}`].says.includes(empty)) missed.push(`${id}-open-${tag}: does not say ${J(empty)}`);
     if (type) {

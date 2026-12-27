@@ -780,6 +780,20 @@ html[data-u-at="phone"] .um-int-session > .u-ib {
   gap: 16px;
   min-width: 0;
 }
+/* The connected accounts a way is set up from: rows the sheet's whole width, under their label. */
+.um-int-f.um-int-from {
+  justify-items: stretch;
+}
+/* A phone draws a list as a panel, 16 in (settings-surfaces.css). On a sheet that panel is the sheet's own colour, so only
+   the inset shows: here the rows, and the list of ways in, stand on the sheet's edges, as its title and the fields do. */
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.um-int-from .us-rows, .um-int-setup-held > .us-rows) {
+  padding: 0;
+  background: none;
+}
+/* The form under them is the other way to do it, not what comes next: set further off than its own fields are. */
+.um-int-from:not(:last-child) {
+  margin-block-end: 8px;
+}
 /* A one-click way's consent (Flighty from its Mac app): where it reads, where it is kept and what it may do, as facts.
    The keys are one short word each, so their column is narrow and the values keep the width, a phone's too. */
 .um-int-import .u-facts {
@@ -1067,15 +1081,24 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
 }
 .um-int-wait {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   margin: 0;
   color: var(--u-text);
   font: var(--u-t-ui);
 }
+/* Its mark is on the first line, as a note's is: over two lines the two marks stand in one column, each by its words. */
+.um-int-wait > :is(.u-spin, .u-ic) {
+  flex: none;
+  margin-top: 2px;
+}
 .um-int-wait > span:last-child {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* What it waits on, and what to know while it does: a line or two, broken evenly, so neither ends on one word alone. */
+.um-int-setup :is(.um-int-wait > span:last-child, .u-note > span) {
+  text-wrap: balance;
 }
 /* Steps the member takes somewhere else, numbered. */
 .um-int-steps {
@@ -1257,6 +1280,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   margin: 0;
   color: var(--u-text);
   font: var(--u-t-name);
+  text-wrap: balance;
 }
 .um-int-intro-act {
   grid-column: 3;
@@ -1328,6 +1352,11 @@ html[data-u-at="phone"] .um-int-intro-act > .u-btn.u-btn.um-int-connect {
   justify-items: start;
   gap: 6px;
   min-width: 0;
+}
+/* Where to look on it is a line or two that name the page's own headings: broken evenly, where `pretty` alone would end a
+   line inside a name ("App-", "Specific Passwords"). */
+.um-int-where > .um-int-say {
+  text-wrap: balance;
 }
 /* What a step gives sits under its page, at the sheet's own distance between fields. */
 .um-int-steps > li > div > .um-int-group {

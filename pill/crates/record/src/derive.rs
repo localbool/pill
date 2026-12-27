@@ -645,26 +645,11 @@ pub(crate) fn standing_for(
     thing: Option<&ThingId>,
     now: Millis,
 ) -> R<Vec<Covered>> {
-    let Some(thread) = ctx::get::<Thread>(conn, thread.as_str())? else {
-        return Ok(Vec::new());
-    };
-    // A project-less helper reads as the project it works for
-    // ([`thread_rule_scope`]), so a sealed project's standing approval
-    // covers its helpers. A thread across the wall is covered by none, the
-    // workspace's included.
-    let project = match thread_rule_scope(conn, &thread)? {
-        ThreadRuleScope::Straddles => return Ok(Vec::new()),
-        ThreadRuleScope::Project(project) => Some(project),
-        ThreadRuleScope::Workspace => None,
-    };
     let mut covered = Vec::new();
-    for rule in ctx::list::<Rule>(conn, "state = 'active'", &[])? {
+    for rule in standing_in_scope(conn, thread, gate)? {
         let Some(standing) = rule.standing() else {
             continue;
         };
-        if standing.gate != gate || !rule_in_scope(&rule, thread.role.as_ref(), project.as_ref()) {
-            continue;
-        }
         if let Covers::Yes { inside_gap, .. } = standing_covers(conn, &rule, standing, thing, now)?
         {
             covered.push(Covered { rule, inside_gap });
@@ -677,6 +662,26 @@ pub(crate) fn standing_for(
             .then_with(|| a.rule.id.cmp(&b.rule.id))
     });
     Ok(covered)
+}
+
+/// The active standing rules a thread's action under this gate is read by
+/// ([`standing_for`]), whether or not their limits let one more run now.
+pub(crate) fn standing_in_scope(conn: &Connection, thread: &ThreadId, gate: &str) -> R<Vec<Rule>> {
+    let Some(thread) = ctx::get::<Thread>(conn, thread.as_str())? else {
+        return Ok(Vec::new());
+    };
+    // A project-less helper reads as the project it works for
+    // ([`thread_rule_scope`]), so a sealed project's standing approval
+    // covers its helpers. A thread across the wall is covered by none, the
+    // workspace's included.
+    let project = match thread_rule_scope(conn, &thread)? {
+        ThreadRuleScope::Straddles => return Ok(Vec::new()),
+        ThreadRuleScope::Project(project) => Some(project),
+        ThreadRuleScope::Workspace => None,
+    };
+    let mut rules = ctx::list::<Rule>(conn, "state = 'active'", &[])?;
+    rules.retain(|rule| rule.standing().is_some_and(|standing| standing.gate == gate) && rule_in_scope(rule, thread.role.as_ref(), project.as_ref()));
+    Ok(rules)
 }
 
 // ------------------------------------------------------------------- behind
@@ -903,6 +908,13 @@ pub(crate) fn would_ring_seen(ctx: &ctx::Ctx, sight: &Sight, item: &ItemId, on: 
 
 // ------------------------------------------------------------------- counts
 
+/// An outcome (`?1`) and its parts at any depth, as `sub`. What is read of
+/// the items under it is written `FROM sub CROSS JOIN r_item i ON i.outcome =
+/// sub.id`: `CROSS JOIN` keeps `sub` the outer loop, so each outcome's items
+/// are found by the index on `outcome`. As a plain `JOIN`, with no
+/// statistics (as every live record is), SQLite reads every item of the
+/// workspace instead and looks each one's outcome up in `sub`, once a read:
+/// what a digest asking this of every open outcome took seconds over.
 const SUBTREE: &str = "WITH RECURSIVE sub(id) AS (\
     SELECT ?1 UNION ALL \
     SELECT o.id FROM r_outcome o JOIN sub ON o.parent = sub.id WHERE o.gone = 0)";
@@ -910,7 +922,7 @@ const SUBTREE: &str = "WITH RECURSIVE sub(id) AS (\
 /// Whether anything is still owed under an outcome, at any depth.
 pub(crate) fn owed_under(conn: &Connection, outcome: &OutcomeId) -> R<bool> {
     let sql = format!(
-        "{SUBTREE} SELECT EXISTS(SELECT 1 FROM r_item i JOIN sub ON i.outcome = sub.id \
+        "{SUBTREE} SELECT EXISTS(SELECT 1 FROM sub CROSS JOIN r_item i ON i.outcome = sub.id \
          WHERE i.gone = 0 AND i.state IN ('open', 'later'))"
     );
     let found: i64 = conn
@@ -921,10 +933,28 @@ pub(crate) fn owed_under(conn: &Connection, outcome: &OutcomeId) -> R<bool> {
 
 /// The items under an outcome, at any depth, in one state, by id.
 pub(crate) fn items_under(conn: &Connection, outcome: &OutcomeId, state: ItemState) -> R<Vec<String>> {
-    let sql = format!("{SUBTREE} SELECT i.id FROM r_item i JOIN sub ON i.outcome = sub.id WHERE i.gone = 0 AND i.state = ?2 ORDER BY i.id");
+    let sql = format!("{SUBTREE} SELECT i.id FROM sub CROSS JOIN r_item i ON i.outcome = sub.id WHERE i.gone = 0 AND i.state = ?2 ORDER BY i.id");
     let mut stmt = conn.prepare_cached(&sql)?;
     let ids = stmt.query_map([outcome.as_str(), state.as_str()], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(ids)
+}
+
+/// Where an item is, by its columns alone: its project, and the thread that
+/// owes it.
+pub(crate) struct Place {
+    pub(crate) project: Option<String>,
+    pub(crate) thread: Option<String>,
+}
+
+/// The items under an outcome, at any depth, in one state, each with where
+/// it is, in no order: read by their columns, no row's body decoded.
+pub(crate) fn item_places_under(conn: &Connection, outcome: &OutcomeId, state: ItemState) -> R<Vec<(String, Place)>> {
+    let sql = format!("{SUBTREE} SELECT i.id, i.project, i.thread FROM sub CROSS JOIN r_item i ON i.outcome = sub.id WHERE i.gone = 0 AND i.state = ?2");
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let items = stmt
+        .query_map([outcome.as_str(), state.as_str()], |row| Ok((row.get(0)?, Place { project: row.get(1)?, thread: row.get(2)? })))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(items)
 }
 
 /// The items under an outcome, at any depth, that are settled: how many
@@ -934,7 +964,7 @@ pub(crate) fn settled_under(conn: &Connection, outcome: &OutcomeId) -> R<(usize,
     let sql = format!(
         "{SUBTREE} SELECT IFNULL(SUM(i.state = 'closed'), 0), IFNULL(SUM(i.state = 'dropped'), 0), \
          MAX(CASE WHEN i.state IN ('closed', 'dropped') THEN i.rev END) \
-         FROM r_item i JOIN sub ON i.outcome = sub.id WHERE i.gone = 0"
+         FROM sub CROSS JOIN r_item i ON i.outcome = sub.id WHERE i.gone = 0"
     );
     let (closed, dropped, newest): (i64, i64, Option<i64>) = conn
         .prepare_cached(&sql)?
@@ -950,7 +980,7 @@ pub(crate) fn settled_under(conn: &Connection, outcome: &OutcomeId) -> R<(usize,
 pub(crate) fn settled_owed_under(conn: &Connection, outcome: &OutcomeId) -> R<Vec<String>> {
     column(
         conn,
-        &format!("{SUBTREE} SELECT i.id FROM r_item i JOIN sub ON i.outcome = sub.id WHERE i.gone = 0 AND i.state IN ('closed', 'dropped') AND i.thread IS NOT NULL"),
+        &format!("{SUBTREE} SELECT i.id FROM sub CROSS JOIN r_item i ON i.outcome = sub.id WHERE i.gone = 0 AND i.state IN ('closed', 'dropped') AND i.thread IS NOT NULL"),
         outcome.as_str(),
     )
 }
@@ -984,7 +1014,7 @@ pub(crate) fn outcome_counts(conn: &Connection, outcome: &OutcomeId, now: Millis
     let sql = format!(
         "{SUBTREE} SELECT i.id, i.outcome, i.state, i.holder_kind, i.lease_until, i.waits_open, \
          i.stuck_at, i.wake_due, i.round, i.failed_looks, i.said_stuck \
-         FROM r_item i JOIN sub ON i.outcome = sub.id WHERE i.gone = 0"
+         FROM sub CROSS JOIN r_item i ON i.outcome = sub.id WHERE i.gone = 0"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query([outcome.as_str()])?;

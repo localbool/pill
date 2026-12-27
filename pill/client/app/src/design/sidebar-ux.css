@@ -722,6 +722,11 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    draws it (its dock does). */
 .bd .app.r27>.rail .hmi>.rail-n{position:absolute;top:0;inset-inline-end:-4px;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--text);color:var(--ground);box-shadow:0 0 0 2px var(--ground);font:600 10px/16px var(--u-sans,var(--sans));font-variant-numeric:tabular-nums;letter-spacing:0;text-align:center;white-space:nowrap;pointer-events:none}
 .bd .app.r27.phn>.rail .hmi>.rail-n{display:none}
+/* A phone: Files is a row of Home's column in the drawer, not a stop on the rail that runs sideways along its top. Here,
+   with the rail, not with Files' own sheet, which comes after the first screen: the button stood there until it did. */
+.app.phn .rail .fxr{display:none}
+/* The Roles row while a role is starved: the layers mark in ink, beside the turns waiting. */
+:is(.col,.srl) li>.row>.mk.lyr{color:var(--text)}
 .bd .rail-tip{position:fixed;inset:auto;z-index:20;width:auto;height:auto;margin:0;padding:6px 10px;border:0;border-radius:12px;overflow:visible;background:var(--control);color:var(--text);font:var(--t-ui);white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
 .bd .rail-tip:not([data-open]){display:none}
 .bd .app.r27:is(.phn,.sb-off)>.rail-tip{display:none}

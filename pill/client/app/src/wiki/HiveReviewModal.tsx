@@ -17,7 +17,7 @@ import { send, status, useRow } from "../sync";
 import { Ic, str } from "../ui";
 import { Help } from "../settings/Form";
 import { WORDS, onUnlessOff, takes } from "../settings/projectPage";
-import { useSettings } from "../settings/Settings";
+import { useSettings } from "../settings/state";
 import { CADENCES, START_WORDS, cadenceOf, scheduleTitle, startOutcome, startToast } from "./words";
 import type { StartSaid } from "./words";
 

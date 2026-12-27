@@ -1,0 +1,18 @@
+// The sheets nothing on the first screen is drawn by: every rule in them asks for a class only a later screen draws
+// (`boot-budget.test.mjs` reads both and says so). They stand among main.tsx's, in the places `chunks.ts` (`CASCADE`)
+// gives them, and come once, with the first part of the app that comes after its first screen (`kit/later.tsx`), so no
+// later screen is ever drawn without them. What is drawn with no app round it asks for them itself (main.tsx).
+
+import "./places2.css";
+import "./oauth-capture.css";
+import "./asks-fixes.css";
+import "./asks-pages.css";
+import "./asks-blocks.css";
+import "./roles.css";
+import "./roles-ux.css";
+import "./stepper.css";
+import "./vault.css";
+import "./vault-password.css";
+import "./card-share.css";
+import "./integrations.css";
+import "./cards.css";

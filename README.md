@@ -19,7 +19,8 @@
   <a href="#scripts--servers"><strong>Scripts &amp; Servers</strong></a> &nbsp;·&nbsp;
   <a href="#build-from-source"><strong>Build from Source</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/pill-tech/pill/releases/latest"><strong>Releases</strong></a> &nbsp;·&nbsp;
-  <a href="https://pill.dev"><strong>pill.dev</strong></a>
+  <a href="https://pill.dev"><strong>pill.dev</strong></a> &nbsp;·&nbsp;
+  <a href="https://pill.dev/discord"><strong>Discord</strong></a>
 </p>
 
 <p align="center">
@@ -31,6 +32,7 @@
   <a href="#how-it-is-built">How it is built</a> &nbsp;|&nbsp;
   <a href="#security-and-privacy">Security</a> &nbsp;|&nbsp;
   <a href="#run-it-yourself">Run it yourself</a> &nbsp;|&nbsp;
+  <a href="#community">Community</a> &nbsp;|&nbsp;
   <a href="#license">License</a>
 </p>
 
@@ -632,6 +634,17 @@ Before any device is paired, `pill-hub cmd workspace.move_hub '{"dest":{"kind":"
 starts the move too.
 
 ---
+
+## Community
+
+Join the [Pill Discord](https://pill.dev/discord) for setup help, multi-agent workflows, plugins and
+integrations, or to share what you are building with Pill.
+
+- Setup questions and troubleshooting: `#support`
+- Plugins, CLIs, MCP servers and sandboxes: `#integrations`
+- Projects and workflows built with Pill: `#show-and-tell`
+- Reproducible bugs and feature requests: [GitHub Issues](https://github.com/pill-tech/pill/issues)
+- Security vulnerabilities: `security@pill.dev` (see [`SECURITY.md`](SECURITY.md))
 
 ## Contributing
 

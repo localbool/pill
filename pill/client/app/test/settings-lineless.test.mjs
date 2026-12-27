@@ -648,10 +648,12 @@ test("General opened again while the line is back from a drop, its catch-up in t
 
 test("General waits whole: its list asked again the moment a line opens, its defaults beside it, its flat bars until both are in", () => {
   const settings = source("settings/Settings.tsx");
+  // The record's list and its watch, a module of their own (the first screen reads it without the pages).
+  const state = source("settings/state.ts");
   const css = source("design/settings2.css");
   // A line that opens asks for a list still unread at once, never after the retry's timer (it was 500 ms idle).
-  assert.match(settings, /createRoot\(\(\) => \{\s*createEffect\(link, \(\) => ask\(\)\);/);
-  assert.match(settings, /clearTimeout\(again\);/);
+  assert.match(state, /createRoot\(\(\) => \{\s*createEffect\(link, \(\) => ask\(\)\);/);
+  assert.match(state, /clearTimeout\(again\);/);
   const page = settings.slice(settings.indexOf("function GeneralPage("), settings.indexOf("\n}\n", settings.indexOf("function GeneralPage(")));
   assert.match(page, /createEffect\(link, \(\) => void \(untrack\(defaultsSettled\) \|\| readDefaults\(\)\)\);/);
   assert.match(page, /setTimeout\(\(\) => setLate\(true\), GENERAL_WAIT_MS\);\s*onCleanup\(\(\) => clearTimeout\(waited\)\);/);
@@ -661,8 +663,8 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(source("settings/workspaceDefaults.ts"), /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
   // Resources' list and rows are waited on too, from a copy read whole and past a catch-up's first part once (never
   // `caughtUp`, which a slow copy holds back), unless it was emptied since to be sent again.
-  assert.match(settings, /new Set\(\["first", "history", "ready"\]\)/);
-  assert.match(settings, /coreIn = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return !!s\?\.whole && \(PAST_CORE\.has\(s\.sync\?\.phase\) \|\| \(!!was && !s\.resent\)\);/);
+  assert.match(state, /new Set\(\["first", "history", "ready"\]\)/);
+  assert.match(state, /coreRows = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return !!s\?\.whole && \(PAST_CORE\.has\(s\.sync\?\.phase\) \|\| \(!!was && !s\.resent\)\);/);
   // Resources' session watch (Settings search's) held from the page, so it is warm when the page is opened again.
   assert.match(page, /\n  resourceNames\(\);\n  const resourceKeys = useListLoaded/);
   assert.match(page, /const resourceKeys = useListLoaded\(\(\) => \(\{ kind: "resource", order: \[\{ field: "name" \}\] \}\)\);/);

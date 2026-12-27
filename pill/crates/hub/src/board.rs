@@ -1565,13 +1565,24 @@ fn not_on_board(seq: u64) -> String {
     Rejected::board(BoardReason::NotFound, format!("#{seq} is not on this board"), vec!["pill board read --all".into()]).to_string()
 }
 
+/// `latest_only` with `re` and neither `thread` nor `threads` is a read of
+/// the thread `re` names, by `thread` (Hill-Climb Wave 23D). That `re`; none,
+/// and `asked` as it was, for any other read.
+fn re_as_thread(asked: &mut BoardReadArgs) -> Option<u64> {
+    if !asked.latest_only || asked.thread.is_some() || !asked.threads.is_empty() {
+        return None;
+    }
+    asked.thread = asked.filter.re.take();
+    asked.thread
+}
+
 /// A read of `threads` is of those threads alone, and never waits; at
 /// most [`BOARD_READ_THREADS_MOST`] of them. `latest_only` is a read of one
 /// thread or of `threads`.
 fn check_threads_read(asked: &BoardReadArgs) -> Result<(), String> {
     if asked.threads.is_empty() {
         if asked.latest_only && asked.thread.is_none() {
-            return Err("`latest_only` reads one `thread`, or `threads`: name them".into());
+            return Err("`latest_only` reads one thread, by `thread` or `re` (its root), or several by `threads`: name them".into());
         }
         return Ok(());
     }
@@ -1999,7 +2010,8 @@ async fn answer_board_list_channels(record: &Record, actor: &Actor, name: &str, 
 
 /// `board.read`, for [`read_here`].
 async fn answer_board_read(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
-    let asked: BoardReadArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let mut asked: BoardReadArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let mut by_re = re_as_thread(&mut asked);
     if asked.wait.is_some_and(|w| w > 0) && asked.before.is_some() {
         return Err("`wait` waits for messages newer than `after`: leave out `before` to wait".into());
     }
@@ -2063,6 +2075,15 @@ async fn answer_board_read(record: &Record, actor: &Actor, name: &str, args: Val
         if let (Some(root), Some(seq)) = (&view.root, thread) {
             if !who.gate.allows(&root.path) {
                 return Err(not_on_board(seq));
+            }
+            // `re` names a thread by its root alone, where `thread` is any
+            // seq in it: a reply's is read as any read by `re` is, never as
+            // its root's. After the gate, so a thread the caller may not read
+            // is refused by any seq in it alike.
+            if by_re.take().is_some_and(|re| re != root.seq) {
+                who.scope(&scope)?;
+                (asked.filter.re, asked.thread, asked.latest_only) = (Some(seq), None, false);
+                continue;
             }
         }
         view.posts.retain(|p| who.gate.allows(&p.path));
@@ -3790,7 +3811,7 @@ mod tests {
         let hub = |store: &mut SqliteStore, n: &str, command: Command| store.apply(&Envelope::new(format!("h{n}"), Actor::Hub, command), now).unwrap();
         hub(&mut store, "1", Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = store.find::<Thread>(worker.as_str()).unwrap().unwrap().turn.unwrap();
-        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
+        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false }));
         assert_eq!(store.find::<Thread>(worker.as_str()).unwrap().unwrap().node, Some(mac));
         assert_eq!(listed(&store, as_thread(&worker)).unwrap(), "Rack");
 
@@ -4351,7 +4372,7 @@ mod tests {
         let hub = |store: &mut SqliteStore, n: &str, command: Command| store.apply(&Envelope::new(format!("h{n}"), Actor::Hub, command), now).unwrap();
         hub(&mut store, "1", Command::HubTurnWanted(TurnWanted { thread: owner.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = store.find::<Thread>(owner.as_str()).unwrap().unwrap().turn.unwrap();
-        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
+        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false }));
         assert_eq!(store.find::<Thread>(owner.as_str()).unwrap().unwrap().state, pill_proto::ThreadState::Running);
         let why = refusal(&store, as_thread(&hive), now).expect("the Hive is refused while its keeper works");
         assert!(why.contains(owner.as_str()) && why.contains("working now") && why.contains("thread_ask_peer"), "{why}");
@@ -4981,7 +5002,7 @@ mod tests {
         // Its thread at work: not its Hive's to destroy meanwhile.
         hub(&mut store, Command::HubTurnWanted(TurnWanted { thread: owner.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = store.find::<Thread>(owner.as_str()).unwrap().unwrap().turn.unwrap();
-        hub(&mut store, Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
+        hub(&mut store, Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false }));
         assert!(matches!(plain(&store, &as_thread(&web_hive), &labelled), Some(Refused::Why(why)) if why.contains(owner.as_str()) && why.contains("working now")));
         for actor in [&me, &as_thread(&owner)] {
             assert_eq!(plain(&store, actor, &labelled), None, "{actor:?}");
@@ -5782,6 +5803,25 @@ mod tests {
         }
         drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hill-Climb Wave 23D: `re` stands for `thread` only under
+    /// `latest_only` with no `thread` nor `threads`; any other read is as it
+    /// was asked.
+    #[test]
+    fn re_is_the_thread_of_a_latest_only_read_that_names_no_other() {
+        let asked = |args: Value| serde_json::from_value::<BoardReadArgs>(args).unwrap();
+        let mut one = asked(json!({ "re": 7, "latest_only": true, "text": "x", "after": 3 }));
+        assert_eq!(re_as_thread(&mut one), Some(7));
+        assert_eq!(one, asked(json!({ "thread": 7, "latest_only": true, "text": "x", "after": 3 })));
+        assert!(check_threads_read(&one).is_ok());
+        for args in [json!({ "re": 7 }), json!({ "re": 7, "latest_only": true, "thread": 8 }), json!({ "re": 7, "latest_only": true, "threads": [8] }), json!({ "latest_only": true }), json!({ "thread": 7, "latest_only": true })] {
+            let mut same = asked(args.clone());
+            assert_eq!(re_as_thread(&mut same), None, "{args}");
+            assert_eq!(same, asked(args));
+        }
+        let said = check_threads_read(&asked(json!({ "latest_only": true }))).unwrap_err();
+        assert!(["`thread`", "`re`", "`threads`"].iter().all(|word| said.contains(word)), "{said}");
     }
 
     /// Only one board thread's unfiltered page, notices included, of at

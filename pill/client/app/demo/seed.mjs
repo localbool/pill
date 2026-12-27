@@ -1009,6 +1009,31 @@ export function longStream(text, member) {
   ];
 }
 
+/** The message that asks for a reply that is one long code block, at its start: how many lines (`codeReply`). */
+export const CODE_ASK = /^show me (\d+) lines of code\b/i;
+
+/**
+ * A reply that ends in one code block of as many lines as asked for, right after a line of words; "with the reasons
+ * first" puts nine short paragraphs before it instead (code-fold-prompt-to-top-browser.test.mjs).
+ */
+export function codeReply(text, member) {
+  const t = String(text ?? "");
+  const count = Math.min(Number(CODE_ASK.exec(t)?.[1] ?? 48), MAX_LONG_STREAM);
+  const steps = ["fetch", "verify", "unpack", "migrate", "warm", "swap", "probe", "settle", "announce", "watch", "compare", "drain", "archive", "index", "replicate", "rotate", "resume", "report", "prune", "seal", "mirror", "audit", "notify", "release", "close"];
+  const lines = ['import { Failed, type Host, log, plan } from "./rollout";'];
+  for (let i = 0; lines.length < count; i++) {
+    const step = steps[i % steps.length];
+    const name = i < steps.length ? step : `${step}${Math.floor(i / steps.length) + 1}`;
+    lines.push(`/** Step ${i + 1}: ${step}, one host at a time. */`, `export async function ${name}(host: Host): Promise<void> {`, `  const { from, retries } = plan.step("${name}");`, `  const took = await host.run("${name}", { from, retries });`, `  if (!took.ok) throw new Failed("${name}", took.why);`, `  log.info("${name}", { host: host.name, ms: took.ms });`, "}", "");
+  }
+  const reasons = ["One host goes first.", "The rest wait for it.", "Each step can run twice.", "A step that fails stops there.", "Nothing is deleted on the way.", "The old release stays beside the new one.", "The swap is one rename.", "The probe asks what a person would.", "Then the next host starts."];
+  const before = /\bwith the reasons first\b/i.test(t) ? reasons.join("\n\n") : "Here is the rollout, step by step:";
+  return [
+    { kind: "message", from: { kind: "member", member }, text: t },
+    { kind: "text", text: `${before}\n\n\`\`\`ts\n${lines.slice(0, count).join("\n")}\n\`\`\`` },
+  ];
+}
+
 /** The message that asks for live work, word for word: a turn played piece by piece and held open (`liveWork`). */
 export const LIVE_ASK = "show me live work";
 

@@ -28,8 +28,9 @@ import kotlin.concurrent.thread
  * keeps the three in step. Bringing Pill forward once a return is caught is the plugin's (`PillNativePlugin`).
  *
  * Bound to `127.0.0.1` only. A return is taken only as a `GET` of the exact path, addressed to this device (`Host`), with
- * exactly one `state`, equal in constant time to the sign-in's; anything else gets a bare status and leaves it listening.
- * The first return taken ends it. Nothing here is ever logged: not a state, not a query, not a port.
+ * exactly one `state`, equal in constant time to the sign-in's; anything else is refused, with nothing it sent said
+ * back, and leaves it listening. The first return taken ends it. A page the browser is left on, the return taken or
+ * refused, takes the code and the state off its own address. Nothing here is ever logged: not a state, not a query, not a port.
  *
  * Plain Java sockets and threads, no `android.*`: the JVM tests run it as is.
  *
@@ -212,7 +213,7 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
         val taken = take(capture.id) ?: return answer(socket, refusal(400))
         letGo(taken)
         onTaken()
-        // Nobody left to give it to: the address stays in the browser, to be pasted.
+        // Nobody left to give it to: the sign-in is started again in Pill.
         if (!hasPage(taken)) return answer(socket, refusal(400))
         // The return is here whether or not the browser reads its page. The answer fits the socket's own buffer, so this
         // never waits on the browser.
@@ -316,6 +317,16 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
 
         /** The desktop's page, letter for letter: Pill's ground, text and second text, Light then Dark, nothing loaded. */
         internal const val PAGE_STYLE = ":root{color-scheme:light dark;--ground:#f4f4f1;--text:#121311;--text-2:#5a5c54}@media(prefers-color-scheme:dark){:root{--ground:#121311;--text:#f4f4f1;--text-2:#9fa197}}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;background:var(--ground);color:var(--text);font:400 15px/24px ui-sans-serif,system-ui,sans-serif;-webkit-text-size-adjust:100%}main{padding:24px 24px 12vh;text-align:center;text-wrap:balance}svg{display:block;width:88px;height:auto;margin:0 auto 32px}h1{margin:0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}p{margin:6px 0 0;color:var(--text-2)}"
+        /** `PAGE_STYLE`'s SHA-256, in base64: the one style the policy lets the page have. The tests hold it to the style. */
+        internal const val PAGE_STYLE_SHA256 = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc="
+        /**
+         * What the page runs, and all it runs: it takes the query, the code and the `state` in it, off the address bar and
+         * the tab's current history entry. The browser's own history on disk may still have the address as it first came. It
+         * reads and sends nothing.
+         */
+        internal const val SCRUB_URL_SCRIPT = """try{history.replaceState(null,"",location.pathname)}catch(e){}"""
+        /** `SCRUB_URL_SCRIPT`'s SHA-256, in base64: the one script the policy lets the page run, held to it as the style's is. */
+        internal const val SCRUB_URL_SCRIPT_SHA256 = "GW+6SapmzcJM7QL4AImPjDWMgCzwx+giAxd43gn78fw="
         internal const val WORDMARK = """<svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
         /** Reads what the page sent: a checked request, or which part was wrong (never what it held). */
         fun check(host: String?, port: Double?, path: String?, state: String?, ttlMs: Double?): Pair<Ask?, String> {
@@ -386,32 +397,39 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
             val bytes = body.toByteArray(Charsets.UTF_8)
             return (
                 "HTTP/1.1 $status ${reason(status)}\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
-                    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n" +
+                    "Content-Security-Policy: default-src 'none'; script-src 'sha256-$SCRUB_URL_SCRIPT_SHA256'; style-src 'sha256-$PAGE_STYLE_SHA256'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n" +
                     "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n${extra}Connection: close\r\n\r\n"
                 ).toByteArray(Charsets.UTF_8) + bytes
         }
 
-        /** A bare status, saying nothing else. */
-        internal fun refusal(status: Int): ByteArray = response(status, "text/plain", if (status == 405) "Allow: GET\r\n" else "", reason(status))
+        /**
+         * The failed page and not why: a browser may be left on it with a code in its address. What is no `GET` brings none,
+         * and gets a bare status.
+         */
+        internal fun refusal(status: Int): ByteArray =
+            if (status == 405) response(status, "text/plain", "Allow: GET\r\n", reason(status)) else response(status, "text/html", "", page(FAILED))
+
+        /** How a sign-in the page can't finish reads, whatever was wrong. */
+        private val FAILED = "Sign-in failed" to "You can close this tab and try again in Pill."
 
         /**
          * The page the browser is left on: the code is only received here, the hub has yet to exchange it. It says
          * nothing the request sent.
          */
         internal fun completion(query: String): ByteArray {
-            val (title, line) = when {
+            val said = when {
                 DeepLink.formUrlDecode(query).any { it.first == "error" && it.second == "access_denied" } ->
                     "Sign-in cancelled" to "You can close this tab and return to Pill."
-                hasValue(query, "error") || !hasValue(query, "code") -> "Sign-in failed" to "You can close this tab and try again in Pill."
+                hasValue(query, "error") || !hasValue(query, "code") -> FAILED
                 else -> "Sign-in received" to "You can close this tab and return to Pill."
             }
-            return response(
-                200,
-                "text/html",
-                "",
-                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$title</title>" +
-                    "<style>$PAGE_STYLE</style></head><body><main>$WORDMARK<h1>$title</h1><p>$line</p></main></body></html>",
-            )
+            return response(200, "text/html", "", page(said))
+        }
+
+        private fun page(said: Pair<String, String>): String {
+            val (title, line) = said
+            return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$title</title>" +
+                "<style>$PAGE_STYLE</style></head><body><main>$WORDMARK<h1>$title</h1><p>$line</p></main><script>$SCRUB_URL_SCRIPT</script></body></html>"
         }
 
         /** 128 bits from the system, as hex. */

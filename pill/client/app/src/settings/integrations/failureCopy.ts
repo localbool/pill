@@ -54,8 +54,8 @@ const BARE = /^(?:[\s\p{P}\p{S}]*|(?:error|errors|warning|warn|failed|failure|fa
 const HOST_FIRST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\s|$)/;
 /** A status list's field (`Active account: true`, `Token scopes: 'repo'`): a short name, one value. */
 const FIELD = /^(?!(?:error|fatal|failed|warning)\b)[A-Za-z][\w ]{0,30}:\s*\S+$/i;
-/** Secret-shaped words: a token, a key or a password after its name. Never shown: not in the line, not under Details. */
-const SECRET_TOKENS = /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|gl(?:pat|dt)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g;
+/** Secret-shaped words: a token, a key, Google's approval code (`4/0A…`). Never shown: not in the line, not under Details. */
+const SECRET_TOKENS = /\b(?:4\/0[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|gl(?:pat|dt)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g;
 /** A secret's name. What comes before it in a compound one (`GITHUB_`TOKEN, `x-`api-key) is no part of the match. */
 const NAME = String.raw`(?<![A-Za-z0-9])(?:token|secret|password|passwd|pwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie)s?`;
 /** One in a camel-case name (`accessToken`, `clientSecret`, as the Azure and AWS CLIs print their JSON): its capital tells it. */
@@ -89,12 +89,15 @@ const LETTERED = new RegExp(String.raw`(${NAME}["']?\s*:\s+)(?!${NAME})([A-Za-z]
 const NAMED_SO = /^[A-Z]*[a-z]*(?:[A-Z][a-z]{2,})*[A-Z]*$/;
 /** `Bearer …` or `Basic …` on its own, and what follows it. */
 const SCHEMED = new RegExp(String.raw`\b(bearer|basic)(\s+)(?!${SCHEME_WORD}|${STATE}|\w+=["'])(${VALUE})`, "gi");
+/** What an OAuth return hands over in its address (`GET /?state=…&code=4/0A…`): the name is kept, the value gone. */
+const RETURNED = /([?&](?:code|state)=)[^\s"'&#,;]+/gi;
 const LOOKS_SECRET = new RegExp(`^${SHAPED}`);
 
 /** `reason` with every secret-shaped word taken out (`•••`). */
 export function redact(reason: unknown): string {
   return text(reason)
     .replace(SECRET_TOKENS, "•••")
+    .replace(RETURNED, "$1•••")
     .replace(SECRET_NAMED, "$1•••")
     .replace(SECRET_CAMEL, "$1•••")
     .replace(LETTERED, (whole, name: string, value: string) => (NAMED_SO.test(value) ? whole : `${name}•••`))

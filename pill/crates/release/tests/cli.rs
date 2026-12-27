@@ -850,3 +850,226 @@ fn verify_slsa_asks_for_the_provenance_of_the_file_named() {
     assert_eq!(calls(&dir), [asked(TARBALL, "")]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+const INSTALLERS: [&str; 2] = ["install.sh", "install.ps1"];
+
+/// This repository's own installer, baking in `root`'s keys.
+fn installer(name: &str, root: &Root) -> String {
+    let mut text = match name {
+        "install.sh" => include_str!("../../../scripts/install.sh"),
+        _ => include_str!("../../../scripts/install.ps1"),
+    }
+    .to_owned();
+    for (block, keys) in [("RELEASE", root.allowed_signers("pill-release")), ("WEBAUTHN", root.webauthn_keys().unwrap())] {
+        let begin = format!("# BEGIN PILL {block} KEYS\n");
+        let from = text.find(&begin).unwrap() + begin.len();
+        let to = text.find(&format!("# END PILL {block} KEYS\n")).unwrap();
+        text.replace_range(from..to, &keys);
+    }
+    text
+}
+
+/// Both installers in `<dir>/dist`, as `release.yml` puts them there before
+/// the sums are made.
+fn put_installers(dir: &Path, root: &Root) {
+    for name in INSTALLERS {
+        std::fs::write(dir.join("dist").join(name), installer(name, root)).unwrap();
+    }
+}
+
+/// The scripts as they are, against the root this build pins: what a release
+/// cut from here would be held to, found out before one is.
+#[test]
+fn this_repositorys_installers_are_ones_publish_takes() {
+    let dir = scratch("installers-ours");
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let out = pr(&dir, &["installers", &s(&scripts.join("install.sh")), &s(&scripts.join("install.ps1"))]);
+    assert!(out.ok, "{}", out.stderr);
+    // Another root's keys are not theirs; no file at all is no answer.
+    let (stable, _) = roots(&dir);
+    let out = pr(&dir, &["installers", "--root", &stable, &s(&scripts.join("install.sh"))]);
+    assert!(!out.ok && out.stderr.contains("are not the release root's"), "{}", out.stderr);
+    assert!(!pr(&dir, &["installers"]).ok);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_stable_release_publishes_its_installers_and_moves_pill_devs_after_the_channel() {
+    let dir = scratch("installers-order");
+    let (stable, _) = roots(&dir);
+    put_installers(&dir, &test::root());
+    dist(&dir, "1.7.0");
+    let sums = std::fs::read_to_string(dir.join("dist/SHA256SUMS")).unwrap();
+    assert!(INSTALLERS.iter().all(|name| sums.contains(&format!("  {name}\n"))), "{sums}");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit]).ok);
+    // The manifest is what it was: an older client reads no new kind of file.
+    let manifest = std::fs::read_to_string(dir.join("dist/manifest.json")).unwrap();
+    assert!(!manifest.contains("install."), "{manifest}");
+
+    let out = publish(&dir, "v1.7.0", &stable, &["--no-whats-new"]);
+    assert!(out.ok, "{}", out.stderr);
+    let d = s(&dir.join("dist"));
+    let at = |line: String| out.stdout.lines().position(|l| l == line).unwrap_or_else(|| panic!("no {line:?} in:\n{}", out.stdout));
+    let first_pointer = line_of(&out.stdout, "/v1.7.0/manifest.json ").min(line_of(&out.stdout, "/channels/stable.json "));
+    let last_pointer = line_of(&out.stdout, "/channels/stable.json ").max(line_of(&out.stdout, "/channels/stable.json.sig "));
+    for name in INSTALLERS {
+        let own = at(format!("aws s3 cp {d}/{name} s3://releases-pill-dev/v1.7.0/{name} --endpoint-url $R2_ENDPOINT --cache-control public, max-age=31536000, immutable --content-type text/plain; charset=utf-8"));
+        let live = at(format!("aws s3 cp {d}/{name} s3://releases-pill-dev/channels/stable/{name} --endpoint-url $R2_ENDPOINT --cache-control public, max-age=60, must-revalidate --content-type text/plain; charset=utf-8"));
+        assert!(own < first_pointer && last_pointer < live, "{name}:\n{}", out.stdout);
+    }
+
+    // A folder that neither holds nor lists them: published as before.
+    for name in INSTALLERS {
+        std::fs::remove_file(dir.join("dist").join(name)).unwrap();
+    }
+    dist(&dir, "1.7.0");
+    let out = publish(&dir, "v1.7.0", &stable, &["--no-whats-new"]);
+    assert!(out.ok && !out.stdout.contains("install."), "{}\n{}", out.stdout, out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_redpill_release_never_publishes_an_installer() {
+    let dir = scratch("installers-redpill");
+    let (_, red) = roots(&dir);
+    let v = "1.7.0-redpill.1";
+    put_installers(&dir, &test::root());
+    dist(&dir, v);
+    assert!(sign(&dir, v, "redpill", &red, "redpill-primary", &[]).ok);
+    let out = publish(&dir, v, &red, &["--no-whats-new"]);
+    assert!(out.ok && !out.stdout.contains("install."), "{}\n{}", out.stdout, out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Each rule `pill.dev` holds an installer to, broken one at a time in one
+/// that is summed and signed for as it is: nothing is said to be published.
+#[test]
+fn an_installer_pill_dev_would_not_serve_stops_the_whole_publication() {
+    let dir = scratch("installers-refused");
+    let (stable, _) = roots(&dir);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let root = test::root();
+    let (sh, ps1) = (installer("install.sh", &root), installer("install.ps1", &root));
+    let try_with = |name: &str, bytes: &[u8]| {
+        put_installers(&dir, &root);
+        std::fs::write(dir.join("dist").join(name), bytes).unwrap();
+        dist(&dir, "1.7.0");
+        assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", commit]).ok);
+        publish(&dir, "v1.7.0", &stable, &["--no-whats-new"])
+    };
+    let key = root.allowed_signers("pill-release").lines().next().unwrap().to_owned();
+    let end = "# END PILL RELEASE KEYS\n";
+    let mut refused: Vec<(&str, &str, Vec<u8>, &str)> = Vec::new();
+    for (name, text) in [("install.sh", &sh), ("install.ps1", &ps1)] {
+        let mut say = |what, bytes: Vec<u8>, why| refused.push((name, what, bytes, why));
+        say("too short", text.as_bytes()[..1023].to_vec(), "it is 1023 bytes");
+        say("too long", [text.as_bytes(), &vec![b'\n'; 524_289 - text.len()]].concat(), "it is 524289 bytes");
+        say("a byte order mark", [b"\xEF\xBB\xBF", text.as_bytes()].concat(), "byte order mark");
+        say("not UTF-8", text.replacen("Installs", "Install\u{1}", 1).into_bytes().into_iter().map(|b| if b == 1 { 0xFF } else { b }).collect(), "not UTF-8 text");
+        say("a NUL", text.replacen("Installs", "Installs\0", 1).into_bytes(), "not UTF-8 text");
+        say("no END line", text.replacen(end, "", 1).into_bytes(), "one PILL RELEASE KEYS block");
+        say("two blocks", text.replacen(end, &format!("{end}# BEGIN PILL RELEASE KEYS\n{end}"), 1).into_bytes(), "one PILL RELEASE KEYS block");
+        say("no WebAuthn block", text.replacen("# BEGIN PILL WEBAUTHN KEYS\n", "", 1).into_bytes(), "one PILL WEBAUTHN KEYS block");
+        say("a key short", text.replacen(&format!("{key}\n"), "", 1).into_bytes(), "PILL RELEASE KEYS are not the release root's");
+        say("a key more", text.replacen(end, &format!("{key}\n{end}"), 1).into_bytes(), "PILL RELEASE KEYS are not the release root's");
+        say("a WebAuthn key more", text.replacen("# END PILL WEBAUTHN KEYS\n", "mine example.com 1 AAAA\n# END PILL WEBAUTHN KEYS\n", 1).into_bytes(), "PILL WEBAUTHN KEYS are not the release root's");
+    }
+    let mut say = |name, what, text: String, why| refused.push((name, what, text.into_bytes(), why));
+    say("install.sh", "a first line ended the Windows way", sh.replacen('\n', "\r\n", 1), "its first line");
+    say("install.sh", "another shell", sh.replacen("#!/usr/bin/env bash", "#!/bin/sh", 1), "its first line");
+    say("install.sh", "a carriage return further on", sh.replacen("set -euo pipefail\n", "set -euo pipefail\r\n", 1), "carriage return");
+    say("install.sh", "cut short", sh.strip_suffix("main \"$@\"\n").unwrap().to_owned(), "its last line");
+    say("install.sh", "more after main", format!("{sh}echo more\n"), "its last line");
+    say("install.sh", "main in a comment", format!("{}# main \"$@\"\n", sh.strip_suffix("main \"$@\"\n").unwrap()), "its last line");
+    say("install.ps1", "a web page", format!("<!doctype html>\n{ps1}"), "as a web page does");
+    for needed in ["param(", "$ErrorActionPreference", "https://releases.pill.dev"] {
+        say("install.ps1", needed, ps1.replace(needed, "x"), needed);
+    }
+    for (name, what, bytes, why) in &refused {
+        let out = try_with(name, bytes);
+        assert!(!out.ok && out.stdout.is_empty(), "{name}, {what}: published\n{}", out.stdout);
+        assert!(out.stderr.contains(&format!("{name}: ")) && out.stderr.contains(why), "{name}, {what}: {}", out.stderr);
+    }
+    // What each allows: blank lines at the end, a script saved the Windows
+    // way for PowerShell, and the longest there may be.
+    let longest = format!("{sh}{}", "\n".repeat(524_288 - sh.len()));
+    for (name, text) in [("install.sh", format!("{sh}\n\n")), ("install.sh", longest), ("install.ps1", ps1.replace('\n', "\r\n"))] {
+        let out = try_with(name, text.as_bytes());
+        assert!(out.ok, "{name}: {}", out.stderr);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installer_is_published_only_as_summed_and_attested() {
+    let dir = scratch("installers-slsa");
+    let mut root = test::root();
+    root.test = false;
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    put_installers(&dir, &root);
+    dist(&dir, "1.7.0");
+    std::fs::write(dir.join("dist/slsa-provenance.sigstore.json"), "{}").unwrap();
+    stub_attestations(&dir);
+    assert!(pr_stubbed(&dir, &["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT]).ok);
+    calls(&dir);
+    let publish = |more: &[&str]| pr_stubbed(&dir, &[&["publish", "v1.7.0", "--dist", "dist", "--root", "root.json", "--no-whats-new"][..], more].concat());
+    let up = |call: &String| call.starts_with("aws ") || call.starts_with("gh release ");
+    let bundle = " --bundle dist/slsa-provenance.sigstore.json";
+
+    // Each asked of GitHub and of the bundle before anything is made public.
+    let out = publish(&[]);
+    assert!(out.ok, "{}", out.stderr);
+    let said = calls(&dir);
+    let first_up = said.iter().position(up).expect("published");
+    for name in INSTALLERS {
+        for more in ["", bundle] {
+            assert!(said[..first_up].contains(&asked(name, more)), "{name}{more}: {said:?}");
+        }
+        assert!(said.last().unwrap().contains("/channels/stable/install.ps1 ") && said.iter().any(|c| c.contains(&format!("/channels/stable/{name} "))), "{said:?}");
+    }
+    // One without, by either: nothing is published.
+    for name in INSTALLERS {
+        for more in ["", bundle] {
+            std::fs::write(dir.join("refuse"), asked(name, more).replacen("gh ", "", 1)).unwrap();
+            let out = publish(&[]);
+            assert!(!out.ok && out.stderr.contains(&format!("{name}: its SLSA attestation does not verify")), "{name}{more}: {}", out.stderr);
+            assert!(!calls(&dir).iter().any(up), "{name}{more}");
+        }
+    }
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+
+    let sums = std::fs::read_to_string(dir.join("dist/SHA256SUMS")).unwrap();
+    let refused = |more: &[&str], why: &str| {
+        let out = publish(more);
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains(why), "{why}: {}", out.stderr);
+        assert!(!calls(&dir).iter().any(up), "{why}");
+    };
+    for name in INSTALLERS {
+        let path = dir.join("dist").join(name);
+        let whole = std::fs::read_to_string(&path).unwrap();
+        // Not the bytes summed, though a script it would take.
+        std::fs::write(&path, whole.replacen("Installs pill", "Installs Pill", 1)).unwrap();
+        for more in [&[][..], &["--dry-run"]] {
+            refused(more, &format!("{name}: its SHA-256 is"));
+        }
+        // Listed and gone.
+        std::fs::remove_file(&path).unwrap();
+        refused(&[], &format!("SHA256SUMS lists {name}"));
+        std::fs::write(&path, whole).unwrap();
+        // There and not listed.
+        let without: String = sums.lines().filter(|l| !l.ends_with(&format!("  {name}"))).map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.join("dist/SHA256SUMS"), &without).unwrap();
+        refused(&["--dry-run"], &format!("{name} is in dist, and no SHA256SUMS there lists it"));
+        // Listed twice, once as something else.
+        std::fs::write(dir.join("dist/SHA256SUMS"), format!("{sums}{}  {name}\n", "0".repeat(64))).unwrap();
+        refused(&[], &format!("{name}: its SHA-256 is"));
+        std::fs::write(dir.join("dist/SHA256SUMS"), &sums).unwrap();
+    }
+    // With no sums at all a dry run says what it would do; publishing does not.
+    std::fs::remove_file(dir.join("dist/SHA256SUMS")).unwrap();
+    assert!(publish(&["--dry-run"]).ok);
+    refused(&[], "no SHA256SUMS there lists it");
+    let _ = std::fs::remove_dir_all(dir);
+}
