@@ -2757,8 +2757,21 @@ pub(crate) fn source_key(node: &NodeId, path: &str) -> String {
     format!("{node}:{path}")
 }
 
+/// The source `a` would be again: the same folder, read as the same thing,
+/// with its path written another way (`~/.codex/sessions` for
+/// `/Users/ana/.codex/sessions`). Told by the home that node itself said:
+/// none for a node that said none, whose sources are told by their path
+/// alone.
+fn source_same_folder(ctx: &Ctx, a: &SourceAdd) -> R<Option<SessionSource>> {
+    let Some(home) = ctx.get::<Node>(a.node.as_str())?.and_then(|node| node.home) else { return Ok(None) };
+    let sources = ctx.list::<SessionSource>("1", &[])?;
+    Ok(sources.into_iter().find(|row| row.node == a.node && row.format == a.format && pill_proto::same_folder(&row.path, &a.path, &home)))
+}
+
 /// A folder of past sessions on a node, read in place. It starts out
-/// indexing; the hub says how reading it goes.
+/// indexing; the hub says how reading it goes. One there already is
+/// refused, however its path is written ([`source_same_folder`]); what is
+/// kept under two spellings from before stays, each under its own.
 pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
     named(&a.path, "the folder's path")?;
     if let SourceFormat::Harness { harness } = &a.format {
@@ -2776,6 +2789,17 @@ pub(crate) fn source_add(ctx: &mut Ctx, a: &SourceAdd) -> R<Output> {
         return no(Rejected::Exists {
             row: RowRef::new(RowKind::SessionSource, key),
         });
+    }
+    if let Some(there) = source_same_folder(ctx, a)? {
+        // Its key is its path, which may write the machine's home out: a
+        // thread, told no machine's home, is told it by the path it gave,
+        // also where its command is run as the member: on his direct word
+        // (`ctx.directed`) and on the turn he started (`ctx.in_turn`).
+        let row = match ctx.actor {
+            Actor::Member { .. } | Actor::Hub if ctx.directed.is_none() && ctx.in_turn.is_none() => ctx::row_ref(&there),
+            _ => RowRef::new(RowKind::SessionSource, key),
+        };
+        return no(Rejected::Exists { row });
     }
     let mut row = SessionSource {
         node: a.node.clone(),

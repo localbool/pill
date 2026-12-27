@@ -824,6 +824,7 @@ mod tests {
             spotlight_status: None,
             agent_managed: None,
             threads_dir: None,
+            home: None,
             rev: crate::rows::Revision(1),
             created_rev: crate::rows::Revision(1),
         }

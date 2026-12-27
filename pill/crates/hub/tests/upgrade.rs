@@ -213,6 +213,7 @@ fn hello(kind: Kind, id: &str, key: &str) -> Value {
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         jobs: Vec::new(),
         wire: WIRE_VERSION,
         min_version: None,

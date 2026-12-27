@@ -189,7 +189,7 @@ fn a_removed_sandbox_provider_named_alone_is_kept_where_runs_start() {
     w.ok(w.member(), set_default(Some(ExecTarget::Sandbox { provider: boat.clone() })));
     // A node the provider started says so, and is no machine of its own.
     let sandbox = pair(&mut w, "bt-1f2e", 9);
-    w.hub(Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None, threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None, threads_dir: None, home: None })).unwrap();
     assert_eq!(node(&w, &sandbox).sandbox, Some(boat.clone()));
     assert!(w.refused(w.member(), set_default(Some(target(format!("node:{sandbox}"))))).to_string().contains("name its provider"));
     let removed = w.ok(w.member(), Command::SandboxProviderRemove(OnSandboxProvider { provider: boat.clone() }));
@@ -647,7 +647,7 @@ fn a_nodes_vm_caps_are_held_to_its_machine() {
     // Before it says what it has, only the ranges hold.
     w.ok(w.member(), caps(&mac, Some(8192), Some(10), Some(1)));
     w.ok(w.member(), caps(&mac, Some(2048), Some(2), Some(2)));
-    w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "macOS 27".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 64 * 1024, total_cpus: 12 }), threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "macOS 27".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 64 * 1024, total_cpus: 12 }), threads_dir: None, home: None })).unwrap();
     assert_eq!(node(&w, &mac).capacity, Some(HostCapacity { total_ram_mb: 65_536, total_cpus: 12 }));
 
     let refused = w.refused(w.member(), caps(&mac, Some(8192), Some(10), Some(1))).to_string();
@@ -666,7 +666,7 @@ fn a_nodes_vm_caps_are_held_to_its_machine() {
     w.ok(w.member(), configure(&mac, None, Some(15 * 60_000), None));
     // A node that says again keeps what it said; one that says nothing of
     // its machine keeps what it said before.
-    w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None })).ok();
+    w.hub(Command::HubNodeReported(NodeReported { node: mac.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None, home: None })).ok();
     assert_eq!(node(&w, &mac).capacity.map(|c| c.total_cpus), Some(12));
 }
 
@@ -678,7 +678,7 @@ fn a_nodes_vm_caps_are_held_to_its_machine() {
 fn default_caps_fit_a_small_machine_and_set_ones_are_held() {
     let mut w = World::new();
     let mini = pair(&mut w, "Mac mini", 8);
-    let said = NodeReported { node: mini.clone(), os: "macOS 27".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 16_384, total_cpus: 4 }), threads_dir: None };
+    let said = NodeReported { node: mini.clone(), os: "macOS 27".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 16_384, total_cpus: 4 }), threads_dir: None, home: None };
     let fitted = w.hub(Command::HubNodeReported(said.clone())).unwrap();
     assert_eq!((node(&w, &mini).vm.max_vms, node(&w, &mini).vm.cpus), (1, 2), "fitted when it said what it is");
     // The fitted caps are told, so the hub sends the node its settings.
@@ -695,7 +695,7 @@ fn default_caps_fit_a_small_machine_and_set_ones_are_held() {
     // One with 1.8 GB to give VMs starts them on 1 GB, never on a default it cannot give; a cap set alone, or turned on
     // again, is not refused for the memory no one chose, and 2 GB asked for is.
     let laptop = pair(&mut w, "Old laptop", 10);
-    let fitted = w.hub(Command::HubNodeReported(NodeReported { node: laptop.clone(), os: "Linux".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 5940, total_cpus: 4 }), threads_dir: None })).unwrap();
+    let fitted = w.hub(Command::HubNodeReported(NodeReported { node: laptop.clone(), os: "Linux".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 5940, total_cpus: 4 }), threads_dir: None, home: None })).unwrap();
     let vm = node(&w, &laptop).vm;
     assert_eq!((vm.max_vms, vm.memory_mb, vm.cpus), (1, 1024, 2));
     assert!(vm.fits(node(&w, &laptop).capacity.as_ref()).is_ok());
@@ -709,7 +709,7 @@ fn default_caps_fit_a_small_machine_and_set_ones_are_held() {
     assert_eq!(node(&w, &laptop).vm.memory_mb, 1024);
     // A machine with no memory to give says so plainly.
     let tiny = pair(&mut w, "Pi", 9);
-    w.hub(Command::HubNodeReported(NodeReported { node: tiny.clone(), os: "Linux".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 4096, total_cpus: 4 }), threads_dir: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: tiny.clone(), os: "Linux".into(), sandbox: None, capacity: Some(HostCapacity { total_ram_mb: 4096, total_cpus: 4 }), threads_dir: None, home: None })).unwrap();
     let refused = w.refused(w.member(), caps(&tiny, Some(1024), None, None)).to_string();
     assert!(refused.contains("has none to give an Isolated VM") && !refused.contains("at most 0 MB"), "{refused}");
 }

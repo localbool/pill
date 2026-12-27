@@ -1233,6 +1233,7 @@ async fn main() {
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
     });
     socket.send(Message::Text(serde_json::to_string(&hello).unwrap())).await.expect("the hello is sent");
     let welcome = loop {

@@ -2595,6 +2595,7 @@ mod tests {
             spotlight_status: None,
             agent_managed: None,
             threads_dir: None,
+            home: None,
             capacity: None,
             vm: pill_proto::VmSettings::default(),
             id: one.clone(),

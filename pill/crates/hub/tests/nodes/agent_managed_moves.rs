@@ -188,6 +188,7 @@ async fn joins(address: &str, node: &NodeId) {
         machine: Some("ubuntu-4gb".into()),
         os: Some("Ubuntu 24.04".into()),
         threads_dir: None,
+        home: None,
     });
     let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's port");
     socket.send(Message::Text(serde_json::to_string(&hello).unwrap())).await.unwrap();

@@ -899,6 +899,11 @@ pub struct Node {
     /// node that said none, or whose data lies under a home's `.pill`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// The person's home folder on its machine, as it said when it last
+    /// connected and [`crate::home_folder::home_ok`] took it: what `~/` is
+    /// there. None for a node that said none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     pub rev: Revision,
     pub created_rev: Revision,
 }

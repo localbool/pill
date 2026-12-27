@@ -49,6 +49,8 @@ export interface FoundRow {
   usageOnly: boolean;
   /** Whose sessions they are (`Orca`, `~/.claude-work`); "" for the harness's own. */
   via: string;
+  /** The machine's own home folder, which `~/` is in its paths; "" where it does not say (an older one). */
+  home: string;
   /** Every folder behind it that can be read, those with no session yet too. */
   folders: readonly FoundFolder[];
   /** The sessions in all of them. */
@@ -79,7 +81,7 @@ export function foundRows(machines: readonly Rec[], harnessRows: readonly Rec[],
         if (!path || f.exists !== true || (extra && s(f.unreadable))) continue;
         const via = s(f.via);
         const key = JSON.stringify([s(m.node), squash(said), via]);
-        const row = rows.get(key) ?? { key, node: s(m.node), machine: s(m.name), connected: m.connected !== false, harness: record || said, said, name: harnessLabel(said), known: !!record, usageOnly, via, folders: [], count: 0 };
+        const row = rows.get(key) ?? { key, node: s(m.node), machine: s(m.name), connected: m.connected !== false, harness: record || said, said, name: harnessLabel(said), known: !!record, usageOnly, via, home: s(m.home), folders: [], count: 0 };
         rows.set(key, row);
         if (row.folders.some((x) => x.path === path)) continue;
         const count = Number(f.count ?? 0) || 0;
@@ -101,31 +103,37 @@ export function foundRows(machines: readonly Rec[], harnessRows: readonly Rec[],
 // ------------------------------------------------------------ which of them are in Memory
 
 /**
- * A folder's path as it is compared: one slash between names, none at the end, and on a Windows drive any case. A home
- * folder written whole is never taken for `~`: a machine says `~/` for all that is in its own, so a whole path it names
- * is in someone else's, and whose home another one is in the page is not told.
+ * A folder's path as it is compared: one slash between names, none at the end, and on a Windows drive any case. With the
+ * `home` its machine says is its own, `~` is written out as it; without, it stays. A home is never guessed from what a
+ * path looks like: a folder in another account's is another folder. As the hub tells a source (`same_folder`,
+ * crates/proto/src/home_folder.rs).
  */
-export function plainPath(path: string): string {
-  const windows = /^[a-z]:[\\/]/i.test(path.trim()) || /^~\\/.test(path.trim());
+export function plainPath(path: string, home = ""): string {
+  const drive = /^[a-z]:[\\/]/i;
+  home = home.trim();
+  const windows = drive.test(path.trim()) || /^~\\/.test(path.trim()) || drive.test(home);
   let p = path.trim();
   if (windows) p = p.replace(/\\/g, "/");
-  p = p.replace(/\/{2,}/g, "/").replace(/(?:\/\.)+(?=\/|$)/g, "");
+  // (`/.` is the root itself, never no path)
+  p = p.replace(/\/{2,}/g, "/").replace(/(?:\/\.)+(?=\/|$)/g, "") || (p && "/");
   if (p.length > 1) p = p.replace(/\/$/, "");
-  return windows ? p.toLowerCase() : p;
+  if (windows) p = p.toLowerCase();
+  return home && /^~(\/|$)/.test(p) ? plainPath(home) + p.slice(1) : p;
 }
 
 /**
- * The source a folder is in Memory as, if it is: the same node and path, as the record keys one; else, with `extra`, one
- * of the same harness whose path is that folder with its separators written another way (a slash at its end).
+ * The source a folder is in Memory as, if it is: the same node and path, as the record keys one; else one of the same
+ * harness whose path is that folder written another way: from `~/` or whole, where the machine says its home (the hub
+ * then refuses it as there already), and with `extra` its separators (a slash at its end).
  */
-export function sourceOf(row: Pick<FoundRow, "node" | "harness">, path: string, sources: readonly Rec[], extra: boolean): Rec | undefined {
+export function sourceOf(row: Pick<FoundRow, "node" | "harness" | "home">, path: string, sources: readonly Rec[], extra: boolean): Rec | undefined {
   const here = sources.filter((x) => s(x.node) === row.node);
   const same = here.find((x) => s(x.path) === path);
-  if (same || !extra) return same;
-  const plain = plainPath(path);
+  if (same || !(extra || row.home)) return same;
+  const plain = plainPath(path, row.home);
   return here.find((x) => {
     const f = rec(x.format);
-    return f.kind === "harness" && squash(s(f.harness)) === squash(row.harness) && plainPath(s(x.path)) === plain;
+    return f.kind === "harness" && squash(s(f.harness)) === squash(row.harness) && plainPath(s(x.path), row.home) === plain;
   });
 }
 

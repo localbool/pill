@@ -66,6 +66,7 @@ async fn dial(address: &str, node: &NodeId, says: impl FnOnce(&mut Hello)) -> Re
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,
@@ -111,6 +112,19 @@ async fn threads_dir_said(client: &mut Client, node: &NodeId, wanted: Option<&st
     }
 }
 
+/// Waits until the node's row says `wanted` of its home folder.
+async fn home_said(client: &mut Client, node: &NodeId, wanted: Option<&str>) {
+    let deadline = tokio::time::Instant::now() + QUICK;
+    loop {
+        let row = client.get("row", json!({ "kind": "node", "id": node }))["row"].clone();
+        if row["id"] == json!(node) && row["home"].as_str() == wanted {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "its home never became {wanted:?}: {row}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// Where a node keeps its threads' folders is what its last hello said: one
 /// that comes back saying nothing of its machine, or a folder not taken,
 /// has none, and what else its row says stays.
@@ -128,6 +142,44 @@ async fn a_node_back_with_no_threads_folder_no_longer_has_the_one_it_said() {
         assert_eq!(client.get("row", json!({ "kind": "node", "id": node }))["row"]["os"], "Ubuntu 24.04");
         dial(&hub.address(), &node, |hello| hello.threads_dir = Some(JOINED_THREADS.to_owned())).await.expect("welcomed");
         threads_dir_said(&mut client, &node, Some(JOINED_THREADS)).await;
+    }
+}
+
+/// A node's home folder goes on its row as its last hello said it, and is
+/// told with what the machine has (`memory.detect`): a folder under it is
+/// one source, from `~/` or written whole. One that comes back saying none,
+/// as an older node does, has none, and its sources are told by their paths.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_nodes_home_is_what_it_last_said_and_its_folders_are_told_by_it() {
+    let scratch = Scratch::new("places-home");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let token = client.done("node.join_token", json!({}))["output"]["token"].as_str().expect("the token").to_owned();
+    let node = join(&hub.address(), &token, "Studio", "macOS 27").await.expect("it joins");
+    let detected = |client: &mut Client| {
+        let answer = client.ask(json!({ "do": "read", "name": "memory.detect", "args": {} }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        answer["result"]["machines"][0].clone()
+    };
+    let add = |path: &str| json!({ "node": node, "path": path, "name": "Sessions", "format": { "kind": "open" } });
+    home_said(&mut client, &node, None).await;
+    assert!(detected(&mut client).get("home").is_none());
+
+    dial(&hub.address(), &node, |hello| hello.home = Some("/Users/ana/".into())).await.expect("welcomed");
+    home_said(&mut client, &node, Some("/Users/ana")).await;
+    assert_eq!(detected(&mut client)["home"], "/Users/ana");
+    client.done("source.add", add("~/sessions"));
+    let refused = client.cmd("source.add", add("/Users/ana/sessions")).expect_err("it is there already");
+    assert!(refused.to_string().contains("exists"), "{refused}");
+    client.done("source.add", add("/Users/sam/sessions"));
+
+    // One not taken, and none at all.
+    for none in [Some("/"), None] {
+        dial(&hub.address(), &node, |hello| hello.home = none.map(str::to_owned)).await.expect("welcomed");
+        home_said(&mut client, &node, None).await;
+        assert!(detected(&mut client).get("home").is_none());
+        dial(&hub.address(), &node, |hello| hello.home = Some("/Users/ana".into())).await.expect("welcomed");
+        home_said(&mut client, &node, Some("/Users/ana")).await;
     }
 }
 
@@ -1143,6 +1195,7 @@ async fn join_and_hold(address: &str, token: &str, machine: &str) -> tokio_tungs
         update: None,
         tool_catalogs: Vec::new(),
         threads_dir: None,
+        home: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,

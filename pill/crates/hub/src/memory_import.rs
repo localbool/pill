@@ -421,6 +421,20 @@ async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &
     nodes.sort_by(|a, b| a.name.cmp(&b.name));
     // Only the workspace's harnesses: an older node's others never shown.
     let known = crate::setup::Known::read(&way.record).await;
+    // Each machine's own home, as its row has it: what `source.add` tells a
+    // folder by, so the page tells it the same way. Without it, by its path.
+    // It names the machine's user: for the member's page and the hub, never
+    // a thread (`seen`), whose node rows hold none either.
+    let homes: std::collections::HashMap<NodeId, String> = match seen {
+        Some(_) => Default::default(),
+        None => match way.record.read(|store| store.all::<pill_proto::Node>()).await {
+            Ok(rows) => rows.into_iter().filter_map(|row| Some((row.id, row.home?))).collect(),
+            Err(err) => {
+                eprintln!("pill-hub: the machines' home folders could not be read: {err}");
+                Default::default()
+            }
+        },
+    };
     // Every machine is asked at once, and said in the same order: one slow
     // to answer holds up none of the others' answers past its own.
     let asked = nodes.into_iter().map(|node| async move {
@@ -459,6 +473,9 @@ async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &
         });
         if !apps.is_empty() {
             machine["apps"] = apps.into();
+        }
+        if let Some(home) = homes.get(&node.id) {
+            machine["home"] = home.as_str().into();
         }
         found_on.push(machine);
     }

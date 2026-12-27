@@ -106,7 +106,7 @@ fn a_sandbox_has_no_folder_access_of_its_own() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let boxed = pair(&mut w, "bt-9a9a", 3);
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None, home: None }));
     w.refused(w.member(), on_node(&boxed, Some(FineGrained)));
     w.refused(w.member(), on_project(&p, Some(&boxed), Some(FineGrained)));
 }
@@ -444,7 +444,7 @@ fn a_wide_folder_allowed_lets_no_other_threads_folder_off_its_machine() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
     let studio = pair(&mut w, "Studio", 1);
     let threads = "/srv/pill-node/data/threads";
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: studio.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: studio.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None }));
     assert_eq!(w.store.find::<Node>(studio.as_str()).unwrap().unwrap().threads_dir.as_deref(), Some(threads), "the premise");
     let p = w.project("Film");
     let hive = w.hive(&p);

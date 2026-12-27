@@ -2239,6 +2239,13 @@ fn threads_dir(data: &std::path::Path) -> Option<String> {
     pill_proto::threads_dir_ok(real.to_str()?)
 }
 
+/// The person's home folder as this node writes `~/` out
+/// ([`crate::sessions::expand`]): as it is named, links not followed. Said in
+/// its hello when the hub would take it ([`pill_proto::home_ok`]).
+fn home() -> Option<String> {
+    pill_proto::home_ok(crate::harness_tools::real_home().to_str()?)
+}
+
 /// What this node says it can do in its hello: every one of
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
@@ -2404,6 +2411,7 @@ where
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
         threads_dir: threads_dir(&config.data),
+        home: home(),
     });
     send_within(&mut sink, Message::Text(serde_json::to_string(&hello)?), &progress, WRITE_TIMEOUT).await?;
 
@@ -3646,6 +3654,23 @@ mod tests {
         assert_eq!(threads_dir(&dir.join("gone")), None);
         assert_eq!(threads_dir(std::path::Path::new("/")), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The home a node says is the one it reads `~/` from; none that the hub
+    /// would not take.
+    #[test]
+    fn a_node_says_the_home_it_reads_from() {
+        let set = |home: &str| crate::harness_tools::TEST_REAL_HOME.with(|at| *at.borrow_mut() = Some(home.into()));
+        set("/Users/ana/");
+        let said = home().expect("it is one");
+        assert_eq!(said, "/Users/ana");
+        let folder = crate::sessions::expand("~/.codex/sessions");
+        assert!(pill_proto::same_folder("~/.codex/sessions", folder.to_str().unwrap(), &said));
+        for none in ["/", "ana"] {
+            set(none);
+            assert_eq!(home(), None, "{none:?}");
+        }
+        crate::harness_tools::TEST_REAL_HOME.with(|at| *at.borrow_mut() = None);
     }
 
     /// #36562 R1-N2 (#36848): a welcome from a hub that carries MCP

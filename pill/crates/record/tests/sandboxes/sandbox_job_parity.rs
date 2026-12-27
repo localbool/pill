@@ -399,7 +399,7 @@ fn a_pull_lands_unasked_in_its_threads_own_folder_where_its_machine_keeps_it() {
     let pull = |to: &str| JobSandbox { folder: Some("/srv/data/app".into()), pull: Some(JobPull { paths: vec!["stills".into()], to: Some(to.into()) }), ..JobSandbox::default() };
     let own = format!("{threads}/{t}");
     assert_eq!(tried(&mut w, &t, pull(&own)), "asked", "nothing said yet");
-    let say = |w: &mut World, threads_dir: Option<&str>| w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+    let say = |w: &mut World, threads_dir: Option<&str>| w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned), home: None }));
     say(&mut w, Some(threads)).unwrap();
     for to in [own.clone(), format!("{own}/out")] {
         assert_eq!(tried(&mut w, &t, pull(&to)), "ran", "{to}");
@@ -453,7 +453,7 @@ fn a_projects_threads_never_send_or_pass_on_anothers_folder_where_their_machine_
             create.paths = paths.to_vec();
             Command::ThreadCreate(create)
         };
-        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) }));
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None }));
         for folder in &beside {
             assert_eq!(tried(&mut w, &t, sends(folder)), "asked", "{folder}");
             match w.refused(World::agent(&t), starts(std::slice::from_ref(folder))) {
@@ -470,7 +470,7 @@ fn a_projects_threads_never_send_or_pass_on_anothers_folder_where_their_machine_
         let child: ThreadId = made(&w.ok(World::agent(&t), starts(std::slice::from_ref(&given))));
         assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().paths, vec![given]);
         // A machine that no longer says holds none back by it.
-        w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: String::new(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
+        w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: String::new(), sandbox: None, capacity: None, threads_dir: None, home: None })).unwrap();
         assert_eq!(w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir, None);
     }
 }
@@ -1180,7 +1180,7 @@ fn a_pulls_reason_names_the_threads_own_folder_where_its_machine_keeps_it() {
     create.place = Some(w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id);
     let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
     let threads = "/var/lib/pill-hub/local-node/data/threads";
-    w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None })).unwrap();
     let said = why(&mut w, &t, pulls(None, Some("/srv/out")));
     assert!(said.contains(&format!("pass `pull.to: \"{threads}/{t}\"`")) && !said.contains("~/.pill"), "{said}");
     assert_eq!(tried(&mut w, &t, pulls(None, Some(&format!("{threads}/{t}")))), "ran", "as it was told");

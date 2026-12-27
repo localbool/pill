@@ -1362,14 +1362,17 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
     // Where its threads' own folders are, as it says now: one it no longer
     // says, or one not taken, is none.
     let threads_dir = a.threads_dir.as_deref().and_then(pill_proto::threads_dir_ok);
+    // Its home folder, the same way.
+    let home = a.home.as_deref().and_then(pill_proto::home_ok);
     // A machine that joined by a token is given its place once it has said
     // it is no provider's sandbox, unless it is the hub's own machine.
     let local = workspace(ctx)?.local_node;
     let place_now = !row.placed && !row.revoked && sandbox.is_none() && row.agent_managed.is_none() && local.as_ref() != Some(&row.id);
-    if (os.is_empty() || row.os == os) && sandbox == row.sandbox && capacity == row.capacity && vm == row.vm && threads_dir == row.threads_dir && !place_now {
+    if (os.is_empty() || row.os == os) && sandbox == row.sandbox && capacity == row.capacity && vm == row.vm && threads_dir == row.threads_dir && home == row.home && !place_now {
         return skipped("it is that already");
     }
     row.threads_dir = threads_dir;
+    row.home = home;
     let fitted = vm != row.vm;
     row.vm = vm;
     if !os.is_empty() {

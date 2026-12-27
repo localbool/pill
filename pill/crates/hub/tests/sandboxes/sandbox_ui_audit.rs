@@ -158,6 +158,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     update: None,
                     tool_catalogs: Vec::new(),
                     threads_dir: None,
+                    home: None,
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,

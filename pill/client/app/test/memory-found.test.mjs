@@ -137,6 +137,47 @@ test("a folder in another account's home is never taken for this one's, nor for 
   for (const other of ["/root/.codex/sessions", "/var/home/other/.codex/sessions", "C:\\Users\\Other\\.codex\\sessions"]) assert.deepEqual(said([own], other), [], other);
 });
 
+test("with the home its machine says, a folder in it is one folder from ~/ or written whole", () => {
+  const at = (path, home, more = {}) => rows([machine([{ harness: "Codex", sessions: folder(path, 5) }], { ...(home === undefined ? {} : { home }), ...more })])[0];
+  const state = (r, path, more, extra = true) => F.rowNow(r, [source(path, more)], extra).state;
+  const [short, whole] = ["~/.codex/sessions", "/Users/ana/.codex/sessions"];
+  const r = at(short, "/Users/ana");
+  for (const path of [short, whole, `${whole}/`, "/Users/ana//.codex/./sessions"]) {
+    assert.equal(state(r, path), "read", path);
+    assert.equal(state(r, path, {}, false), "read", `${path}: the hub refuses it again with the feature or without`);
+  }
+  assert.equal(state(at(whole, "/Users/ana"), short), "read", "the other way round");
+  assert.equal(state(at("~", "/Users/ana"), "/Users/ana/"), "read", "the home itself");
+  // Read again, and said to have failed, under the path it is kept by; nothing is sent.
+  const now = F.rowNow(r, [source(whole, { state: { kind: "failed" } })], true);
+  assert.deepEqual([now.state, now.failed, now.missing], ["failed", [whole], []]);
+  // Kept under both from before: the one of the same path says how it stands.
+  assert.equal(F.rowNow(r, [source(whole, { state: { kind: "failed" } }), source(short)], true).state, "read");
+
+  // Another account, one whose name starts the same, another folder, and another harness's reading of this one.
+  for (const path of ["/Users/ana2/.codex/sessions", "/Users/sam/.codex/sessions", "/home/ana/.codex/sessions", "/root/.codex/sessions", "/Users/ana/.codex", "/Users/ana/.codex/sessions2", "~sam/.codex/sessions", "/Users/ana/.Codex/sessions"]) assert.equal(state(r, path), "new", path);
+  assert.equal(state(r, whole, { format: { kind: "harness", harness: "pi" } }), "new");
+  assert.equal(state(r, whole, { format: { kind: "open" } }), "new");
+  // Another machine's source, and another machine's home.
+  assert.equal(state(r, whole, { node: NODE.mini }), "new");
+  assert.equal(state(at(short, "/Users/sam", { node: NODE.mini }), whole, { node: NODE.mini }), "new");
+  // An older machine says no home: as it was.
+  for (const home of [undefined, "", null]) assert.equal(state(at(short, home), whole), "new");
+
+  // On Windows, with either slash and in any case.
+  const w = at(short, "C:\\Users\\Ana");
+  for (const path of ["C:\\Users\\Ana\\.codex\\sessions", "c:/users/ana/.Codex/sessions/", "~\\.codex\\sessions", "~/.Codex/Sessions"]) assert.equal(state(w, path), "read", path);
+  for (const path of ["C:\\Users\\Ana2\\.codex\\sessions", "D:\\Users\\Ana\\.codex\\sessions", "/Users/Ana/.codex/sessions"]) assert.equal(state(w, path), "new", path);
+});
+
+test("a path as it is compared: the root stays the root, and a home of nothing is none", () => {
+  for (const root of ["/", "//", "/.", "/./."]) assert.equal(F.plainPath(root), "/", root);
+  assert.equal(F.plainPath(""), "");
+  for (const home of ["", " "]) assert.equal(F.plainPath("~/.codex", home), "~/.codex", JSON.stringify(home));
+  assert.equal(F.plainPath("~/.codex/", " /Users/ana/ "), "/Users/ana/.codex");
+  assert.equal(F.plainPath("~\\.Codex", " C:\\Users\\Ana "), "c:/users/ana/.codex");
+});
+
 test("the apps: only where they ran one of these, best known first, three named at the most", () => {
   assert.equal(F.appsLine([]), "");
   assert.equal(F.appsLine(["Orca"]), "Includes Orca.");

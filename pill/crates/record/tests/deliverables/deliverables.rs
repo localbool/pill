@@ -2219,7 +2219,7 @@ fn a_thread_registers_a_file_in_its_own_folder_where_its_machine_keeps_it() {
     let actor = World::agent(&me);
     let file = |node: &NodeId, path: String| DeliverableSource::Node { node: node.clone(), place: None, path };
     let say = |w: &mut World, node: &NodeId, threads_dir: Option<&str>| {
-        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned), home: None }));
         w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir
     };
     let refused = |w: &mut World, by: &Actor, node: &NodeId, path: &str, why: &str| {

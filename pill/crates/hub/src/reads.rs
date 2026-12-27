@@ -5098,9 +5098,13 @@ impl<'a> Seer<'a> {
                 }
                 // Which folders are kept out of a Mac's Spotlight names
                 // every project's there, a sealed one's too: a thread is
-                // told whether it is on and the counts alone.
+                // told whether it is on and the counts alone. Nor is it told
+                // the machine's own home, which names its user.
                 if !self.member() {
                     spotlight_scrubbed(&mut row);
+                    if let Some(fields) = row.as_object_mut() {
+                        fields.remove("home");
+                    }
                 }
                 // One its work does not reach is not there.
                 row["id"].as_str().is_some_and(|id| self.member() || self.sight.machines.iter().any(|m| m.as_str() == id))

@@ -1624,7 +1624,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     let reported = pill_proto::Envelope::new(
         "c-reported".to_owned(),
         Actor::Hub,
-        Command::HubNodeReported(NodeReported { node: in_boat.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None, threads_dir: None }),
+        Command::HubNodeReported(NodeReported { node: in_boat.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None, threads_dir: None, home: None }),
     );
     store.apply(&reported, now).unwrap();
     assert_eq!(heavy(&heavy_on(&store, &mac)), None);
@@ -5666,7 +5666,7 @@ fn a_cloud_sandbox_thread_is_told_the_machines_and_folders_it_reaches() {
     assert!(workspace.sandbox_providers[0].supports_threads(), "the premise: its provider runs threads");
     let provider = workspace.sandbox_providers[0].id.clone();
     let boxed = pair(&mut w, "bt-1f2e", "4d");
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None, home: None })).unwrap();
     // A machine kept for Design alone: its own threads, never Engineering's
     // nor Home's.
     let rig = pair(&mut w, "Design rig", "5e");
@@ -6124,7 +6124,7 @@ fn a_pool_sandbox_is_out_of_reach_of_work_its_provider_no_longer_covers() {
     let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
     let (pool, pool_name) = (ws.sandbox_providers[0].id.clone(), ws.sandbox_providers[0].name.clone());
     let sandbox: pill_proto::NodeId = w.made(w.me.clone(), sandbox_cmd("node.pair", serde_json::json!({ "name": "pool-1", "public_key": format!("sha256:{}", "3c".repeat(32)) }))).parse().unwrap();
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()), threads_dir: None })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()), threads_dir: None, home: None })).unwrap();
     let row = w.store.find::<pill_proto::Node>(sandbox.as_str()).unwrap().unwrap();
     assert_eq!(row.sandbox.as_ref(), Some(&pool), "the premise: pool-1 is the provider's sandbox: {row:?}");
     let machines = |w: &HiveWorld| ready(&w.store, &w.task, None, w.now, catalog(), None, crate::integrations::catalog()).unwrap().expect("ready").machines;
@@ -6165,7 +6165,7 @@ fn a_thread_living_on_a_pool_sandbox_is_let_in_at_no_place_and_still_placed_ther
     let (mut w, _studio, _laptop) = sandbox_world();
     let pool = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let sandbox: pill_proto::NodeId = w.made(w.me.clone(), sandbox_cmd("node.pair", serde_json::json!({ "name": "pool-1", "public_key": format!("sha256:{}", "3c".repeat(32)) }))).parse().unwrap();
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()), threads_dir: None })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()), threads_dir: None, home: None })).unwrap();
     let task = w.task.clone();
     for turn in 1..=3 {
         w.send(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: task.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
@@ -6218,7 +6218,7 @@ fn an_inherited_sandbox_target_is_told_its_reach_unmarked_and_heartbeats_change_
     // digests, the same line.
     let before: Vec<String> = [&w.task, &w.home].into_iter().map(|t| digest_of_row(&w, &w.row(t))).collect();
     let capacity = pill_proto::vm::HostCapacity { total_ram_mb: 32768, total_cpus: 12 };
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: studio.clone(), os: "macOS 27".into(), capacity: Some(capacity), sandbox: None, threads_dir: None })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: studio.clone(), os: "macOS 27".into(), capacity: Some(capacity), sandbox: None, threads_dir: None, home: None })).unwrap();
     w.send(w.me.clone(), sandbox_cmd("node.pause", serde_json::json!({ "node": studio }))).unwrap();
     assert_eq!(w.store.find::<pill_proto::Node>(studio.as_str()).unwrap().unwrap().state, pill_proto::places::NodeState::Paused, "the premise: paused");
     let paused: Vec<String> = [&w.task, &w.home].into_iter().map(|t| digest_of_row(&w, &w.row(t))).collect();

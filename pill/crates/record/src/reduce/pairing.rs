@@ -92,6 +92,7 @@ pub(crate) fn pair_node(ctx: &mut Ctx, id: NodeId, name: &str, public_key: &str,
         spotlight_status: None,
         agent_managed: None,
         threads_dir: None,
+        home: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };

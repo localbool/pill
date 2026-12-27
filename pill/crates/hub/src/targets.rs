@@ -985,6 +985,7 @@ mod tests {
             spotlight_status: None,
             agent_managed: None,
             threads_dir: None,
+            home: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

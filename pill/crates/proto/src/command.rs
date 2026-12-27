@@ -6908,6 +6908,9 @@ pub struct NodeReported {
     /// The folder it keeps its threads' own folders in, if it said one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// The person's home folder on its machine, if it said one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 // ------------------------------------------------- a node's Isolated VM
