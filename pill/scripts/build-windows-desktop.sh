@@ -15,7 +15,9 @@
 # its CRT and SDK pins, Clang, the Tauri CLI, makensis, 7z) and set the
 # target's rustflags (+crt-static). Every program in <bin-dir> is required:
 # an installer never holds a placeholder. Once built it is unpacked, and what
-# is in it must be those files, byte for byte.
+# is in it must be those files, byte for byte, and nothing else but the
+# installer's own (its uninstaller and plugins): so it holds the notices/ its
+# configuration names, and no program they say nothing of.
 #
 # PILL_DESKTOP_RELEASES_BASE, for a test of the updater alone, builds an app
 # that looks for its updates there and not at https://releases.pill.dev: an
@@ -88,6 +90,7 @@ trap 'rm -rf "$work"' EXIT
 same() { # what-was-put-in  its-place-in-the-app
   [ -f "$work/in/$2" ] || fail "${setup##*/} holds no $2"
   cmp -s "$1" "$work/in/$2" || fail "${setup##*/} holds another $2 than the one built"
+  echo "$2" >>"$work/known"
 }
 same "$shell" Pill.exe
 for name in "${sidecars[@]}"; do same "$desktop/binaries/$name-$target.exe" "$name.exe"; done
@@ -104,7 +107,12 @@ while IFS=$'\t' read -r from to; do
     *) same "$desktop/$from" "$to" ;;
   esac
 done < <(jq -r '.bundle.resources | to_entries[] | "\(.key)\t\(.value)"' "$conf")
-python3 -I "$here/check-windows-crt.py" ${PILL_READOBJ:+--readobj "$PILL_READOBJ"} "$shell" "$setup" || fail "the desktop app needs a C runtime DLL (above)"
+(cd "$work/in" && find . -type f | sed 's|^\./||' | grep -vE '^(\$PLUGINSDIR/|uninstall\.exe$|\[NSIS\])' || true) | sort >"$work/held"
+sort -u -o "$work/known" "$work/known"
+more="$(comm -23 "$work/held" "$work/known")"
+[ -z "$more" ] || fail "${setup##*/} holds what nothing here put in it: $(head -n 5 <<<"$more" | paste -sd, -)"
+python3 -I "$here/check-windows-crt.py" ${PILL_READOBJ:+--readobj "$PILL_READOBJ"} "$setup" "$work/in" || fail "a program in the desktop app cannot ship (above)"
+echo "build-windows-desktop.sh: notices in it: $(grep '^notices/' "$work/known" | paste -sd' ' -)" >&2
 
 name="pill-desktop-v$version-windows-x86_64.exe"
 install -m 0755 "$setup" "$out/$name"

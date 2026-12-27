@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks that no Windows program or library needs a C runtime DLL.
+"""Checks the programs and libraries shipped for Windows: none needs a C runtime
+DLL, and none is one Pill never ships.
 
     python3 -I pill/scripts/check-windows-crt.py [--readobj <llvm-readobj>] <path>...
 
@@ -7,6 +8,10 @@ A clean Windows has no Visual C++ Redistributable: a program that imports
 VCRUNTIME140.dll does not start there (0xC0000135). So everything shipped for
 Windows links the C runtime in (+crt-static), and this reads each PE file's
 import tables, load-time and delay-loaded, and fails on a CRT DLL in either.
+
+Nor may there be a Linux program, or one of those Pill leaves to the person or to
+upstream to give (an agent's CLI, claude or codex; bwrap; GStreamer): the licence
+notices shipped beside the rest say nothing of them.
 
 <path> is a file, a folder (every PE file under it) or a .tar.gz (every PE file
 in it, read without unpacking). A path that holds no PE file fails, and so does
@@ -25,7 +30,9 @@ import sys
 import tarfile
 import tempfile
 
-CRT = re.compile(r"^(vcruntime|msvcp|msvcr|ucrtbase|concrt|vcomp|api-ms-win-crt-)", re.I)
+# msvcrt.dll, with no number, is Windows' own, on every one.
+CRT = re.compile(r"^(vcruntime|msvcp|msvcr[0-9]|ucrtbase|concrt|vcomp|api-ms-win-crt-)", re.I)
+NEVER = re.compile(r"^(claude|codex|bwrap|bubblewrap|(lib)?gst(reamer)?)([-_.0-9]|$)", re.I)
 PROGRAM = (".exe", ".dll")
 
 
@@ -115,7 +122,7 @@ def programs(path):
                 if os.path.islink(at):
                     continue
                 with open(at, "rb") as f:
-                    if file.lower().endswith(PROGRAM) or f.read(2) == b"MZ":
+                    if file.lower().endswith(PROGRAM) or f.read(4).startswith((b"MZ", b"\x7fELF")):
                         f.seek(0)
                         yield os.path.relpath(at, path), f.read()
     elif path.endswith(".tar.gz"):
@@ -124,7 +131,7 @@ def programs(path):
                 if not member.isreg():
                     continue
                 data = tar.extractfile(member).read()
-                if member.name.lower().endswith(PROGRAM) or data[:2] == b"MZ":
+                if member.name.lower().endswith(PROGRAM) or data.startswith((b"MZ", b"\x7fELF")):
                     yield member.name, data
     else:
         with open(path, "rb") as f:
@@ -152,6 +159,11 @@ def main(args):
         try:
             for name, data in programs(path):
                 found += 1
+                if NEVER.match(os.path.basename(name)):
+                    wrong(name, "is a program Pill never ships")
+                if data.startswith(b"\x7fELF"):
+                    wrong(name, "is a Linux program")
+                    continue
                 try:
                     load, delay = imports(data)
                 except NotRead as err:
@@ -176,7 +188,7 @@ def main(args):
         total += found
     if bad:
         sys.exit(1)
-    print(f"check-windows-crt.py: none of {total} programs and libraries needs a C runtime DLL" + (", as llvm-readobj reads them too" if readobj else ""))
+    print(f"check-windows-crt.py: none of {total} programs and libraries needs a C runtime DLL, or is one never shipped" + (", as llvm-readobj reads them too" if readobj else ""))
 
 
 main(sys.argv[1:])

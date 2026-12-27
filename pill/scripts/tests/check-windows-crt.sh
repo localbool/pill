@@ -25,7 +25,9 @@ says() { if grep -qF -- "$2" "$tmp/out"; then ok "$1"; else bad "$1: '$2' not in
 
 pe "$tmp/good.exe" KERNEL32.dll api-ms-win-core-synch-l1-2-0.dll --delay krun.dll
 exits "system DLLs alone" 0 "$tmp/good.exe"
-for dll in VCRUNTIME140.dll vcruntime140_1.dll MSVCP140.dll ucrtbase.dll api-ms-win-crt-runtime-l1-1-0.dll CONCRT140.dll vcomp140.dll; do
+pe "$tmp/old.exe" KERNEL32.dll msvcrt.dll
+exits "Windows' own msvcrt.dll" 0 "$tmp/old.exe"
+for dll in msvcr120.dll VCRUNTIME140.dll vcruntime140_1.dll MSVCP140.dll ucrtbase.dll api-ms-win-crt-runtime-l1-1-0.dll CONCRT140.dll vcomp140.dll; do
   pe "$tmp/bad.exe" KERNEL32.dll "$dll"
   exits "$dll at load" 1 "$tmp/bad.exe"
   says "  ... named" "bad.exe: needs the C runtime's DLLs ($dll)"
@@ -43,6 +45,17 @@ says "  ... named" "cua/deep: needs"
 tar -czf "$tmp/t.tar.gz" -C "$tmp" dir
 exits "the same in a tarball" 1 "$tmp/t.tar.gz"
 says "  ... named" "dir/cua/deep: needs"
+for name in claude.exe codex.exe codex-x86_64.exe bwrap libgstreamer-1.0-0.dll gst-launch-1.0.exe; do
+  rm -rf "$tmp/never"; mkdir -p "$tmp/never"; cp "$tmp/good.exe" "$tmp/never/$name"
+  exits "$name is never shipped" 1 "$tmp/never"
+  says "  ... said" "$name: is a program Pill never ships"
+done
+rm -rf "$tmp/never"; mkdir -p "$tmp/never"; cp "$tmp/good.exe" "$tmp/never/pill.exe"
+printf '<svg/>' >"$tmp/never/claude.svg"
+exits "an icon named for one is no program" 0 "$tmp/never"
+printf '\177ELF\002\001' >"$tmp/never/tool"
+exits "nor is a Linux program" 1 "$tmp/never"
+says "  ... said" "tool: is a Linux program"
 exits "a folder with no program" 1 "$tmp/none"
 exits "a path that is not there" 1 "$tmp/gone"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/placeholder.exe"

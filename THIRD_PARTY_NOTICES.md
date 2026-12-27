@@ -1264,7 +1264,12 @@ patches in `pill/crates/node/vm/krun/patches` (`libkrun.sh` applies them; each
 says what it changes and why) and built with block and network devices.
 Release tarballs and the desktop app ship it as `lib/libkrun.so.1` /
 `libkrun.1.dylib` with `LICENSE-libkrun` and `NOTICE-libkrun` (which names the
-modification) beside it.
+modification) beside it. On Windows it is libkrun 2.0.0
+(`pill/crates/node/vm/krun/libkrun-windows.lock`), modified by patch 0002 and
+those in `patches/windows` and built by `build-windows.sh`, shipped as
+`krun.dll` with the same two files. The `libkrunfw.dll` beside it is Pill's own
+code (`pill/crates/node/vm/krun/krunfw`, MIT), not libkrunfw: it holds no
+kernel, and reads the guest image's when a VM starts.
 
 Each VM's network process `pill-vm-net` (`pill/crates/node/vm/net`) is built
 from [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) and
