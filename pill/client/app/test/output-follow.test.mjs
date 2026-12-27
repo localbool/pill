@@ -13,7 +13,7 @@ import { load } from "./ts.mjs";
 
 /** A wheel the page handed on to the thread (shell/scrollPassThrough.ts), marked as its own marks it. */
 const PASSED = "const isPassedThroughWheel = (e) => !!e.passedThrough;";
-const { createOutputFollow, TOUCH_SLOP, NEAR_END } = await load("jobs/outputFollow", { "../shell/scrollPassThrough": PASSED });
+const { createOutputFollow, NEAR_END } = await load("jobs/outputFollow", { "../shell/scrollPassThrough": PASSED });
 
 // Window-level listeners (a pointer or a finger let go of anywhere), as a page has them.
 const win = new EventTarget();
@@ -192,7 +192,7 @@ test("End, or a wheel down, at or within a few pixels of the end holds it again 
   assert.equal(el.gap(), 0);
 });
 
-test(`a tap's wobble (under ${TOUCH_SLOP}px) never lets go of the end; a real drag up does at once`, () => {
+test("a tap's wobble never lets go of the end; a real drag up does at once", () => {
   const el = box({ height: 3000, view: 300 });
   const t = follow(el);
   t.f.reader(finger("touchstart", 200));
@@ -207,6 +207,55 @@ test(`a tap's wobble (under ${TOUCH_SLOP}px) never lets go of the end; a real dr
   t.f.reader(finger("touchmove", 204));
   t.f.reader(finger("touchmove", 212));
   assert.equal(t.f.stuck, false, "a drag down the screen (scrolling up): let go");
+});
+
+test("a held finger drifting as far as its menu allows (10px, straight or across) never lets go of the end; a hair further does", () => {
+  for (const [dx, dy, held] of [[0, 9, true], [0, 10, true], [6, 8, true], [0, 10.5, false], [7, 7.5, false]]) {
+    const t = follow(box({ height: 3000, view: 300 }));
+    t.f.reader(finger("touchstart", 200));
+    t.f.reader(Object.assign(new Event("touchmove"), { touches: [{ clientX: 100 + dx, clientY: 200 + dy, identifier: 1 }] }));
+    assert.equal(t.f.stuck, held, `${dx}, ${dy}`);
+  }
+});
+
+/** How far the finger drifted (across, down the screen) as its pointer was cancelled, by whom, and whether the end holds. */
+const CANCELS = [
+  ["the browser's pan, straight", 0, 9, true, false],
+  ["the browser's pan, 40 degrees across", 6, 7.2, true, false],
+  ["the menu's own cancel as it opens", 0, 9, false, true],
+  ["the system's, the finger still", 0, 0, true, true],
+  ["the system's, a tap's wobble", 1, 3, true, true],
+  ["a pan down to the end", 0, -9, true, true],
+  ["a pan across", 9, 2, true, true],
+  ["a pan as much across as up", 6.5, 6.5, true, true],
+];
+
+test("a finger the browser takes to scroll up with, inside a tap's wobble (Android, from 8px), lets go before its press does: never pulled down; any other cancel holds the end", () => {
+  // `isTrusted` can't be set on an event made here: the box's own listener is told instead.
+  const add = globalThis.addEventListener;
+  for (const [what, dx, dy, isTrusted, held] of [...CANCELS, ["a box with nowhere to go up to", 0, 9, true, true]]) {
+    const short = what.startsWith("a box");
+    const el = box({ height: short ? 200 : 3000, view: 300 });
+    let cancel;
+    globalThis.addEventListener = (type, f, opts) => (type === "pointercancel" && (cancel = f), add(type, f, opts));
+    const t = follow(el);
+    globalThis.addEventListener = add;
+    const at = (type, x, y) => t.f.reader(Object.assign(new Event(type), { touches: [{ clientX: x, clientY: y, identifier: 1 }] }));
+    t.frame();
+    el.dispatchEvent(pointer("pointerdown"));
+    at("touchstart", 100, 200);
+    if (!short) el.scrollHeight += 90;
+    t.f.appended();
+    t.frame();
+    at("touchmove", 100 + dx, 200 + dy);
+    const top = el.scrollTop;
+    cancel({ type: "pointercancel", isTrusted });
+    t.frame();
+    assert.equal(t.f.stuck, held, what);
+    if (held) assert.ok(el.gap() <= 0, `${what}: caught up with`);
+    else assert.equal(el.scrollTop, top, `${what}: left where it was`);
+    t.f.detach();
+  }
 });
 
 test("a finger lifted lets go of a press (a touch-only iPad or iPhone never left holding the box)", () => {

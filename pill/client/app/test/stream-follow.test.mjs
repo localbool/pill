@@ -337,6 +337,66 @@ test("held at its end, a row at the foot gone in the very frame the reader first
   }
 });
 
+test("a finger rested on a streaming reply, then dragged slowly up on Android (a pan from 8px): never pulled back down as the drag starts, nor during it", { timeout: 300_000 }, async (t) => {
+  // Chrome on a computer starts a touch's pan at 15px, past any wobble: Android's 8 is asked for. The press is let go of as
+  // the pan starts, which once caught up with all that streamed in under the resting finger.
+  const app = await openApp({ width: 390, height: 844, long: 1, entries: 200, signal: t.signal, chrome: ["--touch-slop-distance=8"] });
+  try {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    const id = app.world.long[0];
+    for (let i = 0; ; i++) {
+      const r = rows(app.hub, "thread").find((x) => x.id === id);
+      if (r && Number(r.last_seq ?? 0) >= 200 && !r.turn && r.state !== "running") break;
+      if (i > 600) throw new Error("the long history was not told in time");
+      await sleep(500);
+    }
+    await app.run(`(__pill.go({ project: __pill.the().row('thread', ${J(id)})?.project ?? null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+    const gap = `(${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop)`;
+    await app.until(`${MSGS} && ${MSGS}.querySelectorAll(':scope > [data-k]').length > 3 && ${gap} <= 1`, 60_000);
+    cmd(app.hub, "thread.send", { thread: id, text: STREAM_LONG });
+    await app.until(`(() => { const a = [...${MSGS}.querySelectorAll(':scope > .ag')].at(-1); return /Part 6/.test(a?.textContent ?? ''); })()`, 120_000);
+    // Every write that takes the thread down, how far the finger was as its pan began, and the reply sped up below (3px a
+    // frame) so a resting finger always leaves something to catch up with.
+    await app.run(`(() => {
+      const s = ${MSGS}, d = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop'), w = (window.__pan = { down: 0, on: false, at: null, last: null });
+      Object.defineProperty(s, 'scrollTop', { configurable: true, get: () => d.get.call(s), set: (v) => { const a = d.get.call(s); d.set.call(s, v); if (w.on) w.down += Math.max(0, d.get.call(s) - a); } });
+      s.addEventListener('touchmove', (e) => (w.last = e.touches[0].clientY), { capture: true, passive: true });
+      window.addEventListener('pointercancel', (e) => e.isTrusted && (w.at ??= w.last), { capture: true, passive: true });
+      const g = document.createElement('div');
+      g.style.cssText = 'height:0;flex:none';
+      s.append(g);
+      let h = 0;
+      (function grow() { g.style.height = (h += 3) + 'px'; requestAnimationFrame(grow); })();
+      return true;
+    })()`);
+    for (const [what, dx, dy, rest] of [["1px a move", 0, 1, 500], ["2px a move", 0, 2, 200], ["40 degrees across", 0.84, 1, 500]]) {
+      step(what);
+      if (await app.run(`!!document.querySelector('.th .desk-dn')`)) await app.run(`(document.querySelector('.th .desk-dn').click(), true)`);
+      await app.until(`${gap} <= 6 && !document.querySelector('.th .desk-dn')`, 8_000);
+      await sleep(1_500);
+      const at = await app.run(`(() => { const r = ${MSGS}.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height * 0.35) }; })()`);
+      const touch = (type, k = 0) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at.x + dx * k, y: at.y + dy * k, id: 1 }] });
+      await touch("touchStart");
+      await sleep(rest);
+      const before = await app.run(`(Object.assign(window.__pan, { down: 0, on: true, at: null, last: null }), Math.round(${gap}))`);
+      for (let k = 1; k <= 36; k++) {
+        await touch("touchMove", k);
+        await sleep(16);
+      }
+      const r = await app.run(`(window.__pan.on = false, { down: Math.round(window.__pan.down), at: window.__pan.at, gap: Math.round(${gap}), jump: !!document.querySelector('.th .desk-dn') })`);
+      await touch("touchEnd");
+      const said = `${what}: ${J({ before, from: at.y, ...r })}`;
+      console.log(said);
+      assert.ok(before > 20, `streamed in under the resting finger: ${said}`);
+      assert.ok(r.at !== null && r.at - at.y <= 10, `the pan began inside the wobble (else this is not the case under test): ${said}`);
+      assert.equal(r.down, 0, `never written down during the drag: ${said}`);
+      assert.ok(r.jump && r.gap > before, `let go of: ${said}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 // --- A fling coasting down to the end, on a clock and frames told by hand ---------------------------------------------
 // thread-scroll.test.mjs flings with one wheel, then only scrolls for about 2 s. Where a message's menu stood open over the
 // thread its scrim took that wheel, the thread never heard the reader, and rightly never held the end the scroll came to.
@@ -344,14 +404,18 @@ test("held at its end, a row at the foot gone in the very frame the reader first
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 const FRAME = 16;
 
-/** `run` over a thread let go of 2000 above its end, its reply streaming; the clock and the frames only as told. */
-async function flinging(run) {
+/**
+ * `run` over a thread let go of 2000 above its end, its reply streaming; the clock and the frames only as told. `mounted`:
+ * its listeners on too, `t.on(type, event)` telling them.
+ */
+async function flinging(run, { mounted = false } = {}) {
   const { createRoot } = await import(SOLID);
   const { createThreadFollow } = await load("thread/follow", {
     "solid-js": `import { onCleanup } from ${J(SOLID)};`,
     "../shell/scrollPassThrough": "const isPassedThroughWheel = () => false;",
   });
-  const names = ["performance", "requestAnimationFrame", "cancelAnimationFrame", "Element"];
+  const page = ["Node", "ResizeObserver", "MutationObserver", "document", "addEventListener", "removeEventListener", "getComputedStyle"];
+  const names = ["performance", "requestAnimationFrame", "cancelAnimationFrame", "Element", ...(mounted ? page : [])];
   const was = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
   let now = 10_000;
   let frames = [];
@@ -360,18 +424,33 @@ async function flinging(run) {
   put("requestAnimationFrame", (f) => frames.push(f));
   put("cancelAnimationFrame", () => {});
   put("Element", class {});
+  const heard = new Map();
+  const listen = {
+    addEventListener: (type, f) => heard.set(type, (heard.get(type) ?? new Set()).add(f)),
+    removeEventListener: (type, f) => heard.get(type)?.delete(f),
+  };
+  if (mounted) {
+    put("Node", class {});
+    for (const n of ["ResizeObserver", "MutationObserver"]) put(n, class { observe() {} unobserve() {} disconnect() {} });
+    put("document", listen);
+    for (const n of ["addEventListener", "removeEventListener"]) put(n, listen[n]);
+    put("getComputedStyle", () => ({ overflowY: "auto", overscrollBehaviorY: "auto" }));
+  }
   let dispose;
   try {
     let top = 1000;
-    const el = { clientHeight: 800, scrollHeight: 3800, isConnected: true };
+    const el = { clientHeight: 800, scrollHeight: 3800, isConnected: true, children: [], ...listen };
     Object.defineProperty(el, "scrollTop", { get: () => top, set: (v) => (top = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight))) });
     let f;
     dispose = createRoot((d) => ((f = createThreadFollow({ scroller: () => el, list: () => ({ capture() {}, scrolled() {}, resized() {} }) })), d));
     f.opened(0);
     f.noteTop(1000, 3800, 800);
     f.stuck = false;
+    const unmount = mounted ? f.mount({ end: false }) : undefined;
     const t = {
       f,
+      el,
+      on: (type, e = {}) => [...(heard.get(type) ?? [])].forEach((h) => h({ type, target: null, ...e })),
       gap: () => el.scrollHeight - el.clientHeight - top,
       wheel: (deltaY) => f.reader({ type: "wheel", deltaY, ctrlKey: false, target: null }),
       /** One frame drawn, `ms` long: its scroll heard first (`dy`, none for 0), then what waits on the frame. */
@@ -393,6 +472,7 @@ async function flinging(run) {
       },
     };
     run(t);
+    unmount?.();
   } finally {
     dispose?.();
     names.forEach((n, i) => (was[i] ? Object.defineProperty(globalThis, n, was[i]) : delete globalThis[n]));
@@ -419,6 +499,89 @@ test("a fling's frames longer than the reader's input is remembered (1.3 s each)
     t.coast(4, { ms: 1300 });
     assert.equal(t.f.stuck, true);
   });
+});
+
+test("a fling just turned back up (100 ms ago, the reader's input still counted): a scroll down to the end holds nothing", async () => {
+  await flinging((t) => {
+    t.wheel(120);
+    t.coast(60, { short: 200 });
+    t.wheel(-120);
+    t.frame(-120);
+    for (let i = 0; i < 5; i++) t.frame();
+    assert.equal(t.f.own() && t.f.goingUp(), true, "their own input, and up");
+    t.frame(t.gap());
+    assert.ok(t.gap() <= 1, `the scroll came to the end: ${t.gap()} short`);
+    assert.equal(t.f.stuck, false, "still going up: not held there");
+  });
+});
+
+test("a held finger drifting as far as its menu allows (10px, straight or across) never lets go of a streaming reply's end, and is no scroll; a hair further does", async () => {
+  for (const [dx, dy, held] of [[0, 9, true], [0, 10, true], [6, 8, true], [0, 10.5, false], [7, 7.5, false]])
+    await flinging((t) => {
+      const finger = (type, x, y) => t.f.reader({ type, target: null, touches: [{ clientX: x, clientY: y, identifier: 1 }] });
+      t.f.endNow();
+      t.f.stuck = true;
+      finger("touchstart", 200, 400);
+      t.grow(30);
+      finger("touchmove", 200 + dx, 400 + dy);
+      t.frame();
+      assert.deepEqual([t.f.stuck, t.f.goingUp()], [held, !held], `${dx}, ${dy}`);
+    });
+});
+
+/** How far the finger drifted (across, down the screen) as its pointer was cancelled, by whom, and whether the end holds. */
+const CANCELS = [
+  ["the browser's pan, straight", 0, 9, true, false],
+  ["the browser's pan, 40 degrees across", 6, 7.2, true, false],
+  ["the menu's own cancel as it opens", 0, 9, false, true],
+  ["the system's, the finger still", 0, 0, true, true],
+  ["the system's, a tap's wobble", 1, 3, true, true],
+  ["a pan down to the end", 0, -9, true, true],
+  ["a pan across", 9, 2, true, true],
+  ["a pan as much across as up", 6.5, 6.5, true, true],
+];
+
+/** A finger rested on the thread held at its end, 90 streamed in below it meanwhile, then drifted by `dx`, `dy`. */
+function rested(t, dx, dy, target = null) {
+  t.f.stuck = true;
+  t.f.endNow();
+  const at = (x, y) => ({ target, touches: [{ target, clientX: x, clientY: y, identifier: 1 }] });
+  t.on("pointerdown", { button: 0, target });
+  t.on("touchstart", at(200, 400));
+  t.grow(90);
+  for (let i = 0; i < 30; i++) t.frame();
+  assert.equal(t.gap(), 90, "a finger resting: not followed under it");
+  t.on("touchmove", at(200 + dx / 2, 400 + dy / 2));
+  t.on("touchmove", at(200 + dx, 400 + dy));
+}
+
+test("a finger the browser takes to scroll up with, inside a tap's wobble (Android, from 8px), lets go of the end before its press does: never pulled down; any other cancel holds it", async () => {
+  for (const [what, dx, dy, isTrusted, held] of CANCELS)
+    await flinging((t) => {
+      rested(t, dx, dy);
+      assert.equal(t.f.stuck, true, `${what}: nothing said yet`);
+      const top = t.el.scrollTop;
+      t.on("pointercancel", { isTrusted });
+      for (let i = 0; i < 3; i++) t.frame();
+      assert.equal(t.f.stuck, held, what);
+      if (held) assert.equal(t.gap(), 0, `${what}: caught up with`);
+      else assert.deepEqual([t.el.scrollTop, t.f.goingUp()], [top, true], `${what}: left where it was`);
+    }, { mounted: true });
+});
+
+test("a finger the browser takes to scroll with never lets go of the end of a thread with nowhere to go up to, nor over a box that takes the scroll itself", async () => {
+  await flinging((t) => {
+    rested(t, 0, 9);
+    t.el.scrollHeight = t.el.clientHeight;
+    t.on("pointercancel", { isTrusted: true });
+    assert.equal(t.f.stuck, true, "shorter than its pane");
+  }, { mounted: true });
+  await flinging((t) => {
+    const box = Object.assign(new globalThis.Element(), { scrollHeight: 900, clientHeight: 300, scrollTop: 200, parentElement: t.el });
+    rested(t, 0, 9, box);
+    t.on("pointercancel", { isTrusted: true, target: box });
+    assert.equal(t.f.stuck, true, "a long output scrolled up inside it");
+  }, { mounted: true });
 });
 
 test("a fling turned back up, stopped short of the end, or long over is never held at an end reached with no input of the reader's", async () => {

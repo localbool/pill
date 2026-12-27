@@ -3,10 +3,11 @@
 // of by the reader's own scroll up alone, at once, and never written to again until they come back down to its end.
 // No framework here: a box, its events and its frames, so a unit test drives it line for line (test/output-follow).
 
+import { movedPast } from "../kit/contextMenuModel";
 import { isPassedThroughWheel } from "../shell/scrollPassThrough";
 
-/** How far a finger moves before it says a way: a tap's wobble (a few pixels) never lets go of the end. */
-export const TOUCH_SLOP = 8;
+/** How far a finger has gone before a pointer the browser cancels is one it took to scroll with (as thread/follow.ts). */
+export const PAN_FROM = 5;
 /** Scrolled back down to within this of the end, it is held there again. */
 export const NEAR_END = 8;
 /** How long a scroll up is the reader's: nothing takes them back down meanwhile. */
@@ -129,8 +130,9 @@ export function createOutputFollow(
     }
   };
   // Which way the reader's input scrolls the box: up (-1), down (1), or none said (0: a press, a tap, a pinch).
+  // `slop`: not yet further than a tap's wobble from where it landed; `dx`, `dy`: how far that has gone, as last heard.
   // `id`: the finger it follows; another finger's move (one of two lifted) starts again from where that one is.
-  let touch: { x: number; y: number; slop: boolean; id: number } | undefined;
+  let touch: { x: number; y: number; slop: boolean; dx: number; dy: number; id: number } | undefined;
   const way = (e: Event): number => {
     if (e.type === "wheel") return (e as WheelEvent).ctrlKey ? 0 : Math.sign((e as WheelEvent).deltaY);
     if (e.type === "keydown") {
@@ -141,16 +143,35 @@ export function createOutputFollow(
     if (e.type === "touchstart" || e.type === "touchmove") {
       const t = (e as TouchEvent).touches[0];
       if (!t) return (touch = undefined), 0;
-      if (e.type === "touchstart" || !touch || touch.id !== t.identifier) return (touch = { x: t.clientX, y: t.clientY, slop: true, id: t.identifier }), 0;
+      if (e.type === "touchstart" || !touch || touch.id !== t.identifier) return (touch = { x: t.clientX, y: t.clientY, slop: true, dx: 0, dy: 0, id: t.identifier }), 0;
       const dy = t.clientY - touch.y;
       const dx = t.clientX - touch.x;
-      // A tap's wobble: nothing, until the finger has gone further than that from where it landed.
-      if (touch.slop ? Math.abs(dy) < TOUCH_SLOP && Math.abs(dx) < TOUCH_SLOP : Math.abs(dy) <= 1 && Math.abs(dx) <= 1) return 0;
-      touch = { x: t.clientX, y: t.clientY, slop: false, id: t.identifier };
+      // A tap's wobble: nothing, until the finger has gone further than that from where it landed. No menu of Pill's opens
+      // on a job's output (its words stay the browser's to pick): `movedPast` is here so a finger is read as it is on the
+      // thread around it (thread/follow.ts).
+      if (touch.slop ? !movedPast(dx, dy) : Math.abs(dy) <= 1 && Math.abs(dx) <= 1) return (touch.dx = dx), (touch.dy = dy), 0;
+      touch = { x: t.clientX, y: t.clientY, slop: false, dx: 0, dy: 0, id: t.identifier };
       // A finger moving down the screen scrolls the box up.
       return Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? -1 : 1) : 0;
     }
     return 0;
+  };
+  // Up lets go at once, however little: nothing is written to the box from now on. A box with nowhere to go up to stays as
+  // it is.
+  const goUp = () => {
+    if (!el || !(el.scrollHeight - el.clientHeight > 1)) return;
+    upAt = now();
+    set(false);
+  };
+  // The browser took the finger to scroll with before it went further than a tap's wobble (Android does from 8px). Going
+  // up, let go of here, before the press is (`release`), which would catch up with what came meanwhile, the output pulled
+  // down under the finger. Only the browser's own cancel, as thread/follow.ts.
+  const panned = (e: Event) => {
+    if (e.type !== "pointercancel" || !e.isTrusted || !touch?.slop) return;
+    const { x, y, dx, dy, id } = touch;
+    if (dy < PAN_FROM || dy <= Math.abs(dx)) return;
+    touch = { x: x + dx, y: y + dy, slop: false, dx: 0, dy: 0, id };
+    goUp();
   };
   const reader = (e: Event) => {
     if (!el) return;
@@ -158,15 +179,7 @@ export function createOutputFollow(
     // the thread swept past it), or one something else took: the box did not move, nothing of the reader's on it.
     if (e.type === "wheel" && ((e as WheelEvent).ctrlKey || e.defaultPrevented || isPassedThroughWheel(e))) return;
     const dir = way(e);
-    if (dir < 0) {
-      // Up lets go at once, however little: nothing is written to the box from now on. A box with nowhere to go up to
-      // stays as it is.
-      if (el.scrollHeight - el.clientHeight > 1) {
-        upAt = now();
-        set(false);
-      }
-      return;
-    }
+    if (dir < 0) return goUp();
     if (dir > 0) {
       upAt = -Infinity;
       // Down at (or within a few pixels of) the end: held again now, not a frame later, when another piece may have come.
@@ -189,6 +202,10 @@ export function createOutputFollow(
     // Held at the end, what was kept while the pointer held the box is let go of now.
     if (stuck) o.onRepin?.();
     schedule();
+  };
+  const ended = (e: Event) => {
+    panned(e);
+    release();
   };
   const lifted = (e: Event) => {
     if ((e as TouchEvent).touches?.length === 0) {
@@ -213,7 +230,7 @@ export function createOutputFollow(
     box.removeEventListener("scroll", onScroll);
     for (const t of INPUTS) box.removeEventListener(t, reader);
     box.removeEventListener("pointerdown", press as EventListener);
-    for (const t of ENDS) globalThis.removeEventListener?.(t, release, { capture: true });
+    for (const t of ENDS) globalThis.removeEventListener?.(t, ended, { capture: true });
     for (const t of ["touchend", "touchcancel"] as const) globalThis.removeEventListener?.(t, lifted, { capture: true });
     globalThis.removeEventListener?.("blur", release);
     globalThis.removeEventListener?.("pointermove", moved as EventListener, { capture: true });
@@ -225,7 +242,7 @@ export function createOutputFollow(
     box.addEventListener("scroll", onScroll, { passive: true });
     for (const t of INPUTS) box.addEventListener(t, reader, { passive: true });
     box.addEventListener("pointerdown", press as EventListener, { passive: true });
-    for (const t of ENDS) globalThis.addEventListener?.(t, release, { capture: true, passive: true });
+    for (const t of ENDS) globalThis.addEventListener?.(t, ended, { capture: true, passive: true });
     for (const t of ["touchend", "touchcancel"] as const) globalThis.addEventListener?.(t, lifted, { capture: true, passive: true });
     globalThis.addEventListener?.("blur", release, { passive: true });
     globalThis.addEventListener?.("pointermove", moved as EventListener, { capture: true, passive: true });
