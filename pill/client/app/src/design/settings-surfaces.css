@@ -280,6 +280,10 @@ html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec:is(:first-child, :is(.s
 html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(:not(:is(.sr, .u-sr):first-child + *)) {
   margin-top: 32px;
 }
+/* A sheet and its scrim are drawn in the page's column but stand over the window: never spaced as one of its parts. */
+html[data-u-at] .us-page .u-set-col > :is(.u-scrim, .u-sheet) {
+  margin-top: 0;
+}
 html[data-u-at="phone"] .us-page .u-set-col > .u-set-lead + .u-set-sec {
   margin-top: 24px;
 }

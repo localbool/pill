@@ -21,6 +21,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use pill_proto::wire::{ActionDetail, EntryFrame};
 use pill_proto::{AnyRow, Applied, Change, Device, DeviceId, Envelope, Member, Millis, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
 use pill_record::RecordStore;
@@ -870,51 +871,124 @@ const CUT_AFTER: Duration = Duration::from_secs(1);
 /// to the record: the time a hub that stops without a word forgets of it.
 const DEVICE_SEEN_PERSIST_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// How long after its last line closes a device is still taken as
+/// connected: a page loaded again is back well within it, and no other
+/// screen is told that it left and came back.
+const DEVICE_LEAVE_GRACE: Duration = Duration::from_secs(4);
+
 #[derive(Default)]
 struct Open {
     next: u64,
     lines: HashMap<u64, (Option<DeviceId>, Option<AbortHandle>)>,
-    /// When each device that had a line since the hub started was last seen.
+    /// When each device that had a line since the hub started was last
+    /// seen. One that loses its access is let go of ([`Open::forget`]).
     seen: HashMap<DeviceId, SeenDevice>,
+    /// The devices whose last line closed less than a grace ago: still
+    /// connected, unless they stay away.
+    leaving: HashMap<DeviceId, Leaving>,
+    /// Numbers each leave, so a wait that ends late never ends a newer one.
+    leaves: u64,
+    /// The grace, where it is not [`DEVICE_LEAVE_GRACE`].
+    grace: Option<Duration>,
+    /// The hub is stopping: whoever leaves now has left.
+    stopping: bool,
     /// Makes the id of each write of a device's time.
     ids: pill_proto::IdGen,
 }
 
-/// When a device was last seen, and when that was last written.
+/// When a device was last seen, and the newest such time handed to the
+/// record: `None` before the first, and again once a write of it failed.
+/// Neither ever moves back, whatever the clock does.
 #[derive(Clone, Copy)]
 struct SeenDevice {
     at: Millis,
     persisted_at: Option<Millis>,
 }
 
+/// A device whose last line closed: which leave this is, and the task that
+/// waits its grace out.
+struct Leaving {
+    leave: u64,
+    wait: AbortHandle,
+}
+
 impl Open {
     /// Whether `device` has a line open. Read off the lines themselves, so
     /// however one ends (closed, cut, its task aborted) it is never counted
     /// after.
-    fn connected(&self, device: &DeviceId) -> bool {
+    fn has_line(&self, device: &DeviceId) -> bool {
         self.lines.values().any(|(of, _)| of.as_ref() == Some(device))
+    }
+
+    /// Whether `device` is connected, as every reader is told it: it has a
+    /// line open, or its last closed less than a grace ago. Were it told as
+    /// gone meanwhile, a screen that read it then would keep it so, for its
+    /// coming back is not written.
+    fn connected(&self, device: &DeviceId) -> bool {
+        self.leaving.contains_key(device) || self.has_line(device)
     }
 
     /// `device` was seen at `now`: what to write of it, if it is time to.
     /// `force`: it connected or left just now, always written.
     fn seen(&mut self, device: &DeviceId, now: Millis, force: bool) -> Option<SeenWrite> {
-        let seen = self.seen.entry(device.clone()).or_insert(SeenDevice { at: now, persisted_at: None });
-        seen.at = seen.at.max(now);
-        let due = seen.persisted_at.is_none_or(|last| now.saturating_sub(last) >= DEVICE_SEEN_PERSIST_INTERVAL.as_millis() as Millis);
+        let at = self.saw(device, now);
+        let seen = self.seen.get_mut(device)?;
+        let due = seen.persisted_at.is_none_or(|last| at.saturating_sub(last) >= DEVICE_SEEN_PERSIST_INTERVAL.as_millis() as Millis);
         if !force && !due {
             return None;
         }
-        seen.persisted_at = Some(now);
-        let seen = pill_proto::command::DeviceSeen { device: device.clone(), at: seen.at, force };
+        // The time that is written, not the clock's: `at` never moves back,
+        // so neither does this when the clock does.
+        seen.persisted_at = Some(at);
+        let seen = pill_proto::command::DeviceSeen { device: device.clone(), at, force };
         Some(SeenWrite { id: format!("device-seen:{}", self.ids.ulid(now)), seen })
     }
 
-    /// Lets `line` go, giving its task, and what to write where it was the
-    /// last line of its device.
-    fn remove(&mut self, line: u64, now: Millis) -> (Option<AbortHandle>, Option<SeenWrite>) {
-        let Some((device, task)) = self.lines.remove(&line) else { return (None, None) };
-        let left = device.filter(|device| !self.connected(device));
-        (task, left.and_then(|device| self.seen(&device, now, true)))
+    /// `device` was seen at `now`, known here alone. Gives when it was last
+    /// seen: never before what was known.
+    fn saw(&mut self, device: &DeviceId, now: Millis) -> Millis {
+        let seen = self.seen.entry(device.clone()).or_insert(SeenDevice { at: now, persisted_at: None });
+        seen.at = seen.at.max(now);
+        seen.at
+    }
+
+    /// Lets `line` go, giving its device where it was the last line of it,
+    /// seen until `now`.
+    fn remove(&mut self, line: u64, now: Millis) -> Option<DeviceId> {
+        let (device, _) = self.lines.remove(&line)?;
+        let left = device.filter(|device| !self.has_line(device))?;
+        self.saw(&left, now);
+        Some(left)
+    }
+
+    /// `device` has left: no longer connected, and what to write of it, at
+    /// the time its last line closed.
+    fn left(&mut self, device: &DeviceId) -> Option<SeenWrite> {
+        self.stay(device);
+        let at = self.seen.get(device)?.at;
+        self.seen(device, at, true)
+    }
+
+    /// Calls off `device`'s leave, where one is waited on.
+    fn stay(&mut self, device: &DeviceId) {
+        if let Some(leaving) = self.leaving.remove(device) {
+            leaving.wait.abort();
+        }
+    }
+
+    /// Lets go of all that is held of a device that lost its access. Its
+    /// lines, which may take a moment to close, are no device's from here
+    /// on: none of them brings it back as it ends.
+    fn forget(&mut self, device: &DeviceId) -> Vec<u64> {
+        self.stay(device);
+        self.seen.remove(device);
+        let of_device = self.lines.iter_mut().filter(|(_, (of, _))| of.as_ref() == Some(device));
+        of_device
+            .map(|(line, (of, _))| {
+                *of = None;
+                *line
+            })
+            .collect()
     }
 }
 
@@ -1035,10 +1109,66 @@ impl Lines {
         }
     }
 
+    /// `line` ended. Its device, where that was its last one, has left once
+    /// it stays away for the grace; at once on a hub that is stopping, or
+    /// where nothing can wait.
     fn closed(&self, line: u64) {
         let now = self.now();
-        let (_, left) = self.held().remove(line, now);
+        let left = {
+            let mut open = self.held();
+            let Some(device) = open.remove(line, now) else { return };
+            let grace = open.grace.unwrap_or(DEVICE_LEAVE_GRACE);
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) if !open.stopping && !grace.is_zero() => {
+                    open.leaves += 1;
+                    let leave = open.leaves;
+                    let (lines, leaver) = (self.clone(), device.clone());
+                    let wait = runtime.spawn(async move {
+                        tokio::time::sleep(grace).await;
+                        lines.stayed_away(&leaver, leave);
+                    });
+                    open.leaving.insert(device, Leaving { leave, wait: wait.abort_handle() });
+                    None
+                }
+                _ => open.left(&device),
+            }
+        };
         self.write_seen(left);
+    }
+
+    /// The grace of `device`'s `leave` ran out: it has left, unless it came
+    /// back meanwhile.
+    fn stayed_away(&self, device: &DeviceId, leave: u64) {
+        let left = {
+            let mut open = self.held();
+            if open.leaving.get(device).is_none_or(|leaving| leaving.leave != leave) {
+                return;
+            }
+            open.left(device)
+        };
+        self.write_seen(left);
+    }
+
+    /// The hub is stopping: every device whose leave is waited on has left
+    /// now, handed to the record before this returns, and one whose last
+    /// line ends after this leaves as it ends.
+    fn stopping(&self) {
+        let left: Vec<SeenWrite> = {
+            let mut open = self.held();
+            open.stopping = true;
+            let leaving: Vec<DeviceId> = open.leaving.keys().cloned().collect();
+            leaving.iter().filter_map(|device| open.left(device)).collect()
+        };
+        for write in left {
+            self.write_seen(Some(write));
+        }
+    }
+
+    /// Sets how long a device is still taken as connected after its last
+    /// line closes. For tests.
+    #[doc(hidden)]
+    pub fn leave_grace_for_tests(&self, grace: Duration) {
+        self.held().grace = Some(grace);
     }
 
     /// The line the calling task serves belongs to `device`, which is
@@ -1056,6 +1186,7 @@ impl Lines {
             let first = !open.connected(device);
             let Some(entry) = open.lines.get_mut(&line) else { return };
             entry.0 = Some(device.clone());
+            open.stay(device);
             open.seen(device, now, first)
         };
         self.write_seen(came);
@@ -1068,7 +1199,7 @@ impl Lines {
         let now = self.now();
         let active = {
             let mut open = self.held();
-            if !open.connected(device) {
+            if !open.has_line(device) {
                 return;
             }
             open.seen(device, now, false)
@@ -1102,8 +1233,9 @@ impl Lines {
     }
 
     /// [`Lines::say_again`] each time the record takes writes again after a
-    /// freeze, which refused those of whoever came or left meanwhile. Ends
-    /// with the record, or once this copy is demoted.
+    /// freeze, which refused those of whoever came or left meanwhile. It
+    /// holds the record open itself ([`Lines::keep_seen`]), so it ends only
+    /// once this copy is demoted, or as [`crate::Hub::stop`] aborts it.
     pub async fn say_again_as_it_thaws(self) {
         let Some(mut thaws) = self.record.get().map(Record::each_thaw) else { return };
         while thaws.next().await {
@@ -1114,11 +1246,41 @@ impl Lines {
     /// Hands a device's time to the record's writer, waiting for nothing.
     /// Always after the lines it speaks of changed here, so whoever reads
     /// the row it moves is told how the device stands by then ([`Lines::current`]).
-    /// Never on a hub a move left behind, whose record takes no more.
+    /// Never on a hub a move left behind, whose record takes no more. One
+    /// the record refuses (frozen for a move's copy) or fails to keep is
+    /// said, and made again with the next word of the device.
     fn write_seen(&self, write: Option<SeenWrite>) {
         let (Some(SeenWrite { id, seen }), Some(record)) = (write, self.record.get()) else { return };
-        if !record.is_demoted() {
-            record.hub_detached(id, pill_proto::Command::HubDeviceSeen(seen), "when a device was last seen could not be kept");
+        if record.is_demoted() {
+            return;
+        }
+        let (device, at, record) = (seen.device.clone(), seen.at, record.clone());
+        let mut writing = Box::pin(async move { record.hub(id, pill_proto::Command::HubDeviceSeen(seen)).await });
+        // Its first poll puts it in the writer's queue, so it is there before
+        // this returns: whatever is waited on after ([`Record::barrier`], a
+        // freeze) comes after it. Only its outcome is left to a task.
+        match (&mut writing).now_or_never() {
+            Some(done) => self.wrote_seen(&device, at, done),
+            None => {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let lines = self.clone();
+                    runtime.spawn(async move {
+                        let done = writing.await;
+                        lines.wrote_seen(&device, at, done);
+                    });
+                }
+            }
+        }
+    }
+
+    /// How the write of `device`'s time `at` ended. One that failed was
+    /// never written, so the next is due at once; unless a newer one was
+    /// handed on since, which says it all.
+    fn wrote_seen(&self, device: &DeviceId, at: Millis, done: Result<Applied, Rejected>) {
+        let Err(err) = done else { return };
+        eprintln!("pill-hub: when a device was last seen could not be kept: {err:?}");
+        if let Some(seen) = self.held().seen.get_mut(device).filter(|seen| seen.persisted_at == Some(at)) {
+            seen.persisted_at = None;
         }
     }
 
@@ -1152,8 +1314,9 @@ impl Lines {
         device
     }
 
-    /// Whether `device` has a line open now, and when it was last seen since
-    /// the hub started.
+    /// Whether `device` is connected now, or was a moment ago
+    /// ([`DEVICE_LEAVE_GRACE`]), and when it was last seen since the hub
+    /// started.
     pub fn standing(&self, device: &DeviceId) -> (bool, Option<Millis>) {
         let open = self.held();
         (open.connected(device), open.seen.get(device).map(|seen| seen.at))
@@ -1161,12 +1324,10 @@ impl Lines {
 
     /// Closes every line of a device, saying why: the feed sends each
     /// `bye` with the reason and a close of 4001. A line still open a second
-    /// later has its task ended. Gives how many lines the device had.
+    /// later has its task ended. Gives how many lines the device had. The
+    /// device is not connected from here on, and nothing is kept of it.
     pub fn cut(&self, device: &DeviceId, reason: &str) -> usize {
-        let of_device = |open: &Open| -> Vec<u64> {
-            open.lines.iter().filter(|(_, (of, _))| of.as_ref() == Some(device)).map(|(line, _)| *line).collect()
-        };
-        let lines = of_device(&self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let lines = self.held().forget(device);
         if lines.is_empty() {
             return 0;
         }
@@ -1175,12 +1336,10 @@ impl Lines {
         let all = self.clone();
         let end = move || {
             for line in lines {
-                let now = all.now();
-                let (task, left) = all.held().remove(line, now);
+                let task = all.held().lines.remove(&line).and_then(|(_, task)| task);
                 if let Some(task) = task {
                     task.abort();
                 }
-                all.write_seen(left);
             }
         };
         match (told, tokio::runtime::Handle::try_current()) {
@@ -1869,6 +2028,7 @@ impl Clients {
             streams.clear();
         }
         self.answering.stop();
+        self.lines.stopping();
         self.feed.stop();
     }
 }
@@ -2461,8 +2621,9 @@ mod pairing_id_tests {
 
 #[cfg(test)]
 mod device_seen_tests {
-    use super::{Closing, Lines, Open, DEVICE_SEEN_PERSIST_INTERVAL};
+    use super::{Closing, Lines, Open, DEVICE_LEAVE_GRACE, DEVICE_SEEN_PERSIST_INTERVAL};
     use pill_proto::{DeviceId, IdGen, Millis};
+    use std::time::Duration;
 
     const EVERY: Millis = DEVICE_SEEN_PERSIST_INTERVAL.as_millis() as Millis;
 
@@ -2498,14 +2659,128 @@ mod device_seen_tests {
         on(&mut open, 1, &phone);
         on(&mut open, 2, &phone);
         on(&mut open, 3, &desk);
-        assert!(open.remove(1, 10).1.is_none() && open.connected(&phone));
-        let left = open.remove(2, 20).1.expect("its last line");
+        assert!(open.remove(1, 10).is_none() && open.connected(&phone));
+        assert_eq!(open.remove(2, 20), Some(phone.clone()), "its last line");
+        let left = open.left(&phone).expect("a leave is written");
         assert_eq!((left.seen.device, left.seen.at, left.seen.force), (phone.clone(), 20, true));
         assert!(!open.connected(&phone) && open.connected(&desk));
-        assert!(open.remove(2, 30).1.is_none(), "let go already");
+        assert!(open.remove(2, 30).is_none(), "let go already");
         // A line that never said who it is leaves nobody.
         open.lines.insert(4, (None, None));
-        assert!(open.remove(4, 40).1.is_none());
+        assert!(open.remove(4, 40).is_none());
+    }
+
+    /// A clock set back moves neither time back: not what a forced write
+    /// says, nor when the next is due.
+    #[test]
+    fn a_clock_set_back_moves_no_time_of_a_device_back() {
+        let (mut open, phone) = (Open::default(), IdGen::new().id::<DeviceId>(1));
+        on(&mut open, 1, &phone);
+        let late = 10 * EVERY;
+        open.seen(&phone, late, true).unwrap();
+        let back = open.seen(&phone, EVERY, true).expect("a connect is written, whatever the clock says");
+        assert_eq!(back.seen.at, late);
+        assert_eq!(open.seen[&phone].persisted_at, Some(late));
+        assert!(open.seen(&phone, 2 * EVERY, false).is_none(), "nothing newer to write");
+        assert!(open.seen(&phone, late + EVERY - 1, false).is_none());
+        assert_eq!(open.seen(&phone, late + EVERY, false).unwrap().seen.at, late + EVERY);
+    }
+
+    /// Waits until `phone` is no longer connected.
+    async fn gone(lines: &Lines, phone: &DeviceId) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while lines.standing(phone).0 {
+            assert!(std::time::Instant::now() < end, "it never left");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// A page loaded again is back within the grace: connected throughout,
+    /// and the wait of the leave it called off ends no later one.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_back_within_the_grace_never_left() {
+        let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        let come = || {
+            let line = lines.open();
+            lines.belongs(line, &phone);
+            line
+        };
+        let first = come();
+        lines.closed(first);
+        assert!(lines.standing(&phone).0 && lines.count() == 0, "still connected, with no line");
+        let at = lines.standing(&phone).1;
+        lines.touch(&phone);
+        assert_eq!(lines.standing(&phone).1, at, "a late word of it moves nothing on");
+        tokio::time::sleep(DEVICE_LEAVE_GRACE - Duration::from_millis(100)).await;
+        let second = come();
+        assert!(lines.held().leaving.is_empty());
+        // Closed again just before the first leave's wait would have ended.
+        lines.closed(second);
+        tokio::time::sleep(DEVICE_LEAVE_GRACE - Duration::from_millis(100)).await;
+        assert!(lines.standing(&phone).0, "the second leave has its own grace");
+        lines.stayed_away(&phone, 1);
+        assert!(lines.standing(&phone).0, "a wait that ends late ends no newer leave");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!lines.standing(&phone).0 && lines.held().leaving.is_empty());
+    }
+
+    /// A stop waits out no grace: whoever is leaving has left, and whoever
+    /// leaves after it leaves at once.
+    #[tokio::test]
+    async fn a_stop_ends_every_grace() {
+        let mut ids = IdGen::new();
+        let (lines, phone, desk): (Lines, DeviceId, DeviceId) = (Lines::default(), ids.id(1), ids.id(1));
+        let (one, two) = (lines.open(), lines.open());
+        lines.belongs(one, &phone);
+        lines.belongs(two, &desk);
+        lines.closed(one);
+        assert!(lines.standing(&phone).0);
+        lines.stopping();
+        assert!(!lines.standing(&phone).0 && lines.standing(&desk).0);
+        lines.closed(two);
+        assert!(!lines.standing(&desk).0 && lines.held().leaving.is_empty());
+    }
+
+    /// Nothing is kept of a device cut, with a line open or within its
+    /// grace, and its line's own end does not bring it back.
+    #[tokio::test]
+    async fn a_device_cut_is_let_go_of() {
+        let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        let line = lines.open();
+        lines.belongs(line, &phone);
+        lines.closed(line);
+        assert!(lines.standing(&phone).0);
+        assert_eq!(lines.cut(&phone, "its access was revoked"), 0, "it had no line, only its grace");
+        assert_eq!(lines.standing(&phone), (false, None));
+        let line = lines.open();
+        lines.belongs(line, &phone);
+        assert_eq!(lines.held().forget(&phone), vec![line], "its line, open until the feed has said goodbye");
+        lines.touch(&phone);
+        lines.closed(line);
+        let open = lines.held();
+        assert!(open.seen.is_empty() && open.leaving.is_empty() && open.lines.is_empty());
+    }
+
+    /// A write the record refuses or cannot keep was never made: the next
+    /// word of the device is written, not held back for five minutes.
+    #[tokio::test]
+    async fn a_time_the_record_did_not_take_is_due_again() {
+        let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        lines.keep_seen(crate::record::Record::stopped());
+        lines.belongs(lines.open(), &phone);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while lines.held().seen[&phone].persisted_at.is_some() {
+            assert!(std::time::Instant::now() < end, "a failed write is still taken as made");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        // One that failed after a newer was handed on changes nothing.
+        let mut open = lines.held();
+        let newer = open.seen(&phone, 2_000_000_000_000, false).expect("due at once").seen.at;
+        drop(open);
+        lines.wrote_seen(&phone, newer - 1, Err(pill_proto::Rejected::Failed { error: "the disk is full".into() }));
+        assert_eq!(lines.held().seen[&phone].persisted_at, Some(newer));
+        lines.wrote_seen(&phone, newer, Err(pill_proto::Rejected::Failed { error: "the disk is full".into() }));
+        assert_eq!(lines.held().seen[&phone].persisted_at, None);
     }
 
     /// A device cut is no longer connected, and one with no line is not
@@ -2520,10 +2795,9 @@ mod device_seen_tests {
         lines.belongs(two, &phone);
         assert!(lines.standing(&phone).0);
         assert_eq!(lines.cut(&phone, "its access was revoked"), 2);
-        let (connected, at) = lines.standing(&phone);
-        assert!(!connected && at.is_some());
+        assert_eq!(lines.standing(&phone), (false, None));
         lines.touch(&phone);
-        assert_eq!(lines.standing(&phone), (false, at));
+        assert_eq!(lines.standing(&phone), (false, None));
     }
 
     /// A line whose task panics, or is ended before it says anything, lets
@@ -2531,6 +2805,7 @@ mod device_seen_tests {
     #[tokio::test]
     async fn a_line_whose_task_dies_leaves_no_device_connected() {
         let (lines, phone) = (Lines::default(), IdGen::new().id::<DeviceId>(1));
+        lines.leave_grace_for_tests(Duration::from_millis(5));
         let closing = |lines: &Lines| {
             let line = lines.open();
             lines.belongs(line, &phone);
@@ -2543,7 +2818,7 @@ mod device_seen_tests {
             panic!("a line's task");
         });
         assert!(died.await.unwrap_err().is_panic());
-        assert!(!lines.standing(&phone).0);
+        gone(&lines, &phone).await;
         let held = closing(&lines);
         let ended = tokio::spawn(async move {
             let _closing = held;
@@ -2551,7 +2826,8 @@ mod device_seen_tests {
         });
         ended.abort();
         assert!(ended.await.unwrap_err().is_cancelled());
-        assert_eq!((lines.standing(&phone).0, lines.count()), (false, 0));
+        gone(&lines, &phone).await;
+        assert_eq!(lines.count(), 0);
     }
 
     /// A row of a device signed out is as the record has it, whatever its

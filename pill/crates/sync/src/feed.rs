@@ -2163,12 +2163,13 @@ where
                         if holds_secrets(&read) {
                             wipe_bytes(&mut message);
                         }
-                        if let Some(device) = conn.device.as_deref().filter(|_| heard.duration_since(seen) >= config.seen_every) {
-                            seen = heard;
-                            inner.needs.devices.seen(device);
-                        }
                         match read {
                             Ok(frame) => {
+                                // Only a frame that reads says its device is in use.
+                                if let Some(device) = conn.device.as_deref().filter(|_| heard.duration_since(seen) >= config.seen_every) {
+                                    seen = heard;
+                                    inner.needs.devices.seen(device);
+                                }
                                 if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
                                     break;
                                 }

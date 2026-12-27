@@ -1430,8 +1430,8 @@ impl FeedClient {
 
 /// Which devices are connected, and when each was last seen, as every
 /// screen, `record.rows` and the hub's own socket are told: at once as one
-/// connects, not as one of its two lines closes, and at once as the last
-/// does. Its time moves on while it is in use, and is written once every
+/// connects, not as one of its two lines closes, and once the last has
+/// stayed closed a moment. Its time moves on while it is in use, and is written once every
 /// five minutes at most; a hub that starts again has it, nobody connected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_screen_is_told_which_devices_are_connected_and_when_each_was_last_seen() {
@@ -1445,6 +1445,7 @@ async fn every_screen_is_told_which_devices_are_connected_and_when_each_was_last
     config.clients = Some("127.0.0.1:0".into());
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
+    hub.way.lines().leave_grace_for_tests(Duration::from_millis(50));
     let needs = hub.needs();
     let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     let mut pair = |name: &str, token: &str| client.created("device.pair", json!({ "name": name, "public_key": pill_hub::keys::digest(token) }));
@@ -1513,6 +1514,101 @@ async fn every_screen_is_told_which_devices_are_connected_and_when_each_was_last
     hub.stop().await;
 }
 
+/// A page loaded again: its line closes and another opens within the grace.
+/// No other screen is told anything, and the record takes no revision of it.
+/// One that stays away as the hub stops has left when its line closed, kept
+/// before the stop returns; one signed out within its grace leaves nothing
+/// behind to be written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_loaded_again_is_told_to_nobody_and_a_stop_waits_out_no_leave() {
+    demo_seats(); // It pairs more than one device over the socket.
+    let scratch = Scratch::new("reload");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.clients = Some("127.0.0.1:0".into());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    // Far longer than the test: nothing leaves by waiting.
+    hub.way.lines().leave_grace_for_tests(Duration::from_secs(600));
+    let needs = hub.needs();
+    let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let mut pair = |name: &str, token: &str| client.created("device.pair", json!({ "name": name, "public_key": pill_hub::keys::digest(token) }));
+    let (_desk, phone, tablet) = (pair("Desk", "the-desks-token"), pair("Phone", "the-phones-token"), pair("Tablet", "the-tablets-token"));
+    let address = std::fs::read_to_string(data.join("clients.addr")).unwrap();
+    let mut at_desk = FeedClient::come(&address, "the-desks-token").await;
+    let came = clock.advance(10_000);
+    let at_phone = FeedClient::come(&address, "the-phones-token").await;
+    at_desk.told(&phone, true, came).await;
+    let at_tablet = FeedClient::come(&address, "the-tablets-token").await;
+    at_desk.told(&tablet, true, came).await;
+
+    let kept = |id: &str| {
+        let (record, id) = (hub.record.clone(), id.to_owned());
+        async move { record.read(move |store| store.find::<pill_proto::Device>(&id)).await.unwrap().expect("the device's row") }
+    };
+    let closed = |lines: usize| {
+        let hub = &hub;
+        async move {
+            let end = Instant::now() + QUICK;
+            while hub.way.lines().count() >= lines {
+                assert!(Instant::now() < end, "a line was never let go");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+
+    // Loaded again, twice.
+    let rev = kept(&phone).await.rev;
+    let mut at_phone = at_phone;
+    for _ in 0..2 {
+        let lines = hub.way.lines().count();
+        clock.advance(1_000);
+        drop(at_phone);
+        closed(lines).await;
+        assert!(standing(&needs, &phone).await.0, "still connected to whoever reads it meanwhile");
+        at_phone = FeedClient::come(&address, "the-phones-token").await;
+    }
+    assert_eq!(kept(&phone).await.rev, rev, "a page loaded again is not written");
+    // The desk hears nothing of the phone before this change of another row.
+    client.done("device.rename", json!({ "device": tablet, "name": "Tablet 2" }));
+    let said_of_phone = at_desk
+        .until("the tablet's new name", |frame| match frame {
+            FeedFrame::Rows(rows) => {
+                let of = |id: &str| rows.changes.iter().any(|change| matches!(change, Change::Put { row: AnyRow::Device(row) } if row.id.as_str() == id));
+                (of(&phone) || of(&tablet)).then(|| of(&phone))
+            }
+            _ => None,
+        })
+        .await;
+    assert!(!said_of_phone, "the desk was told of a page loaded again");
+
+    // Signed out within its grace: gone at once, and no leave is written after.
+    let lines = hub.way.lines().count();
+    drop(at_tablet);
+    closed(lines).await;
+    client.done("device.revoke", json!({ "device": tablet }));
+    let id = pill_proto::DeviceId::parse(&tablet).unwrap();
+    assert_eq!(hub.way.lines().standing(&id), (false, None));
+    let revoked = kept(&tablet).await;
+    assert!(revoked.revoked);
+
+    // Stopped within the phone's grace: kept as left when its line closed.
+    let left = clock.advance(5_000);
+    let lines = hub.way.lines().count();
+    drop(at_phone);
+    closed(lines).await;
+    clock.advance(2_000);
+    assert_eq!(kept(&phone).await.last_seen, Some(came), "not written yet");
+    let record_path = hub.config.record_path();
+    drop((client, needs, at_desk));
+    tokio::time::timeout(QUICK, hub.stop()).await.expect("a stop waits out no grace");
+    let store = pill_record::SqliteStore::open(&record_path).unwrap();
+    assert_eq!(store.find::<pill_proto::Device>(&phone).unwrap().unwrap().last_seen, Some(left));
+    assert_eq!(store.find::<pill_proto::Device>(&tablet).unwrap().unwrap().rev, revoked.rev, "nothing is written of a device signed out");
+}
+
 /// What a hub killed now would leave of its folder.
 fn as_a_kill_leaves_it(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -1546,6 +1642,7 @@ async fn a_leave_that_was_never_written_is_told_to_a_screen_that_comes_back() {
     };
     let owner = pill_hub::record::init(&config(&data).record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config(&data), clock.clone()).await.unwrap();
+    hub.way.lines().leave_grace_for_tests(Duration::from_millis(50));
     let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     let mut pair = |name: &str, token: &str| client.created("device.pair", json!({ "name": name, "public_key": pill_hub::keys::digest(token) }));
     let (_desk, phone, never) = (pair("Desk", "the-desks-token"), pair("Phone", "the-phones-token"), pair("Never", "a-third-token"));

@@ -8,7 +8,9 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use pill_sync::Config;
+use pill_sync::codec::pack;
+use pill_sync::{Config, Packing};
+use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_line_that_says_much_says_its_device_is_in_use_once_a_while() {
@@ -46,5 +48,30 @@ async fn a_line_in_use_past_the_wait_says_so_and_a_quiet_one_does_not() {
     let said = hub.tokens.seen("owner");
     assert!((1..=most + 1).contains(&said), "said {said} times, at most {most}");
     assert_eq!(hub.tokens.seen("quiet"), quiet_said, "a line that sent nothing says nothing");
+    hub.stop();
+}
+
+/// A message that does not read is no word of a device in use, whether the
+/// line stays open after it or closes on it; the next that reads is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_does_not_read_does_not_say_its_device_is_in_use() {
+    let every = Duration::from_millis(200);
+    let hub = Hub::start(Config { seen_every: every, ..quick() }).await;
+    let mut client = Client::dial(hub.addr, hello("owner")).await;
+    client.catch_up().await;
+    tokio::time::sleep(every).await;
+    let said = hub.tokens.seen("owner");
+    // A read whose id is bad: answered as failed, the line left open.
+    let bad = r#"{"t":"get","req":11,"what":"threads","threads":["thr_bad"]}"#;
+    client.send_raw(Message::Binary(pack(bad.as_bytes(), Packing::default()).to_vec())).await;
+    assert!(client.until(Duration::from_secs(5), |c| c.replies.contains_key(&11)).await, "the bad read was not answered");
+    assert_eq!(hub.tokens.seen("owner"), said, "a read that failed to parse said so");
+    client.settle().await;
+    assert_eq!(hub.tokens.seen("owner"), said + 1, "a frame that reads says so");
+    // Not a frame at all: the line closes.
+    tokio::time::sleep(every).await;
+    client.send_raw(Message::Binary(vec![1, 0, b'{'])).await;
+    assert!(client.until(Duration::from_secs(5), |c| c.bye.is_some() || c.closed).await, "the line was not closed");
+    assert_eq!(hub.tokens.seen("owner"), said + 1, "a message that is no frame said so");
     hub.stop();
 }

@@ -40,7 +40,7 @@ import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
-import { connectionOf, defaultVia, deviceActivityOf, runsOf, selfDevice, sortDevices } from "./deviceState";
+import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, runsOf, selfDevice, sortDevices } from "./deviceState";
 import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
 
@@ -946,6 +946,43 @@ function DeviceRow(props: { d: Row; here: boolean; who: string; go: SettingsGo; 
   );
 }
 
+/**
+ * Which device a sign-out asks about: what it runs and when it was last active, as every list of devices says them, so
+ * two of one name are told apart. Empty when nothing is known of it. `kept`: see `deviceState.ts`.
+ */
+export function signOutWhich(d: Row, now: number, kept: boolean): string {
+  return kept ? deviceLineOf(d, false, now, kept) : runsOf(d);
+}
+
+/** Signing out one of the member's other devices, asked first: which one it is on a line of its own, then what it takes to undo. */
+function SignOutConfirm(props: { d: Row | null; open: boolean; now: number; busy: boolean; why: string; onOk: () => void; onCancel: () => void }): JSX.Element {
+  const id = uid("so");
+  const which = () => (props.d ? signOutWhich(props.d, props.now, activityKept()) : "");
+  return (
+    <Confirm
+      open={props.open}
+      title={`Sign out ${str(props.d?.name)}?`}
+      lead=""
+      describedBy={which() ? `${id}-which ${id}-undo` : `${id}-undo`}
+      ok="Sign out"
+      danger
+      busy={props.busy}
+      why={props.why}
+      onCancel={props.onCancel}
+      onOk={props.onOk}
+    >
+      <Show when={which()}>
+        <p class="u-sheet-d" id={`${id}-which`}>
+          {which()}
+        </p>
+      </Show>
+      <p class="u-sheet-d" id={`${id}-undo`}>
+        It has to be paired again to sign in.
+      </p>
+    </Confirm>
+  );
+}
+
 /** "This device": the one row out to the ways this screen reaches its hub, saying the way in use (or the hub's new key). */
 function ThisDeviceSection(props: { go: SettingsGo }): JSX.Element {
   const said = () => connectionWord();
@@ -974,7 +1011,10 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
   // Sign out from the list on the phone: only this member's other devices (the hub lets only whoever paired one sign
   // it out), through the same confirm as the device's page.
   const out = useAct("Not revoked");
+  const now = useSecond();
   const [asking, setAsking] = createSignal<Row | null>(null);
+  // As it stands now, not as it stood when More was pressed: it may come or go while the confirm is open.
+  const asked = () => d.shown().find((x) => x.id === asking()?.id) ?? asking();
   const moreOf = (x: Row): LMoreProps | undefined =>
     phone() && d.mine(x) && x.id !== d.self()
       ? { label: `More for ${str(x.name)}`, items: [{ value: "out", label: "Sign out", danger: true }], onSelect: () => (out.setWhy(""), setAsking(x)) }
@@ -1008,17 +1048,7 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
       </Sec>
       <ThisDeviceSection go={props.go} />
       <HubSection go={props.go} c={d.c()} />
-      <Confirm
-        open={!!asking()}
-        title={`Sign out ${str(asking()?.name)}?`}
-        lead="It has to be paired again to sign in."
-        ok="Sign out"
-        danger
-        busy={out.busy()}
-        why={asking() ? out.why() : ""}
-        onCancel={() => setAsking(null)}
-        onOk={signOut}
-      />
+      <SignOutConfirm d={asked()} open={!!asking()} now={now()} busy={out.busy()} why={asking() ? out.why() : ""} onCancel={() => setAsking(null)} onOk={signOut} />
     </div>
   );
 }
@@ -1149,17 +1179,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
             <Field label="Name" value={name()} onInput={setName} error={rename.why() || undefined} required />
           </form>
         </Sheet>
-        <Confirm
-          open={asking()}
-          title={`Sign out ${str(x()!.name)}?`}
-          lead="It has to be paired again to sign in."
-          ok="Sign out"
-          danger
-          busy={out.busy()}
-          why={asking() ? out.why() : ""}
-          onCancel={() => setAsking(false)}
-          onOk={signOut}
-        />
+        <SignOutConfirm d={x()} open={asking()} now={now()} busy={out.busy()} why={asking() ? out.why() : ""} onCancel={() => setAsking(false)} onOk={signOut} />
       </div>
     </Show>
   );

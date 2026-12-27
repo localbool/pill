@@ -1,7 +1,8 @@
 // When each device was last active, on the real app over the demo's hub: Settings' Devices, a device's page in each of
 // its states and Notifications' Devices, on the desktop (1440x900, a mouse), a tablet (834x1194) and a phone (390x844,
 // a finger), Dark and Light. What each page says is checked as it is taken, and that a device which leaves, and one
-// which comes back, is told on the open page at once.
+// which comes back, is told on the open page. The confirm that signs a device out, from its page and (on the phone) from
+// its row, says which of two of one name it is on a line of its own; its scrim covers the window and it stands in the middle.
 //   node test/device-last-active-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
 // SHOTS=desktop,tablet,phone picks the frames.
 //
@@ -25,6 +26,7 @@ const only = (process.env.SHOTS ?? "desktop,tablet,phone").split(",");
 const FRAMES = { desktop: [1440, 900, false], tablet: [834, 1194, true], phone: [390, 844, true] };
 const FINGER = [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]].map(([name, value]) => ({ name, value }));
 const MIN = 60_000;
+const UNDO = "It has to be paired again to sign in.";
 
 /** A line of a device's own to the hub, open until `close`: a hello with its token, as any screen says it. */
 function line(hub, token) {
@@ -110,6 +112,39 @@ for (const frame of only) {
         await app.shot(`${out}/${frame}-${theme}-${n}-device-${key}.png`);
       }
 
+      // Signing one out asks first, saying which of the two MacBook Airs it is: from its page, and from its row on the phone.
+      const confirm = async (which, shot) => {
+        await app.until("!!document.querySelector('.u-confirm .u-sheet-d')", 10_000);
+        await wait(500);
+        const asked = await app.run(`(() => { const c = document.querySelector('.u-confirm'); const box = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }; const [left, top, right, bottom] = box(c); return { title: c.querySelector('h2').textContent, lines: [...c.querySelectorAll('.u-sheet-d')].map((p) => p.textContent), by: (c.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent), scrims: [...document.querySelectorAll('.u-scrim')].map(box), window: [0, 0, innerWidth, innerHeight], off: [(left + right - innerWidth) / 2, (top + bottom - innerHeight) / 2], in: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight, over: c.scrollWidth - c.clientWidth }; })()`);
+        assert.equal(asked.title, "Sign out MacBook Air?", J(asked));
+        assert.equal(asked.lines.length, 2, J(asked));
+        assert.match(asked.lines[0], which, `${frame} ${theme}: ${J(asked)}`);
+        assert.equal(asked.lines[1], UNDO, J(asked));
+        assert.deepEqual(asked.by, asked.lines, "a screen reader hears both");
+        assert.deepEqual(asked.scrims, [asked.window], `${frame} ${theme}: the scrim covers the window: ${J(asked)}`);
+        if (frame !== "phone") assert.ok(asked.off.every((d) => Math.abs(d) <= 1), `${frame} ${theme}: the confirm stands in the window's middle: ${J(asked)}`);
+        assert.ok(asked.in && asked.over <= 0, `${frame} ${theme}: the confirm fits: ${J(asked)}`);
+        await app.shot(`${out}/${frame}-${theme}-${shot}.png`);
+        await app.run("([...document.querySelectorAll('.u-confirm button')].find((b) => b.textContent.trim() === 'Cancel').click(), true)");
+        await app.until("!document.querySelector('.u-confirm')", 10_000);
+      };
+      const MINS = /^macOS 26, Safari, last active 1[45] min ago$/;
+      const DAYS = /^macOS 15, Chrome, last active 3 d ago$/;
+      for (const [key, which] of [["mins", MINS], ["days", DAYS]]) {
+        await go(`devices/${others[key].id}`, `!!${value}`);
+        await app.run("([...document.querySelectorAll('.u-set-danger button')].find((b) => b.textContent.trim() === 'Sign out MacBook Air').click(), true)");
+        await confirm(which, `9-sign-out-page-${key}`);
+      }
+      if (frame === "phone") {
+        await go("devices", LIST);
+        await app.run(`(document.querySelector('[data-device="${others.days.id}"] [aria-label="More for MacBook Air"]').click(), true)`);
+        await app.until("[...document.querySelectorAll('[role=menuitem]')].some((i) => i.textContent.trim() === 'Sign out')", 10_000);
+        await wait(300);
+        await app.run("([...document.querySelectorAll('[role=menuitem]')].find((i) => i.textContent.trim() === 'Sign out').click(), true)");
+        await confirm(DAYS, "10-sign-out-row-days");
+      }
+
       const NOTIFY = `[...document.querySelectorAll('.us-row')].filter((r) => r.dataset.detailKey?.startsWith('notify-device:'))`;
       await go("notifications", `${NOTIFY}.length === ${wanted.length}`);
       const lines = await app.run(`${NOTIFY}.map((r) => r.textContent)`);
@@ -176,6 +211,10 @@ for (const frame of only) {
     await app.until(`${other} === ''`, 20_000);
     const older = await listed();
     assert.deepEqual([older[0], ...new Set(older.slice(1).map(([, text]) => text))], [[self, "Now"], ""], J(older));
+    await go(`devices/${others.mins.id}`, "[...document.querySelectorAll('.u-set-danger button')].some((b) => b.textContent.startsWith('Sign out'))");
+    await app.run("([...document.querySelectorAll('.u-set-danger button')].find((b) => b.textContent.startsWith('Sign out')).click(), true)");
+    await app.until("!!document.querySelector('.u-confirm .u-sheet-d')", 10_000);
+    assert.deepEqual(await app.run("[...document.querySelectorAll('.u-confirm .u-sheet-d')].map((p) => p.textContent)"), ["macOS 26, Safari", UNDO], "an older hub: what it runs alone");
     phone.close();
     console.log(`${frame}: every page says what it should; a device's leave and return were told on the open page`);
   } finally {

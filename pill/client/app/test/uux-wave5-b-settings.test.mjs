@@ -99,7 +99,12 @@ test("the pages say what the spec says: Devices, a device, Pair a device", () =>
   assert.match(D, /<Sec title="Device"[\s\S]*?name="Name"[\s\S]*?name="System"/);
   assert.match(D, /rename\.act\("device\.rename", \{ device: props\.id, name: v \}\)/);
   // "Sign out" asks first, only on this member's other devices, and says where the device went.
-  assert.match(D, /title=\{`Sign out \$\{str\(x\(\)!\.name\)\}\?`\}\s*lead="It has to be paired again to sign in\."\s*ok="Sign out"\s*danger/);
+  assert.match(D, /<SignOutConfirm d=\{x\(\)\} open=\{asking\(\)\} now=\{now\(\)\}/);
+  assert.match(D, /<SignOutConfirm d=\{asked\(\)\} open=\{!!asking\(\)\} now=\{now\(\)\}/);
+  // Which device it is, on a line of its own over what it takes to undo; both describe the confirm. Nothing known of it: the second alone.
+  const ask = D.match(/function SignOutConfirm[\s\S]*?\n\}/)[0];
+  assert.match(ask, /title=\{`Sign out \$\{str\(props\.d\?\.name\)\}\?`\}\s*lead=""\s*describedBy=\{which\(\) \? `\$\{id\}-which \$\{id\}-undo` : `\$\{id\}-undo`\}\s*ok="Sign out"\s*danger/);
+  assert.match(ask, /<Show when=\{which\(\)\}>\s*<p class="u-sheet-d" id=\{`\$\{id\}-which`\}>\s*\{which\(\)\}\s*<\/p>\s*<\/Show>\s*<p class="u-sheet-d" id=\{`\$\{id\}-undo`\}>\s*It has to be paired again to sign in\.\s*<\/p>/);
   assert.match(D, /<Show when=\{own\(\) && !here\(\)\}>/);
   assert.match(D, /toast\(`\$\{n\} signed out`\)/);
   // Only the member who made the link sees Approve; anyone else reads who can.
@@ -314,9 +319,70 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 const deviceSays = () => {
   const state = read("settings/deviceState.ts");
   const body = `${read("settings/since.ts")}\n${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
-  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { deviceActivityOf, deviceLineOf, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { since, runsOf, deviceActivityOf, deviceLineOf, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(js)();
 };
+
+test("how long ago: rounded to the nearest of a unit, and in the next one up where that makes a whole one of it", () => {
+  const { since } = deviceSays();
+  const [S, MIN, H, D] = [1000, 60_000, 3_600_000, 86_400_000];
+  const now = 1_798_378_415_356;
+  for (const [ago, text] of [
+    [-5 * S, "0 s ago"],
+    [0, "0 s ago"],
+    [2 * S, "2 s ago"],
+    [59.4 * S, "59 s ago"],
+    [59.5 * S, "1 min ago"],
+    [MIN, "1 min ago"],
+    [89 * S, "1 min ago"],
+    [90 * S, "2 min ago"],
+    [59 * MIN + 29 * S, "59 min ago"],
+    [59 * MIN + 30 * S, "1 h ago"],
+    [H - 1, "1 h ago"],
+    [H, "1 h ago"],
+    [90 * MIN, "2 h ago"],
+    [23 * H + 29 * MIN, "23 h ago"],
+    [23 * H + 30 * MIN, "1 d ago"],
+    [D - 1, "1 d ago"],
+    [D, "1 d ago"],
+    [36 * H, "2 d ago"],
+    [400 * D, "400 d ago"],
+  ]) assert.equal(since(now - ago, now), text, `${ago / S} s`);
+  // Every second of two days: no unit is ever said as many as make the next, and it never goes back.
+  const order = { s: 1, min: 60, h: 3600, d: 86_400 };
+  let last = 0;
+  for (let s = 0; s <= 2 * 86_400; s += 1) {
+    const [, n, unit] = since(now - s * S, now).match(/^(\d+) (s|min|h|d) ago$/);
+    assert.ok(Number(n) < { s: 60, min: 60, h: 24, d: Infinity }[unit], `${s} s: ${n} ${unit}`);
+    assert.ok(Number(n) * order[unit] >= last, `${s} s: ${n} ${unit} after ${last} s`);
+    last = Number(n) * order[unit];
+  }
+});
+
+test("signing out another device: the confirm says what it runs and when it was last active, so two of one name are told apart", () => {
+  const says = deviceSays();
+  const js = ts.transpileModule(tsx.Devices.match(/export function signOutWhich[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const which = new Function("runsOf", "deviceLineOf", `${js}\nreturn signOutWhich;`)(says.runsOf, says.deviceLineOf);
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const air = { id: "a", name: "MacBook Air", os: "macOS 26", client: "Safari", last_seen: now - 14 * 60_000 };
+  assert.equal(which(air, now, true), "macOS 26, Safari, last active 14 min ago");
+  assert.equal(which({ ...air, id: "b", os: "macOS 15", client: "Chrome", last_seen: now - 3 * 86_400_000 }, now, true), "macOS 15, Chrome, last active 3 d ago");
+  assert.equal(which({ ...air, connected: true }, now, true), "macOS 26, Safari, active now");
+  assert.equal(which({ ...air, last_seen: undefined }, now, true), "macOS 26, Safari", "never seen: nothing is said of it");
+  assert.equal(which({ id: "c", name: "Phone", last_seen: now - 14 * 60_000 }, now, true), "Last active 14 min ago");
+  assert.equal(which({ id: "c", name: "Phone" }, now, true), "");
+  // A hub that does not keep it: what this screen still holds of it is not read, what the device runs is.
+  assert.equal(which({ ...air, connected: true }, now, false), "macOS 26, Safari");
+  assert.equal(which({ id: "c", name: "Phone", connected: true }, now, false), "");
+});
+
+test("a sheet drawn in the page's column stands over the window: none of the column's room over it, on the desk or the phone", () => {
+  const css = read("design/settings-surfaces.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const none = css.indexOf('html[data-u-at] .us-page .u-set-col > :is(.u-scrim, .u-sheet) {\n  margin-top: 0;\n}');
+  // It ties with the phone's 32px over every part: the later one holds.
+  const room = css.indexOf('html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(');
+  assert.ok(room > 0 && none > room, `${room} ${none}`);
+});
 
 test("when a device was last active: this one and any connected now, else how long ago with the moment in full, else nothing", () => {
   const { deviceActivityOf, sortDevices } = deviceSays();
