@@ -86,7 +86,8 @@ const press = async (el, finger) => {
 
 before(async () => {
   if (!live) return;
-  app = await appOn({ PILL_HUB_FEATURES: ASK }, stop.signal);
+  // No Appearance area, on any release track: General keeps the mode's own row, the short choice S6 and S7 press.
+  app = await appOn({ PILL_HUB_FEATURES: `${ASK},-appearance_customization` }, stop.signal);
 }, { timeout: 180_000 });
 after(async () => {
   await app?.close();

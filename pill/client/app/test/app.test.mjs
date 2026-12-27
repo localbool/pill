@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp, openComposer } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { load } from "./ts.mjs";
 import { bareControls, internals, surface } from "./controls.mjs";
 import { settle as comeToRest } from "./model-picker-ui.mjs";
@@ -44,7 +45,8 @@ const settle = async (ok) => {
 };
 
 test("the shell, a thread that streams, a queued message and an ask answered", async (t) => {
-  const app = await openApp({ listen: true, signal: t.signal });
+  // A hub with no Appearance area, on any release track: General keeps the mode's own row, pressed below.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ listen: true, signal: t.signal }));
   try {
     step("shell");
     // No turn went to the Home server, which came and went as the demo started: one that did is never told.

@@ -277,7 +277,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes and keeps `member.set_ui_prefs`'s `appearance` whatever is
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
-    hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
+    redpill("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
     // The hub takes them whatever is said here (`ask.withdraw`'s
     // `note_files`, `note_refs`); one from before drops them unsaid, so the
     // app offers no way to attach one where this is unsaid.
@@ -626,6 +626,17 @@ mod tests {
         let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:docx_track_changes_ui");
         assert!(says(Redpill, None) && !says(Redpill, Some("-docx_track_changes_ui")));
         assert!(!says(Stable, None) && says(Stable, Some("docx_track_changes_ui")) && says(Stable, Some("redpill")));
+    }
+
+    /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
+    #[test]
+    fn appearance_customization_is_offered_on_redpill_and_not_stable() {
+        let id = crate::ui_prefs::APPEARANCE_FEATURE;
+        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == id).expect("in the table");
+        assert_eq!(feature.stage, FeatureStage::Redpill);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:appearance_customization");
+        assert!(says(Redpill, None) && !says(Redpill, Some("-appearance_customization")));
+        assert!(!says(Stable, None) && says(Stable, Some("appearance_customization")) && says(Stable, Some("redpill")));
     }
 
     #[test]

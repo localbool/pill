@@ -278,7 +278,7 @@ for (const touch of [false, true])
   });
 
 test("a hub that does not offer it: no area, General's own row, and an old link lands there", { timeout: 180_000 }, async (t) => {
-  process.env.PILL_DEMO_HUB_ENV = "{}";
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-appearance_customization" });
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.until("typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === false", 30_000);

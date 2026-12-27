@@ -17,6 +17,7 @@ import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { back, backLeavesModels } from "./settings-back.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -70,7 +71,8 @@ async function openHarnesses(app) {
 
 for (const [width, height] of [[1440, 900], [390, 844]]) {
   test(`harnesses at ${width}px: the areas hold no Accounts, Accounts lands on Models and a sign-in link on its account, each row says how it gets in, a crisp Google sign-in`, async (t) => {
-    const app = await openApp({ width, height, signal: t.signal });
+    // `AREAS` on any release track: a hub with no Appearance area.
+    const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width, height, signal: t.signal }));
     try {
       if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
       await app.run(RECORD);

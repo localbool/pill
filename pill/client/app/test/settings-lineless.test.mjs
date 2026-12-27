@@ -17,6 +17,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { FOUR, LAYER } from "./resets.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -326,34 +327,37 @@ async function coldGeneral(app, mode, before = "") {
   return { frames: frames.length, first, drift, moved: drift.length ? frames.filter((f, i) => i === 0 || J(f.rows) !== J(frames[i - 1].rows)).slice(0, 4) : [] };
 }
 
-test("General on a cold load (Paper, then Ink; the desktop and the phone; then with a resource): every synced row is on the first frame of rows, and none moves after it", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
-  try {
-    await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
-    const bad = [];
-    const check = async (at, mode, more = []) => {
-      const g = await coldGeneral(app, mode);
-      const missing = [...SYNCED, ...more].filter((n) => !g.first.includes(n));
-      if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
-      if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
-    };
-    for (const mode of ["paper", "ink"]) await check(`[1440 ${mode}]`, mode);
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
-    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    await check("[390 ink]", "ink");
-    // A resource: its section is drawn with the rest (it came in after the page once, moving every section under it).
-    const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
-    assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
-    const below = ["GPU box", "Working", "Settled outcomes", "Appearance"];
-    await check("[390 ink, a resource]", "ink", below);
-    await app.send("Emulation.clearDeviceMetricsOverride");
-    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await check("[1440 ink, a resource]", "ink", below);
-    assert.deepEqual(bad, [], bad.join("\n"));
-  } finally {
-    await app.close();
-  }
-});
+// Both ways General ends: with the mode's own row, and on a hub that offers the Appearance area, without it.
+for (const [hub, features] of [["the mode's own row", "-appearance_customization"], ["the Appearance area", "appearance_customization"]])
+  test("General on a cold load (Paper, then Ink; the desktop and the phone; then with a resource): every synced row is on the first frame of rows, and none moves after it: " + hub, async (t) => {
+    const app = await withHubEnv({ PILL_HUB_FEATURES: features }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+    try {
+      await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
+      const bad = [];
+      const check = async (at, mode, more = []) => {
+        const g = await coldGeneral(app, mode);
+        const missing = [...SYNCED, ...more].filter((n) => !g.first.includes(n));
+        if (features[0] !== "-" && g.first.includes("Appearance")) bad.push(`${at} the mode's row is drawn beside its area: ${J(g.first)}`);
+        if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
+        if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
+      };
+      for (const mode of ["paper", "ink"]) await check(`[1440 ${mode}]`, mode);
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await check("[390 ink]", "ink");
+      // A resource: its section is drawn with the rest (it came in after the page once, moving every section under it).
+      const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
+      assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
+      const below = ["GPU box", "Working", "Settled outcomes", ...(features[0] === "-" ? ["Appearance"] : []), "Snooze intervals"];
+      await check("[390 ink, a resource]", "ink", below);
+      await app.send("Emulation.clearDeviceMetricsOverride");
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await check("[1440 ink, a resource]", "ink", below);
+      assert.deepEqual(bad, [], bad.join("\n"));
+    } finally {
+      await app.close();
+    }
+  });
 
 /** Run in a new document before the app: a wait as long as General's own limit (`GENERAL_WAIT_MS`) never ends. What
  *  General draws is then its gate's answer alone, however slow this machine: never the limit's, run out before the test
@@ -432,7 +436,8 @@ const RACE = (stage) => `(() => {
 })();`;
 
 test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, the catch-up's first part still coming, or the line dropped in it), or before the workspace's row: its flat bars until then, GPU box on the first frame of rows, and none moves", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  // The mode's own row, on any release track.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
   try {
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
     const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });

@@ -31,6 +31,7 @@ import { execFile } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { createLatencyProxy } from "./latency-proxy.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -305,7 +306,8 @@ async function openSettings(area, ...path) {
 // this one, aborted by `after`, which runs even then (browser-launch-cleanup.test.mjs).
 const stop = new AbortController();
 before(async () => {
-  app = await openApp({ width: 1440, height: 900, signal: stop.signal });
+  // A hub with no Appearance area, on any release track: General keeps the mode's own row, which 3 changes beside Approvals.
+  app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width: 1440, height: 900, signal: stop.signal }));
   proxy = await createLatencyProxy(app.port);
   // The same app, through the proxy: its own origin, so it pairs from the proxy's `/pill.json` and dials its `/feed`.
   await app.send("Page.navigate", { url: `http://127.0.0.1:${proxy.port}/` });

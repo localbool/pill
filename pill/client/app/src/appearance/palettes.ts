@@ -50,7 +50,7 @@ const TABLE: readonly Preset[] = [
       ansi: { red: "#F38BA8", green: "#A6E3A1", yellow: "#F9E2AF", blue: "#89B4FA", magenta: "#F5C2E7", cyan: "#94E2D5" },
     },
     light: {
-      ground: "#EFF1F5", panel: "#E3E6EC", float: "#D8DCE6", line: "#D0D4DE", text: "#40435C", text_muted: "#595B73", fault: "#C20032", shade: "#101125", switch_mix: 26,
+      ground: "#EFF1F5", panel: "#E3E6EC", float: "#D8DCE6", line: "#D0D4DE", text: "#40435C", text_muted: "#585A72", fault: "#C20032", shade: "#101125", switch_mix: 26,
       key: "#7B25DF", string: "#1A6B00", number: "#A23B00", name: "#034FDD", added: "#1D7700", deleted: "#CD0135", modified: "#115AE9", renamed: "#925900",
       tint_added: "#C9DAC6", tint_deleted: "#EBCFCE",
       ansi: { red: "#CD0135", green: "#1D7700", yellow: "#925900", blue: "#115AE9", magenta: "#A93A8F", cyan: "#007278" },
@@ -62,7 +62,7 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Night", light: "Day" },
     style: "hued",
     dark: {
-      ground: "#1A1B26", panel: "#202437", float: "#292E42", line: "#292E42", text: "#C0CAF5", text_muted: "#989EBC", fault: "#F7768E", shade: "#05060E", switch_mix: 21,
+      ground: "#1A1B26", panel: "#202437", float: "#292E42", line: "#292E42", text: "#C0CAF5", text_muted: "#9AA0BE", fault: "#F7768E", shade: "#05060E", switch_mix: 21,
       key: "#BB9AF7", string: "#9ECE6A", number: "#FF9E64", name: "#7AA2F7", added: "#9ECE6A", deleted: "#F7768E", modified: "#7AA2F7", renamed: "#E0AF68",
       tint_added: "#2E3A23", tint_deleted: "#4B2F33",
       ansi: { red: "#F7768E", green: "#9ECE6A", yellow: "#E0AF68", blue: "#7AA2F7", magenta: "#BB9AF7", cyan: "#7DCFFF" },
@@ -80,7 +80,7 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Dark", light: "Light" },
     style: "hued",
     dark: {
-      ground: "#282828", panel: "#353332", float: "#423E3C", line: "#423E3C", text: "#EBDBB2", text_muted: "#BCAD98", fault: "#FF8A77", shade: "#0C0C0C", switch_mix: 21,
+      ground: "#282828", panel: "#353332", float: "#423E3C", line: "#423E3C", text: "#EBDBB2", text_muted: "#C4B59F", fault: "#FF8A77", shade: "#0C0C0C", switch_mix: 21,
       key: "#FF917F", string: "#B8BB26", number: "#E899AE", name: "#8EC07C", added: "#B8BB26", deleted: "#FF6E59", modified: "#83A598", renamed: "#FABD2F",
       tint_added: "#43452A", tint_deleted: "#593C37",
       ansi: { red: "#FF6E59", green: "#B8BB26", yellow: "#FABD2F", blue: "#83A598", magenta: "#D3869B", cyan: "#8EC07C" },
@@ -98,7 +98,7 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Polar Night", light: "Snow Storm" },
     style: "hued",
     dark: {
-      ground: "#2E3440", panel: "#3B4252", float: "#454E60", line: "#454E60", text: "#E6ECF7", text_muted: "#BEC5D3", fault: "#FFA8AE", shade: "#080D17", switch_mix: 21,
+      ground: "#2E3440", panel: "#3B4252", float: "#454E60", line: "#454E60", text: "#E6ECF7", text_muted: "#C6CDDB", fault: "#FFA8AE", shade: "#080D17", switch_mix: 21,
       key: "#A7C8E9", string: "#B2CD9B", number: "#E1B9D9", name: "#95CEDE", added: "#A3BE8C", deleted: "#F6929A", modified: "#92B2D3", renamed: "#EBCB8B",
       tint_added: "#49563E", tint_deleted: "#684A4B",
       ansi: { red: "#F6929A", green: "#A3BE8C", yellow: "#EBCB8B", blue: "#92B2D3", magenta: "#CAA3C2", cyan: "#88C0D0" },
@@ -116,7 +116,7 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Main", light: "Dawn" },
     style: "hued",
     dark: {
-      ground: "#191724", panel: "#26233A", float: "#312D4A", line: "#312D4A", text: "#E0DEF4", text_muted: "#A19DBB", fault: "#EC7093", shade: "#05040E", switch_mix: 19,
+      ground: "#191724", panel: "#26233A", float: "#312D4A", line: "#312D4A", text: "#E0DEF4", text_muted: "#A6A2C0", fault: "#EC7093", shade: "#05040E", switch_mix: 19,
       key: "#67A9C5", string: "#F6C177", number: "#C4A7E7", name: "#EBBCBA", added: "#85C78E", deleted: "#EB6F92", modified: "#9CCFD8", renamed: "#F6C177",
       tint_added: "#263C29", tint_deleted: "#4C3036",
       ansi: { red: "#EB6F92", green: "#85C78E", yellow: "#F6C177", blue: "#9CCFD8", magenta: "#C4A7E7", cyan: "#EBBCBA" },
@@ -134,13 +134,13 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Classic", light: "Alucard" },
     style: "hued",
     dark: {
-      ground: "#282A36", panel: "#343746", float: "#424450", line: "#424450", text: "#F8F8F2", text_muted: "#ABB5DE", fault: "#FF958E", shade: "#0B0C16", switch_mix: 19,
+      ground: "#282A36", panel: "#343746", float: "#424450", line: "#424450", text: "#F8F8F2", text_muted: "#B5C0E9", fault: "#FF958E", shade: "#0B0C16", switch_mix: 19,
       key: "#FF93CE", string: "#F1FA8C", number: "#C9A5FF", name: "#50FA7B", added: "#50FA7B", deleted: "#FF7872", modified: "#8BE9FD", renamed: "#FFB86C",
       tint_added: "#374D3A", tint_deleted: "#5D403D",
       ansi: { red: "#FF7872", green: "#50FA7B", yellow: "#F1FA8C", blue: "#BD93F9", magenta: "#FF79C6", cyan: "#8BE9FD" },
     },
     light: {
-      ground: "#FFFBEB", panel: "#EFEDDC", float: "#E2DECA", line: "#DCD8C4", text: "#1F1F1F", text_muted: "#666046", fault: "#BA281A", shade: "#141414", switch_mix: 21,
+      ground: "#FFFBEB", panel: "#EFEDDC", float: "#E2DECA", line: "#DCD8C4", text: "#1F1F1F", text_muted: "#625C44", fault: "#BA281A", shade: "#141414", switch_mix: 21,
       key: "#A3144D", string: "#735E00", number: "#644AC9", name: "#137008", added: "#14710A", deleted: "#C53424", modified: "#036A96", renamed: "#A34D14",
       tint_added: "#CFE0CC", tint_deleted: "#F1D5D0",
       ansi: { red: "#C53424", green: "#14710A", yellow: "#7E680A", blue: "#644AC9", magenta: "#A3144D", cyan: "#036A96" },
@@ -152,7 +152,7 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Dark", light: "Light" },
     style: "hued",
     dark: {
-      ground: "#002B36", panel: "#073642", float: "#15414E", line: "#15414E", text: "#C4D3D3", text_muted: "#A2B0B0", fault: "#FF8175", shade: "#000D12", switch_mix: 23,
+      ground: "#002B36", panel: "#073642", float: "#15414E", line: "#15414E", text: "#C4D3D3", text_muted: "#A6B5B5", fault: "#FF8175", shade: "#000D12", switch_mix: 23,
       key: "#A2B738", string: "#4EBEB4", number: "#FF86B7", name: "#56B4FE", added: "#8FA31B", deleted: "#FF695D", modified: "#40A0E9", renamed: "#BF931B",
       tint_added: "#3E442A", tint_deleted: "#573A36",
       ansi: { red: "#FF695D", green: "#8FA31B", yellow: "#BF931B", blue: "#40A0E9", magenta: "#FD5FA6", cyan: "#36AAA0" },
@@ -170,7 +170,7 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Dark", light: "Light" },
     style: "hued",
     dark: {
-      ground: "#0D1117", panel: "#151B23", float: "#212830", line: "#212830", text: "#F0F6FC", text_muted: "#9198A1", fault: "#FB544B", shade: "#020306", switch_mix: 18,
+      ground: "#0D1117", panel: "#151B23", float: "#212830", line: "#212830", text: "#F0F6FC", text_muted: "#959CA5", fault: "#FB544B", shade: "#020306", switch_mix: 18,
       key: "#FF7B72", string: "#A5D6FF", number: "#79C0FF", name: "#D2A8FF", added: "#3FB950", deleted: "#F85149", modified: "#4493F8", renamed: "#D29922",
       tint_added: "#1F3320", tint_deleted: "#422723",
       ansi: { red: "#F85149", green: "#3FB950", yellow: "#D29922", blue: "#4493F8", magenta: "#AB7DF8", cyan: "#39C5CF" },
@@ -188,13 +188,13 @@ const TABLE: readonly Preset[] = [
     variants: { dark: "Dark Pro", light: "Light" },
     style: "hued",
     dark: {
-      ground: "#282C34", panel: "#323740", float: "#3D4350", line: "#3D4350", text: "#D7DAE0", text_muted: "#ACB5C4", fault: "#FF9096", shade: "#0A0D14", switch_mix: 22,
+      ground: "#282C34", panel: "#323740", float: "#3D4350", line: "#3D4350", text: "#D7DAE0", text_muted: "#B3BDCC", fault: "#FF9096", shade: "#0A0D14", switch_mix: 22,
       key: "#E697FE", string: "#98C379", number: "#E2AA75", name: "#6DBBFC", added: "#98C379", deleted: "#F27C84", modified: "#61AFEF", renamed: "#E5C07B",
       tint_added: "#3D4B34", tint_deleted: "#5D3F40",
       ansi: { red: "#F27C84", green: "#98C379", yellow: "#E5C07B", blue: "#61AFEF", magenta: "#D182E8", cyan: "#56B6C2" },
     },
     light: {
-      ground: "#FAFAFA", panel: "#EAEAEB", float: "#E0E0E1", line: "#D9D9DA", text: "#383A42", text_muted: "#5C5F6A", fault: "#BA2D25", shade: "#12131A", switch_mix: 24,
+      ground: "#FAFAFA", panel: "#EAEAEB", float: "#E0E0E1", line: "#D9D9DA", text: "#383A42", text_muted: "#5B5E69", fault: "#BA2D25", shade: "#12131A", switch_mix: 24,
       key: "#A322A1", string: "#166E1B", number: "#805700", name: "#2256CD", added: "#247827", deleted: "#C1352C", modified: "#2B61D9", renamed: "#8E6000",
       tint_added: "#CCDECB", tint_deleted: "#EFD3CF",
       ansi: { red: "#C1352C", green: "#247827", yellow: "#8E6000", blue: "#2B61D9", magenta: "#A626A4", cyan: "#0070A0" },
