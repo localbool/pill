@@ -2411,7 +2411,19 @@ fn raised(applied: &Applied) -> pill_proto::AskId {
 /// in one, a revision committed directly, and an outward draft.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cleanup_never_races_a_command_naming_the_file() {
-    let mut w = hub_bytes_world("squash-race").await;
+    cleanups_against_commands("squash-race", false).await;
+}
+
+/// The same with a write of the hub's own queued first: the writer's queue
+/// is not empty before the command is even sent, so only the command itself
+/// queued says its file is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleanup_never_races_a_command_queued_behind_the_hubs_own_write() {
+    cleanups_against_commands("squash-race-behind", true).await;
+}
+
+async fn cleanups_against_commands(world: &str, behind_another: bool) {
+    let mut w = hub_bytes_world(world).await;
     let squash = a_squash(&mut w).await;
     let (other, o1, _) = w.register_kept("Other.md", b"# Other\n").await;
     let docs = w.docs.clone();
@@ -2443,15 +2455,20 @@ async fn a_cleanup_never_races_a_command_naming_the_file() {
                 .await
         });
         held_now.await.unwrap();
+        if behind_another {
+            let observed = pill_proto::command::JobObserved {
+                job: pill_proto::JobId::parse("job_01JD0000000000000000000001").unwrap(),
+                thread: ThreadId::parse("thr_01JD0000000000000000000001").unwrap(),
+            };
+            w.hub.record.hub_detached(format!("unrelated-{n}"), pill_proto::Command::HubJobObserved(observed), "a read could not be noted");
+            assert!(w.hub.record.write_queue_depth() > 0, "{what}: another write waits already");
+        }
+        // Waited for by its id: the hub may queue writes of its own.
+        let id = format!("race-{n}");
+        let queued = w.hub.record.wait_queued_for_tests(id.clone());
         let (way, member) = (w.hub.way.clone(), w.member.clone());
-        let sent = tokio::spawn(async move { Box::pin(way.send(member, Some(format!("race-{n}")), name, args, Vec::new())).await });
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while w.hub.record.write_queue_depth() == 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the command waits for the writer");
+        let sent = tokio::spawn(async move { Box::pin(way.send(member, Some(id), name, args, Vec::new())).await });
+        tokio::time::timeout(Duration::from_secs(10), queued).await.expect("the command waits for the writer").expect("the record stayed alive");
 
         clean_up(&w, &squash, &[&file]);
         tokio::time::sleep(Duration::from_millis(400)).await;

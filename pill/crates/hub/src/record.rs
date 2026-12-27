@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -876,6 +876,11 @@ pub struct Record {
     /// How many short reads were said to be slow ([`slow_fast_read`],
     /// [`Record::slow_fast_read_count`]).
     slow_fast_reads: Arc<AtomicU64>,
+    /// Who waits for a command to reach the writer's queue, by its id
+    /// ([`Record::wait_queued_for_tests`]).
+    queued_watchers: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    /// Whether anyone does: all a command sent outside tests looks at.
+    has_queued_watchers: Arc<AtomicBool>,
 }
 
 /// How far each project's board has moved, in memory alone: a generation
@@ -1091,6 +1096,8 @@ impl Record {
             board_gens,
             board_notify,
             slow_fast_reads: Arc::default(),
+            queued_watchers: Arc::default(),
+            has_queued_watchers: Arc::default(),
         })
     }
 
@@ -1127,6 +1134,8 @@ impl Record {
             board_gens: Arc::default(),
             board_notify,
             slow_fast_reads: Arc::default(),
+            queued_watchers: Arc::default(),
+            has_queued_watchers: Arc::default(),
         }
     }
 
@@ -1181,6 +1190,48 @@ impl Record {
         self.write_depth.load(Ordering::Acquire)
     }
 
+    /// Resolves once the command sent as `id` is in the writer's queue,
+    /// whatever else is queued before it ([`Record::write_queue_depth`]
+    /// counts the hub's own writes too). Called before the command is sent;
+    /// one wait at a time for an id. For tests.
+    #[doc(hidden)]
+    pub fn wait_queued_for_tests(&self, id: impl Into<String>) -> oneshot::Receiver<()> {
+        let (tell, told) = oneshot::channel();
+        let mut watchers = self.queued_watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        watchers.insert(id.into(), tell);
+        self.has_queued_watchers.store(true, Ordering::Release);
+        told
+    }
+
+    /// Tells whoever waits for the command `id` that it is queued.
+    fn notify_queued(&self, id: &str) {
+        if !self.has_queued_watchers.load(Ordering::Acquire) {
+            return;
+        }
+        let told = {
+            let mut watchers = self.queued_watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let told = watchers.remove(id);
+            if watchers.is_empty() {
+                self.has_queued_watchers.store(false, Ordering::Release);
+            }
+            told
+        };
+        if let Some(told) = told {
+            let _ = told.send(());
+        }
+    }
+
+    /// Hands a command to the writer, and tells whoever waits for it to be
+    /// queued. Its id is copied only while a test waits for one.
+    fn queue_apply(&self, command: Envelope, reply: Reply, queued: Queued, priority: bool) -> Result<(), std_mpsc::SendError<Job>> {
+        let watched = self.has_queued_watchers.load(Ordering::Acquire).then(|| command.id.clone());
+        self.tx.send(Job::Apply(Box::new(command), reply, queued, priority))?;
+        if let Some(id) = watched {
+            self.notify_queued(&id);
+        }
+        Ok(())
+    }
+
     /// Applies a command. It is checked, applied and committed before this
     /// returns.
     pub async fn apply(&self, command: Envelope) -> Result<Applied, Rejected> {
@@ -1202,7 +1253,7 @@ impl Record {
         let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
         let _held = OpHeld(op.clone());
         let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now() };
-        if self.tx.send(Job::Apply(Box::new(command), Reply::Wait(done), queued, priority)).is_err() {
+        if self.queue_apply(command, Reply::Wait(done), queued, priority).is_err() {
             return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
         }
         let applied = wait.await.unwrap_or_else(|_| Err(Rejected::Failed { error: "the record's writer has stopped".into() }));
@@ -1310,7 +1361,7 @@ impl Record {
         }
         // Counted in the writer's queue, but in no call's timing.
         let queued = Queued { op: None, _depth: Depth::enter(&self.write_depth), at: Instant::now() };
-        if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.tx.send(Job::Apply(Box::new(Envelope::new(id, Actor::Hub, command)), Reply::Detached(on_err), queued, false)) {
+        if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::Detached(on_err), queued, false) {
             eprintln!("pill-hub: {on_err}: the record's writer has stopped");
         }
     }
@@ -3112,6 +3163,62 @@ mod tests {
         record.freeze(false).await;
         record.hub_priority("thawed", role("thawed")).await.unwrap();
         assert_eq!(record.write_queue_depth(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A test waiting for one command to be queued is told of that one
+    /// alone, while the writer is still held: never of another queued
+    /// before it, sent detached or waited on. Nothing is left watched after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wait_for_a_queued_command_is_told_of_that_command_alone() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let (record, _, _, _, dir) = leased("wait-queued").await;
+        let role = |name: &str| -> Command { serde_json::from_value(serde_json::json!({ "name": "role.create", "args": { "scope": { "kind": "workspace" }, "name": name } })).unwrap() };
+        let (held, holding) = oneshot::channel();
+        let (release, released) = std_mpsc::channel::<()>();
+        let holder = tokio::spawn({
+            let record = record.clone();
+            async move {
+                record
+                    .maintain(move |_| {
+                        let _ = held.send(());
+                        let _ = released.recv();
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        holding.await.unwrap();
+        let send = |id: &'static str| {
+            let (record, command) = (record.clone(), role(id));
+            tokio::spawn(async move { record.hub(id, command).await })
+        };
+        let within = Duration::from_secs(10);
+
+        assert!(!record.has_queued_watchers.load(Ordering::Acquire), "none waits yet");
+        let mut target = record.wait_queued_for_tests("target");
+        let other = record.wait_queued_for_tests("other");
+        let detached = record.wait_queued_for_tests("detached");
+        record.hub_detached("unwatched", role("unwatched"), "a role could not be made");
+        assert_eq!(target.try_recv(), Err(TryRecvError::Empty), "another's detached write is not it");
+        record.hub_detached("detached", role("detached"), "a role could not be made");
+        tokio::time::timeout(within, detached).await.expect("a detached write is told of too").unwrap();
+        let other_sent = send("other");
+        tokio::time::timeout(within, other).await.expect("the other is queued").unwrap();
+        assert_eq!(record.write_queue_depth(), 3);
+        assert_eq!(target.try_recv(), Err(TryRecvError::Empty), "nor is another's command");
+        assert!(record.has_queued_watchers.load(Ordering::Acquire), "still waited for");
+
+        let target_sent = send("target");
+        tokio::time::timeout(within, target).await.expect("told while the writer is held").unwrap();
+        assert_eq!(record.write_queue_depth(), 4, "the writer has taken none of them");
+        assert!(!record.has_queued_watchers.load(Ordering::Acquire), "none waits any more");
+        assert!(record.queued_watchers.lock().unwrap().is_empty());
+
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        other_sent.await.unwrap().unwrap();
+        target_sent.await.unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
