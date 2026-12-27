@@ -5,7 +5,7 @@
 # executable; never in /usr/bin, where a person's own cua-driver may be) with
 # its licence and notices in /usr/share/doc/pill, and (the .deb and .rpm) the
 # AppArmor profile and the scripts that load and unload it; neither asks for
-# libssl.
+# libssl. The .AppImage has no xdg-mime or xdg-open of its own.
 #
 #   pill/scripts/check-linux-packages.sh <bundle-dir> [--install]
 #
@@ -146,6 +146,22 @@ for p in "${cua_progs[@]}"; do
   [ -f "$root$p" ] && [ -x "$root$p" ] && pass ".AppImage's $p is executable" || fail ".AppImage's $p is missing or not executable"
   [ -e "$root/usr/bin/$(basename "$p")" ] && fail ".AppImage puts $(basename "$p") in /usr/bin" || pass ".AppImage keeps $(basename "$p") out of /usr/bin"
 done
+# The desktop's own programs, which say what type a file is and open it: a copy
+# in the AppImage would come before the system's on the app's PATH.
+for p in xdg-mime xdg-open; do
+  if [ -e "$root/usr/bin/$p" ] || [ -L "$root/usr/bin/$p" ]; then fail ".AppImage puts $p in /usr/bin"; else pass ".AppImage keeps $p out of /usr/bin"; fi
+done
+# This system's own answer for a plain text file, as the app asks it before it
+# opens one: with none, every file is only shown. The system's folders alone,
+# since xdg-mime asks other programs (file) in turn.
+host_path=/usr/local/bin:/usr/bin:/bin
+if [ -f /usr/share/mime/magic ] && [ -x /usr/bin/file ] && (PATH="$host_path"; command -v xdg-mime) >/dev/null 2>&1; then
+  printf 'hello\n' >"$work/probe.txt"
+  kind="$(PATH="$host_path" xdg-mime query filetype "$work/probe.txt" 2>/dev/null || true)"
+  case "$kind" in "text/plain" | "text/plain;"*) pass "xdg-mime knows a text file here" ;; *) fail "xdg-mime says a text file is '$kind', not text/plain" ;; esac
+else
+  echo "skip xdg-mime's answer: no xdg-utils, file or shared-mime-info"
+fi
 if ldd "$root/usr/bin/pill-desktop" 2>/dev/null | grep -Eq 'lib(ssl|crypto)\.so'; then fail "pill-desktop links OpenSSL"; else pass "pill-desktop links no OpenSSL"; fi
 
 # A launch: under a virtual display for a few seconds, in a home of its own;

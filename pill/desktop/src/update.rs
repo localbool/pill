@@ -1443,6 +1443,21 @@ fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(O
     changed
 }
 
+/// The whole of `vars` as a program of the desktop's own has them, started
+/// while this app runs from its AppImage: as [`outside_mount`] says. In no
+/// AppImage, as they are.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+pub(crate) fn host_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> std::collections::HashMap<OsString, OsString> {
+    let mut env: std::collections::HashMap<OsString, OsString> = vars.into_iter().collect();
+    for (name, value) in outside_mount(env.clone()) {
+        match value {
+            Some(value) => env.insert(name, value),
+            None => env.remove(&name),
+        };
+    }
+    env
+}
+
 /// On Linux, has `command` run as it would outside this app's AppImage: with
 /// none of its variables or folders, and from beside `target`. The mount is
 /// gone once Pill has ended, and what still reads its libraries, or stands in
