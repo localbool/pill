@@ -2847,11 +2847,16 @@ impl Runner {
     }
 
     /// Keeps `prep` as what is under way for `thread`, with what was kept
-    /// for its turn while it waited ahead of what `prep` holds.
+    /// for its turn while it waited ahead of what `prep` holds. One whose
+    /// turn could not be read yet is of the turn that waited, so what is
+    /// held is kept for it again, never told ahead of its start.
     fn put_in_flight(&mut self, thread: &ThreadId, mut prep: Prep) {
         let preps = &mut self.chunked.preps;
         if let Some(waiting) = preps.waiting.remove(thread) {
             prep.ask.held.splice(0..0, waiting.held);
+            if prep.key.is_none() {
+                (prep.key, prep.resent) = (Some(waiting.key), waiting.resent);
+            }
         }
         if let Some(before) = preps.flight.insert(thread.clone(), prep) {
             before.task.abort();

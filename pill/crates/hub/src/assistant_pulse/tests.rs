@@ -49,7 +49,7 @@ impl World {
         let dir = std::env::temp_dir().join(format!("pill-hub-assistant-pulse-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut store = SqliteStore::in_memory().unwrap();
+        let mut store = SqliteStore::open(dir.join("record.db")).unwrap();
         let member = store.init("A workspace", "The owner", NOW).unwrap();
         let (marks, _marks) = tokio::sync::mpsc::unbounded_channel();
         let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(1), most: 1_000, backlog: 10_000 };
@@ -780,23 +780,31 @@ async fn a_send_from_the_owners_own_chat_to_someone_out_of_view_counts_as_writte
 
 /// So where it was sent from another conversation of the owner's, quiet for
 /// longer than what is told goes back by the time the answer is told on.
+/// Such a one (on a line of his, tagged his) is read as his, though no command
+/// here makes one: a contact's is made one in the record itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_from_another_of_the_owners_chats_gone_quiet_counts_as_written_to() {
-    let mut w = World::new("echo-owner-quiet");
-    let wren = w.contact("Wren").id;
-    w.apply(&w.me.clone(), Command::AssistantContactSetTier(ContactSetTier { contact: wren, access: AccessChoice::preset(Tier::Owner) }));
-    let other = w.talk("Wren");
-    assert!(other.assistant.as_ref().is_some_and(|tag| tag.contact_tier == Tier::Owner), "the premise: another conversation of his: {:?}", other.assistant);
-    w.says("Wren", "Wren", "tell her dinner is off").await;
-    w.went_out(&other.id, phone(&number("Pia")), "canary-sent");
-    w.ends(&other.id).await;
-    w.now += 20 * MIN;
-    w.says("Owner", "Owner", "did you tell her?").await;
-    w.answers("Owner", "Yes: canary-off").await;
-    w.now += 15 * MIN;
-    let told = w.told("Tara");
-    has(&told, &["did you tell her?"]);
-    lacks(&told, &["canary", "tell her dinner is off"]);
+    for (to, told_on) in [("Pia", false), ("Rae", true)] {
+        let mut w = World::new(&format!("echo-owner-quiet-{to}"));
+        let other = w.talk("Wren").id;
+        w.says("Wren", "Owner", "tell her dinner is off").await;
+        w.went_out(&other, phone(&number(to)), "canary-sent");
+        w.ends(&other).await;
+        let owner = w.store.all::<Contact>().unwrap().into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+        let raw = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let made = raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant.contact_id', ?1, '$.assistant.contact_tier', ?2) WHERE id = ?3", [owner.as_str(), Tier::Owner.as_str(), other.as_str()]).unwrap();
+        assert_eq!(made, 1);
+        has(&w.told("Tara"), &["tell her dinner is off"]);
+        w.now += 20 * MIN;
+        w.says("Owner", "Owner", "did you tell her?").await;
+        w.answers("Owner", "Yes: dinner-is-canary-off").await;
+        w.now += 15 * MIN;
+        let told = w.told("Tara");
+        has(&told, &["did you tell her?"]);
+        lacks(&told, &["canary-sent", "tell her dinner is off"]);
+        assert_eq!(told.contains("dinner-is-canary-off"), told_on, "{to}:\n{told}");
+    }
 }
 
 /// A walled contact's conversation the owner puts away soon after they spoke

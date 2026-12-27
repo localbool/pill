@@ -2158,6 +2158,7 @@ async fn a_turn_that_ran_out_of_looks_is_looked_at_again_after_a_rest() {
     preps(&hub).await;
     dispatch::prep_gate::unreadable(&handed, twice_over);
     gate.release();
+    node.started(&handed, 1).await;
     within("the steer is sent", || async { (node.told(&handed).len() == 2).then_some(()) }).await;
     assert_eq!(dispatch::prep_gate::unreadable_left(&handed), 0);
     node.caught_up(&hub).await;
