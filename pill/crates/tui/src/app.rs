@@ -35,8 +35,9 @@ const IDLE_MS: u64 = 100;
 /// Work to be done off the screen's thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
-    /// `sure`: agents at work here may be stopped by it.
-    SetUp { form: Form, sure: bool },
+    /// `sure`: agents at work here may be stopped by it. `unheard`: as the
+    /// app's.
+    SetUp { form: Form, sure: bool, unheard: bool },
     Linger,
     /// `ask`: which of the links asked for it is, told with the link, so one
     /// that comes when no screen waits for it any more is known and ended.
@@ -164,6 +165,9 @@ pub struct App {
     /// The folders a hub was set up in for the first time, in this run: a
     /// workspace in one is this run's own, from a start that failed.
     pub begun: Vec<PathBuf>,
+    /// The hub last started in this window is not up yet: until one answers,
+    /// no agent is at work here.
+    pub unheard: bool,
     /// When the screen shown came, while it is still arriving.
     arrived: Option<u64>,
     scene: Scene,
@@ -177,7 +181,7 @@ pub type Scene = (u8, u8);
 
 impl App {
     pub fn new(host: Host, given: crate::Given, manager: bool, watched: Watched, wall: i64) -> App {
-        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, begun: Vec::new(), arrived: None, scene: (0, 0), blinked: None }
+        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, begun: Vec::new(), unheard: false, arrived: None, scene: (0, 0), blinked: None }
     }
 
     /// The hub as it is, while it answers.

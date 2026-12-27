@@ -334,7 +334,8 @@ fn in_a_folder_typed(name: &str, manager: bool) {
 }
 
 /// A folder whose hub does not start, tried again, then a new one typed: that
-/// is the first time, and ends where the first time does.
+/// is the first time, and ends where the first time does. Its service runs all
+/// the while, starting it again and again, and no agent is asked about.
 #[test]
 #[ignore = "needs pill-hub and pill-watchdog built (this file's own words)"]
 fn setup_in_a_new_folder_after_one_that_did_not_start_is_the_first_time() {
@@ -347,6 +348,10 @@ fn setup_in_a_new_folder_after_one_that_did_not_start_is_the_first_time() {
     let (broken, new) = (scratch.0.join("broken"), scratch.0.join("new"));
     std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&broken).unwrap();
     std::fs::write(broken.join("record.db"), "no record of any hub's").unwrap();
+    let more = scratch.home().join(".config/systemd/user/pill-hub.service.d");
+    std::fs::create_dir_all(&more).unwrap();
+    std::fs::write(more.join("tries.conf"), "[Service]\nEnvironment=\"PILL_WATCHDOG_MAX_CRASHES=0\"\n").unwrap();
+    let tries = || std::fs::read_to_string(scratch.home().join(".systemd/pill-hub.service.pid")).is_ok_and(|pid| Path::new("/proc").join(pid.trim()).exists());
     let mut pill = scratch.command(bin.join("pill"), &["setup", "--hub-only"]);
     pill.env("PILL_HUB_HEALTH_TIMEOUT", "12");
     let mut terminal = Terminal::open(pill, &DARK, (100, 32));
@@ -356,9 +361,11 @@ fn setup_in_a_new_folder_after_one_that_did_not_start_is_the_first_time() {
     terminal.types("s");
     let why = |text: &str| text.lines().find(|row| row.contains(" !  ")).map(|row| row.trim().to_owned());
     let first = why(&terminal.shows("Pill didn't start"));
+    assert!(tries(), "its service gave up");
     terminal.types("r");
     terminal.shows("Starting");
     assert_eq!(why(&terminal.shows("Pill didn't start")), first, "tried again, it says no more than it did");
+    assert!(tries(), "its service gave up");
     terminal.types("a");
     let text = terminal.shows("Advanced settings");
     assert!(!text.contains("Connection "), "{text}");

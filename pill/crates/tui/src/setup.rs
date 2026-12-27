@@ -234,8 +234,9 @@ fn why_not(host: &Host, form: &Form) -> Why {
 /// Sets the hub up as `form` says, saying each step. `window` is given a hub
 /// that runs in this window alone. A hub that ran before and does not come
 /// up changed is put back as it was. `stops` is asked before one with agents
-/// at work is stopped at all.
-pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Option<usize>) -> bool, window: &dyn Fn(Child)) {
+/// at work is stopped at all; `unheard`: the last start here is not up yet, so
+/// one there is no word from has none.
+pub fn provision(host: &Host, form: &Form, unheard: bool, say: &dyn Fn(Said), stops: &dyn Fn(Option<usize>) -> bool, window: &dyn Fn(Child)) {
     let failed = |step: Step, why: Why| {
         // Only what a hub wrote of its own start says more.
         let log = if matches!(step, Step::Workspace | Step::Service) { Vec::new() } else { last_of(host.log(What::Hub, &form.folder(host), 60)) };
@@ -294,7 +295,7 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
     let same = form.background && ours && was.as_ref() == Some(&service) && health(&address).is_some_and(|health| health.healthy);
     if let Some(was) = was.as_ref().filter(|_| runs && !same) {
         let hub = Hub { user: aside::keeper(host.root(), &was.data, was.user.as_deref()), data: was.data.clone() };
-        let agents = hub.now().and_then(|now| hub.agents_here(now.local_node.as_deref())).ok();
+        let agents = at_work(hub.now().and_then(|now| hub.agents_here(now.local_node.as_deref())), unheard);
         if agents != Some(0) && !stops(agents) {
             return;
         }
@@ -379,6 +380,17 @@ pub fn provision(host: &Host, form: &Form, say: &dyn Fn(Said), stops: &dyn Fn(Op
         say(Said::Done(Step::AfterLogout, "Keeps running".into()));
     }
     say(Said::Finished);
+}
+
+/// How many agents a hub about to be stopped has at work, as far as it is
+/// known. Its service is said to run while its hub fails to, again and again:
+/// one just started here that nothing answers for has none, as they end with
+/// their hub. Any other silence is no answer.
+fn at_work(counted: Result<usize, Error>, unheard: bool) -> Option<usize> {
+    match counted {
+        Err(Error::Down(_)) if unheard => Some(0),
+        counted => counted.ok(),
+    }
 }
 
 /// How long a hub that runs is given to say so.
@@ -670,6 +682,18 @@ mod tests {
         assert_eq!(nodes_wanted(&at("100.99.1.1:7421", true), today), Ok("100.101.102.103:7421".into()));
         assert_eq!(nodes_wanted(&at("100.101.102.103:7421", true), today), Err(Machines::Join), "it is back");
         assert_eq!(nodes_wanted(&at("100.99.1.1:7421", true), || None), Err(Machines::Left));
+    }
+
+    #[test]
+    fn only_a_hub_just_started_and_not_up_has_no_agents_unasked() {
+        let down = || Err(Error::Down("no such file".into()));
+        assert_eq!(at_work(down(), true), Some(0));
+        assert_eq!(at_work(down(), false), None);
+        for unheard in [true, false] {
+            assert_eq!(at_work(Ok(2), unheard), Some(2));
+            assert_eq!(at_work(Err(Error::Slow), unheard), None);
+            assert_eq!(at_work(Err(Error::Refused("no".into())), unheard), None);
+        }
     }
 
     #[test]

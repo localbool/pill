@@ -139,6 +139,7 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
             setup::provision(
                 host,
                 &form,
+                false,
                 &|said| match said {
                     setup::Said::Failed { why, log, .. } => {
                         for line in log {

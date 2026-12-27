@@ -249,7 +249,7 @@ fn welcome_is_one_enter_and_turns_into_its_own_steps() {
         (23, WELCOME_END),
     ]);
     app.press("\n");
-    let [Job::SetUp { form, sure: false }] = &app.asked()[..] else { panic!("nothing was set up") };
+    let [Job::SetUp { form, sure: false, .. }] = &app.asked()[..] else { panic!("nothing was set up") };
     assert!(!form.only && form.background && form.clients == "127.0.0.1:7420" && form.relay.is_none());
     app.shows(&[(8, LINE), (11, "        ⠹  Always on        Starting"), (12, "           From anywhere"), (13, "           Your devices"), (23, WELCOME_END)]);
     // Nothing is turned on before the hub is up and all of it runs.
@@ -575,7 +575,7 @@ fn advanced_has_all_the_rest_and_says_what_each_is() {
     app.press("\x1b");
     app.says("   ▌  Listen address  127.0.0.1:7420\n");
     app.press("↓↓\n");
-    let [Job::SetUp { form, sure: false }] = &app.asked()[..] else { panic!("nothing was set up") };
+    let [Job::SetUp { form, sure: false, .. }] = &app.asked()[..] else { panic!("nothing was set up") };
     assert!(!form.only && !form.background && form.clients == "127.0.0.1:7420");
     // This machine alone needs nothing more than the hub.
     app.says("Running here     Starting");
@@ -731,9 +731,16 @@ fn a_folder_typed_is_the_hubs_only_once_it_runs_there() {
     app.says("l  Full log");
     assert_eq!(app.data(), before);
     app.press("r");
-    assert!(matches!(&app.asked()[..], [Job::SetUp { form, .. }] if form.data == "/nowhere/new"));
+    // Not started then, so what it was before still counts.
+    assert!(matches!(&app.asked()[..], [Job::SetUp { form, unheard: false, .. }] if form.data == "/nowhere/new"));
+    app.done(Done::SetUp(Said::Began(Step::Hub)));
+    app.done(Done::SetUp(Said::Failed { step: Step::Hub, why: "Didn't start".into(), fix: None, log: Vec::new() }));
+    app.press("r");
+    assert!(matches!(&app.asked()[..], [Job::SetUp { unheard: true, .. }]));
+    app.done(Done::SetUp(Said::Began(Step::Hub)));
     app.done(Done::SetUp(Said::Done(Step::Hub, "Running".into())));
     assert_eq!(app.data(), there);
+    assert!(!app.unheard);
 }
 
 /// The node did not connect: Hub only, chosen then, is still the first time
@@ -749,7 +756,7 @@ fn a_first_start_gone_on_from_as_hub_only_still_ends_at_a_code() {
     app.asked();
     app.press("s");
     app.done(Done::Agents(Some(0)));
-    assert!(matches!(&app.asked()[..], [Job::Agents, Job::SetUp { form, sure: false }] if form.only));
+    assert!(matches!(&app.asked()[..], [Job::Agents, Job::SetUp { form, sure: false, .. }] if form.only));
     app.done(Done::SetUp(Said::Finished));
     assert_eq!(app.asked(), [Job::Turn { way: Way::Relay, on: true, again: false }]);
     app.sees(hub("connected", &[]));
@@ -826,7 +833,7 @@ fn any_other_change_sets_the_hub_up_again_and_comes_back_home() {
     app.done(Done::Agents(Some(2)));
     app.asked();
     app.press("→\n");
-    assert!(matches!(&app.asked()[..], [Job::SetUp { form, sure: true }] if form.only && !form.background));
+    assert!(matches!(&app.asked()[..], [Job::SetUp { form, sure: true, .. }] if form.only && !form.background));
     // Some began after they were counted: asked again, by the work itself.
     app.done(Done::SetUp(Said::Stops(None)));
     app.says("Restart Pill?");

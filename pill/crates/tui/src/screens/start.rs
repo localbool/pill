@@ -215,7 +215,7 @@ pub fn begin(app: &mut App, form: Form, via: Way, then: Then, anew: bool, sure: 
     if then == Then::Pair {
         app.begun.push(form.folder(&app.host));
     }
-    app.jobs.push(Job::SetUp { form: form.clone(), sure });
+    app.jobs.push(Job::SetUp { form: form.clone(), sure, unheard: app.unheard });
     app.go(Screen::Starting(Starting::new(form, via, then, anew)));
 }
 
@@ -333,9 +333,11 @@ impl Starting {
 
     fn said(&mut self, app: &mut App, said: &Said) {
         match said {
+            Said::Began(Step::Hub) => app.unheard = true,
             Said::Began(_) => {}
             Said::Done(Step::Hub, _) => {
                 app.blinked = Some(app.tick);
+                app.unheard = false;
                 // It is looked for where it is from here on: one with no
                 // service has nothing else that says so. Not before it runs,
                 // or a start that failed would hide the hub that is here.

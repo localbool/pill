@@ -208,14 +208,14 @@ impl Worker {
         let _one = one.then(|| self.busy.one.lock().unwrap_or_else(|e| e.into_inner()));
         let port = || self.hub().status().ok().and_then(|status| status["clients_address"].as_str()?.rsplit_once(':')?.1.parse().ok()).unwrap_or(7420);
         match job {
-            Job::SetUp { form, sure } => {
+            Job::SetUp { form, sure, unheard } => {
                 let stops = |agents| {
                     if !sure {
                         done(Done::SetUp(setup::Said::Stops(agents)));
                     }
                     sure
                 };
-                setup::provision(&self.host, &form, &|said| done(Done::SetUp(said)), &stops, &keep);
+                setup::provision(&self.host, &form, unheard, &|said| done(Done::SetUp(said)), &stops, &keep);
             }
             Job::Linger => done(Done::Lingers(self.host.lingers() == Some(true))),
             Job::Link { via, replaces, ask } => {
