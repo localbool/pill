@@ -882,7 +882,7 @@ fn a_new_release_item_alone_renews_nothing() {
     assert_eq!((hold.release_item, hold.remaining_check_ins), (Some(b.clone()), 1));
     for release in [Some(&b), None] {
         let again = w.ok(w.member(), ledger(Some(&l.project), &held, release));
-        assert_eq!(again.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: held.clone(), why: "same_words".into() }] }, "{release:?}");
+        assert_eq!(again.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: held.clone(), why: "same_words".into() }], pruned_holds: vec![] }, "{release:?}");
         let kept = project_row(&w, &l.project).check_in_ledger.holds[0].clone();
         assert_eq!((kept.release_item, kept.remaining_check_ins), (Some(b.clone()), 1), "renewed nothing: {release:?}");
     }

@@ -4863,7 +4863,9 @@ pub(crate) fn fitted(what: &str, path: impl FnOnce() -> String, text: &str, most
 /// Text over its bound is cut at a word, never refused (`adjusted`); a
 /// hold on an item no longer open, or claimed, one in the same words as
 /// it is held already, or one past [`CHECK_IN_HOLDS_MOST`] is left out
-/// and the rest applied (`skipped`), its holds let go of first.
+/// and the rest applied (`skipped`), its holds let go of first. A hold it
+/// keeps that means nothing any more ([`still_held`]) goes, whatever the
+/// call sets, so it takes no room (`pruned_holds`).
 pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output> {
     let mut project = project_named(ctx, a.project.as_ref())?;
     // The Hive thread that keeps it, or none for the member.
@@ -4900,6 +4902,19 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
     };
     let mut work = viewer.as_ref().map(|_| BehindSight::new(&project.id, None));
     let mut ledger = project.check_in_ledger.clone();
+    // Of those it sees, the ones on an item since parked, moved, claimed or
+    // done: never one it is kept from, which it is neither told of nor
+    // changes (the next check-in prunes it).
+    let mut stale: HashSet<ItemId> = HashSet::new();
+    for hold in &ledger.holds {
+        let seen = match (&viewer, work.as_mut()) {
+            (Some(viewer), Some(work)) => hold_seen(ctx, viewer, work, &hold.item)?,
+            _ => true,
+        };
+        if seen && !still_held(ctx, &project.id, &hold.item)? {
+            stale.insert(hold.item.clone());
+        }
+    }
     for item in a.remove_holds.iter().flatten() {
         // A hold on an item it does not see stays as the member left it:
         // the call goes on as for an item nobody holds, refusing nothing.
@@ -4910,16 +4925,21 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         }
         ledger.holds.retain(|hold| &hold.item != item);
     }
+    // One the call let go of itself is not said again.
+    let pruned_holds: Vec<ItemId> = ledger.holds.iter().filter(|hold| stale.contains(&hold.item)).map(|hold| hold.item.clone()).collect();
+    ledger.holds.retain(|hold| !stale.contains(&hold.item));
     // Bounded by the holds the caller sees, never by those it is kept
     // from: a count of both would tell a Hive of those, so the stored
     // list may hold more than the most. A call that leaves no more holds
     // than there were is never cut short for the most, so neither the
     // member nor a Hive is stuck behind holds the other placed: a new
-    // hold past the most is left out (`skipped`), never refused.
+    // hold past the most is left out (`skipped`), never refused. The stale
+    // ones, all of them seen, are no part of what there was.
     let before = match (&viewer, work.as_mut()) {
         (Some(viewer), Some(work)) => seen_holds(ctx, viewer, work, &project.check_in_ledger.holds)?,
         _ => project.check_in_ledger.holds.len(),
-    };
+    }
+    .saturating_sub(stale.len());
     let room = before.max(CHECK_IN_HOLDS_MOST);
     let mut held = match (&viewer, work.as_mut()) {
         (Some(viewer), Some(work)) => seen_holds(ctx, viewer, work, &ledger.holds)?,
@@ -5112,10 +5132,10 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         ctx::row_ref(&project),
         json!({ "holds": l.holds.len(), "commitments": l.commitments.len(), "pending_asks": l.pending_asks.len(), "by": ctx.actor }),
     );
-    if adjusted.is_empty() && skipped.is_empty() {
+    if adjusted.is_empty() && skipped.is_empty() && pruned_holds.is_empty() {
         return Ok(Output::Done);
     }
-    Ok(Output::LedgerSet { adjusted, skipped })
+    Ok(Output::LedgerSet { adjusted, skipped, pruned_holds })
 }
 
 /// An efficiency mark's key: `[a-z0-9._/-]`, 1 to

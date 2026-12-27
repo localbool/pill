@@ -252,7 +252,7 @@ fn a_hold_lives_two_check_ins_unless_renewed_with_new_words() {
     // The same words again renew nothing, and refuse nothing either: the
     // hold is skipped, said so (Wave 5C).
     let same = w.ok(World::agent(&hive), hive_says(hold(&item, "waiting on proofs", "the proofs are back")));
-    assert_eq!(same.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: item.clone(), why: "same_words".into() }] });
+    assert_eq!(same.output, Output::LedgerSet { adjusted: vec![], skipped: vec![LedgerSkipped { item: item.clone(), why: "same_words".into() }], pruned_holds: vec![] });
 
     let (_, digest) = scheduled(&mut w, &project);
     assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, 1);
@@ -306,7 +306,7 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     set.commitments = Some(vec!["Ship the kit by Friday".into(), long.clone()]);
     set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: long.clone(), recorded_at: () }]);
     let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
-    let Output::LedgerSet { adjusted, skipped } = &done.output else { panic!("{:?}", done.output) };
+    let Output::LedgerSet { adjusted, skipped, .. } = &done.output else { panic!("{:?}", done.output) };
     assert_eq!(skipped, &[LedgerSkipped { item: claimed.clone(), why: "claimed".into() }]);
     let was = long.trim().chars().count();
     let paths: Vec<(&str, usize, usize)> = adjusted.iter().map(|a| (a.path.as_str(), a.was, a.now)).collect();
@@ -327,7 +327,7 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     let mut again = hold(&open, "the printer is closed", "it opens");
     again.commitments = Some(vec!["Ship on Monday".into()]);
     let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(again));
-    assert!(matches!(&done.output, Output::LedgerSet { skipped, adjusted } if adjusted.is_empty() && skipped[0].why == "not_open"), "{:?}", done.output);
+    assert!(matches!(&done.output, Output::LedgerSet { skipped, adjusted, .. } if adjusted.is_empty() && skipped[0].why == "not_open"), "{:?}", done.output);
     assert_eq!(project_row(&w, &project).check_in_ledger.commitments, ["Ship on Monday"]);
 
     // At the bound: holds let go of first make room; one past it is
@@ -353,6 +353,53 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     let holds = project_row(&w, &project).check_in_ledger.holds;
     assert_eq!(holds.len(), CHECK_IN_HOLDS_MOST);
     assert!(holds.iter().any(|h| h.item == items[CHECK_IN_HOLDS_MOST]) && !holds.iter().any(|h| h.item == items[0]));
+}
+
+/// Hill-Climb Wave 8B: a hold on an item since parked (nothing else ends
+/// it before the next check-in) goes as the ledger is set, so it takes no
+/// room and is said in `pruned_holds`; one the call lets go of itself is
+/// not said again. Holds on open, unclaimed items keep to the bound.
+#[test]
+fn stale_holds_are_pruned_before_the_bound() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let items: Vec<ItemId> = (0..CHECK_IN_HOLDS_MOST + 6).map(|n| w.file(World::agent(&hive), held_for(&outcome, &format!("Kit {n}"), &workhorse)).0).collect();
+    let full = |items: &[ItemId]| ProjectSetCheckInLedger {
+        upsert_holds: Some(items.iter().map(|item| CheckInHoldInput { item: item.clone(), reason: "the courier".into(), recheck_condition: "booked".into(), release_item: None, remaining_check_ins: (), updated_at: () }).collect()),
+        ..ledger(None)
+    };
+    let held = |w: &World| -> Vec<ItemId> { project_row(w, &project).check_in_ledger.holds.into_iter().map(|h| h.item).collect() };
+    let (first, more) = items.split_at(CHECK_IN_HOLDS_MOST);
+    assert_eq!(w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(full(first))).output, Output::Done);
+    for item in &first[..5] {
+        w.ok(w.member(), Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some("deployed".into()), epoch: None }));
+    }
+    assert_eq!(held(&w), first, "the premise: 32 holds, five on parked items");
+
+    // The first stale one is let go of by name: only the other four are
+    // said. Five new ones fit; the sixth is past 32 live ones.
+    let mut set = full(more);
+    set.remove_holds = Some(vec![first[0].clone()]);
+    let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
+    assert_eq!(
+        done.output,
+        Output::LedgerSet {
+            adjusted: vec![],
+            skipped: vec![LedgerSkipped { item: more[5].clone(), why: format!("at_most_{CHECK_IN_HOLDS_MOST}_holds") }],
+            pruned_holds: first[1..5].to_vec(),
+        }
+    );
+    assert_eq!(held(&w), [&first[5..], &more[..5]].concat());
+
+    // Nothing stale: nothing pruned, nothing said.
+    let words = || Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { commitments: Some(vec!["Ship it".into()]), ..ledger(None) });
+    assert_eq!(w.ok(World::agent(&hive), words()).output, Output::Done);
+    // A call that names no hold lets go of a stale one too.
+    w.ok(w.member(), Command::ItemPark(ItemPark { item: more[0].clone(), until: None, event: Some("deployed".into()), epoch: None }));
+    let said = w.ok(World::agent(&hive), words()).output;
+    assert_eq!(said, Output::LedgerSet { adjusted: vec![], skipped: vec![], pruned_holds: vec![more[0].clone()] });
+    assert_eq!(serde_json::to_value(&said).unwrap(), serde_json::json!({ "kind": "ledger_set", "pruned_holds": [more[0]] }));
+    assert!(!held(&w).contains(&more[0]));
 }
 
 /// Commitments and asks waited on are kept whole as given; an ask answered

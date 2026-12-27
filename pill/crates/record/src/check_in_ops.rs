@@ -457,6 +457,10 @@ pub(crate) fn batch(ctx: &mut Ctx, a: &ItemBatch) -> R<Output> {
         },
         (Some(id), _) => match worker_role(ctx, &project.id, id)? {
             Some(role) => Some(role),
+            // Its own Hive's role, named to hand items to Hive: `hold` does.
+            None if a.action == BatchAction::Dispatch && hold_role(ctx, &project.id, id)?.is_some() => {
+                return invalid(format!("{id} is this project's Hive role, which takes no dispatched work: to park items or hand them to Hive, use `action: \"hold\"` with this `role`"))
+            }
             None => return invalid(format!("{id} is no role of this project that takes handed work (its Hive aside)")),
         },
         (None, _) => None,

@@ -390,7 +390,20 @@ fn a_batch_dispatch_keeps_lanes_and_role_room() {
     assert_eq!(w.item(&a).auto_dispatches, 0, "a batch start is not the hub's own");
     // A role that is not one of the project's workers is refused whole.
     let hive_role = w.project_role(&project, ProjectRole::Hive);
-    assert!(matches!(w.refused(World::agent(&hive), command("item.batch", json!({ "action": "dispatch", "items": [d], "role": hive_role }))), Rejected::Invalid { .. }));
+    // Its Hive's is pointed at `hold` (Wave 8B); another project's Hive's,
+    // or a role that is not there, reads as before.
+    let refused = |w: &mut World, action: &str, role: &RoleId| match w.refused(World::agent(&hive), command("item.batch", json!({ "action": action, "items": [d], "role": role }))) {
+        Rejected::Invalid { reason } => reason,
+        other => panic!("{other:?}"),
+    };
+    let hint = refused(&mut w, "dispatch", &hive_role);
+    assert!(hint.contains(hive_role.as_str()) && hint.contains("Hive role") && hint.contains("`action: \"hold\"`"), "{hint}");
+    let other = w.project("Autumn launch");
+    let theirs = w.project_role(&other, ProjectRole::Hive);
+    for role in [theirs, "rol_01JD0000000000000000000009".parse().unwrap()] {
+        assert_eq!(refused(&mut w, "dispatch", &role), format!("{role} is no role of this project that takes handed work (its Hive aside)"));
+    }
+    assert!(!refused(&mut w, "reclaim", &hive_role).contains("hold"), "the hint is a dispatch's alone");
 }
 
 /// Who may batch: the member and the project's own Hive; never a worker,

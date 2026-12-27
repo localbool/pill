@@ -1586,13 +1586,17 @@ pub enum Output {
         reminder: String,
     },
     /// A check-in ledger was set, with what was changed to fit: text cut
-    /// at a word (`adjusted`), and holds left out (`skipped`), never the
-    /// whole call refused for them. A call with neither is `Done`.
+    /// at a word (`adjusted`), holds left out (`skipped`), and holds it
+    /// kept that meant nothing any more let go of (`pruned_holds`, their
+    /// items), never the whole call refused for them. A call with none of
+    /// these is `Done`.
     LedgerSet {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adjusted: Vec<LedgerAdjusted>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped: Vec<LedgerSkipped>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pruned_holds: Vec<ItemId>,
     },
     /// What `item.batch` did, item by item: a refused item never undoes
     /// another. `warnings`: what of the call was cut to fit or ignored.
