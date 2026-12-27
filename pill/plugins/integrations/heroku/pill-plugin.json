@@ -713,7 +713,28 @@
         ],
         "test_args": [
           "auth:whoami"
-        ]
+        ],
+        "permissions": {
+          "read_only": [
+            "See apps, dynos, add-ons and pipelines",
+            "Read logs and release history",
+            "See domains, certificates, teams and who has access"
+          ],
+          "standard": [
+            "Create, scale, restart and delete apps, and run code in them",
+            "Roll back releases, and promote them through pipelines",
+            "Read and change config vars, secrets included",
+            "Create, reset, restore and delete databases and add-ons",
+            "Manage team members, app access, domains and certificates"
+          ],
+          "admin": [
+            "Create, scale, restart and delete apps, and run code in them",
+            "Roll back releases, and promote them through pipelines",
+            "Read and change config vars, secrets included",
+            "Create, reset, restore and delete databases and add-ons",
+            "Manage team members, app access, domains and certificates"
+          ]
+        }
       },
       {
         "id": "api_token",
@@ -733,7 +754,28 @@
         ],
         "test_args": [
           "auth:whoami"
-        ]
+        ],
+        "permissions": {
+          "read_only": [
+            "See apps, dynos, add-ons and pipelines",
+            "Read logs and release history",
+            "See domains, certificates, teams and who has access"
+          ],
+          "standard": [
+            "Create, scale, restart and delete apps, and run code in them",
+            "Roll back releases, and promote them through pipelines",
+            "Read and change config vars, secrets included",
+            "Create, reset, restore and delete databases and add-ons",
+            "Manage team members, app access, domains and certificates"
+          ],
+          "admin": [
+            "Create, scale, restart and delete apps, and run code in them",
+            "Roll back releases, and promote them through pipelines",
+            "Read and change config vars, secrets included",
+            "Create, reset, restore and delete databases and add-ons",
+            "Manage team members, app access, domains and certificates"
+          ]
+        }
       }
     ]
   },

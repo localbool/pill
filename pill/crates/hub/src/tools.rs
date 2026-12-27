@@ -6504,18 +6504,40 @@ fn calling_in(kept: &Kept, thread: &ThreadId, turn: u64, most: std::time::Durati
 /// command too ([`Tools::cancel`]). The two race in one step: exactly one
 /// of [`CallStart::begin`] and [`CallStart::cancel_unstarted`] wins.
 #[derive(Debug, Default)]
-pub struct CallStart(std::sync::atomic::AtomicU8);
+pub struct CallStart {
+    at: std::sync::atomic::AtomicU8,
+    /// It came over the link of its thread's cloud sandbox, or from the node
+    /// whose Isolated VM its thread's turn was sent to: read as it came in,
+    /// so what the call does is held as from there though its thread is
+    /// placed on a machine before it is done ([`pill_proto::Shown::KeptOff`]).
+    kept_off: bool,
+}
 
 impl CallStart {
     const QUEUED: u8 = 0;
     const STARTED: u8 = 1;
     const CANCELLED: u8 = 2;
 
+    /// A call just in from `node`, which runs its thread as `view` says.
+    fn come_from(node: &NodeId, view: &crate::transcripts::ThreadView) -> CallStart {
+        let over_a_link = view.node.as_ref() != Some(node);
+        CallStart { kept_off: over_a_link || view.sent_to_vm.as_deref() == Some(node), ..CallStart::default() }
+    }
+
+    /// What the call's `command` shows of where it came from: a View's
+    /// publish alone is held by it.
+    fn shown(&self, command: &str) -> pill_proto::Shown {
+        match self.kept_off && command == "sidebar_page.upsert" {
+            true => pill_proto::Shown::KeptOff { on: None },
+            false => pill_proto::Shown::Unsaid,
+        }
+    }
+
     /// The call is about to do its work: true, and from now on it is let
     /// finish; false if it was cancelled first, and it must do nothing.
     pub fn begin(&self) -> bool {
         use std::sync::atomic::Ordering;
-        match self.0.compare_exchange(Self::QUEUED, Self::STARTED, Ordering::AcqRel, Ordering::Acquire) {
+        match self.at.compare_exchange(Self::QUEUED, Self::STARTED, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => true,
             Err(now) => now == Self::STARTED,
         }
@@ -6525,7 +6547,7 @@ impl CallStart {
     /// may be stopped where it stands), false if it had.
     pub fn cancel_unstarted(&self) -> bool {
         use std::sync::atomic::Ordering;
-        match self.0.compare_exchange(Self::QUEUED, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
+        match self.at.compare_exchange(Self::QUEUED, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => true,
             Err(now) => now == Self::CANCELLED,
         }
@@ -6533,7 +6555,7 @@ impl CallStart {
 
     /// Whether it started its work.
     pub fn started(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire) == Self::STARTED
+        self.at.load(std::sync::atomic::Ordering::Acquire) == Self::STARTED
     }
 }
 
@@ -7499,6 +7521,8 @@ impl Tools {
             self.result(&node, &frame, String::new(), Some("that thread does not live on this node".into()));
             return;
         }
+        // Where it came from, before anything of it is waited for.
+        let start = Arc::new(view.as_ref().map(|view| CallStart::come_from(&node, view)).unwrap_or_default());
         let turn = view.filter(|view| view.turn_open).map(|view| view.started_seq);
         // Whether its node reads every `tool_run` shape ([`unwrapped`]):
         // read before `kept` is taken, so the nodes' locks are never taken
@@ -7533,7 +7557,6 @@ impl Tools {
         let tool_of_call = frame.tool.clone();
         let tools = self.clone();
         let timing = Arc::new(crate::record::CallTiming::new());
-        let start = Arc::new(CallStart::default());
         let serial = self.serials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Spawned with the lock held: a cancel read next finds it kept.
         let task = tokio::spawn({
@@ -8486,9 +8509,11 @@ impl Tools {
         // HM-7: a checked write's arguments, kept for its advisories.
         let checked = crate::collision::CHECKED.contains(&frame.tool.as_str()).then(|| arguments.clone());
         let heavy_jobs_to = heavy_jobs_given(command, &arguments);
+        // What a refusal of it may yet be answered by (`refused_calls`).
+        let asked = crate::refused_calls::Asked::of(command, &arguments);
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
-        let sent = Box::pin(self.way.send(actor, Some(id), command, arguments, Vec::new())).await;
+        let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id), command, arguments, Vec::new())).await;
         // Known for this thread's own before its call answers with its
         // handle, blocking or not: an `op_wait` finds it even between the
         // record closing it and the runner settling it.
@@ -8633,6 +8658,14 @@ impl Tools {
                 }
             },
             Err(rejected) => {
+                // Refused for what stands already: said as it stands.
+                let rejected = match asked {
+                    Some(asked) => match Box::pin(asked.settle(&self.way.record, &frame.thread, rejected)).await {
+                        Ok(answer) => return (answer.to_string(), None, ArgsWrong::None),
+                        Err(rejected) => rejected,
+                    },
+                    None => rejected,
+                };
                 // No job was made: its leases are held for none.
                 if let (Some(by), Some(jobs)) = (&staged_by, self.way.files().and_then(|files| files.jobs())) {
                     jobs.unstage_by(by);
@@ -10178,6 +10211,29 @@ mod tests {
             assert!(READS_ONLY_HELD.contains(&tool) && reads_only_refused(tool) == PR_CARD_READS_ONLY_REFUSED, "{tool}");
             assert!(long_poll(tool, &json!({})) && waits_long(tool, &json!({})), "{tool}");
         }
+    }
+
+    /// A View published over a cloud sandbox's link, or from the node whose
+    /// Isolated VM its thread's turn was sent to, says so from the moment its
+    /// call comes in; from the machine itself, and any other command, not.
+    #[test]
+    fn a_call_says_where_its_view_is_published_from_as_it_comes_in() {
+        use crate::transcripts::ThreadView;
+        use pill_proto::Shown;
+        let mut ids = pill_proto::IdGen::new();
+        let (studio, other, link): (pill_proto::NodeId, pill_proto::NodeId, pill_proto::NodeId) = (ids.id(1), ids.id(2), ids.id(3));
+        let kept_off = Shown::KeptOff { on: None };
+        for (what, from, view, shown) in [
+            ("on the machine", &studio, ThreadView { node: Some(studio.clone()), ..Default::default() }, Shown::Unsaid),
+            ("its last VM turn on another machine", &studio, ThreadView { node: Some(studio.clone()), sent_to_vm: Some(Box::new(other)), ..Default::default() }, Shown::Unsaid),
+            ("in the machine's VM", &studio, ThreadView { node: Some(studio.clone()), sent_to_vm: Some(Box::new(studio.clone())), ..Default::default() }, kept_off.clone()),
+            ("over its sandbox's link", &link, ThreadView { link: Some(link.clone()), ..Default::default() }, kept_off),
+        ] {
+            let start = CallStart::come_from(from, &view);
+            assert_eq!(start.shown("sidebar_page.upsert"), shown, "{what}");
+            assert_eq!(start.shown("thread.send"), Shown::Unsaid, "{what}");
+        }
+        assert_eq!(CallStart::default().shown("sidebar_page.upsert"), Shown::Unsaid);
     }
 
     /// The git tools that only read stop where they stand once their node

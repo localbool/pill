@@ -233,9 +233,10 @@ fn machine_of(ctx: &Ctx, thread: &Thread) -> R<Option<NodeId>> {
 }
 
 /// Whether the hub places `thread` in a cloud sandbox, whatever machine its
-/// row still names from before.
+/// row still names from before; or its turn is in one, though it was set to
+/// run on a machine since ([`super::targets::turn_sandbox_target`]).
 fn in_cloud(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    Ok(super::targets::placed_target(ctx, thread)?.is_some_and(|target| target.kind() == TargetKind::Sandbox))
+    Ok(super::targets::turn_sandbox_target(thread).is_some() || super::targets::placed_target(ctx, thread)?.is_some_and(|target| target.kind() == TargetKind::Sandbox))
 }
 
 /// The threads whose folders in Pill's state `thread` may have been given
@@ -496,6 +497,31 @@ mod tests {
                 assert!(sees_thread(&super::super::reach::reaching(ctx, &inside)?, &super::super::reach::reaching(ctx, &behind)?), "the premise: on one side of the wall");
                 assert!(!trusts(ctx, &inside, &behind), "the assistant under sealed work");
                 assert!(trusts(ctx, &started, &starter), "put back");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The folder a thread works in is not among those it may use on the
+    /// machine its row names while its turn is in a cloud sandbox, though it
+    /// was set to run on that machine since: said as in one, or only as on no
+    /// machine. As `hub::folder_access::allowed_on` holds it.
+    #[test]
+    fn a_sandbox_turn_set_to_a_machine_since_has_no_folder_on_it() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let me = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let id = done(&mut store, "thread", &me, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Guide", "folder": FOLDER }))));
+        let node: NodeId = done(&mut store, "studio", &me, read(json!({ "name": "node.pair", "args": { "name": "Studio", "public_key": format!("sha256:{}", "01".repeat(32)) } }))).parse().unwrap();
+        store
+            .in_test_ctx(me, |ctx| {
+                let turn: TurnId = IdGen::new().id(7);
+                let target = Some(pill_proto::targets::ExecTarget::Node { node: node.clone() });
+                let on = Thread { node: Some(node.clone()), target, state: ThreadState::Running, turn: Some(turn.clone()), ..ctx.need(&id)? };
+                let has = |ctx: &Ctx, row: &Thread| allowed_there(ctx, row, &node).unwrap().contains(&FOLDER.to_owned());
+                assert!(has(ctx, &on), "the premise: its turn is on the machine");
+                assert!(!has(ctx, &Thread { turn_in_sandbox: true, ..on.clone() }), "said to be in a sandbox");
+                assert!(!has(ctx, &Thread { turn_off_machines: Some(turn), ..on.clone() }), "said to be on no machine");
+                assert!(has(ctx, &Thread { turn_off_machines: Some(IdGen::new().id(8)), ..on }), "a turn before was");
                 Ok(())
             })
             .unwrap();

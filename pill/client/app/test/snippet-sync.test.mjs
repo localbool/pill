@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { project, world } from "./composer-sync-world.mjs";
 
 const P = project(1);
@@ -378,6 +379,188 @@ test("told its slug is taken, and the page loaded again: it goes under a slug of
   const slugs = Object.fromEntries(kept(w).map(([title, slug]) => [title, slug]));
   assert.deepEqual(slugs, { Mine: "run-2", "Go!": "go", "Run!": "run", Go: "go-2" });
   assert.equal(kept(w).length, 4);
+});
+
+test("a slug the hub still has for another, changed here to what it does not take: one of its own at once, not tried again and again", async () => {
+  const w = world();
+  const b = w.browser();
+  let one = await w.open(b);
+  const at = {};
+  for (const slug of ["run", "go"]) (at[slug] = add(one, slug, slug, slug)), await w.pass(5);
+  await w.pass(1_000);
+  one.offline();
+  // From before the hub said how long one may be, say: `/run` is free here, and never on the hub.
+  one.N.saveSnippet("home", { id: at.run.id, title: "run", slug: "walk", body: "x".repeat(20_000) });
+  one.N.saveSnippet("home", { id: at.go.id, title: "go", slug: "run", body: "go" });
+  await w.pass(60_000);
+  await one.close();
+  const said = w.hub.log.length;
+  one = await w.open(b);
+  await w.pass(1_000);
+  assert.deepEqual(w.hub.log.slice(said).map((c) => [c.args.slug, !c.why]), [["run", false], ["run-2", true]]);
+  assert.deepEqual(names(one).map(([title, slug]) => [title, slug]), [["run", "walk"], ["go", "run-2"]]);
+  const other = await w.open(w.browser());
+  for (let i = 0; i < 5; i++) (add(other, `n${i}`, `n${i}`, "news"), await w.pass(1_000));
+  one.offline();
+  await one.online();
+  await w.pass(60_000);
+  assert.equal(w.hub.log.length, said + 2 + 5, "nothing more of either");
+});
+
+test("two that changed slugs with no line, and the page loaded again: both go, and neither waits for the other for good", async () => {
+  const w = world();
+  const b = w.browser();
+  let one = await w.open(b);
+  const run = add(one, "Run", "run", "run");
+  await w.pass(5);
+  const go = add(one, "Go", "go", "go");
+  await w.pass(1_000);
+  one.offline();
+  one.N.saveSnippet("home", { id: run.id, title: "Run", slug: "tmp", body: "run" });
+  one.N.saveSnippet("home", { id: go.id, title: "Go", slug: "run", body: "go" });
+  one.N.saveSnippet("home", { id: run.id, title: "Run", slug: "go", body: "run" });
+  await w.pass(60_000);
+  await one.close();
+  const said = w.hub.log.length;
+  one = await w.open(b);
+  await w.pass(60_000);
+  assert.deepEqual(kept(w).map(([title, slug]) => [title, slug]), [["Run", "go-2"], ["Go", "run"]]);
+  assert.deepEqual(names(one), kept(w));
+  assert.equal(w.hub.log.length - said, 4);
+  // One whose slug is on its way to being free waits for that, and has it.
+  one.offline();
+  one.N.saveSnippet("home", { id: go.id, title: "Go", slug: "went", body: "go" });
+  one.N.saveSnippet("home", { id: run.id, title: "Run", slug: "run", body: "run" });
+  await w.pass(60_000);
+  await one.close();
+  one = await w.open(b);
+  await w.pass(60_000);
+  assert.deepEqual(kept(w).map(([title, slug]) => [title, slug]), [["Run", "run"], ["Go", "went"]]);
+});
+
+for (const reload of [false, true]) test(`the hub put back from a backup, its revision behind what is kept here: nothing waits for it to pass that (${reload ? "loaded again" : "the page open all along"})`, async () => {
+  const w = world();
+  const b = w.browser();
+  let one = await w.open(b);
+  const other = await w.open(w.browser());
+  const s = add(one, "Ship", "ship", "Ship it");
+  await w.pass(5);
+  add(one, "Same", "same", "As it was");
+  await w.pass(1_000);
+  const was = w.hub.backup();
+  for (let i = 0; i < 20; i++) (one.N.saveSnippet("home", { id: s.id, title: "Ship", slug: "ship", body: `Ship it ${i}` }), await w.pass(1_000));
+  add(one, "Since", "since", "Made after the backup");
+  await w.pass(20_000);
+  for (const p of [one, other]) p.offline();
+  if (reload) await one.close();
+  w.hub.restore(was);
+  if (reload) one = await w.open(b);
+  else await one.online();
+  await w.pass(20_000);
+  const all = [["Ship", "ship", "Ship it 19"], ["Same", "same", "As it was"], ["Since", "since", "Made after the backup"]];
+  assert.deepEqual(kept(w), all, "what the hub lost is given to it again");
+  assert.deepEqual(names(one), all);
+  assert.ok(w.hub.rev < 20, "still behind what was kept here");
+  // And it goes on from there: another device's change is taken in, and a delete.
+  await other.online();
+  await w.pass(1_000);
+  assert.deepEqual(names(other), all);
+  const there = (title) => other.N.snippetsOf("home").find((x) => x.title === title);
+  other.N.saveSnippet("home", { ...there("Ship"), body: "Changed there" });
+  other.N.deleteSnippet("home", there("Same").id);
+  await w.pass(1_000);
+  assert.deepEqual(names(one), [["Ship", "ship", "Changed there"], ["Since", "since", "Made after the backup"]]);
+});
+
+for (const reload of [false, true]) test(`the hub put back from a backup, and past what is kept here before this device is back: the later words stand (${reload ? "loaded again" : "the page open all along"})`, async () => {
+  const w = world();
+  const b = w.browser();
+  let one = await w.open(b);
+  const s = add(one, "Ship", "ship", "Ship it");
+  await w.pass(5);
+  const t = add(one, "Same", "same", "As it was");
+  await w.pass(1_000);
+  const was = w.hub.backup();
+  one.N.saveSnippet("home", { id: s.id, title: "Ship", slug: "ship", body: "Changed since" });
+  one.N.saveSnippet("home", { id: t.id, title: "Same", slug: "same", body: "Changed since" });
+  await w.pass(20_000);
+  one.offline();
+  if (reload) await one.close();
+  w.hub.restore(was);
+  // Another device changes one of them again; then the hub goes past what is kept here.
+  const other = await w.open(w.browser());
+  const there = other.N.snippetsOf("home").find((x) => x.title === "Same");
+  other.N.saveSnippet("home", { id: there.id, title: "Same", slug: "same", body: "Changed there after" });
+  await w.pass(1_000);
+  for (let i = 0; i < 10; i++) add(other, `n${i}`, `n${i}`, "news");
+  await w.pass(1_000);
+  if (reload) one = await w.open(b);
+  else await one.online();
+  await w.pass(20_000);
+  const two = (list) => list.filter(([title]) => title === "Ship" || title === "Same");
+  const all = [["Ship", "ship", "Changed since"], ["Same", "same", "Changed there after"]];
+  assert.deepEqual([two(kept(w)), two(names(one)), two(names(other))], [all, all, all]);
+  assert.equal(kept(w).length, 12, "none twice");
+});
+
+test("what another tab heard of the hub before the line opened is no word on a hub put back since", async () => {
+  const w = world();
+  const b = w.browser();
+  const one = await w.open(b);
+  const tab = await w.open(b, { writer: false });
+  const s = add(one, "Ship", "ship", "Ship it");
+  await w.pass(1_000);
+  const was = w.hub.backup();
+  tab.offline();
+  for (let i = 0; i < 20; i++) (one.N.saveSnippet("home", { id: s.id, title: "Ship", slug: "ship", body: `Ship it ${i}` }), await w.pass(1_000));
+  add(one, "Since", "since", "Made after the backup");
+  await w.pass(20_000);
+  await one.close();
+  w.hub.restore(was);
+  tab.status({ writer: true });
+  await tab.online();
+  await w.pass(20_000);
+  const all = [["Ship", "ship", "Ship it 19"], ["Since", "since", "Made after the backup"]];
+  assert.deepEqual([kept(w), names(tab)], [all, all]);
+  assert.ok(w.hub.rev < 20);
+});
+
+test("the copy comes on: the snippets are looked through only where one of them waits for that", async () => {
+  const w = world();
+  const b = w.browser();
+  const one = await w.open(b);
+  add(one, "Ship", "ship", "Ship it");
+  await w.pass(20_000);
+  // Each look goes through the store's names (`scopesHere`).
+  let looks = 0;
+  const key = b.local.key.bind(b.local);
+  b.local.key = (i) => ((looks += i === 0 ? 1 : 0), key(i));
+  for (let i = 1; i <= 200; i++) {
+    one.status({ rev: w.hub.rev + i });
+    one.rows(w.hub.rev + i);
+  }
+  await w.pass(1_000);
+  assert.equal(looks, 0, "nothing of them changed, and none waits");
+  // One the hub took that the copy lacks: looked at as it comes on, until it has it.
+  one.rowsLag = 5_000;
+  w.hub.rev += 300;
+  one.N.saveSnippet("home", { id: one.N.snippetsOf("home")[0].id, title: "Ship", slug: "ship", body: "Ship it now" });
+  await w.pass(1_000);
+  looks = 0;
+  one.rows(w.hub.rev - 1);
+  assert.equal(looks, 1);
+  await w.pass(10_000);
+  looks = 0;
+  one.rows(w.hub.rev + 1);
+  assert.equal(looks, 0);
+  assert.deepEqual(names(one), [["Ship", "ship", "Ship it now"]]);
+});
+
+test("the app's reserved slugs are the hub's (`SNIPPET_SLUGS_RESERVED`)", () => {
+  const list = (path, name) => JSON.parse(`[${readFileSync(new URL(path, import.meta.url), "utf8").match(new RegExp(`${name}[^=]*= &?\\[([^\\]]*)\\]`))[1]}]`);
+  const app = list("../src/thread/slash/registry.ts", "RESERVED_SLUGS");
+  assert.ok(app.includes("vault"));
+  assert.deepEqual(list("../../../crates/proto/src/composer.rs", "SNIPPET_SLUGS_RESERVED"), app);
 });
 
 test("a prompt longer than the hub keeps is said before it is saved, by its bytes", async () => {

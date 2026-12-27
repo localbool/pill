@@ -2032,7 +2032,7 @@ async fn run_git(
         }
         let mut git = tokio::process::Command::new(pill_git_confine::resolved(Path::new(&limits.git)));
         git.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", pill_git_confine::search_path())
             // No one's own Git settings, credential helpers or stores.
             .env("HOME", dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -3125,6 +3125,18 @@ pub(crate) mod tests {
         assert!(write_private(&key, "ghp_y", 0o600).is_err(), "never written over");
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "ghp_x");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `PATH` may lead to the folder the hub runs in: no `ssh` there is git's.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_planted_where_the_hub_runs_is_never_run() {
+        pill_git_confine::testing::with_planted_helpers(module_path!(), "a_helper_planted_where_the_hub_runs_is_never_run", |planted| {
+            let limits = SeedLimits { work: Some(planted.dir.join("work")), ..SeedLimits::default() };
+            let seed = Seed { url: "ssh://127.0.0.1/x".into(), dir: ".".into(), user: "octo".into(), token: None, cli_account: None, profile_ask: None, token_note: None, no_ai_attribution: false, identity: None, required: false };
+            let why = tokio::runtime::Runtime::new().unwrap().block_on(clone_on_hub(&seed, &limits, Duration::from_secs(20))).err().unwrap();
+            assert!(why.contains("ssh"), "{why}");
+        });
     }
 
     /// Runs `git` (real) with no one's settings, in `dir`.

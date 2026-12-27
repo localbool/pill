@@ -478,7 +478,10 @@ fn a_helper_is_held_beside_its_parents_work_past_its_parents_turn() {
     assert!(lab.row(&parent).turn.is_none() && lab.row(&parent).turn_in_vm, "the premise: the turn over, its work not");
     assert_eq!(held(&lab), Some(Kept::Vm), "past its parent's turn");
     lab.works(&parent, false, None);
-    assert_eq!(held(&lab), None, "its parent's work over");
+    assert_eq!(held(&lab), Some(Kept::Vm), "its parent's work over, its next turn placed nowhere yet");
+    lab.wanted(&parent);
+    lab.on_mac(&parent, false);
+    assert_eq!(held(&lab), None, "its parent on the machine");
 
     let parent = lab.thread(Some(ExecTarget::SandboxAuto));
     lab.wanted(&parent);
@@ -651,5 +654,164 @@ fn a_turn_begun_beside_a_vms_work_is_in_the_vm_whatever_sandbox_is_named_with_it
         let row = lab.row(&t);
         assert_eq!((row.state, row.turn_in_vm, row.turn_off_machines.is_some()), (ThreadState::Running, on_its_node, !on_its_node), "{row:?}");
         assert_eq!(lab.kept(&t), Some(if on_its_node { Kept::Vm } else { Kept::Sandbox }));
+    }
+}
+
+/// A thread whose last turn ran in an Isolated VM, idle and set to run on the
+/// machine since, is held in the VM for what may be left of it there, as one
+/// left in a cloud sandbox is, until the hub places a turn of it outside; one
+/// a turn is wanted for, or ends placed nowhere, is held still.
+#[test]
+fn a_thread_left_in_a_vm_is_held_there_until_its_next_turn_is_placed_outside() {
+    let mut lab = lab();
+    let t = lab.thread(Some(lab.vm()));
+    lab.wanted(&t);
+    lab.on_mac(&t, true);
+    let ran = lab.row(&t).turn;
+    lab.set(&t, Some(lab.on()));
+    lab.ends(&t);
+    let row = lab.row(&t);
+    assert!(!row.turn_in_vm && !row.holds_work && row.turn_placed_in_vm.is_some() && row.turn_placed_in_vm == ran, "the premise: only where it was last placed says the VM: {row:?}");
+    assert_eq!((lab.kept(&t), lab.with_helped(&t)), (None, Some(Kept::Vm)), "idle");
+    lab.wanted(&t);
+    assert_eq!(lab.with_helped(&t), Some(Kept::Vm), "its next not placed yet");
+    lab.ends(&t);
+    assert_eq!(lab.with_helped(&t), Some(Kept::Vm), "its next over, placed nowhere");
+
+    // Begun by its node, which says the VM or not.
+    for (in_vm, kept) in [(true, Some(Kept::Vm)), (false, None)] {
+        lab.begun(&t, in_vm);
+        assert_eq!((lab.row(&t).turn_placed_in_vm.is_some(), lab.with_helped(&t)), (in_vm, kept), "begun in the VM: {in_vm}");
+        lab.ends(&t);
+        assert_eq!(lab.with_helped(&t), kept, "and that one over");
+    }
+
+    lab.set(&t, Some(lab.vm()));
+    lab.wanted(&t);
+    lab.on_mac(&t, true);
+    lab.set(&t, Some(lab.on()));
+    lab.ends(&t);
+    assert_eq!(lab.with_helped(&t), Some(Kept::Vm), "the premise: left there again");
+    lab.wanted(&t);
+    lab.on_mac(&t, false);
+    assert_eq!(lab.with_helped(&t), None, "placed on the machine");
+    lab.ends(&t);
+    assert_eq!(lab.with_helped(&t), None, "and between turns");
+}
+
+/// A row kept before where its last VM turn was placed was: it reads, says
+/// none, and is written without it, so an older hub reads what this one does.
+#[test]
+fn a_row_from_before_the_last_vm_turn_was_kept_says_none() {
+    let mut lab = lab();
+    let t = lab.thread(None);
+    let row = serde_json::to_value(lab.row(&t)).unwrap();
+    assert!(row.get("turn_placed_in_vm").is_none(), "left out where none: {row}");
+    let read: Thread = serde_json::from_value(row).unwrap();
+    assert_eq!(read.turn_placed_in_vm, None);
+}
+
+/// No job runs on the machine for an idle thread its last turn's background
+/// work alone holds in a VM: it is told so, and that it ends with that work.
+/// One whose turn is in the VM, one set to run there, and one a thread in a VM
+/// asks for, are told what they always were.
+#[test]
+fn a_job_refused_for_work_left_in_a_vm_says_it_is_that_work() {
+    let mut lab = lab();
+    let t = lab.thread(Some(lab.vm()));
+    let job = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let why = |lab: &mut Lab, by: Actor| match lab.w.refused(by, job.clone()) {
+        Rejected::NotAllowed { reason } => reason,
+        other => panic!("{other:?}"),
+    };
+    let (member, me) = (lab.w.member(), World::agent(&t));
+    let always = "Commands for this thread run only in its Isolated VM";
+    lab.wanted(&t);
+    lab.on_mac(&t, true);
+    lab.works(&t, true, None);
+    lab.set(&t, Some(lab.on()));
+    assert_eq!(why(&mut lab, member.clone()), always, "its turn is in the VM");
+    lab.ends(&t);
+    assert!(lab.row(&t).turn_in_vm && lab.row(&t).holds_work, "the premise: only its work is");
+    for by in [member.clone(), me] {
+        let said = why(&mut lab, by);
+        assert!(said.contains("Background work") && said.contains("until it finishes"), "{said}");
+    }
+    lab.set(&t, Some(lab.vm()));
+    assert_eq!(why(&mut lab, member.clone()), always, "set to run in the VM");
+    lab.set(&t, Some(lab.on()));
+    lab.works(&t, false, None);
+    if let Err(refused) = lab.w.send(member, job.clone()) {
+        assert!(!refused.to_string().contains("Isolated VM"), "its work over: {refused}");
+    }
+}
+
+/// A turn let in for one provider's sandbox and set to run in another's before
+/// the hub said it placed it: still to be sent, it is refused, nothing
+/// written, so it is placed again where the thread runs now. One whose target
+/// allows that provider still (`sandbox:auto`, itself named) goes on there.
+#[test]
+fn a_turn_set_to_another_providers_sandbox_is_not_started_in_the_first() {
+    let mut lab = lab();
+    let other = other_cloud(&mut lab);
+    let of = |provider: &SandboxProviderId| ExecTarget::Sandbox { provider: provider.clone() };
+    for (to, starts) in [(of(&other), false), (ExecTarget::SandboxAuto, true), (of(&lab.provider), true), (ExecTarget::SandboxChain { providers: vec![other.clone(), lab.provider.clone()] }, true)] {
+        let t = lab.thread(Some(of(&lab.provider)));
+        lab.wanted(&t);
+        lab.set(&t, Some(to.clone()));
+        let before = lab.row(&t);
+        let start = TurnStart { message: Some("msg_unsent".into()), sandbox_provider: Some(lab.provider.clone()), ..lab.start(&t) };
+        let said = lab.w.hub(Command::HubTurnStarted(start));
+        if starts {
+            assert!(said.is_ok(), "{to:?}: {said:?}");
+            assert_eq!(lab.row(&t).turn_sandbox_provider.as_ref(), Some(&lab.provider), "{to:?}");
+        } else {
+            assert!(matches!(&said, Err(Rejected::Invalid { reason }) if *reason == format!("{}: {}", pill_record::TURN_PLACEMENT_REFUSED, pill_record::MOVED_OFF_SANDBOX)), "{to:?}: {said:?}");
+            assert_eq!(lab.row(&t).rev, before.rev, "nothing written");
+            // Its node running it already, it is taken, held in a sandbox.
+            lab.in_sandbox(&t);
+            assert_eq!(lab.kept(&t), Some(Kept::Sandbox));
+        }
+        lab.ends(&t);
+    }
+}
+
+/// A turn in a cloud sandbox whose thread was set to run on the machine since
+/// is no turn on that machine: it names no folder there for a thread it
+/// starts, its own included. What its harness starts beside it is held in that
+/// sandbox with it, but not set to run there: its later turns go to the machine
+/// too. Its next turn, on the machine, names its own folder.
+#[test]
+fn a_sandbox_turn_set_to_the_machine_since_starts_nothing_in_its_folders() {
+    // Said while its target allowed the sandbox, or after it did not.
+    for said_first in [true, false] {
+        let mut lab = lab();
+        lab.w.ok(lab.w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: lab.mac.clone(), enabled: true }));
+        let web = lab.w.project("Web");
+        let folder = "/srv/site";
+        let talk: ThreadId = made(&lab.w.ok(lab.w.member(), Command::ThreadCreate(ThreadCreate { folder: Some(folder.into()), target: Some(ExecTarget::SandboxAuto), ..new_thread(Some(&web), "Set up") })));
+        lab.wanted(&talk);
+        if said_first {
+            lab.in_sandbox(&talk);
+        }
+        lab.set(&talk, Some(lab.on()));
+        if !said_first {
+            lab.in_sandbox(&talk);
+        }
+        assert_eq!((lab.row(&talk).turn_in_sandbox, lab.row(&talk).folder.as_deref()), (said_first, Some(folder)), "the premise");
+        let on = lab.on();
+        let create = |folder: Option<&str>| Command::ThreadCreate(ThreadCreate { folder: folder.map(Into::into), target: Some(on.clone()), ..new_thread(Some(&web), "Print quotes") });
+        for named in [folder, "/srv/site/quotes"] {
+            let refused = lab.w.refused(World::agent(&talk), create(Some(named)));
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("runs isolated")), "{named}, said first {said_first}: {refused:?}");
+        }
+        let helps = lab.helper_of(&talk);
+        assert_eq!((lab.row(&helps).target, lab.with_helped(&helps)), (None, Some(Kept::Sandbox)), "said first {said_first}");
+
+        lab.ends(&talk);
+        lab.wanted(&talk);
+        lab.on_mac(&talk, false);
+        let made_there: ThreadId = made(&lab.w.ok(World::agent(&talk), create(Some(folder))));
+        assert_eq!(lab.row(&made_there).folder.as_deref(), Some(folder), "on the machine, its own");
     }
 }

@@ -111,6 +111,15 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
     row.turn_off_machines.is_some()
 }
 
+/// [`left_off_machines`], for an Isolated VM: whether the hub last placed a
+/// turn of `row` in its node's (`Thread::turn_placed_in_vm`), written anew as
+/// each is placed and let go of the same way besides. Past that turn, with no
+/// work said of, `Thread::turn_in_vm` is gone, and a target set to a machine
+/// since says nothing of the VM either.
+pub(crate) fn left_in_vm(row: &Thread) -> bool {
+    row.turn_placed_in_vm.is_some()
+}
+
 /// Whether `turn` of `row` is the one running now, or the one just over whose
 /// harness still works where it ran (`Thread::holds_work`), as `ctx.rs` keeps
 /// where a turn was placed.
@@ -133,8 +142,8 @@ pub(crate) fn placed_on_its_node(row: &Thread) -> bool {
 /// role's target says. Nor is the hub's word enough while the very turn a
 /// helper was asked for in (`helper_of_turn`) is at work ([`at_work`]) in an
 /// Isolated VM ([`runs_in_vm_of`]): its row then names only that VM's host.
-/// And one last placed in a cloud sandbox is held there until its next turn is
-/// placed ([`left_off_machines`]).
+/// And one last placed in a cloud sandbox, or in an Isolated VM, is held there
+/// until its next turn is placed ([`left_off_machines`], [`left_in_vm`]).
 ///
 /// For what a kept thread may never do on a machine outside: run or check a
 /// View's action, or approve one it publishes (`sidebar_page::publisher_owns`).
@@ -144,7 +153,31 @@ pub(crate) fn placed_on_its_node(row: &Thread) -> bool {
 /// cycle), the last looked at placed on its own node or not: whether it runs
 /// in the VM of the one it helps was not looked at.
 pub(crate) fn kept_with_helped(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
-    let held = |row: &Thread| -> R<Option<Kept>> { Ok(kept(ctx, row)?.max(left_off_machines(row).then_some(Kept::Sandbox))) };
+    most_with_helped(ctx, row, |row| Ok(kept(ctx, row)?.max(left_off_machines(row).then_some(Kept::Sandbox)).max(left_in_vm(row).then_some(Kept::Vm))))
+}
+
+/// Whether what `row`'s harness starts beside it now starts off the bare
+/// machine, or may: `row`, or a thread it helps as [`kept_with_helped`] walks
+/// them, is in an Isolated VM or a cloud sandbox, may have left something in
+/// one, or lives on a provider's pool sandbox or an Agent-Managed server. By
+/// where they are, never by a sandbox one is only set to run in next: what a
+/// parent still on its machine starts is on that machine.
+pub(crate) fn starts_off_machines(ctx: &Ctx, row: &Thread) -> R<bool> {
+    let at = |row: &Thread| -> R<Option<Kept>> {
+        let in_vm = left_in_vm(row) || super::targets::in_isolated_vm(ctx, row)?;
+        let lives_in = match &row.node {
+            Some(node) => node_kept(ctx, node)?,
+            None => None,
+        };
+        let in_sandbox = row.turn_in_sandbox || left_off_machines(row);
+        Ok(in_vm.then_some(Kept::Vm).max(lives_in).max(in_sandbox.then_some(Kept::Sandbox)))
+    };
+    Ok(most_with_helped(ctx, row, at)?.is_some())
+}
+
+/// The strictest `held` says of `row` and of the threads it helps, walked as
+/// [`kept_with_helped`] says.
+fn most_with_helped(ctx: &Ctx, row: &Thread, held: impl Fn(&Thread) -> R<Option<Kept>>) -> R<Option<Kept>> {
     let mut most = held(row)?;
     let mut at = row.clone();
     for _ in 0..HELPER_WALK_LIMIT {
@@ -948,9 +981,10 @@ fn home(ctx: &Ctx, row: &Thread) -> R<Vec<Machines>> {
 /// the task it was given since runs beside its parent. So it is on that one
 /// or on its parent's.
 fn now_on(ctx: &Ctx, row: &Thread, placed_next: bool) -> R<Vec<Machines>> {
-    // By where it is set to run alone, as `job::checked` refuses such a job:
-    // a turn still in a VM its thread was moved out of is weighed by the
-    // machine its row names, never taken to touch none.
+    // By where it is set to run alone. A turn still in a VM its thread was
+    // moved out of (`Thread::turn_in_vm`), whose jobs that touch a machine
+    // `job::checked` refuses too (`targets::in_isolated_vm`), is weighed here
+    // by the machine its row names, never taken to touch none.
     if super::targets::placed_in_vm(ctx, row)? {
         return Ok(Vec::new());
     }

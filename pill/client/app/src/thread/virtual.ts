@@ -809,12 +809,15 @@ export function useVirtual<T>(o: {
   // Where the scroll was as the last look ended, or where the list put it since: a look starting anywhere else follows a
   // scroll of the reader's (or the page's). Not where the list last wrote it alone: what moves above is mostly taken up by
   // the spacer with no write, and one scroll of the reader's would then be taken for a new one by every look after it.
+  // Less what the reader crept since (`STILL` or less, no move yet): a scroll that slow adds up to one, look after look.
   let leftAt = NaN;
   // Scrolls to `to`, only if it is a move at all; `height` and `view`, what the write was worked out from, if read for it.
   const go = (el: HTMLElement, to: number, height?: number, view?: number) => {
     const was = el.scrollTop;
     if (!(Math.abs(to - was) > STILL)) return;
     el.scrollTop = to;
+    // Between looks, from here afresh, never moved along by as much as was written: a clamp of the page's this puts right
+    // would be left in it, and taken for a scroll of the reader's.
     leftAt = el.scrollTop;
     // The list's own write is no part of how fast the reader scrolls (`pace`).
     paceTop += leftAt - was;
@@ -1106,7 +1109,10 @@ export function useVirtual<T>(o: {
     if (!still || !flying) still = new WeakMap();
     try {
       // Scrolled by the reader (or the page) since the last look, or since the list put it: whatever cycle was seen is over.
-      const scrolledTo = !(Math.abs(el.scrollTop - leftAt) <= STILL);
+      const startedAt = el.scrollTop;
+      const scrolledTo = !(Math.abs(startedAt - leftAt) <= STILL);
+      // Too little to be a move: kept for the next look to add to.
+      const crept = scrolledTo ? 0 : startedAt - leftAt;
       if (scrolledTo) {
         trail = [];
         frames = 0;
@@ -1270,7 +1276,8 @@ export function useVirtual<T>(o: {
         else frames = 0;
       } else frames = 0;
       // Whatever moved the scroll within a look was the list, or the page clamping it: none of it the reader's (`pace`).
-      leftAt = paceTop = el.scrollTop;
+      paceTop = el.scrollTop;
+      leftAt = paceTop - crept;
     } finally {
       looking = false;
       if (!flying) still = null;

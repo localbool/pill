@@ -599,9 +599,10 @@ pub(crate) const WHERE_THINGS_GO_RULE: &str = "Where things go: work is items un
 pub(crate) const HIVE_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never run or start untracked ad-hoc project work, nor leave worked outcomes with no items. Propose only a separate new goal as an outcome (`outcome_propose`). File concrete work at once under the outcome it fits (`item_file` with `outcome` and `holder`); its doer claims it (`item_claim`). Filed open items and work wanted now need no new outcome. If none exists yet, omit `outcome`: never stall work waiting for `outcome_propose`. Board tasks serve items, never replace them. Seed them (`board_task_create`). Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
 
 /// The Outcome discipline of a thread working in a role: it works on a
-/// claimed item, and files one first when it has none; a quick answer
+/// claimed item, and files one first when it has none; a helper never
+/// claims its parent's, which the parent's claim covers; a quick answer
 /// is never tracked (PB-4A).
-pub(crate) const WORKER_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never do untracked ad-hoc work outside one. Claim your item before you start (`item_claim`, renewed with `item_renew`) and close it with its proof (`item_close`). If it is blocked, say why (`item_stuck`). Without an item, or finding work with none, file it under its outcome first and claim it. Use `item_file` (with `outcome` if one fits, and `claim: {}` for yours). Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
+pub(crate) const WORKER_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never do untracked ad-hoc work. Claim your own item first (`item_claim`, renew: `item_renew`; a parent's item is already covered) and close it with its proof (`item_close`). Blocked: say why (`item_stuck`). No item, or work found with none: file and claim it first. Use `item_file` (with `outcome` if one fits, and `claim: {}` for yours). Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
 
 /// The Rules page, and what is under Ask before. Read before acting,
 /// never just to answer a basic chat or a quick question (Wave L5).
@@ -3976,6 +3977,10 @@ pub(crate) mod tests {
         // An outcome is optional: none open that fits never stalls the work.
         assert!(HIVE_OUTCOMES_RULE.contains("(`item_file` with `outcome` and `holder`)") && HIVE_OUTCOMES_RULE.contains("If none exists yet, omit `outcome`: never stall work waiting for `outcome_propose`."), "{HIVE_OUTCOMES_RULE}");
         assert!(WORKER_OUTCOMES_RULE.contains("Use `item_file` (with `outcome` if one fits, and `claim: {}` for yours)."), "{WORKER_OUTCOMES_RULE}");
+        // A helper is not sent to claim what its parent holds (Wave 22C),
+        // and the rule pays for saying so.
+        assert!(WORKER_OUTCOMES_RULE.contains("Claim your own item first") && WORKER_OUTCOMES_RULE.contains("a parent's item is already covered"), "{WORKER_OUTCOMES_RULE}");
+        assert!(WORKER_OUTCOMES_RULE.len() <= 525, "{}", WORKER_OUTCOMES_RULE.len());
         assert!(!HIVE_OUTCOMES_RULE.contains("playbook") && HIVE_OUTCOMES_RULE.contains("`outcome_propose`") && HIVE_OUTCOMES_RULE.contains("no items"));
         assert!(ROLES_GROW_RULE.contains("Never set a role read-only (`reads_only`) unless the owner explicitly asks."));
         assert!(WORKER_OUTCOMES_RULE.contains("`item_close`") && !WORKER_OUTCOMES_RULE.contains("`outcome_propose`") && !WORKER_OUTCOMES_RULE.contains("`playbook_file`"));

@@ -122,7 +122,28 @@
       "whoami",
       "--format",
       "json"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Search and download models, datasets and demo apps",
+        "See your private repos",
+        "Make changes too, unless its token is read-only"
+      ],
+      "standard": [
+        "Upload to, change, move and delete your repos",
+        "Make a repo public or private",
+        "Run paid jobs, endpoints and sandboxes",
+        "Post in discussions, and open and merge pull requests",
+        "Create, change and delete webhooks"
+      ],
+      "admin": [
+        "Upload to, change, move and delete your repos",
+        "Make a repo public or private",
+        "Run paid jobs, endpoints and sandboxes",
+        "Post in discussions, and open and merge pull requests",
+        "Create, change and delete webhooks"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

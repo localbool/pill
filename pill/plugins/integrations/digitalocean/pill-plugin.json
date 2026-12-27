@@ -138,7 +138,28 @@
         "pattern": "^dop_v1_[a-f0-9]{64}$"
       }
     ],
-    "test_args": ["account", "get", "--output", "json"]
+    "test_args": ["account", "get", "--output", "json"],
+    "permissions": {
+      "read_only": [
+        "See Droplets, clusters, databases and domains",
+        "See apps and read their logs",
+        "Make changes too, unless its token is read-only"
+      ],
+      "standard": [
+        "Create, resize, stop and delete Droplets and clusters",
+        "Create, change and delete databases, and read their passwords",
+        "Deploy, change and delete apps",
+        "Change domains, DNS records, firewalls and load balancers",
+        "No more than its token allows"
+      ],
+      "admin": [
+        "Create, resize, stop and delete Droplets and clusters",
+        "Create, change and delete databases, and read their passwords",
+        "Deploy, change and delete apps",
+        "Change domains, DNS records, firewalls and load balancers",
+        "No more than its token allows"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

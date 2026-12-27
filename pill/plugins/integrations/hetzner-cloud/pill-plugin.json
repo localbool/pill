@@ -94,7 +94,28 @@
         "pattern": "^[A-Za-z0-9]{64}$"
       }
     ],
-    "test_args": ["location", "list", "-o", "json"]
+    "test_args": ["location", "list", "-o", "json"],
+    "permissions": {
+      "read_only": [
+        "See servers, volumes, images and networks",
+        "See firewalls, load balancers, DNS zones and SSH keys",
+        "Make changes too, unless its token is read-only"
+      ],
+      "standard": [
+        "Create, resize, rebuild, stop and delete servers",
+        "Reset a server's root password",
+        "Create and delete volumes, snapshots and storage boxes",
+        "Change networks, firewalls, load balancers and IP addresses",
+        "Change DNS zones, certificates and SSH keys"
+      ],
+      "admin": [
+        "Create, resize, rebuild, stop and delete servers",
+        "Reset a server's root password",
+        "Create and delete volumes, snapshots and storage boxes",
+        "Change networks, firewalls, load balancers and IP addresses",
+        "Change DNS zones, certificates and SSH keys"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

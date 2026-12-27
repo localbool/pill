@@ -43,7 +43,7 @@ test("a stale stop called twice after the key is watched again leaves the newer 
   const stopOld = pill.watchRow("thread", "a", (row) => seenOld.push(row));
   await Promise.resolve();
   const first = subsOf(sent).subs[0]!;
-  deliver({ op: "values", values: [{ sub: first, value: { id: "a", rev: 1 } }] });
+  deliver({ op: "values", values: [{ sub: first, value: { id: "a", rev: 1 } }], rev: 1 });
   assert.deepEqual(pill.row("thread", "a"), { id: "a", rev: 1 });
 
   stopOld();
@@ -66,7 +66,7 @@ test("a stale stop called twice after the key is watched again leaves the newer 
   assert.deepEqual(subsOf(sent).unsubs, [first], "no unsubscription is owed for the stale stop");
 
   // The newer watch still holds its entry and still hears its values.
-  deliver({ op: "values", values: [{ sub: second, value: { id: "a", rev: 2 } }] });
+  deliver({ op: "values", values: [{ sub: second, value: { id: "a", rev: 2 } }], rev: 2 });
   assert.deepEqual(pill.row("thread", "a"), { id: "a", rev: 2 });
   assert.deepEqual(seenNew, [{ id: "a", rev: 2 }]);
   assert.deepEqual(seenOld, [{ id: "a", rev: 1 }], "the stopped listener hears nothing more");
@@ -92,10 +92,22 @@ test("a stop called twice while another listener shares the key leaves the other
   stopA();
   await Promise.resolve();
   assert.deepEqual(subsOf(sent).unsubs, []);
-  deliver({ op: "values", values: [{ sub: subs[0]!, value: { id: "a", rev: 3 } }] });
+  deliver({ op: "values", values: [{ sub: subs[0]!, value: { id: "a", rev: 3 } }], rev: 3 });
   assert.deepEqual(seenB, [{ id: "a", rev: 3 }]);
 
   stopB();
   await Promise.resolve();
   assert.deepEqual(subsOf(sent).unsubs, [subs[0]]);
+});
+
+test("the revision a message of values brings is told once its rows are, until the listener stops", () => {
+  const { pill, deliver } = recorded();
+  const told: unknown[] = [];
+  pill.watchRow("thread", "a", (row) => told.push(row));
+  const stop = pill.onRows((rev) => told.push(rev));
+  deliver({ op: "values", values: [{ sub: 1, value: { id: "a", rev: 4 } }], rev: 5 });
+  deliver({ op: "values", values: [], rev: 6 });
+  stop();
+  deliver({ op: "values", values: [], rev: 7 });
+  assert.deepEqual(told, [{ id: "a", rev: 4 }, 5, 6]);
 });

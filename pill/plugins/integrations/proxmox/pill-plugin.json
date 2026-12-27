@@ -120,7 +120,28 @@
         "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
       }
     ],
-    "test_args": ["config", "test-auth"]
+    "test_args": ["config", "test-auth"],
+    "permissions": {
+      "read_only": [
+        "See VMs, containers, nodes and storage",
+        "Read settings, metrics, snapshots and backups",
+        "Make changes too, unless its token's role is Auditor"
+      ],
+      "standard": [
+        "Create, clone, migrate, stop and delete VMs and containers",
+        "Run commands inside VMs",
+        "Take, restore and delete snapshots and backups",
+        "Change storage, networks, the firewall and who has access",
+        "No more than its token's role allows"
+      ],
+      "admin": [
+        "Create, clone, migrate, stop and delete VMs and containers",
+        "Run commands inside VMs",
+        "Take, restore and delete snapshots and backups",
+        "Change storage, networks, the firewall and who has access",
+        "No more than its token's role allows"
+      ]
+    }
   },
   "agent_hints": {
     "summary_line": "Proxmox VE: VMs and LXC containers, cloud-init, snapshots, storage, backups, firewall and HA on a self-hosted cluster.",

@@ -180,6 +180,81 @@ test("a catch-up wakes the page once its first screen is whole and once it ends,
   }
 });
 
+test("each message of values says the revision its rows bring the page to; one a status said, with nothing watched changed, is said by itself", async () => {
+  HubSocket.made = [];
+  const { engine, posted, values } = engineOver(new NoDisk());
+  const started = engine.start();
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  try {
+    await until(() => engine.ready, 2_000, "ready");
+    const project = "prj_03100000000000000000000000";
+    engine.handle({ op: "sub", sub: 1, what: { list: { kind: "item" } } });
+    engine.handle({ op: "sub", sub: 2, what: { row: { kind: "item", key: "itm_1" } } });
+    await until(() => HubSocket.made.length === 1 && sock().sent.length > 0, 2_000, "the hello");
+    const s = sock();
+    s.hub(welcome(9));
+    s.hub({ t: "rows", reset: ["core", "threads", "open"], changes: [put("project", { id: project, rev: 9 }), put("item", { id: "itm_1", project, rev: 9 })] });
+    s.hub({ t: "caught_up", rev: 9, part: "core" });
+    s.hub({ t: "caught_up", rev: 9, part: "first" });
+    assert.ok(values().every((m) => m.rev === 0), "a catch-up's first rows are not all of them");
+    s.hub({ t: "caught_up", rev: 9, part: "threads" });
+    s.hub({ t: "caught_up", rev: 9 });
+    await tick();
+    assert.equal(values().at(-1)!.rev, 9);
+    // A change to what is watched: its rows and their revision in one message.
+    let from = values().length;
+    s.hub({ t: "rows", from: 9, to: 10, changes: [put("item", { id: "itm_1", project, title: "Changed", rev: 10 })] });
+    // A watch answered before the rows are flushed says no revision they are still to come for.
+    engine.handle({ op: "sub", sub: 3, what: { row: { kind: "project", key: project } } });
+    await tick();
+    assert.deepEqual(values().slice(from).map((m) => [m.values.map((v: Value) => v.sub), m.rev]), [[[3], 9], [[2], 10]]);
+    // One that changes nothing watched is told of only as a status says it, once, and after it.
+    from = posted.length;
+    s.hub({ t: "rows", from: 10, to: 11, changes: [put("account", { name: "OpenAI", rev: 11 })] });
+    await tick();
+    assert.deepEqual(posted.slice(from), []);
+    engine.handle({ op: "cmd", id: "c1", name: "thread.rename", args: { thread: "thr_03100000000000000000000000", title: "x" } });
+    await tick();
+    const after = posted.slice(from).filter((m) => m.op === "status" || m.op === "values");
+    const said = after.findIndex((m) => m.op === "status" && m.status.rev === 11);
+    assert.deepEqual(after.filter((m) => m.op === "values" && m.values.length === 0), [{ op: "values", values: [], rev: 11 }]);
+    assert.ok(said >= 0 && after.findIndex((m) => m.op === "values" && m.rev === 11) > said);
+  } finally {
+    engine.stop();
+    await started.catch(() => {});
+  }
+});
+
+test("a catch-up's rows still held back are never passed by the revision values say", async () => {
+  HubSocket.made = [];
+  const project = "prj_03100000000000000000000000";
+  // The one before was cut short with all but the threads whole.
+  const first: First = { member: "mem_1", have: { core: 9, open: 9, threads: 5 }, tails: {}, rows: [["thread", "thr_1", { id: "thr_1", project, title: "Old", rev: 5 }]], outbox: [], deltas: new Map(), slim: [] };
+  const disk: Disk = Object.assign(new NoDisk(), { loadFirst: async () => first, loadRest: async () => ({ rows: [], deltas: new Map() }) satisfies Rest });
+  const { engine, values } = engineOver(disk);
+  const started = engine.start();
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  try {
+    await started;
+    engine.handle({ op: "sub", sub: 1, what: { row: { kind: "thread", key: "thr_1" } } });
+    await until(() => HubSocket.made.length === 1 && sock().sent.length > 0, 2_000, "the hello");
+    const s = sock();
+    s.hub(welcome(9));
+    s.hub({ t: "caught_up", rev: 9, part: "core" });
+    s.hub({ t: "caught_up", rev: 9, part: "first" });
+    s.hub({ t: "rows", changes: [put("thread", { id: "thr_1", project, title: "New", rev: 8 })] });
+    s.hub({ t: "caught_up", rev: 9, part: "threads" });
+    await tick();
+    assert.deepEqual([engine.copy.rev, values().at(-1)!.rev], [9, 5], "the copy is there, the page is not");
+    s.hub({ t: "caught_up", rev: 9 });
+    await tick();
+    const at = values().findIndex((m) => m.rev === 9);
+    assert.ok(at >= 0 && values().slice(0, at + 1).some((m) => m.values.some((v: Value) => v.sub === 1 && (v.value as Row).title === "New")), JSON.stringify(values()));
+  } finally {
+    engine.stop();
+  }
+});
+
 for (const [hub, features] of [["a hub that sends parts, nothing but the change", ["catch_up_parts"]], ["a hub from before parts", []]] as const) {
   test(`the catch-up's end is told after what it brought, never before (${hub})`, async () => {
     HubSocket.made = [];

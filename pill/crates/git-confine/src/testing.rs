@@ -203,7 +203,8 @@ pub fn name_a_pack_of(own: &Path, other: &Path, id: &str) {
     std::fs::write(own.join(".git/objects/pack/multi-pack-index"), file).unwrap();
 }
 
-/// Says a process of a test's own was started by [`with_a_planted_git`].
+/// Says a process of a test's own was started by [`with_a_planted_git`], or by
+/// [`with_planted_helpers`] in the folder it names.
 const AGAIN: &str = "PILL_TEST_PLANTED_GIT";
 
 /// A repository with a program named `git` in it, that leaves a mark where it
@@ -264,12 +265,131 @@ pub fn with_a_planted_git(module: &str, test: &str, body: impl FnOnce(&Planted))
         assert_eq!(planted.ran(), None, "the git planted in the repository was run");
         return;
     }
+    for ahead in ["", ".", "./"] {
+        again(module, test, &format!("{ahead}:{}", std::env::var("PATH").unwrap()), |command| command.env(AGAIN, "1"));
+    }
+}
+
+/// Runs the test `test` of `module` once more, in a process of its own with
+/// this `PATH`, and what `with` gives it.
+fn again(module: &str, test: &str, path: &str, with: impl FnOnce(&mut Command) -> &mut Command) {
     // (As the test binary names it: without the crate.)
     let name = module.split_once("::").map_or_else(|| test.to_owned(), |(_, module)| format!("{module}::{test}"));
-    for ahead in ["", ".", "./"] {
-        let path = format!("{ahead}:{}", std::env::var("PATH").unwrap());
-        let out = Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture"]).env("PATH", &path).env(AGAIN, "1").output().unwrap();
-        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && said.contains("1 passed"), "{name}, {ahead:?} ahead in PATH: {said}");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    let out = with(command.args([&name, "--exact", "--nocapture"]).env("PATH", path)).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && said.contains("1 passed"), "{name}, PATH {path:?}: {said}");
+}
+
+/// The programs git, or a tool that runs git, starts by their bare names.
+const HELPERS: [&str; 3] = ["git-lfs", "ssh", "gh"];
+
+/// A repository that tracks programs named as git's helpers are, each of which
+/// leaves a mark where it runs: a clone of it has them too.
+pub struct Helpers {
+    /// A folder of the test's own, its path as it really is.
+    pub dir: PathBuf,
+    /// The working tree, in `dir`, on `main`: `z.bin`, which the member's Git
+    /// LFS filters, is changed since its one commit.
+    pub root: PathBuf,
+    pub commit: String,
+    /// It is this one's to remove.
+    made: bool,
+}
+
+impl Helpers {
+    pub fn make() -> Helpers {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("pill-planted-helpers-{}-{}", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let mut planted = Helpers::at(&dir.canonicalize().unwrap());
+        planted.made = true;
+        let root = &planted.root;
+        std::fs::create_dir(root).unwrap();
+        good(root, &["init", "-q", "-b", "main"]);
+        for name in HELPERS {
+            script(&root.join(name), &format!("echo \"$PWD {name}\" >> '{}'\nexit 1", planted.mark().display()));
+        }
+        // (Checked out after `git-lfs`: a clone has that by then.)
+        std::fs::write(root.join("z.bin"), "one\n").unwrap();
+        std::fs::write(root.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        good(root, &["add", "."]);
+        good(root, &["commit", "-q", "-m", "one"]);
+        planted.commit = good(root, &["rev-parse", "HEAD"]).trim().to_owned();
+        planted.change();
+        // As `git lfs install` leaves it, but that git goes on without it (it
+        // ends where a `process` cannot be started).
+        std::fs::write(planted.dir.join("global"), "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = false\n").unwrap();
+        // git alone, whatever else this machine has: no real helper is found.
+        std::fs::create_dir(planted.dir.join("bin")).unwrap();
+        std::os::unix::fs::symlink(crate::program().canonicalize().unwrap(), planted.dir.join("bin/git")).unwrap();
+        planted
+    }
+
+    fn at(dir: &Path) -> Helpers {
+        Helpers { dir: dir.to_path_buf(), root: dir.join("repo"), commit: String::new(), made: false }
+    }
+
+    /// Changes `z.bin`, so git reads it through its filter again: to a text of
+    /// the same size, else it need not.
+    pub fn change(&self) {
+        let at = self.root.join("z.bin");
+        let now = if std::fs::read_to_string(&at).unwrap() == "two\n" { "six\n" } else { "two\n" };
+        std::fs::write(at, now).unwrap();
+    }
+
+    fn mark(&self) -> PathBuf {
+        self.dir.join("planted-helper-ran")
+    }
+
+    /// Which ran, and in which folder each: a line for each time.
+    pub fn ran(&self) -> Option<String> {
+        std::fs::read_to_string(self.mark()).ok()
+    }
+
+    pub fn forget(&self) {
+        let _ = std::fs::remove_file(self.mark());
+    }
+}
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        if self.made {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// Runs `body` in a repository of planted [`Helpers`], with a `PATH` that has
+/// the folder a program is started in, first or last, said each way it may be,
+/// and no real helper: `body` must run none of them. (The test is run again for
+/// each, as by [`with_a_planted_git`], and started in that repository.) First
+/// each is shown to run where that `PATH` is given to git as it is.
+pub fn with_planted_helpers(module: &str, test: &str, body: impl FnOnce(&Helpers)) {
+    if let Some(dir) = std::env::var_os(AGAIN) {
+        let mut planted = Helpers::at(Path::new(&dir));
+        let plain = |program: &Path, args: &[&str]| Command::new(program).args(args).env("GIT_LFS_SKIP_SMUDGE", "1").stdin(std::process::Stdio::null()).output().unwrap();
+        let git = crate::program();
+        planted.commit = String::from_utf8(plain(&git, &["rev-parse", "HEAD"]).stdout).unwrap().trim().to_owned();
+        let clone = planted.dir.join("plain-clone");
+        for (program, args, ran) in [
+            (&*git, &["status", "--porcelain"][..], format!("{} git-lfs", planted.root.display())),
+            (&git, &["ls-remote", "ssh://127.0.0.1/x"], format!("{} ssh", planted.root.display())),
+            (Path::new("gh"), &["--version"], format!("{} gh", planted.root.display())),
+            (&git, &["clone", "-q", "--", planted.root.to_str().unwrap(), clone.to_str().unwrap()], format!("{} git-lfs", clone.display())),
+        ] {
+            plain(program, args);
+            let marks = planted.ran().unwrap_or_default();
+            assert!(marks.lines().any(|line| line == ran), "{args:?}: {ran:?} is not run as it is: {marks:?}");
+            planted.forget();
+        }
+        body(&planted);
+        assert_eq!(planted.ran(), None, "a helper planted in the repository was run");
+        return;
+    }
+    for path in [".:@", ":@", "@:", "@:."] {
+        let planted = Helpers::make();
+        let path = path.replace('@', planted.dir.join("bin").to_str().unwrap());
+        again(module, test, &path, |command| command.env(AGAIN, &planted.dir).env("GIT_CONFIG_GLOBAL", planted.dir.join("global")).env("GIT_CONFIG_NOSYSTEM", "1").env_remove("GIT_SSH_COMMAND").env_remove("GIT_SSH").current_dir(&planted.root));
     }
 }

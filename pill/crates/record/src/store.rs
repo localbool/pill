@@ -4745,6 +4745,12 @@ impl SqliteStore {
         self.reading(wall_clock(), |ctx| crate::sidebar_page::publisher_owns(ctx, actor, node))
     }
 
+    /// How a View `thread` publishes now is held whatever becomes of the
+    /// thread while the hub checks it ([`Shown::KeptOff`]), if it is.
+    pub fn sidebar_page_publisher_kept_off(&self, thread: &ThreadId) -> Result<Option<Shown>, StoreError> {
+        self.reading(wall_clock(), |ctx| crate::sidebar_page::publisher_kept_off(ctx, thread))
+    }
+
     /// How `thread` is kept off the bare machine now, if it is: in an
     /// Isolated VM or on an Agent-Managed server, or in a cloud sandbox, by
     /// where its running turn was placed, where it lives and where it runs

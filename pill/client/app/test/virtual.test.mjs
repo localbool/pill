@@ -1066,6 +1066,100 @@ test("the range a reader's scroll moved on from, gone back to once by the list, 
   l.dispose();
 });
 
+for (const { by, looks } of [
+  { by: 0.25, looks: 3 },
+  { by: -0.25, looks: 3 },
+  { by: 0.34, looks: 2 },
+  { by: 0.5, looks: 2 },
+])
+test(`a range held is let go of by a scroll too slow for any one look to see (${by}px a look), and by nothing less`, async () => {
+  const { el, l } = await restedUp(400, 8_000, 0);
+  const { above, drawn, tall } = pushedOut(el, l);
+  for (let i = 0; i < 10; i++) {
+    above.h = tall();
+    l.v.resized();
+    await settle(4);
+  }
+  assert.equal(above.h, 700);
+  assert.ok(drawn(), "held with the turn drawn, pushed far out");
+  const writes = el.writes;
+  const lookedAfter = async (d) => {
+    el.scrollBy(d);
+    l.v.scrolled();
+    await settle(4);
+    return drawn();
+  };
+  // Not scrolled at all, or no further than a look can tell from where it was: held, however many looks.
+  for (let i = 0; i < 20; i++) assert.ok(await lookedAfter(0), `no scroll, look ${i}: held`);
+  for (let i = 0; i < 20; i++) assert.ok(await lookedAfter(i % 2 ? -by : by), `there and back, look ${i}: held`);
+  // One step on, then still: what it crept is kept, never counted again by each look.
+  assert.ok(await lookedAfter(by), "one step: held");
+  for (let i = 0; i < 20; i++) assert.ok(await lookedAfter(0), `one step on and still, look ${i}: held`);
+  for (let i = 2; i < looks; i++) assert.ok(await lookedAfter(by), `step ${i}: held`);
+  assert.equal(await lookedAfter(by), false, `let go of at step ${looks}`);
+  assert.equal(el.writes, writes, "the scroll never written");
+  l.dispose();
+});
+
+test("a range going round with the first turn drawn, the scroll written between looks each time (no spacer to take it up): the list's writes are no scroll of the reader's, and the range is held", async () => {
+  const el = paneFor(Array.from({ length: 60 }, (_, i) => ({ k: `t${i}`, h: 100 })));
+  const l = await listOn(el, { atEnd: false, overscan: SAID });
+  el.scrollBy(300);
+  l.v.scrolled();
+  await settle();
+  const { above, drawn, tall } = pushedOut(el, l);
+  // Taller and shorter with it, a turn above the screen: what is read moves, and only the scroll can put it back.
+  const over = el.turns[1];
+  assert.ok(el.at("t2") <= 0, "above the screen");
+  const read = el.read();
+  const at = el.at(read);
+  let resizes = 0;
+  const seen = [];
+  for (let i = 0; i < 40; i++) {
+    if (above.h !== tall()) {
+      above.h = tall();
+      over.h = drawn() ? 140 : 100;
+      resizes++;
+      const writes = el.writes;
+      l.v.resized();
+      assert.equal(el.writes, writes + 1, "put back by a write, before the look");
+    }
+    await settle(4);
+    assert.equal(l.v.span().start, 0, "the first turn drawn");
+    assert.ok(Math.abs(el.at(read) - at) <= 1, `the turn read holds: ${at} → ${el.at(read)}`);
+    seen.push(drawn());
+  }
+  assert.ok(resizes >= 3 && resizes <= 5, `resized a few times (${resizes}), then never again: ${J(seen)}`);
+  assert.ok(seen.slice(resizes).every(Boolean), `held with the turn drawn: ${J(seen)}`);
+  l.dispose();
+});
+
+test("scrolled by the reader while a look goes on from frame to frame: the eight frames are counted from there", async () => {
+  const { el, l } = await restedUp(1600, 120_000, 0);
+  Object.defineProperty(el, "clientHeight", {
+    configurable: true,
+    get: () => {
+      const all = el.querySelectorAll();
+      return all.at(-1).offsetTop + all.at(-1).offsetHeight - all[0].offsetTop;
+    },
+  });
+  const frames = countFrames();
+  try {
+    l.v.measure();
+    while (frames.ran < 5) await tick();
+    const ran = frames.ran;
+    assert.ok(ran < 8, `still going: ${ran}`);
+    el.scrollBy(40);
+    l.v.scrolled();
+    await settle(60);
+    assert.equal(frames.ran, ran + 8, "eight more from the scroll on, not what was left of the first eight");
+    assert.ok(l.v.span().end < el.turns.length, "stopped by the count, turns left to draw");
+  } finally {
+    frames.stop();
+  }
+  l.dispose();
+});
+
 // --- Read as the page has it: the spacer before the first turn, padding at the top; and what a cycle held may still do --
 
 /** The computed style a browser gives the pane (`paddingTop`) and the rest (nothing moving). Put back after the test. */

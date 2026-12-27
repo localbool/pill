@@ -47,7 +47,28 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "remote_mcp_oauth"
+    "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": [
+        "Query logs, metrics, traces and errors",
+        "See monitors, incidents and who is on call",
+        "See dashboards, alerts and status pages"
+      ],
+      "standard": [
+        "Acknowledge, resolve and escalate incidents",
+        "Set up monitors, alerts, on-call shifts and dashboards",
+        "Create log sources, collectors and applications",
+        "Create billed servers",
+        "Add team members and change their roles"
+      ],
+      "admin": [
+        "Acknowledge, resolve and escalate incidents",
+        "Set up monitors, alerts, on-call shifts and dashboards",
+        "Create log sources, collectors and applications",
+        "Create billed servers",
+        "Add team members and change their roles"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

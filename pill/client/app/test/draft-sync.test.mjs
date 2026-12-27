@@ -301,6 +301,175 @@ test("cleared, and what is here was not begun after: with no line, over a draft 
   assert.equal(w.hub.draft(C).words, "typed, then closed, then more");
 });
 
+test("cleared, then the line lost and back: what is typed next goes at once, and nothing from before then is said over it", async () => {
+  const w = world();
+  const phone = await w.open(w.browser({ skew: 20_000 }));
+  const laptop = await w.open(w.browser());
+  const puts = () => w.hub.named("composer_draft.put").filter((c) => c.from === laptop.name && c.args.target === A).map((c) => c.why);
+  phone.type(A, "hi");
+  await w.pass(3_000);
+  // Typed on over the draft, sent from the phone at that moment: refused.
+  phone.sends(A);
+  laptop.type(A, "hi there");
+  laptop.Y.flushDraftSync(A);
+  await w.pass(1_000);
+  assert.deepEqual(puts(), ["cleared"]);
+  laptop.offline();
+  await laptop.online();
+  await laptop.behind();
+  await w.pass(1_000);
+  assert.deepEqual([puts(), w.hub.draft(A)], [["cleared"], null], "not said again for having caught up");
+  laptop.type(A, "hi there, once more");
+  await w.pass(1_000);
+  assert.deepEqual([puts(), w.hub.draft(A)?.words], [["cleared", ""], "hi there, once more"], "taken the first time");
+});
+
+test("cleared, then another draft let go while there is no line: what was typed meanwhile is never said over that, what is typed after it is", async () => {
+  const w = world();
+  const phone = await w.open(w.browser({ skew: 20_000 }));
+  const laptop = await w.open(w.browser());
+  const puts = () => w.hub.named("composer_draft.put").filter((c) => c.from === laptop.name).map((c) => c.why);
+  phone.type(A, "hi");
+  await w.pass(3_000);
+  phone.sends(A);
+  laptop.type(A, "hi there");
+  laptop.Y.flushDraftSync(A);
+  await w.pass(1_000);
+  laptop.offline();
+  phone.type(A, "the phone's");
+  await w.pass(3_000);
+  phone.sends(A);
+  laptop.type(A, "typed offline");
+  await w.pass(1_000);
+  await laptop.online();
+  await w.pass(20_000);
+  assert.deepEqual([puts(), laptop.words(A), w.hub.draft(A)], [["cleared", "cleared"], "typed offline", null]);
+  laptop.offline();
+  await laptop.online();
+  laptop.type(A, "typed online");
+  await w.pass(1_000);
+  assert.deepEqual([puts(), w.hub.draft(A)?.words], [["cleared", "cleared", ""], "typed online"]);
+});
+
+test("sent as the line drops, and answered `cleared` only once the copy has caught up: what was typed with no line is never said over that", async () => {
+  const w = world();
+  const phone = await w.open(w.browser({ skew: 20_000 }));
+  const laptop = await w.open(w.browser());
+  const puts = () => w.hub.named("composer_draft.put").filter((c) => c.from === laptop.name).map((c) => c.why);
+  phone.type(A, "hi");
+  await w.pass(3_000);
+  laptop.latency = 3_000;
+  laptop.type(A, "hi there");
+  laptop.Y.flushDraftSync(A);
+  laptop.offline();
+  phone.sends(A);
+  laptop.type(A, "typed offline");
+  await w.pass(1_000);
+  await laptop.online();
+  await w.pass(500);
+  assert.deepEqual([puts(), laptop.engine.status.caughtUp], [[], true], "caught up, with that one still on its way");
+  laptop.latency = 10;
+  await w.pass(30_000);
+  assert.deepEqual([puts(), w.hub.draft(A), phone.words(A)], [["cleared", "cleared"], null, ""], "the draft sent is not back on the phone");
+  assert.equal(laptop.words(A), "typed offline");
+  laptop.type(A, "typed online");
+  await w.pass(1_000);
+  assert.deepEqual([puts(), w.hub.draft(A)?.words], [["cleared", "cleared", ""], "typed online"]);
+});
+
+for (const reload of [false, true]) {
+  const how = reload ? "loaded again" : "the page open all along";
+
+  test(`the hub put back from a backup: a draft written since, or changed since, is given to it again, one let go since goes again (${how})`, async () => {
+    const w = world();
+    const b = w.browser();
+    let one = await w.open(b);
+    const other = await w.open(w.browser());
+    one.type(A, "before");
+    one.type(PRJ, "to be sent");
+    await w.pass(3_000);
+    const was = w.hub.backup();
+    for (let i = 0; i < 10; i++) (one.type(A, `changed since ${i}`), await w.pass(2_000));
+    one.type(B, "written since");
+    one.D.clearDraft(PRJ);
+    await w.pass(5_000);
+    assert.equal(other.words(A), "changed since 9");
+    for (const p of [one, other]) p.offline();
+    if (reload) await one.close();
+    w.hub.restore(was);
+    if (reload) one = await w.open(b);
+    else await one.online();
+    await w.pass(5_000);
+    const now = () => [A, B, PRJ].map((key) => w.hub.draft(key)?.words ?? "");
+    const here = (p) => [A, B, PRJ].map((key) => p.words(key));
+    const all = ["changed since 9", "written since", ""];
+    assert.deepEqual([now(), here(one)], [all, all]);
+    assert.ok(w.hub.rev < 12, "still behind what was kept here");
+    // It goes on from there, past what was kept here too: nothing is blanked, nor given back once more.
+    await other.online();
+    await w.pass(5_000);
+    assert.deepEqual([now(), here(other)], [all, all]);
+    const said = w.hub.named("composer_draft.put").length;
+    for (let i = 0; i < 30; i++) w.hub.run("composer_draft.put", { target: HOME, words: `${i}`, client_updated_at: w.now() + i });
+    await w.pass(5_000);
+    assert.deepEqual([now(), here(one), here(other)], [all, all, all]);
+    assert.equal(w.hub.named("composer_draft.put").length, said + 30);
+    other.type(A, "changed there");
+    await w.pass(5_000);
+    assert.equal(one.words(A), "changed there");
+  });
+
+  test(`the hub put back from a backup, and past what is kept here before this device is back: the later words stand, on either side (${how})`, async () => {
+    const w = world();
+    const b = w.browser();
+    let one = await w.open(b);
+    const other = await w.open(w.browser());
+    for (const key of [A, B]) one.type(key, "before");
+    await w.pass(3_000);
+    const was = w.hub.backup();
+    for (const key of [A, B]) one.type(key, "changed since");
+    await w.pass(5_000);
+    for (const p of [one, other]) p.offline();
+    if (reload) await one.close();
+    w.hub.restore(was);
+    // Another device writes one of them again, at a revision before the one kept here; then the hub goes past both.
+    const fresh = await w.open(w.browser());
+    await w.pass(2_000);
+    fresh.type(B, "written there after");
+    await w.pass(2_000);
+    for (let i = 0; i < 30; i++) w.hub.run("composer_draft.put", { target: HOME, words: `${i}`, client_updated_at: w.now() + i });
+    if (reload) one = await w.open(b);
+    else await one.online();
+    await w.pass(10_000);
+    const now = () => [A, B].map((key) => w.hub.draft(key)?.words);
+    assert.deepEqual([now(), [one.words(A), one.words(B)]], [["changed since", "written there after"], ["changed since", "written there after"]]);
+    one.type(B, "and typed on here");
+    await w.pass(5_000);
+    assert.deepEqual([now(), fresh.words(A), fresh.words(B)], [["changed since", "and typed on here"], "changed since", "and typed on here"]);
+  });
+
+  test(`the hub put back from a backup: another device's later write stands though its revision is before the one kept here (${how})`, async () => {
+    const w = world();
+    const b = w.browser();
+    let one = await w.open(b);
+    one.type(A, "before");
+    await w.pass(3_000);
+    const was = w.hub.backup();
+    for (let i = 0; i < 10; i++) (one.type(A, `changed since ${i}`), await w.pass(2_000));
+    one.offline();
+    if (reload) await one.close();
+    w.hub.restore(was);
+    const fresh = await w.open(w.browser());
+    await w.pass(2_000);
+    fresh.type(A, "written there after");
+    await w.pass(2_000);
+    if (reload) one = await w.open(b);
+    else await one.online();
+    await w.pass(5_000);
+    assert.deepEqual([w.hub.draft(A).words, one.words(A), fresh.words(A)], Array(3).fill("written there after"));
+  });
+}
+
 test("two screens with exact clocks, after one draft dated far ahead: each one typed and sent in turn is on the other", async () => {
   const w = world();
   const pages = [await w.open(w.browser()), await w.open(w.browser())];
@@ -549,16 +718,32 @@ test("more than the hub keeps: it stays on this device, whole, and is not tried 
   await w.pass(5_000);
   assert.equal(w.hub.log.length, 0);
   assert.equal(p.words(A), long);
-  // Refused by the hub: the same.
-  w.hub.refuse = () => ({ ok: false, reason: "at most 200 drafts are kept", rejected: { why: "invalid" } });
+});
+
+test("as many drafts as the hub keeps: one more stays here, is not said again as it is, and goes as it is typed in once there is room", async () => {
+  const w = world();
+  for (let i = 0; i < 200; i++) w.hub.run("composer_draft.put", { target: thread(1_000 + i), words: "x", client_updated_at: w.now() });
+  const b = w.browser();
+  let p = await w.open(b);
+  const puts = () => w.hub.named("composer_draft.put").filter((c) => c.from === p.name);
   p.type(HOME, "one more");
+  p.type(A, "and another");
   await w.pass(5_000);
   p.window.dispatchEvent(new Event("blur"));
   p.offline();
   await p.online();
   await w.pass(5_000);
-  assert.equal(w.hub.log.length, 1);
-  assert.equal(p.words(HOME), "one more");
+  assert.deepEqual(puts().map((c) => /at most 200 drafts/.test(c.why)), [true, true], "each said once: `invalid` stands");
+  assert.deepEqual([p.words(HOME), p.words(A)], ["one more", "and another"]);
+  for (const n of [1_000, 1_001]) w.hub.run("composer_draft.clear", { target: thread(n), client_updated_at: w.now() });
+  p.type(HOME, "one more word");
+  await w.pass(5_000);
+  assert.deepEqual([puts().length, w.hub.draft(HOME)?.words, w.hub.draft(A)], [3, "one more word", null]);
+  // Or as the app is loaded again.
+  await p.close();
+  p = await w.open(b);
+  await w.pass(5_000);
+  assert.equal(w.hub.draft(A)?.words, "and another");
 });
 
 test("signing out: only this device's copies go, in every tab, and the hub hears nothing", async () => {
@@ -571,10 +756,12 @@ test("signing out: only this device's copies go, in every tab, and the hub hears
   await w.pass(3_000);
   one.type(B, "not said yet");
   const said = w.hub.log.length;
+  assert.ok(one.listening() > 0);
   one.D.clearAllDrafts();
   one.window.dispatchEvent(new Event("pagehide"));
   await w.pass(10_000);
   assert.equal(w.hub.log.length, said);
+  assert.equal(one.listening(), 0, "nothing of the hub's is followed, or kept, any more");
   // Nor is anything put back from what the hub still sends.
   two.type(A, "hello again");
   await w.pass(10_000);
@@ -679,6 +866,31 @@ test("a row late to come, however late, never blanks what the hub took", async (
     assert.equal(p.words(A), "hello");
   }
   assert.equal(w.hub.named("composer_draft.put").length, 1);
+});
+
+test("a status ahead of its rows, by however long: a draft goes by the rows, never by a revision said before them", async () => {
+  const w = world();
+  const p = await w.open(w.browser());
+  const phone = await w.open(w.browser());
+  p.rowsLag = 5_000;
+  p.type(A, "hello");
+  for (let i = 0; i < 100; i++) {
+    await w.pass(100);
+    assert.equal(p.words(A), "hello", `${i * 100} ms on`);
+  }
+  // Let go of elsewhere, it goes as the rows say so, and with them.
+  phone.D.clearDraft(A);
+  await w.pass(4_000);
+  assert.equal(p.words(A), "hello");
+  await w.pass(1_100);
+  assert.equal(p.words(A), "");
+  // Said come on with no rows of it (they changed nothing here): what waited for that is looked at then, with no timer.
+  p.type(B, "hi");
+  await w.pass(3_000);
+  assert.equal(p.words(B), "hi");
+  p.engine.status.rev = w.hub.rev;
+  p.rows(w.hub.rev);
+  assert.equal(p.words(B), "", "the copy, come to what the hub took, holds none");
 });
 
 test("another device's edit from just before a message was sent is never back in the composer it was sent from", async () => {

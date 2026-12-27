@@ -29,7 +29,15 @@
 //!   as a call from elsewhere may write all of its profile's folder.
 //! - **Kept between runs**, as the profile's `tmp` was (Agent Browser's
 //!   browser outlives the call that opened it), and removed with the profile
-//!   ([`remove`]).
+//!   ([`remove`]). What is left when Pill's data was deleted by hand, or a
+//!   removal cut short, goes at a node's next start ([`sweep`]). Every node of
+//!   this user's keeps its own here, so each folder says which it is of
+//!   ([`OWNER`]).
+//! - **Not where nothing may be run** (`noexec`, as hardened Linux machines
+//!   mount `/var/tmp`): a tool that unpacks a helper in its `TMPDIR` and runs
+//!   it could not, so its folders are in the node's data there. But for the
+//!   tools that open a browser ([`OPENS_BROWSER`]), which run nothing from it
+//!   and do not start where its path is long.
 //!
 //! Not `/tmp`, where `/var/tmp` cannot be used: a child the node starts on
 //! Linux is let write in `/tmp` whole only while nothing in it is walled
@@ -53,6 +61,18 @@ pub(crate) const KEPT: &str = "temporary";
 /// id: Agent Browser's service, in `~/.agent-browser` without it, which a
 /// call from elsewhere may not touch on macOS (`File exists (os error 17)`).
 const SOCKET_DIR_ENV: &[(&str, &str)] = &[("agent-browser", "AGENT_BROWSER_SOCKET_DIR")];
+
+/// The tools that open a browser on this machine, by catalog id: Chrome puts
+/// a socket in its `TMPDIR` and nothing it runs, so a short one is right for
+/// them where nothing may be run from it too.
+#[cfg(unix)]
+const OPENS_BROWSER: &[&str] = &["agent-browser", "excalidraw", "lighthouse", "playwright"];
+
+/// The file in a profile's short folder that says whose it is: the node's
+/// data folder, as it really is, and a line break (one without it was cut
+/// short, and says nothing). Beside `t` and `s`, where no confined run writes.
+#[cfg(unix)]
+const OWNER: &str = "node";
 
 /// The variable `integration` is told its sockets' folder in, where it has
 /// one.
@@ -105,17 +125,42 @@ const NAMES_TRIED: u32 = 4;
 /// ([`make_in`]), so nothing of Pill's is there. It is left out here, and
 /// not by the walls, as each of them follows a root's links.
 pub(crate) fn parents() -> Vec<PathBuf> {
-    #[cfg(all(test, unix))]
-    if let Some(base) = tests::BASE_HERE.with_borrow(Clone::clone) {
-        return ours_in(&base);
-    }
     #[cfg(unix)]
     {
-        ours_in(Path::new(BASE))
+        ours_in(&base())
     }
     #[cfg(not(unix))]
     {
         Vec::new()
+    }
+}
+
+/// Every name [`parents`] may ever give, whatever is there now: for walls
+/// made once and kept ([`crate::data_walls::DataWalls`]), where a link that
+/// is at one may be gone, and Pill's folder there, by the time they hold.
+/// Names alone: whoever takes them follows no link at them.
+pub(crate) fn names() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        names_in(&base())
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+/// Where this user's folder is: [`BASE`], and in a test a folder of the test
+/// run's own in it, gone as it ends.
+#[cfg(unix)]
+fn base() -> PathBuf {
+    #[cfg(test)]
+    {
+        tests::base_here()
+    }
+    #[cfg(not(test))]
+    {
+        PathBuf::from(BASE)
     }
 }
 
@@ -169,6 +214,30 @@ fn usable_base(base: &Path) -> bool {
     })
 }
 
+/// Whether nothing in `base` may be run, by how the disk it is on is
+/// mounted. Asked on Linux alone, where hardening guides mount it so.
+#[cfg(unix)]
+fn noexec(base: &Path) -> bool {
+    #[cfg(test)]
+    if tests::NOEXEC_HERE.get() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(base.as_os_str().as_bytes()) else { return false };
+        // SAFETY: a zeroed `statvfs` is a valid value to fill.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-ended path and a `statvfs` of our own to fill.
+        unsafe { libc::statvfs(path.as_ptr(), &mut stat) == 0 && stat.f_flag & libc::ST_NOEXEC != 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = base;
+        false
+    }
+}
+
 /// Whether `dir` is there as a plain folder of this user's own.
 #[cfg(unix)]
 fn mine(dir: &Path) -> bool {
@@ -184,7 +253,7 @@ pub(super) fn make(data: &Path, integration: &str, profile: &str, dir: &Path, wh
     #[cfg(unix)]
     {
         let _ = dir;
-        make_in(Path::new(BASE), data, integration, profile, whose)
+        make_in(&base(), data, integration, profile, whose)
     }
     #[cfg(not(unix))]
     {
@@ -198,7 +267,7 @@ pub(super) fn make(data: &Path, integration: &str, profile: &str, dir: &Path, wh
 #[cfg(unix)]
 fn make_in(base: &Path, data: &Path, integration: &str, profile: &str, whose: For) -> Result<Dirs, String> {
     let name = name(data, integration, profile, whose);
-    if usable_base(base) {
+    if usable_base(base) && (OPENS_BROWSER.contains(&integration) || !noexec(base)) {
         for parent in names_in(base) {
             let dirs = Dirs { tmp: parent.join(&name).join("t"), sockets: parent.join(&name).join("s") };
             if dirs.tmp.as_os_str().len() > SHORT_DIR_MOST {
@@ -208,6 +277,9 @@ fn make_in(base: &Path, data: &Path, integration: &str, profile: &str, whose: Fo
             // after. In a folder that keeps others' hands off it, what is
             // this user's now stays so.
             if private_dir_make(&parent).is_ok() && mine(&parent) && made_in(&parent, &name, &dirs).is_ok() {
+                if let Err(err) = say_owner(&parent.join(&name), data) {
+                    tracing::warn!(integration, "a short temporary folder does not say whose it is, so it is left behind if its profile's data is deleted by hand: {err}");
+                }
                 return Ok(dirs);
             }
         }
@@ -233,7 +305,7 @@ fn made_in(parent: &Path, name: &str, dirs: &Dirs) -> Result<(), String> {
 pub(super) fn remove(data: &Path, integration: &str, profile: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
-        remove_in(Path::new(BASE), data, integration, profile)
+        remove_in(&base(), data, integration, profile)
     }
     #[cfg(not(unix))]
     {
@@ -249,14 +321,163 @@ fn remove_in(base: &Path, data: &Path, integration: &str, profile: &str) -> Resu
         for whose in [For::ThisMachine, For::Elsewhere] {
             let dir = parent.join(name(data, integration, profile, whose));
             if mine(&dir)
-                && let Err(err) = std::fs::remove_dir_all(&dir)
-                && err.kind() != std::io::ErrorKind::NotFound
+                && let Err(err) = remove_one(&dir)
             {
                 failed = Some(format!("the profile's temporary files could not be removed: {err}"));
             }
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// Removes a profile's folder `dir`, following no link in it, however deep a
+/// run made what is there. What says whose it is goes last: one that could
+/// not all be removed is tried again at the next start.
+#[cfg(unix)]
+fn remove_one(dir: &Path) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at::remove_tree;
+    remove_tree(&dir.join("t"))?;
+    remove_tree(&dir.join("s"))?;
+    remove_tree(dir)
+}
+
+/// Writes in the short folder `dir` that it is of the node whose data is
+/// `data`, unless it says so.
+#[cfg(unix)]
+fn say_owner(dir: &Path, data: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let data = std::fs::canonicalize(data)?;
+    if owner(dir).as_ref() == Some(&data) {
+        return Ok(());
+    }
+    let file = dir.join(OWNER);
+    match std::fs::remove_file(&file) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let mut said = data.as_os_str().as_bytes().to_vec();
+    said.push(b'\n');
+    match pill_platform::sealed_root::create_new_no_follow(&file, 0o600) {
+        Ok(mut file) => file.write_all(&said),
+        // Another run of the profile's says it.
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// The data folder of the node the short folder `dir` is of, where it says.
+#[cfg(unix)]
+fn owner(dir: &Path) -> Option<PathBuf> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStringExt;
+    let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &dir.join(OWNER), true).ok()?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let mut said = Vec::new();
+    file.take(64 << 10).read_to_end(&mut said).ok()?;
+    if said.pop() != Some(b'\n') {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(said))).filter(|data| data.is_absolute())
+}
+
+/// At a node's start, before any run: removes the short folders whose profile
+/// is gone, those of the node whose data is `data` and those of a node whose
+/// data was deleted ([`deleted`]), then this user's own folder if that leaves
+/// it empty. One that does not say whose it is, or is another node's, is left:
+/// their names alone tell nothing. Never through a link, nor in what is not
+/// this user's own. Never fatal; says how many were removed.
+pub(super) fn sweep(data: &Path) -> usize {
+    #[cfg(unix)]
+    {
+        sweep_in(&base(), data)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = data;
+        0
+    }
+}
+
+#[cfg(unix)]
+fn sweep_in(base: &Path, data: &Path) -> usize {
+    let Ok(data) = std::fs::canonicalize(data) else { return 0 };
+    // Where others may rename what is this user's, what is looked at here
+    // may be another folder by the time it is removed.
+    if !usable_base(base) {
+        return 0;
+    }
+    let live = live(&data);
+    let mut removed = 0;
+    for parent in names_in(base).into_iter().filter(|parent| mine(parent)) {
+        let Ok(entries) = std::fs::read_dir(&parent) else { continue };
+        for entry in entries.flatten() {
+            let (dir, name) = (entry.path(), entry.file_name());
+            if !mine(&dir) {
+                continue;
+            }
+            let orphan = match owner(&dir) {
+                Some(owner) if owner == data => live.as_ref().is_some_and(|live| !name.to_str().is_some_and(|name| live.contains(name))),
+                Some(owner) => deleted(&owner),
+                None => false,
+            };
+            if !orphan {
+                continue;
+            }
+            match remove_one(&dir) {
+                Ok(()) => removed += 1,
+                Err(err) => tracing::warn!(folder = %dir.display(), "a removed profile's temporary files could not be removed: tried again at the next start: {err}"),
+            }
+        }
+        // Only where nothing is left in it.
+        let _ = std::fs::remove_dir(&parent);
+    }
+    removed
+}
+
+/// The names of the folders of every profile in the node's `data`, both whose
+/// runs they are for. None where they cannot all be read: then no profile is
+/// known to be gone.
+#[cfg(unix)]
+fn live(data: &Path) -> Option<std::collections::HashSet<String>> {
+    let listed = |dir: &Path| match std::fs::read_dir(dir) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| (entry.path(), entry.file_name()))).collect::<std::io::Result<Vec<_>>>().ok(),
+        Err(err) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Some(Vec::new()),
+        Err(_) => None,
+    };
+    let mut live = std::collections::HashSet::new();
+    for (dir, integration) in listed(&data.join(DIR).join(PROFILES))? {
+        for (_, profile) in listed(&dir)? {
+            if let (Some(integration), Some(profile)) = (integration.to_str(), profile.to_str()) {
+                live.extend([For::ThisMachine, For::Elsewhere].map(|whose| name(data, integration, profile, whose)));
+            }
+        }
+    }
+    Some(live)
+}
+
+/// Whether the node's data folder `data` was deleted, and is not on a disk
+/// that is not here now: it is not there, it was not where disks are mounted,
+/// and the nearest folder above it that is there is this user's own or a
+/// temporary one. In doubt it was not.
+#[cfg(unix)]
+fn deleted(data: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    const DISKS: [&str; 4] = ["/Volumes", "/mnt", "/media", "/run/media"];
+    let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    if DISKS.iter().any(|disks| data.starts_with(disks)) || !std::fs::symlink_metadata(data).is_err_and(|err| absent(&err)) {
+        return false;
+    }
+    for above in data.ancestors().skip(1) {
+        match std::fs::metadata(above) {
+            Ok(meta) => return above.parent().is_some() && (meta.uid() == me() || meta.mode() & 0o1000 != 0),
+            Err(err) if absent(&err) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 #[cfg(all(test, unix))]
@@ -266,9 +487,35 @@ pub(crate) mod tests {
     use super::*;
 
     thread_local! {
-        /// The folder [`parents`] looks in instead of the system's, on this
-        /// thread, for a test of what the walls make of another user's link.
-        pub(super) static BASE_HERE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+        /// The folder this user's is in instead of [`base_here`]'s own, on
+        /// this thread, for a test of what the walls make of another user's
+        /// link.
+        static BASE_HERE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+        /// Whether [`noexec`] says so of any folder, on this thread.
+        pub(super) static NOEXEC_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The folder this user's is in, in a test: one of this test process's
+    /// own in the system's, so no test leaves anything in the person's, nor
+    /// meets what is there. Removed as the process ends.
+    pub(super) fn base_here() -> PathBuf {
+        static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        extern "C" fn remove_own() {
+            if let Some(own) = OWN.get() {
+                let _ = std::fs::remove_dir_all(own);
+            }
+        }
+        if let Some(base) = BASE_HERE.with_borrow(Clone::clone) {
+            return base;
+        }
+        OWN.get_or_init(|| {
+            let own = Path::new(BASE).join(format!("p{}", &uuid::Uuid::new_v4().simple().to_string()[..6]));
+            private_dir_make(&own).unwrap();
+            // SAFETY: a function that takes nothing and never unwinds.
+            assert_eq!(unsafe { libc::atexit(remove_own) }, 0);
+            own
+        })
+        .clone()
     }
 
     /// Runs `check` on this thread with the names in a folder of its own, a
@@ -473,5 +720,144 @@ pub(crate) mod tests {
         }
         assert!(!usable_base(&base.join("absent")));
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// S2-M4: where nothing may be run, a tool's folders are where it may,
+    /// but a browser's stay short; removed with the profile either way.
+    #[test]
+    fn where_nothing_may_be_run_only_a_browsers_folders_are_short() {
+        let (base, data) = (base(), scratch("noexec-data"));
+        let short = |integration: &str| make_in(&base, &data, integration, "y", For::ThisMachine).unwrap().tmp.starts_with(&base);
+        assert!(short("x") && short("lighthouse"));
+        NOEXEC_HERE.set(true);
+        assert!(!short("x"));
+        assert!(OPENS_BROWSER.iter().all(|integration| short(integration)));
+        for integration in OPENS_BROWSER.iter().copied().chain(["x"]) {
+            remove_in(&base, &data, integration, "y").unwrap();
+        }
+        NOEXEC_HERE.set(false);
+        assert_eq!(std::fs::read_dir(&names_in(&base)[0]).unwrap().count(), 0, "the short one made before is gone too");
+        assert_eq!(std::fs::read_dir(data.join(DIR).join(KEPT)).unwrap().count(), 0);
+        for dir in [base, data] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// What the system says of how a disk is mounted is read right: against
+    /// its own list, for the mounts every Linux has.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_mounted_noexec_is_known() {
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        for at in ["/", "/proc", "/sys", "/dev/shm", "/var/tmp"] {
+            // The last mounted there is the one seen; its own options are the sixth field.
+            let Some(options) = mounts.lines().filter_map(|line| line.split(' ').nth(4).filter(|on| *on == at).and_then(|_| line.split(' ').nth(5))).next_back() else { continue };
+            assert_eq!(noexec(Path::new(at)), options.split(',').any(|option| option == "noexec"), "{at}: {options}");
+        }
+        assert!(!noexec(Path::new("/no such place")));
+    }
+
+    /// S2-M3: what a profile or a node's whole data left behind goes at a
+    /// node's start, and nothing else does: not a profile's that is there,
+    /// another node's, one that does not say whose it is, nor anything a
+    /// link leads to.
+    #[test]
+    fn what_no_profile_is_left_of_goes_at_the_start_and_nothing_else() {
+        let (base, data, other, outside) = (base(), scratch("sweep-data"), scratch("sweep-other"), scratch("sweep-outside"));
+        std::fs::write(outside.join("theirs"), "theirs").unwrap();
+        let made = |data: &Path, integration: &str| {
+            let dirs = BOTH.map(|whose| make_in(&base, data, integration, "work", whose).unwrap());
+            dirs.map(|dirs| {
+                std::fs::write(dirs.tmp.join("Cookies"), "session").unwrap();
+                symlink(&outside, dirs.tmp.join("link")).unwrap();
+                dirs.tmp.parent().unwrap().to_path_buf()
+            })
+        };
+        let there = |dirs: &[PathBuf]| dirs.iter().all(|dir| dir.join("t/Cookies").is_file());
+        let gone = |dirs: &[PathBuf]| dirs.iter().all(|dir| std::fs::symlink_metadata(dir).is_err());
+        let profile = data.join(DIR).join(PROFILES).join("kept/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let (kept, orphan, others) = (made(&data, "kept"), made(&data, "orphan"), made(&other, "orphan"));
+        let [silent, cut] = made(&data, "silent");
+        std::fs::remove_file(silent.join(OWNER)).unwrap();
+        std::fs::write(cut.join(OWNER), "/no/such").unwrap();
+        let parent = names_in(&base)[0].clone();
+        symlink(&outside, parent.join("0123456789abcdef")).unwrap();
+        symlink(&outside, &names_in(&base)[1]).unwrap();
+
+        assert_eq!(sweep_in(&base, &data), 2);
+        assert!(gone(&orphan) && there(&kept) && there(&others) && there(&[silent.clone(), cut.clone()]));
+        assert_eq!(std::fs::read_to_string(outside.join("theirs")).unwrap(), "theirs");
+        assert!(parent.join("0123456789abcdef").is_symlink() && names_in(&base)[1].is_symlink());
+        assert_eq!(sweep_in(&base, &data), 0, "nothing more the next time");
+
+        // Its profiles unread, none is known to be gone.
+        let profiles = data.join(DIR).join(PROFILES);
+        std::fs::remove_dir_all(&profiles).unwrap();
+        symlink(&profiles, &profiles).unwrap();
+        assert_eq!((sweep_in(&base, &data), there(&kept)), (0, true));
+        std::fs::remove_file(&profiles).unwrap();
+
+        // The other node's data deleted, by any node that starts; and this one's profiles.
+        std::fs::remove_dir_all(&other).unwrap();
+        assert_eq!(sweep_in(&base, &data), 4);
+        assert!(gone(&others) && gone(&kept));
+
+        // This user's folder goes once nothing is in it.
+        assert!(parent.is_dir());
+        std::fs::remove_file(parent.join("0123456789abcdef")).unwrap();
+        for dir in [silent, cut] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        assert_eq!(sweep_in(&base, &data), 0);
+        assert!(!parent.exists() && outside.join("theirs").is_file());
+        for dir in [base, data, outside] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A start sweeps nothing where others may rename what is there.
+    #[test]
+    fn nothing_is_swept_in_a_folder_open_to_all() {
+        let (base, data) = (base(), scratch("sweep-open"));
+        let dir = make_in(&base, &data, "x", "y", For::ThisMachine).unwrap().tmp;
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!((sweep_in(&base, &data), dir.is_dir()), (0, true));
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((sweep_in(&base, &data), dir.exists()), (1, false));
+        for dir in [base, data] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Folders in one another past what a stack holds, as a call from
+    /// elsewhere may make, neither end the node at its start nor stay.
+    #[test]
+    fn what_a_run_made_very_deep_is_swept_too() {
+        let (base, data) = (base(), scratch("sweep-deep"));
+        let dirs = make_in(&base, &data, "x", "y", For::Elsewhere).unwrap();
+        crate::test_files::very_deep(&dirs.tmp);
+        let swept = crate::test_files::on_a_workers_stack({
+            let (base, data) = (base.clone(), data.clone());
+            move || sweep_in(&base, &data)
+        });
+        assert!(swept == 1 && !dirs.tmp.exists());
+        for dir in [base, data] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A data folder is deleted only where the disk it was on is still here.
+    #[test]
+    fn a_data_folder_on_a_disk_not_here_is_not_deleted() {
+        let home = scratch("deleted");
+        assert!(!deleted(&home), "there");
+        assert!(deleted(&home.join("node")) && deleted(&home.join(".pill/node")), "gone, and the folder above it with it");
+        for absent in ["/Volumes/External/pill/node", "/mnt/disk/node", "/media/ada/disk/node", "/run/media/ada/disk/node", "/no-such-disk/node"] {
+            assert!(!deleted(Path::new(absent)), "{absent}");
+        }
+        std::fs::write(home.join("file"), "").unwrap();
+        assert!(!deleted(&home.join("file/node")), "not known");
+        let _ = std::fs::remove_dir_all(home);
     }
 }

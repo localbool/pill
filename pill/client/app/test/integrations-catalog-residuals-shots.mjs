@@ -78,6 +78,7 @@ const STUB = `(() => {
           const d = ev.data;
           if (!d) return;
           if (d.op === "values" && Array.isArray(d.values)) {
+            S.rev = d.rev;
             const kept = [];
             for (const v of d.values) {
               if (!healthSubs.has(v.sub)) kept.push(v);
@@ -114,7 +115,7 @@ const STUB = `(() => {
   S.release = () => {
     S.hold = false;
     if (S.fake) S.fake = "up";
-    if (S.last && S.worker) S.worker.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: [S.last] } }));
+    if (S.last && S.worker) S.worker.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: [S.last], rev: S.rev } }));
   };
 })();`;
 

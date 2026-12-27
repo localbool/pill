@@ -109,7 +109,23 @@
     "test_args": [
       "whoami",
       "--json"
-    ]
+    ],
+    "permissions": {
+      "standard": [
+        "Send emails and broadcasts from your domains",
+        "Read sent and received emails",
+        "Change domains, contacts, segments and templates",
+        "Create and delete API keys",
+        "No more than its API key allows"
+      ],
+      "admin": [
+        "Send emails and broadcasts from your domains",
+        "Read sent and received emails",
+        "Change domains, contacts, segments and templates",
+        "Create and delete API keys",
+        "No more than its API key allows"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

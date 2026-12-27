@@ -80,6 +80,16 @@ const TITLE_CHARS: usize = 72;
 /// a hold note, then those held back ([`ordered_ready`]); how many say a
 /// note, and a filtered page, are said after its entries.
 pub const READY_LINE: &str = "Ready, unclaimed, placeable first, roles with room in turn";
+/// The labels of the digest's other lines a Hive acts on: each said where
+/// its line is made, and kept by [`PROTECTED_LAST`].
+const FAILED_CLAIMS_LABEL: &str = "Failed claims, longest failed first (resume, or reclaim and re-place)";
+const STUCK_LABEL: &str = "Stuck (unblock or escalate)";
+const NEEDS_RECOVERY_LABEL: &str = "Needs recovery, lapsed or reclaimed (re-dispatch, or hold with a reason)";
+const STALLED_LABEL: &str = "Stalled or warm claims, oldest idle first";
+const ASKS_FOR_HIVE_LABEL: &str = "Asks for Hive (first)";
+const DUE_LABEL: &str = "Due";
+const FAILED_ROUTINES_LABEL: &str = "Failed routines";
+const HELD_LABEL: &str = "Held";
 /// The most characters of a hold's words, a commitment or a note it says.
 const WORDS_CHARS: usize = 120;
 /// The last scorecards it says.
@@ -621,6 +631,30 @@ pub struct DigestPlaybook {
 pub struct DigestRulesPage {
     pub version: u64,
     pub body: String,
+}
+
+impl CheckInDigest {
+    /// Rows of the sections whose types stay inside this crate, for a
+    /// digest built outside it (a test of the hub's, as
+    /// [`StalledClaim::named`]): items needing recovery, channels posted in
+    /// with the newest post's words, outcomes nothing is tracked under, and
+    /// playbooks with their steps. Each count is what it names.
+    #[doc(hidden)]
+    pub fn with_named_rows(mut self, recovery: Vec<(ItemId, String)>, board: Vec<(String, String)>, outcomes: Vec<(OutcomeId, String)>, playbooks: Vec<(String, Vec<String>)>) -> CheckInDigest {
+        let at = self.at;
+        self.needs_recovery = recovery.into_iter().map(|(item, title)| RecoveryItem { item, title, role: Some("workhorse".into()), how: "lapsed", ended_ms: 5_400_000, outcome_place: Some(1), active_claimer: None }).collect();
+        self.needs_recovery_count = self.needs_recovery.len();
+        self.board_activity = board
+            .into_iter()
+            .map(|(path, latest)| BoardActivity { path, posts: 3, latest_at: at, authors: vec![BoardAuthor { by: "hive".into(), posts: 3, latest_at: at, latest }], more_authors: 0 })
+            .collect();
+        self.board_activity_count = self.board_activity.len();
+        self.active_outcomes = outcomes.into_iter().map(|(id, title)| ActiveOutcome { id, title, rank: Rank::first(), coordinators: Vec::new(), coordinator_count: 0, open_items: 0, later_items: 0 }).collect();
+        self.active_outcomes_count = self.active_outcomes.len();
+        self.playbooks = playbooks.into_iter().map(|(name, steps)| DigestPlaybook { name, steps, more_steps: 0 }).collect();
+        self.playbooks_count = self.playbooks.len();
+        self
+    }
 }
 
 impl ActiveOutcome {
@@ -4121,9 +4155,10 @@ pub fn with_hub_lines(digest: &CheckInDigest, lines: &[&str]) -> String {
 /// the first sections. What a thread's `project.check_in_state` says when
 /// it is held to its page cap (Hill-Climb Wave 5C).
 ///
-/// So small an answer never gives up the last ready item or the last hold
-/// it names while another section still has an entry to give: those two
-/// are what a Hive acts on ([`PROTECTED_LAST`]).
+/// So small an answer never gives up the last entry of a section a Hive
+/// acts on ([`PROTECTED_LAST`]: a claim to recover, an ask to refresh, a
+/// ready item, a hold) while one that only informs it (its last check-ins,
+/// its playbooks, the board's posts) still has an entry to give.
 pub fn render_within(digest: &CheckInDigest, lines: &[&str], most: usize) -> String {
     render_hub_lines(digest, lines, most.min(DIGEST_MOST_BYTES), true)
 }
@@ -4147,9 +4182,23 @@ fn render_with(digest: &CheckInDigest, last: Option<&str>) -> String {
     render_lines(digest, last, DIGEST_MOST_BYTES, false)
 }
 
-/// The sections whose last entry [`render_within`] keeps while any other
-/// section still has one to give.
-const PROTECTED_LAST: &[&str] = &[READY_LINE, "Held"];
+/// The sections a Hive acts on, whose last entry [`render_within`] keeps
+/// while any other section still has one to give: `+1 more` alone names
+/// nothing to act on.
+const PROTECTED_LAST: &[&str] = &[
+    FAILED_CLAIMS_LABEL,
+    STUCK_LABEL,
+    NEEDS_RECOVERY_LABEL,
+    STALLED_LABEL,
+    ASKS_FOR_HIVE_LABEL,
+    ASKS_TO_REFRESH_LABEL,
+    UNASKED_ON_MEMBER_LABEL,
+    DUE_LABEL,
+    READY_LINE,
+    FAILED_ROUTINES_LABEL,
+    CONNECTIONS_LABEL,
+    HELD_LABEL,
+];
 
 fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect_last: bool) -> String {
     let head = DIGEST_HEAD.to_owned();
@@ -4247,7 +4296,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 )
             })
             .collect();
-        lines.push(Line::of("Failed claims, longest failed first (resume, or reclaim and re-place)", failed, digest.failed_count));
+        lines.push(Line::of(FAILED_CLAIMS_LABEL, failed, digest.failed_count));
     }
     if digest.stuck_count > 0 {
         let stuck = digest
@@ -4255,7 +4304,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             .iter()
             .map(|s| format!("{} `{}` ({}, stuck {}): {}", s.title, s.item, s.role.as_deref().unwrap_or("any role"), span(s.age_ms), s.reason))
             .collect();
-        lines.push(Line::of("Stuck (unblock or escalate)", stuck, digest.stuck_count));
+        lines.push(Line::of(STUCK_LABEL, stuck, digest.stuck_count));
     }
     if digest.needs_recovery_count > 0 {
         let recovery = digest
@@ -4276,7 +4325,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 )
             })
             .collect();
-        lines.push(Line::of("Needs recovery, lapsed or reclaimed (re-dispatch, or hold with a reason)", recovery, digest.needs_recovery_count));
+        lines.push(Line::of(NEEDS_RECOVERY_LABEL, recovery, digest.needs_recovery_count));
     }
     if digest.stalled_count > digest.failed_count {
         let stalled = digest
@@ -4312,10 +4361,10 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 )
             })
             .collect();
-        lines.push(Line::of("Stalled or warm claims, oldest idle first", stalled, digest.stalled_count - digest.failed_count));
+        lines.push(Line::of(STALLED_LABEL, stalled, digest.stalled_count - digest.failed_count));
     }
     if digest.asks_for_hive_count > 0 {
-        lines.push(Line::of("Asks for Hive (first)", ask_entries(&digest.asks_for_hive), digest.asks_for_hive_count));
+        lines.push(Line::of(ASKS_FOR_HIVE_LABEL, ask_entries(&digest.asks_for_hive), digest.asks_for_hive_count));
     }
     if digest.member_asks_count > 0 {
         lines.push(Line::of("Asks for the owner", ask_entries(&digest.member_asks), digest.member_asks_count));
@@ -4330,7 +4379,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
         lines.push(Line::of(UNASKED_ON_MEMBER_LABEL, items, digest.unasked_on_member_count));
     }
     if digest.due_count > 0 {
-        lines.push(Line::of("Due", digest.due.clone(), digest.due_count));
+        lines.push(Line::of(DUE_LABEL, digest.due.clone(), digest.due_count));
     }
     if digest.stale_count > 0 {
         let stale = digest.stale.iter().map(|s| format!("{} `{}`{}", s.title, s.item, if s.has_outcome { "" } else { " (no outcome)" })).collect();
@@ -4420,7 +4469,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 text
             })
             .collect();
-        lines.push(Line::of("Failed routines", failed, digest.failed_routines_count));
+        lines.push(Line::of(FAILED_ROUTINES_LABEL, failed, digest.failed_routines_count));
     }
     // Said only when a connection the work uses is signed out, broken or
     // failing: 0 B otherwise.
@@ -4494,7 +4543,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 format!("`{}` because {}; until {} ({left}){release}", h.item, cut(&h.reason, WORDS_CHARS), cut(&h.recheck_condition, WORDS_CHARS))
             })
             .collect();
-        lines.push(Line::of("Held", holds, ledger.holds.len()));
+        lines.push(Line::of(HELD_LABEL, holds, ledger.holds.len()));
     }
     if !ledger.commitments.is_empty() {
         let said = ledger.commitments.iter().map(|c| cut(c, WORDS_CHARS)).collect();
@@ -5654,6 +5703,81 @@ mod tests {
         let text = fit_lines("Head", lines(), None, 250);
         assert!(text.len() <= 250, "{}", text.len());
         assert!(text.lines().find(|l| l.starts_with("  Kept: ")).unwrap().contains("more"), "{text}");
+    }
+
+    /// Held to few bytes, every section a Hive acts on still names an entry
+    /// while one that only informs it has any left, however long the
+    /// actionable entry is; with none left to inform, the longest gives.
+    #[test]
+    fn a_tight_digest_names_every_actionable_section_before_an_informational_one() {
+        use super::{fit_lines_keeping, Line, PROTECTED_LAST};
+        assert_eq!(PROTECTED_LAST.len(), 12);
+        let informs = ["Last check-ins, newest first", "Playbooks", "Recent board posts", "Active outcomes", "Commitments"];
+        let lines = || {
+            let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(120)), "act too".to_owned()], 2));
+            let told = informs.iter().map(|label| Line::of(*label, (0..4).map(|n| format!("told {n}")).collect(), 4));
+            told.chain(acted).collect::<Vec<_>>()
+        };
+        let whole = fit_lines_keeping("Head", lines(), None, usize::MAX, PROTECTED_LAST);
+        let (mut squeezed, mut spent) = (false, false);
+        for most in (400..whole.len()).rev() {
+            let text = fit_lines_keeping("Head", lines(), None, most, PROTECTED_LAST);
+            assert!(text.len() <= most, "{} B in {most}", text.len());
+            let bare = PROTECTED_LAST.iter().filter(|label| text.contains(&format!("  {label}: +"))).count();
+            let told = text.matches("told ").count();
+            assert!(bare == 0 || told == 0, "{bare} actionable sections name nothing beside {told} informational entries at {most} B: {text}");
+            squeezed |= bare == 0 && told == 0;
+            spent |= bare > 0;
+        }
+        assert!(squeezed && spent, "both ends of the squeeze are reached");
+    }
+
+    /// As reported live on `1.0.2-redpill.3`: one item to recover, one
+    /// stalled claim, one ask to refresh and five due things, among long
+    /// board posts, outcomes, playbooks, scorecards and changes, read as
+    /// `+1 more` once the digest was held to a thread's page. Each is named,
+    /// whether or not the read asked for a page of ready items.
+    #[test]
+    fn a_tight_digest_names_the_one_item_to_recover_beside_long_informational_lines() {
+        use super::{render, render_within, CheckInDigest, Delta, OpenAsk, ReadyPage, StalledClaim, ASKS_TO_REFRESH_LABEL, DUE_LABEL, NEEDS_RECOVERY_LABEL, STALLED_LABEL};
+        let item = |n: usize| -> pill_proto::ItemId { format!("itm_01JD{n:022}").parse().unwrap() };
+        let ask: pill_proto::AskId = "ask_01JD0000000000000000000031".parse().unwrap();
+        let mut stalled = StalledClaim::named(item(21), "Reconcile the settlement ledger against the custody export nightly".into());
+        stalled.role = Some("workhorse".into());
+        stalled.thread = Some("thr_01JD0000000000000000000021".parse().unwrap());
+        stalled.idle_ms = Some(9_000_000);
+        stalled.lease_left_ms = 600_000;
+        let words = "the review waits on the sandbox run and the merge train lane before it can move again";
+        for page in [None, Some(ReadyPage { ready_total_matching: 0, ready_offset: 0, ready_limit: 3, ready_has_more: false })] {
+            let digest = CheckInDigest {
+                at: 1_800_000_000_000,
+                stalled: vec![stalled.clone()],
+                stalled_count: 1,
+                asks_to_refresh: vec![OpenAsk { ask: ask.clone(), title: "Which custody provider should hold the cold wallet keys".into(), age_ms: 50_000_000 }],
+                asks_to_refresh_count: 1,
+                due: (0..5).map(|n| format!("Routine {n} `rtn_01JD00000000000000000000{n:02}` was due 2h10m ago")).collect(),
+                due_count: 5,
+                delta: Some(Delta { closed: (0..6).map(|n| format!("Closed wave item {n} `{}`", item(40 + n))).collect(), closed_count: 6, ..Default::default() }),
+                friction: (0..4).map(|n| format!("friction {n}: {words}")).collect(),
+                ready_page: page,
+                ..Default::default()
+            }
+            .with_named_rows(
+                vec![(item(11), "Rebuild the order book snapshot after the matching engine restarts".into())],
+                (0..5).map(|n| (format!("dev/area-{n}"), format!("post {n}: {words}"))).collect(),
+                (0..6).map(|n| (format!("out_01JD00000000000000000000{n:02}").parse().unwrap(), format!("Outcome {n}: {words}"))).collect(),
+                (0..8).map(|n| (format!("playbook-{n}"), (0..5).map(|step| format!("step {step} of the flow")).collect())).collect(),
+            );
+            assert!(render(&digest).len() > 4_000, "{} B", render(&digest).len());
+            for most in [1_800, 1_500] {
+                let text = render_within(&digest, &[], most);
+                assert!(text.len() <= most, "{} B", text.len());
+                for (label, id) in [(NEEDS_RECOVERY_LABEL, item(11).to_string()), (STALLED_LABEL, item(21).to_string()), (ASKS_TO_REFRESH_LABEL, ask.to_string()), (DUE_LABEL, "rtn_01JD0000000000000000000000".into())] {
+                    let line = text.lines().find(|l| l.starts_with(&format!("  {label}: "))).unwrap_or_else(|| panic!("no {label}: {text}"));
+                    assert!(line.contains(&id), "{label} names it within {most} B: {text}");
+                }
+            }
+        }
     }
 
     /// Each of the five frictions fires on what the digest read, and only

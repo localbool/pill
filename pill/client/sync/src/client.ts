@@ -355,6 +355,8 @@ export class Pill {
   private lineOpenListeners = new Set<() => void>();
   /** Told each time the copy is caught up again, as it comes (`onCaughtUp`), never held for a resume. */
   private caughtUpListeners = new Set<() => void>();
+  /** Told the copy's revision each time the rows of it are told (`onRows`). */
+  private rowsListeners = new Set<(rev: number) => void>();
   private refusalListeners = new Set<(answer: Answer & { ok: false }) => void>();
   private signInListeners = new Set<(link: SignInLinkGiven) => void>();
   private captureListeners = new Set<(said: OauthCaptureSaid) => void>();
@@ -672,6 +674,8 @@ export class Pill {
       case "values":
         this.counts.messages++;
         for (const v of message.values) this.take(v);
+        // A test's stand-in for the worker may say none: nothing is known of how far the rows are.
+        if (typeof message.rev === "number") for (const fn of [...this.rowsListeners]) fn(message.rev);
         break;
       case "answer": {
         const answer = message.answer;
@@ -1013,6 +1017,15 @@ export class Pill {
   onCaughtUp(fn: () => void): () => void {
     this.caughtUpListeners.add(fn);
     return () => this.caughtUpListeners.delete(fn);
+  }
+
+  /**
+   * The revision the rows this page watches are at, each time some were told and each told already: what a command
+   * answered at that revision or before changed is on the page. `Status.rev` may be ahead of them.
+   */
+  onRows(fn: (rev: number) => void): () => void {
+    this.rowsListeners.add(fn);
+    return () => this.rowsListeners.delete(fn);
   }
 
   /**

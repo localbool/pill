@@ -3149,6 +3149,8 @@ impl WayIn {
             return Err(Rejected::HubOnly { command: envelope.command.name().to_owned() });
         }
         let mut envelope = envelope;
+        // How a thread's View is held, before anything of it is waited for.
+        Box::pin(self.publish_kept_off(&mut envelope)).await;
         // Only the member's own message lets a draft of his go.
         if !matches!(envelope.actor, Actor::Member { .. }) {
             drop_draft_clear(&mut envelope.command);
@@ -3504,7 +3506,7 @@ impl WayIn {
         // A new bundle smoke checked, new actions preflighted on their nodes,
         // before the record publishes them.
         if let Some(staged) = &staged {
-            crate::sidebar_page_actions::before_publish(self.page_actions.get(), &self.record, &envelope.actor, &envelope.command, staged).await?;
+            crate::sidebar_page_actions::before_publish(self.page_actions.get(), &self.record, &envelope.actor, &envelope.shown, &envelope.command, staged).await?;
         }
         // So is a picture's.
         self.keep_picture(&envelope.actor, &mut envelope.command).await?;
@@ -4910,6 +4912,29 @@ impl WayIn {
             }
         }
         Ok(())
+    }
+
+    /// Notes how a View a thread publishes is held as it comes in
+    /// ([`Shown::KeptOff`]). Its file is read, its bundle tried and its
+    /// actions checked on their machines before the record is told of it, and
+    /// its thread may be placed on a machine meanwhile: it is judged by the
+    /// strictest of both. One whose call said so itself (`tools::CallStart`)
+    /// stays as said; where how its thread is kept cannot be read, it is held
+    /// as one kept off every machine.
+    async fn publish_kept_off(&self, envelope: &mut Envelope) {
+        let (Command::SidebarPageUpsert(_), Actor::Thread { thread }) = (&envelope.command, &envelope.actor) else { return };
+        if matches!(envelope.shown, Shown::KeptOff { .. }) {
+            return;
+        }
+        let everywhere = Shown::KeptOff { on: None };
+        if crate::sidebar_page_actions::runs_in_sandbox(Some(self), thread) {
+            envelope.shown = everywhere;
+            return;
+        }
+        let id = thread.clone();
+        if let Some(kept_off) = self.record.read(move |store| store.sidebar_page_publisher_kept_off(&id)).await.unwrap_or(Some(everywhere)) {
+            envelope.shown = kept_off;
+        }
     }
 
     /// Refuses a View published by a thread on a turn that goes back to the

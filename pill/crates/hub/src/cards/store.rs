@@ -37,7 +37,9 @@
 //!   said so ([`Word::yes_at`]), never when the agent took it up: that is
 //!   what tells a yes given after *Keep in-app only* from the one it
 //!   replaced. One kept is never put out by blanket approval, and what
-//!   else was asked about it opens nothing.
+//!   else was asked about it opens nothing; where its link was off already
+//!   as that was carried out, what was asked by the time he said so
+//!   ([`Store::say_kept`]).
 //! - **Room, hub-wide.** The blobs cards name take at most
 //!   [`Store::blobs_most`] together, each blob counted once however many
 //!   cards name it. A write that would grow them past it first lets go of
@@ -407,6 +409,13 @@ fn keep_in(conn: &Connection, card: &CardId, at: Millis) -> rusqlite::Result<()>
     conn.execute(&format!("{SPEND} card = ?1"), [card.as_str()]).map(|_| ())
 }
 
+/// The approvals where `cond` holds, oldest first, and who asked each.
+fn approvals_about(conn: &Connection, cond: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<(AskId, ThreadId)>> {
+    let mut stmt = conn.prepare(&format!("SELECT ask, thread FROM card_approval WHERE {cond} ORDER BY created_at, ask"))?;
+    let rows = stmt.query_map(params, |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.iter().filter_map(|(ask, thread)| Some((AskId::parse(ask).ok()?, ThreadId::parse(thread).ok()?))).collect())
+}
+
 impl Store {
     /// Opens (or makes) the store under `dir`, on the machine's clock.
     pub fn open(dir: &Path) -> Result<Store, String> {
@@ -679,12 +688,19 @@ impl Store {
     }
 
     /// Keeps that the member kept `card`, not public now, in Pill at `at`,
-    /// with every approval about it spent.
-    pub fn say_kept(&self, card: &CardId, at: Millis) -> Result<(), String> {
+    /// by what he said on `ask`. That one is spent, with every approval about
+    /// the card asked by then; one asked since still waits for him. Answers
+    /// those it spent, and who asked each.
+    pub fn say_kept(&self, card: &CardId, at: Millis, ask: &AskId) -> Result<Vec<(AskId, ThreadId)>, String> {
         let mut conn = self.conn();
         let tx = writing(&mut conn).map_err(sql)?;
-        keep_in(&tx, card, at).map_err(sql)?;
-        tx.commit().map_err(sql)
+        let ended = approvals_about(&tx, "card = ?1 AND used_by IS NULL AND (created_at <= ?2 OR ask = ?3)", params![card.as_str(), at, ask.as_str()]).map_err(sql)?;
+        say(&tx, card, KEPT, at).map_err(sql)?;
+        for (one, _) in &ended {
+            tx.execute(&format!("{SPEND} ask = ?2"), params![card.as_str(), one.as_str()]).map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(ended)
     }
 
     /// Whether the member kept `card` in Pill, and it was not public since.
@@ -710,19 +726,12 @@ impl Store {
 
     /// The approvals about `card` that are spent, and who asked each.
     pub fn spent_about(&self, card: &CardId) -> Result<Vec<(AskId, ThreadId)>, String> {
-        self.approvals_about(card, "used_by = ?1")
+        approvals_about(&self.conn(), "card = ?1 AND used_by = ?1", [card.as_str()]).map_err(sql)
     }
 
     /// The approvals about `card` not spent yet, and who asked each.
     pub fn unspent_about(&self, card: &CardId) -> Result<Vec<(AskId, ThreadId)>, String> {
-        self.approvals_about(card, "used_by IS NULL")
-    }
-
-    fn approvals_about(&self, card: &CardId, cond: &str) -> Result<Vec<(AskId, ThreadId)>, String> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!("SELECT ask, thread FROM card_approval WHERE card = ?1 AND {cond} ORDER BY created_at, ask")).map_err(sql)?;
-        let rows = stmt.query_map([card.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
-        Ok(rows.iter().filter_map(|(ask, thread)| Some((AskId::parse(ask).ok()?, ThreadId::parse(thread).ok()?))).collect())
+        approvals_about(&self.conn(), "card = ?1 AND used_by IS NULL", [card.as_str()]).map_err(sql)
     }
 
     /// Keeps the password the member sets with an approval, in place of any
@@ -1428,7 +1437,14 @@ mod tests {
         // The member's own share, by when it was.
         store.put_over(&Card { visibility: CardVisibility::PublicLink, version: 5, ..inside }, Some(4), None, Word { yes_at: Some(30), ..Word::default() }).unwrap();
         assert!(store.shared_since(&out.id, 29).unwrap() && !store.shared_since(&out.id, 30).unwrap());
-        store.say_kept(&out.id, 40).unwrap();
+        // By an answer given at 40: what was asked by then ends with it, the
+        // ask answered whenever it was made, and one asked since waits.
+        for (n, at) in [(5, 40), (6, 41), (7, 42)] {
+            store.record_approval(&ask(n), &thread, "digest", &asked, Some(&out.id), None, at).unwrap();
+        }
+        assert_eq!(store.say_kept(&out.id, 40, &ask(7)).unwrap(), [(ask(5), thread.clone()), (ask(7), thread.clone())]);
+        assert_eq!(store.unspent_about(&out.id).unwrap(), [(ask(6), thread.clone())]);
+        store.void_approval(&ask(6)).unwrap();
         assert!(store.kept_in(&out.id).unwrap() && !store.shared_since(&out.id, 0).unwrap(), "the last word alone");
         assert!(store.kept_since(&out.id, 39).unwrap() && !store.kept_since(&out.id, 40).unwrap());
         // A yes counts from when he gave it, not from when it was used, and
@@ -1447,12 +1463,12 @@ mod tests {
         assert_eq!([opened(1), opened(2), opened(3), opened(4)], [None, None, Some(50), Some(45)]);
         // Spent, with its card's link out (`out`'s is too): read at a start
         // still, and it takes the card in though it is spent.
-        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3), ask(4)]);
+        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3), ask(4), ask(5), ask(7)]);
         let taken_in = Card { visibility: CardVisibility::InAppOnly, version: 4, ..other.clone() };
         assert_eq!(store.put_checked(&taken_in, Some(3), None, Some(&ask(3))), Err(PutError::ApprovalUsed));
         store.put_over(&taken_in, Some(3), None, Word { approval: Some(&ask(3)), again: true, ..Word::default() }).unwrap();
         assert!(store.kept_in(&other.id).unwrap());
-        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2)], "none of a card in Pill");
+        assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(5), ask(7)], "none of a card in Pill");
         let _ = std::fs::remove_dir_all(dir);
     }
 

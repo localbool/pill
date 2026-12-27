@@ -649,6 +649,9 @@ export class Engine {
    * it holds less than the page was shown (`Status.resent`).
    */
   private resent = false;
+  /** The revision the page was last told its rows are at (`values`), and whether a status has said another since. */
+  private toldRev = 0;
+  private owesRev = false;
   /** What the last status said of the copy: values go before a status that says more (`status`). */
   private said = { caughtUp: false, first: false };
   /** The device held no copy it could build on when this session started (`SyncProgress.initial`). */
@@ -3644,10 +3647,16 @@ export class Engine {
   }
 
   private send(values: Value[]) {
-    if (values.length === 0) return;
+    // Rows still to be told (a watch answered before the flush they wait for, a catch-up's held back until its part ends):
+    // the page is not at their revision yet.
+    if (this.touched.size === 0 && this.held.size === 0) {
+      if (values.length === 0 && !this.owesRev) return;
+      this.toldRev = this.copy.rev;
+      this.owesRev = false;
+    } else if (values.length === 0) return;
     this.counts.woken += values.length;
     this.counts.posts++;
-    this.post({ op: "values", values });
+    this.post({ op: "values", values, rev: this.toldRev });
   }
 
   /**
@@ -3886,6 +3895,11 @@ export class Engine {
       ...(this.signedOut !== null ? { signedOut: this.signedOut } : {}),
     };
     this.post({ op: "status", status });
+    // Its rows may have changed nothing the page watches: that they are all told is said by itself.
+    if (this.copy.rev !== this.toldRev) {
+      this.owesRev = true;
+      this.schedule();
+    }
   }
 
   // ------------------------------------------------------------------ saving

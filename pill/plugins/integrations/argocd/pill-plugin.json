@@ -168,7 +168,28 @@
         "hint": "Give the account only the RBAC roles agents need (role:readonly for Read-only)."
       }
     ],
-    "test_args": ["account", "get-user-info", "-o", "json"]
+    "test_args": ["account", "get-user-info", "-o", "json"],
+    "permissions": {
+      "read_only": [
+        "See apps, their health and what drifted from Git",
+        "Read pod logs, history and manifests",
+        "See clusters, projects, repositories and accounts"
+      ],
+      "standard": [
+        "Create, sync, roll back, change and delete apps",
+        "Change and delete what those apps run on the cluster",
+        "Add, change and remove projects, repositories and certificates",
+        "Change project roles, and change or remove clusters",
+        "No more than its account's roles allow"
+      ],
+      "admin": [
+        "Create, sync, roll back, change and delete apps",
+        "Change and delete what those apps run on the cluster",
+        "Add, change and remove projects, repositories and certificates",
+        "Change project roles, and change or remove clusters",
+        "No more than its account's roles allow"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

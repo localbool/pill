@@ -184,7 +184,28 @@
             "placeholder": "pscale_tkn_..."
           }
         ],
-        "test_args": ["org", "list", "--format", "json"]
+        "test_args": ["org", "list", "--format", "json"],
+        "permissions": {
+          "read_only": [
+            "See databases, branches and their schemas",
+            "See schema changes, backups and query insights",
+            "See organizations, regions and keyspaces"
+          ],
+          "standard": [
+            "Create, edit, resize and delete databases and branches",
+            "Run any SQL, and copy databases out or restore them",
+            "Open, deploy and revert schema changes",
+            "Manage backups, and change or remove passwords and service tokens",
+            "No more than its service token allows"
+          ],
+          "admin": [
+            "Create, edit, resize and delete databases and branches",
+            "Run any SQL, and copy databases out or restore them",
+            "Open, deploy and revert schema changes",
+            "Manage backups, and change or remove passwords and service tokens",
+            "No more than its service token allows"
+          ]
+        }
       }
     ]
   },

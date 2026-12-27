@@ -168,7 +168,28 @@
             "placeholder": "glpat-..."
           }
         ],
-        "test_args": ["api", "user"]
+        "test_args": ["api", "user"],
+        "permissions": {
+          "read_only": [
+            "Read projects, merge requests and issues",
+            "Read pipelines, job logs and releases",
+            "See labels, milestones and pipeline schedules"
+          ],
+          "standard": [
+            "Change code, merge requests, issues and pipelines",
+            "Publish releases, and change labels and milestones",
+            "Delete projects and releases",
+            "Manage members, variables, keys and access tokens",
+            "From sandboxes and other machines: read only"
+          ],
+          "admin": [
+            "Change code, merge requests, issues and pipelines",
+            "Publish releases, and change labels and milestones",
+            "Delete projects and releases",
+            "Manage members, variables, keys and access tokens",
+            "From sandboxes and other machines: read only"
+          ]
+        }
       }
     ]
   },

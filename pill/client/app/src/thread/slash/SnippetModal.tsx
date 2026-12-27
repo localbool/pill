@@ -11,11 +11,12 @@ import { Sheet } from "../../kit/Sheet";
 import { Btn, IconBtn } from "../../kit/Button";
 import { Field } from "../../kit/Field";
 import { Search } from "../../kit/Search";
-import { toast } from "../../kit/Toast";
+import { TOAST_ACTION_MS } from "../../kit/say";
+import { dismissToast, toast } from "../../kit/Toast";
 import { Ic } from "../../ui";
 import { useTouchOnlyPointer } from "../composerKeys";
 import { RESERVED_SLUGS } from "./registry";
-import { backInForm, deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetTaken, snippetTooLong, snippetsOf, uniqueSlug, SLUG_MOST, TITLE_MOST } from "./snippets";
+import { backInForm, deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetTaken, snippetTooLong, snippetsOf, uniqueSlug, NOT_SYNCED, SLUG_MOST, TITLE_MOST } from "./snippets";
 import type { Snippet } from "./snippets";
 
 /** A slug as it is typed: what a slug may hold, a dash at its end kept (`normalizeSlug` trims it once saved). */
@@ -49,6 +50,12 @@ function previewOf(s: Snippet): string {
 /** The title a snippet with none is saved under: its words' first line (`saveSnippet`). */
 const titleOf = (body: string): string => body.split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, TITLE_MOST) ?? "";
 
+/** What is wrong with the one written, and where it is said: beside the slug, or at the composer's foot, of the prompt itself
+ *  or of the save alone (nothing in the form is wrong then). */
+type Wrong = { at: "slug" | "prompt" | "save"; text: string };
+/** Where what `snippetTaken` answers is said, and as what: the Slug label stands beside it. */
+const wrongOf = (no: string): Wrong => (no === "Slug taken" ? { at: "slug", text: "Taken" } : { at: no === "Prompt over 16 KB" ? "prompt" : "save", text: no });
+
 /** What the modal opens on: the list, or a new snippet with the composer's words (if any) as its own. */
 export type SnippetStart = "list" | "save-draft";
 
@@ -67,7 +74,8 @@ export function SnippetModal(props: {
   const [query, setQuery] = createSignal("", { ownedWrite: true });
   // The one written: a new one (no id) or one changed; null shows the list.
   const [editing, setEditing] = createSignal<{ id?: string; title: string; slug: string; body: string } | null>(null, { ownedWrite: true });
-  const [why, setWhy] = createSignal("", { ownedWrite: true });
+  const [why, setWhy] = createSignal<Wrong | null>(null, { ownedWrite: true });
+  const wrongAt = (at: Wrong["at"]) => why()?.at === at;
   const all = () => snippetsOf(props.scope);
   const shown = createMemo(() => searchSnippets(all(), query()));
   let body: HTMLTextAreaElement | undefined;
@@ -132,7 +140,7 @@ export function SnippetModal(props: {
     (open) => {
       if (!open) return;
       setQuery("");
-      setWhy("");
+      setWhy(null);
       const start = untrack(() => props.start);
       const draft = untrack(() => props.draft).trim();
       // A new one: the draft as its words, or empty to write.
@@ -140,25 +148,27 @@ export function SnippetModal(props: {
     },
   );
   const startNew = (words = "") => {
-    setWhy("");
+    setWhy(null);
     setEditing({ title: "", slug: "", body: words });
     focusSoon(".snp-title input");
   };
   const startEdit = (s: Snippet) => {
-    setWhy("");
+    setWhy(null);
     setEditing({ id: s.id, title: s.title, slug: s.slug, body: s.body });
     // One changed is read first: under a finger its words are not covered by a keyboard.
     focusSoon(touch() ? ".u-sheet-bk" : ".snp-title input");
   };
   const back = (id = editing()?.id) => {
     setEditing(null);
-    setWhy("");
+    setWhy(null);
     showList(id);
   };
   const patch = (p: Partial<{ title: string; slug: string; body: string }>) => {
     const e = editing();
     if (e) setEditing({ ...e, ...p });
-    setWhy("");
+    // Said until what it is of is changed: a slug's by the slug, a prompt's by the prompt, the save's by anything.
+    const at = untrack(why)?.at;
+    if (at === "save" || (at === "slug" && p.slug !== undefined) || (at === "prompt" && p.body !== undefined)) setWhy(null);
   };
   /** The slug it is saved under where the one typed is another snippet's or a command's; empty where it is its own. */
   const slugInstead = () => {
@@ -172,13 +182,13 @@ export function SnippetModal(props: {
     const e = editing();
     if (!e) return;
     if (!e.body.trim()) {
-      setWhy("Prompt required");
+      setWhy({ at: "prompt", text: "Prompt required" });
       body?.focus();
       return;
     }
     // Where the hub keeps snippets it holds shorter ones than this device could.
     if (snippetTooLong(e.body)) {
-      setWhy("Prompt over 16 KB");
+      setWhy({ at: "prompt", text: "Prompt over 16 KB" });
       body?.focus();
       return;
     }
@@ -186,14 +196,23 @@ export function SnippetModal(props: {
     const saved = saveSnippet(scope, e);
     if (!saved) return;
     // Refused by the hub after all (its slug taken on another device, say): back in its form with why, or said where
-    // the form is gone. It stays on this device as it was saved.
+    // the form is gone. It stays on this device as it was saved. Either way the word that it was saved goes.
+    const told = `snp-${saved.id}`;
     void snippetTaken(saved.id).then((no) => {
       if (!no) return;
-      if (!backInForm({ scope }, { open: props.open, writing: !!untrack(editing), scope: props.scope })) return void toast({ text: "Snippet not saved", subtitle: `${saved.title} · ${no}`, tone: "fault" });
+      if (!backInForm({ scope }, { open: props.open, writing: !!untrack(editing), scope: props.scope })) {
+        // Why first: a long title is what is cut.
+        const subtitle = no === NOT_SYNCED ? saved.title : `${no} · ${saved.title}`;
+        return void toast({ id: told, text: "Snippet not synced", subtitle, tone: "fault", duration: TOAST_ACTION_MS });
+      }
+      dismissToast(told);
+      const wrong = wrongOf(no);
       setEditing({ id: saved.id, title: saved.title, slug: saved.slug, body: saved.body });
-      setWhy(no);
+      setWhy(wrong);
+      // To what is to be changed, or pressed again; under a finger to no field, so no keyboard rises.
+      focusSoon(touch() ? ".u-sheet-bk" : { slug: ".snp-slugf input", prompt: ".snp-b", save: ".snp-save" }[wrong.at]);
     });
-    toast({ text: e.id ? "Snippet saved" : "Snippet added", subtitle: saved.slug ? `/${saved.slug}` : saved.title });
+    toast({ id: told, text: e.id ? "Snippet saved" : "Snippet added", subtitle: saved.slug ? `/${saved.slug}` : saved.title });
     back(saved.id);
   };
   const remove = (s: Snippet) => {
@@ -330,7 +349,7 @@ export function SnippetModal(props: {
               <Field label="Title" value={e().title} placeholder={titleOf(e().body) || "Release checklist"} onInput={(v) => patch({ title: v.slice(0, TITLE_MOST) })} />
             </div>
             <div class="snp-slugf">
-              <Field label="Slug" mono value={e().slug} placeholder="release" onInput={(v) => patch({ slug: typedSlug(v) })} />
+              <Field label="Slug" mono value={e().slug} placeholder="release" error={wrongAt("slug") ? why()!.text : undefined} onInput={(v) => patch({ slug: typedSlug(v) })} />
               <span class="snp-will" role="status">
                 <Show when={slugInstead()}>
                   {(will) => (
@@ -347,7 +366,7 @@ export function SnippetModal(props: {
             </div>
             <div class="u-field snp-pf">
               <label for={bodyId}>Prompt</label>
-              <div class="snp-comp u-on-float" data-state={why() ? "error" : undefined}>
+              <div class="snp-comp u-on-float" data-state={wrongAt("prompt") ? "error" : undefined}>
                 <textarea
                   ref={(el) => {
                     body = el;
@@ -357,7 +376,8 @@ export function SnippetModal(props: {
                   }}
                   id={bodyId}
                   class="snp-b"
-                  aria-invalid={why() ? "true" : undefined}
+                  aria-invalid={wrongAt("prompt") ? "true" : undefined}
+                  aria-describedby={wrongAt("prompt") ? `${bodyId}-why` : undefined}
                   placeholder="Check {{cursor}} before the release"
                   onInput={(ev) => patch({ body: (ev.currentTarget as HTMLTextAreaElement).value })}
                   onKeyDown={(ev) => {
@@ -371,9 +391,9 @@ export function SnippetModal(props: {
                   <Show when={snippetLines(e().body) > 1}>
                     <span class="snp-l num">{linesWord(e().body)}</span>
                   </Show>
-                  <Show when={why()}>
-                    <span class="snp-why" role="alert">
-                      {why()}
+                  <Show when={why() && !wrongAt("slug")}>
+                    <span class="snp-why" id={`${bodyId}-why`} role="alert">
+                      {why()?.text}
                     </span>
                   </Show>
                   <span class="snp-sp" />

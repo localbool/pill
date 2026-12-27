@@ -214,6 +214,9 @@ async fn run_held<S: AsRef<std::ffi::OsStr>>(path: &Path, args: &[S], cwd: Optio
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    // `gh` starts git, and git its helpers, by their bare names: none is looked
+    // for in `cwd`.
+    command.env("PATH", pill_git_confine::search_path());
     // A tool that would ask a person something gets no terminal to ask on.
     command.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0");
     for (key, value) in held {
@@ -707,7 +710,7 @@ fn run_sync_timeout<S: AsRef<std::ffi::OsStr>>(path: &Path, args: &[S], cwd: Opt
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"] {
         command.env_remove(var);
     }
-    command.env("LC_ALL", "C").env("LANG", "C").env("GIT_TERMINAL_PROMPT", "0");
+    command.env("PATH", pill_git_confine::search_path()).env("LC_ALL", "C").env("LANG", "C").env("GIT_TERMINAL_PROMPT", "0");
     for (key, value) in held {
         match value {
             Some(value) => command.env(key, value),
@@ -1664,6 +1667,32 @@ pub(crate) fn last_words(err: &str, out: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What git or a forge's tool starts by its bare name is not looked for in
+    /// the checkout either is run in.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_planted_in_the_checkout_is_never_run() {
+        pill_git_confine::testing::with_planted_helpers(module_path!(), "a_helper_planted_in_the_checkout_is_never_run", |planted| {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let own = Some(&*planted.root);
+            let git = find("git", &[]).unwrap();
+            let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            // (`env` starts what it is given as they do.)
+            for helper in ["gh", "ssh", "git-lfs"] {
+                let asked = args(&[helper, "--version"]);
+                let _ = runtime.block_on(run(Path::new("/usr/bin/env"), &asked, own)).unwrap();
+                let _ = run_sync_timeout(Path::new("/usr/bin/env"), &asked, own, &[], &[], CLI_WAIT).unwrap();
+                assert_eq!(planted.ran(), None, "{helper}");
+            }
+            for asked in [args(&["status", "--porcelain"]), args(&["ls-remote", "ssh://127.0.0.1/x"])] {
+                let ok = asked[0] == "status";
+                assert_eq!(runtime.block_on(git_run(&git, &asked, own)).unwrap().0, ok, "{asked:?}");
+                assert_eq!(git_sync_timeout(&git, &asked, own, &[], CLI_WAIT).unwrap().0, ok, "{asked:?}");
+                assert_eq!(planted.ran(), None, "{asked:?}");
+            }
+        });
+    }
 
     /// `git` and a forge's tool are never run from a relative `PATH` entry.
     #[test]

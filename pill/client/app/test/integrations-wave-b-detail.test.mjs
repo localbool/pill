@@ -326,7 +326,10 @@ test("Can do says what the level lets it do: the way's words, else the level's p
   assert.ok(canDo("github", "admin")().says.includes("Delete repositories and packages"));
   assert.deepEqual(canDo("buildkite", "read_only")().says, ["Reads only"]);
   assert.deepEqual(canDo("buildkite", "standard")().says, ["Reads and makes changes"]);
-  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Full access"]);
+  assert.deepEqual(canDo("kubectl", "admin")().says, ["Full access"]);
+  // Its key's own page is ticked "Read & Write"; what that lets agents do is the way's to say.
+  const hetzner = canDo("hetzner-cloud", "admin")().says;
+  assert.ok(hetzner.includes("Create, resize, rebuild, stop and delete servers") && !hetzner.includes("Read & Write"));
   // A level no longer offered lets it do nothing until it is raised.
   assert.deepEqual(canDo("vdirsyncer", "read_only")().says, []);
   assert.deepEqual(canDo("quarto", "read_only")().says, []);

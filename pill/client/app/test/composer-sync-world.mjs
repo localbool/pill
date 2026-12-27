@@ -7,6 +7,7 @@ import { loadMany } from "./ts.mjs";
 
 export const MEMBER = "mem_01JD0000000000000000000011";
 const SKEW_MOST = 300_000;
+const DRAFTS_MOST = 200;
 const LATENCY = 10;
 const ulid = (n) => `01JD${String(n).padStart(22, "0")}`;
 export const thread = (n) => `thr_${ulid(n)}`;
@@ -129,6 +130,9 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       return held?.gone ? held.row.client_updated_at : null;
     },
     live: () => [...hub.snippets.values()].filter((r) => !r.gone).map((r) => r.row),
+    /** A backup of it, and one put back: its revision goes back with its rows. */
+    backup: () => structuredClone({ rev: hub.rev, drafts: hub.drafts, snippets: hub.snippets }),
+    restore: (was) => void Object.assign(hub, structuredClone(was)),
   };
   const done = (output = { kind: "done" }) => ({ ok: true, rev: hub.rev, output });
   const skip = (reason) => done({ kind: "skipped", reason });
@@ -163,6 +167,7 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       const held = hub.drafts.get(`${MEMBER}:${target}`);
       if (held && !held.gone && held.row.client_updated_at > when) return skip("stale");
       if (held?.gone && held.row.client_updated_at >= when) return skip("cleared");
+      if ((!held || held.gone) && [...hub.drafts.values()].filter((d) => !d.gone).length >= DRAFTS_MOST) return no(`at most ${DRAFTS_MOST} drafts are kept: send or clear one first`);
       keepDraft(target, structuredClone(body), when, origin_device);
       return done();
     },
@@ -269,7 +274,8 @@ export function world({ start = 1_800_000_000_000 } = {}) {
 
     // The engine's part: a copy of the hub's rows, brought up to date as a line opens and by what changes after. As the
     // real one (`pill/client/sync/src/engine.ts`): a catch-up is of the hub as it stood when it began, and what changed
-    // since follows it; a status says the copy's revision only now and then, and a moment before the rows it counts.
+    // since follows it; a status says the copy's revision only now and then, and before the rows it counts, which say it
+    // once they are told (`onRows`).
     const copy = { drafts: new Map(), snippets: new Map() };
     let copyRev = 0;
     const KIND = { composer_draft: "drafts", snippet: "snippets" };
@@ -277,13 +283,20 @@ export function world({ start = 1_800_000_000_000 } = {}) {
     const rows = [];
     const caught = new Set();
     const told = new Set();
+    const come = new Set();
+    const opened = new Set();
     const sentTo = new Set();
     const outbox = [];
     /** The revisions of what was answered before the copy had it. */
     let owed = [];
     const engine = {
       status: { line: "offline", caughtUp: false, writer, member: MEMBER, hubKey, features: undefined, rev: 0 },
-      watchList: ({ kind }, fn) => (lists.push({ kind: KIND[kind], fn }), at(0, () => fn([...copy[KIND[kind]].keys()])), () => {}),
+      watchList({ kind }, fn) {
+        const w = { kind: KIND[kind], fn };
+        lists.push(w);
+        at(0, () => lists.includes(w) && fn([...copy[w.kind].keys()]));
+        return () => void lists.splice(lists.indexOf(w), 1);
+      },
       watchRow(kind, key, fn) {
         const w = { kind: KIND[kind], key, fn };
         rows.push(w);
@@ -292,6 +305,8 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       },
       onStatus: (fn) => (told.add(fn), () => told.delete(fn)),
       onCaughtUp: (fn) => (caught.add(fn), () => caught.delete(fn)),
+      onLineOpen: (fn) => (opened.add(fn), () => opened.delete(fn)),
+      onRows: (fn) => (come.add(fn), () => come.delete(fn)),
       onSent: (fn) => (sentTo.add(fn), () => sentTo.delete(fn)),
       send(name, args) {
         const cmd = { name, args: structuredClone(args) };
@@ -303,6 +318,8 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       },
     };
     page.engine = engine;
+    /** How many of the engine's calls this page listens to. */
+    page.listening = () => lists.length + rows.length + caught.size + told.size + come.size + opened.size + sentTo.size;
     /** How long a command takes to the hub, and its answer back. */
     page.latency = LATENCY;
     const deliver = (cmd) => {
@@ -318,8 +335,10 @@ export function world({ start = 1_800_000_000_000 } = {}) {
         });
       });
     };
-    /** Rows changed in the copy, told in one go: each row watched first, then the lists that moved. */
-    const tell = (changes) => {
+    /** How long after a status said the copy's revision the rows of it are told. */
+    page.rowsLag = 1;
+    /** Rows changed in the copy, told in one go: each row watched first, then the lists that moved, then the revision. */
+    const tell = (changes, rev) => {
       const moved = new Set();
       for (const { kind, key, row } of changes) {
         if (!row !== !copy[kind].has(key)) moved.add(kind);
@@ -327,14 +346,16 @@ export function world({ start = 1_800_000_000_000 } = {}) {
         else copy[kind].delete(key);
       }
       for (const { kind, key } of changes) for (const w of [...rows]) if (w.kind === kind && w.key === key) w.fn(copy[kind].get(key) ?? null);
-      for (const l of lists) if (moved.has(l.kind)) l.fn([...copy[l.kind].keys()]);
+      for (const l of [...lists]) if (moved.has(l.kind)) l.fn([...copy[l.kind].keys()]);
+      page.rows(rev);
     };
+    page.rows = (rev) => [...come].forEach((fn) => fn(rev));
     const batch = (b_) => {
       copyRev = b_.rev;
       const was = owed.length;
       owed = owed.filter((r) => r > copyRev);
       if (owed.length < was) page.status({ rev: copyRev });
-      at(1, () => tell([b_]));
+      at(page.rowsLag, () => tell([b_], b_.rev));
     };
     const line = {
       catching: null,
@@ -346,7 +367,9 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       },
     };
     page.status = (s) => {
+      const opens = s.line === "open" && engine.status.line !== "open";
       Object.assign(engine.status, s);
+      if (opens) for (const fn of [...opened]) fn();
       for (const fn of [...told]) fn(engine.status);
     };
     /** A catch-up begins: the hub as it is now, all told `lag` ms on, what changed meanwhile right after. */
@@ -358,7 +381,7 @@ export function world({ start = 1_800_000_000_000 } = {}) {
       at(lag, () => {
         if (page.closed || !hub.lines.has(line)) return;
         copyRev = rev;
-        tell(["drafts", "snippets"].flatMap((kind) => [...new Set([...now[kind].keys(), ...copy[kind].keys()])].map((key) => ({ kind, key, row: now[kind].get(key) ?? null }))));
+        tell(["drafts", "snippets"].flatMap((kind) => [...new Set([...now[kind].keys(), ...copy[kind].keys()])].map((key) => ({ kind, key, row: now[kind].get(key) ?? null }))), rev);
         owed = owed.filter((r) => r > copyRev);
         Object.assign(engine.status, { caughtUp: true, rev });
         for (const fn of [...caught]) fn();

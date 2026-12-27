@@ -192,7 +192,23 @@
         "hint": "Shown only once, when the AccessKey pair is created."
       }
     ],
-    "test_args": ["sts", "GetCallerIdentity"]
+    "test_args": ["sts", "GetCallerIdentity"],
+    "permissions": {
+      "standard": [
+        "Create, resize, stop and delete servers",
+        "Read, upload and delete files in storage buckets",
+        "Create, change and delete databases, networks and load balancers",
+        "Manage account users, access keys and permissions",
+        "No more than its AccessKey allows"
+      ],
+      "admin": [
+        "Create, resize, stop and delete servers",
+        "Read, upload and delete files in storage buckets",
+        "Create, change and delete databases, networks and load balancers",
+        "Manage account users, access keys and permissions",
+        "No more than its AccessKey allows"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

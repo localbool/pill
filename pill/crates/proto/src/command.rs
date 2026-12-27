@@ -6471,6 +6471,12 @@ pub struct UsageSetSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NoArgs {}
 
+/// The threads whose last line the hub read again from their transcripts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsRelined {
+    pub threads: Vec<ThreadId>,
+}
+
 /// Adds a sandbox provider: an integrated one by its id, or a CLI plugin by
 /// its path.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -8622,6 +8628,7 @@ commands! {
     "hub.lease_wait" => HubLeaseWait(LeaseWaitSet), Hub, None, "A running turn waits for its harness's account to be leased (every account at its quota, the broker unreachable, or none free now), with when the hub asks again, or no longer does (`wait` left out). Skipped for a turn that is not the thread's running one, or when it says that already.";
     "hub.legacy_asks_first" => HubLegacyAsksFirst(NoArgs), Hub, None, "Said at each start: every role's own `asks_first` of `escalated` written before a role's setting was optional (always written then, and never a member's choice) is cleared, so the role follows System > Approvals. Done once per record; a role set to `escalated` after that keeps it.";
     "hub.legacy_joined_at" => HubLegacyJoinedAt(NoArgs), Hub, None, "Said at each start: every discussion an agent or the hub opened whose last turn a member's message took (`turn_by` a member) and that has no `joined_at`, a row from before `joined_at` was kept, is given it, as of when its last turn ended (else its last activity, else now), so a list that reads the row cut to what it draws (no `turn_by` at rest) lists it among the member's Discussions as the hub does. Done once per record (`Workspace::threads_joined_at_settled`, set on a new workspace); skipped after, or with no workspace yet.";
+    "hub.threads_relined" => HubThreadsRelined(ThreadsRelined), Hub, None, "Said at a start that read some threads' last lines again from their transcripts, where an older hub had kept a wrong one: each row is marked changed, nothing on it, so a client that has it already is sent it with the line as it is now. A thread that is gone is passed over; no event is written. Skipped when none is left.";
     "hub.antigravity_broker" => HubAntigravityBroker(AntigravityBroker), Hub, None, "Whether the hub is told of pill-router's grant broker, said at each start. With one, Antigravity's account is leased from it turn by turn: one sign-in row marked `leased`, with no credential, serving Antigravity's models; without, that row is removed as an account is. While the workspace's pill-router leases Antigravity's account itself and Antigravity is put on it, no row is made and one made before is removed: Antigravity has one account, pill-router's.";
     "hub.demoted" => HubDemoted(HubDemoted), Hub, None, "The snapshot a move goes with was made: this copy is demoted and paused in one step. It names where the hub went and the export, takes no member command, lets no node or screen in and starts no turn.";
     "hub.turn_wanted" => HubTurnWanted(TurnWanted), Hub, None, "A thread asks for a turn. It starts if its place and its role have room and its model is up; otherwise it waits in the queue. A thread with an open ask that blocks it takes no turn. Asked only to move up (`move_up_only_if_queued`), a thread waiting in the queue is moved up and one that no longer waits is refused, never started or queued again. Asked so for no person (`person_waiting` false), it is not moved: its order in the queue stays, and the queue is weighed again, so it starts if a place has room.";
@@ -8782,6 +8789,14 @@ pub enum Shown {
     /// to act on: the record asks him, and never applies it on a word that
     /// came meanwhile, since the hub's part of it would be left undone.
     HubHeldOff,
+    /// A thread's View (`sidebar_page.upsert`) that came in while the thread
+    /// was kept off the owner's machines (in a cloud sandbox, an Isolated VM
+    /// or on an Agent-Managed server, itself or through one it helps). The
+    /// hub checks a View before the record is told of it, and the thread may
+    /// be on a machine by then: what it publishes is still held as from where
+    /// it was sent. `on`: the sandbox's or server's node it lived on then,
+    /// whose actions alone it may approve by itself.
+    KeptOff { on: Option<NodeId> },
 }
 
 impl Envelope {

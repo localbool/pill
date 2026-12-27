@@ -829,6 +829,128 @@ async fn a_drained_slot_is_not_resumed_with_a_rotation_pending() {
     assert!(row.get("rotation_pending").is_none(), "{row}");
 }
 
+/// The stand-in says the slot its harness left is done draining, nothing of
+/// it lost, then writes piece `seq` behind it: both heard.
+async fn slot_drained(node: &mut StandIn, id: &ThreadId, seq: u64) {
+    let drained = pill_proto::wire::SlotDrained { thread: id.clone(), slot_id: "fg:mock".into(), harness: STAND_IN.into(), tasks: Vec::new(), lost: false, kept: false, generation: 0 };
+    node.send(&NodeFrame::SlotDrained(drained)).await;
+    node.flush().await;
+    node.send(&NodeFrame::Entry(reply(id, seq, "Nothing more."))).await;
+    node.until("the piece behind it, acknowledged", |frame| acked(frame, id, seq)).await;
+}
+
+/// A rotation done in the harness a thread went to: back in the one it left,
+/// however short the detour, that one's session from before the rotation is
+/// never resumed, drained since or draining still. It starts afresh on the
+/// whole conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slot_left_before_a_rotation_done_elsewhere_is_never_resumed() {
+    for drained in [true, false] {
+        let (_scratch, _hub, mut client, mut node) = world(&format!("session-rotation-elsewhere-{drained}"), DRAINING_FEATURES).await;
+        let (thread, id) = rotated_beside_a_draining_slot(&mut client, &mut node).await;
+        let mut seq = 7;
+        if drained {
+            slot_drained(&mut node, &id, seq).await;
+            seq += 1;
+        }
+        let fresh = go_on_in(&mut client, &mut node, &id, "b-harness", "Start again in b").await;
+        assert!(fresh.fresh_session && fresh.handoff.is_none(), "the premise: rotated in place in b");
+        begun(&mut node, &id, &fresh, seq, true).await;
+        let row = wait("the fresh session, noted", QUICK, || {
+            let (row, _) = client.thread(&thread);
+            (generation(&row) == 2).then_some(row)
+        });
+        assert!(row.get("rotation_pending").is_none(), "the premise: it is done: {row}");
+        node.send(&NodeFrame::Entry(reply(&id, seq + 1, "Afresh in b."))).await;
+        ended_at(&mut node, &id, seq + 2).await;
+        client.at_rest(&thread, seq, SOON);
+
+        let back = go_on_in(&mut client, &mut node, &id, STAND_IN, "Back to it").await;
+        let home = back.handoff.as_ref().expect("a handoff back");
+        assert!(home.delta.is_none(), "drained {drained}: left before the rotation: {:?}", home.delta);
+        assert!(home.earlier.contains("Afresh in b."), "the whole conversation instead: {}", home.earlier);
+    }
+}
+
+/// A move to another harness starts a session there, counted as any, but is no
+/// rotation: with none done since, each harness gone back to resumes its own
+/// session natively, over and over, and across a restart of the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slot_left_with_no_rotation_since_is_resumed_natively() {
+    let scratch = Scratch::new("session-rotation-none-since");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    let (node_id, node_key) = hub.pair("the laptop");
+    let mut node = match StandIn::hello_full(&hub.address(), &node_id, &node_key, None, false, DRAINING_FEATURES).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    client.harness(STAND_IN);
+    let (thread, id) = handed_thread_in(&mut client, &mut node, STAND_IN, false).await;
+    let mut seq = 4;
+    for (n, harness) in ["b-harness", STAND_IN, "b-harness", STAND_IN].into_iter().enumerate() {
+        let turn = go_on_in(&mut client, &mut node, &id, harness, &format!("Move {n}")).await;
+        let moved = turn.handoff.as_ref().expect("a handoff");
+        assert_eq!(moved.delta.is_some(), n > 0, "move {n}, to {harness}: {:?}", moved.delta);
+        begun(&mut node, &id, &turn, seq, false).await;
+        // A slot still draining taken up again starts no session.
+        ended_at(&mut node, &id, seq + 1).await;
+        client.at_rest(&thread, seq, SOON);
+        seq += 2;
+        if n == 0 {
+            wait("the session, started by the move", QUICK, || (generation(&client.thread(&thread).0) == 1).then_some(()));
+            slot_drained(&mut node, &id, seq).await;
+            seq += 1;
+        }
+        if n == 2 {
+            node.close().await;
+            hub.stop();
+            hub.start_again();
+            client = hub.client();
+            node = match StandIn::hello_full(&hub.address(), &node_id, &node_key, Some(std::slice::from_ref(&id)), false, DRAINING_FEATURES).await {
+                Greeted::Welcomed(node, _) => node,
+                Greeted::Refused(why) => panic!("not welcomed again: {why}"),
+            };
+        }
+    }
+}
+
+/// A routine's clear waits for a routine's own message: a member's turn back
+/// to the harness its thread left takes none of it, so it resumes that one's
+/// session natively, and the clear is owed still. One the member asked is
+/// taken by that very turn, which resumes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_clear_a_members_turn_leaves_keeps_no_drained_slot_from_its_resume() {
+    for (by, resumes) in [("routine", true), ("member", false)] {
+        let (_scratch, hub, mut client, mut node) = world(&format!("session-rotation-clear-{by}"), DRAINING_FEATURES).await;
+        client.harness(STAND_IN);
+        let (thread, id) = handed_thread_in(&mut client, &mut node, STAND_IN, false).await;
+        let away = go_on_in(&mut client, &mut node, &id, "b-harness", "Go on in b").await;
+        begun(&mut node, &id, &away, 4, false).await;
+        ended_at(&mut node, &id, 5).await;
+        client.at_rest(&thread, 4, SOON);
+        wait("the session, started by the move", QUICK, || (generation(&client.thread(&thread).0) == 1).then_some(()));
+        slot_drained(&mut node, &id, 6).await;
+        // As a routine at its context ceiling asks it (`rotation::routine_clear`).
+        let raw = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        let pending = json!({ "requested_at": now_ms(), "handoff_note": "Weekly report next.", "by": by, "include_recent": false, "rev": 1_000_000, "floor_rev": 1_000_000 });
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.rotation_pending', json(?2)) WHERE id = ?1", [thread.as_str(), &pending.to_string()]).unwrap(), 1);
+        drop(raw);
+
+        let back = go_on_in(&mut client, &mut node, &id, STAND_IN, "Back to it").await;
+        let home = back.handoff.as_ref().expect("a handoff back");
+        assert_eq!(home.delta.is_some(), resumes, "{by}: {:?}", home.delta);
+        assert_eq!(context(&back).contains("Weekly report next."), !resumes, "{by}: {}", context(&back));
+        begun(&mut node, &id, &back, 7, false).await;
+        let row = wait("the session, started by the move back", QUICK, || {
+            let (row, _) = client.thread(&thread);
+            (generation(&row) == 2).then_some(row)
+        });
+        assert_eq!(row.get("rotation_pending").is_some(), resumes, "{by}: {row}");
+    }
+}
+
 /// The member's message as the harness was given it, written at `seq`.
 fn said(thread: &ThreadId, seq: u64, turn: &StartTurn) -> EntryFrame {
     EntryFrame {

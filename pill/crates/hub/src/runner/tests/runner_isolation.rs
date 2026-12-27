@@ -1511,6 +1511,12 @@ async fn a_turn_placed_on_a_machine_paused_or_switched_off_since_goes_to_another
 /// and that file.
 #[cfg(unix)]
 async fn a_provider_that_refuses(hub: &crate::Hub, owner: &Actor, dir: &std::path::Path) -> (String, std::path::PathBuf) {
+    a_provider_named(hub, owner, &dir.join("plugin"), "Mock Cloud").await
+}
+
+/// [`a_provider_that_refuses`], called `name`, its program in `here`.
+#[cfg(unix)]
+async fn a_provider_named(hub: &crate::Hub, owner: &Actor, here: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     const PROGRAM: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -1523,14 +1529,20 @@ count) echo '{"active":0}' ;;
 *) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
 esac
 "#;
-    let here = dir.join("plugin");
-    std::fs::create_dir_all(&here).unwrap();
+    std::fs::create_dir_all(here).unwrap();
     let program = here.join("pill-sandbox-mock");
     std::fs::write(&program, PROGRAM).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    owner_does(hub, owner, "sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": program, "name": "Mock Cloud", "fields": {}, "capabilities": { "endpoint": true, "resume": true } })).await;
-    let provider = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+    owner_does(hub, owner, "sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": program, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true } })).await;
+    let provider = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|provider| provider.name == name).expect("the provider added").id;
     (format!("sandbox:{provider}"), here.join("refuse"))
+}
+
+/// What the member is told of turns of `thread` that could not start.
+async fn told_not_started(hub: &crate::Hub, thread: &ThreadId) -> Vec<String> {
+    let of = thread.clone();
+    let notices = hub.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap();
+    notices.into_iter().filter(|notice| notice.thread.as_ref() == Some(&of) && notice.text.contains("could not start")).map(|notice| notice.text).collect()
 }
 
 /// `thread`, set to run in `target`'s cloud sandbox, that sandbox up: what
@@ -1584,6 +1596,89 @@ async fn a_turn_moved_off_its_sandbox_as_it_is_placed_runs_where_it_moved() {
     assert_eq!((row.state, row.node.as_ref(), row.turn_in_sandbox), (ThreadState::Running, Some(&desk.node), false));
     let last = row.last_turn.as_ref().expect("the turn refused is over");
     assert_eq!((last.turn.to_string(), last.how, last.reason.as_deref()), (refused, HowEnded::Interrupted, Some(pill_record::MOVED_OFF_SANDBOX)));
+    assert!(told_not_started(&hub, &thread).await.is_empty(), "nothing failed, so nothing is said");
+    stopped(hub, dir).await;
+}
+
+/// A turn placed in one provider's sandbox as its thread is set to run in
+/// another's: refused the same, and placed again by itself in that one, with
+/// what it has there, never said to have failed. One set to `sandbox:auto`,
+/// which allows the first still, goes on there, started once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_set_to_another_providers_sandbox_as_it_is_placed_runs_there() {
+    for moved in [true, false] {
+        let (hub, owner, dir) = hub_that_runs(&format!("moved-sandboxes-{moved}")).await;
+        let (first, _) = a_provider_named(&hub, &owner, &dir.join("first"), "First Cloud").await;
+        let (second, _) = a_provider_named(&hub, &owner, &dir.join("second"), "Second Cloud").await;
+        let thread = resting_thread(&hub, &owner, "Moved").await;
+        let from = in_its_sandbox(&hub, &owner, &thread, &first).await;
+        let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+        say(&hub, &owner, &thread, "go").await;
+        tokio::time::timeout(SOON, reached.notified()).await.expect("its turn is placed");
+        let placed = turn_of(&row_of(&hub, &thread).await);
+        let to = if moved {
+            in_its_sandbox(&hub, &owner, &thread, &second).await
+        } else {
+            owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": "sandbox:auto" })).await;
+            StandIn { node: from.node.clone(), frames: from.frames.clone() }
+        };
+        go.notify_one();
+
+        to.started(&thread, 1).await;
+        to.caught_up(&hub).await;
+        assert_eq!(to.told(&thread), ["start go"], "moved: {moved}");
+        let row = row_of(&hub, &thread).await;
+        let runs_in = if moved { &second } else { &first };
+        assert_eq!((row.state, row.turn_sandbox_provider.map(|provider| format!("sandbox:{provider}")).as_ref()), (ThreadState::Running, Some(runs_in)), "moved: {moved}");
+        assert!(told_not_started(&hub, &thread).await.is_empty(), "moved: {moved}");
+        if moved {
+            assert!(from.told(&thread).is_empty(), "{:?}", from.told(&thread));
+            let last = row.last_turn.as_ref().expect("the turn refused is over");
+            assert_eq!((last.turn.to_string(), last.how, last.reason.as_deref()), (placed, HowEnded::Interrupted, Some(pill_record::MOVED_OFF_SANDBOX)));
+        } else {
+            assert_eq!(row.turn.as_ref().map(ToString::to_string), Some(placed), "the same turn");
+        }
+        stopped(hub, dir).await;
+    }
+}
+
+/// A turn held after a limit and run again with its own message, which left
+/// the queue on the first try, is not placed again quietly where its thread is
+/// moved off the sandbox it was let into for that: it has tries of its own. It
+/// fails, saying why, its message put back, never lost, and that runs where
+/// the thread is now.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_turn_run_again_as_its_thread_is_moved_off_its_sandbox_is_refused() {
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let quick = |config: &mut crate::Config| (config.retry_ms, config.retry_least_ms, config.retry_most_ms) = (300, 200, 600);
+    let (hub, owner, dir) = hub_that_runs_with("moved-off-held", "a-harness", clock, quick).await;
+    let desk = StandIn::connect(&hub, &owner, 1).await;
+    let (target, _) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let thread = resting_thread(&hub, &owner, "Held").await;
+    say(&hub, &owner, &thread, "go").await;
+    let first = desk.started(&thread, 1).await;
+    desk.answers(&hub, &first, None);
+    marks(&hub, &desk, &thread, 1, begun()).await;
+    // Set to run in a sandbox while its first try runs on the machine: its
+    // run again is let into that one, and set back as it is placed there.
+    let boxed = in_its_sandbox(&hub, &owner, &thread, &target).await;
+    let (reached, go) = hub.nodes.outbox().pause_at("dispatch:placed");
+    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted: false };
+    marks(&hub, &desk, &thread, 2, limited).await;
+    tokio::time::timeout(SOON, reached.notified()).await.expect("it is run again, and placed");
+    let again = turn_of(&row_of(&hub, &thread).await);
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    go.notify_one();
+
+    let last = within("the run again is over", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn.to_string() == again) }).await;
+    assert_eq!((last.how, last.reason.as_deref()), (HowEnded::Failed, Some(pill_record::MOVED_OFF_SANDBOX)), "never the quiet retry");
+    within("the member is told", || async { told_not_started(&hub, &thread).await.pop() }).await;
+    desk.started(&thread, 2).await;
+    desk.caught_up(&hub).await;
+    assert_eq!(desk.told(&thread), ["start go", "start go"], "its message, put back, runs there");
+    assert!(boxed.told(&thread).is_empty(), "{:?}", boxed.told(&thread));
     stopped(hub, dir).await;
 }
 

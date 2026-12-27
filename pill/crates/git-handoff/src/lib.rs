@@ -1720,8 +1720,10 @@ impl Git {
         };
         command.args(held.as_ref().map_or(args, |held| &held.args));
         if isolated {
-            command.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+            command.env_clear();
         }
+        // Nor is a helper of git's (`ssh`, `git-lfs`) looked for in `cwd`.
+        command.env("PATH", pill_git_confine::search_path());
         if let Some(home) = cwd.filter(|_| own) {
             command.env("HOME", home).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
         }
@@ -6727,6 +6729,27 @@ mod tests {
             let info = Git::default().export(&ExportRequest { folder: own, branch: Some("main"), commit: None, base: Some(head), max_bytes: 1 << 20, skip_dirty: false, out: &planted.dir.join("bundle") }).unwrap();
             assert_eq!(Git::default().git_ok(own, &["rev-parse", "HEAD"]).unwrap().line(), info.commit);
             assert_ne!(&info.commit, head);
+        });
+    }
+
+    /// Nor is a helper git looks for by its bare name, in the hub's own cache
+    /// too (which has no filter: none of the member's config is read there).
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_planted_in_the_folder_is_never_run() {
+        pill_git_confine::testing::with_planted_helpers(module_path!(), "a_helper_planted_in_the_folder_is_never_run", |planted| {
+            let own = &planted.root;
+            for (how, git) in [("as it is", Git::default()), ("writing", Git::default().within(own)), ("reading", Git::default().reading_within(own))] {
+                for (args, isolated) in [(&["status", "--porcelain"][..], false), (&["diff", "--name-only"], false), (&["add", "z.bin"], false), (&["ls-remote", "ssh://127.0.0.1/x"], false), (&["ls-remote", "ssh://127.0.0.1/x"], true)] {
+                    if how == "reading" && args[0] == "add" {
+                        continue;
+                    }
+                    planted.change();
+                    let ran = git.run(Some(own), &os(args), Input::Null, Output::Capture, &[], isolated).unwrap();
+                    assert_eq!(ran.ok, args[0] != "ls-remote", "{how}, {args:?}: {}", ran.stderr);
+                    assert_eq!(planted.ran(), None, "{how}, {args:?}, isolated: {isolated}");
+                }
+            }
         });
     }
 

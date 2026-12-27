@@ -388,7 +388,29 @@
   "auth": {
     "flow": "device_code",
     "login_args": ["login", "--use-device-code"],
-    "test_args": ["account", "show", "--output", "json"]
+    "test_args": ["account", "show", "--output", "json"],
+    "permissions": {
+      "read_only": [
+        "See VMs, apps, storage, databases and networks",
+        "See users, groups and who has access",
+        "See stored file names, not what is in them",
+        "Read container logs, metrics and usage"
+      ],
+      "standard": [
+        "Create, change, stop and delete VMs, apps and databases",
+        "Read, upload and delete files in storage",
+        "Read and change Key Vault secrets, keys and certificates",
+        "Change and delete users and groups, and manage access",
+        "Delete a resource group with everything in it"
+      ],
+      "admin": [
+        "Create, change, stop and delete VMs, apps and databases",
+        "Read, upload and delete files in storage",
+        "Read and change Key Vault secrets, keys and certificates",
+        "Change and delete users and groups, and manage access",
+        "Delete a resource group with everything in it"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

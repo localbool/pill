@@ -71,7 +71,7 @@ pub mod testing;
 
 pub use folder::Folder;
 use folder::Kind;
-pub use program::{program, resolved};
+pub use program::{absolute_only, command, program, resolved, resolved_in, search_path};
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;
@@ -935,9 +935,7 @@ fn written(key: &str, value: &str) -> Option<String> {
 fn config_command(git: &Path, at: &Path) -> Command {
     let mut command = Command::new(git);
     quiet(&mut command);
-    for (var, _) in scrubbed() {
-        command.env_remove(var);
-    }
+    give(&mut command, &scrubbed());
     command.arg("config").current_dir(at).env("GIT_CEILING_DIRECTORIES", plain(at.parent().unwrap_or(at)));
     command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_PAGER", "cat").env("GIT_TERMINAL_PROMPT", "0");
     command
@@ -1023,9 +1021,7 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Resu
     let list = |git_dir: &Path, common: Option<&Path>| -> Result<Result<Settings, String>, String> {
         let mut command = Command::new(git);
         quiet(&mut command);
-        for (var, _) in scrubbed() {
-            command.env_remove(var);
-        }
+        give(&mut command, &scrubbed());
         command.args(["config", "--includes", "--null", "--list"]).current_dir(outer).env("GIT_DIR", plain(git_dir)).env("GIT_TERMINAL_PROMPT", "0");
         if let Some(common) = common {
             command.env("GIT_COMMON_DIR", plain(common));
@@ -1181,9 +1177,20 @@ pub const AMBIENT_VARS: &[&str] = &[
     "GIT_GRAFT_FILE",
 ];
 
-/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away.
+/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away, and a `PATH` with
+/// no empty or relative entry ([`search_path`]).
 fn scrubbed() -> Vec<(&'static str, Option<OsString>)> {
-    AMBIENT_VARS.iter().chain(REPOSITORY_VARS).map(|var| (*var, None)).collect()
+    AMBIENT_VARS.iter().chain(REPOSITORY_VARS).map(|var| (*var, None)).chain([("PATH", Some(search_path()))]).collect()
+}
+
+/// Sets each of `env` for `command`, or takes it away where it has no value.
+fn give(command: &mut Command, env: &[(&'static str, Option<OsString>)]) {
+    for (var, value) in env {
+        match value {
+            Some(value) => command.env(var, value),
+            None => command.env_remove(var),
+        };
+    }
 }
 
 /// What says which repository git is in, and where its refs are: never the
@@ -1520,12 +1527,7 @@ impl Confined {
     fn listed(&self, top: &Path, args: &[&str], env: &[(OsString, OsString)]) -> Result<Vec<u8>, String> {
         let mut command = Command::new(&self.git);
         quiet(&mut command);
-        for (var, value) in self.env() {
-            match value {
-                Some(value) => command.env(var, value),
-                None => command.env_remove(var),
-            };
-        }
+        give(&mut command, &self.env());
         command.env("GIT_OPTIONAL_LOCKS", "0").envs(env.iter().map(|(var, value)| (var, value)));
         let failed = |e: &dyn std::fmt::Display| format!("the files of {} could not be listed: {e}", top.display());
         let out = ended_within(command.args(args).current_dir(plain(top)), LISTED_WAIT).map_err(|e| failed(&e))?;
@@ -2523,7 +2525,8 @@ struct Keep<'a> {
 /// repository's includes.
 ///
 /// `git` is what the caller then starts, [`program`]: by a bare name it would
-/// be looked for in `dir` as well, where `PATH` has a relative entry.
+/// be looked for in `dir` as well, where `PATH` has a relative entry. (So would
+/// the programs git starts: [`Held::env`] has a `PATH` without one.)
 pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
     hold_with(git, dir, args, &[], None)
 }
@@ -2641,13 +2644,7 @@ impl Held {
 
     /// Gives `command` its arguments and variables.
     pub fn apply(&self, command: &mut Command) {
-        command.args(&self.args);
-        for (var, value) in &self.env {
-            match value {
-                Some(value) => command.env(var, value),
-                None => command.env_remove(var),
-            };
-        }
+        give(command.args(&self.args), &self.env);
     }
 
     /// Once git has ended: what it wrote is put in its place. Its words,

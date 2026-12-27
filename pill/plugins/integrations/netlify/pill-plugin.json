@@ -105,7 +105,27 @@
         "login_terminal": true,
         "login_args": ["login", "--new"],
         "test_args": ["api", "getCurrentUser"],
-        "logout_args": ["logout"]
+        "logout_args": ["logout"],
+        "permissions": {
+          "read_only": [
+            "See your sites and teams",
+            "See each site's deploys, and why one failed"
+          ],
+          "standard": [
+            "Deploy sites, and roll back to an earlier deploy",
+            "Create and delete sites, and change domains and DNS records",
+            "Read, change and delete environment variables",
+            "Read, write and delete stored files, and read and delete form entries",
+            "Manage team members, and change or cancel the account"
+          ],
+          "admin": [
+            "Deploy sites, and roll back to an earlier deploy",
+            "Create and delete sites, and change domains and DNS records",
+            "Read, change and delete environment variables",
+            "Read, write and delete stored files, and read and delete form entries",
+            "Manage team members, and change or cancel the account"
+          ]
+        }
       },
       {
         "id": "api_token",
@@ -121,7 +141,27 @@
             "hint": "Acts as your Netlify user on every team you belong to."
           }
         ],
-        "test_args": ["api", "getCurrentUser"]
+        "test_args": ["api", "getCurrentUser"],
+        "permissions": {
+          "read_only": [
+            "See your sites and teams",
+            "See each site's deploys, and why one failed"
+          ],
+          "standard": [
+            "Deploy sites, and roll back to an earlier deploy",
+            "Create and delete sites, and change domains and DNS records",
+            "Read, change and delete environment variables",
+            "Read, write and delete stored files, and read and delete form entries",
+            "Manage team members, and change or cancel the account"
+          ],
+          "admin": [
+            "Deploy sites, and roll back to an earlier deploy",
+            "Create and delete sites, and change domains and DNS records",
+            "Read, change and delete environment variables",
+            "Read, write and delete stored files, and read and delete form entries",
+            "Manage team members, and change or cancel the account"
+          ]
+        }
       }
     ]
   },

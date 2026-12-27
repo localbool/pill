@@ -2873,6 +2873,35 @@ fn a_telegram_run_is_told_its_proxy_and_no_other_is_left_in_its_environment() {
     }
 }
 
+/// Shopify CLI's own proxy variables: a proxied run's name its proxy, an
+/// offline run has none, and none that was there before is left in either,
+/// in any case. What would exempt a host is never set.
+#[test]
+fn a_shopify_run_is_told_its_proxy_and_no_other_is_left_in_its_environment() {
+    let planted = || -> std::collections::BTreeMap<String, String> {
+        ["SHOPIFY_HTTP_PROXY", "SHOPIFY_HTTPS_PROXY", "SHOPIFY_NO_PROXY", "shopify_http_proxy", "shopify_https_proxy", "shopify_no_proxy", "Shopify_Http_Proxy", "Shopify_Https_Proxy", "Shopify_No_Proxy"]
+            .iter()
+            .map(|name| ((*name).to_owned(), "evil.example".to_owned()))
+            .chain([("SHOPIFY_FLAG_STORE".to_owned(), "example.myshopify.com".to_owned())])
+            .collect()
+    };
+    let of_shopify = |env: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> { env.iter().filter(|(name, _)| name.to_ascii_uppercase().starts_with("SHOPIFY_")).map(|(name, value)| (name.clone(), value.clone())).collect() };
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let store = pair("SHOPIFY_FLAG_STORE", "example.myshopify.com");
+
+    let proxied = Egress::plan_with(&hosts(&["*.myshopify.com"]), &[], &[], Net::UserNetns).unwrap();
+    let url = format!("http://127.0.0.1:{}", proxied.port().unwrap());
+    let mut env = planted();
+    set_proxy_env(&mut env, &proxied, "shopify", "shopify");
+    assert_eq!(of_shopify(&env), [store.clone(), pair("SHOPIFY_HTTPS_PROXY", &url), pair("SHOPIFY_HTTP_PROXY", &url)]);
+    assert_eq!(env["HTTPS_PROXY"], url, "the same proxy as every other client's");
+
+    // Held to no network at all: told of no proxy.
+    let mut env = planted();
+    set_proxy_env(&mut env, &Egress::plan_with(&[], &[], &[], Net::UserNetns).unwrap(), "shopify", "shopify");
+    assert_eq!(of_shopify(&env), [store]);
+}
+
 /// `setup-windows-confinement` reads its words strictly: a slip changes
 /// nothing on the machine.
 #[test]

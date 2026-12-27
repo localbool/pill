@@ -704,6 +704,45 @@ async fn a_link_planted_at_a_temporary_folders_name_keeps_nothing_from_a_probe()
     }
 }
 
+/// The walls are made once, as the node starts: another user's link at the
+/// name of one of those folders then, gone later, leaves Pill's own folder made
+/// there closed to a probe and a reader, and what the link led to never was.
+#[test]
+fn a_link_gone_after_the_node_started_leaves_the_folder_made_there_walled() {
+    if !holds_readers() {
+        return;
+    }
+    let machine = Machine::new();
+    let target = machine.at("home");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    crate::integrations::with_a_link_planted(&target, |_| {
+        let planted = crate::integrations::short_names()[0].clone();
+        assert!(planted.is_symlink() && !crate::integrations::short_parents().contains(&planted));
+        // As a node that starts now makes them.
+        let (walls, runner) = (machine.walls(), machine.runner());
+        assert!(walls.kept.contains(&planted) && !walls.kept.contains(&target), "{:?}", walls.kept);
+        std::fs::remove_file(&planted).unwrap();
+        let tmp = crate::integrations::short_tmp_of(&machine.data(), "agent-browser");
+        assert!(tmp.starts_with(&planted), "{}", tmp.display());
+        let cookies = tmp.join("Cookies");
+        std::fs::write(&cookies, "session=1").unwrap();
+        let look = format!(
+            "cat '{file}' 2>/dev/null && exit 9\nls '{dir}' 2>/dev/null && exit 9\n(echo x > '{dir}/planted') 2>/dev/null && exit 9\nexit 0\n",
+            file = cookies.display(),
+            dir = tmp.display()
+        );
+        let bare = std::process::Command::new("/bin/sh").args(["-c", &look]).output().unwrap();
+        assert_eq!(bare.status.code(), Some(9), "a child not held reads them");
+        runtime.block_on(async {
+            let probed = walls.probe(Path::new("/bin/sh"), &["-c".into(), look.clone()]).unwrap().output().await.unwrap();
+            assert!(probed.status.success(), "{probed:?}");
+            let frame = runner.run(&reader(ReaderCall::Health, &format!("#!/bin/sh\n{look}"))).await;
+            assert_eq!(frame.outcome, ConnectionCheckOutcome::Ok, "{:?}", frame.reason);
+        });
+        assert!(!tmp.join("planted").exists());
+    });
+}
+
 /// A descriptor the node holds without `O_CLOEXEC` reaches neither.
 #[cfg(target_os = "linux")]
 #[tokio::test]

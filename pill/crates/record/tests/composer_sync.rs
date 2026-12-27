@@ -570,6 +570,9 @@ fn a_draft_is_held_to_its_limits() {
     for thread in &threads {
         w.ok(member.clone(), put(draft(thread, "x", 1)));
     }
+    // `invalid`, as every limit on the rows kept: `full` is of what is run
+    // or held at once, and names which (`Capacity`). A screen says the draft
+    // again only once it is typed in (`draftSync.ts`).
     assert!(matches!(w.refused(member.clone(), put(draft(&there, "x", 1))), Rejected::Invalid { .. }));
     w.ok(member.clone(), put(draft(&threads[0], "y", 2)));
     w.ok(member, transfer("new:home", &there, 3));

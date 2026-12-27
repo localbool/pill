@@ -63,6 +63,8 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
+    { id: "synced_snippets", stage: "Redpill" },
+    { id: "synced_drafts", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Stable" },
     { id: "sent_paste_chips", stage: "Redpill" },
     { id: "routines_ux_v2", stage: "Redpill" },

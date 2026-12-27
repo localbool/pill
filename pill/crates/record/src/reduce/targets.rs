@@ -571,12 +571,35 @@ pub(crate) fn own_target_kept(ctx: &Ctx, thread: &Thread, was: &ExecTarget, stil
 }
 
 /// Where a thread runs isolated now, if it does: the Isolated VM it is in
-/// ([`vm_of`]), else where it is set to run.
+/// ([`vm_of`]), else where it is set to run, else the cloud sandbox its turn
+/// is in though it was set to run on a machine since ([`turn_sandbox_target`]).
 pub(crate) fn isolated_target(ctx: &Ctx, thread: &Thread) -> R<Option<ExecTarget>> {
+    Ok(isolated_next(ctx, thread)?.or_else(|| turn_sandbox_target(thread)))
+}
+
+/// Where the later turns of a helper `thread`'s harness starts run isolated,
+/// if they do: as [`isolated_target`], but for a turn in a cloud sandbox whose
+/// thread was set to run on a machine since. What it starts runs beside it
+/// now, held as it is (`containment::kept_with_helped`), and goes to that
+/// machine with it: never pinned to a sandbox its thread is leaving.
+pub(crate) fn isolated_next(ctx: &Ctx, thread: &Thread) -> R<Option<ExecTarget>> {
     match vm_of(ctx, thread)? {
         Some(vm) => Ok(Some(vm)),
         None => Ok(placed_target(ctx, thread)?.filter(isolating)),
     }
+}
+
+/// The cloud sandbox a thread's turn is in, as the hub said it placed it
+/// (`Thread::turn_in_sandbox`, `containment::runs_off_machines`), whatever the
+/// thread was set to run on since, as a target: the provider kept with that
+/// turn, else the one the thread lives in, else, none being known, any the
+/// workspace has. None for a turn that is in none.
+pub(crate) fn turn_sandbox_target(thread: &Thread) -> Option<ExecTarget> {
+    if !thread.turn_in_sandbox && !super::containment::runs_off_machines(thread) {
+        return None;
+    }
+    let provider = thread.turn_sandbox_provider.as_ref().or(thread.sandbox_provider.as_ref());
+    Some(provider.map_or(ExecTarget::SandboxAuto, |provider| ExecTarget::Sandbox { provider: provider.clone() }))
 }
 
 /// The Isolated VM a thread is in, as the target that names it: the one the

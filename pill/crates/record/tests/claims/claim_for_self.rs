@@ -10,6 +10,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 
 fn claim(item: &ItemId, thread: Option<&ThreadId>) -> Command {
     Command::ItemClaim(ItemClaim { item: item.clone(), thread: thread.cloned(), lease: HOUR })
@@ -721,8 +722,10 @@ fn a_helper_claiming_its_parents_item_is_told_to_work_under_its_claim() {
     helper.parent = Some(ThreadParent { thread: writer.clone(), parent_as: ParentAs::Helper });
     let helper = made(&w.ok(World::agent(&writer), Command::ThreadCreate(helper)));
 
+    let (revision, last) = (w.store.revision(), w.store.find::<Thread>(writer.as_str()).unwrap());
     let refused = w.refused(World::agent(&helper), claim(&text, None));
-    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.starts_with(&pill_record::covered_by_parent(&writer))), "{refused:?}");
+    assert_eq!((w.store.revision(), w.store.find::<Thread>(writer.as_str()).unwrap()), (revision, last), "no revision, so no event, and the parent as it was");
     let said = refused.to_string();
     assert!(said.contains(&format!("parent {writer} already holds the live claim")), "{said}");
     assert!(said.contains(&format!("`item_renew` naming `thread: {writer}`")), "{said}");

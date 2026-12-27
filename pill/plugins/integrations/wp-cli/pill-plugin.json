@@ -129,13 +129,45 @@
             "create_url": "https://{site}/wp-admin/profile.php#application-passwords-section",
             "create_note": "On your profile, under Application Passwords. Name it Pill."
           }
-        ]
+        ],
+        "permissions": {
+          "standard": [
+            "Create, change and delete posts, pages, media and comments",
+            "Manage users, their roles and passwords",
+            "Install, update and delete plugins and themes",
+            "Change settings, and rewrite text across the site",
+            "Export, import, change or reset the database"
+          ],
+          "admin": [
+            "Create, change and delete posts, pages, media and comments",
+            "Manage users, their roles and passwords",
+            "Install, update and delete plugins and themes",
+            "Change settings, and rewrite text across the site",
+            "Export, import, change or reset the database"
+          ]
+        }
       },
       {
         "id": "local",
         "name": "Folder or SSH",
         "note": "A WordPress folder on this machine, or one reached over SSH",
-        "flow": "none"
+        "flow": "none",
+        "permissions": {
+          "standard": [
+            "Create, change and delete posts, pages, media and comments",
+            "Manage users, their roles and passwords",
+            "Install, update and delete plugins and themes",
+            "Change settings, and rewrite text across the site",
+            "Export, import, change or reset the database"
+          ],
+          "admin": [
+            "Create, change and delete posts, pages, media and comments",
+            "Manage users, their roles and passwords",
+            "Install, update and delete plugins and themes",
+            "Change settings, and rewrite text across the site",
+            "Export, import, change or reset the database"
+          ]
+        }
       }
     ]
   },

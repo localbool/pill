@@ -196,14 +196,14 @@ export const STUB = (o = {}) => `(() => {
   };
   // \`__wbTick()\`: the line's status and the machines' health told again as the hub tells them, new objects that say the
   // same but for when each machine was last heard. Answers which of the two it had to tell.
-  const last = { worker: null, status: null, health: null };
+  const last = { worker: null, status: null, health: null, rev: 0 };
   globalThis.__wbTick = () => {
     const tell = (data) => last.worker.dispatchEvent(new MessageEvent("message", { data }));
     const again = (x) => JSON.parse(JSON.stringify(x));
     if (last.health) {
       const v = again(last.health);
       for (const p of v.value.places ?? []) if (p.up === true) p.beat_at = Date.now();
-      tell({ op: "values", values: [v] });
+      tell({ op: "values", values: [v], rev: last.rev });
     }
     if (last.status) tell({ op: "status", status: again(last.status) });
     return { health: !!last.health, status: !!last.status };
@@ -235,6 +235,7 @@ export const STUB = (o = {}) => `(() => {
             if (behind) d.status.caughtUp = false;
           }
           if (d?.op === "status") Object.assign(last, { worker: this, status: d.status });
+          if (d?.op === "values" && ev.isTrusted) last.rev = d.rev;
           if (d?.op === "values" && Array.isArray(d.values)) for (const v of d.values) if (healthSubs.has(v.sub) && Array.isArray(v.value?.places)) Object.assign(last, { worker: this, health: v });
           if (HERE && d?.op === "values" && Array.isArray(d.values)) {
             for (const v of d.values) if (workspaceSubs.has(v.sub) && v.value && typeof v.value === "object" && !Array.isArray(v.value)) v.value.local_node = HERE;

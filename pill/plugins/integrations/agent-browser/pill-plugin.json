@@ -107,7 +107,21 @@
         "placeholder": "bu_...",
         "required": false
       }
-    ]
+    ],
+    "permissions": {
+      "standard": [
+        "Open any page, click, type and fill in forms",
+        "Run scripts in the pages it opens",
+        "Read and change cookies and page storage",
+        "Take screenshots, and upload or download files"
+      ],
+      "admin": [
+        "Open any page, click, type and fill in forms",
+        "Run scripts in the pages it opens",
+        "Read and change cookies and page storage",
+        "Take screenshots, and upload or download files"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "stateless_local_tool",

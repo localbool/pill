@@ -108,6 +108,22 @@ pub(crate) fn too_long() -> String {
 /// commands run only in its VM, never on the machine.
 pub const ISOLATED: &str = "Commands for this thread run only in its Isolated VM";
 
+/// [`ISOLATED`], for an idle thread set to run elsewhere since: only the
+/// background work its last turn left in the VM holds it there
+/// ([`only_works_in_vm`]).
+pub const STILL_WORKS_IN_VM: &str = "Background work this thread started is still running in its Isolated VM: until it finishes, or is stopped, commands for the thread run on no machine outside that VM";
+
+/// Whether `thread` is idle, set to run in no Isolated VM any more, and held
+/// in one by the background work of its last turn alone
+/// (`Thread::holds_work`), with nobody else in a VM asking.
+fn only_works_in_vm(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    if !thread.turn_in_vm || !thread.holds_work || thread.state == ThreadState::Running || super::targets::placed_in_vm(ctx, thread)? {
+        return Ok(false);
+    }
+    let its_own = matches!(&ctx.actor, Actor::Thread { thread: by } if by == &thread.id);
+    Ok(its_own || !super::targets::actor_in_isolated_vm(ctx)?)
+}
+
 /// What a job must be, checked before the member is asked of one and again
 /// when it is taken: a command of some words, not too long, with no NUL;
 /// for a thread there, not archived, that runs on its machine; and for a
@@ -180,7 +196,7 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
     let target = super::targets::effective_target(ctx, &thread)?;
     if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || super::targets::actor_in_isolated_vm(ctx)?) {
-        return not_allowed(ISOLATED);
+        return not_allowed(if only_works_in_vm(ctx, &thread)? { STILL_WORKS_IN_VM } else { ISOLATED });
     }
     if let Some(place) = &a.place {
         check_place(ctx, a, &thread, target.as_ref(), place)?;
