@@ -513,7 +513,7 @@ impl HostedSession {
             let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
             let listed = self.ask("tools/list", params, deadline).await?;
             let full = take_page(&mut given, &mut bytes, &listed);
-            cursor = listed.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
+            cursor = crate::remote_mcp::next_cursor(&listed);
             if cursor.is_none() || full {
                 break;
             }
@@ -635,6 +635,8 @@ mod tests {
         takes: Mutex<Option<String>>,
         /// Never answers a call at [`URL`]; [`ELSEWHERE`] does.
         hangs: AtomicBool,
+        /// The `nextCursor` its list of tools ends with.
+        next: Mutex<Value>,
     }
 
     fn answer(status: u16, headers: &[(&str, &str)], body: Value) -> HttpResponse {
@@ -656,7 +658,7 @@ mod tests {
     impl Server {
         fn new(tool: impl Fn(u32) -> HttpResponse + Send + Sync + 'static) -> Arc<Server> {
             let tools = json!([{ "name": "monitor", "annotations": { "readOnlyHint": true } }, { "name": "create_monitor" }]);
-            Arc::new(Server { tools: Mutex::new(tools), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false) })
+            Arc::new(Server { tools: Mutex::new(tools), next: Mutex::default(), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false) })
         }
 
         fn methods(&self) -> Vec<String> {
@@ -688,7 +690,7 @@ mod tests {
             }
             let mut response = match body["method"].as_str().unwrap_or_default() {
                 "initialize" => answer(200, &[("mcp-session-id", "s-1")], json!({ "jsonrpc": "2.0", "id": null, "result": { "protocolVersion": "2025-06-18", "capabilities": {} } })),
-                "tools/list" => ok(json!({ "tools": self.tools.lock().unwrap().clone() })),
+                "tools/list" => ok(json!({ "tools": self.tools.lock().unwrap().clone(), "nextCursor": self.next.lock().unwrap().clone() })),
                 "tools/call" => (self.tool.lock().unwrap())(self.calls.fetch_add(1, Ordering::SeqCst)),
                 _ => return Ok(answer(202, &[], Value::Null)),
             };
@@ -865,6 +867,22 @@ mod tests {
         b.triggers.forget(&RTN.parse().unwrap());
         let key = TriggerKey::of(RTN, spec(RTN).integration.as_ref().unwrap());
         assert_eq!(b.triggers.kept.store().unwrap().kept_epoch(&key).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// A server that ends its list with an empty `nextCursor` is asked for no
+    /// further: the same page again would list the tool twice, and a tool
+    /// listed twice is never called.
+    #[tokio::test]
+    async fn a_list_ended_with_an_empty_cursor_is_read_once() {
+        let server = Server::new(|_| ok(record("up")));
+        *server.next.lock().unwrap() = json!("");
+        let mut b = bench("empty-cursor", &server).await;
+        b.triggers.sync(vec![spec(RTN)]).await;
+        b.report("it runs", running).await;
+        eventually("it polls", || server.count("tools/call") > 2).await;
+        assert_eq!(server.count("tools/list"), 1);
+        b.triggers.sync(Vec::new()).await;
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 

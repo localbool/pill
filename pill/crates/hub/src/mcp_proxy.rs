@@ -973,6 +973,9 @@ pub struct McpHub {
     view_budget: Mutex<(Duration, Duration)>,
     /// One renewal of a hosted server's sign-in at a time, per sign-in.
     refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The renewal under way of each hosted server's sign-in, by the key it is
+    /// kept under ([`McpHub::renewal_of`]).
+    renewals: Mutex<HashMap<String, RenewalUnderWay>>,
     /// One listing of a session's tools by the hub at a time, per session.
     hydrating: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
     /// What each thread may use where it runs, worked out a moment ago
@@ -1048,8 +1051,8 @@ pub(crate) enum Renewal {
     /// None kept, kept for another server, refused, or for another
     /// audience: signed out.
     SignedOut(String),
-    /// The token endpoint did not answer as one (a 5xx, the network, a
-    /// timeout, no JSON): nothing is said of the sign-in.
+    /// The token endpoint did not answer as one (a 5xx, a firewall's `403`,
+    /// the network, a timeout, no JSON): nothing is said of the sign-in.
     Away(String),
 }
 
@@ -1059,21 +1062,32 @@ impl Renewal {
     /// error renewing again will not get past (`signed_in::lasting`:
     /// `invalid_grant`, `invalid_client`, `unauthorized_client`,
     /// `refresh_token_*`; or `invalid_token`), a token for another audience
-    /// or server (its words end `: refused`), or a bare 4xx other than a
-    /// timeout or a rate limit. Anything else is away: a 5xx or 429 with
-    /// its own error (`server_error`, `temporarily_unavailable`,
-    /// `slow_down`, `too_many_requests`, `ratelimited`), no JSON, the
-    /// network, a timeout.
+    /// or server (its words end `: refused`), or a bare `400` or `401`, the
+    /// two a token endpoint refuses with (RFC 6749 5.2). Anything else is
+    /// away: a 5xx or 429 with its own error (`server_error`,
+    /// `temporarily_unavailable`, `slow_down`, `too_many_requests`,
+    /// `ratelimited`), a bare status that says nothing of the sign-in (a
+    /// firewall's `403`, a `404` mid-deploy, a 5xx), no JSON, the network, a
+    /// timeout.
     fn of_refresh(why: &str) -> Renewal {
         let said = why.to_lowercase();
         let code = said.split("refused the ").nth(1).and_then(|rest| rest.split_once(": ")).map(|(_, code)| code.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>());
         let lasting = code.as_deref().is_some_and(|code| crate::signed_in::lasting(code) || code == "invalid_token");
         let elsewhere = said.trim_end().ends_with(": refused") || said.contains("another audience");
-        let client_error = said.split("answered ").skip(1).any(|rest| rest.starts_with('4') && !rest.starts_with("408") && !rest.starts_with("429"));
-        if lasting || elsewhere || client_error {
+        let turned_down = matches!(crate::remote_mcp::PostFailure::of(why), crate::remote_mcp::PostFailure::Status(400 | 401));
+        if lasting || elsewhere || turned_down {
             Renewal::SignedOut(why.to_owned())
         } else {
             Renewal::Away(why.to_owned())
+        }
+    }
+
+    /// What a caller is told, and with which code: to sign in again only
+    /// where that is what mends it.
+    fn refusal(&self) -> Refusal {
+        match self {
+            Renewal::SignedOut(_) => (MCP_ACCESS_DENIED, SIGNED_OUT),
+            Renewal::Away(_) => (MCP_HOST_OFFLINE, REMOTE_AWAY),
         }
     }
 
@@ -1081,6 +1095,40 @@ impl Renewal {
         match self {
             Renewal::SignedOut(why) => RemoteHealth::SignedOut(why),
             Renewal::Away(why) => RemoteHealth::Away(why),
+        }
+    }
+}
+
+/// What a renewal under way comes to, none until it ends.
+type RenewalSaid = tokio::sync::watch::Receiver<Option<Result<RemoteMcpTokens, Renewal>>>;
+
+/// How long a call waits for a renewal made ahead of time, from its start,
+/// while the token it would replace is still good: long enough for a token
+/// endpoint that answers, so calls go under the new token, and far short of
+/// the time that token has left ([`crate::remote_mcp::REFRESH_SKEW_MS`]).
+const RENEW_AHEAD_WAIT: Duration = Duration::from_secs(3);
+
+/// A renewal going on in a task of its own ([`McpHub::renewal_of`]).
+struct RenewalUnderWay {
+    /// The access token it renews: a caller with another one starts its own.
+    access_token: String,
+    since: tokio::time::Instant,
+    said: RenewalSaid,
+}
+
+/// A renewal's place among those under way, given up as it is dropped: never
+/// another's put there since.
+struct RenewalPlace<'a> {
+    hub: &'a McpHub,
+    token_key: &'a str,
+    access_token: &'a str,
+}
+
+impl Drop for RenewalPlace<'_> {
+    fn drop(&mut self) {
+        let mut under_way = self.hub.renewals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if under_way.get(self.token_key).is_some_and(|one| one.access_token == self.access_token) {
+            under_way.remove(self.token_key);
         }
     }
 }
@@ -1156,6 +1204,7 @@ impl McpHub {
             transport: OnceLock::new(),
             view_budget: Mutex::new(VIEW_CALL_BUDGET),
             refreshing: Mutex::default(),
+            renewals: Mutex::default(),
             hydrating: Mutex::default(),
             admit_memo: Mutex::default(),
             generation: AtomicU64::new(0),
@@ -3352,7 +3401,7 @@ impl McpHub {
                 return Err((MCP_BUSY, BUSY));
             }
             let now = Instant::now();
-            // The profile's server moved to another origin since the session
+            // The profile's server moved to another address since the session
             // opened (its own address or region changed): the session is
             // gone, ended under its own plan (its own server, a key kept for
             // that server alone), never carried on to the new address. So it
@@ -3360,7 +3409,7 @@ impl McpHub {
             // approved again): a server may answer them with other tools, or
             // mark them otherwise, than the ones this session holds its
             // calls to.
-            if state.remote.get(&key).is_some_and(|bound| !crate::remote_mcp::same_origin(&bound.plan.url, &plan.url) || bound.plan.headers != plan.headers) {
+            if state.remote.get(&key).is_some_and(|bound| bound.plan.url != plan.url || bound.plan.headers != plan.headers) {
                 let moved = state.remote.remove(&key);
                 drop(state);
                 if let Some(moved) = moved {
@@ -4345,7 +4394,7 @@ impl McpHub {
             let answer = listed.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
             let Some(result) = answer.filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err(ViewMcpError::NotRun) };
             let full = take_page(&mut given, &mut bytes, result);
-            cursor = result.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
+            cursor = crate::remote_mcp::next_cursor(result);
             if cursor.is_none() || full {
                 break;
             }
@@ -4431,7 +4480,7 @@ impl McpHub {
             }
             let Some(result) = listed.get("result").filter(|_| listed.get("error").is_none()) else { return Err(ViewMcpError::NotRun) };
             let full = take_page(&mut given, &mut bytes, result);
-            cursor = result.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
+            cursor = crate::remote_mcp::next_cursor(result);
             if cursor.is_none() || full {
                 break;
             }
@@ -4628,7 +4677,7 @@ impl McpHub {
             };
             let Some(result) = page.get("result").filter(|_| page.get("error").is_none()) else { return Err(Hydrate::Refused((MCP_HOST_OFFLINE, NOT_LISTED))) };
             let full = take_page(&mut given, &mut bytes, result);
-            cursor = result.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
+            cursor = crate::remote_mcp::next_cursor(result);
             if cursor.is_none() || full {
                 break;
             }
@@ -4682,7 +4731,7 @@ impl McpHub {
             let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
             let Some(result) = answer.as_ref().filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err(Hydrate::Refused((MCP_HOST_OFFLINE, NOT_LISTED))) };
             let full = take_page(&mut given, &mut bytes, result);
-            cursor = result.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
+            cursor = crate::remote_mcp::next_cursor(result);
             if cursor.is_none() || full {
                 break;
             }
@@ -4727,9 +4776,11 @@ impl McpHub {
     /// put in its place meanwhile (a renewal, a new sign-in) is read and
     /// used instead. A renewal the key store cannot keep is kept once more
     /// outright, so a rotated refresh token is never lost unsaid. Fails
-    /// closed: none kept, or a renewal refused, is [`SIGNED_OUT`].
+    /// closed: none kept, or a renewal refused, is [`SIGNED_OUT`]; one the
+    /// token endpoint did not answer is [`REMOTE_AWAY`], once the token kept
+    /// has run out ([`Renewal::refusal`]).
     async fn fresh_tokens(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, plan: &RemotePlan, stale: Option<&str>) -> Result<RemoteMcpTokens, Refusal> {
-        self.renew(store, transport, plan, stale).await.map_err(|_| (MCP_ACCESS_DENIED, SIGNED_OUT))
+        self.renew(store, transport, plan, stale).await.map_err(|renewal| renewal.refusal())
     }
 
     /// A hosted server's sign-in kept under `token_key`, current, for a
@@ -4737,12 +4788,15 @@ impl McpHub {
     /// provider's, [`crate::deliverable_providers::hub_credentials`]): the
     /// same renewal as a call's ([`McpHub::fresh_tokens`]), under the same
     /// one-at-a-time lock per sign-in, so a rotated refresh token is never
-    /// lost or renewed twice whoever asks. Signed in for every one of
-    /// `urls`, else signed out. Never a token in its refusal.
+    /// lost or renewed twice whoever asks. Signed in on the origin of every
+    /// one of `urls`, else signed out: they are the hub's own, written in its
+    /// code, and may be another path of a server signed in for
+    /// ([`RemoteMcpTokens::signed_in_on_origin`]). Never a token in its
+    /// refusal.
     pub async fn fresh_sign_in(&self, token_key: &str, urls: &[&str], integration: &str, stale: Option<&str>) -> Result<RemoteMcpTokens, &'static str> {
         let transport = self.transport().ok_or(REMOTE_AWAY)?;
         let store = RemoteMcpTokenStore::new(self.keys.clone());
-        self.renew_at(&store, &transport, token_key, urls, integration, stale).await.map_err(|_| SIGNED_OUT)
+        self.renew_at(&store, &transport, token_key, |tokens| urls.iter().all(|url| tokens.signed_in_on_origin(url)), integration, stale).await.map_err(|renewal| renewal.refusal().1)
     }
 
     /// [`McpHub::fresh_tokens`], saying why one is not had: signed out
@@ -4752,71 +4806,155 @@ impl McpHub {
     /// token endpoint's own words. Read by the hub's health check
     /// ([`McpHub::probe_remote`]), which counts an away one as passing.
     async fn renew(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, plan: &RemotePlan, stale: Option<&str>) -> Result<RemoteMcpTokens, Renewal> {
-        self.renew_at(store, transport, &plan.token_key, &[plan.url.as_str()], &plan.integration, stale).await
+        self.renew_at(store, transport, &plan.token_key, |tokens| tokens.signed_in_for(&plan.url), &plan.integration, stale).await
     }
 
-    async fn renew_at(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, urls: &[&str], integration: &str, stale: Option<&str>) -> Result<RemoteMcpTokens, Renewal> {
-        let now = now_ms();
-        let needs = |tokens: &RemoteMcpTokens| stale.is_some_and(|used| used == tokens.access_token) || tokens.expiring(now);
+    /// [`McpHub::renew`] of the sign-in kept under `token_key`, held to the
+    /// servers it is asked for (`made_for`).
+    ///
+    /// The renewal itself is one task of its own, shared by every caller that
+    /// finds the same token running out or refused ([`McpHub::renewal_of`]),
+    /// and goes on whoever stops waiting. A token that still has time left is
+    /// waited on only briefly ([`RENEW_AHEAD_WAIT`]) and then used as it is: a
+    /// token endpoint that hangs never holds calls up past what the token had.
+    /// One run out, or refused by the server, waits for the renewal's end.
+    async fn renew_at(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, made_for: impl Fn(&RemoteMcpTokens) -> bool + Send + Sync, integration: &str, stale: Option<&str>) -> Result<RemoteMcpTokens, Renewal> {
+        let refused = |tokens: &RemoteMcpTokens| stale.is_some_and(|used| used == tokens.access_token);
         // Every sign-in this gives back is held to the server the profile
-        // names (every one of `urls`): one signed in for another server
+        // names (`made_for`): one signed in for another server
         // (its region or environment changed since, or a sign-in for it put
         // in this one's place meanwhile, before the lock or while it
         // renewed) is signed out, never sent there.
         let here = |tokens: RemoteMcpTokens| {
-            if urls.iter().all(|url| tokens.signed_in_for(url)) {
+            if made_for(&tokens) {
                 Ok(tokens)
             } else {
                 Err(Renewal::SignedOut("it is signed in for another server than the profile names".into()))
             }
         };
-        // What is kept now, read again (a renewal let go for one put in its
-        // place meanwhile), held as above.
-        let kept_now = || store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into())).and_then(|(tokens, _)| here(tokens));
-        let tokens = kept_now()?;
-        if !needs(&tokens) {
+        let (tokens, _) = store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()))?;
+        let tokens = here(tokens)?;
+        if !refused(&tokens) && !tokens.expiring(now_ms()) {
             return Ok(tokens);
         }
+        // How long the token is still good for: none once it ran out, or
+        // where the server itself refused it.
+        let good_for = || tokens.expires_at_ms.filter(|_| !refused(&tokens)).and_then(|at| u64::try_from(at.saturating_sub(now_ms())).ok()).filter(|left| *left > 0).map(Duration::from_millis);
+        let renewed = match self.me.get().and_then(Weak::upgrade) {
+            Some(me) => {
+                let (mut said, since) = me.renewal_of(store, transport, token_key, &tokens, integration);
+                if let Some(left) = good_for() {
+                    let until = (since + RENEW_AHEAD_WAIT).min(tokio::time::Instant::now() + left);
+                    let in_time = tokio::time::timeout_at(until, said.wait_for(Option::is_some)).await.is_ok();
+                    if !in_time && good_for().is_some() {
+                        return Ok(tokens);
+                    }
+                }
+                let ended = said.wait_for(Option::is_some).await.ok().and_then(|said| said.clone());
+                ended.unwrap_or_else(|| Err(Renewal::Away("its renewal ended unsaid".into())))
+            }
+            None => self.renew_kept(store, transport, token_key, &tokens, integration).await,
+        };
+        match renewed {
+            Ok(now) if refused(&now) => Err(Renewal::SignedOut("its token was refused, and nothing renews it".into())),
+            Ok(now) => here(now),
+            // Renewed ahead of time ([`crate::remote_mcp::REFRESH_SKEW_MS`]):
+            // a token endpoint that did not answer takes nothing from a token
+            // still good.
+            Err(Renewal::Away(_)) if good_for().is_some() => Ok(tokens),
+            Err(renewal) => Err(renewal),
+        }
+    }
+
+    /// The renewal under way of `tokens`, kept under `token_key`: the one
+    /// another caller started for that very access token, else one started
+    /// now ([`McpHub::renew_kept`]) in a task of its own, which nothing cuts
+    /// short, so a refresh token the server rotated is always kept. What it
+    /// comes to, once it ends, and when it started.
+    fn renewal_of(self: &Arc<Self>, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, tokens: &RemoteMcpTokens, integration: &str) -> (RenewalSaid, tokio::time::Instant) {
+        let mut under_way = self.renewals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(one) = under_way.get(token_key).filter(|one| one.access_token == tokens.access_token) {
+            return (one.said.clone(), one.since);
+        }
+        let (tell, said) = tokio::sync::watch::channel(None);
+        let since = tokio::time::Instant::now();
+        under_way.insert(token_key.to_owned(), RenewalUnderWay { access_token: tokens.access_token.clone(), since, said: said.clone() });
+        drop(under_way);
+        let (me, store, transport) = (self.clone(), store.clone(), transport.clone());
+        let (token_key, tokens, integration) = (token_key.to_owned(), tokens.clone(), integration.to_owned());
+        tokio::spawn(async move {
+            // Taken off as it ends, however it ends, before it is told: a
+            // caller that comes after reads what is kept, or starts anew.
+            let place = RenewalPlace { hub: &me, token_key: &token_key, access_token: &tokens.access_token };
+            let renewed = me.renew_kept(&store, &transport, &token_key, &tokens, &integration).await;
+            drop(place);
+            let _ = tell.send(Some(renewed));
+        });
+        (said, since)
+    }
+
+    /// `seen`, found running out or refused under `token_key`, renewed and
+    /// kept, one at a time per sign-in. What is signed in there now: another
+    /// one where it was renewed, or signed in anew, meanwhile, which its
+    /// caller holds to its own server ([`McpHub::renew_at`]). A sign-in for
+    /// another server is given back as it is, never renewed.
+    async fn renew_kept(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, seen: &RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
         let lock = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(token_key.to_owned()).or_default().clone();
         let _one = lock.lock().await;
-        // Renewed meanwhile by another call: that one is used.
-        let (tokens, version) = store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()))?;
-        let tokens = here(tokens)?;
-        if !needs(&tokens) {
+        let same_server = |a: &RemoteMcpTokens, b: &RemoteMcpTokens| (&a.resource, &a.bundle_resources) == (&b.resource, &b.bundle_resources);
+        let load = || store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()));
+        let kept_now = || load().map(|(tokens, _)| tokens);
+        let (tokens, version) = load()?;
+        // Renewed, or signed in anew, meanwhile: that one is used.
+        if !same_server(&tokens, seen) || (tokens.access_token != seen.access_token && !tokens.expiring(now_ms())) {
             return Ok(tokens);
         }
-        let Some(refresh) = tokens.refresh_token.clone() else {
-            // Nothing to renew with: a token about to run out is tried as
-            // it is; one refused is signed out.
-            return if stale.is_some() { Err(Renewal::SignedOut("its token was refused, and nothing renews it".into())) } else { Ok(tokens) };
-        };
-        let renewed = crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &tokens.signed_in_scopes).await.map_err(|why| Renewal::of_refresh(&why))?;
-        crate::remote_mcp::verify_token_audience(&renewed.access_token, &tokens.resource, &tokens.issuer, &tokens.token_audiences, tokens.allow_issuer_subdomain_audiences, tokens.allow_named_audiences).map_err(Renewal::SignedOut)?;
-        let kept = tokens.renewed(renewed, now_ms());
-        match store.save_if(token_key, &kept, version, now_ms()) {
+        // Nothing to renew with: a token about to run out is tried as it is.
+        let Some(refresh) = tokens.refresh_token.clone() else { return Ok(tokens) };
+        // `kept` over the very sign-in just renewed (`tokens`), never over a
+        // newer one: what is signed in now, `kept` or the one put in its
+        // place meanwhile.
+        let keep = |kept: RemoteMcpTokens| match store.save_if(token_key, &kept, version, now_ms()) {
             Ok(Some(_)) => Ok(kept),
-            // Put in its place meanwhile (a new sign-in): that one is used,
-            // this renewal let go; one for another server is signed out.
+            // Put in its place meanwhile (a new sign-in): this renewal is
+            // let go.
             Ok(None) => kept_now(),
             Err(err) => {
-                eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({}) could not be kept over the one it renewed: {err}; trying once more", integration);
+                eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept over the one it renewed: {err}; trying once more");
                 // Once more over what is kept now, never over a newer
                 // sign-in that landed meanwhile, nor over one for another
                 // server that carries the same access token.
                 match store.load(token_key) {
-                    Some((now_kept, now_version)) if urls.iter().all(|url| now_kept.signed_in_for(url)) && now_kept.access_token == tokens.access_token => match store.save_if(token_key, &kept, now_version, now_ms()) {
+                    Some((now_kept, now_version)) if same_server(&now_kept, &tokens) && now_kept.access_token == tokens.access_token => match store.save_if(token_key, &kept, now_version, now_ms()) {
                         Ok(Some(_)) => Ok(kept),
                         Ok(None) => kept_now(),
                         Err(again) => {
-                            eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({}) could not be kept: {again}; used for this call alone, its next renewal may need the owner to sign in again", integration);
+                            eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept: {again}; used for this call alone, its next renewal may need the owner to sign in again");
                             Ok(kept)
                         }
                     },
-                    Some((newer, _)) => here(newer),
+                    Some((newer, _)) => Ok(newer),
                     None => Err(Renewal::SignedOut(NOT_SIGNED_IN.into())),
                 }
             }
+        };
+        // No scope is named: the renewal is for what was granted, which may
+        // be less than was asked for (`crate::remote_mcp::refresh_tokens`).
+        // The token it gives is held to this server's audience there.
+        let failed = match crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &[]).await {
+            Ok(renewed) => return keep(tokens.renewed(renewed, now_ms())),
+            Err(failed) => failed,
+        };
+        let renewal = Renewal::of_refresh(&failed.why);
+        if let Some(rotated) = failed.refresh_token.filter(|rotated| *rotated != refresh) {
+            // The token was refused here, yet the server rotated: the refresh
+            // token just used is spent, and sent again could revoke the whole
+            // grant. The new one is kept with the old access token, never
+            // with the one refused.
+            let now_kept = keep(RemoteMcpTokens { refresh_token: Some(rotated), ..tokens.clone() })?;
+            return if now_kept.access_token == tokens.access_token { Err(renewal) } else { Ok(now_kept) };
         }
+        Err(renewal)
     }
 
     /// A hosted server's session ended on the server (`DELETE` with its
@@ -6351,10 +6489,10 @@ pub fn fit_server_name(full: &str, most: usize) -> String {
 /// Whether a hosted server is signed in for a thread: one that takes no
 /// sign-in always; else its profile's sign-in is kept (`holds`) and was
 /// made for that very server (`kept`, [`RemoteMcpTokens::signed_in_for`],
-/// its host and port): a bundle's server the manifest added since the
+/// its host, port and path): a bundle's server the manifest added since the
 /// owner signed in, or a profile whose region or own server's address
 /// (`allow_custom_host`) changed since its key was kept, is signed out
-/// until they sign in again, so a sign-in never goes to another origin.
+/// until they sign in again, so a sign-in never goes to another server.
 pub(crate) fn remote_signed_in(signs_in: bool, holds: bool, kept: Option<&RemoteMcpTokens>, endpoint: &pill_plugin::integration::RemoteMcpEndpoint) -> bool {
     if !signs_in {
         return true;
@@ -8943,17 +9081,18 @@ mod tests {
     }
 
     /// Custom host: one server (no id) is signed in only where its kept
-    /// sign-in or key was made for that origin: a profile whose own
-    /// server's host or port changed since shows signed out, so its key is
-    /// never replayed to the new address.
+    /// sign-in or key was made for that address: a profile whose own
+    /// server's host, port or path changed since shows signed out, so its key
+    /// is never replayed to the new address.
     #[test]
-    fn one_server_is_signed_in_for_its_own_origin_alone() {
+    fn one_server_is_signed_in_for_its_own_address_alone() {
         use pill_plugin::integration::RemoteMcpEndpoint;
         let one = |url: &str| RemoteMcpEndpoint { id: None, name: None, url: url.into(), headers: BTreeMap::new() };
         let key = crate::remote_mcp_key::kept_key("splunk-token", "https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp").unwrap();
         assert!(remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp")));
         assert!(remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com:443/en-US/splunkd/__raw/services/mcp")), ":443 is the same origin");
         assert!(!remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com:8089/services/mcp")), "another port: signed out");
+        assert!(!remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com/other/mcp")), "another path: signed out");
         assert!(!remote_signed_in(true, true, Some(&key), &one("https://evil.example.com/en-US/splunkd/__raw/services/mcp")), "another host: signed out");
         assert!(!remote_signed_in(true, true, None, &one("https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp")), "unreadable: signed out");
         assert!(!remote_signed_in(true, false, Some(&key), &one("https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp")), "nothing kept");
@@ -9917,8 +10056,8 @@ mod tests {
         let within = Duration::from_secs(5);
         // Not signed in at all.
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(_)));
-        // About to run out, and the token endpoint answers 503: away.
-        store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
+        // Run out, and the token endpoint answers 503: away.
+        store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() - 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 503, &[("content-type", "text/plain")], "upstream unavailable".into());
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Away(why) if why.contains("503")));
         // Refused with `invalid_grant`: signed out, in its words.
@@ -10062,8 +10201,181 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A token endpoint that fails for now takes nothing from a sign-in: its
+    /// token is used while it is still good, and after that a call is told
+    /// the server is away, never to sign in again. One the server itself
+    /// refused is never used, however long it had.
+    #[tokio::test]
+    async fn a_token_endpoint_away_never_signs_a_good_token_out() {
+        let (hub, mid, store, plan, dir) = a_hub_mid_renewal("remote-renew-away").await;
+        let transport = hub.transport().unwrap();
+        let (json, text) = ([("content-type", "application/json")], [("content-type", "text/html")]);
+        let fresh = |stale: Option<&'static str>| hub.fresh_tokens(&store, &transport, &plan, stale);
+        let good_for = |ms: i64| {
+            let tokens = RemoteMcpTokens { expires_at_ms: Some(now_ms() + ms), ..signed_in("at-old") };
+            store.save(&plan.token_key, &tokens, now_ms()).unwrap();
+        };
+        let away = Err((MCP_HOST_OFFLINE, REMOTE_AWAY));
+        for (status, body) in [(403, "blocked"), (404, "no route"), (429, ""), (500, ""), (503, r#"{"error":"temporarily_unavailable"}"#)] {
+            let answers = || mid.script.on("POST", TOKENS_AT, status, if body.starts_with('{') { &json } else { &text }, body.into());
+            good_for(30_000);
+            answers();
+            assert_eq!(fresh(None).await.map(|tokens| tokens.access_token), Ok("at-old".to_owned()), "{status}: still good");
+            // Refused by the server itself: not used, and not signed out.
+            answers();
+            assert_eq!(fresh(Some("at-old")).await.map(|_| ()), away, "{status}: refused");
+            good_for(-1);
+            answers();
+            assert_eq!(fresh(None).await.map(|_| ()), away, "{status}: run out");
+            assert_eq!(hub.fresh_sign_in(&plan.token_key, &[REMOTE], "better-stack", None).await.map(|_| ()), Err(REMOTE_AWAY), "{status}: told so too");
+        }
+        good_for(30_000);
+        mid.script.fail_on("POST", TOKENS_AT, "https://auth.example.com/token could not be reached");
+        assert_eq!(fresh(None).await.map(|tokens| tokens.access_token), Ok("at-old".to_owned()), "not reached");
+        // Refused for good: signed out, whatever time the token had left.
+        mid.script.on("POST", TOKENS_AT, 400, &json, r#"{"error":"invalid_grant"}"#.into());
+        assert_eq!(fresh(None).await.map(|_| ()), Err((MCP_ACCESS_DENIED, SIGNED_OUT)));
+        let kept = store.load(&plan.token_key).unwrap().0;
+        assert_eq!((kept.access_token.as_str(), kept.refresh_token.as_deref()), ("at-old", Some("rt-1")), "left as it was");
+        // No refresh asks for a scope: it is for what was granted.
+        let asked: Vec<String> = mid.script.seen().iter().filter(|request| request.url == TOKENS_AT).map(|request| String::from_utf8(request.body.clone()).unwrap()).collect();
+        assert!(!asked.is_empty() && asked.iter().all(|body| body.contains("refresh_token=rt-1") && !body.contains("scope")), "{asked:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A token endpoint that takes each request and says nothing until it is
+    /// let ([`HungTokens::answers`]), then answers as [`Script`] does.
+    struct HungTokens {
+        script: Script,
+        lets: tokio::sync::Semaphore,
+    }
+
+    impl HungTokens {
+        fn asked(&self) -> usize {
+            self.script.seen().len()
+        }
+
+        fn answers(&self, status: u16, body: Value) {
+            self.script.on("POST", TOKENS_AT, status, &[("content-type", "application/json")], body.to_string());
+            self.lets.add_permits(1);
+        }
+    }
+
+    impl crate::remote_mcp::Transport for HungTokens {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            self.script.seen.lock().unwrap().push(request.clone());
+            self.lets.acquire().await.unwrap().forget();
+            let at = self.script.answers.lock().unwrap().pop_front();
+            at.map(|(_, _, response)| response).expect("scripted")
+        }
+    }
+
+    /// A token endpoint that takes the connection and never answers costs a
+    /// sign-in still good one short wait, however many calls ask, and none
+    /// after it: one renewal goes on for them all, never cut short, and what
+    /// it rotates is kept. A token refused, or run out while it is waited on,
+    /// is never handed over: those calls wait for the renewal's end.
+    #[tokio::test]
+    async fn a_token_endpoint_that_never_answers_costs_a_good_token_one_short_wait() {
+        let (hub, _node, _sent, dir) = a_hub("remote-renew-hung").await;
+        let hung = Arc::new(HungTokens { script: Script::default(), lets: tokio::sync::Semaphore::new(0) });
+        hub.set_remote_transport(hung.clone());
+        let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), hub.transport().unwrap());
+        let plan = remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None));
+        let fresh = |stale: Option<&'static str>| hub.fresh_tokens(&store, &transport, &plan, stale);
+        let access = |said: Result<RemoteMcpTokens, Refusal>| said.map(|tokens| tokens.access_token);
+        let good_for = |ms: i64| {
+            let tokens = RemoteMcpTokens { expires_at_ms: Some(now_ms() + ms), ..signed_in("at-old") };
+            store.save(&plan.token_key, &tokens, now_ms()).unwrap();
+        };
+        let old = || Ok("at-old".to_owned());
+
+        good_for(50_000);
+        let started = Instant::now();
+        let (a, b, c) = tokio::join!(fresh(None), fresh(None), fresh(None));
+        assert_eq!((access(a), access(b), access(c)), (old(), old(), old()));
+        let waited = started.elapsed();
+        assert!(waited >= RENEW_AHEAD_WAIT - Duration::from_millis(100) && waited < RENEW_AHEAD_WAIT * 3, "together, one short wait: {waited:?}");
+        let started = Instant::now();
+        assert_eq!(access(fresh(None).await), old());
+        assert!(started.elapsed() < RENEW_AHEAD_WAIT / 2, "none after it: {:?}", started.elapsed());
+        // Refused by the server: joined, never handed the token back.
+        assert!(tokio::time::timeout(Duration::from_millis(300), fresh(Some("at-old"))).await.is_err(), "waits for the renewal");
+        assert_eq!(hung.asked(), 1, "one renewal for them all");
+
+        // Nobody waiting any more: it ends, and what it rotated is kept.
+        hung.answers(200, serde_json::json!({ "access_token": "at-new", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-2" }));
+        for stale in [Some("at-old"), None] {
+            assert_eq!(access(fresh(stale).await), Ok("at-new".to_owned()), "{stale:?}");
+        }
+        let kept = store.load(&plan.token_key).unwrap().0;
+        assert_eq!((kept.access_token.as_str(), kept.refresh_token.as_deref()), ("at-new", Some("rt-2")));
+        assert_eq!(hung.asked(), 1);
+        assert!(hub.renewals.lock().unwrap().is_empty(), "none left under way");
+
+        // Run out as it is waited on: never used, and told away at the end.
+        good_for(800);
+        let mut call = Box::pin(fresh(None));
+        assert!(tokio::time::timeout(Duration::from_millis(1_600), &mut call).await.is_err(), "a token that ran out is not handed over");
+        hung.answers(503, serde_json::json!({}));
+        assert_eq!(access(call.await), Err((MCP_HOST_OFFLINE, REMOTE_AWAY)));
+        assert_eq!(hung.asked(), 2);
+        // Its end is no one's to find later: the next call asks anew.
+        good_for(50_000);
+        hung.answers(200, serde_json::json!({ "access_token": "at-3", "token_type": "Bearer", "expires_in": 3600 }));
+        assert_eq!(access(fresh(None).await), Ok("at-3".to_owned()));
+        assert_eq!(hung.asked(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A renewal whose token is for another audience is refused, yet the
+    /// refresh token it rotated to is kept (the one sent is spent), over the
+    /// very sign-in renewed alone: a new one that lands meanwhile is used and
+    /// left as it is.
+    #[tokio::test]
+    async fn a_refused_renewals_rotated_refresh_token_is_kept_without_its_access_token() {
+        let (hub, mid, store, plan, dir) = a_hub_mid_renewal("remote-renew-rotated").await;
+        let transport = hub.transport().unwrap();
+        let elsewhere = |refresh: Option<&str>| {
+            let claims = crate::oauth::base64url(br#"{"aud":"https://other.example.net/mcp"}"#);
+            let mut body = serde_json::json!({ "access_token": format!("e30.{claims}.c2ln"), "token_type": "Bearer", "expires_in": 3600 });
+            if let Some(refresh) = refresh {
+                body["refresh_token"] = serde_json::json!(refresh);
+            }
+            mid.script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], body.to_string());
+        };
+        let kept = || store.load(&plan.token_key).map(|(tokens, _)| (tokens.access_token, tokens.refresh_token)).unwrap();
+        let old = |refresh: &str| ("at-old".to_owned(), Some(refresh.to_owned()));
+        store.save(&plan.token_key, &running_out("at-old"), now_ms()).unwrap();
+        elsewhere(Some("rt-2"));
+        let said = hub.renew(&store, &transport, &plan, None).await;
+        assert!(matches!(&said, Err(Renewal::SignedOut(why)) if why.contains("another audience")), "{said:?}");
+        assert_eq!(kept(), old("rt-2"));
+        // Not rotated: nothing to keep.
+        elsewhere(None);
+        assert!(hub.renew(&store, &transport, &plan, None).await.is_err());
+        assert_eq!(kept(), old("rt-2"));
+        // A sign-in that lands meanwhile is never written over, and is used.
+        elsewhere(Some("rt-3"));
+        mid.arm({
+            let (store, key) = (store.clone(), plan.token_key.clone());
+            move || {
+                store.save(&key, &signed_in("at-newer"), now_ms()).unwrap();
+            }
+        });
+        assert_eq!(hub.renew(&store, &transport, &plan, None).await.map(|tokens| tokens.access_token), Ok("at-newer".to_owned()));
+        assert_eq!(kept(), ("at-newer".to_owned(), Some("rt-1".to_owned())));
+        // Each renewal sent the refresh token kept before it, never a spent one.
+        store.save(&plan.token_key, &RemoteMcpTokens { refresh_token: Some("rt-2".into()), ..running_out("at-old") }, now_ms()).unwrap();
+        renews_to_at_new(&mid.script);
+        assert_eq!(hub.renew(&store, &transport, &plan, None).await.map(|tokens| tokens.access_token), Ok("at-new".to_owned()));
+        let sent: Vec<String> = mid.script.seen().iter().filter(|request| request.url == TOKENS_AT).map(|request| String::from_utf8(request.body.clone()).unwrap()).collect();
+        assert_eq!(sent.iter().map(|body| ["rt-1", "rt-2"].into_iter().find(|rt| body.contains(&format!("refresh_token={rt}"))).unwrap()).collect::<Vec<_>>(), ["rt-1", "rt-2", "rt-2", "rt-2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Step 4b P2-B: a renewal is signed out only for good (an OAuth error
-    /// renewing will not get past, another audience, a bare 4xx); a 5xx or
+    /// renewing will not get past, another audience, a bare 400 or 401); a 5xx or
     /// 429's own error, a timeout or a rate limit is away.
     #[test]
     fn a_renewal_is_signed_out_only_for_good() {
@@ -10077,6 +10389,12 @@ mod tests {
             format!("{at} answered 503"),
             format!("{at} answered 429"),
             format!("{at} answered 408"),
+            // A firewall's, or a deploy's: no word of the sign-in.
+            format!("{at} answered 403"),
+            format!("{at} answered 404"),
+            format!("{at} answered 502"),
+            format!("{at} refused the refresh token: access_denied (answered 401)"),
+            format!("{at} answered with a redirect (302): pill never follows one"),
             format!("{at} answered with no JSON"),
             "connection reset by peer".to_owned(),
         ] {
@@ -10089,6 +10407,7 @@ mod tests {
             format!("{at} refused the refresh token: unauthorized_client"),
             "the access token is for another audience than https://mcp.example.com/: refused".to_owned(),
             "the access token is for another audience than https://mcp.example.com/ (it names `x answered 503`): refused".to_owned(),
+            "the access token is for another audience than https://mcp.example.com/ (it names `a`, and a value that is not text): refused".to_owned(),
             format!("{at} answered 401"),
             format!("{at} answered 400"),
         ] {

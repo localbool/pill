@@ -71,7 +71,7 @@ const LAPTOP: &str = "nod_01JD0000000000000000000001";
 const DESK: &str = "nod_01JD0000000000000000000002";
 const OLD: &str = "nod_01JD0000000000000000000003";
 const MCP: &str = "https://mcp.betterstack.com";
-const ISSUER: &str = "https://auth.betterstack.example";
+const ISSUER: &str = "https://betterstack.com";
 const PASTE: &str = "http://127.0.0.1:51180/";
 
 /// Taken by each test before it starts a hub, and held to its end. What a hub

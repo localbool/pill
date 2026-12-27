@@ -31,6 +31,11 @@
 //!   itself (`extra_params`); a Read-only grant past what was asked, or
 //!   that Dropbox says nothing of, refused; and, signed in, only the tools
 //!   Dropbox marks read-only called, before and after a renewal.
+//! - ElevenLabs, as shipped: its access tokens name an audience that is a
+//!   name and no address (`elevenlabs-api`), taken at the sign-in and at every
+//!   renewal alike, only from its own issuer; its return names that issuer.
+//! - A server whose sign-in is on a host its manifest does not name is
+//!   refused before that host is asked for anything.
 //! - A sign-in at one company's subdomain (BambooHR) stays on it: metadata
 //!   naming another company's stops it, and after the subdomain is changed
 //!   neither its tokens nor its client secret reach the new address, the
@@ -45,14 +50,14 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use pill_hub::integrations::{remote_mcp_auth, Catalog};
 use pill_hub::mcp_proxy::RemotePlan;
-use pill_hub::remote_mcp::{token_key, HttpRequest, HttpResponse, RemoteMcpTokenStore, Transport};
+use pill_hub::remote_mcp::{token_key, HttpRequest, HttpResponse, RemoteMcpTokenStore, SignInHosts, Transport};
 use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
 use pill_proto::wire::{HubFrame, NodeFrame};
 use pill_proto::{IntegrationProfileRow, NodeId, ProfileAuthState};
 use serde_json::{json, Value};
 
 const MCP: &str = "https://mcp.betterstack.com";
-const ISSUER: &str = "https://auth.betterstack.example";
+const ISSUER: &str = "https://betterstack.com";
 const ORIGIN: &str = "https://hub.tail";
 const CALLBACK: &str = "https://hub.tail/oauth/remote-mcp/callback";
 
@@ -507,17 +512,22 @@ async fn wait_row(hub: &pill_hub::Hub, id: &str, ready: impl Fn(&IntegrationProf
 
 const SENTRY: &str = "https://mcp.sentry.dev/mcp";
 
-/// The scripted vendor at Sentry's own address.
+/// Sentry's own sign-in server: its MCP server's origin.
+const SENTRY_ISSUER: &str = "https://mcp.sentry.dev";
+
+/// The scripted vendor at Sentry's own addresses.
 struct AtSentry(Arc<Vendor>);
 
 impl Transport for AtSentry {
     async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, String> {
-        request.url = request.url.replace(SENTRY, MCP);
+        // The server's address first: it starts with its issuer's.
+        request.url = request.url.replace(SENTRY, MCP).replace(SENTRY_ISSUER, ISSUER);
+        let there = |said: &str| said.replace(MCP, SENTRY).replace(ISSUER, SENTRY_ISSUER);
         let mut answer = self.0.send(request).await?;
         for (_, value) in &mut answer.headers {
-            *value = value.replace(MCP, SENTRY);
+            *value = there(value);
         }
-        answer.body = String::from_utf8(answer.body).unwrap().replace(MCP, SENTRY).into_bytes();
+        answer.body = there(&String::from_utf8(answer.body).unwrap()).into_bytes();
         Ok(answer)
     }
 }
@@ -1379,6 +1389,189 @@ impl Transport for Tenants {
     }
 }
 
+const ELEVEN_MCP: &str = "https://api.elevenlabs.io/v1/mcp";
+const ELEVEN_ISSUER: &str = "https://api.us.elevenlabs.io";
+const ELEVEN_CALLBACK: &str = "http://127.0.0.1:51180/";
+const PILL_DOC: &str = "https://pill.dev/oauth/client.json";
+
+/// ElevenLabs's global server as its live metadata and tokens say
+/// (2026-12-26, its `AUDIT.md`): the server and its issuer on two hosts, no
+/// registration, each return naming its issuer, and JWT access tokens whose
+/// `aud` is `elevenlabs-api`. What it was sent is kept.
+struct ElevenLabs {
+    seen: Mutex<Vec<HttpRequest>>,
+    minted: AtomicU32,
+    /// The `iss` and `aud` of the next tokens.
+    says: Mutex<(String, Value)>,
+    /// The sign-in server its metadata names.
+    issuer: Mutex<String>,
+}
+
+impl Default for ElevenLabs {
+    fn default() -> ElevenLabs {
+        ElevenLabs { seen: Mutex::default(), minted: AtomicU32::new(0), says: Mutex::new((ELEVEN_ISSUER.into(), json!("elevenlabs-api"))), issuer: Mutex::new(ELEVEN_ISSUER.into()) }
+    }
+}
+
+impl ElevenLabs {
+    /// The token requests it was sent, each its form.
+    fn traded(&self) -> Vec<String> {
+        self.seen.lock().unwrap().iter().filter(|r| r.url == format!("{ELEVEN_ISSUER}/v1/oauth/token")).map(|r| String::from_utf8(r.body.clone()).unwrap()).collect()
+    }
+
+    fn answer(&self, request: &HttpRequest) -> HttpResponse {
+        use base64::Engine as _;
+        const READ: &str = "user_read speech_history_read convai_read pronunciation_dictionaries_read ads_read";
+        match (request.method, request.url.as_str()) {
+            ("POST", ELEVEN_MCP) if request.header("authorization").is_none() => {
+                HttpResponse { status: 401, headers: vec![("www-authenticate".into(), "Bearer resource_metadata=\"https://api.elevenlabs.io/.well-known/oauth-protected-resource\"".into())], body: Vec::new() }
+            }
+            ("POST", ELEVEN_MCP) => {
+                let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                match said["method"].as_str() {
+                    Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "elevenlabs" } } }), &[]),
+                    Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "creative_get_guide" }] } }), &[]),
+                    _ => HttpResponse { status: 202, ..HttpResponse::default() },
+                }
+            }
+            ("GET", "https://api.elevenlabs.io/.well-known/oauth-protected-resource") => Vendor::json(200, json!({ "resource": ELEVEN_MCP, "authorization_servers": [*self.issuer.lock().unwrap()], "bearer_methods_supported": ["header"] }), &[]),
+            ("GET", url) if url == format!("{ELEVEN_ISSUER}/.well-known/oauth-authorization-server") => Vendor::json(
+                200,
+                json!({
+                    "issuer": ELEVEN_ISSUER,
+                    "authorization_endpoint": "https://elevenlabs.io/app/oauth/authorize",
+                    "token_endpoint": format!("{ELEVEN_ISSUER}/v1/oauth/token"),
+                    "revocation_endpoint": format!("{ELEVEN_ISSUER}/v1/oauth/revoke"),
+                    "code_challenge_methods_supported": ["S256"],
+                    "grant_types_supported": ["authorization_code", "refresh_token"],
+                    "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "private_key_jwt"],
+                    "client_id_metadata_document_supported": true,
+                    "authorization_response_iss_parameter_supported": true
+                }),
+                &[],
+            ),
+            ("GET", PILL_DOC) => Vendor::json(
+                200,
+                json!({ "client_id": PILL_DOC, "client_name": "Pill", "redirect_uris": [ELEVEN_CALLBACK], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none" }),
+                &[],
+            ),
+            ("POST", url) if url == format!("{ELEVEN_ISSUER}/v1/oauth/token") => {
+                let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
+                let (iss, aud) = self.says.lock().unwrap().clone();
+                let part = |value: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+                let token = format!("{}.{}.c2ln", part(json!({ "alg": "ES256", "typ": "JWT" })), part(json!({ "iss": iss, "aud": aud, "scope": READ, "jti": format!("j-{n}") })));
+                Vendor::json(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 3600, "refresh_token": format!("rt-eleven-{n}"), "scope": READ }), &[])
+            }
+            _ => HttpResponse { status: 404, ..HttpResponse::default() },
+        }
+    }
+}
+
+impl Transport for ElevenLabs {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let answer = self.answer(&request);
+        self.seen.lock().unwrap().push(request);
+        Ok(answer)
+    }
+}
+
+/// `allow_named_audiences` carried whole, from the shipped manifest through
+/// start, finish, what is kept and each renewal: ElevenLabs's tokens name
+/// `elevenlabs-api`, so a sign-in that lost the flag on the way would fail at
+/// Connect or at its first renewal. The name counts from its own issuer
+/// alone, at both; and a refused renewal keeps the refresh token rotated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn elevenlabs_named_audience_is_taken_from_start_to_renewal() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge2-elevenlabs");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(ElevenLabs::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+    let mcp = hub.way.mcp().expect("the hub's MCP servers").clone();
+    mcp.set_remote_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.created("integration.connect", json!({ "integration_id": "elevenlabs" }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": "elevenlabs", "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": { "region": "global" } }));
+    let key = token_key("elevenlabs", Some(&work));
+    let ask = json!({ "integration_id": "elevenlabs", "profile_id": work, "tier": "read_only" });
+    // Begun, and the address the browser came back at with `rest` after its code.
+    let begin = |member: &mut Client, rest: &str| {
+        let started = member.done("integration.remote_mcp_oauth_start", ask.clone())["output"].clone();
+        let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+        assert!(authorize.starts_with("https://elevenlabs.io/app/oauth/authorize?"), "{authorize}");
+        assert_eq!((param(&authorize, "resource").as_str(), param(&authorize, "client_id").as_str()), (ELEVEN_MCP, PILL_DOC), "{authorize}");
+        json!({ "flow_id": started["flow_id"], "returned_url": format!("{ELEVEN_CALLBACK}?code=code-eleven&state={}{rest}", param(&authorize, "state")) })
+    };
+    const NAMED: &str = "&iss=https%3A%2F%2Fapi.us.elevenlabs.io";
+
+    // Metadata naming a sign-in server the manifest does not: never asked.
+    *vendor.issuer.lock().unwrap() = "https://login.evil.example.com".into();
+    let refused = member.cmd("integration.remote_mcp_oauth_start", ask.clone()).unwrap_err().to_string();
+    assert!(refused.contains("on another host than its own") && refused.contains("add `login.evil.example.com` to permissions.network"), "{refused}");
+    assert!(!vendor.seen.lock().unwrap().iter().any(|r| r.url.contains("evil")), "never asked for anything");
+    *vendor.issuer.lock().unwrap() = ELEVEN_ISSUER.into();
+
+    // A return that does not name the issuer, where ElevenLabs always does:
+    // its code never traded.
+    let returned = begin(&mut member, "");
+    let refused = member.cmd("integration.remote_mcp_oauth_finish", returned).unwrap_err().to_string();
+    assert!(refused.contains("has no iss"), "{refused}");
+    assert!(vendor.traded().is_empty(), "the code was traded");
+
+    // Another issuer's token of that name, or another name: never kept.
+    for (iss, aud) in [("https://api.eu.residency.elevenlabs.io", "elevenlabs-api"), (ELEVEN_ISSUER, "elevenlabs-admin")] {
+        *vendor.says.lock().unwrap() = (iss.into(), json!(aud));
+        let returned = begin(&mut member, NAMED);
+        let refused = member.cmd("integration.remote_mcp_oauth_finish", returned).unwrap_err().to_string();
+        assert!(refused.contains("another audience") && refused.contains(aud), "{iss} {aud}: {refused}");
+        assert_eq!(kept(&hub, &key), None);
+    }
+
+    // ElevenLabs's own: signed in, the flag kept with it.
+    *vendor.says.lock().unwrap() = (ELEVEN_ISSUER.into(), json!("elevenlabs-api"));
+    let returned = begin(&mut member, NAMED);
+    let done = member.done("integration.remote_mcp_oauth_finish", returned)["output"].clone();
+    assert_eq!((done["state"].as_str(), done["tool_count"].as_u64()), (Some("done"), Some(1)), "{done}");
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let first = store.load(&key).unwrap().0;
+    assert!(first.allow_named_audiences && first.token_audiences == ["elevenlabs-api"], "{first:?}");
+
+    // Renewed twice over, each from what the one before kept.
+    let run_out = || {
+        let (mut tokens, _) = store.load(&key).unwrap();
+        tokens.expires_at_ms = Some(now_ms() - 1);
+        store.save(&key, &tokens, now_ms()).unwrap();
+    };
+    let mut before = first.access_token;
+    for _ in 0..2 {
+        run_out();
+        let renewed = mcp.fresh_sign_in(&key, &[ELEVEN_MCP], "elevenlabs", None).await.expect("renewed").access_token;
+        assert!(renewed != before && kept(&hub, &key).as_deref() == Some(renewed.as_str()), "kept renewed");
+        before = renewed;
+    }
+    let renewals: Vec<String> = vendor.traded().into_iter().filter(|form| form.contains("grant_type=refresh_token")).collect();
+    assert_eq!(renewals.len(), 2);
+    assert!(renewals.iter().all(|form| !form.contains("scope=") && form.contains("resource=https%3A%2F%2Fapi.elevenlabs.io%2Fv1%2Fmcp")), "{renewals:?}");
+
+    // Another issuer's at a renewal: refused, never kept; the refresh token
+    // rotated with it is, so the next one renews with no one signing in.
+    *vendor.says.lock().unwrap() = ("https://api.eu.residency.elevenlabs.io".into(), json!("elevenlabs-api"));
+    run_out();
+    assert_eq!(mcp.fresh_sign_in(&key, &[ELEVEN_MCP], "elevenlabs", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
+    let now = store.load(&key).unwrap().0;
+    let last = format!("rt-eleven-{}", vendor.minted.load(Ordering::SeqCst));
+    assert_eq!((now.access_token.as_str(), now.refresh_token.as_deref()), (before.as_str(), Some(last.as_str())));
+    *vendor.says.lock().unwrap() = (ELEVEN_ISSUER.into(), json!("elevenlabs-api"));
+    assert!(mcp.fresh_sign_in(&key, &[ELEVEN_MCP], "elevenlabs", None).await.is_ok());
+    assert!(vendor.traded().last().unwrap().contains(&format!("refresh_token={last}")));
+}
+
 /// One company's subdomain is one sign-in, end to end through the hub's own
 /// commands with BambooHR's shipped manifest: metadata naming another
 /// company's address stops the sign-in before that address is asked for
@@ -1557,12 +1750,12 @@ async fn a_companys_sign_in_may_use_a_host_the_manifest_writes_out_whole() {
     ] {
         let vendor = Tenants::default();
         *vendor.bent.lock().unwrap() = Some((bent, url.to_owned()));
-        let found = pill_hub::remote_mcp::discover(&vendor, ACME, Some(&named)).await;
+        let found = pill_hub::remote_mcp::discover(&vendor, ACME, SignInHosts::Tenant(&named)).await;
         assert_eq!(found.is_ok(), taken, "{bent} {url}: {found:?}");
         assert!(vendor.sent_to("evil.bamboohr.com").is_empty(), "{bent} {url}");
         // Named by no one, the same host is refused.
         if taken {
-            assert!(pill_hub::remote_mcp::discover(&vendor, ACME, Some(&[])).await.unwrap_err().contains("another host than its own"), "{bent} {url}");
+            assert!(pill_hub::remote_mcp::discover(&vendor, ACME, SignInHosts::Tenant(&[])).await.unwrap_err().contains("another host than its own"), "{bent} {url}");
         }
     }
 }

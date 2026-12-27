@@ -25,7 +25,11 @@ MCP entries.
 - **Data leaves the workspace.** Every call is sent to Better Stack's
   servers. `agent_hints.safety_notes` say so, and the tier badge marks it
   closed source.
-- **Network.** `mcp.betterstack.com` only.
+- **Network.** `mcp.betterstack.com`, and `betterstack.com` for the sign-in
+  alone: the server's metadata names `https://betterstack.com` as its
+  authorization server, with its `/oauth/authorize`, `/oauth/token` and
+  `/oauth/register` there (read live 2026-12-26, no account). The hub
+  refuses a sign-in on any host not listed.
 - **No program.** A remote MCP runs nothing on a node. Its triggers are the
   hub's own calls of two read tools (below).
 - **Write actions.** Acknowledging, resolving or escalating incidents and

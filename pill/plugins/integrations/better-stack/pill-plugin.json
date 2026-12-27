@@ -3,7 +3,7 @@
   "id": "dev.pill.better-stack",
   "name": "Better Stack",
   "aliases": ["Better Stack on-call", "Better Uptime", "Logtail"],
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -192,6 +192,6 @@
     ]
   },
   "permissions": {
-    "network": ["mcp.betterstack.com"]
+    "network": ["mcp.betterstack.com", "betterstack.com"]
   }
 }

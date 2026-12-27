@@ -2057,40 +2057,58 @@ its tools are held to these rules, whatever the server says:
   authorization server's RFC 8414 metadata must name the issuer asked for
   exactly, offer PKCE `S256`, and keep every endpoint on a public
   `https://` host with no fragment. Any mismatch stops the sign-in.
-  Where the address is one company's subdomain, the authorization server
-  and each endpoint must be on that same address, or on a host
-  `permissions.network` writes out whole: another company's subdomain is
-  refused, though the `*.` covers it.
+- **Where it signs in.** The authorization server, and its authorization,
+  token and registration endpoints, must be on the server's own origin or
+  on a host `permissions.network` names, at the standard port. Any other is
+  refused, an authorization server before it is asked anything, and the
+  error names the host to add, so list every host your server's sign-in
+  uses. A sign-in kept already goes on renewing where it was made. Where
+  the address is one company's subdomain, only a host written out whole
+  counts: another company's subdomain is refused, though the `*.` covers
+  it.
+- **Coming back.** The address the browser returns to must carry this
+  sign-in's `state`. Its `iss` (RFC 9207), where it has one, must be the
+  authorization server; one with none is refused where the server's metadata
+  says it always sends it (`authorization_response_iss_parameter_supported`).
 - **Where it connects.** Each host is resolved once, every address it
   gives must be public (never private, loopback, link-local, tailnet or
   cloud metadata), and the connection is made to those addresses alone,
   so a name that answers differently later (DNS rebinding) never reaches
   inside. HTTPS only.
-- **Whose sign-in.** A sign-in is kept for the host and port it was made
-  at. A profile whose region or subdomain changes is signed out at once,
+- **Whose sign-in.** A sign-in is kept for the address it was made at: its
+  host, port and path (`/tenant-a/mcp` and `/tenant-b/mcp` never share one),
+  or its whole origin where that is the `resource` the server declares. A new
+  version of the plugin that moves the server to another path asks for a new
+  sign-in. A profile whose region or subdomain changes is signed out at once,
   until its owner signs in again: its tokens are never sent, or renewed,
   for the new address, and a sign-in under way for the old one is refused.
   A kept client secret goes only to the issuer it was kept for: where the
   new address signs in at another issuer (BambooHR's, one per subdomain)
   it is asked for again; where both share one, it is used again for the
   same client.
-- **Tokens.** Every authorization, code exchange and refresh names the
-  server as its RFC 8707 `resource`. A JWT access token that names an
-  audience must name this server, or one of `token_audiences` on the
-  issuer's own origin (a built-in's may be on a subdomain of the issuer's
-  host, or be a name that is no address, in a token whose `iss` is that
-  issuer). What was granted is the token answer's `scope`
-  together with a JWT access token's `scope` and `scp` claims (`scp` is
-  how Microsoft Entra ID and Okta say it; each a space-separated string or
-  a list of strings), which are read whether or not the answer says
-  `scope`, so neither the answer nor one claim can ever hide a wider grant.
-  An answer `scope` that is not a string, or a claim that is `null` or
-  can't be read, never verifies a Read-only grant; an answer `scope` of
-  `null` says nothing. Where nothing says what was granted, the scopes
-  asked for count (RFC 6749 5.1), unless `require_granted_scope` is set.
-  A refresh's answer is read the same way, and a Read-only grant held by
-  scopes holds only while the latest token's grant does. No redirect is
-  followed, and answers are read to a size limit.
+- **Tokens.** Every authorization, code exchange and refresh names the server
+  as its RFC 8707 `resource`, just as the server's metadata writes it. A JWT
+  access token that names an audience (an `aud` that is not empty) must name
+  this server, or one of `token_audiences` on the issuer's own origin (a
+  built-in's may be on a subdomain of the issuer's host, or be a name that is
+  no address, in a token whose `iss` is that issuer). What was granted is the
+  token answer's `scope` together with a JWT access token's `scope` and `scp`
+  claims (`scp` is how Microsoft Entra ID and Okta say it; each a
+  space-separated string or a list of strings), which are read whether or not
+  the answer says `scope`, so neither the answer nor one claim can ever hide a
+  wider grant. An answer `scope` that is not a string, or a claim that can't be
+  read, never verifies a Read-only grant; an answer `scope` of `null` says
+  nothing. A claim that names nothing (`null`, blank or an empty list) is
+  passed over where the answer says what was granted, and otherwise verifies
+  nothing. Where nothing says what was granted, the scopes asked for count (RFC
+  6749 5.1), unless `require_granted_scope` is set. A refresh asks for no
+  scopes, so it renews what was granted even where that is less than was asked
+  for. Its answer is read the same way; where it says nothing of the grant, the
+  one before it stands (RFC 6749 6). A Read-only grant held by scopes holds
+  only while the latest grant said does. A token endpoint that fails
+  for now (a 403, 404 or 5xx, or no answer) signs nobody out, and a token still
+  good is used meanwhile. No redirect is followed, and answers are read to a
+  size limit.
 - **Tools.** A tool whose `_meta.ui.visibility` is given and does not
   list `"model"`, or whose `_meta["openai/visibility"]` is given and is not
   `"public"` (an MCP App's own button), is hidden from agents and refused

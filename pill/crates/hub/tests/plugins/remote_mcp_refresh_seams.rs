@@ -32,7 +32,8 @@
 //!    (code and refresh) or the MCP server is never followed, and the
 //!    sign-in kept stays as it was.
 //! 6. A refreshed token for another audience is refused and never kept or
-//!    sent; a refresh that widens a Read-only (`oauth_scopes`) grant leaves
+//!    sent, while the refresh token rotated with it is kept, so the next
+//!    renewal never presents a spent one; a refresh that widens a Read-only (`oauth_scopes`) grant leaves
 //!    the server's tools uncallable at Read-only.
 //!
 //! 7. A sign-in for *another* server landing under the same key while a
@@ -52,8 +53,8 @@ use futures_util::future::join_all;
 use pill_hub::integrations::RemoteMcpAuth;
 use pill_hub::keys::Keys;
 use pill_hub::mcp_proxy::{McpHub, RemotePlan};
-use pill_hub::remote_mcp::{self, token_key, HttpRequest, HttpResponse, KeptGrant, McpAuth, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
-use pill_plugin::integration::{ReadOnlyEnforcement, TokenEndpointAuthMethod};
+use pill_hub::remote_mcp::{self, token_key, HttpRequest, HttpResponse, KeptGrant, McpAuth, RemoteMcpTokenStore, RemoteMcpTokens, SignInHosts, Transport};
+use pill_plugin::integration::{IntegrationPermissions, ReadOnlyEnforcement, TokenEndpointAuthMethod};
 use pill_proto::{CapabilityTier, ThreadId};
 use serde_json::{json, Value};
 
@@ -560,6 +561,46 @@ async fn concurrent_callers_share_one_rotating_refresh() {
     }
 }
 
+/// 1b. A token endpoint that takes seconds to answer, on a sign-in still good
+///     for most of a minute: calls wait on it only briefly and go under the
+///     token they had, one refresh goes on for them all, and the calls after
+///     it go under the rotated token. No refresh token is presented twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_token_endpoint_never_holds_up_a_good_token() {
+    let rig = Rig::new("slow-endpoint").await;
+    let trial = |seed: u64| {
+        let rig = &rig;
+        async move {
+            let n = seed as u32;
+            let callers = 1 + seed as usize % 4;
+            let plan = standard(n);
+            let mut first = begin(rig, n, &plan, 7_000, true);
+            first.expires_at_ms = Some(now_ms() + 50_000);
+            rig.store().save(&plan.token_key, &first, now_ms()).unwrap();
+            let what = format!("seed {seed}: {callers} callers");
+            let started = std::time::Instant::now();
+            let results = join_all((0..callers).map(|c| call(&rig.hub, c, &plan))).await;
+            assert!(started.elapsed() < Duration::from_secs(6), "{what}: held up for {:?}", started.elapsed());
+            assert!(results.iter().all(Result::is_ok), "{what}: {results:?}");
+            assert!(rig.vendor.call_bearers(n).iter().all(|b| b.as_deref() == Some(first.access_token.as_str())), "{what}: under the token still good");
+            // It went on with no one waiting, and what it rotated is kept.
+            for _ in 0..200 {
+                if kept(rig, &plan).is_some_and(|now| now.access_token != first.access_token) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let now = kept(rig, &plan).expect("still signed in");
+            assert!(call(&rig.hub, 9, &plan).await.is_ok(), "{what}");
+            assert_eq!(rig.vendor.call_bearers(n).last().cloned().flatten(), Some(now.access_token.clone()), "{what}: the calls after go under the rotated token");
+            assert!(rig.vendor.with(n, |t| t.refresh.contains_key(now.refresh_token.as_deref().unwrap())), "{what}: its live refresh token is kept");
+            assert_eq!(rig.vendor.with(n, |t| (t.refreshes, t.reused, t.revoked.len())), (1, 0, 0), "{what}");
+            assert_eq!(rig.vendor.leaks(n), Vec::<String>::new(), "{what}");
+        }
+    };
+    join_all((1..=8).map(trial)).await;
+}
+
 /// 2. A new sign-in to the same server landing mid-refresh (with or
 ///    without a disconnect first) is used and kept: the refresh's own
 ///    rotation never writes over it (`save_if`).
@@ -735,9 +776,13 @@ async fn redirects_are_never_followed() {
         let code = REDIRECTS[rng.below(REDIRECTS.len() as u64) as usize];
         let at_token = rng.below(2) == 0;
         let plan = standard(n);
-        // Running out where the token endpoint redirects, so the hub's call
-        // renews first; good otherwise, so it reaches the server.
-        let first = begin(&rig, n, &plan, 0, at_token);
+        // Run out where the token endpoint redirects, so the hub's call must
+        // renew first; good otherwise, so it reaches the server.
+        let mut first = begin(&rig, n, &plan, 0, at_token);
+        if at_token {
+            first.expires_at_ms = Some(now_ms() - 1);
+            rig.store().save(&plan.token_key, &first, now_ms()).unwrap();
+        }
         let redirect = if at_token { Redirect::Token(code) } else { Redirect::Mcp(code) };
         rig.vendor.with(n, |t| t.redirect = Some(redirect));
         let what = format!("seed {seed}: {redirect:?}");
@@ -748,10 +793,10 @@ async fn redirects_are_never_followed() {
 
         if at_token {
             let client = first.client();
-            refused(remote_mcp::refresh_tokens(&*transport, &client, first.refresh_token.as_deref().unwrap(), &plan.url, &[]).await.map(|_| ()), "refresh_tokens");
+            refused(remote_mcp::refresh_tokens(&*transport, &client, first.refresh_token.as_deref().unwrap(), &plan.url, &[]).await.map(|_| ()).map_err(|refused| refused.why), "refresh_tokens");
             refused(remote_mcp::exchange_code(&*transport, &client, "code-1", "verifier-0123456789", "http://127.0.0.1:7777/callback", &plan.url).await.map(|_| ()), "exchange_code");
         } else {
-            refused(remote_mcp::discover(&*transport, &plan.url, None).await.map(|_| ()), "discover");
+            refused(remote_mcp::discover(&*transport, &plan.url, SignInHosts::Network(&IntegrationPermissions::default())).await.map(|_| ()), "discover");
             let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
             refused(remote_mcp::mcp_post(&*transport, &plan.url, Some(McpAuth::bearer(&first.access_token)), &plan.headers, None, None, &message, 1 << 20).await.map(|_| ()), "mcp_post");
         }
@@ -766,7 +811,10 @@ async fn redirects_are_never_followed() {
 }
 
 /// 6a. A refresh answered with a token for another audience is refused:
-///     never kept, never sent to the server.
+///     never kept, never sent to the server. The refresh token rotated with
+///     it is kept, so however many callers follow, none presents a spent one
+///     (which would revoke the family), and once the provider mints for this
+///     server again the sign-in works with no one signing in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refreshed_token_for_another_audience_is_never_kept_or_sent() {
     let rig = Rig::new("audience").await;
@@ -783,9 +831,16 @@ async fn a_refreshed_token_for_another_audience_is_never_kept_or_sent() {
             assert!(result.is_err(), "{what}: refused: {result:?}");
         }
         let now = kept(&rig, &plan).expect("kept");
-        assert_eq!((now.access_token.as_str(), now.refresh_token.as_deref()), (first.access_token.as_str(), first.refresh_token.as_deref()), "{what}: never kept");
+        assert_eq!(now.access_token, first.access_token, "{what}: never kept");
+        assert_ne!(now.refresh_token, first.refresh_token, "{what}: the spent refresh token is let go");
+        assert!(rig.vendor.with(n, |t| t.refresh.contains_key(now.refresh_token.as_deref().unwrap())), "{what}: the live one is kept");
         assert!(rig.vendor.with(n, |t| t.seen.is_empty()), "{what}: the server was never shown it");
-        assert_eq!(rig.vendor.with(n, |t| t.calls), 0);
+        assert_eq!(rig.vendor.with(n, |t| (t.calls, t.reused, t.revoked.len())), (0, 0, 0), "{what}: no spent refresh token was presented");
+        rig.vendor.with(n, |t| t.audience = false);
+        let mended = call(&rig.hub, 0, &plan).await;
+        assert!(mended.is_ok(), "{what}: {mended:?}");
+        assert_eq!(rig.vendor.with(n, |t| (t.calls, t.reused, t.revoked.len())), (1, 0, 0), "{what}");
+        assert_eq!(rig.vendor.leaks(n), Vec::<String>::new(), "{what}");
     }
     // The audience check itself, as the refresh holds it.
     let aud = jwt("https://evil-t1.example.com/", 1);
