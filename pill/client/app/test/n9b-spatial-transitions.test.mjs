@@ -395,11 +395,33 @@ test("swipe back: marked committed right before its Back (cleared if it went now
 test("App and main: the phone's observer on the frame; the transitions' styles before no-focus-outline", () => {
   const app = source("App.tsx");
   // Told of every move: what comes up where nothing slides (Wave N9d-2), then the phone's slide.
-  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to, _behind, carried\) => \{\s*arriving\.move\(dir, from, to, carried\);\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*left: from\.screen\.kind === "thread" \? from\.screen\.id : null,\s*\}\);\s*\}\),\s*\);/);
+  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to, _behind, carried\) => \{\s*arriving\.move\(dir, from, to, carried\);\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*\/\/[^\n]*\s*left: [^\n]+,\s*\}\);\s*\}\),\s*\);/);
   assert.match(app, /onSettled\(\(\) => startPressTint\(\)\);/);
   assert.match(app, /data-screen=\{hashOf\(\{ project: shownProject\(\), screen: shown\(\) \}\)\}/, "RC2: the frame says which screen it draws");
   const m = source("main.tsx");
   assert.ok(m.indexOf('import "./design/transitions.css";') > 0 && m.indexOf('import "./design/transitions.css";') < m.indexOf('import "./design/no-focus-outline.css";'));
+});
+
+test("App: the row a Back lights is the thread's or the outcome's it left; never this list's Other for another project's, as each has that one id (Review 1 Minor 1, #79685)", () => {
+  const OTHER_OUTCOME = /export const OTHER_OUTCOME = "([^"]+)";/.exec(source("route.ts"))?.[1];
+  assert.ok(OTHER_OUTCOME);
+  assert.match(source("route.ts"), /export function isOtherOutcome\([^)]*\): boolean \{\s*return id === OTHER_OUTCOME;\s*\}/);
+  const isOtherOutcome = (id) => id === OTHER_OUTCOME;
+  // The app's own expression, as written: this page has no app to ask.
+  const said = /^\s*left: (from\.screen\.kind [^\n]+),$/m.exec(source("App.tsx"))?.[1];
+  assert.ok(said, "App.tsx says what it left on one line");
+  const left = new Function("from", "to", "isOtherOutcome", `return ${said};`);
+  const at = (project, kind, id) => ({ project, screen: { kind, ...(id ? { id } : {}) } });
+  const list = (project) => at(project, "none");
+  const to = (from, project) => left(from, list(project), isOtherOutcome);
+  assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), "prj_a"), OTHER_OUTCOME, "its own project's Other");
+  assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), "prj_b"), null, "another project's Other");
+  assert.equal(to(at("prj_a", "outcome", OTHER_OUTCOME), null), null, "nor on Home");
+  for (const project of ["prj_a", "prj_b"]) {
+    assert.equal(to(at("prj_a", "outcome", "out_1"), project), "out_1", "an outcome's id is its own");
+    assert.equal(to(at("prj_a", "thread", "thr_1"), project), "thr_1");
+    assert.equal(to(at("prj_a", "wiki"), project), null, "no row of its own");
+  }
 });
 
 test("Inbox: the guard's measure reads true layout first (moves stopped), calls moved(), then the reflow commits in the same frame", () => {
@@ -1206,7 +1228,7 @@ test("Minor 1: a push to a screen with a dock, from one with none: the dock come
   }
 });
 
-test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone) gets on it, on the pane's own clock once that runs, and never before it is drawn", async () => {
+test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone) gets on it, on its sheet's own clock once that runs, never before it is drawn, and is seen a frame after", async () => {
   /** A push from a thread to a wiki page, sliding, its dock not up yet. */
   const sliding = async (f) => {
     f.played.length = 0;
@@ -1216,31 +1238,33 @@ test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone)
     T.playPhoneTransition("push", f.app);
     queueMicrotask(() => f.draw("#/wiki", [f.node("wiki")]));
     await turn();
-    const pane = f.played.find((a) => a.el === "wiki");
-    assert.ok(pane, "the pane slides");
+    assert.ok(f.played.some((a) => a.el === "wiki"), "the pane slides");
     assert.equal(f.app.dataset.txDock, "wait");
-    return pane;
+    return f.played.find((a) => a.el === "u-tx-plate");
   };
   const f = phoneFrame();
   try {
     const dock = f.node("dock");
     const on = () => f.played.filter((a) => a.el === "dock");
-    const pane = await sliding(f);
-    // Up, but the pane's clock is not running yet (a null start copied would leave the dock off the screen for good).
+    const sheet = await sliding(f);
+    // Up, but the sheet's clock is not running yet (a null start copied would leave the dock off the screen for good).
     f.app.docks = [dock];
     f.frame(8);
-    assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before the pane's clock runs");
+    assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before the sheet's clock runs");
     // Running, but the dock is not drawn (WebKit holds a move begun then where it first shows).
-    pane.startTime = 1016;
+    sheet.startTime = 1016;
     dock.drawn = false;
     f.frame(8);
     f.frame(100);
     assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before it is drawn");
     dock.drawn = true;
     f.frame(8);
-    assert.equal(f.app.dataset.txDock, "in");
     assert.deepEqual(movesOf(f, "dock"), [IN]);
-    assert.deepEqual([on()[0].startTime, on()[0].opts], [1016, pane.opts], "where the pane is by then: its clock, its time, its curve");
+    assert.deepEqual([on()[0].startTime, on()[0].opts], [1016, sheet.opts], "where the sheet is by then: its clock, its time, its curve");
+    // WebKit shows a move begun part way only from the page's next update: seen before that, the dock would stand still.
+    assert.equal(f.app.dataset.txDock, "wait", "its move is handed over before it is seen");
+    f.frame(8);
+    assert.equal(f.app.dataset.txDock, "in");
     assert.equal(f.queued(), 0, "looked for no more");
     f.frame(8);
     assert.equal(on().length, 1, "once");
@@ -1264,6 +1288,84 @@ test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone)
     assert.deepEqual([on().length, f.queued(), f.app.dataset.txDock], [0, 0, undefined]);
   } finally {
     f.done();
+  }
+});
+
+test("a pane swapped for another part way in (its screen's code came late) slides on from where its sheet is, seen a frame after; not one swapped once it is home, nor after a cancel", async () => {
+  const f = phoneFrame();
+  const was = globalThis.MutationObserver;
+  const heard = [];
+  globalThis.MutationObserver = class {
+    constructor(tell) { this.tell = tell; }
+    observe(on, what) { assert.deepEqual([on, what], [f.app, { childList: true }]); heard.push(this); }
+    disconnect() { this.gone = true; }
+  };
+  try {
+    /** A push onto the empty pane that stands in for a screen still on its way. */
+    const sliding = async () => {
+      f.played.length = 0;
+      const stand = f.node("stand-in", { isConnected: true });
+      f.app.screens = [f.node("th")];
+      f.app.dataset.screen = "#/t";
+      T.playPhoneTransition("push", f.app);
+      queueMicrotask(() => f.draw("#/wiki", [stand]));
+      await turn();
+      const sheet = f.played.find((a) => a.el === "u-tx-plate");
+      sheet.startTime = 1016;
+      return { stand, sheet, sees: heard.at(-1) };
+    };
+    const swap = (stand, to) => ((stand.isConnected = false), (f.app.screens = to ? [to] : []));
+
+    const { stand, sheet, sees } = await sliding();
+    // Something else in the frame changed (a layer, the dock): nothing begins again.
+    sees.tell();
+    assert.equal(movesOf(f, "stand-in").length, 1);
+    // The old one gone, the new one not in yet; then in.
+    swap(stand, null);
+    sees.tell();
+    const wiki = f.node("wiki", { isConnected: true });
+    swap(stand, wiki);
+    sees.tell();
+    assert.deepEqual(movesOf(f, "wiki"), [IN]);
+    const on = f.played.find((a) => a.el === "wiki");
+    assert.deepEqual([on.startTime, on.opts], [1016, sheet.opts], "where its sheet is by then: its clock, its time, its curve");
+    assert.equal(wiki.dataset.txIn, "wait", "not seen until its move is handed over: the sheet's own ground is");
+    f.frame(8);
+    assert.equal(wiki.dataset.txIn, "");
+    sees.tell();
+    assert.equal(movesOf(f, "wiki").length, 1, "once");
+    f.end();
+    assert.deepEqual([wiki.dataset.txIn, f.app.layers.length, T.phoneTransitionRunning(), sees.gone], [undefined, 0, false, true]);
+
+    // In before its sheet's clock runs: it waits for that clock, unseen, never on one of its own.
+    const early = await sliding();
+    early.sheet.startTime = null;
+    const soon = f.node("wiki", { isConnected: true });
+    swap(early.stand, soon);
+    early.sees.tell();
+    f.frame(8);
+    f.frame(8);
+    assert.equal(soon.dataset.txIn, "wait", "unseen while there is no clock to be on");
+    assert.deepEqual(movesOf(f, "wiki"), [], "nor begun: WebKit leaves a move already begun a frame behind, whatever start it is given");
+    early.sheet.startTime = 1048;
+    f.frame(8);
+    assert.deepEqual([f.played.find((a) => a.el === "wiki").startTime, soon.dataset.txIn], [1048, "wait"], "on its sheet's clock once that runs");
+    f.frame(8);
+    assert.equal(soon.dataset.txIn, "");
+    f.end();
+
+    // Cut short between the swap and the frame it is seen on: nothing is left on it.
+    const cut = await sliding();
+    const next = f.node("wiki", { isConnected: true });
+    swap(cut.stand, next);
+    cut.sees.tell();
+    T.cancelPhoneTransition();
+    f.frame(8);
+    assert.deepEqual([next.dataset.txIn, cut.sees.gone], [undefined, true]);
+  } finally {
+    f.done();
+    if (was) globalThis.MutationObserver = was;
+    else delete globalThis.MutationObserver;
   }
 });
 

@@ -1430,6 +1430,58 @@ test("phone: under the browser's own Forward the list, a root, shows no Back (Mi
 
 // ------------------------------------------------------------------------------------------------ the dock, and a bare sheet (#58817)
 
+test("phone: Back from an outcome lights the row it was opened from, ranked, later, settled or Other, a task of it open or not (#73527)", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { cmd } = await import("./deliverables-seed.mjs");
+  const app = await phoneApp(t, openApp);
+  const must = (name, args) => {
+    const r = cmd(app.hub, name, args);
+    assert.ok(r && r.ok !== false && !r.error, `${name}: ${J(r)}`);
+    return made(r) ?? r.result?.output?.item ?? null;
+  };
+  try {
+    const project = must("project.create", { name: "Lit outcomes" });
+    const [first, ranked, later, settledOne] = ["First", "Ranked", "Later", "Settled"].map((title) => must("outcome.create", { project, title }));
+    must("outcome.park", { outcome: later, wake: Date.now() + 7 * 24 * 3600_000 });
+    must("outcome.close", { outcome: settledOne });
+    const task = must("item.file", { project, outcome: ranked, title: "A task of it", closes_on: { kind: "manual" } });
+    must("item.file", { project, title: "A task in no outcome", closes_on: { kind: "manual" } });
+    assert.ok(first && ranked && later && settledOne && task, J({ first, ranked, later, settledOne, task }));
+    const list = { project, screen: { kind: "none" } };
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await sided(app);
+    const ROW = (id) => `document.querySelector('.app.r27.phn > .col section[aria-label=Outcomes] li[data-row-id=${J(id)}] > .row')`;
+    await app.until(`!!${ROW(ranked)} && !!${ROW(later)} && !!${ROW("other")}`, 15_000);
+    await app.run(`(document.querySelector('.app.r27.phn > .col section[aria-label=Outcomes] .tfl button').click(), true)`);
+    await app.until(`!!${ROW(settledOne)}`, 5000);
+    await settled(app);
+    await sleep(500);
+    await app.run(RECORD);
+    const bg = (id) => `getComputedStyle(${ROW(id)}).backgroundColor`;
+    const LIT = `[...document.querySelectorAll('[data-tx-left]')].map((e) => e.closest('li').dataset.rowId)`;
+    // The tint a finger's press gives a row: the one a Back leaves on it.
+    const rest = await app.run(bg(first));
+    const tint = await app.run(`(() => { const r = ${ROW(first)}; r.dataset.press = ''; const c = getComputedStyle(r).backgroundColor; delete r.dataset.press; return c; })()`);
+    assert.notEqual(tint, rest);
+    for (const [what, id, item] of [["ranked", ranked], ["a task of it open", ranked, task], ["later", later], ["settled", settledOne], ["Other", "other"]]) {
+      const to = { project, screen: { kind: "outcome", id, ...(item ? { item } : {}) } };
+      const was = await app.run(bg(id));
+      await app.run(`(__pill.go(${J(to)}), true)`);
+      await app.until(`document.querySelector('.app.r27.phn:not(.side)')?.dataset.screen === __pillRoute.hashOf(${J(to)}) && ${CLEAN}.ok`, 15_000);
+      await app.run(SLOW(0.05));
+      await app.run(`(__pill.nav.back(), true)`);
+      await app.until(`!!document.querySelector('.u-tx-ghost') && document.querySelector('.app.r27.phn').classList.contains('side')`, 5000);
+      assert.deepEqual([await app.run(LIT), await app.run(bg(id))], [[id], tint], `${what}: its row alone, in a press's own tint`);
+      await app.run(SLOW(1));
+      await settled(app);
+      assert.deepEqual(await app.run(LIT), [], `${what}: put out as the list lands`);
+      await app.until(`${bg(id)} === ${J(was)}`, 2000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 /**
  * The phone's docks as seen now: the pane in front (how far aside, whether it is sliding in), the sheet going, and every
  * dock drawn, the live one (`live`) and any copy on a layer (`copies`), each by how far aside it stands.
@@ -1501,7 +1553,10 @@ test("phone: a dock only the screen in front has rides with it on every frame, p
         await settled(app);
         assert.deepEqual([(await app.run(DOCKS)).live, (await app.run(DOCKS)).taps], [[HOME], "auto"], `${what}: home, and in reach`);
         const times = (await app.run(SEEN)).anims.filter((a) => /u-dock|u-tx-plate|\bmain\b/.test(a.on));
-        assert.equal(times.length, 3, J(times));
+        // One each, and the page's twice where its code came in part way: the empty one's that stood in, then its own.
+        const of = (on) => times.filter((a) => on.test(a.on)).length;
+        assert.deepEqual([of(/u-dock/), of(/u-tx-plate/)], [1, 1], J(times));
+        assert.ok(of(/\bmain\b/) === 1 || (of(/\bmain\b/) === 2 && times.some((a) => a.on === "main")), J(times));
         assert.equal(new Set(times.map((a) => `${a.kf} ${a.ms} ${a.fill}`)).size, 1, `${what}: one move, one time: ${J(times)}`);
 
         const back = await app.run(RIDE("__pill.nav.back()"));
@@ -1603,6 +1658,154 @@ test("phone: a dock back late, the keyboard closing as its screen slides in, is 
           await settled(app);
         }
       }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone on its side, a 59px cutout at each end: Back takes the dock out on its sheet, clear of both cutouts, by the whole of the window, right to left too (#73527 Review 1 Minor 4, carried in #74556)", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const app = await phoneApp(t, openApp, { width: 844, height: 390 });
+  try {
+    const project = app.world.projects[0];
+    const thread = { project, screen: { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project).id } };
+    const wiki = { project, screen: { kind: "wiki", slug: "architecture" } };
+    const at = (to) => app.until(`document.querySelector('.app.r27.phn')?.dataset.screen === __pillRoute.hashOf(${J(to)})`, 15_000);
+    /** The live dock, or the sheet's copy, against the sheet it is on (the window, at rest). */
+    const BOX = (sel) => `(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); const on = document.querySelector('.u-tx-ghost.u-tx-pane')?.getBoundingClientRect().left ?? 0; return { left: r.left - on, right: r.right - on, top: r.top, bottom: r.bottom }; })()`;
+    const same = (a, b, what) => { for (const k of Object.keys(b)) assert.ok(Math.abs(a[k] - b[k]) <= 1, `${what}: ${k}: ${J([a, b])}`); };
+    await app.run(`(['--u-safe-l', '--u-safe-r'].forEach((k) => document.documentElement.style.setProperty(k, '59px')), true)`);
+    for (const dir of ["ltr", "rtl"]) {
+      const way = dir === "rtl" ? -1 : 1;
+      await app.run(`(document.documentElement.dir = ${J(dir)}, __pill.go(${J({ project, screen: { kind: "none" } })}), true)`);
+      await sided(app);
+      await settled(app);
+      await app.run(`(__pill.go(${J(thread)}), true)`);
+      await at(thread);
+      await settled(app);
+      await sleep(300);
+      await app.run(RECORD);
+      await app.run(`(__pill.go(${J(wiki)}), true)`);
+      await at(wiki);
+      await settled(app);
+      await sleep(300);
+      const home = await app.run(BOX(".app.r27.phn > .u-dock"));
+      assert.ok(home.left >= 59 && home.right <= 785, `${dir}: at rest clear of both cutouts: ${J(home)}`);
+
+      await app.run(SLOW(0.4));
+      const back = await app.run(RIDE("__pill.nav.back()"));
+      const going = back.filter((f) => f.sheet !== null);
+      // Past the width between the cutouts (726) too: the sheet leaves by the whole window.
+      assert.ok(going.filter((f) => way * f.sheet > 1 && way * f.sheet < 843).length > 3 && going.some((f) => way * f.sheet > 726), `${dir}: seen part way, and to its end: ${J(back)}`);
+      for (const f of going) {
+        assert.deepEqual([f.live.length, f.copies.length], [0, 1], `${dir}: one dock, the sheet's: ${J(f)}`);
+        assert.ok(Math.abs(f.copies[0] - home.left - f.sheet) <= 1, `${dir}: out on it: ${J(f)}`);
+      }
+      await at(thread);
+      await settled(app);
+      assert.deepEqual([(await app.run(DOCKS)).live, (await app.run(DOCKS)).copies], [[], []], `${dir}: none on the thread`);
+
+      // Part way: the copy's own box, on its sheet, is the dock's at rest.
+      await app.run(SLOW(1));
+      await app.run(`(__pill.go(${J(wiki)}), true)`);
+      await at(wiki);
+      await settled(app);
+      await sleep(300);
+      await app.run(SLOW(0.05));
+      await app.run(`(__pill.nav.back(), true)`);
+      await app.until(`(() => { const d = ${DOCKS}; return d.sheet !== null && ${way} * d.sheet > 40; })()`, 8000);
+      same(await app.run(BOX(".u-tx-ghost.u-tx-pane .u-dock")), home, `${dir}: the copy as the dock stood`);
+      await app.run(SLOW(1));
+      await at(thread);
+      await settled(app);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone: a screen whose code comes in part way through its slide goes on with its sheet and its dock, on every frame, to its place: never home at once, right to left too (#79661, #79820)", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const { bootGraph } = await import("../tools/boot-graph.mjs");
+  const app = await phoneApp(t, openApp);
+  try {
+    const graph = bootGraph(resolve(here, "../dist"));
+    const boot = new Set([...graph.js, ...graph.css].map((f) => f.file.split("/").pop()));
+    // What the first load does not ask for (a screen's code, its styles) waits while `held` is a list: all of it, or the
+    // scripts `only` names.
+    let held = null;
+    let only = null;
+    app.on("Fetch.requestPaused", ({ requestId, request }) => {
+      const file = request.url.split("/").pop();
+      const go = () => app.send("Fetch.continueRequest", { requestId }).catch(() => {});
+      if (held && /\.(?:js|css)$/.test(file) && !boot.has(file) && !/^(?:worker|html)-/.test(file) && (!only || only.test(file))) held.push(go);
+      else go();
+    });
+    await app.send("Network.enable");
+    await app.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/assets/*" }] });
+    const project = app.world.projects[0];
+    const thread = { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project).id };
+    const outcome = { kind: "outcome", id: rows(app.hub, "outcome").find((o) => o.project === project && !o.parent).id };
+    const wiki = { kind: "wiki", slug: "architecture" };
+    const list = { kind: "none" };
+    /** The pane, whether it is the empty one that stands in, its sheet and its dock, each from where it rests. */
+    const RIDES = `(() => {
+      const app = document.querySelector('.app.r27.phn');
+      const at = (e) => Math.round(e.getBoundingClientRect().left * 10) / 10;
+      const drawn = (e) => e.checkVisibility({ visibilityProperty: true });
+      const panes = [...app.querySelectorAll(':scope > :is(.main, .th)')].filter((e) => e.getClientRects().length);
+      const pane = panes.find(drawn), plate = document.querySelector('.u-tx-plate'), dock = [...app.querySelectorAll(':scope > .u-dock')].find(drawn);
+      return { empty: panes[0] ? !panes[0].childElementCount : null, pane: pane ? at(pane) : null, sheet: plate ? at(plate) : null, dock: dock ? at(dock) - 12 : null };
+    })()`;
+    // From the list, whose dock stands still; from a thread, which has none, the dock rides in. At 400px it is in as the
+    // sheet is put up, before the slide's clock runs.
+    for (const [from, screen, dir, far] of [[list, thread, "ltr", 300], [list, wiki, "ltr", 300], [list, wiki, "rtl", 120], [thread, outcome, "ltr", 400], [thread, outcome, "ltr", 300], [thread, outcome, "ltr", 120], [thread, outcome, "rtl", 300]]) {
+      const rides = from === thread;
+      const what = `${from.kind} to ${screen.kind}, ${dir}, in at ${far}px`;
+      const to = { project, screen };
+      held = [];
+      only = rides ? /^Outcome-[^/]*\.js$/ : null;
+      await app.run(`(window.__old = true, location.hash = __pillRoute.hashOf(${J({ project, screen: from })}), setTimeout(() => location.reload(), 0), true)`).catch(() => {});
+      await app.until(`!window.__old && typeof __pill !== 'undefined' && ${rides ? `!!document.querySelector('.app.r27.phn > .th')?.childElementCount` : `!!document.querySelector('.app.r27.phn.side')`}`, 40_000);
+      await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+      await sleep(500);
+      await app.run(RECORD);
+      await app.run(SLOW(0.25));
+      const riding = app.run(`(async () => {
+        const out = [];
+        __pill.go(${J(to)});
+        for (const t0 = performance.now(); performance.now() - t0 < 20000; ) {
+          await new Promise((done) => requestAnimationFrame(done));
+          out.push(${RIDES});
+          if (out.length > 5 && out.at(-1).sheet === null && !out.at(-1).empty) break;
+        }
+        return out;
+      })()`);
+      // Let through once its sheet is part way.
+      await app.until(`(() => { const p = document.querySelector('.u-tx-plate'); return !!p && Math.abs(p.getBoundingClientRect().left) < ${far}; })()`, 10_000);
+      const waited = held.splice(0);
+      held = null;
+      for (const go of waited) go();
+      const seen = await riding;
+      assert.ok(waited.length > 0, `${what}: its code was held`);
+      const swap = seen.findIndex((f, i) => i > 0 && seen[i - 1].empty && f.empty === false);
+      assert.ok(swap > 0 && seen[swap].sheet !== null && Math.abs(seen[swap].sheet) > 1, `${what}: in part way: ${J({ swap, seen })}`);
+      const after = seen.slice(swap).filter((f) => f.sheet !== null && Math.abs(f.sheet) > 1 && f.pane !== null);
+      assert.ok(after.length > 2, `${what}: and seen on its way after that: ${J(seen.slice(swap))}`);
+      for (const f of seen) {
+        if (f.sheet === null) continue;
+        if (f.pane !== null) assert.ok(Math.abs(f.pane - f.sheet) <= 1.5, `${what}: on its sheet: ${J(f)}`);
+        if (f.dock !== null) assert.ok(Math.abs(f.dock - (rides ? f.sheet : 0)) <= 1.5, `${what}: its dock ${rides ? "too" : "stands still"}: ${J(f)}`);
+      }
+      if (rides) assert.ok(after.some((f) => f.dock !== null), `${what}: the dock seen on its way`);
+      await settled(app);
+      const { sheet: _gone, ...rest } = await app.run(RIDES);
+      assert.deepEqual(rest, { empty: false, pane: 0, dock: screen.kind === "thread" ? null : 0 }, `${what}: home`);
+      await app.until(`__pill?.whole === true`, 60_000);
     }
   } finally {
     await app.close();
