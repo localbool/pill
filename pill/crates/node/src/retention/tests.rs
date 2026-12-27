@@ -986,6 +986,27 @@ fn a_file_with_another_name_is_told() {
         let _held = [&alone, &twice].map(|at| std::fs::File::options().read(true).share_mode(0).open(at).unwrap());
         assert!(!linked(&alone) && linked(&twice));
     }
+    // Past Windows' MAX_PATH (260).
+    let mut deep = fake.data.join("deep");
+    while deep.as_os_str().len() < 300 {
+        deep.push("a-folder-name-of-some-length");
+    }
+    let (far_alone, far_twice) = (deep.join("alone"), deep.join("twice"));
+    write(&far_alone, 10);
+    write(&far_twice, 10);
+    std::fs::hard_link(&far_twice, deep.join("other")).unwrap();
+    assert!(!linked(&far_alone) && linked(&far_twice));
+    assert!(!measure_session(&far_alone).linked && measure_session(&far_twice).linked);
+    let meta = far_alone.symlink_metadata().unwrap();
+    assert!(!hard_linked(&deep.join("gone"), &meta));
+    // Named without its drive it is left as it is, and past the limit it
+    // cannot be told: kept, though it has no other name. (Where the tests run
+    // on another drive the name leads nowhere, and this is not asked.)
+    #[cfg(windows)]
+    {
+        let bare = Path::new(&far_alone.to_str().unwrap()[2..]);
+        assert!(bare.symlink_metadata().is_err() || hard_linked(bare, &meta));
+    }
     std::fs::remove_file(&other).unwrap();
     assert!(!linked(&twice));
     let meta = twice.symlink_metadata().unwrap();
@@ -1005,6 +1026,8 @@ fn a_lock_file_left_behind_is_not_a_held_lock() {
     let file = std::fs::File::open(&at).unwrap();
     file.try_lock().unwrap();
     assert!(lock_held(&at));
+    // Let go of outright: a program started meanwhile may hold a copy.
+    file.unlock().unwrap();
     drop(file);
     assert!(!lock_held(&at), "let go of");
     std::fs::File::open(&at).unwrap().try_lock().expect("the look kept no lock of its own");

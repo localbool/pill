@@ -2227,11 +2227,18 @@ fn names_of(at: &Path, _: &std::fs::Metadata) -> std::io::Result<u64> {
 }
 
 /// Whether the file at `at` has another name elsewhere. One that cannot be
-/// told is taken to have, so it is kept; one that is gone has none.
+/// told is taken to have, so it is kept; one that is gone has none. Gone is
+/// asked twice: Windows says it too of a path too long for the call that
+/// counts names.
 fn hard_linked(at: &Path, meta: &std::fs::Metadata) -> bool {
+    let gone = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     match names_of(at, meta) {
         Ok(names) => names > 1,
-        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        Err(err) if gone(&err) && at.symlink_metadata().is_err_and(|err| gone(&err)) => false,
+        Err(err) => {
+            tracing::warn!(file = %at.display(), error = %err, "whether a file has another name could not be told: it is kept");
+            true
+        }
     }
 }
 
