@@ -587,7 +587,7 @@ describe("the wiring, read from source", () => {
   });
   test("a window jumped to never follows its foot", () => {
     const thread = code(read("thread/Thread.tsx"));
-    assert.match(code(read("thread/follow.ts")), /const follows = \(\) => stuck && !pressed && !goingUp\(\) && !detached\(\) && !held\(\);/);
+    assert.match(code(read("thread/follow.ts")), /const follows = \(\) => stuck && !pressed && !goingUp\(\) && !detached\(\) && !held\(\) && !gliding;/);
     assert.match(thread, /detached: \(\) => !!\(untrack\(window\) as Window \| undefined\)\?\.detached,/);
     assert.match(thread, /away=\{away\(\) && !detached\(\)\}/);
   });

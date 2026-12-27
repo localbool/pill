@@ -180,6 +180,17 @@ export function live(s: PromptAnchor, on: boolean): PromptAnchor {
 
 const still = (s: PromptAnchor): AnchorStep => ({ next: s, scrollTo: null, parked: false });
 
+/**
+ * A look while the screen is still on its way to the prompt (follow.ts `glide`): the room as it will be once there, so the
+ * scroll can reach it, and where that is (null: the prompt not drawn). Nothing is parked nor let go of before it is there.
+ */
+export function approach(s: PromptAnchor, m: Pick<AnchorMeasure, "view" | "promptTop" | "topPad">): { next: PromptAnchor; hold: number | null } {
+  if (s.phase !== "anchored" || m.promptTop === null) return { next: s, hold: null };
+  const hold = holdFor(m.promptTop, m.topPad);
+  const reach = reachFor(hold, m.view);
+  return { next: reach === s.reach ? s : { ...s, reach }, hold };
+}
+
 /** One look: the room and the scroll for what the page says now. */
 export function measure(s: PromptAnchor, m: AnchorMeasure): AnchorStep {
   const view = Math.max(0, m.view);

@@ -250,6 +250,12 @@ export function useVirtual<T>(o: {
   resized(): void;
   capture(): void;
   /**
+   * The turns at the end drawn and measured now, wherever the screen is, then the screen put where `place` says (null: at
+   * the end) and drawn for there, before any frame shows it: a glide to the end from far up a long thread sets off among
+   * turns that are drawn, never over the spacer. In a frame or the reader's own press, never in an effect.
+   */
+  tail(place: () => number | null): void;
+  /**
    * Give back what the spacer took up now, the scroll known to be at rest (no hand on it). Not `scrollend`: a browser
    * ends a scroll at every notch of a wheel, mid-way through a quick run of them; the list waits `idleMs` with no scroll.
    */
@@ -370,7 +376,9 @@ export function useVirtual<T>(o: {
   const owed = () => bias !== 0 || reserveOff();
   // Held at the end and following it. Held there with the reader's hand on it (a finger resting, a thumb pressed, words
   // being selected) it does not follow: the screen is kept where it is and the turns around it drawn, as scrolled up.
-  const following = () => o.atEnd() && (o.follow ?? o.atEnd)();
+  // Nor, for that moment, while the turns at the end are drawn from further up (`tail`): then it is as if it followed.
+  let tailing = false;
+  const following = () => tailing || (o.atEnd() && (o.follow ?? o.atEnd)());
 
   // Older turns read in above move what was at the top of the screen down
   // by their heights: the range follows it until the screen is put back.
@@ -1439,5 +1447,21 @@ export function useVirtual<T>(o: {
     soon();
   };
 
-  return { span, scrolled, measure: soon, resized, capture, rested, guessed: () => guess, bias: () => bias, reserve: () => reserve, flinging };
+  const tail = (place: () => number | null) => {
+    const el = o.scroller();
+    if (!el || looking || el.isConnected === false || !shown(el)) return;
+    if (frame) cancelAnimationFrame(frame);
+    tailing = true;
+    try {
+      apply();
+      look();
+    } finally {
+      tailing = false;
+    }
+    const to = place();
+    if (to !== null) go(el, to);
+    look();
+  };
+
+  return { span, scrolled, tail, measure: soon, resized, capture, rested, guessed: () => guess, bias: () => bias, reserve: () => reserve, flinging };
 }

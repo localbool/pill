@@ -38,6 +38,46 @@ const PAST_CLAMP = 40;
 /** How long since the thread last scrolled before it is at rest (a fling's frames come one a frame apart). */
 export const SCROLL_REST_MS = 150;
 
+/** How long the glide to where a Send or Jump to latest goes takes (ms), eased out: fast off, slow in. */
+export const GLIDE_MS = 280;
+/** The longest one goes on (ms), however often where it goes moves meanwhile (a reply streaming in). */
+export const GLIDE_MAX_MS = 900;
+/** This near where it goes (px), there is nothing to see move: it is put there. */
+export const GLIDE_LEAST = 2;
+/** Where it goes moved this far in one frame, nearly there: it eases again for `GLIDE_AGAIN_MS`, never makes it up at once. */
+const GLIDE_AGAIN = 24;
+const GLIDE_AGAIN_MS = 180;
+/** A frame moves it on by no more than this (ms): a slow page glides in fewer, longer steps, never in one. */
+const GLIDE_FRAME_MS = 50;
+
+/** A glide (`ThreadFollow.glide`): the reader's own Send or Jump to latest, taken where it goes in one move. */
+export interface Glide {
+  /** Where the scroll is going, read anew each frame; null: not known yet (what it goes to is not drawn), it waits. */
+  to: () => number | null;
+  /** In its first frame, before it moves: the turns it ends on drawn (virtual.ts `tail`). */
+  ready?: () => void;
+  /**
+   * Whether where it goes is a turn's own place just now: that moves as turns above it change (its copy come in its place, one
+   * drawn again), and so does everything on screen. The glide then keeps how far it still has to go, and moves with it at
+   * once, so what it goes to only ever comes nearer on screen.
+   */
+  withTurn?: () => boolean;
+  /** It got there (never when it was called off). */
+  done?: () => void;
+  /** Its first step now, not in the next frame: from the reader's own press, where the page may be brought up to date. */
+  now?: boolean;
+}
+
+/**
+ * How much of what is left a glide goes in a step: `gone` of `span` ms eased already, `ms` more (a cubic ease-out, taken
+ * as a share of what is left, so where it goes may move under it with no jump).
+ */
+export const glideShare = (gone: number, ms: number, span: number): number => {
+  const left = 1 - gone / span;
+  const then = 1 - (gone + ms) / span;
+  return then <= 0 || left <= 0 ? 1 : 1 - (then / left) ** 3;
+};
+
 export interface ThreadFollow {
   /** Held at the end: the reader is at the end and has not scrolled away. */
   stuck: boolean;
@@ -82,6 +122,18 @@ export interface ThreadFollow {
   endNow(): void;
   /** To the end in the next frame; `force`: whatever the reader does. */
   toEnd(force?: boolean): void;
+  /**
+   * Taken to `g.to()` in one eased move, where it goes read again each frame. Until it is there the thread does not follow
+   * its end (`follows`), so nothing else writes its scroll there first. Any input of the reader's calls it off where it
+   * is, the end let go of. Put there at once with less motion asked for (`still`), or nearly there already.
+   */
+  glide(g: Glide): void;
+  /** A glide is under way. */
+  gliding(): boolean;
+  /** Turns changed where a glide goes (`withTurn`): put where it is among them now, before the frame is drawn. */
+  regrip(): void;
+  /** Calls a glide off where it is, the end still held: the screen goes somewhere else at once. */
+  stopGlide(): void;
   /** Tell the watch on every change that the end was held or let go of. */
   watchEnd(): void;
   /** The thread's scroll (its `onScroll`). */
@@ -135,6 +187,8 @@ export function createThreadFollow(o: {
    * a row kept in place), not by the reader's scroll or input (those tell `onStuckChange`).
    */
   onLetGo?: () => void;
+  /** Less motion asked for (appearance/motion.ts): a glide is put where it goes at once. */
+  still?: () => boolean;
 }): ThreadFollow {
   const detached = o.detached ?? (() => false);
   const held = o.held ?? (() => false);
@@ -180,7 +234,8 @@ export function createThreadFollow(o: {
   };
   // The thread may put itself at its end: held there, and the reader is neither holding it nor scrolling it up.
   // Never on a window jumped to, away from the live tail: its foot is not the thread's end (Find, Wave F).
-  const follows = () => stuck && !pressed && !goingUp() && !detached() && !held();
+  // Nor while it glides to where it goes: put at its end then, it would be there in one jump.
+  const follows = () => stuck && !pressed && !goingUp() && !detached() && !held() && !gliding;
   // How tall the turns are, read now. Reading it lays the page out now: turns that are shorter for that moment (one
   // redrawn, about to grow back) clamp the scroll then, so the lowest read is kept for the next scroll to know that
   // clamp for what it is (`onScroll`), never the reader scrolling up.
@@ -240,11 +295,92 @@ export function createThreadFollow(o: {
       endForce = false;
       const scroller = o.scroller();
       if (!scroller?.isConnected || !paneShown) return;
-      if (held()) return;
+      if (held() || gliding) return;
       if (forced || (stuck && !goingUp())) endNow();
     });
   };
+  // The glide under way (`Glide`): where it is (`at`, kept to the fraction the scroll may round away), what the scroll
+  // read once written there (`wrote`), where it was going as last read, how far that was from it (`left`), and how much of
+  // its ease is gone.
+  let gliding: (Glide & { asked: number; looked: number; began: number; last: number; at: number; wrote: number; goal: number | null; left: number; gone: number; span: number; frame: number }) | undefined;
+  const stopGlide = () => {
+    if (gliding?.frame) cancelAnimationFrame(gliding.frame);
+    gliding = undefined;
+  };
+  /** Which way it goes: down (1), as to an end not read yet, or up (-1). */
+  const ahead = (g: NonNullable<typeof gliding>) => (g.goal !== null && g.goal < g.at ? -1 : 1);
+  // Written, and read as the next scroll is read against: the glide's own scroll is never the reader's.
+  const glideTo = (g: NonNullable<typeof gliding>, el: HTMLElement, top: number) => {
+    g.at = top;
+    el.scrollTop = top;
+    g.wrote = el.scrollTop;
+    if (g.goal !== null) g.left = g.goal - top;
+    seen(g.wrote, tall(el), el.clientHeight);
+  };
+  const regrip = () => {
+    const g = gliding;
+    const el = o.scroller();
+    if (!g?.last || g.goal === null || !el?.isConnected) return;
+    const to = g.to();
+    if (gliding !== g || to === null || !g.withTurn?.()) return;
+    const at = Math.max(0, to) - g.left;
+    g.goal = Math.max(0, to);
+    if (Math.abs(at - el.scrollTop) > 1) glideTo(g, el, at);
+  };
+  const glideStep = () => {
+    const g = gliding;
+    if (!g) return;
+    g.frame = 0;
+    const el = o.scroller();
+    if (!el?.isConnected) return stopGlide();
+    const next = () => {
+      if (gliding === g) g.frame = requestAnimationFrame(glideStep);
+    };
+    if (!g.last) {
+      g.ready?.();
+      if (gliding !== g) return;
+      g.at = g.wrote = el.scrollTop;
+      // What is on screen is held from here, as scrolled up: turns above it measured on the way move nothing on screen.
+      o.list().capture();
+    }
+    const to = g.to();
+    if (gliding !== g) return;
+    // Told once the turns it ends on are drawn: a slow phone can take longer over them than the whole move is given
+    // (`GLIDE_MAX_MS`), and would then be put there at once.
+    const now = performance.now();
+    // Its first frame moves it a frame's worth: it sets off as it is asked for, not a frame later.
+    const ms = g.last ? Math.min(GLIDE_FRAME_MS, Math.max(1, now - g.last)) : 16;
+    g.last = now;
+    // What it goes to is not drawn yet: it waits where it is, its ease not begun.
+    g.looked ||= now;
+    if (to === null && now - g.looked < GLIDE_MAX_MS) return next();
+    g.began ||= now;
+    const goal = to === null ? g.at : Math.max(0, to);
+    if (g.goal !== null && g.withTurn?.()) g.at = goal - g.left;
+    else if (g.goal !== null && Math.abs(goal - g.goal) > GLIDE_AGAIN && g.span - g.gone < GLIDE_AGAIN_MS) (g.gone = 0), (g.span = GLIDE_AGAIN_MS);
+    g.goal = goal;
+    // A pane not on screen (its height none) has nothing to see move, nor has one with less motion asked for.
+    const there = !paneShown || o.still?.() || Math.abs(goal - g.at) <= GLIDE_LEAST || now - g.began > GLIDE_MAX_MS || g.gone + ms >= g.span;
+    glideTo(g, el, there ? goal : g.at + (goal - g.at) * glideShare(g.gone, ms, g.span));
+    g.gone += ms;
+    if (!there) return next();
+    gliding = undefined;
+    g.done?.();
+    // There, and following its end again: whatever came in on the way is caught up with now.
+    if (follows()) endNow();
+    sync(stuck);
+    watchEnd?.();
+    o.list().scrolled();
+    o.onScrolled?.();
+  };
+  const glide = (g: Glide) => {
+    stopGlide();
+    gliding = { ...g, asked: performance.now(), looked: 0, began: 0, last: 0, at: 0, wrote: 0, goal: null, left: 0, gone: 0, span: GLIDE_MS, frame: 0 };
+    if (g.now) glideStep();
+    else gliding.frame = requestAnimationFrame(glideStep);
+  };
   onCleanup(() => {
+    stopGlide();
     if (ending) cancelAnimationFrame(ending);
     ending = 0;
     if (coastFrame) cancelAnimationFrame(coastFrame);
@@ -285,6 +421,19 @@ export function createThreadFollow(o: {
     if (!scroller) return;
     scrolledAt = performance.now();
     const list = o.list();
+    // The glide's own scroll, or a flick's still coasting on the compositor under it (no input of the reader's behind it):
+    // the next step puts it where the glide is, or goes on from there where the flick took it further the same way (never
+    // drawn back against it). The list draws what comes near all the same.
+    if (gliding) {
+      const { goal, wrote } = gliding;
+      const way = ahead(gliding);
+      if (gliding.last && goal !== null && (scroller.scrollTop - wrote) * way > 1) {
+        const on = way > 0 ? Math.min(goal, scroller.scrollTop) : Math.max(goal, scroller.scrollTop);
+        if ((on - gliding.at) * way > 0) (gliding.at = gliding.wrote = on), (gliding.left = goal - on);
+      }
+      seen(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight);
+      return list.scrolled();
+    }
     // A fling up in a long thread, scroll after scroll, a frame apart: the end is nowhere near, and what it would be read
     // against is what the list's look read since the last one. Never with a prompt's room drawn: it ebbs as the reader goes
     // up, so the end comes nearer than was last read.
@@ -443,7 +592,19 @@ export function createThreadFollow(o: {
     // A pinch (a wheel with Ctrl, as a trackpad zooms): no scroll of the thread, and nothing of the reader's on it.
     if (e.type === "wheel" && (e as WheelEvent).ctrlKey) return;
     const scroller = o.scroller();
+    // On its way before the Send or the press the glide answers (a wheel told after the scroll it caused): not theirs now.
+    // Nor is a wheel going the glide's own way, or no way: a flick down goes on coasting, its wheels told, well after the
+    // press that asked for the end, and would leave them short of what they asked for.
+    if (gliding && (e.timeStamp < gliding.asked - 1 || (e.type === "wheel" && (e as WheelEvent).deltaY * ahead(gliding) >= 0))) return;
     intent = performance.now();
+    // Any other input of theirs takes the thread from the glide, where it is: let go of short of where it goes, or, as
+    // good as there, there (what waits on its getting there is told so: a prompt then held, promptAnchor.ts).
+    if (gliding) {
+      const { goal, at, done } = gliding;
+      stopGlide();
+      if (goal === null || Math.abs(goal - at) > NEAR_END) (stuck = false), o.list().capture();
+      else done?.();
+    }
     // The reader's hand is on it: the thread is theirs from now on, opened or not.
     openUntil = 0;
     let dir = way(e);
@@ -493,7 +654,7 @@ export function createThreadFollow(o: {
     const hold = () => {
       holding = 0;
       if (!opening()) return;
-      if (stuck && paneShown && !held()) endNow();
+      if (stuck && paneShown && !held() && !gliding) endNow();
       holding = requestAnimationFrame(hold);
     };
     holding = requestAnimationFrame(hold);
@@ -518,7 +679,7 @@ export function createThreadFollow(o: {
         endNow();
         // The pane's own box: another size, or its padding alone (Find opened over it), which the list keeps as last read.
         if (self) o.list().resized();
-      } else if (!self && !own() && !coasting() && performance.now() - scrolledAt > SCROLL_REST_MS && below(entries)) {
+      } else if (!gliding && !self && !own() && !coasting() && performance.now() - scrolledAt > SCROLL_REST_MS && below(entries)) {
         // Scrolled up and reading (no input of the reader's under way, the scroll at rest: a fling, a drag or its momentum
         // coasting on past the input still measures as it goes),
         // and only turns that start below the top of the screen resized (the reply streaming under the reader):
@@ -529,6 +690,12 @@ export function createThreadFollow(o: {
       } else o.list().resized();
       // A taller pane, or turns that got shorter, can leave the top of the thread on screen.
       o.onResize?.();
+      // Gliding, a pane grown taller (a phone's keyboard put away) can clamp the scroll short of where the glide is until
+      // the room below is drawn for it (`onResize`): put back before the frame is drawn, or, at the very end, left there.
+      if (gliding?.last && el.scrollTop < gliding.wrote - 1) {
+        glideTo(gliding, el, gliding.at);
+        gliding.at = Math.min(gliding.at, gliding.wrote + 1);
+      }
     });
     ro.observe(el);
     // Turns drawn while this watch is being told (the thread parked or a turn put back as it is told: the page is drawn
@@ -789,6 +956,8 @@ export function createThreadFollow(o: {
     set stuck(v: boolean) {
       const was = stuck;
       stuck = v;
+      // Let go of by the page (Find, a card walked to): the screen goes there, never on to where it glided.
+      if (!v) stopGlide();
       if (was && !v) o.onLetGo?.();
     },
     get upAt() {
@@ -821,10 +990,16 @@ export function createThreadFollow(o: {
     noteMeasure,
     noteTop: (top, height, view) => {
       const el = height === undefined || view === undefined ? o.scroller() : undefined;
+      // The list moved the screen with what it holds above (turns measured on the way): the glide goes on from there.
+      if (gliding) (gliding.at += top - gliding.wrote), (gliding.wrote = top);
       seen(top, height ?? el?.scrollHeight ?? lastHeight, view ?? el?.clientHeight ?? lastView);
     },
     endNow,
     toEnd,
+    glide,
+    gliding: () => gliding !== undefined,
+    regrip,
+    stopGlide,
     watchEnd: () => watchEnd?.(),
     onScroll,
     reader,

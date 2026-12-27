@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
 const A = await load("thread/promptAnchor");
-const { IDLE, awaits, unanswered, unheldAt, BREATH, EBB_STEP, EBB_SLACK, ebbReach, holdFor, reachFor, roomFor, holds, send, release, live, measure, pickPrompt, pendingN } = A;
+const { IDLE, approach, awaits, unanswered, unheldAt, BREATH, EBB_STEP, EBB_SLACK, ebbReach, holdFor, reachFor, roomFor, holds, send, release, live, measure, pickPrompt, pendingN } = A;
 
 const VIEW = 700;
 const PAD = 10 + BREATH;
@@ -355,4 +355,18 @@ test("a message never held, as the thread's turn is looked at: its own turn seen
   assert.equal(unanswered(waits, "t2"), true);
   assert.equal(unheldAt(waits, true, "b", "t2"), null, "its own turn");
   assert.equal(unheldAt(resent, true, "b", "t2"), null, "its own turn seen with no rest between: let go of, never taken up again as that one ends");
+});
+
+test("on its way to the top: the room drawn for where the prompt will stand, nothing parked, grown with the screen", () => {
+  const s0 = send(IDLE, "pnd1");
+  const a = approach(s0, { view: VIEW, promptTop: 2018, topPad: PAD });
+  assert.deepEqual([a.hold, a.next.reach, a.next.phase], [2000, 2000 + VIEW, "anchored"]);
+  // A phone's keyboard put away on the way: the room reaches the taller screen's foot, where it goes stays.
+  const b = approach(a.next, { view: VIEW + 336, promptTop: 2018, topPad: PAD });
+  assert.deepEqual([b.hold, b.next.reach], [2000, 2000 + VIEW + 336]);
+  assert.equal(approach(b.next, { view: VIEW + 336, promptTop: 2018, topPad: PAD }).next, b.next, "nothing new: the same state");
+  assert.deepEqual(approach(b.next, { view: VIEW, promptTop: null, topPad: PAD }), { next: b.next, hold: null }, "not drawn: it waits");
+  assert.deepEqual(approach(IDLE, { view: VIEW, promptTop: 2018, topPad: PAD }), { next: IDLE, hold: null });
+  // There, the first look says the rest: a reply already past the screen parks.
+  assert.equal(look(b.next, { turns: 4000, scrollTop: 2000, promptTop: 2018 }).parked, true);
 });

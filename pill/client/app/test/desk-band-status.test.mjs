@@ -396,7 +396,7 @@ test("Desk and Thread are wired to the rules", () => {
   const jump = th.match(/\n( *)onJump=\{\(\) => \{([\s\S]*?)\n\1\}\}/)?.[2] ?? "";
   assert.ok(jump, "Thread.tsx gives the Desk an onJump={() => {…}}");
   assert.match(jump, /^\s*follow\.intent = -Infinity;/m, "onJump drops the reader's last flick");
-  assert.match(jump, /^\s*setAway\(false\);[\s\S]*^\s*flush\(\);[\s\S]*^\s*endNow\(\);/m, "onJump flushes the band away before reading the end");
+  assert.match(jump, /^\s*setAway\(false\);[\s\S]*^\s*flush\(\);[\s\S]*^\s*glideToEnd\(\{/m, "onJump flushes the band away before reading the end");
   assert.doesNotMatch(th, /max-height: 500px/, "never the window's height: the keyboard shrinks it");
 });
 
@@ -645,7 +645,12 @@ async function deskAt(t, { width, height, kind, finger }) {
     assert.equal(quickLog[0]?.dn, true, `${where}: Jump to latest was there to tap: ${J(quickLog)}`);
     // (A scroll short of the end is the thread let go of; a change of the band alone may come a frame before the end
     // catches up with a piece streamed in.)
-    assert.deepEqual(quickLog.slice(1).filter((e) => e.dn || (e.why === "scroll" && e.gap > 1)), [], `${where}: never let go of the end again after the tap: ${J(quickLog)}`);
+    // The screen glides there (thread/follow.ts `glide`): down at each scroll, never back up (the end may move off below it
+    // meanwhile, a piece streamed in), then at the end for good.
+    const scrolls = quickLog.slice(1).filter((e) => e.why === "scroll");
+    const there = scrolls.findIndex((e) => e.gap <= 1);
+    const undone = scrolls.filter((e, i) => i > 0 && (there >= 0 && i > there ? e.gap > 1 : e.top < scrolls[i - 1].top - 1));
+    assert.deepEqual([quickLog.slice(1).filter((e) => e.dn), undone], [[], []], `${where}: never let go of the end again after the tap: ${J(quickLog)}`);
 
     step(`${where}: scrolled up, the band says what runs, beside Jump to latest`);
     await scrollUp(app);
