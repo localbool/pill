@@ -1153,14 +1153,15 @@ fn fetch(from: &str, data: &Path, name: &str) {
             if let Some(dir) = partial.parent() {
                 std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
             }
-            let git = pill_git_confine::program();
-            let mut clone = std::process::Command::new(&git);
+            // No program is looked for in the clone: git's `git-lfs`, nor the
+            // `ssh` named below.
+            let mut clone = pill_git_confine::command();
             // Never a prompt for a password or a host key either, in the
             // background with no terminal: ssh is told so, unless git was
             // given its own ssh command, which this would win over.
             let own_ssh = ["GIT_SSH_COMMAND", "GIT_SSH"].iter().any(|name| std::env::var_os(name).is_some())
                 || crate::process::with_spawn_lock(|| {
-                    std::process::Command::new(&git)
+                    pill_git_confine::command()
                         .args(["config", "--get", "core.sshCommand"])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::piped())
@@ -6356,6 +6357,27 @@ pub(crate) mod tests {
             assert!(!WARNED.lock().unwrap().contains_key(&userinfo_key(&name)), "{from}: over");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `PATH` may lead to the folder git is in: a clone's own, by the time it
+    /// checks its files out. Nor is an `ssh` looked for where the node runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_a_skills_clone_brings_is_never_run() {
+        pill_git_confine::testing::with_planted_helpers(module_path!(), "a_helper_a_skills_clone_brings_is_never_run", |planted| {
+            let data = planted.dir.join("data");
+            for (from, name, there) in [(planted.root.to_str().unwrap(), "kit", true), ("ssh://127.0.0.1/x", "none", false)] {
+                let into = data.join(SKILLS).join(name);
+                fetch(from, &data, name);
+                let begun = Instant::now();
+                while fetching().lock().unwrap().contains(&into) {
+                    assert!(begun.elapsed() < CLONE_WAIT, "{from}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(into.join("git-lfs").exists(), there, "{from}");
+                assert_eq!(planted.ran(), None, "{from}");
+            }
+        });
     }
 
     /// The node's clone of an address with a user name or password, made

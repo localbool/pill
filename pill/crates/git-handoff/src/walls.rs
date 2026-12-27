@@ -109,7 +109,7 @@ fn programs(bin: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = [bin, Path::new("git-lfs")].into_iter().filter_map(on_path).collect();
     // (Asked of git, in no repository.)
     let mut asked = Command::new(bin);
-    asked.arg("--exec-path").current_dir("/").stdin(std::process::Stdio::null());
+    asked.arg("--exec-path").current_dir("/").env("PATH", pill_git_confine::search_path()).stdin(std::process::Stdio::null());
     for var in pill_git_confine::AMBIENT_VARS {
         asked.env_remove(var);
     }

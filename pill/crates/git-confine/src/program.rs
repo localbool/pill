@@ -1,20 +1,35 @@
-//! Which `git` is run.
+//! Which `git` is run, and where it looks for the programs it runs itself.
 //!
 //! A program started by its bare name is looked for in each entry of `PATH`,
 //! and an empty (`:/usr/bin`) or relative (`.`) one is taken from the folder it
 //! is started *in*. git is started in the repository: there, that is a file its
 //! writer put there. So it is found here first, in the absolute entries alone,
 //! and started by its whole path.
+//!
+//! git then does the same for its own helpers (`ssh`, `git-lfs`), in the
+//! folder it is in by then: a clone's own, once it checks files out. An entry
+//! after the system's is enough where the helper is not installed. So it is
+//! given those absolute entries alone too ([`search_path`]).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-/// Where a program that is in no absolute entry of `PATH` is said to be:
-/// started from there it is not found, as its bare name must not be tried.
+/// Where a program that is in no absolute entry of `PATH` is said to be, as
+/// its bare name must not be tried. Where `PATH` leaves this folder out and the
+/// program is in it all the same, that one is run; else it is not found.
 #[cfg(not(windows))]
 const NOWHERE_ELSE: &str = "/usr/bin";
 #[cfg(windows)]
 const NOWHERE_ELSE: &str = r"C:\Windows\System32";
+
+/// The `PATH` given where the process's own has no absolute entry. Never an
+/// empty one: git puts the folder of its own programs ahead of what it is
+/// given, and `<that>:` ends in an empty entry again.
+#[cfg(not(windows))]
+const NO_PATH: &str = "/usr/bin:/bin";
+#[cfg(windows)]
+const NO_PATH: &str = NOWHERE_ELSE;
 
 /// The `git` to run, by its whole path: the first in an absolute entry of this
 /// process's `PATH`. Looked up each time, as it may be installed or moved while
@@ -28,6 +43,29 @@ pub fn program() -> PathBuf {
 /// as one. A path is left as it is.
 pub fn resolved(bin: &Path) -> PathBuf {
     resolved_in(bin, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The `PATH` to start git with, or any program that may start others by their
+/// bare names where someone else may write: this process's own, its absolute
+/// entries alone. [`crate::Held`] gives it.
+pub fn search_path() -> OsString {
+    absolute_only(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The absolute entries of `path`, in their order; the system's own folders
+/// where it has none.
+pub fn absolute_only(path: &OsStr) -> OsString {
+    let kept: Vec<PathBuf> = std::env::split_paths(path).filter(|dir| dir.is_absolute()).collect();
+    std::env::join_paths(kept).ok().filter(|path| !path.is_empty()).unwrap_or_else(|| NO_PATH.into())
+}
+
+/// [`program`], given [`search_path`]: for a git that is not held
+/// ([`crate::hold`]), in no repository of someone else's yet (a `clone`) or in
+/// none at all.
+pub fn command() -> Command {
+    let mut command = Command::new(program());
+    command.env("PATH", search_path());
+    command
 }
 
 pub(crate) fn resolved_in(bin: &Path, path: &OsStr) -> PathBuf {
@@ -56,9 +94,8 @@ fn runnable(path: &Path) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::testing::with_a_planted_git;
+    use crate::testing::{with_a_planted_git, with_planted_helpers};
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
     #[test]
     fn a_bare_name_is_found_in_absolute_entries_alone() {
@@ -102,5 +139,78 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn a_path_keeps_its_absolute_entries_alone_and_is_never_empty() {
+        for (path, kept) in [
+            ("/usr/bin:/bin", "/usr/bin:/bin"),
+            ("/b:/a:/b", "/b:/a:/b"),
+            (":/usr/bin:/bin", "/usr/bin:/bin"),
+            (".:/usr/bin::./:/bin", "/usr/bin:/bin"),
+            ("/usr/bin:/bin:", "/usr/bin:/bin"),
+            ("/usr/bin:/bin:.", "/usr/bin:/bin"),
+            ("../x:/opt/a b/bin:~/bin:x", "/opt/a b/bin"),
+            ("", NO_PATH),
+            (":", NO_PATH),
+            (".:x", NO_PATH),
+        ] {
+            assert_eq!(absolute_only(OsStr::new(path)), kept, "{path:?}");
+        }
+    }
+
+    /// What `PATH` has of the folder git is in, whichever way it is said:
+    /// nothing in that folder is run.
+    #[test]
+    fn a_helper_planted_in_the_repository_is_never_run() {
+        with_planted_helpers(module_path!(), "a_helper_planted_in_the_repository_is_never_run", |planted| {
+            let own = &planted.root;
+            for args in [&["status", "--porcelain"][..], &["diff", "--name-only"], &["add", "z.bin"], &["ls-remote", "ssh://127.0.0.1/x"]] {
+                // A run that only reads is not one that adds.
+                let reading = (args[0] != "add").then(|| crate::hold_reading(Path::new("git"), own, own, args));
+                for held in [Some(crate::hold(Path::new("git"), own, args)), Some(crate::hold_within(Path::new("git"), own, own, args)), reading].into_iter().flatten() {
+                    planted.change();
+                    let held = held.unwrap();
+                    let mut command = Command::new(program());
+                    // Whatever the caller had set before.
+                    held.apply(command.env("PATH", std::env::var_os("PATH").unwrap()).current_dir(own));
+                    let out = command.output().unwrap();
+                    assert_eq!(out.status.success(), args[0] != "ls-remote", "{args:?}: {out:?}");
+                    assert_eq!(planted.ran(), None, "{args:?}");
+                }
+            }
+            // One its own clone brings.
+            for held in [true, false] {
+                let into = planted.dir.join(format!("clone-{held}"));
+                let args = ["clone", "-q", "--", own.to_str().unwrap(), into.to_str().unwrap()];
+                let mut git = command();
+                if held {
+                    crate::hold(Path::new("git"), &planted.dir, &args).unwrap().apply(&mut git);
+                } else {
+                    git.args(args);
+                }
+                let out = git.current_dir(&planted.dir).output().unwrap();
+                assert!(out.status.success() && into.join("git-lfs").exists(), "{out:?}");
+                assert_eq!(planted.ran(), None, "held: {held}");
+            }
+        });
+    }
+
+    /// An empty `PATH` is one with the folder git is in, too.
+    #[test]
+    fn a_path_with_no_absolute_entry_leads_to_no_planted_helper() {
+        if !Path::new("/usr/bin/git").exists() {
+            return;
+        }
+        let planted = crate::testing::Helpers::make();
+        for path in ["", ":", "."] {
+            for sanitized in [false, true] {
+                let mut git = Command::new("/usr/bin/git");
+                git.env("PATH", if sanitized { absolute_only(OsStr::new(path)) } else { path.into() });
+                let _ = git.env_remove("GIT_SSH").args(["-c", "core.sshCommand=ssh", "ls-remote", "ssh://127.0.0.1:1/x"]).current_dir(&planted.root).output().unwrap();
+                assert_eq!(planted.ran().is_some(), !sanitized, "{path:?}");
+                planted.forget();
+            }
+        }
     }
 }

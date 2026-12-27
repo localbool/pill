@@ -597,6 +597,7 @@ async fn github_token() -> Option<String> {
     }
     let mut cmd = tokio::process::Command::new("gh");
     cmd.args(["auth", "token", "--hostname", "github.com"])
+        .env("PATH", pill_git_confine::search_path())
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -621,7 +622,7 @@ async fn github_token() -> Option<String> {
 }
 
 async fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
-    let mut cmd = tokio::process::Command::new(pill_git_confine::program());
+    let mut cmd = tokio::process::Command::from(pill_git_confine::command());
     if !cfg!(test) {
         cmd.args(["-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never"]);
     }
@@ -1144,6 +1145,22 @@ pub(crate) mod tests {
             let run = tokio::runtime::Runtime::new().unwrap();
             let said = run.block_on(super::git(&["rev-parse", "HEAD"], Some(&planted.root)));
             assert_eq!(said.unwrap(), planted.commit);
+        });
+    }
+
+    /// Nor a helper git looks for there: a clone's own, once it is made.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_planted_in_a_clone_is_never_run() {
+        let test = "a_helper_planted_in_a_clone_is_never_run";
+        pill_git_confine::testing::with_planted_helpers(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            let into = planted.dir.join("clone");
+            let (from, to) = (planted.root.to_str().unwrap(), into.to_str().unwrap());
+            run.block_on(super::git(&["clone", "--quiet", "--", from, to], None)).unwrap();
+            run.block_on(super::git(&["checkout", "--quiet", "-B", "other"], Some(&into))).unwrap();
+            assert!(into.join("git-lfs").exists());
+            run.block_on(super::git_head("ssh://127.0.0.1/x", None)).unwrap_err();
         });
     }
 }

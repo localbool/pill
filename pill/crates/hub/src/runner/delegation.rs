@@ -1643,10 +1643,8 @@ pub async fn git_facts(dir: &Path) -> Option<GitSettlementFacts> {
         pill_git_confine::hold(&git, &at, &args).ok()
     });
     let held = tokio::time::timeout(GIT_PROBE_TIMEOUT, holding).await.ok()?.ok()??;
+    // (`held` gives it a `PATH`, with no entry that leads to the folder itself.)
     command.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
     command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_OPTIONAL_LOCKS", "0");
     held.apply(command.as_std_mut());
     command.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);

@@ -231,7 +231,7 @@ async fn prepare_checkout_with(
     let mut delay = retry_base;
     let mut last = String::new();
     for attempt in 1..=4 {
-        let mut clone = tokio::process::Command::new(pill_git_confine::program());
+        let mut clone = tokio::process::Command::from(pill_git_confine::command());
         clone.arg("clone");
         if let Some(branch) = session.branch.as_deref() {
             clone.args(["--branch", branch]);
@@ -286,7 +286,7 @@ async fn prepare_checkout_with(
             None => format!("git checkout -B {branch}"),
         }),
     );
-    let checkout = tokio::process::Command::new(pill_git_confine::program())
+    let checkout = tokio::process::Command::from(pill_git_confine::command())
         .arg("-C")
         .arg(path)
         .args(["checkout", "-B", &branch])
@@ -320,7 +320,7 @@ async fn prepare_checkout_with(
 /// `origin/{branch}`, when the session pushed that branch before this clone.
 async fn pushed_session_branch(path: &Path, branch: &str) -> Option<String> {
     let remote = format!("origin/{branch}");
-    let found = tokio::process::Command::new(pill_git_confine::program())
+    let found = tokio::process::Command::from(pill_git_confine::command())
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--verify", "--quiet"])
@@ -1523,6 +1523,36 @@ mod tests {
             "git {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// `PATH` may lead to the folder git is in: a clone's own, by the time it
+    /// checks its files out.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_the_clone_brings_is_never_run() {
+        let test = "a_helper_the_clone_brings_is_never_run";
+        pill_git_confine::testing::with_planted_helpers(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            let path = planted.dir.join("work").join("app");
+            let mut session = CloudSession {
+                account: "cloud-acct".into(),
+                chat_id: "abcdef0123".into(),
+                repo: Some(planted.root.to_string_lossy().into_owned()),
+                path: Some(path.to_string_lossy().into_owned()),
+                branch: None,
+            };
+            let mut prepare = |repo: Option<&str>| {
+                if let Some(repo) = repo {
+                    session.repo = Some(repo.into());
+                    session.path = Some(planted.dir.join("other").to_string_lossy().into_owned());
+                }
+                run.block_on(prepare_checkout_with(&session, None, Duration::from_millis(1)))
+            };
+            prepare(None).unwrap();
+            assert!(path.join("git-lfs").exists());
+            assert_eq!(planted.ran(), None, "the clone's own git-lfs");
+            prepare(Some("ssh://127.0.0.1/x")).unwrap_err();
+        });
     }
 
     #[tokio::test]

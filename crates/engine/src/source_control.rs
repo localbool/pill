@@ -2312,6 +2312,14 @@ impl ProcessRunner for SystemProcessRunner {
         if request.program == "gh" {
             zeron_harness::compose_login_shell_path(&mut command);
         }
+        // `gh` and `ssh` are looked for in the `PATH` they are given, and `gh`
+        // starts git in the checkout: none is found in the checkout itself.
+        let composed = command
+            .as_std()
+            .get_envs()
+            .find_map(|(var, value)| value.filter(|_| var == "PATH"))
+            .map(pill_git_confine::absolute_only);
+        command.env("PATH", composed.unwrap_or_else(pill_git_confine::search_path));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -4932,6 +4940,43 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             assert!(said.success);
             let said = String::from_utf8(said.stdout).unwrap();
             assert_eq!(said.trim(), planted.commit);
+        });
+    }
+
+    /// Nor `gh`, `ssh`, or a helper of git's: whether or not the real one is
+    /// installed.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_planted_in_the_checkout_is_never_run() {
+        let test = "a_helper_planted_in_the_checkout_is_never_run";
+        pill_git_confine::testing::with_planted_helpers(module_path!(), test, |planted| {
+            let run = tokio::runtime::Runtime::new().unwrap();
+            for (program, args) in [
+                ("git", &["status", "--porcelain"][..]),
+                ("git", &["ls-remote", "ssh://127.0.0.1/x"]),
+                ("gh", &["--version"]),
+                ("ssh", &["-V"]),
+            ] {
+                for cwd in [Some(planted.root.clone()), None] {
+                    if program == "git" && cwd.is_none() {
+                        continue;
+                    }
+                    let asked = ProcessRequest {
+                        program: program.into(),
+                        args: args.iter().map(|arg| arg.to_string()).collect(),
+                        stdin: None,
+                        cwd,
+                        env: Vec::new(),
+                        timeout: GIT_TIMEOUT,
+                        output_limit: GIT_OUTPUT_LIMIT,
+                    };
+                    let said = run.block_on(SystemProcessRunner.run(asked));
+                    if program == "git" {
+                        assert_eq!(said.unwrap().success, args[0] == "status", "{args:?}");
+                    }
+                    assert_eq!(planted.ran(), None, "{program} {args:?}");
+                }
+            }
         });
     }
 }

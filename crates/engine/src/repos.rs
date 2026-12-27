@@ -186,6 +186,7 @@ async fn confined(
             held.apply(cmd.as_std_mut());
             return Ok(Some(held));
         }
+        cmd.env("PATH", pill_git_confine::search_path());
         for (var, value) in pill_git_confine::MADE_WITH {
             match value {
                 Some(value) => cmd.env(var, value),
@@ -3602,6 +3603,17 @@ tmpfs /run tmpfs rw 0 0
         }
         for (var, value) in pill_git_confine::MADE_WITH {
             assert!(given.contains(&(std::ffi::OsStr::new(var), value.map(std::ffi::OsStr::new))));
+        }
+        // One that is not held is given its `PATH` all the same.
+        let mut made = tokio::process::Command::new("git");
+        let held = confined(&mut made, pill_git_confine::program(), &["init", "to"], None)
+            .await
+            .expect("no folder to look at");
+        assert!(held.is_none());
+        let path = pill_git_confine::search_path();
+        for cmd in [&cmd, &made] {
+            let mut given = cmd.as_std().get_envs();
+            assert!(given.any(|given| given == (std::ffi::OsStr::new("PATH"), Some(&*path))));
         }
     }
 
