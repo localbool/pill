@@ -71,7 +71,7 @@ import { FRESH_PANE, focusAfterNew, focusFreshComposer, hasBlockingDialog, isApp
 import { NewTargetPicker } from "./shell/NewTargetPicker";
 import { useOpenOnBoot } from "./settings/openOnBoot";
 import { onSettingsRecord } from "./settings/state";
-import { readSettingsRecord } from "./settings/Auth";
+import { readSettingsRecord } from "./settings/accountsRead";
 import { asked as addingToVault } from "./settings/vaultAddState";
 import { isOpen as addingProject } from "./project/newProjectState";
 import { isPopoutWindow, takePopoutClick, threadPopoutTarget, usePopoutNavigation } from "./shell/popout";

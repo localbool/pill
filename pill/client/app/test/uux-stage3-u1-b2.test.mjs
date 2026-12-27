@@ -224,14 +224,15 @@ test("S10: What's new is the kit's sheet with one action to the page; never over
   assert.match(wn, /export const WHATS_NEW_PAGE = "#\/settings\/updates\/whats-new";/);
   assert.match(wn, /See all changes/);
   assert.match(wn, /releaseHeadline\(view\(\)\.title\) \|\| "Highlights"/);
-  // Held while a sheet or confirm is open, or the member types; waited out, then shown.
-  assert.match(wn, /export function whatsNewHeld\(\)/);
-  assert.match(source("shell/whatsNewState.ts"), /\[aria-modal="true"\], \[role="dialog"\], \[role="alertdialog"\], dialog\[open\]/);
+  // Held while a sheet or confirm is open, or the member types (`whatsNewState.ts`, the mobile update's too); waited out, then shown.
+  const held = source("shell/whatsNewState.ts");
+  assert.match(held, /export function whatsNewHeld\(\)/);
+  assert.match(held, /\[aria-modal="true"\], \[role="dialog"\], \[role="alertdialog"\], dialog\[open\]/);
   // The one reading of typing the shell shares (`shell/typing.ts`): the focus through open shadow roots.
-  assert.match(wn, /import \{ isTypingActive, typingIn \} from "\.\/typing";/);
-  assert.match(wn, /if \(isTypingActive\(document\) \|\| document\.documentElement\.hasAttribute\("data-u-kb"\)\) return "typing";/);
-  assert.doesNotMatch(wn, /function typingIn\(/, "no copy of its own");
-  assert.match(wn, /data-u-kb/);
+  assert.match(wn, /import \{ typingIn \} from "\.\/typing";/);
+  assert.match(held, /import \{ isTypingActive \} from "\.\/typing";/);
+  assert.match(held, /if \(isTypingActive\(document\) \|\| document\.documentElement\.hasAttribute\("data-u-kb"\)\) return "typing";/);
+  for (const src of [wn, held]) assert.doesNotMatch(src, /function typing(?:In)?\(/, "no copy of its own");
   assert.match(wn, /if \(!whatsNewHeld\(\)\) return void tryWaiting\(\);/);
   // Seen on one device clears it on the member's others: the synced mark, and the close when it moves.
   assert.match(wn, /send\("member\.whats_new_seen", \{ version: v \}\)/);

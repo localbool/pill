@@ -968,3 +968,35 @@ test("a phone on its side (667x375, 150px left) with the keys up: a confirm with
     await sleep(300);
   }
 });
+
+test("#80069: an iPad on its side whose page, window and visual viewport grow 442px past its screen: the composer and the sidebar's foot stay on it", async () => {
+  const ipad = (height) =>
+    app.send("Emulation.setDeviceMetricsOverride", { width: 1376, height, screenWidth: 1376, screenHeight: 1032, screenOrientation: { type: "landscapePrimary", angle: 90 }, deviceScaleFactor: 2, mobile: true });
+  const feet = `(() => { const b = (s) => { const e = document.querySelector(s); const r = e?.getBoundingClientRect(); return r && r.height ? Math.round(r.bottom) : null; }; return { inner: innerHeight, page: document.documentElement.clientHeight, screen: [screen.width, screen.height, screen.orientation.type], cmp: b('.app.r27>.th>.cmp'), foot: b('.app.r27 .sft') }; })()`;
+  await ipad(1032);
+  try {
+    await openThread();
+    await app.until(`!${prop("--app-h")}`, 5_000);
+    const rest = await app.run(feet);
+    assert.deepEqual(rest.screen, [1376, 1032, "landscape-primary"], J(rest));
+    assert.ok(rest.cmp && rest.foot, `the composer and the sidebar's foot are drawn: ${J(rest)}`);
+    await app.run(`${RTE}.focus(), true`);
+    await ipad(1032 + 442);
+    await app.until(`innerHeight === 1474 && ${prop("--app-h")} === '1032px'`, 5_000);
+    assert.equal(await app.run(`document.documentElement.hasAttribute('data-u-kb') || document.documentElement.hasAttribute('data-u-kb-bar')`), false, "no keys read");
+    const grown = await app.run(feet);
+    assert.equal(grown.page, 1474, J(grown));
+    assert.deepEqual([grown.cmp, grown.foot], [rest.cmp, rest.foot], `both where they were: ${J([rest, grown])}`);
+    await app.run(`document.activeElement.blur(), true`);
+    await sleep(600);
+    const after = await app.run(feet);
+    assert.deepEqual([after.cmp, after.foot], [rest.cmp, rest.foot], `and with the field let go: ${J([rest, after])}`);
+    await ipad(1032);
+    await app.until(`innerHeight === 1032 && !${prop("--app-h")}`, 5_000);
+    const back = await app.run(feet);
+    assert.deepEqual([back.cmp, back.foot], [rest.cmp, rest.foot], J([rest, back]));
+  } finally {
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await sleep(300);
+  }
+});

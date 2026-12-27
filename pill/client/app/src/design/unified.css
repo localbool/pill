@@ -446,10 +446,11 @@ html[data-u-at="desk"] .u-bar:has(> .u-bar-back) > .u-bar-back {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-/* On the phone a Settings page grows with what it holds and scrolls as a whole in the pane (`.main`, which keeps its own
-   overscroll in): its body, which does not scroll then, must not hold a drag or a wheel back from it. Settings' pages
-   only: every other kit page keeps its body's own overscroll (no bounce or pull to refresh through it). */
-html[data-u-at="phone"] .us-page > .u-body {
+/* A Settings page and a project's settings grow with what they hold and scroll as a whole in the pane (`.main`, which
+   keeps its own overscroll in), on every frame: their body, which does not scroll then, must not hold a drag or a wheel
+   back from it (it did, and only the bar over it scrolled the page). Theirs only: every other kit page scrolls in its
+   body, which keeps its overscroll (no bounce or pull to refresh through it). */
+:is(.us-page, .us-main > .pjp) > .u-body {
   overscroll-behavior: auto;
 }
 .u-page:is([data-layout="split"], [data-layout="full"]) > .u-body {
@@ -1829,10 +1830,12 @@ dialog.u-sheet[data-out]::before {
 dialog.u-sheet[data-out] > .u-sheet-in {
   animation: u-out var(--u-out, 140ms) var(--u-ease-out) both;
 }
+/* Its grab, head and foot keep their height; the body between them takes the rest, and scrolls once the sheet is as tall as
+   it may be. A column, not a grid, whose `1fr` row an older WebKit fills to
+   the `max-height` (app.css, `[popover]`). */
 .u-sheet-in {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   width: min(480px, calc(100% - 32px));
   max-height: min(660px, calc(var(--u-win-h, 100%) - 64px));
   border-radius: var(--u-r-window);
@@ -1855,6 +1858,7 @@ html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
 }
 .u-sheet-h {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   min-height: 56px;
@@ -1881,6 +1885,7 @@ html[data-u-at="phone"] .u-sheet-h > .u-sheet-bk {
   margin-inline: -16px -12px;
 }
 .u-sheet-b {
+  flex: 1 1 auto;
   grid-row: 3;
   min-height: 0;
   padding: 0 20px 20px;
@@ -1888,6 +1893,7 @@ html[data-u-at="phone"] .u-sheet-h > .u-sheet-bk {
   overscroll-behavior: contain;
 }
 .u-sheet-f {
+  flex: none;
   grid-row: 4;
   display: flex;
   justify-content: flex-end;
@@ -3388,7 +3394,9 @@ html[data-u-at="phone"] {
 @media (max-height: 500px) and (orientation: landscape) {
   html[data-u-at="phone"][data-u-kb] .u-sheet-in {
     container: u-sheet / inline-size;
+    display: grid;
     grid-template-columns: minmax(120px, 1fr) minmax(0, auto);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
   }
   html[data-u-at="phone"][data-u-kb] .u-sheet-in > :is(.u-grab, .u-sheet-h, .u-sheet-b, .u-sheet-f) {
     grid-column: 1 / -1;

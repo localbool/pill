@@ -442,7 +442,11 @@ describe("PdfEditSession", () => {
     assert.match(c, /const busy = \(\) => inFlight\(\) > 0 \|\| applying\(\);/);
     // A failure stops the loop: said with `failed: true`, nothing scheduled again until the next edit or Retry.
     assert.match(c, /report\("unsaved", \{ message: r\.message, failed: true, pendingEdits: pendingOf\(s\.state\) \}\)/);
-    assert.match(c, /!s\.dirty \|\| untrack\(conflict\) \|\| untrack\(saveError\)/);
+    assert.match(c, /!s\.dirty \|\| inConflict \|\| failure \|\|/);
+    // What the guards read is held plainly: a signal just written reads its old value until the flush.
+    assert.doesNotMatch(c, /untrack\((?:conflict|saveError)\)/);
+    assert.equal((c.match(/setConflict\(/g) ?? []).length, 1, "every conflict change goes through markConflict");
+    assert.equal((c.match(/setSaveError\(/g) ?? []).length, 1, "every failure change goes through markSaveError");
     // Every report after a save carries the revision it made and its bytes' sha256: the surface takes it in place.
     assert.match(c, /const detail = r\.version !== null \|\| r\.sha256 !== null \? \{ version: r\.version, sha256: r\.sha256 \} : \{\};/);
     assert.match(c, /report\("unsaved", \{ \.\.\.detail, pendingEdits: pendingOf\(st\) \}\);/);
@@ -2762,6 +2766,162 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
       relaySolid.flush();
       assert.equal(h.last().state, "unsaved");
       await h.ctl.undo();
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  /** A store that refuses while `refusing`, and holds its answers until `gate` resolves: `calls` says what each save came to. */
+  const moody = () => {
+    const store = sink();
+    const s = {
+      calls: [],
+      saved: store.saved,
+      refusing: true,
+      gate: Promise.resolve(),
+      async save(blob, info) {
+        await s.gate;
+        if (s.refusing) {
+          s.calls.push("refused");
+          throw new Error("no room");
+        }
+        const out = await store.save(blob, info);
+        s.calls.push("saved");
+        return out;
+      },
+    };
+    return s;
+  };
+  /** Waits for the save an edit makes by itself (`AUTOSAVE_MS` after it), however busy the machine. */
+  const savedByItself = async (save, calls) => {
+    for (let i = 0; i < 500 && save.calls.length < calls; i++) await new Promise((r) => setTimeout(r, 20));
+    await turns();
+  };
+
+  test("a failed save, then another edit: it saves by itself, both edits in it, and the failure goes", async () => {
+    const save = moody();
+    const h = await form({ save });
+    try {
+      await h.ctl.fillField("agree", true);
+      assert.equal(await h.ctl.save(), false);
+      assert.match(h.now(() => h.ctl.saveError()), /no room/);
+      assert.equal(h.last().state, "unsaved");
+      save.refusing = false;
+      await h.ctl.fillField("city", "Tartu");
+      assert.equal(h.now(() => h.ctl.saveError()), null, "no longer said once there is a new edit");
+      await savedByItself(save, 2);
+      assert.deepEqual(save.calls, ["refused", "saved"]);
+      assert.equal(inFile(save.saved[0], "agree"), "true");
+      assert.equal(inFile(save.saved[0], "city"), "Tartu");
+      assert.equal(h.ctl.saveError(), null);
+      assert.equal(h.ctl.state().unsaved, false);
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a failed save, then Undo or Redo with something still to save: it saves by itself", async () => {
+    const save = moody();
+    const h = await form({ save });
+    try {
+      await h.ctl.fillField("agree", true);
+      await h.ctl.fillField("city", "Tartu");
+      assert.equal(await h.ctl.save(), false);
+      save.refusing = false;
+      await h.ctl.undo();
+      await savedByItself(save, 2);
+      assert.deepEqual(save.calls, ["refused", "saved"], "Undo");
+      assert.equal(inFile(save.saved[0], "city"), null);
+      save.refusing = true;
+      await h.ctl.fillField("name", "Ada");
+      await h.ctl.undo();
+      await h.ctl.fillField("name", "Eve");
+      assert.equal(await h.ctl.save(), false);
+      await h.ctl.undo();
+      save.refusing = false;
+      await h.ctl.redo();
+      await savedByItself(save, 4);
+      assert.deepEqual(save.calls, ["refused", "saved", "refused", "saved"], "Redo");
+      assert.equal(inFile(save.saved[1], "name"), "Eve");
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a failed save tried again, an edit made while it lands: that one is saved in turn, on the revision just made", async () => {
+    // Retry clears the failure first; a close saves with it still standing, so only the save landing clears it.
+    for (const how of ["retry", "close"]) {
+      const save = moody();
+      const h = await form({ save });
+      try {
+        await h.ctl.fillField("agree", true);
+        assert.equal(await h.ctl.save(), false);
+        relaySolid.flush();
+        save.refusing = false;
+        let release;
+        save.gate = new Promise((r) => (release = r));
+        const tried = how === "retry" ? h.ctl.retry() : h.close();
+        await turns();
+        assert.equal(h.ctl.saving(), true, how);
+        await h.ctl.fillField("city", "Tartu");
+        assert.deepEqual(save.calls, ["refused"], `${how}: one save at a time`);
+        release();
+        assert.equal(await tried, true, how);
+        await turns();
+        assert.deepEqual(save.calls, ["refused", "saved", "saved"], how);
+        assert.equal(inFile(save.saved[0], "city"), null, how);
+        assert.equal(inFile(save.saved[1], "city"), "Tartu", how);
+        assert.equal(save.saved[1].info.expectHead, "rev_3", how);
+        assert.equal(h.ctl.saveError(), null, how);
+        assert.deepEqual(h.last(), SAVED, how);
+        assert.deepEqual(h.asked, [], how);
+      } finally {
+        h.dispose();
+      }
+    }
+  });
+
+  test("a failed save dismissed, the page let go in the same turn: what waits is saved", () =>
+    onAPage(async (page) => {
+      const save = moody();
+      const h = await form({ save });
+      try {
+        await h.ctl.fillField("agree", true);
+        assert.equal(await h.ctl.save(), false);
+        relaySolid.flush();
+        save.refusing = false;
+        page.window.dispatchEvent(new Event("pagehide"));
+        await turns();
+        assert.deepEqual(save.calls, ["refused"], "a failure standing: Retry is the person's");
+        h.ctl.dismissSaveError();
+        page.window.dispatchEvent(new Event("pagehide"));
+        await turns();
+        assert.deepEqual(save.calls, ["refused", "saved"]);
+        assert.deepEqual(h.last(), SAVED);
+      } finally {
+        h.dispose();
+      }
+    }));
+
+  test("a failed save's edits discarded: the next edit saves by itself, without them", async () => {
+    const save = moody();
+    const h = await form({ save });
+    try {
+      await h.ctl.fillField("agree", true);
+      assert.equal(await h.ctl.save(), false);
+      h.answers.push(true);
+      await h.ctl.discard();
+      assert.equal(h.now(() => h.ctl.saveError()), null);
+      assert.deepEqual(h.last(), SAVED);
+      save.refusing = false;
+      await h.ctl.fillField("city", "Tartu");
+      await savedByItself(save, 2);
+      assert.deepEqual(save.calls, ["refused", "saved"]);
+      assert.equal(inFile(save.saved[0], "agree"), null);
+      assert.equal(inFile(save.saved[0], "city"), "Tartu");
       assert.deepEqual(h.last(), SAVED);
     } finally {
       h.dispose();

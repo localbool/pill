@@ -806,16 +806,18 @@ export function useVirtual<T>(o: {
     anchor = { turns, inner: within(el, all[first]!, top), top, height: tall(el), after: afterNow() };
     return all;
   };
-  // Where the list last put the scroll: a look starting anywhere else follows a scroll of the reader's (or the page's).
-  let wrote = NaN;
+  // Where the scroll was as the last look ended, or where the list put it since: a look starting anywhere else follows a
+  // scroll of the reader's (or the page's). Not where the list last wrote it alone: what moves above is mostly taken up by
+  // the spacer with no write, and one scroll of the reader's would then be taken for a new one by every look after it.
+  let leftAt = NaN;
   // Scrolls to `to`, only if it is a move at all; `height` and `view`, what the write was worked out from, if read for it.
   const go = (el: HTMLElement, to: number, height?: number, view?: number) => {
     const was = el.scrollTop;
     if (!(Math.abs(to - was) > STILL)) return;
     el.scrollTop = to;
-    wrote = el.scrollTop;
+    leftAt = el.scrollTop;
     // The list's own write is no part of how fast the reader scrolls (`pace`).
-    paceTop += wrote - was;
+    paceTop += leftAt - was;
     o.onAdjust?.(el.scrollTop, height, view);
   };
   // Put back where the screen was before the page was brought up to date (`flush`), if that alone pulled it up. This
@@ -1103,8 +1105,9 @@ export function useVirtual<T>(o: {
     looking = true;
     if (!still || !flying) still = new WeakMap();
     try {
-      // Scrolled by the reader (or the page) since the list last put it: whatever cycle was seen is over.
-      if (!(Math.abs(el.scrollTop - wrote) <= STILL)) {
+      // Scrolled by the reader (or the page) since the last look, or since the list put it: whatever cycle was seen is over.
+      const scrolledTo = !(Math.abs(el.scrollTop - leftAt) <= STILL);
+      if (scrolledTo) {
         trail = [];
         frames = 0;
         if (frozen) {
@@ -1255,7 +1258,9 @@ export function useVirtual<T>(o: {
       // scroll asking for the next), is a cycle too.
       const ended = pair(span());
       if (!cycle && ended !== began && trail.includes(ended)) cycle = true;
-      trail = [...trail, began, ended].slice(-TRAIL);
+      // The range a scroll of the reader's moved on from is none the list moved from on its own: back to it once (what was
+      // drawn ahead of a fling let go of as it rests) is no cycle.
+      trail = [...trail, ...(scrolledTo ? [] : [began]), ended].slice(-TRAIL);
       if (cycle && !following()) {
         frozen = true;
         frames = 0;
@@ -1265,7 +1270,7 @@ export function useVirtual<T>(o: {
         else frames = 0;
       } else frames = 0;
       // Whatever moved the scroll within a look was the list, or the page clamping it: none of it the reader's (`pace`).
-      paceTop = el.scrollTop;
+      leftAt = paceTop = el.scrollTop;
     } finally {
       looking = false;
       if (!flying) still = null;

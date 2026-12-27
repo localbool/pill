@@ -44,6 +44,11 @@
 // `--app-h`, so the clamp cannot undo what it was measured from. Looked for only as the window or the page says it
 // changed (`checkLayout`), never as a desktop's field takes or loses the focus.
 //
+// Or everything is said too tall at once: Safari 27.3 grows the layout viewport, the window and the visual viewport of a
+// home-screen app past the screen itself as a field takes the focus with a hardware keyboard, and may leave them so. A
+// window as wide as the screen is never taller than it: such a height is read as the window's own (`onScreen`), so it is
+// neither the height at rest nor what the shell is drawn at.
+//
 // The keyboard arrives on iOS in one or two jumps, not frame by frame: what stands at the foot (the composer with the
 // Desk and the background group over it, a sheet) would teleport. Each jump is laid out once and the foot slid from
 // where it was to where it is (FLIP, on the compositor, `translate` only, nothing left on it at rest), for as long as
@@ -327,6 +332,29 @@ function keysMayBeUp(field: Element | null): boolean {
   return !!field || document.activeElement?.tagName === "IFRAME" || nativeKb > 0;
 }
 
+/**
+ * The window's height at rest where `h` cannot be one, as it is taller than the screen (a WebKit that grows the viewport
+ * past it); null where `h` may be right. Told only of a touch screen's window as wide as the screen the way it is held:
+ * one of another width can truly be taller than the screen said (a page zoomed out, whose width grows with it; an iPad's
+ * window on a display beside it), and so can a desktop's on its second display.
+ */
+function pastScreen(h: number): number | null {
+  if (!touch()) return null;
+  const screenH = screenHeight();
+  if (!screenH || h <= screenH + 1) return null;
+  const screenW = screen.width + screen.height - screenH;
+  // Within a hundredth: the first of a pinch makes the width shorter too.
+  if (Math.abs(window.innerWidth - screenW) > screenW / 100) return null;
+  // As it was last seen at rest at this width (a status bar may stand over it), or the screen's.
+  return Math.min(restAt.get(window.innerWidth) || screenH, screenH);
+}
+
+/** A height the window or its visual viewport says, never past the screen (`pastScreen`). */
+const onScreen = (h: number) => pastScreen(h) ?? h;
+
+/** The taller of the window and its visual viewport, as they read now. */
+const tallestNow = (vv: VisualViewport | null) => onScreen(Math.max(window.innerHeight, vv?.height ?? 0));
+
 /** The height at rest, set: never lowered by more than the keyboard's floor while the keys may be up. */
 function setRest(h: number, field: Element | null): void {
   if (h < fullH - KEYBOARD_UP_PX && (keysMayBeUp(field) || kbShown())) return;
@@ -338,22 +366,22 @@ function setRest(h: number, field: Element | null): void {
 function rest(vv: VisualViewport, field: Element | null): void {
   const turned = Math.abs(window.innerWidth - fullW) > 2;
   // The keyboard never makes the window taller: a clamp to less than is seen now, or of another width, is an old one.
-  if (clamped && (turned || Math.min(window.innerHeight, vv.height) > clamped.seen + 1)) clamped = null;
+  if (clamped && (turned || onScreen(Math.min(window.innerHeight, vv.height)) > clamped.seen + 1)) clamped = null;
   if (turned) {
     fullW = window.innerWidth;
     fullH = restAt.get(fullW) ?? 0;
     // Turned with the keys up: what is seen now is the height at rest only with nothing better known.
-    if (!fullH || !keysMayBeUp(field)) fullH = Math.max(fullH, window.innerHeight, vv.height);
+    if (!fullH || !keysMayBeUp(field)) fullH = Math.max(fullH, tallestNow(vv));
   }
   // Nor taller than it was: the tallest seen is the height at rest.
-  const tallest = Math.max(window.innerHeight, vv.height);
+  const tallest = tallestNow(vv);
   if (tallest > fullH) setRest(tallest, field);
 }
 
-/** The layout viewport's height, or what the window shows of it at rest while it is left too tall (`clamped`): what the
- * keyboard is told from, so a page left too tall never reads as one. */
+/** The layout viewport's height, or what the window shows of it at rest while it is left too tall (`clamped`, or past the
+ * screen): what the keyboard is told from, so a page left too tall never reads as one. */
 function windowOf(layoutH: number): number {
-  return clamped && Math.abs(layoutH - clamped.page) <= 1 ? Math.min(layoutH, clamped.seen) : layoutH;
+  return clamped && Math.abs(layoutH - clamped.page) <= 1 ? Math.min(layoutH, clamped.seen) : onScreen(layoutH);
 }
 
 /** The heights the keyboard leaves, or null when it is not up. */
@@ -369,7 +397,8 @@ function heights(vv: VisualViewport): Heights | null {
   const native = nativeKb > 0 && (nativeOverlay || windowH >= restH - 2);
   // A native keyboard over a web view it does not resize: the keys' top is `windowH - nativeKb` on screen, and the
   // visual viewport (slid down by `offsetTop` when WebKit pans to the field) is no taller than what is above them.
-  const visH = native ? Math.min(vv.height, windowH - nativeKb) : vv.height;
+  const seenH = onScreen(vv.height);
+  const visH = native ? Math.min(seenH, windowH - nativeKb) : seenH;
   // The window short of its height at rest counts only on a touch screen: a desktop window made shorter is no keyboard.
   const gone = Math.max(windowH - visH, touch() ? restH - visH : 0, nativeKb);
   // The native app's bar is a bar, the gap under a hovering one included (`saidBar`): never the keyboard.
@@ -401,8 +430,13 @@ function heights(vv: VisualViewport): Heights | null {
   };
 }
 
-/** The visual viewport is the whole window, as it was at rest: no keyboard can be up. */
-const wholeNow = (vv: VisualViewport) => !nativeKb && Math.abs(vv.height - window.innerHeight) <= 1 && Math.abs(vv.height - fullH) <= 1 && vv.offsetTop === 0;
+/** The visual viewport is the whole window, as it was at rest: no keyboard can be up. Over a window said past the screen,
+ * wherever it was panned to: the page has room to pan only for being too tall. */
+function wholeNow(vv: VisualViewport): boolean {
+  if (nativeKb) return false;
+  const h = onScreen(vv.height);
+  return Math.abs(h - onScreen(window.innerHeight)) <= 1 && Math.abs(h - fullH) <= 1 && (vv.offsetTop === 0 || pastScreen(window.innerHeight) !== null);
+}
 
 /** The visual viewport and the window as they read now: the same while iOS says nothing new. */
 const vvKey = (vv: VisualViewport) => `${vv.height}|${window.innerHeight}`;
@@ -450,9 +484,9 @@ function fillsPhone(pageH: number): boolean {
  * The window itself short of the page (`innerHeight`) is a page left too tall, whatever was focused as it came to be.
  * The visual viewport alone short of a window as tall as the page is one only when it is short by more than iOS
  * misreads (`VV_SHORT_PX`, `VV_SHORT_IPAD_PX`), and not by the keys' height it still reads (`keysVv`): unless the
- * window is said taller than the screen, when it is as stale as the page. Where a window made shorter and keys gone
- * without a word read the same, it is clamped: that leaves room under the shell for a while, the other hides the
- * composer.
+ * window is said taller than the screen, when it is as stale as the page (and never clamped to: `onScreen`). Where a
+ * window made shorter and keys gone without a word read the same, it is clamped: that leaves room under the shell for a
+ * while, the other hides the composer.
  */
 function clampOf(vv: VisualViewport | null, field: Element | null, check: boolean, whole: boolean): { page: number; seen: number } | null {
   if (!vv || (!check && !clamped)) return null;
@@ -470,12 +504,13 @@ function clampOf(vv: VisualViewport | null, field: Element | null, check: boolea
   }
   if (keysVv !== vvKey(vv)) keysVv = "";
   // At the page's own size: the first hundredth of a pinch makes them shorter, not the window.
-  const inner = (window.innerHeight || vv.height) * vv.scale;
+  const said = (window.innerHeight || vv.height) * vv.scale;
+  const inner = onScreen(said);
   const visual = Math.min(vv.height * vv.scale, inner);
   const page = pageHeight();
   if (fillsPhone(page)) return null;
   const screenH = screenHeight();
-  const keys = keysVv !== "" && (!screenH || inner <= screenH + 1);
+  const keys = keysVv !== "" && (!screenH || said <= screenH + 1);
   // Under the keys' height, the window is what it was clamped to before them, or what it says since, the less of the two.
   const before = clamped && Math.abs(page - clamped.page) <= 1 ? Math.min(clamped.seen, inner) : inner;
   // The window, or the page where it is the shorter; the visual viewport only when it is short of that by more than iOS
@@ -490,7 +525,8 @@ function measure(): void {
   const vv = window.visualViewport;
   const field = activeField();
   // The keyboard going leaves the page to be looked at too: iOS can leave it as it was before the keys came.
-  const check = checkLayout || kbShown();
+  // So does a window said past its screen, with or without a resize (a field's focus alone reads no layout).
+  const check = checkLayout || kbShown() || pastScreen(window.innerHeight) !== null;
   checkLayout = false;
   // The native keyboard gone and WebKit's viewport whole again: nothing left to hold (read only while closing).
   if (nativeClosing && vv && vv.height >= windowOf(root.clientHeight || window.innerHeight) - 1) endNativeClose();
@@ -518,7 +554,7 @@ function measure(): void {
   const h = Math.abs(vv.scale - 1) > 0.01 || (!keysMayBeUp(field) && !kbShown()) ? null : heights(vv);
   if (!h) {
     // No keyboard: the window's height now is its height at rest (a toolbar come or gone).
-    if (!keysMayBeUp(field)) setRest(Math.max(window.innerHeight, vv.height), field);
+    if (!keysMayBeUp(field)) setRest(tallestNow(vv), field);
     down(field, clampOf(vv, field, check, wholeNow(vv)));
     return;
   }
@@ -554,11 +590,13 @@ function down(field: Element | null, clamp: { page: number; seen: number } | nul
 /**
  * The document is never scrolled on purpose: anything that moved it (the keyboard, a focus) is undone. So is a pan the
  * visual viewport is left with once the keyboard is gone, or the app is come back to (not a field's, whose keys may be
- * on their way, nor a zoom's): once for each place it is left at, as putting it back is a scroll that measures again.
+ * on their way, unless the window is whole and said past its screen; nor a zoom's): once for each place it is left at,
+ * as putting it back is a scroll that measures again.
  */
 function home(): void {
   const vv = window.visualViewport;
-  const pan = vv && vv.offsetTop > 0 && !kbShown() && Math.abs(vv.scale - 1) <= 0.01 && !keysMayBeUp(activeField()) ? vv.offsetTop : 0;
+  const still = () => !keysMayBeUp(activeField()) || (!!vv && pastScreen(window.innerHeight) !== null && wholeNow(vv));
+  const pan = vv && vv.offsetTop > 0 && !kbShown() && Math.abs(vv.scale - 1) <= 0.01 && still() ? vv.offsetTop : 0;
   const panned = pan > 0 && pan !== homedPan;
   homedPan = pan;
   if (window.scrollY !== 0 || window.scrollX !== 0 || panned) window.scrollTo(0, 0);
@@ -1003,7 +1041,7 @@ function sheetDragsOnTouch(): () => void {
 export function startViewport(): () => void {
   const vv = window.visualViewport;
   fullW = window.innerWidth;
-  fullH = Math.max(window.innerHeight, vv?.height ?? 0);
+  fullH = tallestNow(vv);
   if (fullW) restAt.set(fullW, fullH);
   lastVvH = vv?.height ?? 0;
   clamped = null;
@@ -1060,7 +1098,7 @@ export function startViewport(): () => void {
       // The Android app's keys gone from over a web view they never resized: the window now is its height at rest,
       // even one made shorter while a field held the focus (a taller height at rest kept from before would hold the
       // keys' heights on with the keys gone).
-      const whole = nativeOverlay ? Math.max(window.innerHeight, window.visualViewport?.height ?? 0) : 0;
+      const whole = nativeOverlay ? tallestNow(window.visualViewport) : 0;
       if (whole > 0) {
         fullH = whole;
         if (fullW) restAt.set(fullW, whole);

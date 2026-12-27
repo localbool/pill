@@ -382,7 +382,7 @@ function fnBody(code, name) {
 test("a label holds a tip (`data-has-inf`) exactly when its Help draws the .inf: Titled, FormRow, AddBar", () => {
   const form = src("settings/Form.tsx");
   // Help's trigger is the `.inf` (with a class beside it when asked for).
-  assert.match(fnBody(form, "Help"), /<PopoverTrigger class=\{props\.class \? `inf \$\{props\.class\[0\]\}` : "inf"\}/);
+  assert.match(fnBody(src("settings/Tip.tsx"), "Help"), /<PopoverTrigger class=\{props\.class \? `inf \$\{props\.class\[0\]\}` : "inf"\}/);
   for (const name of ["Titled", "FormRow", "AddBar"]) {
     const body = fnBody(form, name);
     const span = body.match(/<span class="ilb( hlp)?" data-has-inf=\{props\.help \? "" : undefined\}>([\s\S]*?)\n {4,6}<\/span>/);

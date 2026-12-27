@@ -10,7 +10,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Dialog, DialogContent } from "@ui-sdk/solid/dialog";
-import { Help, uid } from "../settings/Form";
+import { Help, uid } from "../settings/Tip";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { phone } from "../route";
 import { Ic } from "../ui";

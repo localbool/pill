@@ -466,8 +466,8 @@ fn triggers_policy_says_what_triggers_does() {
     for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare", "vercel", "railway", "firebase", "planetscale", "circleci", "replicate", "comfyui", "bigcapital", "quickbooks", "stripe-link", "zendesk", "gitlab", "resend"].into_iter().chain(CLOUD_CALLS.iter().map(|call| call.0)) {
         assert_eq!(bundled(id)["triggers_policy"], "enabled", "{id}");
     }
-    // Neither can be read from the machine that keeps it: each AUDIT.md says why.
-    for id in ["appdrop", "wp-cli"] {
+    // None offers a read a trigger can poll: each AUDIT.md says why.
+    for id in ["appdrop", "wp-cli", "apple-notes", "personio"] {
         assert_eq!((&bundled(id)["triggers_policy"], &bundled(id)["triggers_none_reason"]), (&json!("none"), &json!("no_upstream_read_api")), "{id}");
     }
 }
@@ -1089,8 +1089,8 @@ fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
 }
 
 /// Held back, each for what its AUDIT.md says: it cannot run confined, as a
-/// trigger does, or it prints no JSON. Its
-/// manifest says nothing of triggers, and never that it has none for good.
+/// trigger does. Its manifest says nothing of triggers, and never that it has
+/// none for good.
 #[test]
 fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
     for (folder, waits_for) in [
@@ -1099,7 +1099,6 @@ fn a_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
         ("helm", "kubeconfig is out of reach"),
         ("proxmox", "public addresses on ports 80 and 443 alone"),
         ("gcp", "cannot start gcloud's Python"),
-        ("apple-notes", "prints no JSON"),
     ] {
         let raw = bundled(folder);
         for key in ["triggers", "triggers_policy", "triggers_none_reason"] {

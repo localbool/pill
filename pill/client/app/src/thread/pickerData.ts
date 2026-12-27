@@ -15,7 +15,7 @@ import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import type { Model } from "../model";
 import { useRows } from "../sync";
-import { useAuthOf } from "../settings/Auth";
+import { useAuthOf } from "../settings/accountsRead";
 import type { Auth } from "../settings/harnessAuth";
 import { routingRead } from "../settings/sourcesOn";
 import { useMemberFavs } from "../kit/ModelPicker";

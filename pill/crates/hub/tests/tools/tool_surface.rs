@@ -11,7 +11,7 @@ use crate::common;
 use std::time::Duration;
 
 use common::*;
-use pill_hub::tools::{allowed, call_line, listed, offered, AssistantCaller, FIND_MOST, OWNER_ONLY_TOOLS, READS_ONLY_CHANGE_REFUSED, READS_ONLY_HELD, READS_ONLY_REFUSED, TOOL_FIND, TOOL_RUN};
+use pill_hub::tools::{allowed, call_line, listed, offered, AssistantCaller, FIND_MOST, HOME_BOARD_TOOLS, OWNER_ONLY_TOOLS, READS_ONLY_CHANGE_REFUSED, READS_ONLY_HELD, READS_ONLY_REFUSED, TOOL_FIND, TOOL_RUN};
 use pill_hub::{Config, Hub, ManualClock, ToolSurface, ToolSurfaces};
 use pill_proto::wire::{HubFrame, NodeFrame, ToolCallFrame, ToolSpec};
 use pill_proto::{NodeId, ThreadId};
@@ -757,6 +757,20 @@ async fn the_hive_home_and_a_contact_are_each_listed_their_own_and_run_alike() {
     assert!(!found.to_string().contains("assistant_a2a_reply"), "{found}");
     let notice = call(&mut w, "home-run", &mid, TOOL_RUN, json!({ "name": "notice_post", "args": { "text": "Done at home." } })).await.unwrap();
     assert_eq!(notice["output"]["kind"], "created", "{notice}");
+    // Home has no board (Hill-Climb 20C): of its tools only the one that
+    // asks the member who may use a project's is found, and any other is
+    // refused alike called or run, naming none it may not call.
+    let found = call(&mut w, "home-find-board", &mid, TOOL_FIND, json!({ "query": "", "family": "board" })).await.unwrap();
+    let names: Vec<&str> = found["matches"].as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap()).collect();
+    assert_eq!(names, HOME_BOARD_TOOLS, "{found}");
+    for name in ["board_read", "board_post", "board_task_claim"] {
+        let args = json!({ "project": project, "channel": "dev/hub", "body": "Peek" });
+        let direct = call(&mut w, &format!("home-direct-{name}"), &mid, name, args.clone()).await.unwrap_err();
+        let through = call(&mut w, &format!("home-run-{name}"), &mid, TOOL_RUN, json!({ "name": name, "args": args })).await.unwrap_err();
+        assert_eq!(direct, through, "{name}");
+        assert!(direct.starts_with(&format!("`{name}` is not one of this thread's tools")), "{direct}");
+        assert!(nearest_in(&direct).iter().all(|near| allowed(near, &AssistantCaller::Work)), "{direct}");
+    }
     // Home has every other tool, never the owner's own say on asks and
     // notices: not even its own notice is dismissed from here.
     owners_say_is_refused(&mut w, "home", &mid, &AssistantCaller::Work).await;

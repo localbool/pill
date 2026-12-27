@@ -1404,7 +1404,9 @@ html[data-u-kb] .phn .iac-foot {
   max-height: min(472px, var(--u-pop-room, calc(var(--app-h, 100dvh) - 16px)));
   padding: 8px;
   overflow: hidden;
-  grid-template-rows: auto minmax(0, 1fr);
+  /* A column, not a grid: app.css, `[popover]`. */
+  display: flex;
+  flex-direction: column;
   border: 0;
   border-radius: var(--u-r-window);
   /* The menus' float tone in both modes (in Light the frame's --control, #DEDED9, a step off the paper): its search on
@@ -1414,6 +1416,12 @@ html[data-u-kb] .phn .iac-foot {
   background: var(--control);
   /* An even shade all round holds its edge, the float's lies under it. */
   box-shadow: 0 0 3px var(--u-shade), 0 4px 24px var(--u-shade), var(--u-shadow-float); /* taste-skill-ignore: it floats over the page */
+}
+.ntp-pop > .ntp-s {
+  flex: none;
+}
+.ntp-pop > .ntp-l {
+  flex: 0 1 auto;
 }
 .ntp.ntp-pop .ntp-s {
   background: var(--ground);

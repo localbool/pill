@@ -29,8 +29,6 @@ import "./design/canvas.css";
 import "./design/pillpal.css";
 import "./shell/sidebar-reorder.css";
 import "./shell/health.css";
-import "./design/memory.css";
-import "./design/accounts.css";
 import "./design/settings2.css";
 import "./design/settings-fix.css";
 import "./design/r5a-pal.css";
@@ -40,7 +38,6 @@ import "./design/r5a-settings.css";
 import "./design/r5a-assistant.css";
 import "./design/r5a-core.css";
 import "./design/r5b-ops.css";
-import "./design/r5b-accounts-usage.css";
 import "./design/r5c-polish.css";
 import "./design/r5d-pals-desk.css";
 import "./design/forms.css";
@@ -103,8 +100,12 @@ import "./design/craft.css";
 import "./design/polish.css";
 // The composer's one shape: after every sheet that lays its rows out.
 import "./design/composer-next.css";
+// The boards' rules again for what stands in a `<details>`, where an older WebKit applies no scoped rule.
+import "./design/details-scope.css";
 // The icon system's line, tones and places (assets/brand/icon-system): after every sheet that sizes an icon.
 import "./design/icon-system.css";
+// Home, an overview, the Inbox and Settings start under a toast that stays: after every sheet that lays those pages out.
+import "./design/toast-clear.css";
 // The app's small motion (Wave N9d, kit/motion.ts): after every sheet whose controls it moves.
 import "./design/motion.css";
 // Last: no focus outlines anywhere (it wins by `!important`, so later component sheets cannot bring one back).

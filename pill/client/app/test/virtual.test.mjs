@@ -878,6 +878,7 @@ test(`a spacer drawn otherwise than the list says (no room for what is above the
 // --- The three guards on a list that never comes to rest: each with a page that only that guard ends ---
 // What these pages do follows what is drawn on them, never how often they are read, so a look that reads them once more or
 // once less goes round all the same. Taken out of virtual.ts, a guard fails its own test and neither of the others.
+// Each twice: the scroll last moved by the list's own write, and by the reader, with nothing written since (`LAST`).
 
 /** The frames that ran from here on (the list's looks, one a frame), until `stop()`. */
 function countFrames() {
@@ -890,11 +891,18 @@ function countFrames() {
 /** Beyond the screen on each side, said by the caller: no fling is followed then, so no look comes on the clock. */
 const SAID = 400;
 
+/** What moved the scroll last, before the page goes round; and how far the reader scrolled then. */
+const LAST = [
+  { last: "the list wrote the scroll last", nudge: 0 },
+  { last: "the reader scrolled last, nothing written since", nudge: 40 },
+];
+
 /**
  * A list of `n` short turns (100 each) scrolled `up` from its end and at rest, what the spacer took up given back: the scroll
- * was last put where it is by the list, so all that follows is the list's own doing, none of it the reader's.
+ * was last put where it is by the list, or by the reader's own scroll by `nudge` after it, looked at and at rest again. All
+ * that follows is the list's own doing, none of it the reader's.
  */
-async function restedUp(n, up) {
+async function restedUp(n, up, nudge) {
   const el = paneFor(Array.from({ length: n }, (_, i) => ({ k: `t${i}`, h: 100 })));
   // Guessed shorter than they are: drawn, they take from the spacer what it is given back at rest.
   const l = await openedAtEnd(el, { overscan: SAID, estimate: 60 });
@@ -907,7 +915,15 @@ async function restedUp(n, up) {
   const writes = el.writes;
   l.v.rested();
   await settle();
-  assert.equal(el.writes, writes + 1, "given back with one write, the last the scroll moved");
+  assert.equal(el.writes, writes + 1, "given back with one write");
+  if (nudge) {
+    const top = el.scrollTop;
+    el.scrollBy(nudge);
+    l.v.scrolled();
+    await settle();
+    assert.equal(el.scrollTop, top + nudge, "scrolled by the reader");
+    assert.equal(el.writes, writes + 1, "and not written since");
+  }
   return { el, l };
 }
 
@@ -928,8 +944,9 @@ function pushedOut(el, l) {
   return { above, drawn, tall: () => (drawn() ? 700 : 100) };
 }
 
-test("a pane as tall as the turns drawn in it (each pass draws more, which makes it taller): a look goes on for 8 frames, then waits to be asked again", async () => {
-  const { el, l } = await restedUp(1600, 120_000);
+for (const { last, nudge } of LAST)
+test(`a pane as tall as the turns drawn in it (each pass draws more, which makes it taller): a look goes on for 8 frames, then waits to be asked again (${last})`, async () => {
+  const { el, l } = await restedUp(1600, 120_000, nudge);
   const writes = el.writes;
   Object.defineProperty(el, "clientHeight", {
     configurable: true,
@@ -957,8 +974,9 @@ test("a pane as tall as the turns drawn in it (each pass draws more, which makes
   l.dispose();
 });
 
-test("a turn drawn pushes itself out of the range, and is drawn again once let go of, all in one look: the range is held, and no other frame asked for", async () => {
-  const { el, l } = await restedUp(400, 8_000);
+for (const { last, nudge } of LAST)
+test(`a turn drawn pushes itself out of the range, and is drawn again once let go of, all in one look: the range is held, and no other frame asked for (${last})`, async () => {
+  const { el, l } = await restedUp(400, 8_000, nudge);
   const { above, drawn, tall } = pushedOut(el, l);
   // As the page is laid out: at once, so each pass of a look finds the other height.
   Object.defineProperty(above, "h", { get: tall });
@@ -980,26 +998,71 @@ test("a turn drawn pushes itself out of the range, and is drawn again once let g
   l.dispose();
 });
 
-test("a turn drawn pushes itself out of the range a frame later, and is drawn again a frame after it is let go of: the range is held, and the page comes to rest", async () => {
-  const { el, l } = await restedUp(400, 8_000);
+for (const { last, nudge } of LAST)
+test(`a turn drawn pushes itself out of the range a frame later, and is drawn again a frame after it is let go of: the range is held, and the page comes to rest (${last})`, async () => {
+  const { el, l } = await restedUp(400, 8_000, nudge);
   const { above, drawn, tall } = pushedOut(el, l);
   // Drawn again a frame late (its words made markdown, a picture loaded): each look ends at rest, and the page's own resize
   // asks for the next.
   let resizes = 0;
   const seen = [];
-  for (let i = 0; i < 40; i++) {
-    if (above.h !== tall()) {
-      above.h = tall();
-      resizes++;
-      l.v.resized();
+  const goRound = async () => {
+    for (let i = 0; i < 40; i++) {
+      if (above.h !== tall()) {
+        above.h = tall();
+        resizes++;
+        l.v.resized();
+      }
+      await settle(4);
+      seen.push(drawn());
     }
-    await settle(4);
-    seen.push(drawn());
-  }
+  };
+  await goRound();
   // Taller, let go of; shorter, drawn again (a range the list was at before: held from here); taller, and still drawn.
   assert.equal(resizes, 3, `the page resized three times, then never again: ${J(seen)}`);
   assert.deepEqual(seen.slice(0, 3), [false, true, true]);
   assert.ok(seen.slice(3).every(Boolean), `held with the turn drawn: ${J(seen)}`);
+
+  // Scrolled by the reader, it is held no longer: the turn, still pushed far out, is let go of; and the page going round
+  // from there is held again as before.
+  const writes = el.writes;
+  el.scrollBy(10);
+  l.v.scrolled();
+  await settle(4);
+  assert.ok(!drawn(), "a scroll of the reader's ends the hold: the turn is let go of");
+  resizes = 0;
+  seen.length = 0;
+  await goRound();
+  // Drawn again, let go of (the range the reader's scroll came to: held from here), drawn, and still drawn.
+  assert.equal(resizes, 4, `resized four times, then never again: ${J(seen)}`);
+  assert.deepEqual(seen.slice(0, 4), [true, false, true, true]);
+  assert.ok(seen.slice(4).every(Boolean), `held with the turn drawn again: ${J(seen)}`);
+  assert.equal(el.writes, writes, "the scroll never written");
+  l.dispose();
+});
+
+test("the range a reader's scroll moved on from, gone back to once by the list, is no cycle: nothing is held", async () => {
+  const { el, l } = await restedUp(400, 8_000, 0);
+  const { above, drawn } = pushedOut(el, l);
+  const looked = async () => {
+    await settle(4);
+    return drawn();
+  };
+  const range = () => [l.v.span().start, l.v.span().end];
+  const before = range();
+  // Pushed out in the very look that sees the reader's scroll (a pixel up: the turns past `out` no nearer); then back
+  // to the very range it was before.
+  el.scrollBy(-1);
+  above.h = 700;
+  l.v.scrolled();
+  assert.equal(await looked(), false, "let go of as the reader scrolls");
+  above.h = 100;
+  l.v.resized();
+  assert.equal(await looked(), true, "drawn again");
+  assert.deepEqual(range(), before, "the range as it was before the scroll");
+  above.h = 700;
+  l.v.resized();
+  assert.equal(await looked(), false, "and let go of again: the range was not held");
   l.dispose();
 });
 

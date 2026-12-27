@@ -1322,7 +1322,7 @@ export function render(props: any) {
     assert.doesNotMatch(panel, />\s*Expand\s*</, "never a word's pill");
     assert.match(panel, /aria-label="Close"[^>]*>[\s\S]{0,80}?<svg class="ic"[^>]*>[\s\S]{0,40}?<use href="#i-x"/);
     // Notes is its icon: no word in the bar, and no count while there are no notes.
-    assert.match(panel, /class="dlv-btn dlv-notes-btn[^"]*"[^>]*>[\s\S]{0,80}?<use href="#i-note"/);
+    assert.match(panel, /class="dlv-btn dlv-notes-btn[^"]*"[^>]*>[\s\S]{0,240}?<use href="#i-note"/);
     assert.doesNotMatch(panel, /dlv-notes-word|dlv-notes-n|>\s*Notes\s*</, "never a word's pill, never a count of none");
     // Its tip and its label say Notes whole (#18388).
     const notesBtn = panel.match(/<button[^>]*class="dlv-btn dlv-notes-btn[^"]*"[^>]*>/)?.[0] ?? "";

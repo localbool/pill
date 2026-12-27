@@ -843,10 +843,10 @@ describe("Step 4 fix round", () => {
     assert.match(css, /@container dlv \(max-width:560px\)\{\s*\.dlv-save:not\(\.is-error\):not\(\.is-conflict\):not\(\.is-uploading\),\.dlv:not\(\[data-placement=mobile\]\)>\.dlv-bar \.dlv-save\.is-uploading:not\(\.is-error,\.is-conflict\)\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/);
     // They give way to one thing: a line under the bar that says the same and cannot be dismissed (`dlv-save-notice`), on a
     // narrow surface and in the one bar of a phone on its side. Read out still, never `display:none`; an upload is drawn
-    // on a phone. A line that scrolls away with the file never quiets the bar: Markdown's in Preview, and a PDF's and a table's on its side.
+    // on a phone. A line that scrolls away with the file never quiets the bar: Markdown's in Preview, a table's on a phone, and a PDF's on its side.
     const said = [...css.matchAll(/\n\s*([^{}\n]*:has\(\.dlv-save-notice\)[^{}\n]*)\{([^}]*)\}/g)].map((m) => [m[1], /position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/.test(m[2])]);
     assert.deepEqual(said, [
-      [".dlv:has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)", true],
+      ['.dlv:has(.dlv-save-notice):not([data-placement=mobile][data-adapter="builtin.data"]):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)', true],
       ['.dlv[data-placement=mobile][data-short-wide=true]:not([data-adapter="builtin.pdf"],[data-adapter="builtin.data"]):has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)', true],
     ]);
     for (const [rule] of [...css.matchAll(/[^{}\n]*\.dlv-save:not\(\.is-error[^{}\n]*\{[^}]*clip-path/g), ...read("deliverables/adapters/adapters.css").matchAll(/[^{}\n]*\.dlv-save:not\(\.is-error[^{}\n]*\{[^}]*clip-path/g)]) assert.match(rule, /\.is-uploading/, `an upload's progress is drawn: ${rule}`);
@@ -864,6 +864,23 @@ describe("Step 4 fix round", () => {
     for (const [p, mine, drop] of [["deliverables/adapters/editChrome.tsx", "props\\.edit\\.downloadMine\\(\\)", "props\\.edit\\.discard\\(\\)"], ["deliverables/office/OfficeView.tsx", "downloadMine", "discard\\(\\)"], ["deliverables/pdf/PdfEditToolbar.tsx", "c\\.downloadMine\\(\\)", "c\\.discard\\(\\)"]])
       assert.match(read(p), new RegExp(`dlv-save-notice" role="alert">(?:(?!</p>)[\\s\\S])*class="dlv-retry"[^\\n]*${mine}\\}>(?:(?!</p>)[\\s\\S])*class="dlv-retry" onClick=\\{\\(\\) => void ${drop}\\}>`), p);
     assert.match(css, /\n\.dlv-save-notice \.dlv-notice-actions\{gap:8px\}/);
+    // A workbook's on a phone on its side is one row for both of its lines (measured: deliverables-pill-faces-browser.test.mjs).
+    assert.match(css, /\n\.dlv\[data-short-wide=true\] \.dlv-office>\.dlv-notice:is\(\.dlv-office-failed,\.dlv-office-conflict\)\{flex-wrap:nowrap;min-height:44px;padding-block:0\}/);
+    // The row of sheet tabs: its own scroll, a fade where it has more, and the clearances its tab in view is brought in by,
+    // the one with Add sheet and More after the plain one it outranks (measured: deliverables-pill-faces-browser.test.mjs).
+    assert.match(css, /\n\.dlv-sheet-foot \.dlv-tabs\{padding:0;border:0;overscroll-behavior-x:contain\}/);
+    const at = [".dlv-sheet-foot .dlv-tabs{--_s:0px;--_e:0px;scroll-padding-inline:18px 26px;", ".dlv-sheet-foot .dlv-tabs[data-scrolled]{--_s:24px}", ".dlv-sheet-foot .dlv-tabs[data-more]:not(:has(>.dlv-tab-more)){--_e:32px}", ".dlv-sheet-foot .dlv-tabs:has(>.dlv-tab-more){scroll-padding-inline-end:94px}"].map((r) => css.indexOf(r));
+    assert.ok(at.every((n, i) => n > (at[i - 1] ?? 0)), `in this order: ${at}`);
+    // It is scrolled for another name in view alone, never for the workbook read again, and never the page with it.
+    const editor = read("deliverables/office/SpreadsheetEditor.tsx");
+    assert.match(editor, /const tabInView = createMemo\(\(\) => sheets\(\)\.find\(\(s\) => s\.index === active\(\)\)\?\.name \?\? null\);\s*createEffect\(\s*\(\) => \[tabsEl\(\), tabInView\(\)\] as const,/);
+    assert.doesNotMatch(editor.slice(editor.indexOf("const tabInView"), editor.indexOf("const tabInView") + 700).replace(/\/\/.*/g, ""), /scrollIntoView/);
+    // A PDF's copy that could not be made in a conflict: the line still says what is wrong with the file.
+    assert.match(read("deliverables/pdf/pdfEditController.ts"), /keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
+    assert.match(read("deliverables/pdf/pdfEditController.ts"), /inConflict \? PDF_EDIT_WORDS\.keepCopyFailedNewer : PDF_EDIT_WORDS\.keepCopyFailed/);
+    // The name starts in one place on a phone at rest and with an edit: no gap of the slot's own comes or goes.
+    assert.match(css, /\n {4}\.dlv-bar>\.dlv-bar-slot\[data-slot=left\],\.dlv-bar:has\(>\.dlv-bar-slot>\.dlv-head-btn\)\{gap:0\}/);
+    assert.doesNotMatch(css, /:has\([^{}]*\.dlv-tool-group\)>\.dlv-bar-slot\[data-slot=left\]\{gap/);
     assert.deepEqual([marked("deliverables/office/OfficeView.tsx"), marked("deliverables/pdf/PdfEditToolbar.tsx")], [2, 2]);
     // The proposals' pill is put away only where Version history lists them, for Undo and Redo as a group (never a PDF's
     // Edit, alone in the same place), a way back to the head or an upload; and `Rev N` says in its name that one waits.
@@ -871,7 +888,10 @@ describe("Step 4 fix round", () => {
     // For an upload, wherever a phone's bar draws its words (560px), beside Undo and Redo.
     const upload = String.raw`\.dlv\[data-placement=mobile\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save\.is-uploading\)`;
     assert.match(css, new RegExp(String.raw`@container dlv \(max-width:560px\)\{(?:[^{}]*\{[^{}]*\})*\s*${upload} \.dlv-nav-tools \.dlv-tool-group,${upload} \.dlv-proposal-pill\[data-listed\]\{display:none\}`));
-    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 2, "nowhere else");
+    // And for a table's Conflict or Save failed, which a phone's bar always draws: as wide as it draws them (560px).
+    assert.match(css, /@container dlv \(max-width:560px\)\{(?:[^{}]*\{[^{}]*\})*\s*(?:\/\*[^*]*\*\/\s*)?\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar[^{}]* \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
+    assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
+    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 3, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
     // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
@@ -1155,7 +1175,7 @@ describe("Step 4 addendum (#43660 Design Reads C and D): a failed save in the fa
     assert.match(css, /\n\.dlv-save\.is-error\{color:var\(--u-fault\)\}/);
     assert.match(css, /\n\.dlv-bar \.dlv-save\.is-error\{color:var\(--u-fault\)\}/);
     assert.match(css, /\n\.dlv-retry\{[^}]*border:0;border-radius:var\(--u-r-pill,999px\);background-color:var\(--u-control\)/);
-    assert.match(css, /@media \(pointer:coarse\)\{\.dlv-retry\{min-height:44px;/);
+    assert.match(css, /@media \(pointer:coarse\)\{\.dlv-retry\{min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box\}\}/, "a 32px face in a 44px target");
     for (const [f, re] of [
       ["deliverables/adapters/editChrome.tsx", /class="dlv-retry" onClick=\{\(\) => void props\.edit\.retry\(\)\}/],
       ["deliverables/office/OfficeView.tsx", /class="dlv-retry" onClick=\{retry\}/],

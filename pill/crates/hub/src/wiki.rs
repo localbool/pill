@@ -81,7 +81,69 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
     if let Some((view, fields, cursor)) = index_page {
         wiki_index_page(&mut answer, view, &fields, cursor.as_deref(), agent)?;
     }
+    // A thread's alone: the member's and the hub's own reads stay whole.
+    match name {
+        "wiki.search" if agent => search_for_a_thread(&mut answer),
+        "wiki.asset_list" if agent => assets_for_a_thread(&mut answer),
+        _ => {}
+    }
     Ok(answer)
+}
+
+/// What a thread's cut search says.
+const SEARCH_CUT_NOTE: &str = "Cut to stay under 4 KB, best matches kept: use a narrower `query` or `prefix`, or a lower `limit`.";
+
+/// `wiki.search` as a thread reads it (Hill-Climb Wave 23B): each hit brief
+/// ([`crate::projection::brief_wiki_entry`]) with its `snippet`, and in a
+/// search of several contacts' wikis whose it is (`contact`, `name`); the
+/// hits held to [`crate::projection::AGENT_READ_BYTE_CAP`], best first.
+fn search_for_a_thread(answer: &mut Value) {
+    use crate::projection::{self, AGENT_READ_BYTE_CAP};
+    let Some(Value::Array(pages)) = answer.get_mut("pages") else { return };
+    for page in pages.iter_mut() {
+        let mut whole = page.take();
+        let beside = ["contact", "name", "snippet"].map(|key| (key, whole.get_mut(key).map(Value::take)));
+        *page = projection::brief_wiki_entry(whole);
+        for (key, value) in beside {
+            if let Some(value) = value {
+                page[key] = value;
+            }
+        }
+    }
+    if projection::json_bytes(answer) <= AGENT_READ_BYTE_CAP {
+        return;
+    }
+    // A flag's reason and a watched path are of any length, and a snippet's
+    // word may be too.
+    for page in answer["pages"].as_array_mut().into_iter().flatten() {
+        projection::bound_text(page, "snippet");
+        projection::bound_text(page, "stale_reason");
+        projection::bound_names(page, "watch_paths");
+    }
+    projection::hold_list(answer, "pages", projection::Keep::First, 0, SEARCH_CUT_NOTE);
+}
+
+/// What a thread's cut list of pictures says.
+const ASSETS_CUT_NOTE: &str = "Cut to stay under 4 KB, newest kept: pass `before` = `next_before` for the rest, or a narrower `query`.";
+/// The bytes a cut list's `next_before` takes where the page had none.
+const NEXT_BEFORE_BYTES: usize = 64;
+
+/// `wiki.asset_list` as a thread reads it (Hill-Climb Wave 23B): held to
+/// [`crate::projection::AGENT_READ_BYTE_CAP`], newest first. Cut, its
+/// `next_before` is the last picture kept, the wiki's last page's too, so
+/// reading on skips none; `remaining` counts this page's alone.
+fn assets_for_a_thread(answer: &mut Value) {
+    use crate::projection::{self, AGENT_READ_BYTE_CAP};
+    if projection::json_bytes(answer) <= AGENT_READ_BYTE_CAP {
+        return;
+    }
+    for asset in answer["assets"].as_array_mut().into_iter().flatten() {
+        projection::bound_text(asset, "alt");
+        projection::bound_text(asset, "caption");
+    }
+    if projection::hold_list(answer, "assets", projection::Keep::First, NEXT_BEFORE_BYTES, ASSETS_CUT_NOTE) > 0 {
+        answer["next_before"] = answer["assets"].as_array().and_then(|kept| kept.last()).map_or(Value::Null, |last| last["id"].clone());
+    }
 }
 
 /// A wiki read's answer at the record's revision, or why it was not read.
@@ -444,6 +506,157 @@ mod tests {
         assert_eq!(brief["view"], json!("brief"));
         assert_eq!(brief["page"]["headings"], json!(["# Guide", "## Overview", "### Detail", "## Setup", "## Later"]));
         assert!(brief.get("note").is_none(), "a short page is previewed whole: {brief}");
+    }
+
+    /// Applies `command` as `who`; the id of the row it made, if any.
+    async fn done(record: &Record, id: String, who: &Actor, name: &str, args: Value) -> String {
+        let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+        match record.apply(pill_proto::Envelope::new(id, who.clone(), command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+            pill_proto::Output::Created { row } => row.id,
+            _ => String::new(),
+        }
+    }
+
+    /// A thread of `project`, as it reads.
+    async fn a_thread(record: &Record, me: &Actor, project: &pill_proto::ProjectId) -> Actor {
+        let id = done(record, "reader".into(), me, "thread.create", json!({ "project": project, "title": "Reads" })).await;
+        Actor::Thread { thread: id.parse().unwrap() }
+    }
+
+    fn uncut(answer: &Value) -> bool {
+        ["truncated", "remaining", "note"].iter().all(|key| answer.get(key).is_none())
+    }
+
+    /// Wave 23B: a member's `wiki.search` is byte for byte the record's own
+    /// answer; a thread's is brief with its snippets, whole when it fits,
+    /// else the best hits under the cap, counting only its own wiki's, one
+    /// of any length bounded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_search_is_held_to_the_cap_and_a_members_is_whole() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP, ENTRY_TEXT_BYTES};
+        let (record, me, project, now, _transcripts) = a_wiki("search-cap", "# Guide\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        let other = done(&record, "other".into(), &me, "project.create", json!({ "name": "Elsewhere" })).await;
+        for n in 0..40 {
+            for (of, wiki) in [("own", project.to_string()), ("other", other.clone())] {
+                let page = json!({ "project": wiki, "slug": format!("ops/page-{n:02}"), "title": format!("Page {n}"), "summary": "How the zephyrine service is run, in one line of the index", "body": "The zephyrine service is set up, run, watched and rolled back as said here, step by step.", "change_summary": "Written", "watch_paths": ["crates/hub/src/wiki.rs"] });
+                done(&record, format!("{of}-{n}"), &me, "wiki.write", page).await;
+            }
+        }
+        let asked = json!({ "project": project, "query": "zephyrine", "limit": 100 });
+        let whole = read(&record, &me, "wiki.search", asked.clone(), now).await.unwrap();
+        let (who, args) = (me.clone(), serde_json::from_value::<WikiSearchArgs>(asked).unwrap());
+        let mut golden = record.read(move |store| Ok(store.wiki_search(&who, &args, now))).await.unwrap().unwrap();
+        golden["rev"] = whole["rev"].clone();
+        assert_eq!(whole.to_string(), golden.to_string());
+        assert!(uncut(&whole) && whole["pages"].as_array().unwrap().len() == 40 && json_bytes(&whole) > 2 * AGENT_READ_BYTE_CAP);
+        assert!(whole["pages"][0].get("updated_by").is_some(), "{}", whole["pages"][0]);
+
+        let few = read(&record, &agent, "wiki.search", json!({ "query": "zephyrine", "limit": 3 }), now).await.unwrap();
+        assert!(uncut(&few) && few["pages"].as_array().unwrap().len() == 3, "{few}");
+        for (brief, full) in few["pages"].as_array().unwrap().iter().zip(whole["pages"].as_array().unwrap()) {
+            let mut expected = crate::projection::brief_wiki_entry(full.clone());
+            expected["snippet"] = full["snippet"].clone();
+            assert_eq!((brief, brief["snippet"].as_str().unwrap().contains("**zephyrine**")), (&expected, true));
+        }
+
+        let cut = read(&record, &agent, "wiki.search", json!({ "query": "zephyrine", "limit": 100 }), now).await.unwrap();
+        let kept = cut["pages"].as_array().unwrap();
+        assert!(json_bytes(&cut) <= AGENT_READ_BYTE_CAP && kept.len() > 3, "{} B: {cut}", json_bytes(&cut));
+        assert_eq!((cut["truncated"].clone(), cut["remaining"].clone(), cut["note"].clone()), (json!(true), json!(40 - kept.len()), json!(SEARCH_CUT_NOTE)));
+        assert!(kept.iter().zip(whole["pages"].as_array().unwrap()).all(|(kept, full)| kept["slug"] == full["slug"]), "the best, in order: {cut}");
+
+        // One hit of any length: a word, a flag's reason and watched paths.
+        let word = format!("quillon{}", "é".repeat(20_000));
+        let paths: Vec<String> = (0..32).map(|n| format!("crates/{}/{n}.rs", "deep/".repeat(60))).collect();
+        done(&record, "giant".into(), &me, "wiki.write", json!({ "project": project, "slug": "giant", "title": "Giant", "summary": "One long word", "body": format!("quillon {word}"), "change_summary": "Written", "watch_paths": paths })).await;
+        done(&record, "flag".into(), &me, "wiki.flag_stale", json!({ "project": project, "slug": "giant", "reason": "out of date ".repeat(5_000) })).await;
+        let giant = read(&record, &agent, "wiki.search", json!({ "query": "quillon" }), now).await.unwrap();
+        assert!(json_bytes(&giant) <= AGENT_READ_BYTE_CAP && uncut(&giant), "{} B", json_bytes(&giant));
+        let hit = &giant["pages"][0];
+        assert_eq!((hit["slug"].clone(), hit["watch_paths_omitted"].clone()), (json!("giant"), json!(32 - hit["watch_paths"].as_array().unwrap().len())), "{hit}");
+        for key in ["snippet", "stale_reason"] {
+            assert!(hit[key].as_str().unwrap().ends_with('…') && json_bytes(&hit[key]) <= ENTRY_TEXT_BYTES + 2, "{key}: {hit}");
+        }
+        drop(record);
+    }
+
+    /// Wave 23B: a thread's hit from several contacts' wikis still says
+    /// whose it is.
+    #[test]
+    fn a_threads_search_of_contacts_says_whose_each_hit_is() {
+        let entry = json!({ "slug": "about", "title": "About", "summary": "Who they are", "version": 1, "freshness": "fresh", "pinned": false, "archived": false, "updated_at": 1, "verified_at": 1, "updated_by": { "kind": "hub" }, "body_bytes": 9, "contact": "ctc_1", "name": "Ana", "snippet": "a **word**" });
+        let mut answer = json!({ "query": "word", "pages": [entry], "rev": 1 });
+        search_for_a_thread(&mut answer);
+        assert_eq!(answer, json!({ "query": "word", "pages": [{ "slug": "about", "title": "About", "summary": "Who they are", "version": 1, "freshness": "fresh", "body_bytes": 9, "contact": "ctc_1", "name": "Ana", "snippet": "a **word**" }], "rev": 1 }));
+    }
+
+    /// Wave 23B: a member's `wiki.asset_list` is byte for byte the record's
+    /// own answer; a thread's is that too when it fits, else the newest
+    /// under the cap, `next_before` the last one kept, so reading on lists
+    /// every picture once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_pictures_are_held_to_the_cap_and_read_on_without_a_gap() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+        let (record, me, project, now, _transcripts) = a_wiki("assets-cap", "# Guide\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        let upload = |n: usize, alt: String, caption: Option<String>| {
+            let args = json!({ "project": project, "filename": format!("shot-{n:02}.png"), "alt": alt, "caption": caption, "at": format!("sha256:{n:064x}"), "media_type": "image/png", "size": 9 });
+            let (record, me) = (&record, &me);
+            async move { done(record, format!("up-{n}"), me, "wiki.asset_upload", args).await }
+        };
+        for n in 0..3 {
+            upload(n, format!("Screen {n}"), None).await;
+        }
+        let few = read(&record, &agent, "wiki.asset_list", json!({}), now).await.unwrap();
+        let mut theirs = read(&record, &me, "wiki.asset_list", json!({ "project": project }), now).await.unwrap();
+        theirs["rev"] = few["rev"].clone();
+        assert_eq!(few.to_string(), theirs.to_string(), "one that fits is as it was");
+        assert!(uncut(&few) && few.get("next_before").is_none(), "{few}");
+
+        for n in 3..30 {
+            upload(n, format!("Screen {n}"), None).await;
+        }
+        let whole = read(&record, &me, "wiki.asset_list", json!({ "project": project }), now).await.unwrap();
+        let (who, args) = (me.clone(), WikiAssetListArgs { project: Some(project.clone()), ..Default::default() });
+        let mut golden = record.read(move |store| Ok(store.wiki_asset_list(&who, &args))).await.unwrap().unwrap();
+        golden["rev"] = whole["rev"].clone();
+        assert_eq!(whole.to_string(), golden.to_string());
+        let all: Vec<Value> = whole["assets"].as_array().unwrap().clone();
+        assert!(uncut(&whole) && all.len() == 30 && whole.get("next_before").is_none(), "the record's last page");
+
+        // Of the page asked (30, then 20 with more past them), to its end.
+        for limit in [None, Some(20)] {
+            let (mut read_on, mut before) = (Vec::new(), None::<String>);
+            loop {
+                let page = read(&record, &agent, "wiki.asset_list", json!({ "limit": limit, "before": before }), now).await.unwrap();
+                assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+                let kept = page["assets"].as_array().unwrap();
+                let of_page = (30 - read_on.len()).min(limit.unwrap_or(50));
+                read_on.extend(kept.iter().cloned());
+                assert_eq!(page["total"], json!(30));
+                if kept.len() < of_page {
+                    assert_eq!((page["truncated"].clone(), page["remaining"].clone(), page["note"].clone()), (json!(true), json!(of_page - kept.len()), json!(ASSETS_CUT_NOTE)), "{page}");
+                    assert_eq!(page["next_before"], kept.last().unwrap()["id"]);
+                } else {
+                    assert!(uncut(&page), "{page}");
+                }
+                match page["next_before"].as_str() {
+                    Some(next) => before = Some(next.to_owned()),
+                    None => break,
+                }
+            }
+            assert_eq!(read_on, all, "each once, in order");
+        }
+
+        // The longest words a picture may have still leave one under the cap.
+        for n in 30..33 {
+            upload(n, "🚀".repeat(300), Some("🚀".repeat(300))).await;
+        }
+        let long = read(&record, &agent, "wiki.asset_list", json!({}), now).await.unwrap();
+        assert!(json_bytes(&long) <= AGENT_READ_BYTE_CAP && !long["assets"].as_array().unwrap().is_empty(), "{} B", json_bytes(&long));
+        assert_eq!(long["next_before"], long["assets"].as_array().unwrap().last().unwrap()["id"]);
+        drop(record);
     }
 
     fn names(list: &[&str]) -> Vec<String> {

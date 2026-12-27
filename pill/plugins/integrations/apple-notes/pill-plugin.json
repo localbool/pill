@@ -151,6 +151,8 @@
       "--flist"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "Apple Notes (memo, macOS): list folders and notes and read any note as Markdown; read-only.",
     "recommend_when": "Use on a Mac to find and read the member's Apple Notes: list folders, list the notes in one, and read a note's text as Markdown. Read-only: it can't add, edit or delete notes. Not for Markdown notes in a folder (Local Notes).",

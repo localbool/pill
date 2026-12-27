@@ -104,18 +104,21 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
       "design/assistant-avatar.css",
       "@pierre/words/styles.css",
       "design/thread-reading.css",
-      "design/memory.css",
-      "design/accounts.css",
     ],
   },
-  { name: "places", sheets: ["design/places2.css"] },
+  { name: "places", sheets: ["design/memory.css", "design/accounts.css", "design/places2.css"] },
   {
     name: "ops",
     sheets: [
       "design/settings2.css",
       "design/settings-fix.css",
       "design/r5b-ops.css",
-      "design/r5b-accounts-usage.css",
+    ],
+  },
+  { name: "usage", sheets: ["design/r5b-accounts-usage.css"] },
+  {
+    name: "companion",
+    sheets: [
       "design/desktop-companion.css",
       // `.mk` is the sidebar's mark of a running thread too: with the first screen.
       "design/making.css",
@@ -130,7 +133,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
       "design/stripe-link.css",
     ],
   },
-  // A sign-in's return, caught: its panel is Settings' and the setup guide's, though the first screen brings its script.
+  // A sign-in's return, caught: its panel is Settings' and the setup guide's.
   { name: "capture", sheets: ["design/oauth-capture.css"] },
   {
     name: "areas",

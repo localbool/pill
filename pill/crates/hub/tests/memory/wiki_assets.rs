@@ -356,7 +356,7 @@ async fn a_refused_upload_writes_nothing_and_a_kept_file_becomes_a_wiki_picture(
     assert_eq!(kept_on_disk(&data), before);
     // Listed a page at a time from a full wiki: every picture counted,
     // 50 newest first, and a cursor to the next 50, none twice.
-    let first = read(&mut worker, "wiki.asset_list", json!({})).unwrap();
+    let first = read(&mut member, "wiki.asset_list", json!({ "project": brand })).unwrap();
     assert_eq!(first["total"], json!(WIKI_ASSET_PROJECT_MOST), "{}", first["total"]);
     let first_ids = ids(&first);
     assert_eq!(first_ids.len(), 50);
@@ -364,7 +364,7 @@ async fn a_refused_upload_writes_nothing_and_a_kept_file_becomes_a_wiki_picture(
     assert_eq!(first_ids[1..], seeded[..49]);
     let next = first["next_before"].as_str().expect("more follow a full wiki's first page");
     assert_eq!(next, first_ids[49]);
-    let second = read(&mut worker, "wiki.asset_list", json!({ "before": next })).unwrap();
+    let second = read(&mut member, "wiki.asset_list", json!({ "project": brand, "before": next })).unwrap();
     assert_eq!(second["total"], json!(WIKI_ASSET_PROJECT_MOST));
     let second_ids = ids(&second);
     assert_eq!(second_ids, seeded[49..99]);
@@ -374,6 +374,19 @@ async fn a_refused_upload_writes_nothing_and_a_kept_file_becomes_a_wiki_picture(
     both.sort_by(|x, y| y.cmp(x));
     both.dedup();
     assert_eq!(both, walked, "100 distinct pictures, newest first");
+    // A thread's page is held to the read cap, and its cursor still walks
+    // the same pictures, none skipped or twice.
+    let (mut its, mut asked) = (Vec::new(), json!({}));
+    while its.len() < walked.len() {
+        let page = read(&mut worker, "wiki.asset_list", asked).unwrap();
+        assert!(page.to_string().len() <= pill_hub::projection::AGENT_READ_BYTE_CAP, "{} B", page.to_string().len());
+        let listed = ids(&page);
+        assert_eq!((page["total"].clone(), page["remaining"].clone()), (json!(WIKI_ASSET_PROJECT_MOST), json!(50 - listed.len())));
+        assert_eq!(page["next_before"], json!(listed.last().expect("one at least")));
+        its.extend(listed);
+        asked = json!({ "before": page["next_before"] });
+    }
+    assert_eq!(its[..walked.len()], walked);
 
     // A kept file made a wiki's picture: the member's upload, used by a
     // thread of work once a message carried it into the thread's own

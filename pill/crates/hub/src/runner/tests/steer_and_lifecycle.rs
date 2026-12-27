@@ -2730,10 +2730,16 @@ fn every_seat_is_told_its_deliverables_and_rich_notice_delivery_within_its_tools
             }
             // A reader's every tool that writes a deliverable is held
             // from it, listed or reached. A worker reaches those that are
-            // a worker's at all (never `thread_rewind`).
+            // a worker's at all (never `thread_rewind`), and Home, which has
+            // no board, none of the board's but `HOME_BOARD_TOOLS`.
             let tools = held_as_row(&w.store, &offered, &row).unwrap();
             for name in crate::tools::READS_ONLY_HELD {
-                let theirs = write && (kind != "workhorse" || crate::tools::WORKER_TOOLS.contains(name));
+                let theirs = write
+                    && match kind {
+                        "workhorse" => crate::tools::WORKER_TOOLS.contains(name),
+                        "home" => !name.starts_with("board_") || crate::tools::HOME_BOARD_TOOLS.contains(name),
+                        _ => true,
+                    };
                 assert_eq!(tools.reaches(name), theirs, "{surface:?} {kind}: `{name}`");
             }
         }

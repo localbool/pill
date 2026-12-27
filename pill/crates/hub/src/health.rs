@@ -21,11 +21,14 @@
 //! `well` is false only for a fault: a harness not working, or a place
 //! away. A harness only available, or a node revoked, is no fault; nor is
 //! a node away while it restarts into its update
-//! ([`crate::fleet::Fleet::restarting`]), or a harness only it has.
+//! ([`crate::fleet::Fleet::restarting`]), or a harness only it has; nor,
+//! while the hub starts and for [`STARTUP_GRACE_MS`] after it lets nodes in,
+//! is a node paired before it that has yet to connect again, or a harness it
+//! may have.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -33,9 +36,49 @@ pub use pill_proto::client::{CheckHealth, Diagnostic, HarnessHealth, Health, Pla
 use pill_proto::{Harness, Millis, NodeId, ThreadId};
 
 use crate::nodes::NodeReport;
+use crate::phase::Phase;
 
 /// How far back provider errors are counted.
 pub const HOUR_MS: i64 = 3_600_000;
+
+/// How long after a hub that starts lets nodes in a node paired before it
+/// may take to connect again before it is said to be away: past the longest
+/// wait between a node's dials (5 s and its jitter) and the connecting
+/// itself.
+pub const STARTUP_GRACE_MS: u64 = 15_000;
+
+/// The time nodes paired before the hub started have to connect again.
+///
+/// Counted from when the hub lets nodes in, not from its start: a plugin or
+/// a channel slow to start before that is not time a node had to come back
+/// in. Counted by the monotonic clock: the machine's clock set forward never
+/// ends it early, nor does one set back bring it back.
+struct StartupGrace {
+    /// When the hub started, by its clock: a node paired since has none.
+    started_at: Millis,
+    /// When nodes were first seen let in.
+    let_in: Option<Instant>,
+}
+
+impl StartupGrace {
+    fn new(started_at: Millis) -> StartupGrace {
+        StartupGrace { started_at, let_in: None }
+    }
+
+    /// The time a node must have been paired before to be waited for, at
+    /// `at` with the hub in `phase`; `None` once the grace is over.
+    ///
+    /// Nodes are let in once the hub is past `booting` (a migration is part
+    /// of it). A shadow, which listens for none, passes it too, so its grace
+    /// ends as any hub's does.
+    fn paired_before(&mut self, phase: &Phase, at: Instant) -> Option<Millis> {
+        if self.let_in.is_none() && !matches!(phase, Phase::Booting { .. } | Phase::MigratingSchema { .. }) {
+            self.let_in = Some(at);
+        }
+        let waited = self.let_in.map_or(Duration::ZERO, |let_in| at.saturating_duration_since(let_in));
+        (waited < Duration::from_millis(STARTUP_GRACE_MS)).then_some(self.started_at)
+    }
+}
 
 /// What a request record says of how it ended, when its provider answered
 /// it with an error.
@@ -58,6 +101,10 @@ fn provider_error(record: &Value) -> Option<ProviderError> {
 /// for the request records. `requests`: the request records of the last
 /// hour, newest first. `nodes`: the paired nodes as the hub has them now.
 /// `restarting`: those away only while they restart into their update.
+/// `paired_before`: while the hub waits for the nodes it had to connect
+/// again ([`STARTUP_GRACE_MS`]), when a node must have been paired before to
+/// be one of them; `None` once it does not.
+#[allow(clippy::too_many_arguments)]
 pub fn work_out(
     hub: &str,
     harnesses: &[Harness],
@@ -65,15 +112,20 @@ pub fn work_out(
     requests: &[Value],
     nodes: &[NodeReport],
     restarting: &HashSet<NodeId>,
+    paired_before: Option<Millis>,
     now: Millis,
 ) -> Health {
-    let mut places = vec![PlaceHealth { kind: "hub".into(), id: None, name: hub.to_owned(), up: true, away_since: None, beat_at: None, diagnostic: None }];
+    let updating = |node: &NodeReport| !node.now.connected && restarting.contains(&node.id);
+    let reconnecting = |node: &NodeReport| !updating(node) && paired_before.is_some_and(|at| yet_to_reconnect(node, at));
+    let mut places = vec![PlaceHealth { kind: "hub".into(), name: hub.to_owned(), up: true, ..PlaceHealth::default() }];
     let mut place_away = false;
     for node in nodes.iter().filter(|node| !node.revoked) {
-        place_away |= !node.now.connected && !restarting.contains(&node.id);
+        let (updating, reconnecting) = (updating(node), reconnecting(node));
+        let away = !node.now.connected && !updating && !reconnecting;
+        place_away |= away;
         let away_since = if node.now.connected { None } else { node.now.away_since.or(node.now.last_seen) };
         let beat_at = node.now.connected.then(|| node.now.heartbeat.as_ref().map(|beat| beat.at).or(node.now.since)).flatten();
-        let diagnostic = (!node.now.connected).then(|| {
+        let diagnostic = away.then(|| {
             Diagnostic::new(
                 "place",
                 &node.name,
@@ -87,7 +139,17 @@ pub fn work_out(
                 vec!["whether the machine is on and awake".into(), "the pill-node service and its log on that machine".into(), "the network path from it to the hub (Tailscale, the hub's address)".into()],
             )
         });
-        places.push(PlaceHealth { kind: "node".into(), id: Some(node.id.to_string()), name: node.name.clone(), up: node.now.connected, away_since, beat_at, diagnostic });
+        places.push(PlaceHealth {
+            kind: "node".into(),
+            id: Some(node.id.to_string()),
+            name: node.name.clone(),
+            up: node.now.connected,
+            away_since,
+            beat_at,
+            updating,
+            reconnecting,
+            diagnostic,
+        });
     }
     let mut added: Vec<&Harness> = harnesses.iter().filter(|harness| !crate::settings::is_available(harness)).collect();
     added.sort_by(|a, b| a.name.cmp(&b.name));
@@ -106,7 +168,9 @@ pub fn work_out(
         let failing = mine.first().is_some_and(|newest| provider_error(newest).is_some());
         let has = |node: &NodeReport| node.now.carries.harnesses.iter().any(|state| state.name == harness.name && state.installed);
         let installed = nodes.iter().any(|node| node.now.connected && has(node));
-        let coming_back = nodes.iter().any(|node| restarting.contains(&node.id) && has(node));
+        // On a node about to be back: one that has it, or one not heard from
+        // since the hub started, which has yet to say what it has.
+        let coming_back = nodes.iter().any(|node| !node.revoked && (updating(node) || reconnecting(node)) && (has(node) || !heard_from(node)));
         let why = if failing {
             errors.first().map(|error| error.reason.clone())
         } else if !installed && !coming_back {
@@ -140,6 +204,23 @@ pub fn work_out(
     }
     let well = !place_away && parts.iter().all(|part| part.working);
     Health { well, at: now, recall: Recall::default(), harnesses: parts, places, checks: Vec::new() }
+}
+
+/// Whether `node` has connected since the hub started: until it does, what
+/// it carries is not known.
+fn heard_from(node: &NodeReport) -> bool {
+    node.now.connected || node.now.since.is_some() || node.now.away_since.is_some()
+}
+
+/// Whether `node` was paired before the hub started at `started_at` and has
+/// not connected since: while the hub waits for such nodes, it may still be
+/// about to. One that connected and dropped is away at once, as is one
+/// paired since.
+///
+/// Paired when its id was made: the record keeps no other time of it, and
+/// `NodeReport::paired_at` is 0 for every node read from the record.
+fn yet_to_reconnect(node: &NodeReport, started_at: Millis) -> bool {
+    !heard_from(node) && node.id.made_at() < started_at
 }
 
 /// A time as a Fix's brief says it: UTC, to the second.
@@ -431,6 +512,11 @@ fn recall_due(at: Millis, now: Millis) -> bool {
 /// both every half minute whatever, and at once when the clock went back.
 /// A row equal to the last keeps the last one's `at`, so the feed is sent
 /// it only when it changes.
+///
+/// A node counts as paired before the hub started when it was paired before
+/// this is called. Clients are served a little earlier, so one a client
+/// pairs in between counts too: it is said to be reconnecting, not away,
+/// until it connects or [`STARTUP_GRACE_MS`] is over.
 pub fn keep(
     clock: Arc<dyn crate::clock::Clock>,
     record: crate::record::Record,
@@ -441,6 +527,9 @@ pub fn keep(
     sessions: Option<std::path::PathBuf>,
 ) -> tokio::task::JoinHandle<()> {
     let hub = crate::config::host_name().unwrap_or_else(|| "this hub".into());
+    // Read here, not in the task: a node paired before the task first runs
+    // is still paired after the start.
+    let mut grace = StartupGrace::new(clock.now());
     tokio::spawn(async move {
         let probe = sessions.map(|path| Arc::new(std::sync::Mutex::new(RecallProbe::new(path))));
         let (mut recall, mut recall_at): (Recall, Millis) = (Recall::default(), Millis::MIN);
@@ -461,6 +550,9 @@ pub fn keep(
         loop {
             interval.tick().await;
             let now = clock.now();
+            // Asked at every look, so when nodes were let in is seen even
+            // while the record cannot be read.
+            let paired_before = grace.paired_before(&crate::phase::now(), Instant::now());
             let written = gateway.as_ref().map_or(0, |gateway| gateway.feed().requests().written());
             let mut fresh_requests = false;
             if requests.is_none() || due(requests_read_at, written != seen_written, now) {
@@ -503,7 +595,7 @@ pub fn keep(
             let (Some(inputs), Some(requests)) = (&inputs, &requests) else { continue };
             let paired = nodes.list();
             let restarting = fleet.restarting(&paired, now);
-            let mut row = work_out(&hub, &inputs.harnesses, |thread| inputs.harness_of.get(thread).cloned(), requests, &paired, &restarting, now);
+            let mut row = work_out(&hub, &inputs.harnesses, |thread| inputs.harness_of.get(thread).cloned(), requests, &paired, &restarting, paired_before, now);
             row.checks = checks(&inputs.health, now);
             // Memory in error is a fault of the system's.
             row.well &= recall.state != Some(RecallState::Error);
@@ -749,7 +841,7 @@ mod tests {
 
         // All up, a-harness answering: only b-harness, installed nowhere, is a fault.
         let fine = vec![json!({ "at": now - 10, "thread": one, "status": 200, "origin": "provider", "ended": "done" })];
-        let health = work_out("the hub", &harnesses, harness_of, &fine, &[node(&up, "desk", true)], &HashSet::new(), now);
+        let health = work_out("the hub", &harnesses, harness_of, &fine, &[node(&up, "desk", true)], &HashSet::new(), None, now);
         assert_eq!(health.harnesses.iter().map(|part| (part.name.as_str(), part.working)).collect::<Vec<_>>(), [("a-harness", true), ("b-harness", false)]);
         assert!(!health.well);
         assert!(!health.recall.known && health.recall.answering.is_none());
@@ -766,7 +858,7 @@ mod tests {
             json!({ "at": now - 2 * HOUR_MS, "thread": one, "status": 500, "origin": "provider", "ended": "done" }),
             json!({ "at": now - 70, "thread": other, "status": 502, "origin": "gateway", "ended": "unreachable" }),
         ];
-        let health = work_out("the hub", &harnesses, harness_of, &records, &[node(&up, "desk", true), node(&away, "laptop", false)], &HashSet::new(), now);
+        let health = work_out("the hub", &harnesses, harness_of, &records, &[node(&up, "desk", true), node(&away, "laptop", false)], &HashSet::new(), None, now);
         let a = &health.harnesses[0];
         assert_eq!((a.working, a.errors_last_hour), (false, 2), "{a:?}");
         assert_eq!(a.last_error.as_ref().map(|error| (error.status, error.reason.as_str())), Some((429, "the provider answered 429")));
@@ -785,15 +877,157 @@ mod tests {
         let carries = Carries { harnesses: vec![HarnessState { name: "a-harness".into(), installed: true, version: None }], ..Carries::default() };
         let away = |id: &NodeId, name: &str| NodeReport { id: id.clone(), name: name.into(), revoked: false, paired_at: 0, now: NodeNow { away_since: Some(500), carries: carries.clone(), ..NodeNow::default() } };
         let harnesses = [harness("a-harness", HarnessStatus::Added)];
-        let mark = |nodes: &[NodeReport], restarting: &[&NodeId]| work_out("the hub", &harnesses, |_| None, &[], nodes, &restarting.iter().map(|id| (*id).clone()).collect(), 1_000);
+        let mark = |nodes: &[NodeReport], restarting: &[&NodeId]| work_out("the hub", &harnesses, |_| None, &[], nodes, &restarting.iter().map(|id| (*id).clone()).collect(), None, 1_000);
 
         let health = mark(&[away(&laptop, "laptop")], &[&laptop]);
         assert!(health.well && health.harnesses[0].working, "{health:?}");
-        assert_eq!((health.places[1].up, health.places[1].away_since), (false, Some(500)), "it is still said to be away");
+        let place = &health.places[1];
+        assert_eq!((place.up, place.away_since), (false, Some(500)), "it is still said to be away");
+        assert_eq!((place.updating, place.reconnecting), (true, false), "and why");
+        assert!(place.diagnostic.is_none(), "no Fix for it: {place:?}");
         // Its grace over, or another away beside it: a fault as before.
         let health = mark(&[away(&laptop, "laptop")], &[]);
         assert!(!health.well && !health.harnesses[0].working);
-        assert!(!mark(&[away(&laptop, "laptop"), away(&desk, "desk")], &[&laptop]).well);
+        assert!(!health.places[1].updating && health.places[1].diagnostic.is_some(), "{health:?}");
+        let health = mark(&[away(&laptop, "laptop"), away(&desk, "desk")], &[&laptop]);
+        assert!(!health.well);
+        assert_eq!(health.places.iter().map(|place| (place.updating, place.diagnostic.is_some())).collect::<Vec<_>>(), [(false, false), (true, false), (false, true)]);
+        // Back up, though still in the rollout's hands: up, not updating.
+        let mut back = away(&laptop, "laptop");
+        back.now = NodeNow { connected: true, since: Some(900), ..back.now };
+        let health = mark(&[back], &[&laptop]);
+        assert!(health.well && health.places[1].up && !health.places[1].updating, "{health:?}");
+    }
+
+    /// When the hub of the tests below started.
+    const STARTED: Millis = 10_000;
+
+    /// The mark at `now` with `a-harness` added and one node, paired at
+    /// `paired_at` (as its id says: the hub's report of it is 0), as the hub
+    /// has it.
+    fn after_the_start(paired_at: Millis, node: NodeNow, requests: &[Value], restarting: bool, paired_before: Option<Millis>, now: Millis) -> Health {
+        let id: NodeId = IdGen::new().id(paired_at);
+        let restarting = restarting.then(|| id.clone()).into_iter().collect();
+        let node = NodeReport { id, name: "laptop".into(), revoked: false, paired_at: 0, now: node };
+        work_out("the hub", &[harness("a-harness", HarnessStatus::Added)], |_| Some("a-harness".into()), requests, &[node], &restarting, paired_before, now)
+    }
+
+    /// Said to be reconnecting: no fault, nor is a harness it may have, as
+    /// what it carries is not known yet.
+    fn is_reconnecting(health: &Health) {
+        let place = &health.places[1];
+        assert!(health.well && health.harnesses[0].working && health.harnesses[0].diagnostic.is_none(), "{health:?}");
+        assert_eq!((place.up, place.updating, place.reconnecting, place.away_since), (false, false, true, None), "{health:?}");
+        assert!(place.diagnostic.is_none(), "{place:?}");
+    }
+
+    /// Said to be offline: a fault with its Fix, and so is the harness.
+    fn is_offline(health: &Health) {
+        assert!(!health.well && !health.harnesses[0].working, "{health:?}");
+        assert!(!health.places[1].reconnecting && health.places[1].diagnostic.is_some(), "{health:?}");
+    }
+
+    const GRACE: Duration = Duration::from_millis(STARTUP_GRACE_MS);
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_node_has_its_time_to_connect_again_from_when_nodes_are_let_in_however_slow_the_start() {
+        let mut grace = StartupGrace::new(STARTED);
+        let start = Instant::now();
+        let mut mark = |phase: Phase, at: Instant| {
+            let now = STARTED + at.duration_since(start).as_millis() as Millis;
+            after_the_start(STARTED - 1, NodeNow::default(), &[], false, grace.paired_before(&phase, at), now)
+        };
+        // A plugin, a channel or a migration that takes a minute and more:
+        // no node could have connected yet.
+        is_reconnecting(&mark(Phase::Booting { part: "channels_install" }, start));
+        is_reconnecting(&mark(Phase::Booting { part: "channels_start" }, start + GRACE));
+        is_reconnecting(&mark(Phase::MigratingSchema { step: 1, total: 2 }, start + 3 * GRACE));
+        is_reconnecting(&mark(Phase::Booting { part: "services" }, start + 5 * GRACE));
+        // Let in: the whole of the grace from here, whatever comes after.
+        let let_in = start + 6 * GRACE;
+        is_reconnecting(&mark(Phase::Binding { part: "nodes" }, let_in));
+        is_reconnecting(&mark(Phase::Healthy, let_in + GRACE - MS));
+        is_offline(&mark(Phase::Healthy, let_in + GRACE));
+        // Over for good, a migration said later among what comes.
+        is_offline(&mark(Phase::MigratingSchema { step: 1, total: 1 }, let_in + 2 * GRACE));
+        is_offline(&mark(Phase::Draining, let_in + 3 * GRACE));
+    }
+
+    /// The grace counts from the first look past the start, in whichever
+    /// phase that finds the hub: a look a second may miss `binding` whole.
+    #[test]
+    fn the_grace_starts_in_any_phase_past_the_start_and_only_once() {
+        let at = Instant::now();
+        for phase in [Phase::Binding { part: "local_node" }, Phase::Healthy, Phase::Draining, Phase::Updating { to: "0.5.0".into() }] {
+            let mut grace = StartupGrace::new(STARTED);
+            assert_eq!(grace.paired_before(&phase, at), Some(STARTED), "{phase:?}");
+            assert_eq!(grace.paired_before(&Phase::Healthy, at + GRACE - MS), Some(STARTED), "{phase:?}");
+            assert_eq!(grace.paired_before(&Phase::Healthy, at + GRACE), None, "{phase:?}");
+            assert_eq!(grace.paired_before(&Phase::Booting { part: "record" }, at + GRACE), None, "never again: {phase:?}");
+        }
+    }
+
+    #[test]
+    fn the_machines_clock_set_back_or_forward_neither_brings_the_grace_back_nor_ends_it() {
+        let grace_ms = STARTUP_GRACE_MS as Millis;
+        let mut grace = StartupGrace::new(STARTED);
+        let let_in = Instant::now();
+        let before = grace.paired_before(&Phase::Healthy, let_in + MS);
+        let after = grace.paired_before(&Phase::Healthy, let_in + MS + GRACE);
+        for now in [STARTED - 1, 0, STARTED, STARTED + grace_ms - 1, STARTED + grace_ms, STARTED + 100 * HOUR_MS] {
+            is_reconnecting(&after_the_start(STARTED - 1, NodeNow::default(), &[], false, before, now));
+            is_offline(&after_the_start(STARTED - 1, NodeNow::default(), &[], false, after, now));
+        }
+    }
+
+    /// Updating, never reconnecting too; and what it has is not known until
+    /// it is back, the hub still waiting for the others or not.
+    #[test]
+    fn a_node_restarting_into_its_update_as_the_hub_starts_is_updating() {
+        for paired_before in [Some(STARTED), None] {
+            let health = after_the_start(STARTED - 1, NodeNow::default(), &[], true, paired_before, 11_000);
+            assert!(health.well && health.harnesses[0].working, "{health:?}");
+            assert!(health.places[1].updating && !health.places[1].reconnecting, "{health:?}");
+        }
+        // Heard from since, and it has no such harness: that is a fault.
+        let bare = NodeNow { since: Some(10_200), away_since: Some(10_500), ..NodeNow::default() };
+        let health = after_the_start(STARTED - 1, bare, &[], true, Some(STARTED), 11_000);
+        assert!(health.places[1].updating && !health.harnesses[0].working && !health.well, "{health:?}");
+    }
+
+    #[test]
+    fn a_provider_error_is_a_fault_while_nodes_connect_again() {
+        let failed = [json!({ "at": 10_500, "thread": IdGen::new().id::<ThreadId>(1), "status": 503, "origin": "provider", "ended": "done" })];
+        let health = after_the_start(STARTED - 1, NodeNow::default(), &failed, false, Some(STARTED), 11_000);
+        assert!(!health.well && health.places[1].reconnecting, "{health:?}");
+        assert_eq!((health.harnesses[0].working, health.harnesses[0].why.as_deref()), (false, Some("the provider answered 503")));
+    }
+
+    #[test]
+    fn a_node_paired_since_the_start_or_dropped_since_it_is_away_at_once() {
+        let dropped = NodeNow { since: Some(10_500), away_since: Some(10_900), ..NodeNow::default() };
+        let said_only_when = NodeNow { away_since: Some(10_900), ..NodeNow::default() };
+        for (paired_at, node) in [(STARTED, NodeNow::default()), (10_500, NodeNow::default()), (9_000, dropped), (9_000, said_only_when)] {
+            is_offline(&after_the_start(paired_at, node, &[], false, Some(STARTED), 11_000));
+        }
+        // One revoked is not waited for: nothing excuses the harness.
+        let revoked = NodeReport { id: IdGen::new().id(1), name: "old".into(), revoked: true, paired_at: 0, now: NodeNow::default() };
+        let health = work_out("the hub", &[harness("a-harness", HarnessStatus::Added)], |_| None, &[], &[revoked], &HashSet::new(), Some(STARTED), 11_000);
+        assert!(!health.harnesses[0].working && health.places.len() == 1, "{health:?}");
+    }
+
+    #[test]
+    fn why_a_place_is_away_is_on_the_wire_only_when_it_is_so() {
+        let place = PlaceHealth { kind: "node".into(), name: "laptop".into(), ..PlaceHealth::default() };
+        let said = serde_json::to_value(&place).unwrap();
+        assert_eq!(said, json!({ "kind": "node", "id": null, "name": "laptop", "up": false, "away_since": null }), "as before");
+        assert_eq!(serde_json::from_value::<PlaceHealth>(said).unwrap(), place, "from a hub from before them");
+        for place in [PlaceHealth { updating: true, ..place.clone() }, PlaceHealth { reconnecting: true, ..place }] {
+            let said = serde_json::to_value(&place).unwrap();
+            assert_eq!((said.get("updating").is_some(), said.get("reconnecting").is_some()), (place.updating, place.reconnecting), "{said}");
+            assert_eq!(serde_json::from_value::<PlaceHealth>(said).unwrap(), place);
+        }
     }
 
     #[test]

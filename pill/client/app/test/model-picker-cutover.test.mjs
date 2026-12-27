@@ -155,7 +155,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
     "solid-js": solidImports,
     // The page's reads, stood in: the rows a screen has, and each harness's sign-in.
     "../sync": "const useRows = (kind) => () => (kind === 'account' ? globalThis.__pd.accounts : kind === 'harness' ? globalThis.__pd.harnesses : []);",
-    "../settings/Auth": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
+    "../settings/accountsRead": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
   });

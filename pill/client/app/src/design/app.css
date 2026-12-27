@@ -1933,3 +1933,9 @@ a .limg-xl .limg-err-n{text-decoration-line:underline}
    one, and one meant to escape it goes through a portal (ui-sdk's menus and sheets do). */
 .th .msgs>[data-k]{contain:layout style}
 .th .msgs>[data-k][data-whole][data-whole]{contain:none}
+/* What stands in the top layer is as tall as what it holds (the browser's own `[popover]{height:fit-content}`), up to its
+   `max-height`. WebKit before Safari 27 and WebKitGTK 2.54 takes a grid's rows as stretching first: they filled the
+   `max-height`, and a short question stood 876px tall, its words far apart. Rows that keep to the start have nothing to
+   fill. A row of `1fr` fills whatever this says, so a box whose body scrolls is a flex column (`.u-sheet-in`,
+   `.ntp-pop`), never a grid. */
+:where([popover]){align-content:start}

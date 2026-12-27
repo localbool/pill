@@ -5,7 +5,8 @@
 // is no reason (Review 1 P2-1): a script of another origin (an extension's, a refused injection, "Script error."), a
 // picture, a font, a stylesheet, or a rejection. Once `main.tsx` takes over the guard is off. Run with a page of the
 // test's own, at https://app.pill.link and at the iOS app's capacitor://localhost; `index.html` loads it, never inline
-// (script-src 'self'), before the app's module.
+// (script-src 'self'), before the app's module. It also asks for `interactive-widget=resizes-content` on Android, and
+// there alone (waves/active #80069).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -251,4 +252,57 @@ test("the look kept is drawn before the app, but never on a hub known not to off
   const boot = JSON.stringify({ v: 1, attrs: { "data-u-theme": "nord" }, vars: { "--u-scale": "1.25" } });
   assert.deepEqual(look({ "pill.appearance.boot": boot }), { "data-mode": "ink", "data-u-theme": "nord", "--u-scale": "1.25" });
   assert.deepEqual(look({ "pill.appearance.boot": boot, "pill.appearance.off": "1", "pill.theme": "light" }), { "data-mode": "paper" });
+});
+
+/** What the guard leaves the page's viewport at, on a browser of this `userAgent`; `writes` how often it wrote it. */
+function viewport(navigator, content = INDEX.match(/<meta name="viewport" content="([^"]*)"/)[1], runs = 1) {
+  const meta = { content, writes: 0, getAttribute: (k) => (k === "content" ? meta.content : null), setAttribute: (k, v) => k === "content" && ((meta.content = v), meta.writes++) };
+  const window = { addEventListener() {}, removeEventListener() {} };
+  const document = { querySelector: (q) => (q === 'meta[name="viewport"]' && content !== null ? meta : null), getElementById: () => null, addEventListener() {} };
+  const ctx = vm.createContext({ window, document, navigator, location: { search: "", href: ORIGIN }, URL, console });
+  for (let i = 0; i < runs; i++) vm.runInContext(GUARD, ctx);
+  assert.equal(typeof window.__pillBootGuard?.off, "function", "the guard stands whatever the viewport");
+  return meta;
+}
+
+const STATIC = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+const ANDROID = "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36";
+
+test("index.html never says interactive-widget: Safari 27.3 reads it, and grows a home-screen app past the screen", () => {
+  const metas = INDEX.match(/<meta\b[^>]*name="viewport"[^>]*>/g);
+  assert.equal(metas.length, 1);
+  assert.equal(metas[0], `<meta name="viewport" content="${STATIC}" />`);
+  assert.doesNotMatch(INDEX, /interactive-widget/);
+  assert.ok(INDEX.indexOf(metas[0]) < INDEX.indexOf('<script src="/boot-guard.js"></script>'), "there for the guard to add to");
+});
+
+test("Android is given interactive-widget=resizes-content, once: Chrome, and the Android app's web view", () => {
+  const webview = "Mozilla/5.0 (Linux; Android 14; SM-X710 Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.0.0 Safari/537.36";
+  for (const userAgent of [ANDROID, webview]) assert.equal(viewport({ userAgent, maxTouchPoints: 5 }).content, `${STATIC}, interactive-widget=resizes-content`);
+  const twice = viewport({ userAgent: ANDROID }, undefined, 2);
+  assert.equal(twice.content, `${STATIC}, interactive-widget=resizes-content`);
+  assert.equal(twice.writes, 1);
+  const said = "width=device-width, interactive-widget=overlays-content";
+  assert.equal(viewport({ userAgent: ANDROID }, said).content, said, "one said already is kept");
+  assert.equal(viewport({ userAgent: ANDROID }, null).writes, 0, "no viewport to add to");
+});
+
+test("no one else is: an iPhone, an iPad by either name, a Mac, Linux, Windows, a browser with no name", () => {
+  const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15";
+  for (const [what, navigator] of [
+    ["iPhone", { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1", maxTouchPoints: 5 }],
+    ["iPod", { userAgent: "Mozilla/5.0 (iPod touch; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", maxTouchPoints: 5 }],
+    ["iPad", { userAgent: "Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1", maxTouchPoints: 5 }],
+    ["iPad, as a Mac", { userAgent: mac, maxTouchPoints: 5 }],
+    ["Safari on a Mac", { userAgent: mac, maxTouchPoints: 0 }],
+    ["Chrome on a Mac", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36", maxTouchPoints: 0 }],
+    ["Chrome on Linux", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36", maxTouchPoints: 0 }],
+    ["Chrome on Windows, a touch screen", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36", maxTouchPoints: 10 }],
+    ["no name", {}],
+    ["no navigator", undefined],
+  ]) {
+    const meta = viewport(navigator);
+    assert.equal(meta.content, STATIC, what);
+    assert.equal(meta.writes, 0, what);
+  }
 });

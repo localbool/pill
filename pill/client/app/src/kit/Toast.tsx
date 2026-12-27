@@ -24,6 +24,7 @@ import { letterIs } from "../shell/shortcuts";
 import { isTypingActive } from "../shell/typing";
 import { AFTER_MS } from "./say";
 import { alignOf, boxesMeet, createToastModel, detailsShown, liveActions, partsShown } from "./toastModel";
+import { holdScrolled } from "./toastScrollHold";
 import { wireSwipe } from "./toastSwipe";
 import type { SwipeEl } from "./toastSwipe";
 import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
@@ -94,8 +95,9 @@ function naturalHeight(key: string, el: HTMLElement): number {
  * Says on the page's root when the deck stands below the bar, over the top of the page, and how tall it stands at rest:
  * a toast that stays, anywhere (`data-u-toast-persistent`), and on the phone one with an action too, which drops below
  * the bar there for its seven seconds (`data-u-toast-phone-act`, unified.css). A page whose top it would cover moves
- * clear of either (the channel setup wizard, `setup.css`; in-thread Find, `search.css`); an open ask reads the first
- * alone (`ask-view.css`) and holds still under one with an action. The height
+ * clear of either (the channel setup wizard, `setup.css`; in-thread Find, `search.css`); an open ask (`ask-view.css`),
+ * Home, an overview, the Inbox and Settings (`toast-clear.css`) read the first alone and hold still under one with an
+ * action. Those four, scrolled, hold still under one that stays too (`holdScrolled`). The height
  * (`--u-toast-persistent-h`, set while either mark is) is the deck at rest, never fanned out, so a pointer over the stack
  * never moves the page under it: the front card plus 10px for each one peeking behind it, never less than the tallest
  * toast that stays among the cards drawn.
@@ -103,6 +105,9 @@ function naturalHeight(key: string, el: HTMLElement): number {
 function syncToastRoot(persistent: boolean, phoneAct: boolean, height?: number): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  const stood = root.dataset.uToastPersistent === "1";
+  const grew = persistent && root.style.getPropertyValue("--u-toast-persistent-h") !== `${Math.ceil(height ?? 52)}px`;
+  const settle = persistent !== stood || grew ? holdScrolled() : null;
   // Written only when it changes: layout() runs on every hover, resize frame and drag end.
   if (persistent) {
     if (root.dataset.uToastPersistent !== "1") root.dataset.uToastPersistent = "1";
@@ -114,6 +119,7 @@ function syncToastRoot(persistent: boolean, phoneAct: boolean, height?: number):
     const next = `${Math.ceil(height ?? 52)}px`;
     if (root.style.getPropertyValue("--u-toast-persistent-h") !== next) root.style.setProperty("--u-toast-persistent-h", next);
   } else if (root.style.getPropertyValue("--u-toast-persistent-h") !== "") root.style.removeProperty("--u-toast-persistent-h");
+  settle?.();
 }
 
 /** How long a card behind takes to ease to its cut and back to whole: the deck's own move (unified.css). */

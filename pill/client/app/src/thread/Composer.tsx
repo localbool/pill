@@ -60,7 +60,7 @@ import { shownHarness } from "../kit/modelPick";
 import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
 import type { SetWith, SpeedWith } from "./effortChoice";
-import { useChosenThreads, useThreadReaching } from "../settings/Reach";
+import { useChosenThreads, useThreadReaching } from "../settings/reachRows";
 import { citeGroupsOf, citeWaits, heldOrder, isCiteKey } from "./citable";
 import type { Cite, CiteGroup } from "./citable";
 import { VoiceButton } from "../dictation/VoiceButton";
@@ -98,7 +98,7 @@ import { holdReload } from "../shell/unsaved";
 import { focusLost, openedByKey, raisesKeyboard } from "../shell/focusBack";
 import { isApplePlatform } from "../shell/newShortcut";
 import { openSystem } from "../settings/state";
-import { useAuthOf } from "../settings/Auth";
+import { useAuthOf } from "../settings/accountsRead";
 import { useHubSetup } from "../shell/hub";
 import {
   awayOf,

@@ -356,7 +356,10 @@
 .pdr .why,.pcf .why{margin:0;color:var(--fault)}
 
 /* ---------- confirmations ---------- */
-.pcf{--ctl:var(--control);--step:var(--control);--surf:var(--panel);position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;display:grid;gap:12px;width:min(440px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);margin:auto;padding:20px;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:16px;background:var(--panel);color:var(--text);font:var(--t-ui);box-shadow:0 2px 4px var(--shade),0 24px 48px -16px var(--shade);overflow-y:auto;transition:scale .2s cubic-bezier(.16,1,.3,1),opacity .16s ease-out} /* taste-skill-ignore: a real overlay (drawer, dialog), drawn as the app's own system window */
+.pcf{--pcf-p:20px;--ctl:var(--control);--step:var(--control);--surf:var(--panel);position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;display:grid;gap:12px;width:min(440px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);margin:auto;padding:var(--pcf-p);border:0;border-radius:var(--u-r-window);background:var(--panel);color:var(--text);font:var(--t-ui);box-shadow:var(--u-shadow-window);overflow-y:auto;transition:scale .2s cubic-bezier(.16,1,.3,1),opacity .16s ease-out} /* taste-skill-ignore: a real overlay (drawer, dialog), drawn as the app's own system window */
+html:not([data-mode="paper"]) .pcf{box-shadow:inset 0 0 0 1px var(--u-rule),var(--u-shadow-window)}
+/* High Contrast draws no shadow: a frame, its 1px out of the padding so nothing moves. */
+@media (forced-colors:active){.pcf{padding:calc(var(--pcf-p) - 1px);border:1px solid CanvasText}}
 .pcf:is([data-starting-style],[data-ending-style]){scale:.97;opacity:0}
 .pcf:focus{outline:0}
 .pcf>h2{font:var(--t-title);letter-spacing:-.01em}
@@ -408,7 +411,7 @@
   :is(.pdr,.plc) .ppa{grid-template-columns:auto minmax(0,1fr)}
   :is(.pdr,.plc) .ppab{grid-column:1/-1;justify-content:flex-end}
   .pdr .pcnb{padding-left:0}
-  .pcf{padding:16px}
+  .pcf{--pcf-p:16px}
 }
 :is(.phn,.phw) :is(.plc,.pdr,.pcf) :is(.btn,.phr,.ppi,.ppn){min-height:44px}
 :is(.phn,.phw) :is(.plc,.pdr,.pcf) .btn{height:44px}

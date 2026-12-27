@@ -2284,6 +2284,7 @@ test("every box read in the zoomed grid is put in the viewport's px", () => {
     "const r = el.getBoundingClientRect();", // clientBox: the scroller's
     "const told = table.getBoundingClientRect().width;", // boxScale itself
     "const b = table.querySelector(head)?.getBoundingClientRect();", // clearRoom: scaled as it is used
+    "const r = row.getBoundingClientRect(), t = tab.getBoundingClientRect();", // tabShift: the row of sheet tabs, outside the grid
     "const r = wrap.getBoundingClientRect();",
     "const box = wrap.getBoundingClientRect();",
     'const clip = cell ? clientBox(grid?.parentElement) : (el.closest(".dlv-canvas") ?? el.closest(".dlv"))?.getBoundingClientRect();',
