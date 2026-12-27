@@ -70,7 +70,8 @@ const INPUT_WAIT: Duration = Duration::from_secs(4);
 const CODE_WAIT: Duration = Duration::from_secs(10);
 /// How long the machine has to say what came of a return it was sent: past
 /// the longest it takes itself, a connection on each loopback, the request
-/// and the answer.
+/// and the answer. As long from its sending, a line that is down ends no
+/// sign-in whose program has it ([`OwnerStepRegistry::still_to_say`]).
 const ACK_WITHIN: Duration = Duration::from_secs(60);
 /// How long a poll waits on, at most and at least, before it says a sign-in
 /// goes on whose machine is away: the screen asks again at once.
@@ -112,8 +113,9 @@ enum Handed {
     No,
     /// Sent to its machine then, which has yet to say what came of it.
     Sent(Instant),
-    /// Its program has it, as far as its machine says.
-    Taken,
+    /// Its program has it, as far as its machine says, and may be trading
+    /// its code still: sent then.
+    Taken(Instant),
     Lost(Lost),
 }
 
@@ -248,10 +250,11 @@ impl OwnerStepRegistry {
             return None;
         }
         let callback = kept.catching.take().map(|(callback, _)| callback).filter(|_| takes);
+        let now = Instant::now();
         kept.handed = match callback {
             None => Handed::Lost(Lost::NotReached),
-            Some(_) if acks => Handed::Sent(Instant::now()),
-            Some(_) => Handed::Taken,
+            Some(_) if acks => Handed::Sent(now),
+            Some(_) => Handed::Taken(now),
         };
         callback
     }
@@ -270,7 +273,9 @@ impl OwnerStepRegistry {
         let mut sessions = self.lock();
         let waits = |kept: &&mut Kept| &kept.node == node && matches!(kept.handed, Handed::Sent(_) | Handed::Lost(Lost::NotReached));
         if let Some(kept) = sessions.get_mut(id).filter(waits) {
-            kept.handed = lost.map_or(Handed::Taken, Handed::Lost);
+            // One taken for lost has no time it was sent: this one's.
+            let sent = if let Handed::Sent(at) = kept.handed { at } else { Instant::now() };
+            kept.handed = lost.map_or(Handed::Taken(sent), Handed::Lost);
         }
     }
 
@@ -285,15 +290,12 @@ impl OwnerStepRegistry {
     }
 
     /// How long the machine of the session `id` still has to say what came of
-    /// the return it was sent ([`ACK_WITHIN`] in all), so a line that is down
-    /// meanwhile ends nothing. None where it was sent none, or its time is
-    /// over. `began` is how it stood as the poll that asks began: one its
-    /// machine said was taken while that poll waited counts too.
-    fn still_to_say(&self, id: &str, began: Handed) -> Option<Duration> {
-        let at = match (self.lock().get(id)?.handed, began) {
-            (Handed::Sent(at), _) | (Handed::Taken, Handed::Sent(at)) => at,
-            _ => return None,
-        };
+    /// the return it was sent ([`ACK_WITHIN`] of its sending in all), so a
+    /// line that is down meanwhile ends nothing. One its program took counts
+    /// too: it may answer the browser before it trades the code. None where
+    /// it was sent none, one was lost, or its time is over.
+    fn still_to_say(&self, id: &str) -> Option<Duration> {
+        let (Handed::Sent(at) | Handed::Taken(at)) = self.lock().get(id)?.handed else { return None };
         ACK_WITHIN.checked_sub(at.elapsed()).filter(|left| !left.is_zero())
     }
 
@@ -588,7 +590,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                 // moment ago, its program has it and goes on: so does the
                 // sign-in, until that machine is back or its time to say is
                 // over. Any other ends, as failed.
-                Err(why) => match way.owner_steps.still_to_say(&session_id, kept.handed).filter(|_| why.is_transport()) {
+                Err(why) => match way.owner_steps.still_to_say(&session_id).filter(|_| why.is_transport()) {
                     Some(left) => {
                         let parsed = way.owner_steps.shown(&session_id);
                         tokio::time::sleep(Duration::from_millis(wait_ms).clamp(AWAY_PAUSE_LEAST, AWAY_PAUSE_MOST).min(left)).await;
@@ -845,8 +847,8 @@ mod tests {
         assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
     }
 
-    /// A machine away is waited for only once it was sent the return, and
-    /// only for the time it has to say what came of it.
+    /// A machine away is waited for only once it was sent the return, taken
+    /// by its program or not yet, and only for the time it has from then.
     #[test]
     fn a_machine_away_is_waited_for_only_while_it_has_a_return_to_answer_for() {
         let node = kept(OWNER).node;
@@ -855,38 +857,40 @@ mod tests {
             let registry = OwnerStepRegistry::default();
             registry.add("ostep_a", kept(OWNER)).unwrap();
             registry.catch_at("ostep_a", &at, 1, |_| true, |_, _, _| Some(("1".to_owned(), ()))).unwrap();
-            assert_eq!(registry.still_to_say("ostep_a", Handed::No), None, "caught for, none sent: it ends");
+            assert_eq!(registry.still_to_say("ostep_a"), None, "caught for, none sent: it ends");
             registry.hand_over("ostep_a", "1", true, acks).unwrap();
             registry
         };
-        let began = |registry: &OwnerStepRegistry| registry.lock()["ostep_a"].handed;
+        let handed = |registry: &OwnerStepRegistry| registry.lock()["ostep_a"].handed;
 
         let registry = sent(true);
         registry.uncaught_on(&node);
-        assert!(registry.still_to_say("ostep_a", began(&registry)).is_some_and(|left| left <= ACK_WITHIN));
-        assert!(registry.still_to_say("ostep_a", Handed::No).is_some(), "sent while the poll waited");
-        assert_eq!(registry.still_to_say("ostep_b", Handed::No), None, "one not known");
+        assert!(registry.still_to_say("ostep_a").is_some_and(|left| left <= ACK_WITHIN));
+        assert_eq!(registry.still_to_say("ostep_b"), None, "one not known");
 
-        // Its machine was back and said so, but the poll's own answer was lost.
-        let before = began(&registry);
+        // Taken: its program may be trading the code still. It has no longer
+        // for it than from when it was sent.
+        let Handed::Sent(at) = handed(&registry) else { panic!("{registry:?}") };
         registry.delivered("ostep_a", &node, None);
-        assert!(registry.still_to_say("ostep_a", before).is_some());
-        assert_eq!(registry.still_to_say("ostep_a", began(&registry)), None, "said already: nothing more is waited for");
-        // Refused, or never sent: over, whatever it was as the poll began.
+        assert_eq!(handed(&registry), Handed::Taken(at));
+        registry.uncaught_on(&node);
+        assert!(registry.still_to_say("ostep_a").is_some_and(|left| left <= ACK_WITHIN));
+        // Refused, or never sent: over.
         for lose in [|r: &OwnerStepRegistry, n: &NodeId| r.delivered("ostep_a", n, Some(Lost::Refused)), |r: &OwnerStepRegistry, _: &NodeId| r.unsent("ostep_a")] {
             let registry = sent(true);
-            let before = began(&registry);
             lose(&registry, &node);
-            assert_eq!(registry.still_to_say("ostep_a", before), None);
+            assert_eq!(registry.still_to_say("ostep_a"), None);
         }
-        // A machine that says nothing of a return is not waited for.
-        let registry = sent(false);
-        assert_eq!(registry.still_to_say("ostep_a", began(&registry)), None);
+        // A machine that says nothing of a return is taken to have it.
+        assert!(sent(false).still_to_say("ostep_a").is_some());
 
         let Some(over) = Instant::now().checked_sub(ACK_WITHIN) else { return };
-        let registry = sent(true);
-        registry.lock().get_mut("ostep_a").unwrap().handed = Handed::Sent(over);
-        assert_eq!(registry.still_to_say("ostep_a", Handed::Sent(over)), None, "its time is over");
+        for (handed, lost) in [(Handed::Sent(over), Some(Lost::NotReached)), (Handed::Taken(over), None)] {
+            let registry = sent(true);
+            registry.lock().get_mut("ostep_a").unwrap().handed = handed;
+            assert_eq!(registry.still_to_say("ostep_a"), None, "its time is over");
+            assert_eq!(registry.lost("ostep_a"), lost, "one taken is never lost");
+        }
     }
 
     /// What a screen draws is kept for a sign-in that listens for its return
