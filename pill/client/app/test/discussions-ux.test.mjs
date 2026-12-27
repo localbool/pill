@@ -207,7 +207,11 @@ test("the seam is laid in as a turn of its own, once, and nowhere when its turn 
   assert.equal(R.withSeam(turns, null), turns);
 });
 
-test("the head draws the way to new replies once", () => {
-  const thread = readFileSync(new URL("../src/thread/Thread.tsx", import.meta.url), "utf8");
-  assert.equal(thread.match(/class="th-new num"/g)?.length, 1);
+test("what is new is told by its divider alone, never by a count in the head", () => {
+  const src = (file) => readFileSync(new URL(`../src/thread/${file}`, import.meta.url), "utf8");
+  const thread = src("Thread.tsx");
+  assert.doesNotMatch(thread, /th-new/);
+  assert.doesNotMatch(src("discussions.css"), /th-new/);
+  assert.equal(thread.match(/class="fsh num"/g)?.length, 1);
+  assert.equal(thread.match(/<FreshSeam /g)?.length, 1);
 });

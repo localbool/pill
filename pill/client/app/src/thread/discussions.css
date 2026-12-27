@@ -118,7 +118,7 @@ html .bd .app.r27:not(.phn)>.th>.rdk{margin-inline:var(--th-x)}
 /* ================= small corrections ================= */
 /* What counts or ticks keeps one width a figure: a `font` of its own sets that back, and "1 min" then closes up on its 1
    and moves as it becomes "2 min". */
-.bd .th :is(.rt.num,.hb-t,.crw-s,.crw-ty,.mc-s,.th-el,.th-new,.fsh,.rcp-t){font-variant-numeric:tabular-nums}
+.bd .th :is(.rt.num,.hb-t,.crw-s,.crw-ty,.mc-s,.th-el,.fsh,.rcp-t){font-variant-numeric:tabular-nums}
 /* "Failed" on its row's own line, at its end: the time a hover shows stands before it, never beside an empty column. */
 .th .alh>.as.st.bad{order:1;min-height:0;margin:0;padding:0;font:var(--t-name);line-height:20px}
 /* The head's quiet line stays one line whatever the state says: the place gives way, never the row under it. */
@@ -130,12 +130,3 @@ html .bd .app.r27:not(.phn)>.th>.rdk{margin-inline:var(--th-x)}
 .th .thh .th-el{color:var(--text-2);font:var(--t-time)}
 /* A lineage group's count ends where its rows' states do: room for a disclosure only where a row has one. */
 .lnb-grp:not(:has(button.lnr-x)) .lnb-gh{padding-inline-end:8px}
-/* What is new above, in the head's quiet line: as tall as the line, so the head never moves as it comes and goes; a
-   finger's 44px reach past it. */
-.th .thh .th-new{position:relative;flex:none;display:inline-flex;align-items:center;gap:2px;height:20px;margin:0;padding-inline:6px 8px;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-button,var(--text));color:var(--u-on-button,var(--ground));font:600 12px/20px var(--u-sans,var(--pd-sans));cursor:pointer;-webkit-tap-highlight-color:transparent}
-.th .thh .th-new>.ic{width:12px;height:12px}
-.th .thh .th-new::after{content:"";position:absolute;inset:-6px -4px}
-@media (pointer:coarse){.th .thh .th-new::after{inset:-12px -8px}}
-@media (hover:hover){.th .thh .th-new:hover{opacity:.86}}
-.phn .th .thh .th-q:has(>.th-new){width:calc(100vw - 64px)}
-.phn .th .thh .th-new{margin-inline-start:auto}
