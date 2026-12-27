@@ -4253,6 +4253,8 @@ fn resolve_winget() -> Option<PathBuf> {
     )
 }
 
+/// [`resolve_winget`], given its variables. Only absolute `PATH` folders: any
+/// other would be looked up from the engine's own folder.
 fn winget_from(
     path: Option<&std::ffi::OsStr>,
     local_app_data: Option<&std::ffi::OsStr>,
@@ -4260,6 +4262,7 @@ fn winget_from(
     let on_path = path
         .into_iter()
         .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("winget.exe"));
     let alias = local_app_data.map(|dir| {
         Path::new(dir)
@@ -7079,6 +7082,59 @@ esac
 
 }
 
+/// What the tests of `PATH` lookups share.
+#[cfg(test)]
+mod path_tests {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    /// A program that every relative `PATH` entry leads to: it is in this
+    /// process's own folder and in a folder there. Taken away when dropped.
+    pub(super) struct Planted {
+        /// Its file's name, of its own to each.
+        pub(super) program: String,
+        folder: tempfile::TempDir,
+        here: tempfile::TempPath,
+    }
+
+    impl Planted {
+        pub(super) fn new(suffix: &str) -> Planted {
+            let cwd = std::env::current_dir().unwrap();
+            let here = tempfile::Builder::new()
+                .prefix("planted-")
+                .suffix(&format!("-{suffix}"))
+                .tempfile_in(&cwd)
+                .unwrap()
+                .into_temp_path();
+            let program = here.file_name().unwrap().to_str().unwrap().to_owned();
+            let folder = tempfile::Builder::new().prefix("planted-").tempdir_in(&cwd).unwrap();
+            std::fs::write(folder.path().join(&program), "").unwrap();
+            Planted { program, folder, here }
+        }
+
+        /// A `PATH` of every kind of relative entry (empty, `.`, `folder`,
+        /// `./folder`; on Windows `C:`, `C:folder` and `\folder` too), then
+        /// `last`.
+        pub(super) fn path(&self, last: Option<&Path>) -> OsString {
+            assert!(self.here.is_file());
+            let name = Path::new(self.folder.path().file_name().unwrap());
+            let mut entries = vec![PathBuf::new(), ".".into(), name.into(), Path::new(".").join(name)];
+            if cfg!(windows) {
+                let drive = self.folder.path().components().next().unwrap().as_os_str();
+                let mut in_folder = drive.to_owned();
+                in_folder.push(name);
+                entries.extend([drive.into(), in_folder.into()]);
+                entries.push(self.folder.path().components().skip(1).collect());
+            }
+            for entry in &entries {
+                assert!(!entry.is_absolute(), "{entry:?}");
+                assert!(entry.join(&self.program).is_file(), "{entry:?}");
+            }
+            std::env::join_paths(entries.iter().map(PathBuf::as_path).chain(last)).unwrap()
+        }
+    }
+}
+
 #[cfg(test)]
 mod winget_tests {
     use super::*;
@@ -7149,6 +7205,30 @@ mod winget_tests {
         assert_eq!(
             winget_from(Some(bin.as_os_str()), Some(local)),
             Some(bin.join("winget.exe"))
+        );
+    }
+
+    /// A relative entry is passed over, for a later absolute one or the alias.
+    #[test]
+    fn winget_is_never_taken_from_a_relative_path_entry() {
+        let cwd = std::env::current_dir().unwrap();
+        let planted = tempfile::tempdir_in(&cwd).unwrap();
+        std::fs::write(planted.path().join("winget.exe"), "").unwrap();
+        let relative = PathBuf::from(planted.path().file_name().unwrap());
+        assert!(relative.join("winget.exe").is_file());
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let alias = dir.path().join("Microsoft").join("WindowsApps");
+        for folder in [&bin, &alias] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("winget.exe"), "").unwrap();
+        }
+        let both = std::env::join_paths([&relative, &bin]).unwrap();
+        assert_eq!(winget_from(Some(relative.as_os_str()), None), None);
+        assert_eq!(winget_from(Some(&both), None), Some(bin.join("winget.exe")));
+        assert_eq!(
+            winget_from(Some(relative.as_os_str()), Some(dir.path().as_os_str())),
+            Some(alias.join("winget.exe"))
         );
     }
 

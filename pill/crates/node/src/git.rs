@@ -75,6 +75,12 @@ pub async fn clis(forges: &[ForgeCli]) -> Vec<GitCliFound> {
 
 /// Where a tool's command is: on the node's `PATH`, then in its places.
 pub(crate) fn find(command: &str, places: &[String]) -> Option<PathBuf> {
+    find_in(command, places, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [`find`], with `path` for the node's `PATH`: its absolute folders alone,
+/// as any other would be looked up from the folder the node runs in.
+fn find_in(command: &str, places: &[String], path: &std::ffi::OsStr) -> Option<PathBuf> {
     let command = command.trim();
     if command.is_empty() {
         return None;
@@ -83,8 +89,8 @@ pub(crate) fn find(command: &str, places: &[String]) -> Option<PathBuf> {
         let path = expand(command);
         return crate::setup::runnable(&path).then_some(path);
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
         .chain(places.iter().map(|place| expand(place)))
         .find_map(|dir| crate::setup::runnable_as(dir.join(command)))
 }
@@ -1658,6 +1664,17 @@ pub(crate) fn last_words(err: &str, out: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `git` and a forge's tool are never run from a relative `PATH` entry.
+    #[test]
+    fn a_tool_is_never_taken_from_a_relative_path_entry() {
+        let planted = crate::test_files::Planted::new();
+        let good = planted.good();
+        let find = |places: &[String], last: Option<&Path>| find_in(&planted.command, places, &planted.path(last));
+        assert_eq!(find(&[], None), None);
+        assert_eq!(find(&[], Some(good)), Some(good.join(&planted.file)));
+        assert_eq!(find(&[good.to_string_lossy().into_owned()], None), Some(good.join(&planted.file)), "its places are looked in still");
+    }
 
     /// Only what a build or a package manager makes again is rebuildable:
     /// in or of such a folder, at any depth, a `.DS_Store` or a `*.pyc`;

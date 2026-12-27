@@ -2380,7 +2380,9 @@ pub fn find_on_machine(var: &str, name: &str, launchers: &Path) -> Option<std::p
     find_with_path(var, name, launchers, &std::env::var_os("PATH").unwrap_or_default())
 }
 
-/// [`find_on_machine`], with `path` for this process's `PATH`.
+/// [`find_on_machine`], with `path` for this process's `PATH`: its absolute
+/// folders alone, as the engine looks (any other would be looked up from the
+/// folder this happens to run in).
 fn find_with_path(var: &str, name: &str, launchers: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
     let runnable = |p: &Path| runs_outside(p, launchers);
     if let Some(set) = std::env::var_os(var).map(std::path::PathBuf::from).filter(|p| runnable(p)) {
@@ -2408,7 +2410,7 @@ fn find_with_path(var: &str, name: &str, launchers: &Path, path: &std::ffi::OsSt
     }
     #[cfg(not(windows))]
     managed
-        .chain(std::env::split_paths(path))
+        .chain(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
         .chain(home.iter().flat_map(|h| [h.join(".local/bin"), h.join(".claude/local"), h.join(".npm-global/bin")]))
         .chain([std::path::PathBuf::from("/opt/homebrew/bin"), std::path::PathBuf::from("/usr/local/bin"), std::path::PathBuf::from("/usr/bin")])
         .map(|dir| dir.join(name))
@@ -3016,6 +3018,16 @@ mod tests {
         std::fs::write(&node, "").unwrap();
         assert_eq!((behind(), noted(), found()), (Some(managed.clone()), Some(managed.clone()), Some(managed)));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_harness_is_never_taken_from_a_relative_path_entry() {
+        let planted = crate::test_files::Planted::new();
+        let good = planted.good();
+        let launchers = launchers_of(&good.join("data"));
+        let find = |last: Option<&Path>| find_with_path("PILL_TEST_NO_SUCH_VAR", &planted.command, &launchers, &planted.path(last));
+        assert_eq!(find(None), None);
+        assert_eq!(find(Some(good)), Some(good.join(&planted.file)));
     }
 
     /// A variable an earlier node set to its launcher, which this process was

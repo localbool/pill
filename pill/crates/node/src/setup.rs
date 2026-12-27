@@ -1184,6 +1184,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Settings finds no harness, and runs no version command, by a relative
+    /// `PATH` entry, as the engine runs none: a later absolute one is found.
+    /// Asked in a process of its own, for a `PATH` of its own.
+    #[test]
+    fn a_harness_is_never_taken_from_a_relative_path_entry() {
+        const COMMAND: &str = "PILL_TEST_FIND_COMMAND";
+        const EXPECTED: &str = "PILL_TEST_FIND_EXPECTED";
+        if let Some(command) = std::env::var_os(COMMAND) {
+            let setup = HarnessSetup { command: command.into_string().unwrap(), ..Default::default() };
+            assert_eq!(find_in(&setup, None), std::env::var_os(EXPECTED).map(PathBuf::from));
+            return;
+        }
+        let planted = crate::test_files::Planted::new();
+        let good = planted.good();
+        for (last, expected) in [(None, None), (Some(good), Some(good.join(&planted.file)))] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "setup::tests::a_harness_is_never_taken_from_a_relative_path_entry"]);
+            child.env(COMMAND, &planted.command).env("PATH", planted.path(last)).env_remove(EXPECTED);
+            if let Some(expected) = &expected {
+                child.env(EXPECTED, expected);
+            }
+            let out = child.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{expected:?}: {said}{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
     /// A harness's command found by its bare name or by a path to it: on
     /// Windows an extensionless shim (npm's shell script `claude` beside
     /// `claude.cmd`) found first never shadows the real `claude.exe` further

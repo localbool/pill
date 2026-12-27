@@ -3665,21 +3665,26 @@ async fn ensure_audio_file(job: &LocalJob<'_>) -> Result<(), String> {
     tokio::fs::write(job.audio, bytes).await.map_err(|err| err.to_string())
 }
 
-/// A program on the `PATH`, by name: a plain file, named as given or with
-/// `.exe` where it names no extension.
-#[cfg(windows)]
+/// A program on the `PATH`, by name.
 pub fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let names: Vec<String> = if Path::new(name).extension().is_some() { vec![name.to_owned()] } else { vec![name.to_owned(), format!("{name}.exe")] };
-    std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |name| dir.join(name)).collect::<Vec<_>>()).find(|candidate| candidate.is_file())
+    on_path_in(name, &std::env::var_os("PATH")?)
 }
 
-/// A program on the `PATH`, by name.
+/// [`on_path`], with `path` for the `PATH`: its absolute folders alone, as any
+/// other would be looked up from the folder the hub runs in. A plain file,
+/// named as given or with `.exe` where it names no extension.
+#[cfg(windows)]
+fn on_path_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let names: Vec<String> = if Path::new(name).extension().is_some() { vec![name.to_owned()] } else { vec![name.to_owned(), format!("{name}.exe")] };
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).flat_map(|dir| names.iter().map(move |name| dir.join(name)).collect::<Vec<_>>()).find(|candidate| candidate.is_file())
+}
+
+/// [`on_path`], with `path` for the `PATH`: its absolute folders alone, as any
+/// other would be looked up from the folder the hub runs in.
 #[cfg(unix)]
-pub fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+fn on_path_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     let extra = [PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
-    std::env::split_paths(&path).chain(extra).map(|dir| dir.join(name)).find(|candidate| {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).chain(extra).map(|dir| dir.join(name)).find(|candidate| {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     })
@@ -4893,6 +4898,31 @@ impl PcmStreams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_is_never_taken_from_a_relative_path_entry() {
+        let name = format!("pill-planted-runner-{}", std::process::id());
+        let folder = PathBuf::from(format!("{name}-bin"));
+        let good = std::env::temp_dir().join(&folder);
+        for dir in [&folder, &good] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for at in [PathBuf::from(&name), folder.join(&name), good.join(&name)] {
+            std::fs::write(&at, "x").unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let relative = [PathBuf::new(), PathBuf::from("."), folder.clone(), Path::new(".").join(&folder)];
+        let reached = relative.iter().all(|dir| dir.join(&name).is_file());
+        let alone = on_path_in(&name, &std::env::join_paths(&relative).unwrap());
+        let then_good = on_path_in(&name, &std::env::join_paths(relative.iter().chain([&good])).unwrap());
+        let _ = std::fs::remove_file(&name);
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(&good);
+        assert!(reached, "the premise: each entry leads to one");
+        assert_eq!(alone, None);
+        assert_eq!(then_good, Some(good.join(&name)));
+    }
 
     /// #31933 N1: without the gateway's feed, a cleanup's credential is
     /// read as the hub keeps it ([`crate::decisions::kept_credential`]):

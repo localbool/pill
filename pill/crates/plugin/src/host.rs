@@ -2139,6 +2139,12 @@ fn prepare(spec: &ChannelSpec, built_in_programs: &[PathBuf]) -> Result<Prepared
 /// Where a plugin's program is: in its package, else (built in) in one of
 /// `built_in_programs`, else on the `PATH`.
 fn program_of(built_in_programs: &[PathBuf], manifest: &Manifest, dir: &Path, source: &Source) -> Result<PathBuf, String> {
+    program_in(built_in_programs, manifest, dir, source, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [`program_of`], with `path` for the `PATH`: its absolute folders alone, as
+/// any other would be looked up from the folder this process runs in.
+fn program_in(built_in_programs: &[PathBuf], manifest: &Manifest, dir: &Path, source: &Source, path: &std::ffi::OsStr) -> Result<PathBuf, String> {
     let command = manifest.run.command.trim();
     if command.contains('/') {
         let path = dir.join(command);
@@ -2153,7 +2159,7 @@ fn program_of(built_in_programs: &[PathBuf], manifest: &Manifest, dir: &Path, so
     if *source == Source::BuiltIn {
         places.extend(built_in_programs.iter().cloned());
     }
-    places.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    places.extend(std::env::split_paths(path).filter(|dir| dir.is_absolute()));
     places.into_iter().map(|place| place.join(command)).find(|path| path.is_file()).ok_or_else(|| format!("{command} is not on this machine"))
 }
 
@@ -2280,6 +2286,32 @@ fn last_line(log: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugins_program_is_never_taken_from_a_relative_path_entry() {
+        let package = Package::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/webhook-channel")).unwrap();
+        let mut manifest = package.manifest;
+        let name = format!("pill-planted-program-{}", std::process::id());
+        manifest.run.command = name.clone();
+        let folder = PathBuf::from(format!("{name}-bin"));
+        let good = std::env::temp_dir().join(&folder);
+        for dir in [&folder, &good] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(&name), "x").unwrap();
+        }
+        std::fs::write(&name, "x").unwrap();
+        let relative = [PathBuf::new(), PathBuf::from("."), folder.clone(), Path::new(".").join(&folder)];
+        let reached = relative.iter().all(|dir| dir.join(&name).is_file());
+        let find = |path: std::ffi::OsString| program_in(&[], &manifest, &package.dir, &Source::File, &path);
+        let alone = find(std::env::join_paths(&relative).unwrap());
+        let then_good = find(std::env::join_paths(relative.iter().chain([&good])).unwrap());
+        let _ = std::fs::remove_file(&name);
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(&good);
+        assert!(reached, "the premise: each entry leads to one");
+        assert_eq!(alone, Err(format!("{name} is not on this machine")));
+        assert_eq!(then_good, Ok(good.join(&name)));
+    }
 
     #[test]
     fn a_master_key_kept_elsewhere_is_kept_from_plugins_too() {
