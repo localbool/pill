@@ -1,5 +1,5 @@
 //! A sign-in's return caught on the member's own machines, so nobody pastes
-//! an address (`oauth_loopback_capture`, hidden), end to end on a real hub:
+//! an address (`oauth_loopback_capture`, Redpill), end to end on a real hub:
 //!
 //! - An account's sign-in (`account.sign_in`) that comes back to a loopback
 //!   address: every machine that catches is given one order, with the

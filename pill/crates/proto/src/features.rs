@@ -254,7 +254,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
-    hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
+    redpill("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
     // The hub acts on it by itself: only where it is said does it ask its
     // machines for the folders besides a harness's own
     // (`wire::LookAround::more_sessions`).
@@ -529,15 +529,16 @@ mod tests {
         }
     }
 
-    /// Hidden until it has been lived with on every surface: no build, on
-    /// either track, catches a sign-in's return unless told to by name.
+    /// Being lived with on Redpill: a public build catches no sign-in's
+    /// return unless told to, by name or with the whole track.
     #[test]
-    fn oauth_loopback_capture_is_hidden_on_every_track() {
+    fn a_sign_ins_return_is_caught_by_a_redpill_build_and_no_public_one() {
         let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "oauth_loopback_capture").expect("in the table");
-        assert_eq!(feature.stage, FeatureStage::Hidden);
-        for channel in [Stable, Redpill] {
-            let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
-            assert!(!says(None) && !says(Some("redpill")) && says(Some("oauth_loopback_capture")), "{channel:?}");
+        assert_eq!(feature.stage, FeatureStage::Redpill);
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
+        assert!(offers("1.0.1-redpill.1", None) && !offers("1.0.1-redpill.1", Some("-oauth_loopback_capture")));
+        for public in ["1.0.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("oauth_loopback_capture")) && offers(public, Some("redpill")), "{public}");
         }
     }
 
