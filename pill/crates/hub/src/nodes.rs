@@ -2182,6 +2182,10 @@ impl Nodes {
         let listener = socket.listen(LISTEN_BACKLOG).map_err(|err| format!("{address}: {err}"))?;
         let bound = listener.local_addr().map_err(|err| err.to_string())?;
         let inner = self.inner.clone();
+        // From now on the hub's MCP servers' hosts may dial back in.
+        if let Some(mcp) = inner.mcp.get() {
+            mcp.note_listening();
+        }
         let taking = async move {
             loop {
                 let Ok((stream, peer)) = listener.accept().await else {
@@ -7669,6 +7673,7 @@ mod silent_cut_tests {
         assert!(missing.address_missing() && missing.to_string().starts_with("192.0.2.1:7421: "), "{missing}");
 
         let world = World::start("missing-address").await;
+        let mcp = with_mcp(&world);
         let at = {
             let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             free.local_addr().unwrap()
@@ -7689,6 +7694,7 @@ mod silent_cut_tests {
         let said = waits.lock().unwrap().clone();
         assert!(matches!(&said[..], [Some(why)] if why.starts_with("192.0.2.1:7421: ")), "said once, however often it is tried: {said:?}");
         assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        assert!(!mcp.listening(), "no host can dial back in yet");
         there.store(true, Ordering::Release);
         let within = tokio::time::Instant::now() + Duration::from_secs(10);
         while tokio::net::TcpStream::connect(at).await.is_err() {
@@ -7696,6 +7702,7 @@ mod silent_cut_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
+        assert!(mcp.listening(), "MCP hosts are awaited from now");
         listening.abort();
         let _ = listening.await;
         // Let go with the task. With the other tests beside it the port is
@@ -9111,7 +9118,9 @@ mod silent_cut_tests {
     async fn a_connections_end_said_late_never_takes_a_redialled_node_down() {
         let mut world = World::start("late-end-redialled").await;
         let mcp = with_mcp(&world);
+        assert!(!mcp.listening());
         let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        assert!(mcp.listening(), "its hosts are awaited from now");
         let (node, outbox) = (world.node.clone(), world.nodes.outbox().clone());
         let first = dial_as(address, &node, "0.1.0").await;
         until_said_up(&mut world, &node).await;
