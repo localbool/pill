@@ -215,11 +215,7 @@ impl Viewer {
     /// waits were cleared, keeps the items it held), and the item that
     /// releases it; and whether that releasing item is gone.
     pub(crate) fn hold_items(ctx: &Ctx, hold: &Hold) -> R<(Vec<Item>, bool)> {
-        let mut items = ctx.list::<Item>(
-            "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w \
-             WHERE json_extract(w.value, '$.on.kind') = 'hold' AND json_extract(w.value, '$.on.hold') = ?)",
-            &[rusqlite::types::Value::Text(hold.id.to_string())],
-        )?;
+        let mut items = ctx.list::<Item>(crate::store::HELD_BY, &[rusqlite::types::Value::Text(hold.id.to_string())])?;
         let releasing_gone = match &hold.releases {
             Releases::Item { item } => match ctx.get::<Item>(item.as_str())? {
                 Some(row) => {

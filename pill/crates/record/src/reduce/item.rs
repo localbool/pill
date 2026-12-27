@@ -3906,13 +3906,9 @@ pub(crate) fn hold_release(ctx: &mut Ctx, a: &OnHold) -> R<Output> {
     // So a hold another project's item releases, or one whose wait was
     // taken off, is still that project's to let go.
     // Only a thread is held to a project here (`own_project` lets every
-    // other caller through), so no other caller pays for the scan.
+    // other caller through), so no other caller pays for the read.
     if matches!(ctx.actor, Actor::Thread { .. }) {
-        let held = ctx.list::<Item>(
-            "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w \
-             WHERE json_extract(w.value, '$.on.kind') = 'hold' AND json_extract(w.value, '$.on.hold') = ?)",
-            &[Sql::Text(row.id.to_string())],
-        )?;
+        let held = ctx.list::<Item>(crate::store::HELD_BY, &[Sql::Text(row.id.to_string())])?;
         for item in &held {
             own_project(ctx, item, "releases holds on")?;
         }

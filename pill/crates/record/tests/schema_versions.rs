@@ -1025,6 +1025,54 @@ fn a_record_from_before_gains_the_lat_c_indexes_over_its_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A live record from the build before the check-in digest's indexes (a
+/// project's items of a state and its threads by when they were written,
+/// and the items that say a wait on a hold) opens as it was: each is made
+/// over the rows it holds, at the same schema version and revision, and
+/// what a hold holds is found through its own. Opened again, nothing
+/// changes.
+#[test]
+fn a_record_from_before_gains_the_check_in_indexes_over_its_rows() {
+    let dir = folder("check-in-indexes");
+    let path = dir.join("record.db");
+    let added = ["r_item_j3", "r_item_j4", "r_thread_j9"];
+    let rev = {
+        let store = SqliteStore::open(&path).unwrap();
+        store.revision()
+    };
+    let conn = raw(&path);
+    let version = user_version(&conn).unwrap();
+    for index in added {
+        conn.execute_batch(&format!("DROP INDEX {index};")).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO r_item (id, rev, created_rev, body, state) VALUES \
+           ('itm_held', 1, 1, json_object('waits_on', json_array(json_object('on', json_object('kind', 'hold', 'hold', 'hld_1')))), 'open'), \
+           ('itm_was_held', 1, 1, json_object('waits_on', json_array(json_object('on', json_object('kind', 'hold', 'hold', 'hld_1'), 'resolved', json_object('at', 1)))), 'closed'), \
+           ('itm_says_so', 1, 1, json_object('title', '\"kind\":\"hold\"', 'waits_on', json_array()), 'open'); \
+         INSERT INTO r_item (id, rev, created_rev, gone, body, state) VALUES \
+           ('itm_removed', 1, 1, 1, json_object('waits_on', json_array(json_object('on', json_object('kind', 'hold', 'hold', 'hld_1')))), 'open');",
+    )
+    .unwrap();
+    assert!(verify_schema(&conn).is_err(), "a record without the indexes has drifted");
+    drop(conn);
+    for _ in 0..2 {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.revision(), rev);
+        let mut held = store.hold_waiters().unwrap();
+        held.sort();
+        assert_eq!(held, [("hld_1".to_owned(), "itm_held".to_owned()), ("hld_1".to_owned(), "itm_was_held".to_owned())], "open and resolved waits alike, never a removed item's nor a title's words");
+        drop(store);
+        let conn = raw(&path);
+        verify_schema(&conn).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), version);
+        for index in added {
+            assert!(has_any(&conn, index), "{index} is made on open");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// LAT-C2: a live record from the build before the indexes on a thread's
 /// queue, on an item's waits and on a board task's reservation (none of
 /// them on its file, its rows already written) opens as it was: each index

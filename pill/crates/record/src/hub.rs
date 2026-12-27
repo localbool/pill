@@ -14885,6 +14885,12 @@ fn holder_role(item: &Item) -> Option<&RoleId> {
     }
 }
 
+/// A project's (`?`) items claimed now, as [`Busy`] weighs them: read down
+/// the index on `project, state`, so by id. The first of them that an item
+/// meets is the conflict it is told ([`Busy::conflict_reason`]): read in the
+/// order they were last written, a lease renewed would change it.
+pub(crate) const CLAIMED_ITEMS_OF: &str = "project = ? AND state = 'open' AND claim_thread IS NOT NULL";
+
 impl Busy {
     /// Every read-only role, of any scope: a read-only role is one
     /// wherever its threads run.
@@ -15100,7 +15106,7 @@ impl Busy {
         // paths and its lanes alike.
         let mut work: Option<Viewer> = None;
         let mut claimed = Vec::new();
-        for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &of)? {
+        for item in ctx.list::<Item>(CLAIMED_ITEMS_OF, &of)? {
             let seen = match items.as_deref_mut() {
                 Some(items) => items.sees(ctx, &item)?,
                 None => seen_by_project_work(ctx, project, &item, &mut work)?,

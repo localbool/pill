@@ -146,7 +146,7 @@ pub(crate) fn routine_threads(conn: &Connection) -> R<std::collections::HashSet<
 }
 
 fn project_threads(conn: &Connection, project: &ProjectId) -> R<Vec<Thread>> {
-    ctx::list::<Thread>(conn, "project = ? AND state != 'archived'", &[Sql::Text(project.to_string())])
+    ctx::list::<Thread>(conn, crate::store::OPEN_THREADS_OF, &[Sql::Text(project.to_string())])
 }
 
 /// The open asks a project owns: raised in its threads, or about it.

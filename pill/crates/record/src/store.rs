@@ -63,6 +63,11 @@ pub(crate) fn threads_started_by_cond() -> String {
     format!("{} = ?", schema::THREAD_STARTER)
 }
 
+/// A project's (`?`) threads not archived, read down the index on `project,
+/// state` (`SqliteStore::open_threads_of`): an archived one is passed over
+/// there, its row never opened.
+pub(crate) const OPEN_THREADS_OF: &str = "project = ? AND state != 'archived'";
+
 /// The items that wait, or waited, on anything: read along the index on how
 /// many waits an item holds (`schema::ITEM_WAITS`), never every item.
 pub(crate) const WAITING_ITEMS: &str = "json_array_length(body, '$.waits_on') > 0";
@@ -74,9 +79,16 @@ pub(crate) const WAITING_ITEMS: &str = "json_array_length(body, '$.waits_on') > 
 pub(crate) const THREADS_WITH_QUEUED: &str = "json_array_length(body, '$.queued') > 0";
 
 /// Each wait on a hold of an item not removed, with its item: only the items
-/// with a wait (`schema::ITEM_WAITS`) have their waits walked.
+/// that say one (`schema::ITEM_HOLD_WAITS`) have their waits walked.
 pub(crate) const HOLD_WAITERS: &str = "SELECT json_extract(w.value, '$.on.hold'), i.id FROM r_item i, json_each(i.body, '$.waits_on') w \
-     WHERE i.gone = 0 AND json_array_length(i.body, '$.waits_on') > 0 AND json_extract(w.value, '$.on.kind') = 'hold'";
+     WHERE i.gone = 0 AND (CASE WHEN instr(i.body, '\"kind\":\"hold\"') > 0 THEN 1 END) = 1 AND json_extract(w.value, '$.on.kind') = 'hold'";
+
+/// The items one hold (`?`) holds: each that waits or waited on it, its open
+/// and resolved waits alike. Read among the items that say a wait on a hold
+/// (`schema::ITEM_HOLD_WAITS`), never every item.
+pub(crate) const HELD_BY: &str = "(CASE WHEN instr(body, '\"kind\":\"hold\"') > 0 THEN 1 END) = 1 \
+     AND EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w \
+     WHERE json_extract(w.value, '$.on.kind') = 'hold' AND json_extract(w.value, '$.on.hold') = ?)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -1211,6 +1223,12 @@ impl SqliteStore {
         Ok(level >= 2)
     }
 
+    /// The connection itself, for tests of what its statements read.
+    #[cfg(test)]
+    pub(crate) fn test_conn(&self) -> &Connection {
+        &self.conn
+    }
+
     /// The bytes this connection's page cache holds now
     /// (`SQLITE_DBSTATUS_CACHE_USED`): bounded by its `cache_size`. For
     /// tests.
@@ -2033,7 +2051,7 @@ impl SqliteStore {
     /// A project's threads not archived themselves, read through the
     /// `(project, state)` index: none of its done check-ins is.
     pub fn open_threads_of(&self, project: &ProjectId) -> Result<Vec<Thread>, StoreError> {
-        Ok(ctx::list::<Thread>(&self.conn, "project = ? AND state != 'archived'", &[Sql::Text(project.to_string())])?)
+        Ok(ctx::list::<Thread>(&self.conn, OPEN_THREADS_OF, &[Sql::Text(project.to_string())])?)
     }
 
     /// A project's threads running now.
@@ -7153,7 +7171,7 @@ mod pulse {
     /// project's setup discussion (`project_setup`), as
     /// [`SqliteStore::listed_as_discussion`] reads
     /// them from the row's body. [`listed`] still holds each row read to it.
-    const DISCUSSION_ROWS: &str = "project = ? AND role = ? AND state <> ? \
+    pub(super) const DISCUSSION_ROWS: &str = "project = ? AND role = ? AND state <> ? \
         AND COALESCE(json_extract(body, '$.origin.kind'), '') <> 'routine' \
         AND COALESCE(json_extract(body, '$.origin.hidden'), 0) = 0 \
         AND COALESCE(json_extract(body, '$.parent.as'), '') <> 'helper' \
@@ -8761,6 +8779,39 @@ mod open_threads_tests {
         }
         out.sort_by(|a, b| a.thread.id.as_str().cmp(b.thread.id.as_str()));
         out
+    }
+
+    /// The indexes on what was written since a revision
+    /// (`schema::ITEM_PROJECT_STATE_REV`, `schema::THREAD_PROJECT_REV`)
+    /// serve the reads that name their expression alone: every other read of
+    /// a project plans as it does without them, on the index it had.
+    #[test]
+    fn the_indexes_on_what_was_written_since_move_no_other_read() {
+        let store = SqliteStore::in_memory().unwrap();
+        let plan = |sql: &str| -> Vec<String> {
+            let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            stmt.raw_query().mapped(|row| row.get(3)).collect::<Result<_, _>>().unwrap()
+        };
+        let (thread, item) = ("SEARCH r_thread USING INDEX r_thread_i2", "SEARCH r_item USING INDEX r_item_i1");
+        let reads = [
+            ("r_thread", super::pulse::DISCUSSION_ROWS, format!("{thread} (project=?)")),
+            ("r_thread", super::OPEN_THREADS_OF, format!("{thread} (project=?)")),
+            ("r_thread", "project = ?", format!("{thread} (project=?)")),
+            ("r_thread", "project = ? AND state IN ('running', 'queued')", format!("{thread} (project=? AND state=?)")),
+            ("r_item", crate::hub::CLAIMED_ITEMS_OF, format!("{item} (project=? AND state=?)")),
+            ("r_item", "project = ? AND state = 'open'", format!("{item} (project=? AND state=?)")),
+            ("r_item", "project = ? AND state IN ('closed', 'dropped') AND rev > ?", format!("{item} (project=? AND state=?)")),
+            ("r_item", "project = ?", "SEARCH r_item USING INDEX r_item_i7 (project=?)".to_owned()),
+        ];
+        let sql = |table: &str, cond: &str| format!("SELECT body FROM {table} WHERE gone = 0 AND ({cond})");
+        let with: Vec<Vec<String>> = reads.iter().map(|(table, cond, _)| plan(&sql(table, cond))).collect();
+        for ((_, cond, step), read) in reads.iter().zip(&with) {
+            assert!(read.contains(step), "{cond}: {read:?}");
+        }
+        store.conn.execute_batch("DROP INDEX r_item_j4; DROP INDEX r_thread_j9;").unwrap();
+        for ((table, cond, _), read) in reads.iter().zip(&with) {
+            assert_eq!(&plan(&sql(table, cond)), read, "{cond}");
+        }
     }
 
     #[test]
