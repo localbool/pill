@@ -5120,7 +5120,7 @@ pub(crate) fn set_ledger(ctx: &mut Ctx, a: &ProjectSetCheckInLedger) -> R<Output
         ledger.pending_asks = tracked;
     }
     if let Some(marks) = &a.efficiency_marks {
-        set_efficiency_marks(ctx, &mut ledger, marks, caller.is_none())?;
+        adjusted.extend(set_efficiency_marks(ctx, &mut ledger, marks, caller.is_none())?);
     }
     ledger.updated_at = Some(ctx.now);
     project.check_in_ledger = ledger;
@@ -5157,8 +5157,8 @@ fn mark_key(key: &str) -> R<String> {
 /// never raises it again. The member may do either. Active marks are
 /// bounded apart from declined ones, so declined ideas never keep a Hive
 /// from marking a new one: past [`CHECK_IN_DECLINED_MARKS_MOST`], the one
-/// declined longest ago goes.
-fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInEfficiencyMarkInput], member: bool) -> R<()> {
+/// declined longest ago goes. Answers the notes cut to fit.
+fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInEfficiencyMarkInput], member: bool) -> R<Vec<LedgerAdjusted>> {
     // Expired marks go first, as the next periodic check-in would prune
     // them: one the digest no longer says never counts against the cap.
     ledger.efficiency_marks.retain(|mark| mark.expires_at.is_none_or(|at| at > ctx.now));
@@ -5166,18 +5166,21 @@ fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInE
     let active_before = ledger.efficiency_marks.iter().filter(|m| is_active(m)).count();
     if marks.is_empty() {
         ledger.efficiency_marks.retain(|mark| !member && !is_active(mark));
-        return Ok(());
+        return Ok(Vec::new());
     }
-    for input in marks {
+    let mut adjusted = Vec::new();
+    for (at, input) in marks.iter().enumerate() {
         let key = mark_key(&input.key)?;
-        let note = input.note.trim();
-        if note.chars().count() > CHECK_IN_EFFICIENCY_NOTE_MOST {
-            return invalid(format!("an efficiency mark's note is over {CHECK_IN_EFFICIENCY_NOTE_MOST} characters"));
-        }
+        // A mark needs no note: an empty one is kept as none, never refused.
+        let (note, cut) = match input.note.trim() {
+            "" => (String::new(), None),
+            note => fitted("an efficiency mark's `note`", || format!("efficiency_marks[{at}].note"), note, CHECK_IN_EFFICIENCY_NOTE_MOST)?,
+        };
+        adjusted.extend(cut);
         let mark = CheckInEfficiencyMark {
             key,
             status: input.status,
-            note: note.to_owned(),
+            note,
             expires_at: input.status.lasts_ms().map(|lasts| ctx.now.saturating_add(lasts)),
             updated_at: ctx.now,
         };
@@ -5213,7 +5216,7 @@ fn set_efficiency_marks(ctx: &Ctx, ledger: &mut CheckInLedger, marks: &[CheckInE
             None => break,
         }
     }
-    Ok(())
+    Ok(adjusted)
 }
 
 /// Whether a Hive (`viewer`) sees a hold on the item of this id: the item

@@ -545,6 +545,12 @@ fn a_batch_hold_cuts_overlong_words_and_says_so() {
     assert!(reason.chars().count() <= CHECK_IN_HOLD_WORDS_MOST && reason.ends_with("é1234…"), "{reason}");
     assert_eq!(reason, recheck);
 
+    // Its bound mid-word: cut back to the last whole word, short of 240.
+    let (ok, warnings) = batch_warned(&mut w, World::agent(&hive), json!({ "action": "hold", "items": [item], "reason": "é12345 ".repeat(50), "recheck_condition": "the venue confirms" }));
+    assert_eq!((ok, warnings), (1, vec!["`reason` cut from 349 to 238 characters (at most 240)".to_owned()]));
+    let (reason, recheck) = held(&w);
+    assert_eq!(reason, format!("{}…", ["é12345"; 34].join(" ")));
+
     for bad in [json!({ "reason": "  ", "recheck_condition": "y" }), json!({ "reason": "x".repeat(241) }), json!({ "recheck_condition": "y" })] {
         let mut args = json!({ "action": "hold", "items": [item] });
         args.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
@@ -570,7 +576,9 @@ fn a_batch_ignores_auto_dispatch_where_it_means_nothing() {
         let (ok, warnings) = batch_warned(&mut w, World::agent(&hive), json!({ "action": "dispatch", "items": [item], "auto_dispatch": flag }));
         assert_eq!((ok, warnings.len()), (1, said), "{warnings:?}");
         assert!(warnings.iter().all(|line| line == "`auto_dispatch` ignored: it is for `hold` and `reclaim`, not `dispatch`"), "{warnings:?}");
-        assert!(w.item(&item).claim.is_some(), "started all the same");
+        let row = w.item(&item);
+        assert!(row.claim.is_some(), "started all the same");
+        assert!(!row.auto_dispatch, "the ignored flag is not kept: {row:?}");
     }
 
     for flag in [true, false] {
@@ -594,6 +602,103 @@ fn a_batch_ignores_auto_dispatch_where_it_means_nothing() {
         assert!(warnings.iter().all(|line| line.ends_with("not `close_stale`")), "{warnings:?}");
         assert_eq!(w.item(item).state, ItemState::Closed);
     }
+}
+
+/// A `hold` in the words an item is held in already (as cut to fit) goes
+/// through and renews nothing, said once in `warnings` with the items it
+/// is so for, as `project.set_check_in_ledger` skips them (`same_words`).
+/// New words renew it, with nothing to say.
+#[test]
+fn a_batch_hold_in_the_same_words_renews_nothing_and_says_so() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let mut file = held_for(&outcome, "Task", &workhorse, &[], &[]);
+    file.auto_dispatch = Some(false);
+    let [one, two, new] = ["One", "Two", "New"].map(|title| w.file(w.member(), ItemFile { title: title.into(), ..file.clone() }).0);
+    let hold = |items: &[&ItemId], reason: &str| json!({ "action": "hold", "items": items, "reason": reason, "recheck_condition": "the venue confirms" });
+    let left = |w: &World, item: &ItemId| {
+        let holds = project_row(w, &project).check_in_ledger.holds;
+        let hold = holds.iter().find(|h| h.item == *item).unwrap_or_else(|| panic!("{item} not in {holds:?}"));
+        (hold.remaining_check_ins, hold.updated_at)
+    };
+    let long = "é12345 ".repeat(50);
+    let cut = "`reason` cut from 349 to 238 characters (at most 240)".to_owned();
+    let held_at = w.now;
+    assert_eq!(batch_warned(&mut w, World::agent(&hive), hold(&[&one, &two], &long)), (2, vec![cut.clone()]));
+
+    // A check-in spends one of the two each hold lasts.
+    drain(&mut w, &project);
+    w.pass(10 * MINUTE);
+    w.tick();
+    assert_eq!((left(&w, &one), left(&w, &two)), ((1, held_at), (1, held_at)));
+
+    // Uncut or as cut, the same words: said for those two alone.
+    let same = format!("same_words: `{one}`, `{two}` held already in these words: check-ins left not renewed (new words renew them)");
+    assert_eq!(batch_warned(&mut w, World::agent(&hive), hold(&[&one, &new, &two], &long)), (3, vec![cut, same]));
+    assert_eq!((left(&w, &one), left(&w, &two), left(&w, &new)), ((1, held_at), (1, held_at), (2, w.now)));
+    let kept = project_row(&w, &project).check_in_ledger.holds[0].reason.clone();
+    let (ok, warnings) = batch_warned(&mut w, World::agent(&hive), hold(&[&one], &kept));
+    assert!(ok == 1 && warnings.len() == 1 && warnings[0].starts_with(&format!("same_words: `{one}` held")), "never cut twice: {warnings:?}");
+
+    // A refused item is not said to be held.
+    worker_claims(&mut w, &project, &workhorse, &two);
+    let (ok, warnings) = batch_warned(&mut w, World::agent(&hive), hold(&[&two], &kept));
+    assert_eq!((ok, warnings), (0, Vec::new()));
+
+    // New words renew it; no words name no hold.
+    assert_eq!(batch_warned(&mut w, World::agent(&hive), hold(&[&one], "the printer is shut")), (1, Vec::new()));
+    assert_eq!(left(&w, &one), (2, w.now));
+    assert_eq!(batch_warned(&mut w, World::agent(&hive), json!({ "action": "hold", "items": [one] })), (1, Vec::new()));
+}
+
+/// A call with something to warn of that is refused all the same changes
+/// nothing: no item, no hold, no worker.
+#[test]
+fn a_refused_batch_changes_nothing_whatever_it_would_have_warned() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let mut file = held_for(&outcome, "Task", &workhorse, &[], &[]);
+    file.auto_dispatch = Some(false);
+    let (item, _) = w.file(w.member(), file);
+    w.ok(World::agent(&hive), command("item.batch", json!({ "action": "hold", "items": [item], "reason": "the courier", "recheck_condition": "it is booked" })));
+    let (row, ledger) = (w.item(&item), project_row(&w, &project).check_in_ledger);
+    w.pass(MINUTE);
+    let long = "x".repeat(241);
+    for bad in [
+        json!({ "action": "hold", "reason": long, "recheck_condition": "  " }),
+        json!({ "action": "hold", "reason": long, "recheck_condition": "the venue confirms", "note": "n".repeat(2_001) }),
+        json!({ "action": "dispatch", "auto_dispatch": true, "note": "n".repeat(2_001) }),
+        json!({ "action": "dispatch", "auto_dispatch": true, "lease_ms": 0 }),
+        json!({ "action": "close_stale", "auto_dispatch": true, "role": workhorse }),
+    ] {
+        let mut args = bad.clone();
+        args["items"] = json!([item]);
+        assert!(matches!(w.refused(World::agent(&hive), command("item.batch", args)), Rejected::Invalid { .. }), "{bad}");
+        assert_eq!(w.item(&item), row, "{bad}");
+        assert_eq!(project_row(&w, &project).check_in_ledger, ledger, "{bad}");
+    }
+    let workers = w.store.all::<Thread>().unwrap().into_iter().filter(|t| t.role.as_ref() == Some(&workhorse)).count();
+    assert_eq!(workers, 0, "no worker made for a refused batch");
+}
+
+/// A batch's `warnings` on the wire: left out when there are none, read as
+/// none where an older hub says nothing of them, and kept whole otherwise.
+#[test]
+fn a_batch_s_warnings_are_left_out_when_there_are_none() {
+    let answer = |warnings: &[&str]| Output::Batched {
+        action: "hold".into(),
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        results: Vec::new(),
+        warnings: warnings.iter().map(|w| w.to_string()).collect(),
+    };
+    let none = serde_json::to_value(answer(&[])).unwrap();
+    assert!(none.get("warnings").is_none(), "{none}");
+    assert_eq!(serde_json::from_value::<Output>(none).unwrap(), answer(&[]));
+    let said = serde_json::to_value(answer(&["cut", "ignored"])).unwrap();
+    assert_eq!(said["warnings"], json!(["cut", "ignored"]));
+    assert_eq!(serde_json::from_value::<Output>(said).unwrap(), answer(&["cut", "ignored"]));
 }
 
 // ------------------------------------------------------------- idle claims
