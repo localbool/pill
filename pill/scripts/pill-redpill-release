@@ -215,7 +215,9 @@
 #   --min-native-version <v>
 #                         the oldest iOS or Android app this release's web UI
 #                         (pill-web-ui-v<version>.zip) runs in: an older app
-#                         leaves it alone. Not given, any app takes it
+#                         leaves it alone. Not given, min_native_version of
+#                         pill/mobile/ota-compat.json as the release's commit
+#                         has it; one below that is refused (exit 2)
 #   --dry-run            validate the changelog, show the release's notes,
 #                         check the key, and with --dist (or --build) sums,
 #                         sign and verify a copy in a temporary folder and show
@@ -330,7 +332,11 @@
 #      Isolated VM's helpers its target packs, with libkrun's and
 #      pill-vm-net's licence and notice files (tarball_helpers), and a web
 #      app built as the version its hub says (app/pill-build.json's
-#      app_version). From a checked one, the Linux x86_64 one when it is
+#      app_version). Before any build, the native bridge that web app uses
+#      was held to the oldest app it is offered to (pill/scripts/
+#      check-mobile-ota-compat.mjs), and whether what changed since the live
+#      release needs a new mobile app too was said (mobile_native_changed=,
+#      pill/scripts/classify-mobile-release.mjs). From a checked one, the Linux x86_64 one when it is
 #      there, pill-web-ui-v<version>.zip is packed (pill/scripts/pack-web-ui.py,
 #      which checks it again): the web app the hub serves, as the iOS and
 #      Android apps update themselves to. One in --dist is never shipped: it
@@ -347,10 +353,9 @@
 #      with dist_verified true. A gate that does not pass keeps the build's
 #      files, in a folder it names
 #   6. pill-release sums --dist; sign v<v> --channel redpill --seq <n> --key
-#      <key> --whats-new <changelog> --no-attestation
+#      <key> --whats-new <changelog> --no-attestation --min-native-version <v>
 #      (--interrupts-threads|--no-interrupts-threads) [--node-version <v>]
-#      [--node-manifest <the older build's manifest, fetched> --node-seq <n>]
-#      [--min-native-version <v>];
+#      [--node-manifest <the older build's manifest, fetched> --node-seq <n>];
 #      verify
 #   7. pill-release publish v<v> --dist --whats-new <changelog>: the files,
 #      the What's New and its signature, then channels/redpill.json, to R2
@@ -386,6 +391,8 @@ version_re='^[0-9]+\.[0-9]+\.[0-9]+-redpill\.[1-9][0-9]*$'
 cargo_toml="${PILL_REDPILL_CARGO_TOML:-$repo/pill/Cargo.toml}"
 vm_tool="$here/vm-image-release.sh"
 web_ui_tool="$here/pack-web-ui.py"
+# In the repository a release is of: the oldest mobile app its web UI runs in.
+mobile_compat=pill/mobile/ota-compat.json
 vm_cache="${PILL_VM_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-vm-image}"
 vm_arches="${PILL_VM_IMAGE_ARCHES:-aarch64 x86_64}"
 
@@ -555,6 +562,30 @@ check_tarballs() { # dist version [app-version]
   done
   [ -n "$seen" ] || fail "no release tarball of v$2 to check"
   echo "$seen"
+}
+
+# The oldest mobile app a release's web UI may be offered to: an
+# ota-compat.json's min_native_version.
+mobile_floor() { # ota-compat.json what
+  local v
+  v="$(jq -r '.min_native_version // empty' "$1" 2>/dev/null || true)"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$2's $mobile_compat says no min_native_version (X.Y.Z)"
+  printf '%s' "$v"
+}
+
+# Whether a release needs a new mobile app beside its web UI, by what changed
+# from <from> (the live release's commit) to <to>: classify-mobile-release's
+# words, `mobile_native_changed=true|false` first. `unknown` when that cannot
+# be read: never `false` for want of a commit. It stops no release.
+mobile_impact() { # repo from to
+  local said
+  if [ -z "$2" ]; then echo "mobile_native_changed=unknown: the live release names no commit to compare with"; return 0; fi
+  if [ -z "$3" ]; then echo "mobile_native_changed=unknown: no commit says what this release is built from (--commit)"; return 0; fi
+  if said="$(node "$here/classify-mobile-release.mjs" --repo "$1" --base "$2" --head "$3" 2>&1)"; then
+    printf '%s\n' "$said"
+  else
+    echo "mobile_native_changed=unknown: ${said#classify-mobile-release: }"
+  fi
 }
 
 # Packs <dist>/pill-web-ui-v<version>.zip, the mobile apps' web UI, from the
@@ -1546,6 +1577,23 @@ case "$changelog" in /*) ;; *) changelog="$(pwd)/$changelog" ;; esac
 [ -f "$changelog" ] || die "--changelog $changelog: no such file"
 command -v jq >/dev/null 2>&1 || die "jq is needed"
 command -v python3 >/dev/null 2>&1 || die "python3 is needed (pill/scripts/pack-web-ui.py)"
+# The release's own commit says which apps its web UI runs in: this checkout,
+# or the commit --dist was built from where that is not what is checked out.
+# An older commit from before ota-compat.json takes the checkout's.
+floor=""
+floor_from="this checkout"
+if [ -n "$dist" ] && [ "$commit_given" = 1 ] && other_floor="$(git -C "$smoke_git" show "$commit:$mobile_compat" 2>/dev/null)"; then
+  floor_from="$commit"
+  floor="$(mobile_floor /dev/stdin "$floor_from" <<<"$other_floor")" || exit 1
+elif [ -f "$repo/$mobile_compat" ]; then
+  floor="$(mobile_floor "$repo/$mobile_compat" "$floor_from")" || exit 1
+fi
+if [ -n "$floor" ]; then
+  if [ -z "$min_native_version" ]; then min_native_version="$floor"
+  elif [ "$(core_cmp "$min_native_version" "$floor")" = -1 ]; then
+    die "--min-native-version $min_native_version is below $floor ($mobile_compat of $floor_from): its web UI needs an app of $floor or later, and an older one would be offered it"
+  fi
+fi
 [ "$next" = 1 ] || check_above_cargo "$version"
 
 # pill-release: given, on PATH, or built in this checkout.
@@ -1772,17 +1820,37 @@ icon_gate() { # what [--root dir]
     || fail "brand icons: $what does not pass pill/scripts/check-brand-icons.mjs (above): repair and commit it; nothing was built, signed or uploaded"
   echo "icons:     $what passes the brand icon gate"
 }
+# Likewise the native bridge the web UI uses, against the oldest app it is
+# offered to (pill/scripts/check-mobile-ota-compat.mjs). Only a checkout from
+# before ota-compat.json has nothing to check.
+mobile_gate() { # what root
+  [ -f "$2/$mobile_compat" ] || return 0
+  env -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u R2_ACCESS_KEY_ID -u R2_SECRET_ACCESS_KEY node "$repo/pill/scripts/check-mobile-ota-compat.mjs" --root "$2" >&2 \
+    || fail "mobile web UI: $1 does not pass pill/scripts/check-mobile-ota-compat.mjs (above), so installed apps could be offered a web UI they cannot run; nothing was built, signed or uploaded"
+  echo "mobile:    the web UI of $1 runs in the apps it is offered to"
+}
 icon_gate "this checkout"
+mobile_gate "this checkout" "$repo"
 if [ -n "$dist" ] && [ "$commit_given" = 1 ] && git -C "$smoke_git" rev-parse --verify --quiet "$commit^{commit}" >/dev/null 2>&1; then
   if [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)" != "$commit" ] || [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then
     mkdir "$work/icons"
     git -C "$smoke_git" archive "$commit" | tar -xf - -C "$work/icons" || fail "brand icons: $commit could not be laid out to be checked"
     icon_gate "$commit" --root "$work/icons"
+    mobile_gate "$commit" "$work/icons"
     rm -rf "$work/icons"
   fi
 elif [ -n "$dist" ]; then
   say "notice: the brand icons --dist was built with are not checked: $([ "$commit_given" = 1 ] && echo "$commit is not in $smoke_git (fetch it to check it)" || echo "no --commit says what it was built from"); a publish needs a commit that is"
 fi
+
+# Which apps the web UI is offered to, and whether this release needs a new
+# one too: said before anything is built, for ops/deploys.
+[ -z "$min_native_version" ] || echo "mobile:    its web UI is offered to apps from v$min_native_version"
+mobile_from=""
+[ "$live_state" != found ] || mobile_from="$(jq -r '.commit // empty' "$work/live.json" 2>/dev/null || true)"
+mobile_to="$commit"
+[ -n "$commit" ] || [ -n "$dist" ] || mobile_to=HEAD
+mobile_impact "$smoke_git" "$mobile_from" "$mobile_to" | sed '1s/^/mobile:    /'
 
 if [ "$dry" = 1 ] && [ -z "$dist" ] && [ "$build" = 0 ]; then
   echo "dry run: the changelog, the notes and the key are good; give --dist (or --build) to sign a copy too"
@@ -2302,6 +2370,7 @@ if [ "$key_from" = keychain ]; then
 fi
 sign=(sign "v$version" --channel "$channel_name" --dist "$work/dist" --key "$key"
   --whats-new "$feed" --no-attestation --base-url "$base")
+[ -z "$min_native_version" ] || sign+=(--min-native-version "$min_native_version")
 [ -z "$commit" ] || sign+=(--commit "$commit")
 # Whether taking it interrupts threads: said, or read from what changed
 # since the live release (fail safe: interrupts).
@@ -2318,7 +2387,6 @@ read -r impact impact_node <<<"$(release_impact "$repo" "$live_for_impact" "${co
 if [ "$impact" = interrupts ]; then sign+=(--interrupts-threads); else sign+=(--no-interrupts-threads); fi
 [ "$impact_node" != - ] || impact_node=""
 [ -z "$impact_node" ] || sign+=(--node-version "$impact_node")
-[ -z "$min_native_version" ] || sign+=(--min-native-version "$min_native_version")
 # A hub-only release naming an older node build carries that build's
 # manifest, re-signed to expire with it: machines behind can catch up for
 # as long as this release is offered (pill/docs/distribution.md).

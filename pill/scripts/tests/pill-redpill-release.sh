@@ -14,7 +14,9 @@
 # cua/ and the Isolated VM's helpers (all but an --allow-missing dry run;
 # the no-Home-Sandbox job_start recipe never leaves them out, and the macOS
 # build never inherits PILL_PACKAGE_ALLOW_MISSING) and a web app
-# built as their hub's version, the mobile apps' web UI packed from a checked
+# built as their hub's version, the mobile apps' web UI signed for no app
+# older than pill/mobile/ota-compat.json's (a lower --min-native-version
+# refused) and held to it before a build, packed from a checked
 # tarball's web app and never taken from --dist, a dry run that signs
 # a copy and uploads nothing, a publish's arguments and AWS environment (the
 # R2 keys alone), no sandbox left behind by a failed build, and --include-macos: this Mac's arch alone with parallel
@@ -167,11 +169,22 @@ PARTS
 
 # The brand icon gate alone is stood in for (check-brand-icons.test.mjs tests
 # it): FAKE_ICONS_RC is its exit code for this checkout, FAKE_ICONS_COMMIT_RC
-# for a commit laid out with --root. Any other node is the real one.
+# for a commit laid out with --root. The mobile bridge's guard is the real one
+# (ota-compat-guard.test.mjs tests it), logged, unless FAKE_MOBILE_RC, or
+# FAKE_MOBILE_COMMIT_RC for a commit laid out, is its exit code. Any other
+# node is the real one.
 real_node="$(command -v node)"
 cat >"$bin/node" <<STUB
 #!/usr/bin/env bash
-case "\$1" in */check-brand-icons.mjs) ;; *) exec '$real_node' "\$@" ;; esac
+case "\$1" in
+  */check-brand-icons.mjs) ;;
+  */check-mobile-ota-compat.mjs)
+    echo "mobile-gate \$* secrets=\${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-}\${R2_SECRET_ACCESS_KEY-}" >>"\$CALLS"
+    case "\${3:-}" in */icons) rc="\${FAKE_MOBILE_COMMIT_RC:-}" ;; *) rc="\${FAKE_MOBILE_RC:-}" ;; esac
+    [ -z "\$rc" ] || exit "\$rc"
+    exec '$real_node' "\$@" ;;
+  *) exec '$real_node' "\$@" ;;
+esac
 echo "brand-icons \$* secrets=\${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-}\${R2_SECRET_ACCESS_KEY-}" >>"\$CALLS"
 if [ "\${2:-}" = --root ]; then echo "brand-icons-tree \$(ls "\$3" | tr '\n' ' ')" >>"\$CALLS"; exit "\${FAKE_ICONS_COMMIT_RC:-0}"; fi
 exit "\${FAKE_ICONS_RC:-0}"
@@ -770,12 +783,66 @@ says "  ... ships the Linux x86_64 tarball's, and no other" "$log" "web-ui-in-re
 holds "  ... one web UI alone" test "$(grep -c '^web-ui-in-release' "$log")" = 1
 holds "  ... packed before the sums" first_before "$log" "pill-release sums --dist $(sed -n 's/^pill-release sums --dist //p' "$log")" "web-ui-in-release $webui $ui_files of=linux-x86_64"
 holds "  ... --dist left as it was" test "$(cat "$tmp/uidist/$webui")" = "not what the tarballs hold"
-says_not "  ... and no app named too old for it" "$log" "--min-native-version"
+# The oldest app it is offered to: pill/mobile/ota-compat.json's, said by hand
+# or not, and never an older one.
+oldest="$(jq -r .min_native_version "$here/../mobile/ota-compat.json")"
+says "  ... signed for the apps it runs in, with nothing said" "$log" " --min-native-version $oldest"
+says "  ... and said" "$tmp/out" "mobile:    its web UI is offered to apps from v$oldest"
+holds "  ... its bridge checked before anything is packed, and handed no secret" sh -c 'grep -q "^mobile-gate .*/check-mobile-ota-compat.mjs --root .* secrets=$" "$1" && [ "$(grep -n "^mobile-gate" "$1" | head -n 1 | cut -d: -f1)" -lt "$(grep -n "^pill-release sums" "$1" | cut -d: -f1)" ]' _ "$log"
 rm "$tmp/uidist"/*linux-x86_64*
 : >"$log"
-exits "with no Linux x86_64 tarball" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version v1.0.1 --dry-run
+exits "with no Linux x86_64 tarball" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version v99.0.10 --dry-run
 says "  ... the first there gives the web UI" "$log" "web-ui-in-release $webui $ui_files of=linux-aarch64"
-says "  ... and --min-native-version is signed" "$log" " --min-native-version 1.0.1"
+says "  ... and a later --min-native-version is signed" "$log" " --min-native-version 99.0.10"
+exits "the same --min-native-version as ota-compat.json's" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version "$oldest" --dry-run
+: >"$log"
+exits "a lower one is refused" 2 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version 0.99.99 --dry-run
+says "  ... naming both" "$tmp/err" "--min-native-version 0.99.99 is below $oldest (pill/mobile/ota-compat.json of this checkout)"
+holds "  ... before anything ran" test ! -s "$log"
+exits "a web UI the apps' bridge does not hold stops the release" 1 env FAKE_MOBILE_RC=1 HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HOME_RUST="$bin/home-rust" PILL_REDPILL_CARGO_TOML="$cargo" \
+  bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --build --dry-run
+says "  ... saying so" "$tmp/err" "mobile web UI: this checkout does not pass pill/scripts/check-mobile-ota-compat.mjs (above)"
+says_not "  ... before any build" "$log" "home-rust"
+says_not "  ... nothing signed" "$log" "pill-release sign"
+# A --dist of another commit is that commit's: its oldest app, its bridge, and
+# what changed up to it.
+mb="$tmp/mobilerepo"
+mkdir -p "$mb/pill/mobile/ios" "$mb/pill/client/app"
+git init -q "$mb"
+mb_commit() { git -C "$mb" add -A && git -C "$mb" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -q -m x && git -C "$mb" rev-parse HEAD; }
+printf 'a' >"$mb/pill/client/app/a"; mb_old="$(mb_commit)"
+printf '{"schema_version":1,"min_native_version":"98.0.9","current_native_version":"98.0.9"}' >"$mb/pill/mobile/ota-compat.json"; mb_base="$(mb_commit)"
+printf 'b' >"$mb/pill/client/app/a"; mb_web="$(mb_commit)"
+printf 'b' >"$mb/pill/mobile/ios/a.swift"; mb_ios="$(mb_commit)"
+printf '{"min_native_version":"98"}' >"$mb/pill/mobile/ota-compat.json"; mb_bad="$(mb_commit)"
+mb_live="$tmp/mb-live.json"
+mb_run() { # live-commit commit args...
+  printf '{"channel":"redpill","version":"0.1.1-redpill.1","manifest_seq":7,"commit":"%s"}\n' "$1" >"$mb_live"
+  local c="$2"; shift 2
+  env FAKE_LIVE="$mb_live" FAKE_MOBILE_COMMIT_RC="${MB_RC:-0}" PILL_HARNESS_SMOKE_GIT="$mb" HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_REDPILL_CARGO_TOML="$cargo" \
+    bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --dist "$dist" --key "$key" --dry-run --interrupts-threads --commit "$c" "$@"
+}
+: >"$log"
+exits "--dist of a commit with an oldest app of its own" 0 mb_run "$mb_base" "$mb_web"
+says "  ... signed for it" "$log" " --min-native-version 98.0.9"
+holds "  ... its bridge checked as it has it" grep -q "^mobile-gate .* --root .*/icons secrets=$" "$log"
+says "  ... the web UI alone changed since the live release" "$tmp/out" "mobile:    mobile_native_changed=false: the web UI update is enough"
+exits "  ... a lower --min-native-version refused" 2 mb_run "$mb_base" "$mb_web" --min-native-version 98.0.8
+says "  ... naming the commit" "$tmp/err" "is below 98.0.9 (pill/mobile/ota-compat.json of $mb_web)"
+exits "--dist of a commit whose app changed" 0 mb_run "$mb_base" "$mb_ios"
+says "  ... said to need a new app" "$tmp/out" "mobile:    mobile_native_changed=true: a new native app is needed"
+says "  ... and why" "$tmp/out" "  - pill/mobile/ios/a.swift: the iOS app"
+exits "--dist since a commit that is not here" 0 mb_run 0000000000000000000000000000000000000001 "$mb_ios"
+says "  ... not known, never said to need none" "$tmp/out" "mobile:    mobile_native_changed=unknown: 0000000000000000000000000000000000000001 is no commit of $mb"
+exits "--dist since a release that names no commit" 0 mb_run "" "$mb_ios"
+says "  ... not known either" "$tmp/out" "mobile:    mobile_native_changed=unknown: the live release names no commit to compare with"
+MB_RC=1 exits "--dist of a commit whose web UI its apps cannot run is refused" 1 mb_run "$mb_base" "$mb_web"
+says "  ... naming it" "$tmp/err" "mobile web UI: $mb_web does not pass"
+exits "--dist of a commit whose ota-compat.json says no version is refused" 1 mb_run "$mb_base" "$mb_bad"
+says "  ... naming it" "$tmp/err" "$mb_bad's pill/mobile/ota-compat.json says no min_native_version (X.Y.Z)"
+: >"$log"
+exits "--dist of a commit from before ota-compat.json" 0 mb_run "$mb_base" "$mb_old"
+says "  ... signed for this checkout's oldest app" "$log" " --min-native-version $oldest"
 for v in 1.0 1.0.1-redpill.1 latest ""; do
   exits "--min-native-version '$v' is refused" 2 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version "$v" --dry-run
 done

@@ -25,7 +25,11 @@
 #
 # --tag mobile-v1.2.0 (or PILL_ANDROID_VERSION_TAG) takes the version name and code from a release tag, and --tag HEAD
 # from the tag on this commit: scripts/android-version.sh. PILL_ANDROID_VERSION_NAME and PILL_ANDROID_VERSION_CODE each
-# win over it. No tag is read unless asked: the version is then 1.0 (1), unless those variables say otherwise.
+# win over it. No tag is read unless asked: the version is then 1.0 (1), unless those variables say otherwise. A build
+# with --ota-channel redpill is ota-compat.json's current_native_version instead, and its code the minutes since 1970,
+# whatever its version or tag: a rebuild is then always newer than the last, and newer than any code a tag before v3.0.0
+# gives. It refuses a PILL_ANDROID_VERSION_CODE of 1 or less. One that ships (redpill, an App Bundle, or signed) refuses a
+# version below min_native_version, which would take no in-app update; a local one only warns.
 #
 # Every build starts with the brand icon gate (pill/scripts/check-brand-icons.mjs), over the whole repository: an icon or a
 # mark that is not as its master stops it, and nothing skips that.
@@ -90,13 +94,28 @@ command -v java >/dev/null || fail "java not found: install a JDK (21)"
 [[ -f "$DIST/index.html" ]] || fail "no web build at $DIST: run \`npm ci && npm run build\` in pill/client/app first"
 [[ -d "$MOBILE/node_modules/@capacitor/android" ]] || fail "Capacitor is not installed: run \`npm ci\` in pill/mobile first"
 
+# shellcheck source=pill/mobile/scripts/native-version.sh
+source "$MOBILE/scripts/native-version.sh"
+oldest="$(compat_version min_native_version)" && newest="$(compat_version current_native_version)" ||
+  fail "$MOBILE/ota-compat.json does not say min_native_version and current_native_version"
+if [[ "$ota_channel" == redpill ]]; then
+  [[ -n "$tag" || -n "${PILL_ANDROID_VERSION_NAME:-}" ]] || tag="v$newest"
+  # Not the tag's: every build of one version would have it. Android installs no lower code over a higher.
+  export PILL_ANDROID_VERSION_CODE="${PILL_ANDROID_VERSION_CODE:-$(($(date +%s) / 60))}"
+  [[ "$PILL_ANDROID_VERSION_CODE" =~ ^[0-9]{1,10}$ ]] && ((10#$PILL_ANDROID_VERSION_CODE > 1)) ||
+    fail "--ota-channel redpill needs a version code above the last one's, not $PILL_ANDROID_VERSION_CODE: leave PILL_ANDROID_VERSION_CODE unset for the time"
+fi
+
 if [[ -n "$tag" ]]; then
   version="$("$MOBILE/scripts/android-version.sh" "$tag")" || exit 1
   from=", from $tag"
   while IFS='=' read -r key value; do
     if [[ -n "${!key:-}" ]]; then from=""; else export "$key=$value"; fi
   done <<<"$version"
+  [[ "$ota_channel" != redpill ]] || from=""
   echo "==> Version $PILL_ANDROID_VERSION_NAME ($PILL_ANDROID_VERSION_CODE)$from"
+elif [[ "$ota_channel" == redpill ]]; then
+  echo "==> Version $PILL_ANDROID_VERSION_NAME ($PILL_ANDROID_VERSION_CODE)"
 fi
 
 signed=0
@@ -105,6 +124,12 @@ if [[ -n "${PILL_ANDROID_KEYSTORE:-}" || -n "${PILL_ANDROID_KEYSTORE_PASSWORD:-}
     fail "a release build needs PILL_ANDROID_KEYSTORE, PILL_ANDROID_KEYSTORE_PASSWORD and PILL_ANDROID_KEYSTORE_ALIAS together"
   [[ -f "$PILL_ANDROID_KEYSTORE" ]] || fail "no keystore at $PILL_ANDROID_KEYSTORE"
   release=1 signed=1
+fi
+
+if [[ "$flavor" == play ]] && version_below "${PILL_ANDROID_VERSION_NAME:-1.0}" "$oldest"; then
+  too_old="version ${PILL_ANDROID_VERSION_NAME:-1.0} is below $oldest, the oldest app an in-app UI update is offered to (ota-compat.json), so this app would take none: set PILL_ANDROID_VERSION_NAME, or --tag"
+  [[ "$ota_channel" == stable && "$format" == apk && "$signed" == 0 ]] || fail "$too_old"
+  echo "build-android: warning: $too_old" >&2
 fi
 
 # An in-app update is a UI newer than the app's own, so the app's own has to say its version (pill/client/app/vite.config.ts).

@@ -84,7 +84,7 @@ pub struct Wanted {
     pub seq: Option<u64>,
     pub expires_days: Option<u64>,
     /// The oldest iOS or Android app the release's web UI runs in, `X.Y.Z`.
-    /// Left out, any takes it.
+    /// Left out, the one the release's own commit says; never below that.
     pub min_native_version: Option<String>,
 }
 
@@ -440,6 +440,8 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     let feed_path = dir.path().join("stable.json");
     std::fs::write(&feed_path, &feed).map_err(|err| format!("{}: {err}", feed_path.display()))?;
 
+    let oldest = oldest_app(app, &dir, &commit, wanted.min_native_version).await?;
+
     say("Checking every file and where it was built");
     let (seq_text, days, feed_text) = (seq.to_string(), wanted.expires_days.unwrap_or(30).to_string(), feed_path.display().to_string());
     let protocol_text = format!("{}..{}", protocol.min, protocol.max);
@@ -448,7 +450,7 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     if let Some(root) = &root {
         args.extend(["--root", root]);
     }
-    if let Some(min) = &wanted.min_native_version {
+    if let Some(min) = &oldest {
         args.extend(["--min-native-version", min]);
     }
     run(&config.pill_release, &args, dir.path(), LONG).await?;
@@ -456,7 +458,7 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     let path = dist.join("manifest.json");
     let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
     let manifest = Manifest::parse(&bytes).map_err(|err| err.to_string())?;
-    if manifest.version != version || manifest.channel != keys::STABLE_CHANNEL || manifest.commit != commit || manifest.manifest_seq != seq || manifest.protocol_range != protocol || manifest.min_native_version != wanted.min_native_version || manifest.artifacts.is_empty() {
+    if manifest.version != version || manifest.channel != keys::STABLE_CHANNEL || manifest.commit != commit || manifest.manifest_seq != seq || manifest.protocol_range != protocol || manifest.min_native_version != oldest || manifest.artifacts.is_empty() {
         return Err("pill-release made another manifest than the one asked for".into());
     }
     // Everything the tap signs for: the artifacts, then the installers
@@ -469,6 +471,34 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     }
     let summary = json!({ "commit": commit, "seq": seq, "expires_at": manifest.expires_at, "protocol_range": manifest.protocol_range, "min_native_version": manifest.min_native_version, "files": files, "notes": notes });
     Ok(Open { dir, manifest: bytes, feed, summary, manifest_by: None, feed_by: None, tries: 0 })
+}
+
+/// The oldest app the release's web UI is offered to: what its own commit says
+/// (`pill/mobile/ota-compat.json`), or a later one asked for. One below that is
+/// refused: phones would be offered screens that call what their app lacks. Any
+/// app (`None`) is only for a commit from before that file, which GitHub answers
+/// with 404; any other failure is no answer. Asked once the commit's other files
+/// were read, so 404 is that file's and not a repository this may not see.
+async fn oldest_app(app: &App, dir: &WorkDir, commit: &str, wanted: Option<String>) -> Result<Option<String>, String> {
+    let file = "pill/mobile/ota-compat.json";
+    let path = format!("repos/{}/contents/{file}?ref={commit}", app.config.repo);
+    let ran = run_any(&app.config.gh, &["api", "-H", "Accept: application/vnd.github.raw+json", &path], dir.path(), QUICK).await?;
+    match ran.code {
+        Some(0) => {}
+        _ if ran.stderr.contains("HTTP 404") => return Ok(wanted),
+        _ => return Err(format!("could not read the commit's {file}: {}", ran.stderr.trim())),
+    }
+    let said: Value = serde_json::from_slice(&ran.stdout).map_err(|err| format!("the commit's {file}: {err}"))?;
+    if said["schema_version"] != 1 {
+        return Err(format!("the commit's {file} is of schema {}, not 1", said["schema_version"]));
+    }
+    let floor = said["min_native_version"].as_str().filter(|v| is_native_version(v)).ok_or_else(|| format!("the commit's {file} says no min_native_version (X.Y.Z)"))?;
+    let Some(wanted) = wanted else { return Ok(Some(floor.to_owned())) };
+    let parse = |text: &str| Version::parse(text).map_err(|err| err.to_string());
+    if parse(&wanted)? < parse(floor)? {
+        return Err(format!("the oldest app asked for, {wanted}, is below {floor}, which the commit's {file} says its web UI needs"));
+    }
+    Ok(Some(wanted))
 }
 
 /// The manifest's sequence: one past the live release's, or as asked when

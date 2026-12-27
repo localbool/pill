@@ -40,6 +40,7 @@ const draft = (isDraft) => writeFileSync(at("gh/view"), JSON.stringify({ tagName
 draft(true);
 const item = (id, title) => ({ id, title, description: "It works the way you would expect, on every device you use." });
 writeFileSync(at("gh/stable.json"), JSON.stringify({ schema: 1, channel: "stable", releases: [{ version: "1.2.3", released_at: "2026-12-23", title: "Smoother updates", summary: "Updates arrive on their own and say what changed.", highlights: [item("one", "Updates on their own"), item("two", "Faster search")], sections: [{ id: "fixes", title: "Fixes & polish", items: [item("three", "Clearer errors")] }] }] }));
+writeFileSync(at("gh/ota-compat.json"), JSON.stringify({ schema_version: 1, min_native_version: "1.0.0", current_native_version: "1.0.2" }));
 program(at("bin/gh"), `#!/bin/sh
 case "$1 $2" in
   "release view") cat '${at("gh/view")}' ;;
@@ -50,7 +51,7 @@ case "$1 $2" in
   "api repos/pill-tech/pill/commits/"*) echo "HTTP 422" >&2; exit 1 ;;
   "api repos/pill-tech/pill/compare/${COMMIT}...refs%2Fheads%2Fmain") echo identical ;;
   "api --paginate") echo v1.2.3 ;;
-  "api -H") case "$4" in *wire.rs*) cat '${join(pill, "crates/proto/src/wire.rs")}' ;; *) cat '${at("gh/stable.json")}' ;; esac ;;
+  "api -H") case "$4" in *wire.rs*) cat '${join(pill, "crates/proto/src/wire.rs")}' ;; *ota-compat.json*) cat '${at("gh/ota-compat.json")}' ;; *) cat '${at("gh/stable.json")}' ;; esac ;;
   *) exit 9 ;;
 esac
 `);
@@ -185,8 +186,12 @@ try {
   await look("release-checking");
   await offline(false);
   await ready("sign-manifest", 60_000);
-  assert.equal(await text("oldest-app"), "Any");
-  // An address that names the oldest app has it checked, shown and signed.
+  assert.equal(await text("oldest-app"), "1.0.0", "the commit's own");
+  // An address that names an earlier one is refused, and a later one is shown and signed.
+  await go("/r/1.2.3?min_native_version=0.9.0");
+  await click("prepare");
+  await page.until(`!document.getElementById("fault").hidden`, 60_000);
+  assert.match(await text("fault"), /0\.9\.0, is below 1\.0\.0/);
   await go("/r/1.2.3?min_native_version=1.0.2");
   await click("prepare");
   await ready("sign-manifest", 60_000);

@@ -1343,6 +1343,16 @@ function rosterGuardMain(opts, repo) {
 
 /** The mobile shell's package: its static checks run on any change under it (planVerification). */
 export const MOBILE_PKG = "pill/mobile";
+/** What holds the web app to the native bridge of the oldest mobile app it is offered to (planVerification). */
+export const MOBILE_OTA_COMPAT = "pill/scripts/check-mobile-ota-compat.mjs";
+
+/** The same web app run in an app older than it, over the bridge's registries. In src/, where no other step looks (planVerification). */
+export const MOBILE_OLD_APP = Object.freeze({
+  pkg: "pill/client/app",
+  test: "src/platform/otaCompat.test.mjs",
+  // The bridge, what the test loads with it, the registries, and the guard with all it reads them by.
+  by: /^pill\/(?:client\/app\/(?:src\/(?:platform\/(?!.*\.test\.mjs$)|platform\/otaCompat\.test\.mjs$|files\/relayStream\.ts$|shell\/mobileOta)|test\/ts\.mjs$|tools\/(?:list-unit-tests|run-directly)\.mjs$)|mobile\/(?:bridge-contract|ota-compat|native-shells)\.json$|mobile\/scripts\/(?:swift|kotlin)-source\.mjs$|scripts\/check-mobile-ota-compat\.mjs$)/,
+});
 
 /** The external agents' skill: its one built file is committed, so what it is built from plans its check (touchesAgentSkill). */
 export const AGENT_SKILL_PKG = "pill/agent-skill";
@@ -1360,7 +1370,7 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  *   exists(path), readJson(path), listDir(path), readText(path)
  * Returns [{ name, cwd, cmd, keys, pkg?, forceCi? }] (cwd repository-relative).
  * `keys` name what a step covers, to tell whether two changes need the same
- * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `brand-icons`, `integrations`, `scripts:*`,
+ * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `mobile-ota-compat`, `brand-icons`, `integrations`, `scripts:*`,
  * `e2e:pill-deploy`, `rust:<workspace>` (a whole workspace, since a crate is
  * checked against its dependencies). A JS step's install is the verifier's (prepareNodeModules);
  * `forceCi` asks for a fresh one. A crate is touched by any file inside it
@@ -1463,6 +1473,18 @@ export function planVerification(files, fs, plan = {}) {
     const cmd = ["test", "test:vectors"].filter((s) => scripts[s]).map((s) => (s === "test" ? "npm test" : `npm run ${s}`)).join(" && ");
     const forceCi = files.includes(`${MOBILE_PKG}/package.json`) || files.includes(`${MOBILE_PKG}/package-lock.json`);
     if (cmd) add({ name: `${MOBILE_PKG}: static checks`, cwd: MOBILE_PKG, cmd, pkg: MOBILE_PKG, forceCi, prepPkgs: [MOBILE_PKG], keys: [`mobile:${MOBILE_PKG}`] });
+  }
+
+  // The native bridge as both apps and the web app have it, and the web app in an app older than it: a change to the web
+  // app's side alone, or to what reads it, breaks them too, and plans no static check of pill/mobile's.
+  const oldApp = fs.exists(`${MOBILE_OLD_APP.pkg}/${MOBILE_OLD_APP.test}`) && files.some((f) => MOBILE_OLD_APP.by.test(f));
+  if (oldApp) {
+    const { pkg, test } = MOBILE_OLD_APP;
+    const forceCi = files.includes(`${pkg}/package.json`) || files.includes(`${pkg}/package-lock.json`);
+    add({ name: "mobile web UI: in an app older than it", cwd: pkg, cmd: `node --test ${sh(test)}`, pkg, forceCi, prepPkgs: [...siblingPackages(pkg, fs), pkg], keys: [`js:${pkg}`] });
+  }
+  if (fs.exists(MOBILE_OTA_COMPAT) && files.some((f) => MOBILE_OLD_APP.by.test(f) || /^pill\/client\/(?:app|sync)\/src\/.+(?<!\.test)\.[cm]?[jt]sx?$/.test(f))) {
+    add({ name: "mobile web UI: the bridge of the apps it is offered to", cwd: ".", cmd: `node ${sh(MOBILE_OTA_COMPAT)}`, keys: ["mobile-ota-compat"] });
   }
 
   // pill/agent-skill: `npm test` (typecheck, the committed pill-agent.mjs is what the sources build, its tests), as CI

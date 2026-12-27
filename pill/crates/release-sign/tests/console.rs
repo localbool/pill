@@ -66,6 +66,11 @@ fn script(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A commit's `pill/mobile/ota-compat.json`.
+fn oldest_app_file(min: &str) -> String {
+    json!({ "schema_version": 1, "min_native_version": min, "current_native_version": "9.9.9", "notes": "" }).to_string()
+}
+
 /// A site whose GitHub holds a draft of v1.2.3 with two files. What its
 /// stand-ins answer is in files of `<dir>/gh`, for a test to change.
 fn site(name: &str) -> Site {
@@ -81,6 +86,7 @@ fn site(name: &str) -> Site {
     std::fs::write(gh.join("compare-release"), "HTTP 404\n").unwrap();
     std::fs::write(gh.join("releases"), "v1.2.4\nv1.2.3\nv1.2.2\n").unwrap();
     std::fs::write(gh.join("wire.rs"), "pub const WIRE_VERSION: u32 = 1;\npub const WIRE_MIN_VERSION: u32 = 1;\n").unwrap();
+    std::fs::write(gh.join("ota-compat.json"), oldest_app_file("1.0.2")).unwrap();
     let feed = json!({ "schema": 1, "channel": "stable", "releases": [{ "version": "1.2.3", "released_at": "2026-12-23", "title": "Smoother updates", "summary": "Updates arrive on their own.",
         "highlights": [{ "id": "auto", "title": "Updates on their own", "description": "No more checking by hand." }], "sections": [] }] });
     std::fs::write(gh.join("stable.json"), feed.to_string()).unwrap();
@@ -109,6 +115,7 @@ case "$1 $2" in
   "api -H") case "$4" in
     *"/contents/pill/changelog/stable.json?ref={COMMIT}") cat '{d}/gh/stable.json' ;;
     *"/contents/pill/crates/proto/src/wire.rs?ref={COMMIT}") cat '{d}/gh/wire.rs' ;;
+    *"/contents/pill/mobile/ota-compat.json?ref={COMMIT}") compared '{d}/gh/ota-compat.json' ;;
     *) echo "unexpected: $*" >&2; exit 9 ;;
   esac ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
@@ -774,22 +781,68 @@ async fn a_sequence_goes_past_the_live_releases_and_a_tagged_draft_is_of_its_tag
     assert_eq!(site.release("prepare", json!({ "manifest": { "channel": "redpill" } })).await.0, 422);
 }
 
-#[tokio::test]
-async fn the_oldest_app_a_release_runs_in_is_shown_and_signed_for() {
-    let site = site("oldest-app");
-    let said = site.prepare(json!({})).await;
-    assert_eq!((&said["stage"], &said["summary"]["min_native_version"]), (&json!("sign_manifest"), &Value::Null), "{said}");
-
-    let said = site.prepare(json!({ "min_native_version": "1.0.2" })).await;
-    assert_eq!((&said["stage"], &said["summary"]["min_native_version"]), (&json!("sign_manifest"), &json!("1.0.2")), "{said}");
-    // In the manifest the YubiKey is asked to sign, not in the page alone.
-    let work = std::fs::read_dir(site.dir.join("work")).unwrap().map(|e| e.unwrap().path().join("dist/manifest.json")).find(|p| p.is_file()).expect("the release's folder");
-    let bytes = std::fs::read(work).unwrap();
-    assert_eq!(pill_release::Manifest::parse(&bytes).unwrap().min_native_version.as_deref(), Some("1.0.2"));
+/// The oldest app in the manifest a YubiKey is asked to sign, which the page's
+/// summary must say too.
+fn signed_for(site: &Site, said: &Value) -> Option<String> {
+    assert_eq!(said["stage"], "sign_manifest", "{said}");
+    let path = std::fs::read_dir(site.dir.join("work")).unwrap().map(|e| e.unwrap().path().join("dist/manifest.json")).find(|p| p.is_file()).expect("the release's folder");
+    let bytes = std::fs::read(path).unwrap();
     assert_eq!(said["ask"]["challenge"], json!(pill_release::webauthn::challenge_text(pill_release::MANIFEST_NAMESPACE, &bytes).unwrap()));
+    let min = pill_release::Manifest::parse(&bytes).unwrap().min_native_version;
+    assert_eq!(said["summary"]["min_native_version"], json!(min), "{said}");
+    min
+}
 
+#[tokio::test]
+async fn the_oldest_app_a_release_runs_in_is_its_commits_or_later() {
+    let site = site("oldest-app");
+    // Nothing said: the commit's own.
+    assert_eq!(signed_for(&site, &site.prepare(json!({})).await).as_deref(), Some("1.0.2"));
+    assert_eq!(site.calls().lines().filter(|l| l.ends_with(&format!("/contents/pill/mobile/ota-compat.json?ref={COMMIT}"))).count(), 1);
+    // The same or a later one is taken, compared as numbers.
+    for later in ["1.0.2", "1.0.10", "2.0.0"] {
+        assert_eq!(signed_for(&site, &site.prepare(json!({ "min_native_version": later })).await).as_deref(), Some(later));
+    }
+    // An earlier one never is.
+    std::fs::write(site.dir.join("gh/ota-compat.json"), oldest_app_file("1.0.10")).unwrap();
+    for earlier in ["1.0.9", "1.0.2", "0.9.99"] {
+        let said = site.prepare(json!({ "min_native_version": earlier })).await;
+        let error = said["error"].as_str().unwrap_or_default();
+        assert!(said["stage"] == "failed" && error.contains(&format!("{earlier}, is below 1.0.10")), "{said}");
+        assert!(said.get("ask").is_none(), "{said}");
+    }
     for bad in ["", "1.0", "v1.0.2", " 1.0.2", "1.0.2-rc.1", "1.0.2+abc", "--unsigned"] {
         assert_eq!(site.release("prepare", json!({ "manifest": { "min_native_version": bad } })).await.0, 400, "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_with_no_oldest_app_is_one_from_before_it_and_no_other_silence_is_taken() {
+    let site = site("no-oldest-app");
+    let file = site.dir.join("gh/ota-compat.json");
+    std::fs::write(&file, "HTTP 404\n").unwrap();
+    assert_eq!(signed_for(&site, &site.prepare(json!({})).await), None);
+    assert_eq!(signed_for(&site, &site.prepare(json!({ "min_native_version": "1.0.2" })).await).as_deref(), Some("1.0.2"));
+    // No answer, or one that says no version, stops it, whatever was asked for.
+    for (text, why) in [
+        ("HTTP 500", "HTTP 500"),
+        ("HTTP 403: rate limit exceeded", "rate limit"),
+        ("", "ota-compat.json"),
+        ("{", "ota-compat.json"),
+        ("[]", "schema"),
+        ("{}", "schema"),
+        (r#"{"schema_version":2,"min_native_version":"1.0.2"}"#, "schema 2"),
+        (r#"{"schema_version":1}"#, "no min_native_version"),
+        (r#"{"schema_version":1,"min_native_version":null}"#, "no min_native_version"),
+        (r#"{"schema_version":1,"min_native_version":"1.0"}"#, "no min_native_version"),
+        (r#"{"schema_version":1,"min_native_version":"v1.0.2"}"#, "no min_native_version"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        for wanted in [json!({}), json!({ "min_native_version": "9.0.0" })] {
+            let said = site.prepare(wanted).await;
+            assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains(why), "{text}: {said}");
+            assert!(said.get("ask").is_none(), "{text}");
+        }
     }
 }
 
