@@ -197,6 +197,10 @@ pub const STABLE_CHECK_MS: u64 = crate::config::DEFAULT_RELEASE_CHECK_MS;
 /// minutes. Its channel file is a tiny JSON the CDN caches for a minute, and
 /// a dogfood build is wanted soon after it is published.
 pub const REDPILL_CHECK_MS: u64 = 10 * 60_000;
+/// How long after a failed look the hub looks again by itself: by how many
+/// failed in a row on that channel, the last step for every one after. Never
+/// longer than the channel's own interval ([`check_retry_ms_for`]).
+pub const CHECK_RETRY_SCHEDULE_MS: [u64; 4] = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 /// The env that sets how often the hub looks, on every channel alike (0:
 /// never by itself).
 pub const CHECK_MS_ENV: &str = "PILL_HUB_RELEASE_CHECK_MS";
@@ -1867,6 +1871,23 @@ struct Look {
     /// The release server answered (a release or none): a failed look is
     /// never the answer to one asked for after it.
     ok: bool,
+    /// How many looks in a row failed on this channel, this one included: 0
+    /// when it got an answer ([`Look::after`]).
+    failures: u32,
+}
+
+impl Look {
+    /// A look on `channel` that ended at `at`, after `prev`: a failure adds
+    /// to the ones in a row on the same channel; an answer, or another
+    /// channel, starts the count again.
+    fn after(prev: Option<&Look>, at: tokio::time::Instant, channel: String, ok: bool) -> Look {
+        let failures = match prev {
+            _ if ok => 0,
+            Some(prev) if !prev.ok && prev.channel == channel => prev.failures.saturating_add(1),
+            _ => 1,
+        };
+        Look { at, channel, ok, failures }
+    }
 }
 
 impl Fleet {
@@ -3072,13 +3093,18 @@ impl Fleet {
     /// at once when the hub has not looked yet, or the workspace follows
     /// another channel than the one last looked on (a switch of tracks the
     /// hub was not told of); else once the interval of the channel followed
-    /// ([`Fleet::check_every`]) has passed since the last look. Told from
-    /// the channel last seen ([`Fleet::channel_seen`]): it reads nothing.
+    /// ([`Fleet::check_every`]) has passed since the last look, or sooner
+    /// when that look failed ([`check_retry_ms_for`]). Told from the channel
+    /// last seen ([`Fleet::channel_seen`]): it reads nothing.
     fn check_due(&self, now: tokio::time::Instant) -> bool {
         let Some(channel) = self.channel_seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return false };
         let Some(last) = self.looked_at() else { return true };
-        let elapsed = now.saturating_duration_since(last.at).as_millis() as u64;
-        channel != last.channel || elapsed >= self.check_every(&channel)
+        if channel != last.channel {
+            return true;
+        }
+        let every = self.check_every(&channel);
+        let wait = if last.ok { every } else { check_retry_ms_for(last.failures, every) };
+        now.saturating_duration_since(last.at).as_millis() as u64 >= wait
     }
 
     /// One look, under [`Fleet::checking`]. Answers whether it looked (not
@@ -3092,7 +3118,7 @@ impl Fleet {
         let Some(ws) = self.workspace().await else { return false };
         let channel = ws.release_channel.clone();
         let found = self.releases.check_latest(&channel).await;
-        let look = Look { at: tokio::time::Instant::now(), channel: channel.clone(), ok: found.is_ok() };
+        let look = Look::after(self.looked_at().as_ref(), tokio::time::Instant::now(), channel.clone(), found.is_ok());
         let local = ws.local_node.as_ref().map(|n| n.to_string());
         let available = match &found {
             Ok(latest) if self.releases.newer_than_running(&latest.manifest.version) => {
@@ -4403,12 +4429,21 @@ pub fn check_every_ms_for(channel: &str, override_ms: Option<u64>) -> u64 {
     }
 }
 
+/// How long after the last of `failures` failed looks in a row the hub looks
+/// again by itself: [`CHECK_RETRY_SCHEDULE_MS`], never longer than
+/// `check_every_ms`, the interval after a look that got an answer.
+pub fn check_retry_ms_for(failures: u32, check_every_ms: u64) -> u64 {
+    let step = (failures.max(1) as usize - 1).min(CHECK_RETRY_SCHEDULE_MS.len() - 1);
+    CHECK_RETRY_SCHEDULE_MS[step].min(check_every_ms)
+}
+
 /// Ticks the rollout, and looks for a release now and then: every ten
 /// minutes on `redpill`, six hours on `stable` (`PILL_HUB_RELEASE_CHECK_MS`
-/// for any channel; 0 never, as `Config::at` defaults to), and at the next
-/// tick after the workspace switched tracks. The look runs beside the
-/// rollout, never in its way: a release server slow to answer never holds a
-/// step, a wake or a cancel.
+/// for any channel; 0 never, as `Config::at` defaults to), sooner after a
+/// look that failed ([`check_retry_ms_for`]), and at the next tick after the
+/// workspace switched tracks. The look runs beside the rollout, never in its
+/// way: a release server slow to answer never holds a step, a wake or a
+/// cancel.
 pub fn run(fleet: Arc<Fleet>) -> tokio::task::JoinHandle<()> {
     let tick = Duration::from_millis(std::env::var("PILL_HUB_FLEET_TICK_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1000).max(10));
     tokio::spawn(async move {
@@ -5870,6 +5905,17 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_look_is_tried_again_later_each_time_and_never_past_the_interval() {
+        const MIN: u64 = 60_000;
+        let failures = [0, 1, 2, 3, 4, u32::MAX];
+        let waits = |every: u64| failures.map(|n| check_retry_ms_for(n, every));
+        assert_eq!(waits(STABLE_CHECK_MS), [MIN, MIN, 5 * MIN, 15 * MIN, 60 * MIN, 60 * MIN]);
+        assert_eq!(waits(REDPILL_CHECK_MS), [MIN, MIN, 5 * MIN, 10 * MIN, 10 * MIN, 10 * MIN]);
+        assert_eq!(waits(check_every_ms_for("stable", Some(5_000))), [5_000; 6], "an override shorter than a step wins");
+        assert_eq!(waits(0), [0; 6]);
+    }
+
     /// The workspace, switched to `channel` by its owner.
     async fn follow(record: &Record, owner: &pill_proto::MemberId, channel: &str) {
         let switch = Command::WorkspaceSetReleaseChannel(pill_proto::fleet::SetReleaseChannel { release_channel: channel.into() });
@@ -5877,7 +5923,12 @@ pub(crate) mod tests {
     }
 
     fn looked(fleet: &Fleet, at: tokio::time::Instant, channel: &str) {
-        *fleet.looked.lock().unwrap() = Some(Look { at, channel: channel.to_owned(), ok: true });
+        *fleet.looked.lock().unwrap() = Some(Look { at, channel: channel.to_owned(), ok: true, failures: 0 });
+    }
+
+    /// The last look kept as the `failures`th in a row to fail on `channel`.
+    fn look_failed(fleet: &Fleet, at: tokio::time::Instant, channel: &str, failures: u32) {
+        *fleet.looked.lock().unwrap() = Some(Look { at, channel: channel.to_owned(), ok: false, failures });
     }
 
     #[tokio::test]
@@ -5930,6 +5981,50 @@ pub(crate) mod tests {
         assert!(fleet.check_due(t0 + Duration::from_secs(5)));
         *fleet.release_check_ms.lock().unwrap() = Some(0);
         assert!(fleet.checks_off());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_look_is_due_again_by_its_backoff_until_one_gets_an_answer() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("check-due-failed");
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        let fleet = Fleet::new(&dir.join("fleet"), "0.1.0").with_release_check(None);
+        let _ = fleet.record.set(record.clone());
+        let t0 = tokio::time::Instant::now();
+        // Due once `ms` passed since the last look, and not a moment before.
+        let due_at = |ms: u64| !fleet.check_due(t0 + Duration::from_millis(ms - 1)) && fleet.check_due(t0 + Duration::from_millis(ms));
+        const MIN: u64 = 60_000;
+
+        let _ = fleet.workspace().await;
+        for (failures, wait) in [(0, MIN), (1, MIN), (2, 5 * MIN), (3, 15 * MIN), (4, 60 * MIN), (u32::MAX, 60 * MIN)] {
+            look_failed(&fleet, t0, "stable", failures);
+            assert!(due_at(wait), "stable, {failures} failed: {wait} ms");
+        }
+        // An answer: six hours again.
+        looked(&fleet, t0, "stable");
+        assert!(due_at(STABLE_CHECK_MS));
+
+        // A switch of tracks never waits out the other channel's backoff.
+        look_failed(&fleet, t0, "stable", 4);
+        follow(&record, &owner, "redpill").await;
+        let _ = fleet.workspace().await;
+        assert!(fleet.check_due(t0), "due at once on the channel switched to");
+
+        // Redpill: never longer than its ten minutes.
+        for (failures, wait) in [(1, MIN), (2, 5 * MIN), (3, 10 * MIN), (4, 10 * MIN)] {
+            look_failed(&fleet, t0, "redpill", failures);
+            assert!(due_at(wait), "redpill, {failures} failed: {wait} ms");
+        }
+        looked(&fleet, t0, "redpill");
+        assert!(due_at(REDPILL_CHECK_MS));
+
+        // Nor longer than the override.
+        *fleet.release_check_ms.lock().unwrap() = Some(5_000);
+        for failures in [1, 4] {
+            look_failed(&fleet, t0, "redpill", failures);
+            assert!(due_at(5_000), "override, {failures} failed");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7009,6 +7104,48 @@ pub(crate) mod tests {
         let retried = fleet.check_now().await;
         assert_eq!(retried["looked"], true, "{retried}");
         assert!(retried["check_code"].is_null(), "{retried}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn looks_that_fail_in_a_row_are_counted_until_an_answer_or_another_channel() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("check-failures");
+        let data = dir.join("fleet");
+        std::fs::create_dir_all(&data).unwrap();
+        pill_release::keys::test::seed_trust(&data).unwrap();
+        // Nothing published there yet: every look fails.
+        let mirror = dir.join("mirror");
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        let mut fleet = Fleet::new(&data, "0.1.0").with_release_check(None);
+        Arc::get_mut(&mut Arc::get_mut(&mut fleet).unwrap().releases).unwrap().on_mirror(format!("file://{}", mirror.display()));
+        let _ = fleet.record.set(record.clone());
+        let last = || {
+            let look = fleet.looked_at().unwrap();
+            (look.channel, look.ok, look.failures)
+        };
+
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("stable".into(), false, 1));
+        // One asked for counts too, and is never held back by the backoff.
+        assert_eq!(fleet.check_now().await["looked"], true);
+        assert_eq!(last(), ("stable".into(), false, 2));
+        let at = fleet.looked_at().unwrap().at;
+        assert!(!fleet.check_due(at + Duration::from_secs(5 * 60 - 1)));
+        assert!(fleet.check_due(at + Duration::from_secs(5 * 60)));
+
+        // Another channel starts its own count.
+        follow(&record, &owner, "redpill").await;
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("redpill".into(), false, 1));
+
+        // An answer clears it, and the next failure is the first again.
+        publish_redpill(&mirror, "0.2.0-redpill.4", 4);
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("redpill".into(), true, 0));
+        std::fs::remove_dir_all(&mirror).unwrap();
+        assert!(fleet.look().await);
+        assert_eq!(last(), ("redpill".into(), false, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -47,7 +47,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   address is there. To take it back, remove the setting and restart the hub.
 - **Software updates (`releases.pill.dev`).** The hub checks for a new pill.dev release when it
   starts, about every six hours after on the `stable` track (other release tracks may check more
-  often), when you switch release tracks, and when you or one of your agents asks it to check now
+  often), sooner while a check fails (after 1, 5 and 15 minutes, then hourly, but never less often
+  than the track's usual interval or the one `PILL_HUB_RELEASE_CHECK_MS` sets), when you switch
+  release tracks, and when you or one of your agents asks it to check now
   (**Check for updates** in Settings, or the `fleet_check` tool; calls within 15 seconds of the last
   check share it). It fetches the signed release manifest and What's New notes for your track from
   `releases.pill.dev`. On the `stable` track only, it falls back to
