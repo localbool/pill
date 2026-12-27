@@ -7176,6 +7176,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         directed_by: None,
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;

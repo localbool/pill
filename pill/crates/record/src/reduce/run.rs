@@ -1588,6 +1588,7 @@ pub(crate) fn thread_send_carrying(
         directed_by,
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(attached),
+        opened_file: false,
     };
     // A thread's blind retry (its call timed out while the record kept the
     // first) is that message again, still waiting: nothing queued, told or
@@ -3938,6 +3939,11 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     let message = &row.queued[at];
     let by_its_sender = matches!((&ctx.actor, &message.by), (Actor::Member { member: editor }, Actor::Member { member: by }) if editor == by);
     let says_anew = reworded && by_its_sender && !message.local_key && message.directed_by.is_none() && message.from_routine.is_none();
+    // The word that his file was opened is his own message once he words it
+    // anew, or that key's once it does; never by another member's edit.
+    if reworded && (by_its_sender || by_local_key) {
+        row.queued[at].opened_file = false;
+    }
     if says_anew {
         row.queued[at].directed_by = super::direct::of_message(&row, &ctx.actor, by_local_key);
     }
@@ -4127,7 +4133,9 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
     };
     // So does one sent with the hub's local key alone. A member's the hub
     // says nothing of is taken for what the last of his here was.
-    let local_key = a.local_key || (row.local_key && matches!(a.by, Actor::Member { .. }));
+    // The word that his file was opened is none of his: it takes no mark
+    // here, and lifts none ([`QueuedMessage::word`]).
+    let local_key = a.local_key || (row.local_key && !a.opened_file && matches!(a.by, Actor::Member { .. }));
     // One put back from a turn that let go of his word brings none back: that
     // turn had taken it ([`head_turn`]). Nor is it joined with another, which
     // may carry it.
@@ -4147,7 +4155,7 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         via_reply_to_text: via_reply_to.as_ref().and(a.via_reply_to_text.as_deref()).and_then(pill_proto::preview_of),
         via_reply_to,
         via_parts: Vec::new(),
-        directed_by: if folded_mark.is_none() && !put_back_let_go { super::direct::of_message(&row, &a.by, local_key) } else { None },
+        directed_by: None,
         from_routine: folded_mark,
         via_unproven: a.via_unproven,
         via_from_name: a.via_from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
@@ -4155,7 +4163,12 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         execution_target: None,
         local_key,
         attached: a.attached,
+        opened_file: a.opened_file,
     };
+    // The word that a file of his was opened brings none of his either.
+    if message.from_routine.is_none() && !put_back_let_go && !message.tells_opened_file() {
+        message.directed_by = super::direct::of_message(&row, &message.by, local_key);
+    }
     // Parts as the hub sent them are cleaned as any are: previews, trimmed
     // ids, the newest kept.
     if !a.via_parts.is_empty() {
@@ -4175,9 +4188,10 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
     // message the running turn took, or may be taking (`after`,
     // `Thread::may_take`). One put back first joins only the head, which
     // came after it; one that failed, or whose turn had let go of the
-    // member's word, joins nothing.
+    // member's word, joins nothing; nor does the word that a file was
+    // opened, which is the hub's and no part of what its sender said.
     let joins = |row: &Thread, m: &QueuedMessage| a.after.as_deref() != Some(m.id.as_str()) && super::channel::joinable(row, m) && super::channel::same_provenance(m, &message);
-    let into = if message.via.is_none() || a.failed || put_back_let_go {
+    let into = if message.via.is_none() || a.failed || put_back_let_go || message.tells_opened_file() {
         None
     } else if !a.front && at > 0 && joins(&row, &row.queued[at - 1]) {
         super::channel::coalesce_after(&mut row.queued[at - 1], message.clone());
@@ -7076,7 +7090,7 @@ pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<
     }
     if !carried {
         super::direct::starts_with_head(row);
-        if let Some((by, local_key)) = row.queued.first().map(|head| (head.by.clone(), head.local_key)) {
+        if let Some((by, local_key)) = row.queued.first().map(|head| (head.word().clone(), head.local_key)) {
             super::direct::heard(row, &by, local_key);
         }
         consume_cut_carried_on(row);
@@ -9634,6 +9648,13 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
 /// `extra` adds its fields to the event's detail. False, and nothing done,
 /// when no turn runs: the caller queues it as before.
 pub(crate) fn steer_running(ctx: &mut Ctx, row: &Thread, message: &str, text: &str, by: &Actor, extra: serde_json::Value) -> R<bool> {
+    steer_running_as(ctx, row, message, text, by, by, extra)
+}
+
+/// [`steer_running`], for a message sent `by` one that is `word`'s to the
+/// turn ([`QueuedMessage::word`]): what the turn may act on from here is judged by
+/// `word`, everything else by who sent it.
+pub(crate) fn steer_running_as(ctx: &mut Ctx, row: &Thread, message: &str, text: &str, by: &Actor, word: &Actor, extra: serde_json::Value) -> R<bool> {
     let (ThreadState::Running, Some(turn)) = (&row.state, &row.turn) else {
         return Ok(false);
     };
@@ -9675,19 +9696,22 @@ pub(crate) fn steer_running(ctx: &mut Ctx, row: &Thread, message: &str, text: &s
     // what the turn had. Nor does the member's word on a turn that may
     // carry none (`direct::may_carry`: a routine's run's turn, a thread a
     // routine holds), as `direct::effective_direct_auth` would read it.
-    let directed = match (marked, by) {
+    //
+    // Nor does his word sent with the hub's local key alone, or reworded by
+    // it as it waited (`extra` says so), as what made it speak may have been
+    // (a wake it set).
+    let local_key = super::direct::by_local_key(ctx)? || detail.get("local_key").and_then(serde_json::Value::as_bool) == Some(true);
+    let directed = match (marked, word) {
         (true, _) => Some(None),
-        (false, Actor::Member { .. }) => Some(super::direct::of_message(row, by, ctx.local_key).filter(|_| super::direct::may_carry(row))),
+        (false, Actor::Member { .. }) => Some(super::direct::of_message(row, word, local_key).filter(|_| super::direct::may_carry(row))),
         (false, Actor::Hub) => None,
         (false, _) => Some(None),
     };
-    // Or what made it speak was (a wake it set: `extra` says so).
-    let local_key = super::direct::by_local_key(ctx)? || detail.get("local_key").and_then(serde_json::Value::as_bool) == Some(true);
     if local_key {
         detail["local_key"] = json!(true);
     }
     if let Some(mut fresh) = ctx.get::<Thread>(row.id.as_str())? {
-        let heard = super::direct::heard(&mut fresh, by, local_key);
+        let heard = super::direct::heard(&mut fresh, word, local_key);
         let steered = directed.is_some_and(|directed| super::direct::steered(&mut fresh, directed));
         if heard || steered {
             ctx.put(&mut fresh)?;
@@ -10710,6 +10734,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         directed_by: super::direct::of_message(&row, &ctx.actor, ctx.local_key),
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     row.versions.push(ThreadVersion {
         n,
@@ -11469,6 +11494,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             directed_by: None,
             local_key: asker.local_key,
             attached: Some(false),
+            opened_file: false,
         });
     }
     row.peer_questions.push(question.clone());
@@ -11732,6 +11758,7 @@ fn back_to_asker(
             directed_by: directed,
             local_key: by_local_key,
             attached: Some(false),
+            opened_file: false,
         });
     }
     if !into_turn {

@@ -4578,6 +4578,10 @@ pub struct SteerFolded {
     /// steer folded was; None from an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached: Option<bool>,
+    /// It only tells that a released message's file has been opened
+    /// ([`crate::QueuedMessage::opened_file`]): put back, it still does.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub opened_file: bool,
 }
 
 impl SteerFolded {
@@ -4606,6 +4610,7 @@ impl SteerFolded {
             from_routine: None,
             local_key: false,
             attached: None,
+            opened_file: false,
         }
     }
 }

@@ -4160,3 +4160,83 @@ fn a_steer_frame_carries_whether_send_attached_wrote_its_message() {
         assert!(matches!(&back, pill_proto::wire::HubFrame::Steer(steer) if steer.message.attached == said), "{back:?}");
     }
 }
+
+/// The word that a released message's file was opened, posted as the
+/// owner's, as its event says it and as its queued message is steered.
+fn opened_steer() -> ChannelSteer {
+    let detail = serde_json::json!({ "via": "telegram", "attached": false, "opened_file": true });
+    let channel = ChannelSteer::of_detail(&detail);
+    assert!(channel.opened_file && channel.via_from.is_none());
+    let kept: ChannelSteer = serde_json::from_value(serde_json::to_value(&channel).unwrap()).unwrap();
+    assert_eq!(kept, channel, "kept on disk with its order");
+    channel
+}
+
+/// Late steers fold with the word that a file was opened apart from all
+/// else, still marked: it is no word of the owner's it is posted as, and his
+/// own words beside it, on the same line and from no address, are his.
+#[test]
+fn an_opened_files_word_folds_apart_and_marked() {
+    let borrowed = || ChannelSteer { via: Some("telegram".into()), ..ChannelSteer::default() };
+    let steers = vec![
+        late("s0", "also the logs", owner(), borrowed()),
+        late("s1", "[opened: a.png]", owner(), opened_steer()),
+        late("s2", "[opened: b.png]", owner(), opened_steer()),
+        late("s3", "and the tests", owner(), borrowed()),
+    ];
+    let runs = fold_runs(steers, 0);
+    let told: Vec<(Vec<String>, bool, Vec<Actor>)> = runs.iter().map(|run| (run.ids.clone(), run.channel.opened_file, run.folded.senders.clone())).collect();
+    let one = |id: &str, opened: bool, whose: Actor| (vec![id.to_owned()], opened, vec![whose]);
+    assert_eq!(told, [one("s0", false, owner()), one("s1", true, Actor::Hub), one("s2", true, Actor::Hub), one("s3", false, owner())]);
+    let message = runs[1].channel.message("folded", "[opened: a.png]", &runs[1].by, 0, Vec::new());
+    assert!(message.opened_file && message.word().is_hub(), "{message:?}");
+}
+
+/// Words the record would not queue go into a carry-on: the word that the
+/// owner's file was opened makes none of it his, whichever came first; his
+/// own do, and nobody else's do.
+#[test]
+fn an_opened_files_word_never_makes_a_carry_on_the_owners() {
+    let run = |text: &str, by: Actor, channel: ChannelSteer| fold_runs(vec![late("s", text, by, channel)], 0).remove(0);
+    let peer = Actor::Thread { thread: IdGen::new().id(1) };
+    let word = run("[opened: a.png]", owner(), opened_steer());
+
+    // Into the hub's own, which no line brought.
+    let mut hubs = queued("again-1", Actor::Hub, None);
+    carried_by(&mut hubs, &word);
+    assert_eq!((&hubs.by, hubs.opened_file), (&Actor::Hub, false));
+    carried_by(&mut hubs, &run("also the logs", owner(), ChannelSteer::default()));
+    assert_eq!(hubs.by, owner(), "his own words make it his, as ever");
+
+    // Made from it: others' words leave it the hub's word, his make it his.
+    let mut made = word.channel.message("again-2", "", &word.by, 0, Vec::new());
+    carried_by(&mut made, &word);
+    for other in [Actor::Hub, peer] {
+        carried_by(&mut made, &run("a question", other, ChannelSteer::default()));
+        assert!(made.opened_file && made.word().is_hub(), "{made:?}");
+    }
+    carried_by(&mut made, &run("also the logs", owner(), ChannelSteer::default()));
+    assert!(!made.opened_file && made.word() == &owner(), "{made:?}");
+
+    // A contact's, on their conversation, never becomes the owner's.
+    let sara = Actor::Outside { name: "Sara".into() };
+    let theirs = run("[opened: b.png]", sara.clone(), opened_steer());
+    let mut made = theirs.channel.message("again-3", "", &theirs.by, 0, Vec::new());
+    carried_by(&mut made, &run("also the logs", owner(), ChannelSteer::default()));
+    assert_eq!(made.word(), &sara);
+}
+
+/// A run again made from the word that a file was opened, refused: what
+/// joined it goes back onto the unread message, his where his own words did,
+/// the hub's still where none did, and the local key's where that key's did.
+#[test]
+fn an_unread_opened_files_word_is_his_only_once_his_words_joined_it() {
+    let thread: ThreadId = IdGen::new().id(1);
+    let unread = QueuedMessage { opened_file: true, ..queued("opened:r:t1:0", owner(), Some("telegram")) };
+    let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: "[opened: a.png]\n\nMore".into(), ..unread.clone() };
+    for (opened_file, local_key) in [(true, false), (false, false), (false, true)] {
+        let mut unread = unread.clone();
+        unread_with_run_again(&mut SteeredIds::new(), &thread, &mut unread, &QueuedMessage { opened_file, local_key, ..again.clone() });
+        assert_eq!((unread.text.as_str(), unread.opened_file, unread.local_key), (again.text.as_str(), opened_file, local_key));
+    }
+}

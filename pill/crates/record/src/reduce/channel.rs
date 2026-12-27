@@ -1979,6 +1979,7 @@ fn deliver(
         directed_by: None,
         local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
+        opened_file: false,
     };
     let mut message = message;
     // The member's own word on his line carries his direct instruction; a
@@ -2057,7 +2058,7 @@ fn deliver(
     }
     ctx.emit(EventKind::ChannelReceived, ctx::row_ref(channel), heard);
     if steers {
-        super::run::steer_running(ctx, &row, &message.id, &message.text, &message.by, steer_channel(&message))?;
+        steer_message(ctx, &row, &message)?;
         return Ok(Output::Done);
     }
     let mut detail = json!({ "message": queued_as, "waiting": row.queued.len(), "via": channel.name });
@@ -2087,7 +2088,7 @@ pub(crate) fn same_provenance(a: &QueuedMessage, b: &QueuedMessage) -> bool {
 /// handed ([`Thread::may_take`]: what is joined then could go unread),
 /// nor a released held message, whose files are still fetched and join it
 /// by its id, nor the word that such a file has been opened (the hub's
-/// words, not the sender's), nor one put back after its turn failed (what
+/// words, not the sender's), put back or not, nor one put back after its turn failed (what
 /// comes later must not fail, or be dropped, with it), nor one put back
 /// from a turn that let go of the member's word (what he writes later says
 /// it anew, `direct::taken_let_go`).
@@ -2096,6 +2097,7 @@ pub(crate) fn joinable(row: &Thread, message: &QueuedMessage) -> bool {
     !turns
         && !message.id.starts_with(super::assistant::HELD)
         && !message.id.starts_with(super::assistant::OPENED)
+        && !message.tells_opened_file()
         && !message.id.starts_with(super::run::FAILED)
         && !super::direct::taken_let_go(row, message)
 }
@@ -2317,7 +2319,9 @@ pub(crate) fn steer_queued_channels(ctx: &mut Ctx, a: &SteerQueuedChannels) -> R
     // answers on that line from now on, as when he writes while it runs
     // (`deliver`). Only a contact's message keeps the reply off the line
     // it came on, on the owner's assistant thread; a member's never does.
-    for m in &promoted {
+    // The word that a file of his was opened is no writing of his: a turn
+    // he started in the app stays the app's.
+    for m in promoted.iter().filter(|m| !m.id.starts_with(super::assistant::OPENED)) {
         if row.turn_reply_on.is_none() && matches!(m.by, Actor::Member { .. }) {
             row.turn_reply_on = row.channel_turn_of(m);
         }
@@ -2326,15 +2330,24 @@ pub(crate) fn steer_queued_channels(ctx: &mut Ctx, a: &SteerQueuedChannels) -> R
     // Written before it steers, as every caller of `steer_running` does.
     ctx.put(&mut row)?;
     for m in &promoted {
-        super::run::steer_running(ctx, &row, &m.id, &m.text, &m.by, steer_channel(m))?;
+        steer_message(ctx, &row, m)?;
     }
     Ok(Output::Done)
 }
 
+/// A message a line brought, steered into the thread's running turn
+/// ([`super::run::steer_running`]) with what its line says of it, as the
+/// word of whose it is ([`QueuedMessage::word`]).
+pub(crate) fn steer_message(ctx: &mut Ctx, row: &Thread, message: &QueuedMessage) -> R<bool> {
+    super::run::steer_running_as(ctx, row, &message.id, &message.text, &message.by, message.word(), steer_channel(message))
+}
+
 /// What a steer that came in on a line says of it, beside its words: the
 /// channel, the provider's id, who sent it and where, what it was, and the
-/// files it came with. What it does not have is left out.
-pub(crate) fn steer_channel(message: &QueuedMessage) -> serde_json::Value {
+/// files it came with; and whether it goes back to the hub's local key alone
+/// (sent or reworded so), or only tells that a file was opened. What it does
+/// not have is left out.
+fn steer_channel(message: &QueuedMessage) -> serde_json::Value {
     let mut extra = serde_json::Map::new();
     if let Some(via) = &message.via {
         extra.insert("via".into(), json!(via));
@@ -2356,6 +2369,12 @@ pub(crate) fn steer_channel(message: &QueuedMessage) -> serde_json::Value {
     }
     if !message.via_event.is_message() {
         extra.insert("via_event".into(), json!(message.via_event));
+    }
+    if message.local_key {
+        extra.insert("local_key".into(), json!(true));
+    }
+    if message.tells_opened_file() {
+        extra.insert("opened_file".into(), json!(true));
     }
     if !message.attachments.is_empty() {
         extra.insert("attachments".into(), json!(message.attachments));
@@ -4063,6 +4082,7 @@ mod tests {
             directed_by: None,
             local_key: false,
             attached: None,
+            opened_file: false,
         }
     }
 

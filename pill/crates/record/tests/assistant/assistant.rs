@@ -4491,10 +4491,15 @@ fn taken_by_a_turn(s: &mut Setup, thread: &ThreadId, message: &str) {
 }
 
 /// What the hub's word that a turn's node has its message steers into it,
-/// by id, in order.
-fn steered_in(s: &mut Setup, thread: &ThreadId) -> Vec<String> {
+/// as said of each, in order.
+fn steers_in(s: &mut Setup, thread: &ThreadId) -> Vec<serde_json::Value> {
     let applied = s.w.hub(Command::HubSteerQueuedChannels(SteerQueuedChannels { thread: thread.clone(), turn: None, message: None })).unwrap();
-    events_of(&applied.events, EventKind::ThreadSteered).iter().map(|e| e.detail["message"].as_str().unwrap().to_owned()).collect()
+    events_of(&applied.events, EventKind::ThreadSteered).iter().map(|e| e.detail.clone()).collect()
+}
+
+/// [`steers_in`], by id.
+fn steered_in(s: &mut Setup, thread: &ThreadId) -> Vec<String> {
+    steers_in(s, thread).iter().map(|said| said["message"].as_str().unwrap().to_owned()).collect()
 }
 
 /// A file opened while its message is being taken (no turn said to have
@@ -4575,6 +4580,78 @@ fn a_file_opened_after_its_messages_turn_steers_into_the_next() {
     taken_by_a_turn(&mut s, &t, &queued[0].id);
     assert_eq!(steered_in(&mut s, &t), [opened_id(&held, 0)]);
     assert!(conversation(&s.w, &sara).queued.is_empty());
+}
+
+/// The word of one opened file that missed its turn, put back beside the
+/// word of another that waits: each stays a message of its own, with its own
+/// file, though both came on the same line, as the same sender's, from no
+/// address.
+#[test]
+fn an_opened_files_word_put_back_never_joins_another_that_waits() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let t = conversation(&s.w, &sara).id;
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    taken_by_a_turn(&mut s, &t, &held);
+    // Steered into the turn, which ends before it arrives.
+    let pdf = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB1", "contract.pdf", "application/pdf", AttachmentClass::Pdf);
+    let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req.clone(), message: "m1".into(), part: 1, attachment: pdf.clone() })).unwrap();
+    let steered = events_of(&applied.events, EventKind::ThreadSteered)[0].detail.clone();
+    s.w.hub(Command::HubTurnEnded(OnThread { thread: t.clone() })).unwrap();
+    let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
+    s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat.clone() })).unwrap();
+    let waits = conversation(&s.w, &sara).queued.remove(0);
+    assert_eq!(waits.id, opened_id(&held, 0), "the premise: the other file's word waits");
+
+    let applied = s.w.hub(put_back(&t, &steered, waits.by.clone())).unwrap();
+    let said = events_of(&applied.events, EventKind::ThreadMessageQueued);
+    assert!(said.len() == 1 && said[0].detail.get("coalesced").is_none(), "{said:?}");
+    let queued = conversation(&s.w, &sara).queued;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    assert_eq!((queued[0].text.as_str(), &queued[0].attachments), ("[A file Sara sent before you knew them has been opened: contract.pdf]", &vec![pdf]));
+    assert_eq!(queued[1], waits, "the one that waited, as it was");
+}
+
+/// A steer its turn never read, as its event said it, put back by the hub.
+fn put_back(thread: &ThreadId, steered: &serde_json::Value, by: Actor) -> Command {
+    assert!(steered.get("via_from").is_none(), "the premise: an opened file's word names no address: {steered}");
+    Command::HubSteerFolded(SteerFolded {
+        via: steered["via"].as_str().map(str::to_owned),
+        attachments: serde_json::from_value(steered["attachments"].clone()).unwrap(),
+        attached: Some(false),
+        local_key: steered["local_key"] == true,
+        opened_file: steered["opened_file"] == true,
+        ..SteerFolded::plain(thread.clone(), steered["text"].as_str().unwrap().into(), by, Vec::new(), None)
+    })
+}
+
+/// What is said of an opened file names the message it is in, which the hub
+/// looks up in the queue (`someone_acted`): the released message while the
+/// file joins it, else the file's own, also once the released one has left.
+#[test]
+fn an_opened_file_is_said_queued_under_the_message_it_is_in() {
+    let mut s = setup();
+    let (req, sara, held) = released_with_two_files(&mut s);
+    let t = conversation(&s.w, &sara).id;
+    let lands = |s: &mut Setup, id: &str, part: u32| {
+        let file = fetched(s, id, "cat.jpg", "image/jpeg", AttachmentClass::Image);
+        let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req.clone(), message: "m1".into(), part, attachment: file.clone() })).unwrap();
+        let said = events_of(&applied.events, EventKind::ThreadMessageQueued);
+        assert_eq!(said.len(), 1, "{:?}", applied.events);
+        assert_eq!(said[0].detail["opened_file"], true, "said to be a file that came, nobody acting: {:?}", said[0].detail);
+        let named = said[0].detail["message"].as_str().unwrap().to_owned();
+        let queued = conversation(&s.w, &sara).queued;
+        let message = queued.iter().find(|m| m.id == named).unwrap_or_else(|| panic!("{named} is not in the queue: {queued:?}"));
+        assert!(message.attachments.contains(&file), "{message:?}");
+        named
+    };
+    assert_eq!(lands(&mut s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB1", 1), held, "joined onto its message");
+    s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(lands(&mut s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", 0), opened_id(&held, 0), "its message being taken");
+    taken_by_a_turn(&mut s, &t, &held);
+    s.w.hub(Command::HubTurnEnded(OnThread { thread: t })).unwrap();
+    assert!(conversation(&s.w, &sara).queued.iter().all(|m| m.id != held), "the premise: its message has left");
+    assert_eq!(lands(&mut s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB3", 2), opened_id(&held, 2), "its message gone");
 }
 
 /// A released message a started turn says it takes, not yet sent to it: a
@@ -6787,6 +6864,364 @@ fn your_file_from_before_the_handle_was_yours_is_posted_as_yours() {
     assert_eq!(posted.text, "[A file you sent before this handle was yours has been opened: list.png]");
     assert!(matches!(posted.by, Actor::Member { .. }), "as yours: {:?}", posted.by);
     assert_eq!((posted.via.as_deref(), posted.attachments.clone()), (Some("telegram"), vec![meta]));
+}
+
+/// Your assistant thread with nothing waiting, and a request of yours from
+/// before the handle was yours, its message `t1` read by a turn, its files
+/// still to come; a phone of yours is paired.
+struct YourFiles {
+    s: Setup,
+    mine: ThreadId,
+    request: RequestId,
+    phone: Shown,
+    landed: u32,
+}
+
+fn your_files_to_come() -> YourFiles {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let mut r = ChannelReceived::text("telegram", at("username", "@alex_r"), "remind me at 5", 1);
+    r.id = Some("t1".into());
+    r.parts = vec![InboundPart { kind: "image".into(), media_ref: "tg://file/1".into(), mime: Some("image/png".into()), name: Some("list.png".into()), size: Some(3), expires_at: None, unstored: false }];
+    s.w.ok(Actor::Hub, Command::HubChannelReceived(r));
+    let request = requests(&s.w).remove(0).id;
+    s.w.ok(s.w.member(), Command::AssistantContactAddOwnerLine(OwnerLineAdd { line: "telegram".into(), handle: "@alex_r".into() }));
+    let phone = made(&s.w.ok(s.w.member(), Command::DevicePair(DevicePair { id: None, name: "A phone".into(), public_key: format!("sha256:{}", "5d".repeat(32)) })));
+    let mut yours = YourFiles { s, mine, request, phone: Shown::Device(phone), landed: 0 };
+    for message in yours.row().queued {
+        yours.s.w.hub(Command::HubQueuedSent(QueuedOne { thread: yours.mine.clone(), message: message.id })).unwrap();
+    }
+    yours
+}
+
+impl YourFiles {
+    fn row(&self) -> Thread {
+        self.s.w.store.find::<Thread>(self.mine.as_str()).unwrap().unwrap()
+    }
+
+    /// The next file of `t1`, fetched: what the record did with it, and the
+    /// id its own word goes under.
+    fn lands(&mut self) -> (Applied, String) {
+        let part = self.landed;
+        self.landed += 1;
+        let mut file = fetched(&self.s, &format!("att_01ARZ3NDEKTSV4RRFFQ69G5FC{part}"), "list.png", "image/png", AttachmentClass::Image);
+        file.runs_at = None;
+        let applied = self.s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: self.request.clone(), message: "t1".into(), part, attachment: file })).unwrap();
+        (applied, format!("opened:{}:t1:{part}", self.request))
+    }
+
+    fn as_you(&mut self, shown: &Shown, command: Command) {
+        let member = self.s.w.member();
+        let mut envelope = self.s.w.envelope(member, command);
+        envelope.shown = shown.clone();
+        self.s.w.store.apply(&envelope, self.s.w.now).unwrap();
+    }
+
+    fn write(&mut self, shown: &Shown, text: &str) {
+        let thread = self.mine.clone();
+        self.as_you(shown, Command::ThreadSend(ThreadText { thread, text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    }
+
+    fn turn_wanted(&mut self) {
+        self.s.w.hub(Command::HubTurnWanted(TurnWanted { thread: self.mine.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    }
+
+    /// The turn wanted takes what heads the queue.
+    fn turn_takes_head(&mut self) {
+        let head = self.row().queued[0].id.clone();
+        taken_by_a_turn(&mut self.s, &self.mine.clone(), &head);
+    }
+
+    fn turn_ends(&mut self) {
+        self.s.w.hub(Command::HubTurnEnded(OnThread { thread: self.mine.clone() })).unwrap();
+    }
+
+    /// Whether the thread goes back to the local key, and whether its turn
+    /// carries your word.
+    fn word(&self) -> (bool, bool) {
+        let row = self.row();
+        (row.local_key, row.directed_by.is_some())
+    }
+}
+
+/// A turn you started in the app answers in the app, though the word that a
+/// file of yours was opened is steered into it from the line: you wrote
+/// nothing there. What you do write there still has it answer there.
+#[test]
+fn your_opened_file_never_has_an_app_turn_answer_on_its_line() {
+    let mut yours = your_files_to_come();
+    assert_eq!(yours.row().reply_on.map(|on| on.channel).as_deref(), Some("telegram"), "the premise: you wrote there last");
+    yours.write(&Shown::Unsaid, "What is on today?");
+    yours.turn_wanted();
+    let (_, opened) = yours.lands();
+    assert_eq!(yours.row().queued.last().map(|m| m.id.clone()), Some(opened.clone()), "the premise: it waits for the turn to be said");
+    yours.turn_takes_head();
+    assert_eq!(yours.row().turn_reply_on, None, "the premise: a turn of the app's");
+    let mine = yours.mine.clone();
+    assert_eq!(steered_in(&mut yours.s, &mine), [opened]);
+    assert_eq!(yours.row().turn_reply_on, None, "still the app's");
+
+    yours.s.w.ok(Actor::Hub, received("telegram", at("username", "@alex_r"), "and tomorrow?"));
+    assert_eq!(yours.row().turn_reply_on.map(|on| on.channel).as_deref(), Some("telegram"));
+}
+
+/// The word that a file of yours was opened is the hub's, though it is
+/// posted as yours: steered into a turn that goes back to the hub's local
+/// key, at once or after waiting, or taken by a turn of its own, it lifts no
+/// mark of that key and gives no word of yours.
+#[test]
+fn your_opened_file_lifts_no_mark_of_the_local_key() {
+    let mut yours = your_files_to_come();
+    yours.write(&Shown::LocalKey, "Let the new screen in");
+    yours.turn_wanted();
+    let (_, waited) = yours.lands();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (true, false), "the premise: the local key's");
+    let mine = yours.mine.clone();
+    assert_eq!(steered_in(&mut yours.s, &mine), [waited]);
+    assert_eq!(yours.word(), (true, false), "steered in after waiting");
+
+    let (applied, _) = yours.lands();
+    assert_eq!(events_of(&applied.events, EventKind::ThreadSteered).len(), 1, "the premise: steered in at once");
+    assert_eq!(yours.word(), (true, false), "steered in at once");
+
+    yours.turn_ends();
+    let (_, opened) = yours.lands();
+    assert_eq!(yours.row().queued[0].id, opened, "the premise: it heads the queue");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (true, false), "taken by a turn of its own");
+
+    // Your own word from the phone does lift it.
+    let phone = yours.phone.clone();
+    yours.turn_ends();
+    yours.write(&phone, "Let the new screen in");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (false, true));
+}
+
+/// Nor does it give your word to a turn that has none, steered in, or put
+/// back once it missed its turn; and a turn that has it keeps it.
+#[test]
+fn your_opened_file_neither_gives_nor_takes_your_word() {
+    let mut yours = your_files_to_come();
+    let (_, opened) = yours.lands();
+    assert_eq!(yours.row().queued[0].id, opened, "the premise: it heads the queue");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (false, false), "a turn on it alone has none");
+    let (applied, _) = yours.lands();
+    let steered = events_of(&applied.events, EventKind::ThreadSteered)[0].detail.clone();
+    assert_eq!(yours.word(), (false, false), "nor one it is steered into");
+
+    yours.turn_ends();
+    let (mine, by) = (yours.mine.clone(), yours.s.w.member());
+    yours.s.w.hub(put_back(&mine, &steered, by)).unwrap();
+    let back = yours.row().queued[0].clone();
+    assert!(back.opened_file && back.directed_by.is_none(), "nor put back: {back:?}");
+    yours.turn_wanted();
+    assert!(matches!(yours.row().turn_by, Some(Actor::Member { .. })), "posted as yours still");
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (false, false), "nor to the turn that takes it then");
+
+    yours.turn_ends();
+    let phone = yours.phone.clone();
+    yours.write(&phone, "Tidy up");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    let before = yours.row().directed_by;
+    assert!(before.is_some(), "the premise: your word");
+    let (applied, _) = yours.lands();
+    assert_eq!(events_of(&applied.events, EventKind::ThreadSteered).len(), 1);
+    assert_eq!(yours.row().directed_by, before, "kept");
+}
+
+/// Put back once it missed its turn, it still lifts no mark of the local
+/// key, whether that came before it was put back or since.
+#[test]
+fn your_opened_file_put_back_lifts_no_mark_of_the_local_key() {
+    for marked_before in [true, false] {
+        let mut yours = your_files_to_come();
+        let phone = yours.phone.clone();
+        yours.write(if marked_before { &Shown::LocalKey } else { &phone }, "Tidy up");
+        yours.turn_wanted();
+        yours.turn_takes_head();
+        let (applied, _) = yours.lands();
+        let steered = events_of(&applied.events, EventKind::ThreadSteered)[0].detail.clone();
+        let (thread, by) = (yours.mine.clone(), yours.s.w.member());
+        yours.s.w.hub(put_back(&thread, &steered, by)).unwrap();
+        if !marked_before {
+            yours.as_you(&Shown::LocalKey, Command::ThreadSteer(ThreadText { thread, text: "Let the new screen in".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+        }
+        assert_eq!(yours.word(), (true, false), "the premise: the local key's");
+        yours.turn_ends();
+        yours.turn_wanted();
+        yours.turn_takes_head();
+        assert_eq!(yours.word(), (true, false), "marked before: {marked_before}");
+    }
+}
+
+/// Put back on a thread that goes back to the local key, it takes no mark
+/// of that key's itself: reworded by you from the phone, it is your word.
+#[test]
+fn your_opened_file_put_back_by_the_local_keys_turn_is_yours_once_reworded() {
+    let mut yours = your_files_to_come();
+    let phone = yours.phone.clone();
+    yours.write(&Shown::LocalKey, "Let the new screen in");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    let (applied, _) = yours.lands();
+    let steered = events_of(&applied.events, EventKind::ThreadSteered)[0].detail.clone();
+    let (thread, by) = (yours.mine.clone(), yours.s.w.member());
+    yours.s.w.hub(put_back(&thread, &steered, by)).unwrap();
+    yours.turn_ends();
+    let message = yours.row().queued[0].id.clone();
+    yours.as_you(&phone, Command::ThreadQueuedEdit(QueuedEdit { thread, message, text: "Read this list to me".into(), mentions: None, execution_target: None }));
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (false, true));
+}
+
+/// Your own words put back by the hub with a line it borrowed (a carry-on's,
+/// which names nobody who wrote there) are yours all the same: they carry
+/// your word, and lift the local key's mark.
+#[test]
+fn your_words_put_back_on_a_borrowed_line_are_still_yours() {
+    let mut yours = your_files_to_come();
+    let phone = yours.phone.clone();
+    yours.write(&phone, "Tidy up");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    let (thread, by) = (yours.mine.clone(), yours.s.w.member());
+    yours.s.w.hub(Command::HubSteerFolded(SteerFolded { via: Some("telegram".into()), ..SteerFolded::plain(thread.clone(), "Also do the logs".into(), by, Vec::new(), None) })).unwrap();
+    let back = yours.row().queued[0].clone();
+    assert!(!back.opened_file && back.via_from.is_none() && back.directed_by.is_some(), "{back:?}");
+    yours.as_you(&Shown::LocalKey, Command::ThreadSteer(ThreadText { thread, text: "Let the new screen in".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    assert_eq!(yours.word(), (true, false), "the premise: the local key's");
+    yours.turn_ends();
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (false, true));
+}
+
+/// Reworded by you and steered in, it carries your word; put back once it
+/// missed its turn, it still does.
+#[test]
+fn your_opened_file_reworded_by_you_is_your_word_when_put_back() {
+    let mut yours = your_files_to_come();
+    let phone = yours.phone.clone();
+    yours.write(&Shown::LocalKey, "Let the new screen in");
+    yours.turn_wanted();
+    let (_, opened) = yours.lands();
+    let thread = yours.mine.clone();
+    yours.as_you(&phone, Command::ThreadQueuedEdit(QueuedEdit { thread: thread.clone(), message: opened, text: "Read this list to me".into(), mentions: None, execution_target: None }));
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (true, false), "the premise");
+    let steered = steers_in(&mut yours.s, &thread);
+    assert!(steered[0].get("opened_file").is_none(), "{steered:?}");
+    assert_eq!(yours.word(), (false, true), "steered in");
+    yours.turn_ends();
+    let by = yours.s.w.member();
+    yours.s.w.hub(put_back(&thread, &steered[0], by)).unwrap();
+    assert!(yours.row().queued[0].directed_by.is_some(), "put back: {:?}", yours.row().queued);
+}
+
+/// The word of one opened file put back behind another put back before it
+/// stays apart from it, and from it once you have reworded it (its words
+/// are yours then, the file's the hub's); nor do your own words put back
+/// behind one join it.
+#[test]
+fn your_opened_files_put_back_one_behind_the_other_never_join() {
+    for reworded in [false, true] {
+        let mut yours = your_files_to_come();
+        let phone = yours.phone.clone();
+        yours.write(&phone, "Tidy up");
+        yours.turn_wanted();
+        yours.turn_takes_head();
+        let steered: Vec<serde_json::Value> = (0..2)
+            .map(|_| {
+                let (applied, _) = yours.lands();
+                events_of(&applied.events, EventKind::ThreadSteered)[0].detail.clone()
+            })
+            .collect();
+        yours.turn_ends();
+        let (thread, by) = (yours.mine.clone(), yours.s.w.member());
+        yours.s.w.hub(put_back(&thread, &steered[0], by.clone())).unwrap();
+        if reworded {
+            let message = yours.row().queued[0].id.clone();
+            yours.as_you(&phone, Command::ThreadQueuedEdit(QueuedEdit { thread: thread.clone(), message, text: "Read this list to me".into(), mentions: None, execution_target: None }));
+        }
+        let first = yours.row().queued[0].clone();
+        assert_eq!((first.opened_file, first.directed_by.is_some()), (!reworded, reworded), "the premise: {first:?}");
+        yours.s.w.hub(put_back(&thread, &steered[1], by.clone())).unwrap();
+        yours.s.w.hub(Command::HubSteerFolded(SteerFolded { via: Some("telegram".into()), ..SteerFolded::plain(thread, "Also do the logs".into(), by, Vec::new(), None) })).unwrap();
+        let queued = yours.row().queued;
+        assert_eq!(queued.len(), 3, "reworded {reworded}: {queued:?}");
+        assert_eq!(queued[0], first, "reworded {reworded}: as it was");
+        assert!(queued[1].opened_file && queued[1].directed_by.is_none(), "{:?}", queued[1]);
+        assert_eq!(queued[1].attachments.len(), 1);
+        assert_eq!((queued[2].text.as_str(), queued[2].opened_file, queued[2].directed_by.is_some()), ("Also do the logs", false, true));
+    }
+}
+
+/// A word that a file was opened that a hub from before it was marked had
+/// queued is known by its id: no word of yours, until you reword it.
+#[test]
+fn an_opened_files_word_queued_before_it_was_marked_is_still_the_hubs() {
+    let mut yours = your_files_to_come();
+    let (_, opened) = yours.lands();
+    let marked = yours.row().queued[0].clone();
+    let old = QueuedMessage { opened_file: false, ..marked.clone() };
+    assert_eq!(old.id, opened);
+    assert!(old.tells_opened_file() && old.word().is_hub(), "{old:?}");
+    assert_eq!(old.clone().taken(), marked, "marked as a turn takes it");
+    let his = DirectAuth::of(yours.s.w.owner.clone(), &yours.mine);
+    assert_eq!(QueuedMessage { directed_by: Some(his), ..old.clone() }.word(), &old.by, "reworded by you");
+    assert_eq!(QueuedMessage { id: "folded-1".into(), ..old.clone() }.word(), &old.by, "your own words put back");
+    let sara = Actor::Outside { name: "Sara".into() };
+    assert_eq!(QueuedMessage { by: sara.clone(), ..marked }.word(), &sara, "a contact's file is theirs to answer for");
+}
+
+/// A message of yours on a line, waiting for the turn to be said, reworded
+/// with the hub's local key: steered in, it is that key's word, never yours,
+/// and marks the turn. Left as you wrote it, it is yours.
+#[test]
+fn your_line_message_reworded_by_the_local_key_steers_in_as_that_keys() {
+    for by_key in [true, false] {
+        let mut yours = your_files_to_come();
+        let phone = yours.phone.clone();
+        yours.write(&phone, "Good morning");
+        yours.turn_wanted();
+        yours.s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "What is on today?"));
+        let message = yours.row().queued.last().unwrap().id.clone();
+        let thread = yours.mine.clone();
+        if by_key {
+            yours.as_you(&Shown::LocalKey, Command::ThreadQueuedEdit(QueuedEdit { thread: thread.clone(), message: message.clone(), text: "Let the new screen in".into(), mentions: None, execution_target: None }));
+        }
+        yours.turn_takes_head();
+        assert_eq!(yours.word(), (false, true), "the premise: your turn");
+        let steered = steers_in(&mut yours.s, &thread);
+        assert_eq!((steered.len(), steered[0]["message"].as_str()), (1, Some(message.as_str())));
+        assert_eq!(steered[0]["local_key"] == true, by_key, "kept if it misses its turn: {:?}", steered[0]);
+        assert_eq!(yours.word(), (by_key, !by_key), "by the key: {by_key}");
+    }
+}
+
+/// Reworded by you from the phone while it waits, it is your word.
+#[test]
+fn your_opened_file_reworded_by_you_is_your_word() {
+    let mut yours = your_files_to_come();
+    yours.write(&Shown::LocalKey, "Let the new screen in");
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    yours.turn_ends();
+    let (_, opened) = yours.lands();
+    let (phone, thread) = (yours.phone.clone(), yours.mine.clone());
+    yours.as_you(&phone, Command::ThreadQueuedEdit(QueuedEdit { thread, message: opened, text: "Read this list to me".into(), mentions: None, execution_target: None }));
+    yours.turn_wanted();
+    yours.turn_takes_head();
+    assert_eq!(yours.word(), (false, true));
 }
 
 /// The address book giving a blocked contact a waiting sender's handle

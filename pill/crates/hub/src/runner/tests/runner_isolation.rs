@@ -2156,6 +2156,62 @@ async fn a_steer_then_a_stop_as_a_turn_is_prepared_starts_nothing_until_someone_
     stopped(hub, dir).await;
 }
 
+/// Words a stop kept wait for someone to act: a file of a message the
+/// owner sent before a handle was his, fetched since, is nobody acting,
+/// though its word is posted as his. It waits with them, and all of it runs
+/// once he writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_opened_after_a_stop_never_runs_the_words_it_kept() {
+    let (hub, owner, dir) = hub_that_runs("file-after-stop").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    owner_does(&hub, &owner, "channel.add", serde_json::json!({ "name": "iMessage", "kind": "imessage", "assistant": true })).await;
+    // From a handle not his yet, held; made his, it is read by a turn.
+    let mut from_before = pill_proto::command::ChannelReceived::text("iMessage", pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550142".into() }, "look at this", 1);
+    from_before.id = Some("t1".into());
+    from_before.parts = serde_json::from_value(serde_json::json!([{ "kind": "image", "media_ref": "file/1", "mime": "image/png", "name": "list.png", "size": 3 }])).unwrap();
+    hub.record.hub("received-t1".to_owned(), Command::HubChannelReceived(from_before)).await.unwrap();
+    let request = hub.record.read(|store| store.all::<pill_proto::AssistantRequest>()).await.unwrap().remove(0).id;
+    owner_does(&hub, &owner, "assistant.contact.add_owner_line", serde_json::json!({ "line": "iMessage", "handle": "+15550142" })).await;
+    let mine = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().assistant_thread.expect("his assistant thread");
+    node.started(&mine, 1).await;
+    node.caught_up(&hub).await;
+    end_turn(&hub, &mine, HowEnded::Completed).await;
+    node.caught_up(&hub).await;
+    assert!(row_of(&hub, &mine).await.queued.is_empty(), "the premise: its message was taken");
+
+    // Stopped as a turn is prepared: the words steered into it are kept.
+    let gate = dispatch::prep_gate::hold(&mine);
+    say(&hub, &owner, &mine, "begin").await;
+    reading(&gate, 1).await;
+    steer(&hub, &owner, &mine, "and this").await;
+    stop(&hub, &owner, &mine).await;
+    preps(&hub).await;
+    gate.release();
+    node.caught_up(&hub).await;
+    let began = node.starts(&mine).len();
+    let kept = || hub.transcripts.view(&mine).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept);
+    assert_eq!(heads(&row_of(&hub, &mine).await), ["and this"]);
+    assert!(kept(), "the premise: held until someone acts");
+
+    let word = "[A file you sent before this handle was yours has been opened: list.png]";
+    let attachment = serde_json::from_value(serde_json::json!({ "id": "att_01ARZ3NDEKTSV4RRFFQ69G5FAY", "sha256": "00", "size": 3, "mime": "image/png", "name": "list.png", "class": "image", "path": "uploads/list.png" })).unwrap();
+    hub.record.hub("attached-t1".to_owned(), Command::HubAssistantAttached(pill_proto::AssistantAttached { request, message: "t1".into(), part: 0, attachment })).await.unwrap();
+    node.caught_up(&hub).await;
+    tell(&hub, Msg::Reconcile { node: None, conn: None });
+    tell(&hub, Msg::StaleSweep);
+    node.caught_up(&hub).await;
+    let row = row_of(&hub, &mine).await;
+    assert_eq!(heads(&row), ["and this", word]);
+    assert!(kept() && row.turn.is_none(), "still held: {:?}", row.state);
+    assert_eq!(node.starts(&mine).len(), began, "nothing runs");
+
+    say(&hub, &owner, &mine, "go on").await;
+    node.started(&mine, began + 1).await;
+    assert!(!kept(), "he acted");
+    assert_eq!(node.told(&mine).last().map(String::as_str), Some("start and this"));
+    stopped(hub, dir).await;
+}
+
 /// A turn prepared, and then not to be sent yet (its node closing): what
 /// came for it as it was prepared is kept with it, never folded into the
 /// next message, and for one its node was sent before, a stop never goes

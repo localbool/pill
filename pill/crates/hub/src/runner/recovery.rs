@@ -350,7 +350,7 @@ pub(super) fn unhandled_cut_end(view: &ThreadView, turn: Option<&pill_proto::Tur
 /// The hub's own message that takes a thread up again: `Actor::Hub`, so
 /// its node and its list read it as the hub's system message.
 pub(super) fn recovery_message(id: String, text: String, at: Millis) -> QueuedMessage {
-    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) }
+    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false }
 }
 
 /// A turn the record ended before its node began it, at a member's word
@@ -463,6 +463,13 @@ pub(super) fn put_back_holds_words(queued: &[QueuedMessage], head: &str, prompts
 /// after the stop.
 pub(super) fn stop_spares_head(queued: Option<&[QueuedMessage]>, head: &str, prompts: &[String], kept: bool) -> bool {
     queued.map_or(kept, |queued| put_back_holds_words(queued, head, prompts))
+}
+
+/// Whether a `thread.message_queued` tells only of a released message's
+/// file, fetched and opened since (`hub.assistant_attached`): as a message
+/// of its own, or onto its message, still waiting.
+fn file_came(event: &Event) -> bool {
+    event.detail["opened_file"].as_bool() == Some(true)
 }
 
 /// The first of `folded`'s senders who is not the hub: whose words were
@@ -1093,13 +1100,18 @@ impl Runner {
     /// runner lets go only the message it refused, so the refusal goes
     /// here, with the hold, and a turn is asked for (Review 2 A). Never
     /// one its harness's watch holds (Minor 6).
+    ///
+    /// Nor is a released message's file, opened since, anyone acting: the
+    /// hub fetched it, whoever it is posted as, and it waits with the words
+    /// held ([`file_came`], and [`QueuedMessage::tells_opened_file`] for the
+    /// word of one put back).
     async fn someone_acted(&mut self, thread: &ThreadId, event: &Event) {
         let Some(pending) = self.transcripts.view(thread).and_then(|view| view.pending_recovery).filter(|pending| pending.kept) else {
             return;
         };
         let lifted = match event.kind {
             EventKind::ThreadMessageQueued => {
-                if is_hub_requeue_cause(&event.cause) {
+                if is_hub_requeue_cause(&event.cause) || file_came(event) {
                     return;
                 }
                 let Some(message) = event.detail["message"].as_str() else { return };
@@ -1109,7 +1121,7 @@ impl Runner {
                 if pending.queued.as_deref() == Some(message) || event.at < pending.at {
                     return;
                 }
-                self.thread(thread).await.and_then(|row| row.queued.iter().find(|queued| queued.id == message).map(|queued| !matches!(queued.by, Actor::Hub))) == Some(true)
+                self.thread(thread).await.and_then(|row| row.queued.iter().find(|queued| queued.id == message).map(|queued| !matches!(queued.by, Actor::Hub) && !queued.tells_opened_file())) == Some(true)
             }
             // The runner lets the refusal go only for the message it refused.
             EventKind::ThreadQueuedCancelled => {
@@ -3420,6 +3432,18 @@ mod tests {
         for (name, size) in sizes {
             assert!(size <= 16 * 1024, "{name}'s future is {size} bytes: keep what it awaits on the heap");
         }
+    }
+
+    /// A file that came onto a message still waiting names that message,
+    /// which is a person's: the event itself says it is a file, and nobody
+    /// acting.
+    #[test]
+    fn a_file_that_came_is_told_from_someone_acting() {
+        let event = |detail: serde_json::Value| -> Event {
+            serde_json::from_value(serde_json::json!({ "seq": 1, "rev": 1, "at": 1, "actor": { "kind": "hub" }, "cause": { "kind": "command", "id": "c1" }, "kind": "thread.message_queued", "row": { "kind": "thread", "id": "thr_01M90GF409V5KE71TTKBFF69G1" }, "detail": detail })).unwrap()
+        };
+        assert!(file_came(&event(serde_json::json!({ "message": "held:r:m1", "opened_file": true, "waiting": 2, "via": "iMessage" }))));
+        assert!(!file_came(&event(serde_json::json!({ "message": "held:r:m1", "waiting": 2, "via": "iMessage" }))));
     }
 
     /// Review 2 B: a kept hold points at what heads the queue only when its

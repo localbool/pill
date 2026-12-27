@@ -1039,7 +1039,7 @@ pub(crate) fn goes_on(row: &mut Thread) {
 /// comes later joins it (`channel::joinable`).
 pub(crate) fn taken_let_go(row: &Thread, message: &QueuedMessage) -> bool {
     let put_back = message.id.starts_with(super::run::FAILED) || message.id.starts_with(super::run::FOLDED);
-    put_back && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by, message.local_key).is_some()
+    put_back && !message.tells_opened_file() && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by, message.local_key).is_some()
 }
 
 /// `row`'s running turn acts from here on what a steer brought (`directed`,

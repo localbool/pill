@@ -103,6 +103,11 @@ pub struct ChannelSteer {
     /// (`attached`, [`QueuedMessage::attached`]): None from an older record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached: Option<bool>,
+    /// It only tells that a released message's file was opened, as its
+    /// event said (`opened_file`, [`QueuedMessage::opened_file`]): kept when
+    /// it misses its turn, or it would come back as its sender's own words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened_file: bool,
 }
 
 impl ChannelSteer {
@@ -127,6 +132,7 @@ impl ChannelSteer {
             routine: Self::routine_of(detail),
             local_key: detail.get("local_key").and_then(serde_json::Value::as_bool).unwrap_or(false),
             attached: detail.get("attached").and_then(serde_json::Value::as_bool),
+            opened_file: detail.get("opened_file").and_then(serde_json::Value::as_bool).unwrap_or(false),
         }
     }
 
@@ -170,6 +176,7 @@ impl ChannelSteer {
             directed_by: None,
             local_key: self.local_key,
             attached: self.attached,
+            opened_file: self.opened_file,
         }
     }
 }
@@ -210,6 +217,16 @@ impl Late {
     /// A steer the node could not take, as it was sent.
     pub fn of_sent(sent: SentSteer) -> Option<Late> {
         (!sent.ephemeral).then_some(Late { text: sent.text, mentions: sent.mentions, by: sent.by, id: sent.id, channel: sent.channel })
+    }
+
+    /// Whose words it holds ([`Folded`]): its sender's, or the hub's where
+    /// it only tells that a member's file was opened, as
+    /// [`QueuedMessage::word`] says of a queued one.
+    fn word(&self) -> &Actor {
+        match &self.by {
+            Actor::Member { .. } if self.channel.opened_file => &Actor::Hub,
+            by => by,
+        }
     }
 
     /// What goes with others of it into one folded message: who sent it
@@ -338,11 +355,13 @@ pub(super) fn archived_unanswered_notice(thread: &ThreadId, count: usize, what: 
 /// for each stretch from the same sender on the same line and conversation,
 /// and one for each stretch no line brought (the member's own in the app,
 /// the hub's, a routine's, a thread's), as all of those were folded before.
+/// The word that a file was opened is always a message of its own: never
+/// told as part of what its sender wrote, nor the other way round.
 pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
     let mut runs: Vec<(Option<Provenance>, FoldRun)> = Vec::new();
     for late in steers {
         let key = late.provenance();
-        let same = runs.last().is_some_and(|(last, _)| *last == key);
+        let same = runs.last().is_some_and(|(last, run)| *last == key && !run.channel.opened_file) && !late.channel.opened_file;
         if !same {
             // A plain stretch starts as its first sender's ([`plain_by`]).
             let by = key.as_ref().map(|key| key.0.clone()).unwrap_or_else(|| late.by.clone());
@@ -351,7 +370,7 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
                 text: String::new(),
                 by,
                 mentions: Vec::new(),
-                channel: ChannelSteer { via: late.channel.via.clone(), via_from: late.channel.via_from.clone(), via_group: late.channel.via_group.clone(), via_from_name: late.channel.via_from_name.clone(), via_unproven: late.channel.via_unproven, ..ChannelSteer::default() },
+                channel: ChannelSteer { via: late.channel.via.clone(), via_from: late.channel.via_from.clone(), via_group: late.channel.via_group.clone(), via_from_name: late.channel.via_from_name.clone(), via_unproven: late.channel.via_unproven, opened_file: late.channel.opened_file, ..ChannelSteer::default() },
                 members: 0,
                 plain: key.is_none(),
                 others: false,
@@ -370,6 +389,7 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
             };
             run.parts = pill_proto::joined_parts(std::mem::take(&mut run.parts), own);
         }
+        run.folded.join(late.word());
         run.ids.push(late.id);
         if !late.text.trim().is_empty() {
             if !run.text.is_empty() {
@@ -385,7 +405,6 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
             run.by = plain_by(&run.by, &late.by);
         }
         run.others |= !matches!(late.by, Actor::Hub);
-        run.folded.join(&late.by);
         // The newest message's id stands for them; a message among them
         // makes them one, else they are what the last one was.
         if late.channel.via_id.is_some() {
@@ -536,6 +555,30 @@ impl Folded {
     /// agent's, a routine's, a view's, someone outside's.
     pub(super) fn has_other(&self) -> bool {
         self.senders.iter().any(|by| !matches!(by, Actor::Member { .. } | Actor::Hub))
+    }
+}
+
+/// Words of others (`words`) join a message posted `by` a member that only
+/// told a file of his was opened (`opened_file`): his own among them make it
+/// his message, as any other of his; anyone else's leave it the hub's word,
+/// so it never comes to carry his.
+pub(super) fn words_join(opened_file: &mut bool, by: &mut Actor, words: &Folded) {
+    if !*opened_file || !matches!(by, Actor::Member { .. }) {
+        return;
+    }
+    if let Some(member) = words.senders.iter().find(|by| matches!(by, Actor::Member { .. })) {
+        *by = member.clone();
+        *opened_file = false;
+    }
+}
+
+/// Whose a carry-on is once `run` goes into it ([`Runner::carry`]): a
+/// member's where one of his is among what no line brought it, as before,
+/// never for the word that a file of his was opened, which is the hub's.
+pub(super) fn carried_by(message: &mut QueuedMessage, run: &FoldRun) {
+    words_join(&mut message.opened_file, &mut message.by, &run.folded);
+    if matches!(run.by, Actor::Member { .. }) && !run.channel.opened_file && !matches!(message.by, Actor::Member { .. }) && message.via.is_none() {
+        message.by = run.by.clone();
     }
 }
 
@@ -1792,7 +1835,7 @@ impl Runner {
     pub(super) fn folded_in(&self, thread: &ThreadId, message: &QueuedMessage) -> Folded {
         match self.noted(thread, &message.id) {
             Some(noted) if !noted.folded.senders.is_empty() => noted.folded.clone(),
-            _ => Folded::of([&message.by]),
+            _ => Folded::of([message.word()]),
         }
     }
 
@@ -2036,6 +2079,7 @@ impl Runner {
                     steered_put(&mut self.again_steered, thread, &id, Steered { summary, folded: senders });
                 }
                 if let Some(message) = self.again.get_mut(thread) {
+                    words_join(&mut message.opened_file, &mut message.by, &run.folded);
                     if !run.text.is_empty() {
                         message.text = if message.text.is_empty() { run.text } else { format!("{}\n\n{}", message.text, run.text) };
                         // Its parts, if it joins several, no longer tell
@@ -2114,6 +2158,7 @@ impl Runner {
                 from_routine: channel.routine,
                 local_key: channel.local_key,
                 attached: channel.attached,
+                opened_file: channel.opened_file,
             });
             // Queued (its event asks for the thread's turn), or the thread
             // is archived and takes nothing more.
@@ -2250,6 +2295,7 @@ impl Runner {
         // words are that run's alone; anything else's words make them no
         // longer tell it.
         for (n, run) in runs.into_iter().enumerate() {
+            carried_by(message, &run);
             if !run.text.is_empty() {
                 message.text = if message.text.is_empty() { run.text } else { format!("{}\n\n{}", message.text, run.text) };
                 if (n > 0 || !made) && !message.via_parts.is_empty() {
@@ -2264,9 +2310,6 @@ impl Runner {
             merge_tags(&mut message.mentions, &run.mentions);
             keep_routine(message, &run.channel);
             message.attachments.extend(run.channel.attachments);
-            if matches!(run.by, Actor::Member { .. }) && !matches!(message.by, Actor::Member { .. }) && message.via.is_none() {
-                message.by = run.by;
-            }
         }
         if made {
             self.want(thread).await;

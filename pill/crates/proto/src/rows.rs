@@ -5900,7 +5900,19 @@ pub struct QueuedMessage {
     /// send; None from an older record (the app falls back to the sender).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached: Option<bool>,
+    /// The hub's word that a file of a released message has been opened
+    /// (`hub.assistant_attached`), posted as that message's sender's, who
+    /// said nothing by it. Set there alone and kept wherever the message
+    /// goes (steered, put back, carried on), until the member it is posted
+    /// as words it anew, or words of his join it. Left out by an older
+    /// record ([`QueuedMessage::tells_opened_file`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened_file: bool,
 }
+
+/// How the id of the word that a released message's file has been opened
+/// starts, while it waits where it was first queued.
+pub const OPENED_FILE: &str = "opened:";
 
 /// Whether messages joined into one were all written by
 /// `thread.send_attached` ([`QueuedMessage::attached`]): only when each was
@@ -6021,6 +6033,32 @@ pub fn cleaned_parts(parts: Vec<ChannelMessagePart>) -> Vec<ChannelMessagePart> 
 }
 
 impl QueuedMessage {
+    /// Whether it only tells that a released message's file has been opened
+    /// ([`QueuedMessage::opened_file`]): the hub's word, whoever it is
+    /// posted as. One queued by a record from before it was marked is known
+    /// by its id, while nobody has worded it anew.
+    pub fn tells_opened_file(&self) -> bool {
+        self.opened_file || (self.id.starts_with(OPENED_FILE) && self.directed_by.is_none() && !self.local_key)
+    }
+
+    /// As it leaves the queue, marked by itself and no more by its id
+    /// ([`QueuedMessage::tells_opened_file`]): whatever joins it from here,
+    /// `opened_file` alone says what it is.
+    pub fn taken(mut self) -> QueuedMessage {
+        self.opened_file = self.tells_opened_file();
+        self
+    }
+
+    /// Whose word it is to the turn that takes it: its sender's, or the
+    /// hub's where it only tells that the member's file was opened. A
+    /// contact's stays theirs: what is in their file is theirs to answer for.
+    pub fn word(&self) -> &crate::Actor {
+        match &self.by {
+            crate::Actor::Member { .. } if self.tells_opened_file() => &crate::Actor::Hub,
+            by => by,
+        }
+    }
+
     /// The messages it is, apart, oldest first: its parts when it joins
     /// several, else itself as one, its words a preview.
     pub fn channel_parts(&self) -> Vec<ChannelMessagePart> {

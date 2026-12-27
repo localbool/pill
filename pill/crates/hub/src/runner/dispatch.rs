@@ -1848,7 +1848,7 @@ impl Runner {
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();
@@ -3028,7 +3028,7 @@ impl Runner {
             // The one an event is still to tell of, where one is, is known
             // for no one acting ([`Runner::someone_acted`]).
             queued: answers.first().or(Some(&head.id)).cloned(),
-            by: Some(head.by.clone()),
+            by: Some(head.word().clone()),
             ..Default::default()
         });
         hold.at = self.clock.now();
@@ -4637,7 +4637,7 @@ impl Runner {
             }
         } else if self.in_flight.get(thread).is_none_or(|flight| flight.message.id != message.id || (flight.turn.is_some() && flight.turn != row.turn)) {
             let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
-            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone(), requeued: None, held: false, requeues });
+            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone().taken(), requeued: None, held: false, requeues });
         }
         if !message.id.starts_with(AGAIN) {
             self.carry_on_flight.remove(thread);
