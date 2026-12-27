@@ -430,7 +430,7 @@ impl Canvas<'_> {
     /// Keycaps in the middle of a row, `chosen` the one Enter presses. The
     /// arrows go where the window's margins would; what else a key does is
     /// left out only where the window itself has no room for it, the last
-    /// first.
+    /// first, and `Esc`, the way out, after every other.
     pub fn keycaps(&mut self, y: u16, pairs: &[(&str, &str)], chosen: Option<usize>) {
         let long = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, verb)| width(key) + width(verb) + 3).sum::<usize>() + pairs.len().saturating_sub(1) * 3;
         let mut pairs = pairs.to_vec();
@@ -440,7 +440,8 @@ impl Canvas<'_> {
                     pairs.remove(arrows);
                 }
                 None if long(&pairs) > usize::from(self.w()) => {
-                    pairs.pop();
+                    let last = pairs.iter().rposition(|(key, _)| *key != "Esc").unwrap_or(pairs.len() - 1);
+                    pairs.remove(last);
                 }
                 None => break,
             }
