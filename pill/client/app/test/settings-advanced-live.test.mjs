@@ -40,6 +40,16 @@ const ROLES_AS_WAS = "redpill,-roles_ux_v2";
 const rowOf = (name) => `[...document.querySelectorAll('.main .us-row, .main .pjr')].find((r) => (r.querySelector('.us-row-n') ?? r.querySelector('.pjr-n > span'))?.textContent.trim() === ${J(name)})`;
 const select = (name) => `${rowOf(name)}?.querySelector('select')`;
 const choose = (sel, value) => `(() => { const s = ${sel}; s.value = ${J(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()`;
+/**
+ * Whether the row takes a change: General's waits while its last one is out (`LChoice`, K21) and puts a pick made then
+ * back, and the hub's own rows show a change before its answer is back on the page.
+ */
+const free = (name) => `!!${select(name)} && ${rowOf(name)}.getAttribute('aria-busy') !== 'true'`;
+/** Picks `value` as a person does: once the row takes it. */
+async function pick(app, name, value) {
+  await app.until(free(name), 15_000);
+  await app.run(choose(select(name), value));
+}
 const options = (sel) => `[...${sel}.options].map((o) => o.textContent)`;
 const press = (sel) => `(() => { ${sel}.click(); return true; })()`;
 const byId = (id) => `document.getElementById(${J(id)})`;
@@ -50,7 +60,7 @@ async function everyOption(app, name, read, field, map = Number) {
   assert.ok(values.length > 1, name);
   const first = await app.run(`${select(name)}.value`);
   for (const v of [...values.filter((x) => x !== first), first]) {
-    await app.run(choose(select(name), v));
+    await pick(app, name, v);
     await kept(read, (r) => r[field] === map(v), `${name}: ${v}`);
     await app.until(`${select(name)}?.value === ${J(v)}`, 5_000);
   }
@@ -69,7 +79,7 @@ test("General's Advanced: shut, then idle compaction, every option taken and wha
     await app.until(`!!${select("Auto-compact idle threads")}`);
     assert.deepEqual(await app.run(options(select("Auto-compact idle threads"))), ["Off", "Waiting only", "All"]);
     assert.equal(await app.run(`!!${rowOf("Minimum context")}`), false, "off: nothing under it");
-    await app.run(choose(select("Auto-compact idle threads"), "waiting"));
+    await pick(app, "Auto-compact idle threads", "waiting");
     // The mode alone: the other two go on following the hub's own defaults.
     const only = await kept(ws, (c) => c.mode === "waiting", "waiting");
     assert.ok(only.lead_ms == null && only.min_tokens == null, J(only));
@@ -80,7 +90,7 @@ test("General's Advanced: shut, then idle compaction, every option taken and wha
     await everyOption(app, "Time before cache expires", ws, "lead_ms");
     await everyOption(app, "Minimum context", ws, "min_tokens");
     // Off keeps them for the next time it is on.
-    await app.run(choose(select("Auto-compact idle threads"), "off"));
+    await pick(app, "Auto-compact idle threads", "off");
     await kept(ws, (c) => c.mode === "off" && c.lead_ms === 60_000 && c.min_tokens === 80_000, "off keeps the rest");
     await app.until(`!${rowOf("Minimum context")}`);
     await everyOption(app, "Auto-compact idle threads", ws, "mode", same);
@@ -88,7 +98,7 @@ test("General's Advanced: shut, then idle compaction, every option taken and wha
     cmd(app.hub, "workspace.set_idle_compact", { mode: "idle", lead_ms: 90_000, min_tokens: 12_345 });
     await app.until(`${select("Time before cache expires")}?.value === '90000' && ${select("Minimum context")}?.value === '12345'`, 15_000);
     assert.ok((await app.run(options(select("Time before cache expires")))).includes("1 min 30 s"));
-    await app.run(choose(select("Auto-compact idle threads"), "waiting"));
+    await pick(app, "Auto-compact idle threads", "waiting");
     await kept(ws, (c) => c.mode === "waiting" && c.lead_ms === 90_000 && c.min_tokens === 12_345, "a custom value kept");
   } finally {
     await app.close();

@@ -21,7 +21,7 @@ import type { JSX } from "@solidjs/web";
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/solid/alert-dialog";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
 import { refocus } from "../settings/Overlay";
-import { raisesKeyboard } from "../shell/focusBack";
+import { focusLost, focusNow, holdUndo, raisesKeyboard } from "../shell/focusBack";
 import { Ic } from "../ui";
 import { Btn } from "./Button";
 import { fieldId } from "./Field";
@@ -60,24 +60,34 @@ function openerNow(): HTMLElement | null {
 /**
  * The focus handed to `to` as a closed sheet's page lets it (its page is inert until then), and held there for a few
  * frames against anything else that moves it: the dialog reads its `finalFocus="none"` and moves none, so this is a
- * guard, not a fight. A press or a key meanwhile is the person's. The first hand-off brings `to` into view, nearest
- * edge only: a control under a long list (the phone's "Attach a plugin") is never focused off-screen. `again` names it
- * anew where it is drawn anew meanwhile (what the sheet changed answers as it closes).
+ * guard, not a fight. A press or a key meanwhile is the person's, but for a key pressed while nothing has the focus yet
+ * (⌘ on its way to ⌘Z): that one moves on only what it moved the focus to. The first hand-off brings `to` into view,
+ * nearest edge only: a control under a long list (the phone's "Attach a plugin") is never focused off-screen. `again`
+ * names it anew where it is drawn anew meanwhile (what the sheet changed answers as it closes).
+ *
+ * Tried first as soon as what closed the sheet has run, before any key can come (`focusNow`), as `refocus` does
+ * (settings/Overlay.tsx).
  */
 function handTo(to: HTMLElement, again?: () => HTMLElement | null, frames = 90): void {
   let theirs = false;
-  const mine = () => (theirs = true);
+  let keyed = false;
+  let shown = false;
+  const mine = (e: Event) => {
+    if (e.type === "keydown" && !shown && focusLost()) keyed = true;
+    else theirs = true;
+  };
   const opts = { capture: true } as const;
   window.addEventListener("pointerdown", mine, opts);
   window.addEventListener("keydown", mine, opts);
+  const letGo = holdUndo(() => to);
   const done = () => {
+    letGo();
     window.removeEventListener("pointerdown", mine, opts);
     window.removeEventListener("keydown", mine, opts);
   };
   let held = 0;
-  let shown = false;
   const step = (left: number) => {
-    if (theirs) return done();
+    if (theirs || (keyed && !shown && !focusLost() && document.activeElement !== to)) return done();
     if (!to.isConnected) {
       const now = again?.();
       if (!now?.isConnected) return done();
@@ -96,7 +106,10 @@ function handTo(to: HTMLElement, again?: () => HTMLElement | null, frames = 90):
     if (held >= 8 || left === 0) return done();
     requestAnimationFrame(() => step(left - 1));
   };
-  requestAnimationFrame(() => step(frames));
+  queueMicrotask(() => {
+    if (!theirs && focusNow(to)) to.focus({ preventScroll: true });
+    requestAnimationFrame(() => step(frames));
+  });
 }
 
 /**
@@ -136,7 +149,9 @@ function useOpener(open: () => boolean, instead?: () => HTMLElement | null): voi
     const named = instead ? untrack(instead) : null;
     const to = opener;
     opener = null;
+    const letGo = named || !quiet ? holdUndo(() => named ?? to) : () => {};
     requestAnimationFrame(() => {
+      letGo();
       if (addressMoved(at)) return;
       if (named?.isConnected) handTo(named);
       else if (!quiet) refocus(to);

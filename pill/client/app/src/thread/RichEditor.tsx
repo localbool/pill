@@ -1065,6 +1065,22 @@ export function RichEditor(props: {
     }
     return first;
   };
+  /**
+   * A chip's × pressed, with the focus elsewhere: the × leaves it there (`TokenInputTokenRemove`), so the ⌘Z that brings
+   * the chip back would go to something else. The words take it, the caret where it last stood; left alone on a finger's
+   * screen, where that would raise the software keyboard (the composer offers an Undo there, `onPasteRemoved`).
+   */
+  const removedByPress = (before: Value, chip: Token) => {
+    if (props.touchOnly || ctl.editor.selection()) return;
+    let at = 0;
+    for (const seg of before) {
+      if (isChip(seg) && seg.id === chip.id) break;
+      at += isChip(seg) ? 1 : seg.length;
+    }
+    if (lastSel) lastSel = { start: lastSel.start > at ? lastSel.start - 1 : lastSel.start, end: lastSel.end > at ? lastSel.end - 1 : lastSel.end };
+    // Once the editor has taken the chip out: before any key can come.
+    queueMicrotask(() => !disposed && el?.isConnected && !el.contains(document.activeElement) && api.focus(true));
+  };
   /** The words and chips as they are, for an undo (each chip fresh: the editor gives it an id of its own). */
   const snapshot = (): Value => value().map((seg) => (isChip(seg) ? ((({ id: _id, ...rest }) => rest)(seg) as Chip) : seg));
   /** An undo back to `before`, while the words are still as the change left them (`after`: said by a change still on
@@ -1527,6 +1543,7 @@ export function RichEditor(props: {
           }
           loaded = null;
           props.onChange(words);
+          if (details.reason === "remove-press" && gone[0]) removedByPress(before, gone[0]);
           // A paste's chip taken off by a finger (its ×, or Backspace): no Cmd+Z there, so the composer offers an undo.
           if (props.touchOnly && !apiEditing && details.reason !== "undo" && details.reason !== "redo" && gone.some((g) => g.type === "paste"))
             props.onPasteRemoved?.(undoTo(before.map((seg) => (isChip(seg) ? ((({ id: _id, ...rest }) => rest)(seg) as Chip) : seg)), words));

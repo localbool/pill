@@ -22,8 +22,9 @@ import "../design/composer-superpowers.css";
  * the words in place of the chip. `onRemove`: the chip out of the words. `onClose`: let go (Cancel, Escape, the scrim, a
  * pull down), with the words as edited when they differ from the paste's (the caller offers them back), else null.
  * `text`: words to open on instead of the paste's own (edits given back). `touch`: a finger only, so opening it never
- * raises the keyboard over the words (the focus goes to Close). `readOnly`: its words to read, select and copy, in no
- * field at all (a tap never raises the keyboard), and nothing to do with them but Copy and Close.
+ * raises the keyboard over the words (the focus goes to Close). `returnTo`: the words, where they take the focus back as
+ * it closes (the chip that opened it may be gone by then). `readOnly`: its words to read, select and copy, in no field at
+ * all (a tap never raises the keyboard), and nothing to do with them but Copy and Close.
  */
 export function PasteModal(props: {
   paste: PasteWords | null;
@@ -34,6 +35,7 @@ export function PasteModal(props: {
   onExpand?: (text: string) => void;
   onRemove?: () => void;
   onClose: (unsaved: string | null) => void;
+  returnTo?: () => HTMLElement | null;
 }): JSX.Element {
   const [edited, setEditedSig] = createSignal("", { ownedWrite: true });
   // Kept in a plain variable too: a key that saves can come in the same task as the last one typed.
@@ -81,6 +83,7 @@ export function PasteModal(props: {
       class="pm-sheet"
       wide
       initialFocus={props.touch ? undefined : ".pm-t"}
+      returnTo={() => props.returnTo?.() ?? null}
     >
       <Show when={props.paste && props.readOnly}>
         <div class="pm-comp pm-ro u-on-float">

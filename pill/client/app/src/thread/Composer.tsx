@@ -94,7 +94,7 @@ import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/WhatsNew";
 import { holdReload } from "../shell/unsaved";
-import { openedByKey } from "../shell/focusBack";
+import { focusLost, openedByKey, raisesKeyboard } from "../shell/focusBack";
 import { isApplePlatform } from "../shell/newShortcut";
 import { openSystem } from "../settings/Settings";
 import { useAuthOf } from "../settings/Auth";
@@ -135,7 +135,7 @@ import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } fr
 import { looksSecret } from "../asks/secretGuard";
 import { openAsk } from "../asks/openAsk";
 import { Kbd } from "../kit/Button";
-import { toast } from "../kit/Toast";
+import { TOAST_HOST, toast } from "../kit/Toast";
 import { IDLE, browsing, draftAfterMove, historyBlocked, historyKey, historyMoved, mayEnter, movesCaret, prependOlder } from "./composerHistory";
 import type { HistoryState, Step } from "./composerHistory";
 import { onSlashRegistryChange, scoreSlash, slashCommands } from "./slash/registry";
@@ -1767,9 +1767,14 @@ export function Composer(props: {
   });
   /** A snippet put in from its modal: at the caret, the modal shut. */
   const insertSnippet = (sn: Snippet) => {
+    // Read while the modal has the focus: given back as it closes, the browser puts the caret where it likes. None (a
+    // draft put in meanwhile): the end.
+    const at = field?.caret() ?? null;
     setSnippetsOpen(null);
-    // Once the modal let the focus go back to the words: the caret is where it stood.
-    requestAnimationFrame(() => field?.insertBlock(sn.body));
+    requestAnimationFrame(() => {
+      field?.focus(!!at, at);
+      field?.insertBlock(sn.body);
+    });
   };
   // Smart Paste: a long paste is a chip in the words where it was pasted, its words kept with the draft
   // (`smartPaste.ts`); while a queued message is edited, by this page alone, as the edit itself. The draft's pastes are
@@ -1810,10 +1815,27 @@ export function Composer(props: {
     if (!at || unsaved === null) return;
     toast({ text: "Edits discarded", subtitle: pasteMetrics(unsaved), actions: [{ label: "Undo", run: () => openPaste(at.id, at.tokenId, unsaved) }], undoShortcut: true });
   };
+  /** The words, where they take the focus back as the paste's editor closes; null where that would raise the keyboard. */
+  const pasteBack = () => ((!touchOnly() || pasteByKey) && field?.element()) || null;
   const closePaste = () => {
     pasteOpenNow = false;
     setPasteOpen(null);
-    if (!touchOnly() || pasteByKey) requestAnimationFrame(() => field?.focus(true));
+    // As soon as the sheet has let the page go, the caret with it: before any key can come. The sheet hands it the focus
+    // too (`returnTo`), and goes on trying where the page was not let go yet. A frame on where a finger closed what a key
+    // opened: a focus given within its press is what raises the software keyboard.
+    const back = pasteBack();
+    if (!back) return;
+    if (raisesKeyboard(back)) requestAnimationFrame(() => field?.focus(true));
+    else queueMicrotask(() => field?.focus(true));
+  };
+  /**
+   * A paste's change taken back from its toast. The button pressed goes with the toast, so the words take the focus in
+   * its place: never from anything else that has it, nor where that would raise the software keyboard.
+   */
+  const undoPaste = (undo: () => boolean) => () => {
+    if (undo()) sync();
+    else toast("Edited since, undo unavailable");
+    if ((!touchOnly() || openedByKey()) && (focusLost() || document.activeElement?.closest(TOAST_HOST))) field?.focus(true);
   };
   /** The words as the field holds them now, kept as the draft (a chip changed in place: replaced, taken out, put back). */
   const sync = () => {
@@ -1864,7 +1886,7 @@ export function Composer(props: {
       closePaste();
       const undo = field.replacePasteChip(at.id, words, at.tokenId);
       sync();
-      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true });
+      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true });
     },
     remove: () => removeOpenPaste(),
   };
@@ -1876,7 +1898,7 @@ export function Composer(props: {
     closePaste();
     const undo = field.removePasteChip(at.id, at.tokenId);
     sync();
-    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true });
+    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true });
   }
   // Stepping through the member's past messages (Up and Down, `composerHistory.ts`): read as keys come, never drawn.
   // While a past message is shown, the draft is the one stashed as the history was entered, not what the field holds.
@@ -3419,7 +3441,7 @@ export function Composer(props: {
             onRefDrop={takesRef}
             onTextPaste={takePaste}
             onOpenPaste={openPaste}
-            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true })}
+            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: undoPaste(undo) }], undoShortcut: true })}
             touchOnly={touchOnly()}
             enterkeyhint={touchOnly() ? "enter" : undefined}
             onKeyDown={(e) => {
@@ -3791,6 +3813,7 @@ export function Composer(props: {
         onExpand={pasteActions.expand}
         onRemove={pasteActions.remove}
         onClose={dismissPaste}
+        returnTo={pasteBack}
       />
       <VaultPicker
         open={vaultOpen()}
