@@ -73,6 +73,7 @@ pub mod templates;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use pill_proto::ask::{AnswerValue, Ask, AskState, ChoiceOption, PartSpec};
 use pill_proto::cards::{
@@ -678,10 +679,15 @@ impl WayIn {
     /// The hub's cards, where it has any: opened already, or kept by a hub
     /// before this one. Never makes a store for a hub that has none.
     pub(crate) fn cards_kept(&self) -> Option<Arc<Cards>> {
-        if self.cards.get().is_none() && !self.data.join("cards").join("cards.db").is_file() {
+        if !self.has_cards() {
             return None;
         }
         self.cards().map_err(|why| eprintln!("pill-hub: cards: not opened: {why}")).ok()
+    }
+
+    /// Whether the hub has any cards: opened already, or kept on disk.
+    fn has_cards(&self) -> bool {
+        self.cards.get().is_some() || self.data.join("cards").join("cards.db").is_file()
     }
 
     /// The base of a public card's link, `{origin}/c/{hub_id}`: only while
@@ -2003,13 +2009,48 @@ pub(crate) fn burn_links(way: &WayIn, ask: &AskId) {
     }
 }
 
+/// How long the hub waits before each new try at a link it could not take
+/// down ([`keep_in_app`]). After the last, the hub's next start tries again
+/// ([`listen`]).
+const TAKE_DOWN_AGAIN: [Duration; 5] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)];
+
+/// Carries `ask`'s answer out on its card's link ([`kept_in_app`]). One that
+/// fails is tried again on its own, the caller never held up: left, the link
+/// would stay public against the member's word till the hub's next start.
 async fn keep_in_app(way: &WayIn, ask: &AskId) {
+    if !try_keep_in_app(way, ask).await {
+        keep_in_app_later(way, ask.clone());
+    }
+}
+
+/// The later tries of [`keep_in_app`], in a task of their own.
+fn keep_in_app_later(way: &WayIn, ask: AskId) {
+    let Some(me) = way.me.get().cloned() else { return };
+    tokio::spawn(async move {
+        for wait in TAKE_DOWN_AGAIN {
+            tokio::time::sleep(wait).await;
+            // Each try reads the answer anew: a yes given since stands.
+            let Some(way) = me.upgrade() else { return };
+            if try_keep_in_app(&way, &ask).await {
+                return;
+            }
+        }
+        eprintln!("pill-hub: cards: the link {ask} keeps in Pill is not tried again till the hub's next start");
+    });
+}
+
+/// One try of [`keep_in_app`]: false when it failed, and is to be made again.
+async fn try_keep_in_app(way: &WayIn, ask: &AskId) -> bool {
     match kept_in_app(way, ask).await {
         // Its native app cards say it is no longer shared.
         Ok(Some(card)) => channel::push_live(way, &card.id),
         Ok(None) => {}
-        Err(why) => eprintln!("pill-hub: cards: the link {ask} keeps in Pill was not taken down: {why}"),
+        Err(why) => {
+            eprintln!("pill-hub: cards: the link {ask} keeps in Pill was not taken down: {why}");
+            return false;
+        }
     }
+    true
 }
 
 /// How long a *Decline* on an ask about a card may still be taken back and
@@ -2101,7 +2142,11 @@ async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
 /// back. An *Always* that is his answer no more takes the blanket approval
 /// it turned on with it ([`always_back`]).
 async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<Option<Card>, String> {
-    let Some(cards) = way.cards_kept() else { return Ok(None) };
+    if !way.has_cards() {
+        return Ok(None);
+    }
+    // Not opened is a failure, tried again: never "no card".
+    let cards = way.cards()?;
     let key = ask.clone();
     let Some(id) = cards.blocking(move |store| store.asks_about(&key)).await?? else { return Ok(None) };
     // Held from the read to the write, as every change of the card is.

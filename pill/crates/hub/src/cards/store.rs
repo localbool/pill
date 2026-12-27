@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::cards::{Card, CardStatus, CardVisibility};
 use pill_proto::{AskId, CardId, Millis, ProjectId, ThreadId};
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{Clock, SystemClock};
@@ -372,6 +372,15 @@ fn up_to_date(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(made.all(|name| has.iter().any(|one| one == name)) && approval_columns_missing(conn)?.is_empty())
 }
 
+/// A write of the store, taken as one from its start, so it waits its turn
+/// ([`OPEN_WAIT`]). One that reads first and then writes (a deferred
+/// transaction) is refused at once, "database is locked", where another
+/// connection holds the write or has written since: SQLite never waits while
+/// a read is held.
+fn writing(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
 /// The columns an older `card_approval` was made without.
 fn approval_columns_missing(conn: &Connection) -> rusqlite::Result<Vec<&'static str>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('card_approval')")?;
@@ -435,9 +444,7 @@ impl Store {
         // All of it in one write, waited for once. With each table and index
         // made in a write of its own, several opening one store on a slow
         // disk waited on each other's for longer than the 5 s they had.
-        // Taken as a write from the start: a read turned into one can be
-        // refused at once when another writes, whatever the timeout.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = writing(conn)?;
         tx.execute_batch(MADE)?;
         // Approvals kept before the member could set a password with one, or
         // before they named the card they asked about.
@@ -475,7 +482,7 @@ impl Store {
     /// [`CARD_SENDS_MOST`] of each card alone.
     pub fn record_send(&self, send: &CardSend) -> Result<(), String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
+        let tx = writing(&mut conn).map_err(sql)?;
         tx.execute(
             "INSERT INTO card_send (card, channel, kind, address, provider_id, version, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (card, channel, provider_id) DO UPDATE SET version = excluded.version, at = excluded.at",
@@ -542,7 +549,7 @@ impl Store {
     /// [`Store::put_checked`], on the member's `word`.
     pub fn put_over(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<Card, PutError> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = writing(&mut conn)?;
         let before: Option<String> = tx.query_row("SELECT body FROM card WHERE id = ?1", [card.id.as_str()], |row| row.get(0)).optional()?;
         let before = before.and_then(Self::card_of);
         let released: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM card_released WHERE card = ?1)", [card.id.as_str()], |row| row.get(0))?;
@@ -675,7 +682,7 @@ impl Store {
     /// with every approval about it spent.
     pub fn say_kept(&self, card: &CardId, at: Millis) -> Result<(), String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
+        let tx = writing(&mut conn).map_err(sql)?;
         keep_in(&tx, card, at).map_err(sql)?;
         tx.commit().map_err(sql)
     }
@@ -1336,6 +1343,27 @@ mod tests {
         assert!(took >= Duration::from_millis(150) && took < Duration::from_secs(30), "{took:?}");
         writer.execute_batch("ROLLBACK").unwrap();
         write_ahead(&conn, Instant::now() + OPEN_WAIT).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A card read and then written while another connection writes waits
+    /// for that write, never refused at once: a link taken back comes down.
+    #[test]
+    fn a_change_waits_for_another_connections_write() {
+        let dir = dir("waits-its-turn");
+        let store = Store::open(&dir).unwrap();
+        let out = card(1, None, 5);
+        store.put(&out, Some(&[])).unwrap();
+        let other = Connection::open(dir.join("cards.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO card_released (card, at) VALUES ('crd_other', 1);").unwrap();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let down = Card { visibility: CardVisibility::InAppOnly, version: 2, ..out.clone() };
+        store.put_over(&down, Some(1), None, Word::default()).unwrap();
+        done.join().unwrap();
+        assert_eq!(store.get(&out.id).unwrap().unwrap().visibility, CardVisibility::InAppOnly);
         let _ = std::fs::remove_dir_all(dir);
     }
 

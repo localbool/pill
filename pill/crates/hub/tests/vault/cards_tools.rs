@@ -378,6 +378,29 @@ async fn keep_in_app_only_takes_a_live_link_down_from_the_answer_itself() {
     assert!(is_public(&s, &other));
 }
 
+/// A link the hub could not take down as the answer came is tried again on
+/// its own: it never stays public till the hub's next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_not_taken_down_at_first_is_taken_down_again() {
+    let s = start("cards-keep-in-app-again").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    blanket(&s, &atlas).await;
+    let made = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22" }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    let ask = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+    let cards = rusqlite::Connection::open(s.hub.config.data.join("cards").join("cards.db")).unwrap();
+    cards.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // Every write of a card is refused, as a disk that fails would.
+    cards.execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON card BEGIN SELECT RAISE(ABORT, 'refused by the test'); END").unwrap();
+    answer(&s, &ask, "in_app_only").await;
+    heard().await;
+    assert!(is_public(&s, &card), "the first try failed");
+    cards.execute_batch("DROP TRIGGER refused").unwrap();
+    wait("the link, down at a later try", SOON, || (!is_public(&s, &card)).then_some(()));
+    assert!(spent(&s, &ask).await);
+}
+
 /// P2-1: what else was asked about a card goes with the answer that kept it
 /// in Pill: a yes not used yet opens nothing any more, and an ask that waits
 /// is withdrawn, its thread told when the answer was another's.
