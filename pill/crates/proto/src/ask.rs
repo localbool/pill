@@ -984,6 +984,11 @@ pub enum PartSpec {
         /// The site or job it is used on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// What kind of item it is, for how the part is shown: the hub's
+        /// alone, stamped as the part is raised. None from an older hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(skip)]
+        secret_kind: Option<crate::vault::SecretKind>,
     },
 }
 
@@ -5544,6 +5549,32 @@ mod tests {
             assert_eq!(refused.len(), 1, "{bad}");
         }
         assert!(lease(Some(Value::Null)).is_err(), "null is no length");
+    }
+
+    /// A `vault_unlock` part's `secret_kind` is the hub's stamp: a part from
+    /// before it reads and writes as it did, every kind comes back as it
+    /// went, and no schema tells an agent of it. Nor is it among what the
+    /// record refuses of anyone but the hub (`names_hub_only`): the record
+    /// is told the asker's actor, once the hub has stamped the part.
+    #[test]
+    fn an_unlocks_kind_is_on_the_wire_only_where_stamped_and_in_no_schema() {
+        let old = serde_json::json!({ "kind": "vault_unlock", "secret": "GH_LOGIN", "action": "secret_env", "reason": "Sign in" });
+        let kind_of = |spec: &PartSpec| if let PartSpec::VaultUnlock { secret_kind, .. } = spec { *secret_kind } else { panic!("an unlock") };
+        let read: PartSpec = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((kind_of(&read), serde_json::to_value(&read).unwrap()), (None, old.clone()));
+        for kind in crate::vault::SecretKind::ALL {
+            let mut said = old.clone();
+            said["secret_kind"] = kind.as_str().into();
+            let read: PartSpec = serde_json::from_value(said.clone()).unwrap();
+            assert_eq!((kind_of(&read), read.names_hub_only(), serde_json::to_value(&read).unwrap()), (Some(kind), None, said.clone()));
+            // On a part too, flat as it is sent and in `spec` as a row has it.
+            for part in [said.clone(), serde_json::json!({ "spec": said })] {
+                assert_eq!(kind_of(&serde_json::from_value::<NewPart>(part).unwrap().spec), Some(kind));
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(PartSpec)).unwrap();
+        let unlock = schema["oneOf"].as_array().unwrap().iter().find(|kind| kind["properties"]["kind"]["const"] == "vault_unlock").expect("an unlock's schema");
+        assert!(unlock["properties"]["target"].is_object() && unlock["properties"]["secret_kind"].is_null(), "{unlock}");
     }
 
     /// NI-P3 residual: an outward draft's one-line subject takes a

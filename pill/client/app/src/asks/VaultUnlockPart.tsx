@@ -29,7 +29,7 @@ import { expectRev } from "./expect";
 import { release } from "./held";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
 import type { Fact } from "./preflightApproval";
-import { UNLOCK_KIND, readVaultUnlock, unlockDone, unlockHeading } from "./vaultUnlock";
+import { readVaultUnlock, unlockDone, unlockHeading } from "./vaultUnlock";
 import "../design/ni-p3-asks.css";
 
 let drawn = 0;
@@ -152,7 +152,7 @@ export function VaultUnlockPart(props: VaultUnlockPartProps): JSX.Element {
     <section class={{ nip: true, "nip-sl": true, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }} data-part={str(props.part.id)} data-kind="vault_unlock" data-state={answered() ? done().state : "open"} aria-label={unlockHeading({ secret: x().secret, label: label() })}>
       <div class="nip-who">
         {/* The item says what it is itself, its kind and the name it is asked for by with it: its use is the first of the facts. */}
-        <AskItem name={x().secret} kind={UNLOCK_KIND[x().action] ?? "generic"} label={x().label} />
+        <AskItem name={x().secret} kind={x().secretKind} label={x().label} />
       </div>
       <Facts facts={facts()} />
       <Show

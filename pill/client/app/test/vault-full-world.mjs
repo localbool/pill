@@ -92,8 +92,8 @@ const login = (title) => title.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
 /** `many` more made-up logins, for how it holds at hundreds. */
 const crowd = (many) => Array.from({ length: many }, (_, i) => [`Client ${String(i + 1).padStart(3, "0")} portal`, `account${i + 1}@example.com`, `https://client${i + 1}.example`]);
 
-/** The app on a demo hub with a full vault to come. `sync`: password manager sync on, as `vault_sync_ui`; `lock`: a Vault password offered. */
-export async function fullVaultApp({ sync = true, lock = false, many = 0, signal, ...opts } = {}) {
+/** The app on a demo hub with a full vault to come. `sync`: password manager sync on, as `vault_sync_ui`; `lock`: a Vault password offered; `anywhere`: a login goes to any page, app or job (`vault_login_anywhere`). */
+export async function fullVaultApp({ sync = true, lock = false, anywhere = false, many = 0, signal, ...opts } = {}) {
   const had = { PILL_DEMO_HUB_ENV: process.env.PILL_DEMO_HUB_ENV, PILL_STAND_IN_LOGINS: process.env.PILL_STAND_IN_LOGINS, PATH: process.env.PATH };
   const dir = mkdtempSync(join(tmpdir(), "vault-full-"));
   const file = join(dir, "logins.json");
@@ -110,7 +110,7 @@ export async function fullVaultApp({ sync = true, lock = false, many = 0, signal
   writeFileSync(join(dir, "bw"), `#!${process.execPath}\nconst a = process.argv.slice(2).join(" ");\nprocess.stdout.write(a.startsWith("unlock") ? "a-session" : a.startsWith("list items") ? ${J(J(items))} : a.startsWith("list") ? "[]" : a.startsWith("--version") ? "2026.11.0" : "ok");\n`);
   chmodSync(join(dir, "bw"), 0o755);
   process.env.PATH = `${dir}${delimiter}${process.env.PATH}`;
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: [sync ? "vault_sync_ui" : "-vault_sync_ui", lock ? "vault_password" : "-vault_password"].join() });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: [sync ? "vault_sync_ui" : "-vault_sync_ui", lock ? "vault_password" : "-vault_password", anywhere ? "vault_login_anywhere" : "-vault_login_anywhere"].join() });
   process.env.PILL_STAND_IN_LOGINS = file;
   try {
     return await openApp({ width: 1440, height: 900, realistic: true, quiet: true, webgl: true, ...opts, signal });
@@ -125,7 +125,7 @@ const say = (out, what) => {
 };
 
 /** Fills the vault, sets who may use what, and raises the asks: each ask's id by what it shows. */
-export async function fill(app, { sync = true } = {}) {
+export async function fill(app, { sync = true, anywhere = false } = {}) {
   const { hub } = app;
   const save = (name, kind, label, value) => say(cmd(hub, "secret.save", { name, kind, ...(label ? { label } : {}), value: typeof value === "string" ? value : J(value) }), name);
   for (const [name, kind, label] of KEYS) save(name, kind, label, fake(name.toLowerCase()));
@@ -184,10 +184,16 @@ export async function fill(app, { sync = true } = {}) {
 
   asks.spend = raise("Renew the hosting", "The hosting plan renews on the first unless it is paid before then.", [{ id: "s", kind: "spend", vendor: "Example Hosting", item: "Hosting, 12 months", amount: 14_900, currency: "USD", how_often: "once", card: "TRAVEL_CARD" }], thread("Pay the monthly bills"));
 
-  /** Sets a Vault password, and raises an ask to unlock one item with it. */
+  /** Sets a Vault password, and raises the asks to unlock one item with it: a login to sign in, a key for a job, and (`anywhere`) a login for one. */
   const lock = (password) => {
     say(cmd(hub, "vault.password_enable", { password }), "the Vault password");
     asks.unlock = raise("Download the supplier invoices", context, [{ id: "u", kind: "vault_unlock", secret: "SUPPLIER_PORTAL", action: "login_fill", reason: "Sign in to download the December invoices", target: "portal.supplier.example" }]);
+    const job = (title, context, secret, reason, target) => {
+      const by = thread(title);
+      return { ask: raise(title, context, [{ id: "u", kind: "vault_unlock", secret, action: "secret_env", reason, target }], by), thread: by };
+    };
+    asks.unlockKey = job("Redraw the delivery map", "Two addresses moved this week, and the map on the store page still shows the old ones. Redrawing it takes one job.", "MAPBOX_TOKEN", "The nightly job redraws the delivery map with it", "delivery-map");
+    if (anywhere) asks.unlockLogin = job("Fetch the supplier invoices", "December invoices are posted on the supplier portal and the first is due on Friday. One job signs in and saves them all.", "SUPPLIER_PORTAL", "The invoice job signs in with it", "fetch-invoices");
   };
   return { project, thread: payouts, plain: thread("Quarterly summary"), asks, raise, lock };
 }

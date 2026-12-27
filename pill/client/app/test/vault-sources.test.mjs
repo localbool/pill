@@ -104,6 +104,11 @@ test("what agents keep is drawn, asked for and changed only on a hub that says s
   for (const send of ["restoreSecretVersion", "setSecretOwner"]) assert.match(author, new RegExp(`${send}\\(\\{ send: vaultSend \\}`), send);
 });
 
+test("a login kept to no sites is said to go anywhere only on a hub that lets it", () => {
+  assert.match(code("settings/vaultParts.tsx"), /export const loginAnywhereOn = \(\): boolean => hasFeature\("vault_login_anywhere"\);/);
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" domains placeholder=\{loginAnywhereOn\(\) \? "Anywhere" : "Any of its websites"\}/);
+});
+
 test("the design system's rules: pill radii, flat tone steps, no border, no rest shadow, no orange, no dot, no mid-dot", () => {
   const css = src("design/vault.css");
   const bare = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "");

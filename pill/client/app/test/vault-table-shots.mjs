@@ -6,7 +6,7 @@
 // end, the panel's names, values and presses, the finder's marks and words). An ask is answered from the finder and the
 // hub asked what it holds. `--many`: how long a letter typed takes to show at hundreds.
 //
-//   CHROME=… node test/vault-table-shots.mjs --out /tmp/vault [--frames desk,tablet,land,phone] [--modes ink,paper] [--shots list,item] [--no-sync] [--lock] [--rtl] [--many 450] [--tag nosync_]
+//   CHROME=… node test/vault-table-shots.mjs --out /tmp/vault [--frames desk,tablet,land,phone] [--modes ink,paper] [--shots list,item] [--no-sync] [--lock] [--anywhere] [--rtl] [--many 450] [--tag nosync_]
 //   (needs target/release/pill-hub, stand_in_node and a vite build)
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -21,6 +21,8 @@ const MODES = flag("modes", "ink,paper").split(",");
 const ONLY = flag("shots", "").split(",").filter(Boolean);
 const SYNC = !argv.includes("--no-sync");
 const LOCK = argv.includes("--lock");
+/** The hub lets a login go anywhere (`vault_login_anywhere`), a job's variable too. */
+const ANYWHERE = argv.includes("--anywhere");
 /** Right to left: the page's own direction, as the app reads it; the same lines are measured from the other side. */
 const RTL = argv.includes("--rtl");
 const TAG = flag("tag", "");
@@ -139,10 +141,10 @@ const MEASURE = `(() => {
 for (const finger of [false, true]) {
   const frames = FRAMES.filter((f) => f.finger === finger);
   if (!frames.length) continue;
-  const app = await fullVaultApp({ sync: SYNC, lock: LOCK, many: MANY, width: frames[0].width, height: frames[0].height, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await fullVaultApp({ sync: SYNC, lock: LOCK, anywhere: ANYWHERE, many: MANY, width: frames[0].width, height: frames[0].height, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
     await app.listen?.();
-    const world = await fill(app, { sync: SYNC });
+    const world = await fill(app, { sync: SYNC, anywhere: ANYWHERE });
     if (LOCK) world.lock(PASSWORD);
     let first = true;
     for (const f of frames) for (const mode of MODES) {
@@ -244,6 +246,23 @@ for (const finger of [false, true]) {
       if (LOCK) {
         // Shut, an ask still offers names; Settings is the gate till the password is typed, on this screen alone.
         await take("ask-shut", async () => (await ask(world.asks.find), await toFinder()));
+        // A job's variable, shut: a key or a login's password, each by its own mark and word, in Inbox and on its thread.
+        const drawn = async (within, icon, facts) => {
+          const said = await app.run(`(() => { const p = document.querySelector(${J(`${within} [data-kind=vault_unlock]`)}); return { icon: p.querySelector(".vt-mk use")?.getAttribute("href") ?? null, facts: [...p.querySelectorAll(".vi-s > *")].map((e) => e.textContent), text: p.innerText, field: !!p.querySelector("[data-vault=unlock] input") }; })()`);
+          if (!said.icon?.endsWith(`#${icon}`) || J(said.facts) !== J(facts) || !said.text.includes("Give to a job") || !said.field) throw new Error("the unlock is drawn as " + J(said));
+        };
+        await take("unlock-key", async () => (await ask(world.asks.unlockKey.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-code", ["MAPBOX_TOKEN"])));
+        if (ANYWHERE) {
+          const LOGIN = ["i-key", ["Password", "SUPPLIER_PORTAL"]];
+          await take("unlock-login", async () => (await ask(world.asks.unlockLogin.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", ...LOGIN)));
+          await take("unlock-login-card", async () => {
+            await goTo({ project: world.project, screen: { kind: "thread", id: world.asks.unlockLogin.thread } });
+            await app.until("!!document.querySelector('.nip-inl[data-kind=vault_unlock]')", 20_000);
+            await sleep(400);
+            await app.run(`(document.querySelector('.nip-inl[data-kind=vault_unlock]').scrollIntoView({ block: "center" }), true)`);
+            await drawn("", ...LOGIN);
+          });
+        }
         await take("gate", () => vault());
         const unlock = async () => {
           await vault();
@@ -288,6 +307,14 @@ for (const finger of [false, true]) {
       // A card's grants, each with its limit: the Assistant's, then the projects'.
       await take("access", async () => (await vault(), await vault("SOFTWARE_CARD"), await app.until("document.querySelectorAll('[data-vault=access] .vt-cap-in').length >= 2", 10_000), await app.run(`(document.querySelector('[data-vault=access]').scrollIntoView({ block: "center" }), true)`), await sleep(400)));
       await take("login", async () => (await vault(), await vault(item), await sleep(400)));
+      // Kept to no sites: what its field says depends on whether the hub lets it go anywhere.
+      await take("fill-on", async () => {
+        await vault();
+        await vault("SUPPLIER_PORTAL");
+        await sleep(400);
+        const said = await app.run(`(() => { const e = document.querySelector("#vt-ad-in"); e.closest(".vt-tf").scrollIntoView({ block: "center" }); return e.placeholder; })()`);
+        if (said !== (ANYWHERE ? "Anywhere" : "Any of its websites")) throw new Error("Fill only on says " + J(said));
+      });
       await take("key", async () => (await vault(), await vault("STRIPE_LIVE_KEY"), await sleep(400)));
       await take("search", async () => (await vault(), await type(FIELD, "stripe")));
       await type(FIELD, "").catch(() => null);

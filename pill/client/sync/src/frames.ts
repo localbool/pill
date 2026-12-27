@@ -8,6 +8,7 @@
 
 import { DICTATION_CHUNKED_AUDIO } from "./dictation.js";
 import type { ThreadSearchKind } from "./uiPrefs.js";
+import type { SecretKind } from "./vault.js";
 
 export const VERSION = 1;
 /** The oldest version of the frames this client still speaks; the hello says the range, the welcome the one picked. */
@@ -948,8 +949,8 @@ export type VaultUnlockAction = "card_fill" | "login_fill" | "totp" | "secret_en
 export interface SecretIntakeKept { name: string; kind: string; label?: string | null; meta?: Json; unlocked_until?: number | null; denied?: boolean; recovery_key?: string | null }
 /** The workspace row's `vault_lock` (`VaultLockSettings`): left out while no Vault password is on. */
 export interface VaultLockSettings { enabled: boolean; channels_may_unlock: boolean }
-/** An ask part that unlocks one vault item for one use (`PartSpec::VaultUnlock`). */
-export interface VaultUnlockSpec { kind: "vault_unlock"; secret: string; action?: VaultUnlockAction; reason: string; target?: string | null }
+/** An ask part that unlocks one vault item for one use (`PartSpec::VaultUnlock`). `secret_kind`: the item's, as the hub stamps it; none from an older hub. */
+export interface VaultUnlockSpec { kind: "vault_unlock"; secret: string; action?: VaultUnlockAction; reason: string; target?: string | null; secret_kind?: SecretKind | null }
 /** The Vault password's commands and what each carries, as `pill_proto::vault` has them. None is ever kept on the device (`ALWAYS_SECRET`). */
 export interface VaultPasswordCommands {
   "vault.lock_status": { settings_token?: string };

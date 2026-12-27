@@ -1501,7 +1501,7 @@ impl WayIn {
             currency: None,
         };
         match &found.spec {
-            PartSpec::VaultUnlock { secret, action, reason, target: on } => {
+            PartSpec::VaultUnlock { secret, action, reason, target: on, secret_kind: _ } => {
                 target.secret = secret.trim().to_owned();
                 target.action = *action;
                 target.reason = reason.clone();
@@ -1522,7 +1522,7 @@ impl WayIn {
             self.vault_unlock_reached(target.project.as_ref(), &target.secret).await?;
         }
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
-        target.action = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None, ws.as_ref()).await?;
+        (target.action, _) = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None, ws.as_ref()).await?;
         if !deny && matches!(found.spec, PartSpec::VaultUnlock { .. }) {
             self.vault_unlock_used_outside_a_vm(target.thread.as_ref(), &target.secret, target.action, ws.as_ref()).await?;
         }
@@ -1548,13 +1548,13 @@ impl WayIn {
         Ok(())
     }
 
-    /// The use `action` is of the item under `secret`, checked for the
-    /// thread asking: kept, not the hub's own, not gone upstream, of a kind
+    /// The use `action` is of the item under `secret`, and the item's kind,
+    /// checked for the thread asking: kept, not the hub's own, not gone upstream, of a kind
     /// that has that use, and within its reach. `hidden`: said as not kept
     /// too when the owner keeps it from projects' lists (the asker's own
     /// raise). `ws`: whose sources say which locked logins are fetched live,
     /// so may have a TOTP key nothing here tells of.
-    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
+    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
         let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
         let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
         if self.hub_keeps(secret) || hidden == Some(true) {
@@ -1585,7 +1585,7 @@ impl WayIn {
         if typed.kind == SecretKind::Password && action == VaultUnlockAction::SecretEnv && kept_to_sites() {
             return Err(Rejected::not_allowed(crate::vault::kept_to_sites(secret, "given to no command")));
         }
-        Ok(action)
+        Ok((action, typed.kind))
     }
 
     /// Refuses an unlock that `thread`, in an Isolated VM, could never use:
@@ -1611,28 +1611,32 @@ impl WayIn {
 
     /// Each `vault_unlock` part a thread raises names an item it may use,
     /// for a use its kind has, while a Vault password is on: checked before
-    /// the record raises it, so no ask is sure to fail.
-    pub(crate) async fn check_vault_unlock_parts(&self, actor: &Actor, parts: &[pill_proto::NewPart]) -> Result<(), Rejected> {
-        let asked: Vec<(&str, VaultUnlockAction)> = parts
-            .iter()
-            .filter_map(|part| match &part.spec {
-                PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
-                _ => None,
-            })
-            .collect();
-        if asked.is_empty() {
+    /// the record raises it, so no ask is sure to fail. Each is stamped
+    /// with its item's kind (`secret_kind`), so it is shown as what it is
+    /// with the vault shut; one that names a kind itself is refused, or it
+    /// could show an item as what it is not. Refused here, not by
+    /// `PartSpec::names_hub_only`: the record is told the asker's actor
+    /// still, once the part is stamped.
+    pub(crate) async fn check_vault_unlock_parts(&self, actor: &Actor, parts: &mut [pill_proto::NewPart]) -> Result<(), Rejected> {
+        if !parts.iter().any(|part| matches!(part.spec, PartSpec::VaultUnlock { .. })) {
             return Ok(());
+        }
+        if !matches!(actor, Actor::Hub) && parts.iter().any(|part| matches!(part.spec, PartSpec::VaultUnlock { secret_kind: Some(_), .. })) {
+            return Err(Rejected::not_allowed("`secret_kind` is the hub's alone: raise the part without it"));
         }
         if !self.keys.vault_lock_on() {
             return Err(Rejected::invalid(format!("{NOT_ON}: use the item as its grant says, or raise a `spend` or an `approve` naming it")));
         }
         let caller = self.vault_caller(actor).await?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
-        for (secret, action) in asked {
+        for part in parts {
+            let PartSpec::VaultUnlock { secret, action, secret_kind, .. } = &mut part.spec else { continue };
+            let secret = secret.trim();
             let thread = caller.thread.as_ref().map(|thread| &thread.id);
             let hidden = self.kept_from(&caller, secret, ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret)));
-            let action = self.vault_unlock_item(thread, secret, action, Some(hidden), ws.as_ref()).await?;
+            let (action, kind) = self.vault_unlock_item(thread, secret, *action, Some(hidden), ws.as_ref()).await?;
             self.vault_unlock_used_outside_a_vm(thread, secret, action, ws.as_ref()).await?;
+            *secret_kind = Some(kind);
         }
         Ok(())
     }
