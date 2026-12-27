@@ -37,7 +37,7 @@ use serde_json::Value;
 
 use crate::command::Expect;
 use crate::event::{CommandId, Output, Rejected};
-use crate::ids::{BoardChannelId, ContactId, DeviceId, MemberId, Millis, NodeId, PageId, PairingId, PlaceId, ProjectId, ThreadId};
+use crate::ids::{BoardChannelId, ContactId, DeliverableId, DeviceId, MemberId, Millis, NodeId, PageId, PairingId, PlaceId, ProjectId, ThreadId};
 use crate::board::BoardPost;
 use crate::rows::{AnyRow, Change, Note, Page, Revision, SyncCollection};
 use crate::transcript::EntryBody;
@@ -134,7 +134,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `other_item_counts`: see [`OTHER_ITEM_COUNTS_FEATURE`].
 ///
 /// `items_page_no_outcome`: see [`ITEMS_PAGE_NO_OUTCOME_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE];
+///
+/// `deliverables_watch`: see [`DELIVERABLES_WATCH_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -209,6 +211,13 @@ pub const OTHER_ITEM_COUNTS_FEATURE: &str = "other_item_counts";
 /// no such field and answers the whole project's page, so a client asks it
 /// only of one that did.
 pub const ITEMS_PAGE_NO_OUTCOME_FEATURE: &str = "items_page_no_outcome";
+
+/// The feature that says a hub takes [`ClientFrame::Deliverables`] and tells
+/// a client watching that deliverables or pages changed
+/// ([`FeedFrame::Deliverables`]). A hub that did not say so knows no such
+/// frame, so a client sends it only to one that did, and reads its list
+/// again on a timer elsewhere.
+pub const DELIVERABLES_WATCH_FEATURE: &str = "deliverables_watch";
 
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
@@ -400,6 +409,10 @@ pub enum ClientFrame {
     /// The project whose message board is on screen, or none. While it is,
     /// the hub says when that board changes ([`FeedFrame::Board`]).
     Board(BoardWatch),
+    /// A list of deliverables came on screen, or left it. While one is, the
+    /// hub says when what it lists changes ([`FeedFrame::Deliverables`]).
+    /// Sent only to a hub that said [`DELIVERABLES_WATCH_FEATURE`].
+    Deliverables(DeliverablesWatch),
     /// In place of a hello, from a screen that has a pairing link and no
     /// device yet: the link's token and a name for the device. Answered
     /// [`FeedFrame::Paired`] with the device's own token, then the line
@@ -639,6 +652,19 @@ pub struct BoardWatch {
     /// between that read and the live frames is lost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<Revision>,
+}
+
+/// A list of deliverables and pages came on screen (`watch`), or left it.
+/// Another while one is watched takes its place: a line watches one scope.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeliverablesWatch {
+    /// False, or left out: nothing is watched any more.
+    #[serde(default)]
+    pub watch: bool,
+    /// The project whose list it is; none for the whole workspace's: every
+    /// project's, and work outside projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1345,6 +1371,10 @@ pub enum FeedFrame {
     /// client watches that board ([`ClientFrame::Board`]); it reads what it
     /// wants again.
     Board(BoardChanged),
+    /// Deliverables or pages a client watches changed: which. Sent only
+    /// while it watches them ([`ClientFrame::Deliverables`]); it reads what
+    /// it shows again.
+    Deliverables(DeliverablesChanged),
     /// The usage dashboard, for [`Wanted::UsageDashboard`].
     UsageDashboard(crate::usage::UsageDashboardGot),
     /// Usage that landed since the last tick, for a live dashboard.
@@ -2391,6 +2421,27 @@ pub struct BoardChanged {
     pub tasks: bool,
 }
 
+/// Deliverables or pages changed at `rev`, in one place: a project, or
+/// outside projects. It says what to read again, never what it now is.
+///
+/// With neither `deliverables` nor `pages`, more changed than a frame
+/// names: anything in the scope watched may have. Where the whole workspace
+/// is watched, such a frame with no `project` speaks for all of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeliverablesChanged {
+    pub rev: Revision,
+    /// Where: none outside projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    /// The deliverables that changed, themselves or in a revision or a note
+    /// of theirs: at most [`crate::deliverable::DELIVERABLES_TOUCHED_MOST`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliverables: Vec<DeliverableId>,
+    /// Agents' pages changed there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pages: bool,
+}
+
 /// A folder's page or a file's piece, as the place's node read it. A
 /// folder or file it could not read says why in its own `error`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2979,6 +3030,7 @@ mod tests {
             ClientFrame::Cmd(_) => "cmd",
             ClientFrame::Ping(_) => "ping",
             ClientFrame::Board(_) => "board",
+            ClientFrame::Deliverables(_) => "deliverables",
             ClientFrame::Pair(_) => "pair",
             ClientFrame::Focus(_) => "focus",
             ClientFrame::RegisterPush(_) => "register_push",
@@ -2988,7 +3040,7 @@ mod tests {
         }
     }
 
-    const CLIENT_TAGS: [&str; 15] = ["hello", "view", "open", "close", "page", "detail", "get", "cmd", "ping", "board", "pair", "focus", "register_push", "unregister_push", "secret_intake"];
+    const CLIENT_TAGS: [&str; 16] = ["hello", "view", "open", "close", "page", "detail", "get", "cmd", "ping", "board", "deliverables", "pair", "focus", "register_push", "unregister_push", "secret_intake"];
 
     /// The `t` of a hub's frame.
     fn hub_tag(frame: &FeedFrame) -> &'static str {
@@ -3022,6 +3074,7 @@ mod tests {
             FeedFrame::BoardFrame(_) => "board_frame",
             FeedFrame::BoardGap(_) => "board_gap",
             FeedFrame::Board(_) => "board",
+            FeedFrame::Deliverables(_) => "deliverables",
             FeedFrame::Providers(_) => "providers",
             FeedFrame::Paired(_) => "paired",
             FeedFrame::PairWaiting(_) => "pair_waiting",
@@ -3058,10 +3111,10 @@ mod tests {
         }
     }
 
-    const HUB_TAGS: [&str; 61] = [
+    const HUB_TAGS: [&str; 62] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
         "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "oauth_capture",
-        "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
+        "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "deliverables", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
         "usage_tick", "usage_settings", "dictation_result", "dictation_status", "harness_sign_in", "harness_updates", "cua_pip",
         "notify", "notify_dismiss",
         "sidebar_page_store_changed", "view_contract_changed", "sidebar_page_auth", "sidebar_page_auth_changed", "threads_page", "notices_page", "items_page",
@@ -3321,6 +3374,9 @@ mod tests {
                 "args": {"thread": THR, "title": "The launch"}, "expect": [{"row": {"kind": "thread", "id": THR}, "rev": 22100}]})),
             ("client-ping", json!({"t": "ping", "n": 5})),
             ("client-board", json!({"t": "board", "project": PRJ, "scope": "dev/", "after": 48100u64, "rev": 4821u64})),
+            ("client-deliverables", json!({"t": "deliverables", "watch": true, "project": PRJ})),
+            ("client-deliverables-all", json!({"t": "deliverables", "watch": true})),
+            ("client-deliverables-stop", json!({"t": "deliverables", "watch": false})),
             ("client-get-board_channels", json!({"t": "get", "req": 16, "what": "board_channels", "project": PRJ})),
             ("client-get-providers", json!({"t": "get", "req": 18, "what": "providers"})),
             ("client-get-read", json!({"t": "get", "req": 19, "what": "read", "name": "sandboxes.list", "args": {"provider": "sbx_01JD0000000000000000000014", "list": "live", "page": 1}})),
@@ -3521,6 +3577,9 @@ mod tests {
             ("hub-board", json!({"t": "board", "project": PRJ, "rev": 22231, "channels": [BCH]})),
             ("hub-board-schedules", json!({"t": "board", "project": PRJ, "rev": 22232, "channels": [], "schedules": true})),
             ("hub-board-tasks", json!({"t": "board", "project": PRJ, "rev": 22233, "channels": [], "tasks": true})),
+            ("hub-deliverables", json!({"t": "deliverables", "rev": 22234, "project": PRJ, "deliverables": ["del_01JD0000000000000000000025", "del_01JD0000000000000000000026"], "pages": true})),
+            ("hub-deliverables-pages", json!({"t": "deliverables", "rev": 22235, "pages": true})),
+            ("hub-deliverables-more", json!({"t": "deliverables", "rev": 22236, "project": PRJ})),
             ("hub-notify", json!({"t": "notify", "v": 1, "id": "ntf_0123456789abcdef0123456789", "kind": "inbox_ask_blocking", "title": "Publish the build?",
                 "body": "Publish the build: puts it on the internal track.", "project_id": PRJ, "project_name": "Example", "deep_link": format!("pill://inbox/{ASK}"),
                 "collapse_id": format!("ask:{ASK}"), "badge": 3, "sound": "default",
@@ -3666,6 +3725,38 @@ mod tests {
     fn a_hub_says_it_sends_a_members_own_client_back_to_the_apps_page() {
         assert!(CLIENT_FEATURES.contains(&INTEGRATION_CONNECTED_REDIRECT_FEATURE));
         assert_eq!(INTEGRATION_CONNECTED_REDIRECT_FEATURE, "integration_connected_redirect", "as the app's `frames.ts` says it");
+    }
+
+    /// Watching deliverables is a feature of its own, and what neither side
+    /// says is left out: a frame that names nothing says anything may have
+    /// changed.
+    #[test]
+    fn a_watch_of_deliverables_and_what_changed_go_out_and_come_back_the_same() {
+        assert_eq!(DELIVERABLES_WATCH_FEATURE, "deliverables_watch", "as the app's `frames.ts` says it");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == DELIVERABLES_WATCH_FEATURE).count(), 1);
+        let project: ProjectId = "prj_01JD0000000000000000000002".parse().unwrap();
+        let deliverable: DeliverableId = "del_01JD0000000000000000000025".parse().unwrap();
+        for (frame, text) in [
+            (DeliverablesWatch { watch: true, project: Some(project.clone()) }, r#"{"t":"deliverables","watch":true,"project":"prj_01JD0000000000000000000002"}"#),
+            (DeliverablesWatch { watch: true, project: None }, r#"{"t":"deliverables","watch":true}"#),
+            (DeliverablesWatch::default(), r#"{"t":"deliverables","watch":false}"#),
+        ] {
+            let frame = ClientFrame::Deliverables(frame);
+            assert_eq!(serde_json::to_string(&frame).unwrap(), text);
+            assert_eq!(serde_json::from_str::<ClientFrame>(text).unwrap(), frame);
+        }
+        assert_eq!(serde_json::from_str::<ClientFrame>(r#"{"t":"deliverables"}"#).unwrap(), ClientFrame::Deliverables(DeliverablesWatch::default()), "one that does not say it watches does not");
+        for (frame, text) in [
+            (
+                DeliverablesChanged { rev: Revision(7), project: Some(project), deliverables: vec![deliverable], pages: true },
+                r#"{"t":"deliverables","rev":7,"project":"prj_01JD0000000000000000000002","deliverables":["del_01JD0000000000000000000025"],"pages":true}"#,
+            ),
+            (DeliverablesChanged { rev: Revision(8), project: None, deliverables: Vec::new(), pages: false }, r#"{"t":"deliverables","rev":8}"#),
+        ] {
+            let frame = FeedFrame::Deliverables(frame);
+            assert_eq!(serde_json::to_string(&frame).unwrap(), text);
+            assert_eq!(serde_json::from_str::<FeedFrame>(text).unwrap(), frame);
+        }
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of

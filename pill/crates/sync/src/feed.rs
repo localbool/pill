@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use pill_proto::client::{
-    join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
+    join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DeliverablesChanged, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
     GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
     CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, OTHER_ITEM_COUNTS_FEATURE, WORKING_SET_FEATURE,
 };
@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
-use crate::conn::{BoardSub, Conn, Counts, Cursor, Entry, Kind, Limits};
+use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits};
 use crate::mirror::{
     change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
@@ -870,6 +870,8 @@ async fn pump(inner: Arc<Inner>) {
                     }
                     drop(mirror);
                     inner.mirror_rev.send_replace(whole.rev);
+                    // What changed is not known one by one any more.
+                    tell_deliverables_any(&inner);
                 }
                 Err(why) => {
                     eprintln!("pill-sync: the record could not be read whole: {why}");
@@ -883,6 +885,7 @@ async fn pump(inner: Arc<Inner>) {
         }
         if moved {
             tell_boards(&inner, at).await;
+            tell_deliverables(&inner, at).await;
         }
         last = Instant::now();
     }
@@ -938,6 +941,82 @@ async fn tell_boards(inner: &Inner, at: Revision) {
                 conn.push_kept(frame.clone());
             }
         }
+    }
+}
+
+/// The most places (projects, and outside them) a client watching the whole
+/// workspace's deliverables is told of one by one; past it, one frame says
+/// that anything may have changed.
+pub const DELIVERABLES_PLACES_MOST: usize = 8;
+
+/// Tells each client that has a list of deliverables on screen what changed
+/// in it after `at`: they are in no collection, so no batch carries them.
+/// Nothing is read when nobody watches one, and what one place changed is
+/// told to no client watching another.
+///
+/// The read is not made again for this batch (`at` has moved on): when it
+/// fails, each is told that anything may have changed.
+async fn tell_deliverables(inner: &Inner, at: Revision) {
+    let watching = watching_deliverables(inner);
+    if watching.is_empty() {
+        return;
+    }
+    let touched = match inner.needs.rows.deliverables_touched(at).await {
+        Ok(touched) => touched,
+        Err(why) => {
+            eprintln!("pill-sync: what changed among the deliverables could not be read: {why}");
+            tell_deliverables_any(inner);
+            return;
+        }
+    };
+    if touched.is_empty() {
+        return;
+    }
+    let rev = locked(&inner.mirror).rev;
+    let any = |project: &Option<ProjectId>| any_deliverable(inner, rev, project);
+    let many = touched.len() > DELIVERABLES_PLACES_MOST;
+    let frames: Vec<(Option<ProjectId>, Bytes)> = touched
+        .into_iter()
+        .map(|place| {
+            let frame = if place.more {
+                any(&place.project)
+            } else {
+                inner.frame(&FeedFrame::Deliverables(DeliverablesChanged { rev, project: place.project.clone(), deliverables: place.deliverables, pages: place.pages }))
+            };
+            (place.project, frame)
+        })
+        .collect();
+    for (conn, sub) in &watching {
+        if sub.project.is_none() && many {
+            conn.push_deliverables(any(&None), || any(&None));
+            continue;
+        }
+        for (project, frame) in &frames {
+            if sub.project.is_none() || sub.project == *project {
+                conn.push_deliverables(frame.clone(), || any(&sub.project));
+            }
+        }
+    }
+}
+
+/// The clients that have a list of deliverables on screen, and of where.
+fn watching_deliverables(inner: &Inner) -> Vec<(Arc<Conn>, DeliverablesSub)> {
+    locked(&inner.conns).values().filter_map(|conn| locked(&conn.deliverables).clone().map(|sub| (conn.clone(), sub))).collect()
+}
+
+/// The frame that says anything there may have changed: it names nothing.
+fn any_deliverable(inner: &Inner, rev: Revision, project: &Option<ProjectId>) -> Bytes {
+    inner.frame(&FeedFrame::Deliverables(DeliverablesChanged { rev, project: project.clone(), deliverables: Vec::new(), pages: false }))
+}
+
+/// Tells each client that has a list of deliverables on screen that anything
+/// in it may have changed: something did, and what cannot be read.
+fn tell_deliverables_any(inner: &Inner) {
+    let watching = watching_deliverables(inner);
+    let rev = locked(&inner.mirror).rev;
+    for (conn, sub) in &watching {
+        let any = || any_deliverable(inner, rev, &sub.project);
+        conn.push_deliverables(any(), any);
     }
 }
 
@@ -1756,7 +1835,7 @@ async fn write<S>(
                     Counts::add(&counts.piece_frames, 1);
                     Counts::add(&counts.piece_bytes, size);
                 }
-                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Pip { .. } | Kind::Last { .. } | Kind::Terminal => {
+                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Deliverables | Kind::Pip { .. } | Kind::Last { .. } | Kind::Terminal => {
                     Counts::add(&counts.other_frames, 1);
                     Counts::add(&counts.other_bytes, size);
                 }
@@ -2488,6 +2567,9 @@ async fn handle(
             *locked(&conn.board) = Some(BoardSub { project: project.clone(), scope, rev: None, after, n });
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move { resume_board(&inner, &conn, project, watch.after, watch.rev, n).await });
+        }
+        ClientFrame::Deliverables(watch) => {
+            *locked(&conn.deliverables) = watch.watch.then_some(DeliverablesSub { project: watch.project });
         }
         ClientFrame::Get(get) => {
             // A live dashboard is sent ticks from the ask on; an ask without

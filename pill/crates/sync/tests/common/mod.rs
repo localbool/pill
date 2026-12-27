@@ -54,6 +54,10 @@ struct RecordInner {
     /// a subscribe as it arrived and as it was answered, and each ask taken
     /// at once.
     terminal_log: Mutex<Vec<String>>,
+    /// How often what changed among the deliverables was asked for.
+    deliverables_reads: AtomicU64,
+    /// Whether those reads fail.
+    deliverables_fail: std::sync::atomic::AtomicBool,
 }
 
 /// The real record behind the traits the feed names.
@@ -76,6 +80,16 @@ impl Record {
         self.inner.terminal_log.lock().unwrap().clone()
     }
 
+    /// How often the feed asked what changed among the deliverables.
+    pub fn deliverables_reads(&self) -> u64 {
+        self.inner.deliverables_reads.load(Ordering::Relaxed)
+    }
+
+    /// Makes those reads fail, or answer again.
+    pub fn deliverables_fail(&self, fail: bool) {
+        self.inner.deliverables_fail.store(fail, Ordering::Relaxed);
+    }
+
     /// Makes each of the hub's reads take `delay`.
     pub fn asks_take(&self, delay: Duration) {
         *self.inner.asks_take.lock().unwrap() = delay;
@@ -96,6 +110,8 @@ impl Record {
                 asks_take: Mutex::new(Duration::ZERO),
                 page_auth: Mutex::new(std::collections::BTreeMap::new()),
                 terminal_log: Mutex::new(Vec::new()),
+                deliverables_reads: AtomicU64::new(0),
+                deliverables_fail: std::sync::atomic::AtomicBool::new(false),
             }),
             owner,
         }
@@ -516,6 +532,17 @@ impl Rows for Record {
     fn board_schedules_touched(&self, projects: Vec<ProjectId>, since: Revision) -> Fut<'_, Result<Vec<ProjectId>, String>> {
         let inner = self.inner.clone();
         Box::pin(async move { inner.store.lock().unwrap().board_schedules_touched(&projects, since).map_err(|e| e.to_string()) })
+    }
+
+    fn deliverables_touched(&self, since: Revision) -> Fut<'_, Result<Vec<pill_proto::deliverable::DeliverablesTouched>, String>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            inner.deliverables_reads.fetch_add(1, Ordering::Relaxed);
+            if inner.deliverables_fail.load(Ordering::Relaxed) {
+                return Err("the record cannot be read now".into());
+            }
+            inner.store.lock().unwrap().deliverables_touched(since).map_err(|e| e.to_string())
+        })
     }
 
     fn board_changed(&self, project: ProjectId, since: Revision, most: usize) -> Fut<'_, Result<pill_sync::BoardChangedRead, String>> {
@@ -1256,6 +1283,8 @@ pub struct Client {
     pub pongs: Vec<u64>,
     /// Each time a watched message board changed.
     pub boards: Vec<pill_proto::client::BoardChanged>,
+    /// Each time the deliverables it watches changed.
+    pub deliverables: Vec<pill_proto::client::DeliverablesChanged>,
     /// The board messages pushed, frame by frame, and the gaps told.
     pub board_frames: Vec<pill_proto::client::BoardFrame>,
     pub board_gaps: Vec<pill_proto::client::BoardGap>,
@@ -1358,6 +1387,7 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::HarnessSignIn(_) => "harness_sign_in",
         FeedFrame::HarnessUpdates(_) => "harness_updates",
         FeedFrame::Board(_) => "board",
+        FeedFrame::Deliverables(_) => "deliverables",
         FeedFrame::Providers(_) => "providers",
         FeedFrame::Paired(_) => "paired",
         FeedFrame::PairWaiting(_) => "pair_waiting",
@@ -1418,6 +1448,7 @@ impl Client {
             terminal_events: Vec::new(),
             pongs: Vec::new(),
             boards: Vec::new(),
+            deliverables: Vec::new(),
             board_frames: Vec::new(),
             board_gaps: Vec::new(),
             bye: None,
@@ -1699,6 +1730,7 @@ impl Client {
             FeedFrame::TerminalEvent(event) => self.terminal_events.push(event.clone()),
             FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) => {}
             FeedFrame::Board(changed) => self.boards.push(changed.clone()),
+            FeedFrame::Deliverables(changed) => self.deliverables.push(changed.clone()),
             FeedFrame::BoardFrame(pushed) => self.board_frames.push(pushed.clone()),
             FeedFrame::BoardGap(gap) => self.board_gaps.push(gap.clone()),
             FeedFrame::Failed(failed) => {

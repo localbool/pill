@@ -18,6 +18,7 @@ import { Empty, Skeleton } from "../kit/States";
 import { useModel } from "../model";
 import { back, go } from "../route";
 import { listBack } from "../shell/wideBack";
+import { getPlatform } from "../platform";
 import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
 import { captureOrigin } from "../shell/spatialTransition";
 import { shortAgo } from "../shell/threadOrder";
@@ -27,9 +28,10 @@ import { hasFeature } from "../features";
 import { clearShift } from "../hive/focusClear";
 import { moreEnds } from "../hive/moreEnds";
 import { cutQuery } from "../search/order";
-import { deliverablesPaged, hydrator, lineDown, link, status, the, useRowsOf, workingSetActive } from "../sync";
+import { deliverablesPaged, hydrator, lineDown, link, status, the, useRowsOf, watchDeliverables, workingSetActive } from "../sync";
 import { Ic, ProjectIcon, now, str } from "../ui";
 import { sizeWords } from "./adapters/shared";
+import { onAnyDeliverableChanged } from "./deliverableBus";
 import { getDeliverable, listDeliverables } from "./hubBridge";
 import { KINDS, inOrder, joinOlder, keepLibraryView, listingOf, named, partialNote, readLibraryView, refreshTop, spans, standingTokens, type Delivered, type Kind, type LibraryView, type Listing, type Standing } from "./library";
 import type { DeliverableDetail } from "./types";
@@ -42,8 +44,15 @@ import "./library.css";
 const MOST = 500;
 /** What a look, and each Load more, reads of one that does. */
 const PAGE = 100;
-/** How often a list on screen is read again: a delivery made while it is open shows without leaving it. */
+/**
+ * How often a list on screen is read again whatever is heard. The hub says as something in it changes
+ * (`watchDeliverables`), and it is read then; this is for a hub from before that, and for a word that was lost.
+ */
 const AGAIN_MS = 30_000;
+/** How long after the first word of a change the list is read: what comes together (a file registered, then its revision) is one read. */
+const SOON_MS = 80;
+/** The least between two reads of the list while changes keep coming. */
+const PACE_MS = 500;
 /** How long the hub may take to say what it offers before the screen says it did not answer. */
 const GREET_MS = 8000;
 /** How long typing rests before the hub is asked. */
@@ -90,7 +99,7 @@ const NEAR_MS = 90;
 /**
  * How old what is known of a file may be before it is asked for again: as its tile comes back, and, for one on screen, as
  * the list is read again (a little less than `AGAIN_MS`, so each time it is). A note, or a proposal turned down, moves
- * nothing the list says of its file.
+ * nothing the list says of its file: one the hub says changed is asked for as the list is read, however lately it was.
  */
 const STALE_MS = 25_000;
 
@@ -100,6 +109,14 @@ let sittings: Sittings | null = null;
 
 /** Asks again where each file near the screen stands, if what is known of it is old. */
 const onScreen = new Set<() => void>();
+
+/** Deliverables said changed, by id; or any of them may have. */
+type Changed = readonly string[] | "any";
+/** Every file listed, near the screen or not: told what changed, so what is known of it is old however lately it was read. */
+const listed = new Set<(changed: Changed) => void>();
+const markMoved = (changed: Changed) => {
+  for (const hear of listed) hear(changed);
+};
 
 /** What was asked for near the screen and did not come (the line down): each is asked for once more when the hub answers again. */
 const missed = new Set<() => void>();
@@ -178,6 +195,11 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
   const [standing, setStanding] = createSignal<Standing | null>(null, { ownedWrite: true });
   const [specimen, setSpecimen] = createSignal<{ s: Specimen; fresh: boolean } | null>(null, { ownedWrite: true });
   let known: { key: string; at: number; got: DeliverableDetail } | null = null;
+  /** Said changed since it was last asked for: what is known of it is old. */
+  let moved = false;
+  const hear = (changed: Changed) => void ((changed === "any" || changed.includes(untrack(d).id)) && (moved = true));
+  listed.add(hear);
+  onCleanup(() => listed.delete(hear));
   // A memo: an effect runs again whenever what it reads was written, the same or not, and each list read writes them all.
   const keyed = createMemo(() => (near() ? `${d().id}|${d().at}|${d().revs}` : ""));
   createEffect(
@@ -198,20 +220,28 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       const ask = (): void => {
         if (asking) return;
         asking = true;
+        const said = moved;
+        moved = false;
         void getDeliverable(untrack(d).id)
           .finally(() => (asking = false))
           .then(
             (got) => {
-              if (gone) return;
+              // Left the screen before it came: what was said of it still stands. (Under a new key it is asked for again already.)
+              if (gone) return void (said && !untrack(near) && (moved = true));
               known = { key, at: Date.now(), got };
               setStanding({ rev: got.head?.seq ?? 0, proposals: got.proposed_count ?? 0, notes: got.notes?.open ?? 0 });
               if (draw && (!drawn || drawn.head?.id !== got.head?.id)) show(got);
               drawn = got;
+              // Said changed while this was read: it may be from before.
+              if (moved) ask();
             },
-            () => void (gone || (forget?.(), (forget = missedBy(ask)))),
+            () => {
+              if (said) moved = true;
+              if (!gone) forget?.(), (forget = missedBy(ask));
+            },
           );
       };
-      const old = () => !known || known.key !== key || Date.now() - known.at >= STALE_MS;
+      const old = () => moved || !known || known.key !== key || Date.now() - known.at >= STALE_MS;
       const rest = old() ? setTimeout(ask, NEAR_MS) : undefined;
       // One never read is `missed`'s to ask for again, or on its way.
       const again = () => void (known?.key === key && old() && ask());
@@ -377,8 +407,55 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
   const place = (n: Narrow) => (keyOf(n) === OPEN ? { held: whole, hold: setWhole } : { held: found, hold: setFound });
   /** Before the hub's first welcome it is not known how it reads the list, so nothing is asked. */
   const greeted = createMemo(() => status()?.features !== undefined);
+  /** The newest look asked for, whether it is still on its way, and whether something changed meanwhile: it is read once more then. */
+  let looks = 0;
+  let looking = false;
+  let owed = false;
+  let lookedAt = -Infinity;
   const look = async () => {
     if (!untrack(greeted)) return;
+    const mine = ++looks;
+    looking = true;
+    lookedAt = performance.now();
+    try {
+      await readList();
+    } finally {
+      if (mine === looks) {
+        looking = false;
+        if (owed) lookSoon();
+      }
+    }
+  };
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  /** Reads the list a moment from now, once for all said until then. Hidden, nothing is: it is read as it is seen again. */
+  const lookSoon = () => {
+    owed = false;
+    if (gone || soon !== undefined || document.hidden) return;
+    soon = setTimeout(
+      () => {
+        soon = undefined;
+        // Put away meanwhile: read as it is seen again.
+        if (gone || document.hidden) return;
+        // One on its way may have been read before the change: another follows it.
+        if (looking) owed = true;
+        else void look();
+      },
+      Math.max(SOON_MS, lookedAt + PACE_MS - performance.now()),
+    );
+  };
+  const heard = (changed: Changed) => {
+    markMoved(changed);
+    lookSoon();
+  };
+  /**
+   * Reads the list now, and where each file stands with it: what changed while nothing was heard (the app put away, the
+   * line down) was told to nobody, and a note or a proposal turned down moves nothing the list says.
+   */
+  const lookAfresh = () => {
+    markMoved("any");
+    void look();
+  };
+  const readList = async () => {
     const newest = sent();
     const pages = untrack(paged);
     const n = untrack(narrow);
@@ -395,7 +472,10 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
       if (keyOf(n) === OPEN) setKinds(top.cursor ? KINDS : KINDS.filter((k) => top.items.some((d) => d.kind === k.kind)));
       setFailed(false);
       askMissedAgain();
-      for (const again of onScreen) again();
+      // Once the list just read is drawn: a file it moved is asked for under its new key alone, not twice.
+      queueMicrotask(() => {
+        for (const again of [...onScreen]) again();
+      });
     } catch (e) {
       if (stale() || !newest()) return;
       // The line down a moment, with a list on screen: the app says it is offline, and the line's return reads again.
@@ -427,10 +507,36 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
       end(still() ? "failed" : "");
     }
   };
+  // Before the first look, so nothing that changes after it is missed. One that names nothing: anything may have changed.
+  createEffect(
+    () => true,
+    () => {
+      const unwatch = watchDeliverables(project, (e) => heard(e.deliverables.length || e.pages ? e.deliverables : "any"));
+      const unhear = onAnyDeliverableChanged((id) => heard([id]));
+      // An app put away and taken out again (a phone's, most of all) has missed what its line, asleep, was not told.
+      const seen = () => void (document.hidden || lookAfresh());
+      document.addEventListener("visibilitychange", seen);
+      // On the iOS and Android apps the page may say that late, or not at all: the app's own return is heard too.
+      let offResume: (() => void) | undefined;
+      try {
+        const p = getPlatform();
+        if (p.kind === "ios" || p.kind === "android") offResume = p.onResume(lookAfresh);
+      } catch {
+        // No bridge here: the page's own signal alone.
+      }
+      return () => {
+        unwatch();
+        unhear();
+        offResume?.();
+        document.removeEventListener("visibilitychange", seen);
+      };
+    },
+  );
   // As it opens, as the link comes back, and as what is asked for changes.
   // One word for them all: the sync's status moves many times a second, and an effect runs each time its source does.
   const asked = createMemo(() => `${link()}\u0001${greeted()}\u0001${paged()}\u0001${keyOf(narrow())}`);
   let last = OPEN;
+  let line = untrack(link);
   createEffect(
     asked,
     () => {
@@ -440,7 +546,11 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
       const key = keyOf(untrack(narrow));
       if (key !== last) setFailed(false);
       last = key;
-      void look();
+      // Another line than the last look's: what changed between them was not heard.
+      const was = line;
+      line = untrack(link);
+      if (line === was) void look();
+      else lookAfresh();
     },
   );
   createEffect(
@@ -451,7 +561,7 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
       return () => (clearInterval(t), clearTimeout(unmet));
     },
   );
-  onCleanup(() => ((gone = true), clearTimeout(rest)));
+  onCleanup(() => ((gone = true), clearTimeout(rest), clearTimeout(soon)));
   const narrowed = () => !!q().trim() || kind() !== "all";
   /** The list that answers what is typed and chosen now, once it is read: a hub that does not page it gives the one, narrowed here. */
   const list = createMemo<Held | null>(() => {

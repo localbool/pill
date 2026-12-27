@@ -10,7 +10,7 @@ import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
 import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
-import { BINARY_BYTES, COLLECTIONS, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
 import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
@@ -705,6 +705,13 @@ export class Engine {
   private boardAfter: number | undefined = undefined;
   /** The revision the screen's own read was at, then of the newest frame or gap: the hub pushes what changed after it. */
   private boardRev = 0;
+  /** The deliverables on screen (`project` null: the whole workspace's), or none: said again on every line, as `board`. */
+  private deliverables: { project: string | null } | null = null;
+  /**
+   * This line's welcome said `deliverables_watch`, so what is watched may be said on it: false from a new line's hello
+   * until its welcome, as `jobsLine`. An older hub is never sent the frame.
+   */
+  private deliverablesLine = false;
   /** The page is shown. Hidden, the line stays open and is read as ever (the app may be back in a moment); only saves come sooner. */
   private visible = true;
   /** When the page was last hidden (`saveWait`). */
@@ -1467,6 +1474,7 @@ export class Engine {
     this.quietCatchUp = false;
     this.binaryLine = false;
     this.jobsLine = false;
+    this.deliverablesLine = false;
     this.line.takesBytes = false;
     // A new line: nothing of it is in flight. Reads waiting their turn on the line before (moved off it while open)
     // are offered again below; commands are, as every command not yet answered is.
@@ -1692,7 +1700,15 @@ export class Engine {
           this.standOtherCounts(null);
         }
         this.line.takesBytes = this.binaryLine;
+        this.deliverablesLine = this.features.includes(DELIVERABLES_WATCH);
         if (this.board !== null && isProjectId(this.board)) this.line.send({ t: "board", project: this.board, ...this.boardSub() });
+        if (this.deliverables) {
+          this.sayDeliverables();
+          // What changed between the last line and this watch was told to nobody: anything may have. Said after the
+          // watch, so what is read for it is read once the hub tells of whatever comes later. On the first line nothing
+          // was missed: the list is read as it opens.
+          if (this.deliverablesLine && this.welcomes > 1) this.post({ op: "deliverables", project: null, rev: frame.rev, deliverables: [] });
+        }
         // A new line knows nothing of this device's focus or push registration: both said again.
         this.sayFocus();
         this.sayPushReg();
@@ -1896,6 +1912,11 @@ export class Engine {
       case "board":
         // Only what changed, and where: the screen reads what it wants again.
         if (frame.project === this.board) this.post({ op: "board", project: frame.project, rev: frame.rev, channels: frame.channels, ...(frame.schedules ? { schedules: true } : {}), ...(frame.tasks ? { tasks: true } : {}) });
+        break;
+      case "deliverables":
+        // Only what changed, and where: the screen reads what it wants again. One late from a watch let go is dropped.
+        if (!this.deliverables) break;
+        this.post({ op: "deliverables", project: frame.project ?? null, rev: frame.rev, deliverables: frame.deliverables ?? [], ...(frame.pages ? { pages: true } : {}) });
         break;
       case "since_seen": {
         const req = this.requests.get(frame.req);
@@ -2529,6 +2550,13 @@ export class Engine {
     this.line.send({ t: "focus", focused: this.focus.focused, ...(this.focus.surface ? { surface: this.focus.surface } : {}) });
   }
 
+  /** Says which deliverables are on screen, or that none are: only on a line whose hub takes it. */
+  private sayDeliverables() {
+    if (!this.deliverablesLine || !this.line.open) return;
+    const project = this.deliverables?.project;
+    this.line.send({ t: "deliverables", watch: this.deliverables !== null, ...(project ? { project } : {}) });
+  }
+
   /** Says the kept push registration on the line, as `sayFocus`. */
   private sayPushReg() {
     if (!this.pushReg || !this.notificationsV1 || !this.line.open) return;
@@ -2692,6 +2720,11 @@ export class Engine {
         this.boardAfter = message.after;
         this.boardRev = message.rev ?? 0;
         this.line.send({ t: "board", project: message.project, ...this.boardSub() });
+        break;
+      case "deliverables":
+        // As a board: none are watched under an id the hub cannot read.
+        this.deliverables = message.watch && (message.project === null || isProjectId(message.project)) ? { project: message.project } : null;
+        this.sayDeliverables();
         break;
       case "shown":
         if (!message.visible && this.visible) this.hiddenAt = now();

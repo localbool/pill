@@ -3,7 +3,7 @@
 // nothing else. Nothing here waits on the network.
 
 import { Pill, ROOT_DEPTH, carryPlain } from "@pill/sync";
-import type { Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
+import type { DeliverablesEvent, Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { lineageWalk } from "./thread/lineage";
@@ -223,6 +223,14 @@ export function lineTakesFileBytes(): boolean {
  */
 export function deliverablesPaged(): boolean {
   return status()?.features?.includes("deliverables_paged") === true;
+}
+
+/**
+ * Hears of deliverables and agents' pages as they change in `project` (null: anywhere), until the function returned is
+ * called. A hub from before `deliverables_watch` says nothing (it is never asked), so a list keeps its timer too.
+ */
+export function watchDeliverables(project: string | null, onChanged: (event: DeliverablesEvent) => void): () => void {
+  return the().watchDeliverables(project, onChanged);
 }
 
 /**

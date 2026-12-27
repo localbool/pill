@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use pill_proto::client::Wanted;
+use pill_proto::deliverable::DeliverablesTouched;
 use pill_proto::wire::{ActionDetail, EntryFrame, FilePiece, FolderPage};
 use pill_proto::{AnyRow, Applied, BoardChannelId, Change, Envelope, MemberId, Note, Page, PageId, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
 use tokio::sync::{mpsc, watch};
@@ -80,6 +81,15 @@ pub trait Rows: Send + Sync + 'static {
     /// says none changed.
     fn board_schedules_touched(&self, projects: Vec<ProjectId>, since: Revision) -> Fut<'_, Result<Vec<ProjectId>, String>> {
         let _ = (projects, since);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// What changed among deliverables and pages after `since`, by project:
+    /// what the feed tells the clients that have a list of them on screen.
+    /// Asked for only while one does. A hub that keeps none says none
+    /// changed.
+    fn deliverables_touched(&self, since: Revision) -> Fut<'_, Result<Vec<DeliverablesTouched>, String>> {
+        let _ = since;
         Box::pin(async { Ok(Vec::new()) })
     }
 

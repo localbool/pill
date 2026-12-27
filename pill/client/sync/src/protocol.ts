@@ -243,6 +243,8 @@ export type ToWorker =
   | { op: "get"; req: number; ask: { what: "page"; page: string; version?: number } | { what: "settings" } | { what: "picture"; at: string } | { what: "changes"; thread: string; scope?: "turn" | "branch" | "working" } | { what: "since_seen"; project: string } | { what: "channel_sent"; thread: string } | { what: "providers" } | { what: "read"; name: string; args?: Json } | { what: "integration_session_frames"; session_id: string; limit?: number; refresh_live_url?: boolean } | BoardAsk | UsageAsk | DictationAsk | HarnessSignInAsk | HarnessUpdatesAsk | PageAuthAsk | TerminalAsk }
   /** The board on screen (`board.sub`) and its scope, resuming after `after` and what changed after `rev` (the screen's read); or none. */
   | { op: "board"; project: string | null; scope?: string; after?: number; rev?: number }
+  /** The deliverables a list on screen is of (`project` null: the whole workspace's), or, with `watch` false, none any more. */
+  | { op: "deliverables"; watch: boolean; project: string | null }
   | { op: "view"; project: string | null }
   | { op: "shown"; visible: boolean }
   /** The app is in front again after something lay over it a moment (Notification Center): the line is asked, never dropped unasked. */
@@ -467,6 +469,8 @@ export type ToPage =
   | { op: "reply"; req: number; value?: unknown; failed?: string }
   /** A watched board changed: which of its channels, at which revision. */
   | { op: "board"; project: string; rev: number; channels: string[]; schedules?: boolean; tasks?: boolean }
+  /** Watched deliverables or pages changed in one place, at which revision; with none named and no `pages`, anything watched may have. */
+  | { op: "deliverables"; project: string | null; rev: number; deliverables: string[]; pages?: boolean }
   /** What the record wrote since a usage view was read: applied by `usage.ts`. */
   | { op: "usage_tick"; tick: Omit<UsageTickFrame, "t"> }
   /** A live computer-use frame of a thread this client has open (`CuaPipFrameEvent`): handed on, never kept. */

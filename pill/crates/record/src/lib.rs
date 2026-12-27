@@ -22,6 +22,7 @@ mod check_in_ops;
 mod ctx;
 mod curated;
 mod decision;
+mod deliverables_touched;
 mod derive;
 mod fallback;
 mod handoff;
@@ -48,6 +49,7 @@ mod zone;
 
 pub use board::{channel_id_named, filter_flags, grant_for, list_limit, next_of, read_limit, schedules_touched_sql, title_of, BoardQuery, BoardStats, BoardView, ChannelView, Lease, Matcher, ReadGate, ThreadSummary, Who};
 pub use ctx::Stored;
+pub use deliverables_touched::deliverables_touched_sql;
 pub use wiki::ContactTurnWikis;
 pub use zone::known as timezone_known;
 pub use curated::{

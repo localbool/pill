@@ -234,6 +234,13 @@ impl Rows for RecordRows {
         })
     }
 
+    fn deliverables_touched(&self, since: Revision) -> Fut<'_, Result<Vec<pill_proto::deliverable::DeliverablesTouched>, String>> {
+        Box::pin(async move {
+            let short = since_is_short(self.record.revision(), since);
+            read_delta(&self.record, short, move |store| store.deliverables_touched(since)).await.map_err(|err| err.to_string())
+        })
+    }
+
     fn files(&self, wanted: pill_proto::client::Wanted) -> Fut<'_, Result<pill_sync::Read, String>> {
         Box::pin(async move { self.files.read(&self.record, wanted).await })
     }

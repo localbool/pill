@@ -177,6 +177,17 @@ export type BoardEvent =
    */
   | { kind: "gap"; project: string; rev: number; from: number; to: number };
 
+/** Deliverables or agents' pages changed in one place: what to read again, never what it now is. */
+export interface DeliverablesEvent {
+  rev: number;
+  /** The project; null outside projects. */
+  project: string | null;
+  /** Those that changed, themselves or in a revision or a note. With none and no `pages`, anything watched may have. */
+  deliverables: string[];
+  /** Agents' pages changed there. */
+  pages?: boolean;
+}
+
 /** Where a board is watched from: its scope, the newest seq held, and the revision of the read that holds it. */
 export interface BoardAt {
   scope?: string;
@@ -380,6 +391,10 @@ export class Pill {
   private notifyListeners = new Set<(frame: Omit<NotifyFrame, "t">) => void>();
   private notifyDismissListeners = new Set<(frame: Omit<NotifyDismissFrame, "t">) => void>();
   private boardListeners = new Map<string, Set<(event: BoardEvent) => void>>();
+  /** Who hears of deliverables that changed, each with the project it watches (null: the whole workspace's). */
+  private deliverablesWatches = new Set<{ project: string | null; fn: (event: DeliverablesEvent) => void }>();
+  /** What the engine was last told to watch: a project's, the whole workspace's (null), or nothing. */
+  private deliverablesSaid: string | null | undefined = undefined;
   /** What each board is watched with, moved on by each frame and gap delivered: put on screen again, it resumes from there. */
   private boardScope = new Map<string, BoardAt>();
   /** The state of the line and the copy. */
@@ -720,6 +735,13 @@ export class Pill {
         this.otherCounts = message.counts;
         for (const fn of [...this.otherCountListeners]) fn(message.counts);
         break;
+      case "deliverables": {
+        const event: DeliverablesEvent = { rev: message.rev, project: message.project, deliverables: message.deliverables, ...(message.pages ? { pages: true } : {}) };
+        // One that names nothing, of no project, may speak for the whole workspace: everyone hears it.
+        const any = message.project === null && !message.deliverables.length && !message.pages;
+        for (const watch of [...this.deliverablesWatches]) if (any || watch.project === null || watch.project === message.project) watch.fn(event);
+        break;
+      }
       case "usage_tick":
         for (const fn of this.usageListeners) fn(message.tick);
         break;
@@ -1956,6 +1978,31 @@ export class Pill {
         this.post({ op: "board", project: other ?? null, ...(other ? this.boardScope.get(other) : {}) });
       }
     };
+  }
+
+  /**
+   * Puts a list of deliverables on screen: `fn` hears which changed in `project` (null: anywhere, projects and outside
+   * them), and whether agents' pages did, until the function returned is called. Nothing is said of what changed before,
+   * or while the line was down: read the list after this, and again as the line comes back. A hub that did not say
+   * `deliverables_watch` tells nothing, so a list is read again now and then too. The hub watches one scope for this
+   * line: lists of different ones share the whole workspace's, each still told only of its own.
+   */
+  watchDeliverables(project: string | null, fn: (event: DeliverablesEvent) => void): () => void {
+    const watch = { project, fn };
+    this.deliverablesWatches.add(watch);
+    this.sayDeliverablesWatch();
+    return () => {
+      if (this.deliverablesWatches.delete(watch)) this.sayDeliverablesWatch();
+    };
+  }
+
+  /** Tells the engine what is watched now, when that is another scope than it was told. */
+  private sayDeliverablesWatch(): void {
+    const scopes = new Set([...this.deliverablesWatches].map((watch) => watch.project));
+    const scope = scopes.size === 0 ? undefined : scopes.size === 1 ? [...scopes][0]! : null;
+    if (scope === this.deliverablesSaid) return;
+    this.deliverablesSaid = scope;
+    this.post({ op: "deliverables", watch: scope !== undefined, project: scope ?? null });
   }
 
   /** A frame or gap delivered: the board resumes past it. */

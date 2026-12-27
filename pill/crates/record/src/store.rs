@@ -4172,6 +4172,12 @@ impl SqliteStore {
         Ok(crate::board::schedules_touched(&self.conn, projects, rev)?)
     }
 
+    /// What changed among deliverables (their revisions and notes with them)
+    /// and pages after `rev`, by project; nothing when nothing did.
+    pub fn deliverables_touched(&self, rev: Revision) -> Result<Vec<pill_proto::deliverable::DeliverablesTouched>, StoreError> {
+        Ok(crate::deliverables_touched::touched(&self.conn, rev)?)
+    }
+
     /// A Discussion's live project pulse, as its first turn is told it: its
     /// project as it stands now, read as that thread reads it
     /// (`Actor::Thread`), so nothing of another project, past its sealed

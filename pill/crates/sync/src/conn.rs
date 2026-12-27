@@ -30,6 +30,9 @@ pub(crate) enum Kind {
     /// A board frame or gap from seq `from` on: bounded, collapsed into
     /// one gap when the client falls behind.
     Board { from: u64 },
+    /// What changed among the deliverables watched: bounded, collapsed into
+    /// one frame that says anything may have when there is no room.
+    Deliverables,
     /// A batch of live changes to rows.
     Rows { from: Revision },
     /// Live pieces of a thread. `after`: the last piece the client had
@@ -265,7 +268,7 @@ impl State {
         let mut kept = VecDeque::with_capacity(self.queue.len());
         for entry in self.queue.drain(..) {
             match &entry.kind {
-                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Ping | Kind::Last { .. } | Kind::Terminal => {
+                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Deliverables | Kind::Ping | Kind::Last { .. } | Kind::Terminal => {
                     kept.push_back(entry);
                     continue;
                 }
@@ -366,6 +369,9 @@ pub(crate) struct Conn {
     /// The board the client has on screen: it is told when that board
     /// changes, and pushed the messages that change in its scope.
     pub board: Mutex<Option<BoardSub>>,
+    /// The list of deliverables the client has on screen: it is told when
+    /// what that lists changes.
+    pub deliverables: Mutex<Option<DeliverablesSub>>,
     /// The line asked for a live usage dashboard: it is sent each
     /// `usage_tick`.
     pub usage_live: std::sync::atomic::AtomicBool,
@@ -373,6 +379,14 @@ pub(crate) struct Conn {
     /// frame of a feature it does not have is never sent to it), then the
     /// parts of the app the hub offers (`feat:<id>`), which gate no frame.
     pub features: Mutex<Vec<String>>,
+}
+
+/// A list of deliverables on a client's screen
+/// ([`pill_proto::client::DeliverablesWatch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliverablesSub {
+    /// The project whose it is; none for the whole workspace's.
+    pub project: Option<pill_proto::ProjectId>,
 }
 
 /// A board on a client's screen (`board.sub`).
@@ -419,6 +433,7 @@ impl Conn {
             caught: AtomicBool::new(false),
             catch_ups: AtomicU64::new(0),
             board: Mutex::new(None),
+            deliverables: Mutex::new(None),
             usage_live: std::sync::atomic::AtomicBool::new(false),
             features: Mutex::new(Vec::new()),
         }
@@ -616,6 +631,36 @@ impl Conn {
                 state.queue = kept;
                 state.bytes -= freed;
                 state.push(Entry { bytes: gap(oldest), kind: Kind::Board { from: oldest }, born: None });
+            }
+        }
+        self.readable.notify_one();
+        true
+    }
+
+    /// Queues what changed among the deliverables the client watches. Past
+    /// the client's bound (frames or bytes), every such frame still queued
+    /// and this one are dropped for `any`, the one that says anything it
+    /// watches may have changed, so a slow client's queue never grows
+    /// without end and it reads its list again when it can.
+    pub(crate) fn push_deliverables(&self, bytes: Bytes, any: impl FnOnce() -> Bytes) -> bool {
+        {
+            let mut state = self.lock();
+            if state.closed || state.ending {
+                return false;
+            }
+            if state.has_room(&self.limits) {
+                state.push(Entry { bytes, kind: Kind::Deliverables, born: None });
+            } else {
+                let mut freed = 0usize;
+                state.queue.retain(|entry| {
+                    let dropped = matches!(entry.kind, Kind::Deliverables);
+                    if dropped {
+                        freed += entry.bytes.len();
+                    }
+                    !dropped
+                });
+                state.bytes -= freed;
+                state.push(Entry { bytes: any(), kind: Kind::Deliverables, born: None });
             }
         }
         self.readable.notify_one();
@@ -1042,6 +1087,35 @@ impl Counts {
 
     pub(crate) fn get(counter: &AtomicU64) -> u64 {
         counter.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod deliverables_bound {
+    use super::*;
+
+    #[test]
+    fn a_slow_clients_deliverables_frames_collapse_into_one_that_says_anything_may_have_changed() {
+        let limits = Limits { frames: 4, bytes: 1 << 20, held: 16, low: 2 };
+        let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, limits);
+        let queued = |conn: &Conn| conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::Deliverables)).map(|e| e.bytes.clone()).collect::<Vec<_>>();
+        assert!(conn.push_kept(Bytes::from_static(b"answer")));
+        for _ in 0..3 {
+            assert!(conn.push_deliverables(Bytes::from_static(b"frame"), || panic!("room is left")));
+        }
+        assert_eq!(queued(&conn).len(), 3);
+        // Full: however many more arrive, one frame stands for them all, and
+        // what must arrive stays.
+        for _ in 0..1_000 {
+            assert!(conn.push_deliverables(Bytes::from_static(b"frame"), || Bytes::from_static(b"any")));
+            let state = conn.lock();
+            assert!(state.queue.len() <= limits.frames, "{}", state.queue.len());
+            assert_eq!(state.bytes, state.queue.iter().map(|e| e.bytes.len()).sum::<usize>(), "the bytes counted are those queued");
+        }
+        assert_eq!(queued(&conn)[0], Bytes::from_static(b"any"));
+        assert_eq!(conn.lock().queue.front().map(|e| e.bytes.clone()), Some(Bytes::from_static(b"answer")));
+        conn.close();
+        assert!(!conn.push_deliverables(Bytes::from_static(b"frame"), || Bytes::from_static(b"any")), "a closed line takes nothing");
     }
 }
 

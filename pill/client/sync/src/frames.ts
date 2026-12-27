@@ -128,7 +128,13 @@ export const OTHER_ITEM_COUNTS = "other_item_counts";
  * did not say so answers the whole project's: a screen asks it only of one that did (`Status.itemsPageNoOutcome`).
  */
 export const ITEMS_PAGE_NO_OUTCOME = "items_page_no_outcome";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME];
+/**
+ * The feature a hub says when it takes `deliverables` (a list of them came on screen, or left it) and tells the line that
+ * watches what changed in it. A hub that did not say so knows no such frame, so it is never sent one: the list there is
+ * read again on its timer alone.
+ */
+export const DELIVERABLES_WATCH = "deliverables_watch";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -581,6 +587,12 @@ export interface Ping { t: "ping"; n: number }
  * client's own read), every message changed after it too; and says which channels changed.
  */
 export interface BoardWatch { t: "board"; project?: string | null; scope?: string; after?: number; rev?: number }
+/**
+ * A list of deliverables on screen (`watch`), or none any more: while it is, the hub says which changed (`deliverables`).
+ * `project` absent: the whole workspace's, every project's and those outside projects. One scope a line. Only to a hub
+ * that said `DELIVERABLES_WATCH`.
+ */
+export interface DeliverablesWatch { t: "deliverables"; watch: boolean; project?: string }
 /** In place of a hello, from a screen with a pairing link: answered `paired`, then the line closes. */
 export interface PairAsk { t: "pair"; token: string; name: string; hub_key?: string; os?: string; client?: string }
 /**
@@ -603,7 +615,7 @@ export interface RegisterPushFrame {
 }
 /** This device takes no more pushes. */
 export interface UnregisterPushFrame { t: "unregister_push" }
-export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | BoardWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
+export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | BoardWatch | DeliverablesWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
 
 // ------------------------------------------------------------------ the hub's
 
@@ -834,6 +846,12 @@ export interface BoardGap { t: "board_gap"; project: string; rev: Rev; from: num
  * its leases again on any `board_gap`, whatever its scope: a task may have moved in what the gap skipped.
  */
 export interface BoardChanged { t: "board"; project: string; rev: Rev; channels: string[]; schedules?: boolean; tasks?: boolean }
+/**
+ * Deliverables or agents' pages of a watched scope changed at `rev`, in one place (`project` absent: outside projects).
+ * `deliverables`: those that changed, themselves or in a revision or a note, at most 64. `pages`: pages changed there.
+ * With neither, more changed than a frame names: anything in the scope watched may have.
+ */
+export interface DeliverablesChanged { t: "deliverables"; rev: Rev; project?: string; deliverables?: string[]; pages?: boolean }
 /**
  * A subscription provider the hub knows: how its accounts are reached and signed in (`oauth` through the hub,
  * `paste`), its plans, the models a new account serves by default, and whether its terms carry a risk notice.
@@ -1073,7 +1091,7 @@ export interface Unknown { t: "unknown" }
 export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
-  | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
+  | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
   | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
   | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
@@ -1093,6 +1111,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
   board: ["project", "scope", "after", "rev"],
+  deliverables: ["watch", "project"],
   focus: ["focused", "surface"],
   register_push: ["provider", "environment", "device_token", "push_public_key", "topic"],
   unregister_push: [],
@@ -1132,6 +1151,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   board_frame: ["project", "rev", "from", "to", "msgs"],
   board_gap: ["project", "rev", "from", "to"],
   board: ["project", "rev", "channels", "schedules", "tasks"],
+  deliverables: ["rev", "project", "deliverables", "pages"],
   providers: ["req", "providers"],
   usage_dashboard: ["req", "view"],
   usage_tick: ["from", "watermark", "at", "deltas", "dims", "importing", "changed"],
