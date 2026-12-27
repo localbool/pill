@@ -288,8 +288,11 @@ once: once in Tier 1, once in each cell and phase of Tier 2. A gap is a
 `harness_crash`, never waived, whatever a tier's own exit says. Tier 2's report
 says how long each challenge took to show; a `challenge-missing` names every
 opening that missed, cell by cell, with a picture of it. Sign-in options that do
-not load are tried again from the sheet, as a person would (an `options-retried`
-note); ones that never do are an `options-not-loaded`, a P1.
+not load are tried again from the sheet, as a person would, at least 3 times and
+for at least 30 s (an `options-retried` note); ones that never do are an
+`options-not-loaded`, a P1, and that built-in's remaining refusal checks are
+skipped in that cell (a `refusals-skipped` note). A finding with several reasons
+has a line for each, with the cells it holds in.
 
 When every change is inside built-ins' own folders (or is a document the
 programs never read), only those are tried, with any that sign in with them or

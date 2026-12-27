@@ -710,7 +710,16 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
 
     // Invariant 4: a machine call refused with a raw reason.
     const passes = opts.errors === "none" ? [] : opts.real.has(m.id) ? ["real"] : opts.errors === "all" || rep ? (rep ? [0, 1] : [0]).map((k) => RAW[(opts.index(m.id) + k * 2) % RAW.length]) : [];
-    for (const raw of passes) await errorPass(ctx, rec, m, raw);
+    for (const [i, raw] of passes.entries()) {
+      // Its options never came, tried for as long as they get: a refusal check would only wait on them again.
+      if (optionsNeverCame(rec)) {
+        const skipped = passes.slice(i).map(refusalTag);
+        rec.checks.refusalsSkipped = skipped;
+        rec.ux.push({ code: "refusals-skipped", what: `refusal checks not run (${skipped.join(", ")}): its sign-in options never loaded` });
+        break;
+      }
+      await errorPass(ctx, rec, m, raw);
+    }
   } catch (e) {
     find("P2", "harness", `the matrix could not finish it: ${String(e.message ?? e).slice(0, 300)}`);
     await ctx.reopen().catch(() => {});
@@ -842,24 +851,32 @@ export async function optionsWait(app, most = OPTIONS_MS) {
 
 /** What a sheet says where its sign-in options did not come (`CatalogWait`, SetupSheet.tsx), over its own "Try again". */
 export const OPTIONS_LOST = "Sign-in options did not load.";
-/** How many times "Try again" is pressed for them: a crowded hub answers one of these, a broken one none. */
+/** The fewest times "Try again" is pressed for them before they are given up on: a crowded hub answers one of these. */
 export const OPTIONS_TRIES = 3;
+/**
+ * The least time they are tried for, from the first fault: with the page's line to the hub down each read is refused at
+ * once, and OPTIONS_TRIES presses alone would be over in 1.5 s, before the line is back.
+ */
+export const OPTIONS_RETRY_MS = 30_000;
 
 const LOST = `(() => { const s = [...document.querySelectorAll('.u-sheet')].at(-1); return !!s && [...s.querySelectorAll('.u-note.fault')].some((e) => e.getClientRects().length && e.textContent.includes(${J(OPTIONS_LOST)})); })()`;
 const TRY_AGAIN = `(() => { const b = ${LOST} && [...[...document.querySelectorAll('.u-sheet')].at(-1).querySelectorAll('.u-sheet-f .u-btn.pri')].find((b) => /^Try again$/.test(b.textContent.trim())); if (!b) return false; b.click(); return true; })()`;
 
 /**
  * `optionsWait`, and past the sheet's own fault where the options did not come: "Try again" is pressed as a person
- * would, and they are waited for anew, up to `tries` times. `{ ms, settled, retries, lost }`: `ms` in all, `lost` when
- * the fault still stands. Never read as the sheet's form: its primary is that "Try again", with nothing to fill.
+ * would, and they are waited for anew, until both `tries` tries and `least` ms since the first fault are spent.
+ * `{ ms, settled, retries, lost }`: `ms` in all, `lost` when the fault still stands. Never read as the sheet's form: its
+ * primary is that "Try again", with nothing to fill.
  */
-export async function optionsIn(app, { most = OPTIONS_MS, tries = OPTIONS_TRIES, pause = 500 } = {}) {
+export async function optionsIn(app, { most = OPTIONS_MS, tries = OPTIONS_TRIES, least = OPTIONS_RETRY_MS, pause = 500 } = {}) {
   const t = Date.now();
   let retries = 0;
+  let since = 0;
   for (let k = 0; ; k++) {
     const { settled } = await optionsWait(app, most);
     const lost = settled && !!(await app.run(LOST));
-    if (!lost || k >= tries) return { ms: Date.now() - t, settled, retries, lost };
+    if (lost) since ||= Date.now();
+    if (!lost || (k >= tries && Date.now() - since >= least)) return { ms: Date.now() - t, settled, retries, lost };
     // Not pressed where the options came by themselves just now: the next look finds them.
     if (await app.run(TRY_AGAIN)) retries++;
     await sleep(pause);
@@ -908,14 +925,13 @@ async function openConnect(ctx, rec, opening, already = false) {
   if (!options.settled) rec.checks.optionsLate = true;
   if (options.retries || options.lost) {
     (rec.checks.optionsLost ??= []).push({ ...opening, ms: options.ms, retries: options.retries, loaded: options.settled && !options.lost });
-    const tried = `"Try again" pressed ${options.retries}x`;
     if (options.lost) {
-      const late = { ...opening, optionsMs: Date.now() - pressed };
-      find("P1", "options-not-loaded", `its sign-in options never loaded, ${tried} (${openingAt(late)})`, "", late);
-      await snap(ctx, rec, `options-not-loaded-${opening.attempt}-${opening.method || "open"}`, true);
+      const late = { ...opening, optionsMs: Date.now() - pressed, retries: options.retries };
+      find("P1", "options-not-loaded", `its sign-in options never loaded (${openingAt(late)})`, "", late);
+      await snap(ctx, rec, `options-not-loaded-${openingFile(opening)}`, true);
       return false;
     }
-    rec.ux.push({ code: "options-retried", what: `its sign-in options did not load at first; ${tried}, ${options.settled ? "in" : "still loading"} after ${options.ms}ms (${openingWords(opening)})` });
+    rec.ux.push({ code: "options-retried", what: `its sign-in options did not load at first; ${triedAgain(options.retries)}, ${options.settled ? "in" : "still loading"} after ${options.ms}ms (${openingWords(opening)})` });
   }
   return true;
 }
@@ -933,8 +949,8 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     const why = await chooseChild(app, m, ctx.mac);
     (rec.checks.under ??= { parent: m.under.id, on: ctx.mac.name, chosen: 0 }).chosen += why ? 0 : 1;
     if (why) {
-      find("P1", "child-not-offered", `${m.under.name}'s sheet does not set it up: ${why} (${openingWords(opening)})`);
-      await snap(ctx, rec, `child-not-offered-${opening.attempt}-${opening.method || "open"}`, true);
+      find("P1", "child-not-offered", `${m.under.name}'s sheet does not set it up: ${why} (${openingAt(opening)})`, "", opening);
+      await snap(ctx, rec, `child-not-offered-${openingFile(opening)}`, true);
       return null;
     }
   }
@@ -1026,7 +1042,7 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     if (missing) {
       const late = { ...opening, challengeMs: shown.ms };
       find(want.sev, "challenge-missing", `${missing} (${openingAt(late)})`, "challenge", { ...late, seen: summarize(ch) });
-      await snap(ctx, rec, `challenge-missing-${opening.attempt}-${opening.method || "open"}`, true);
+      await snap(ctx, rec, `challenge-missing-${openingFile(opening)}`, true);
     }
     if (!ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr && !ch.widgets.asked && !ch.widgets.fault.length) find("P2", "no-progress", `after "${ready.primary.label}" nothing shows it is waiting, and nothing says what to do`, "challenge");
     if (ch.widgets.fault.length) find("P2", "fault-while-waiting", `says a fault while the machine's answer is only held: ${ch.widgets.fault.join(" ")}`, "challenge");
@@ -1042,11 +1058,23 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   return ch;
 }
 
-/** Which of a record's openings, in words: "opening 3 of 5, closed by esc". */
-const openingWords = (o) => `opening ${o.attempt} of ${o.of}${o.method ? `, closed by ${o.method}` : ""}`;
+/** Which of a record's openings, in words: "opening 3 of 5, closed by esc"; an error pass's own, "refusal check (json)". */
+const openingWords = (o) => (o.refusal ? `refusal check (${o.refusal})` : `opening ${o.attempt} of ${o.of}${o.method ? `, closed by ${o.method}` : ""}`);
 
-/** Which opening a finding is of and how long after its press, in words; "" for one that is of no single opening. */
-const openingAt = (f) => (f.attempt ? `${openingWords(f)}, ${f.challengeMs ?? f.optionsMs}ms after the press` : "");
+/** The same for a picture's file name: "3-esc", "refusal-json". */
+const openingFile = (o) => (o.refusal ? `refusal-${o.refusal}` : `${o.attempt}-${o.method || "open"}`);
+
+const triedAgain = (n) => `"Try again" pressed ${n}x`;
+
+/**
+ * Which opening a finding is of, in words, with how long after its press and how often it was tried again where it says;
+ * "" for one that is of no single opening.
+ */
+export function openingAt(f) {
+  if (!f.attempt) return "";
+  const ms = f.challengeMs ?? f.optionsMs;
+  return [openingWords(f), ...(ms === undefined ? [] : [`${ms}ms after the press`]), ...(f.retries === undefined ? [] : [triedAgain(f.retries)])].join(", ");
+}
 
 /** The nearest-rank percentile of numbers sorted low to high; 0 of none. */
 const rank = (sorted, p) => sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)] ?? 0;
@@ -1239,11 +1267,17 @@ function execHub(ctx, name, args) {
   } catch {}
 }
 
+/** What an error pass is called: its raw reason's tag, or "real". */
+const refusalTag = (raw) => (raw === "real" ? "real" : raw.tag);
+
+/** Whether the record's sign-in options were given up on (`options-not-loaded`). */
+export const optionsNeverCame = (rec) => rec.findings.some((f) => f.code === "options-not-loaded");
+
 /** One error pass: every machine call refused with `raw.reason` (or, `real`, the real node's own refusal). */
 async function errorPass(ctx, rec, m, raw) {
   const { app } = ctx;
   const real = raw === "real";
-  const tagged = real ? "real" : raw.tag;
+  const tagged = refusalTag(raw);
   const find = (sev, code, what) => rec.findings.push({ sev, code, what, state: `error:${tagged}` });
   await goDetail(ctx, m);
   await setStub(app, real ? { mode: "real", kind: challengeKind(m) } : { mode: "fail", reason: raw.reason, kind: challengeKind(m) });
@@ -1253,7 +1287,7 @@ async function errorPass(ctx, rec, m, raw) {
     await markSent(app, rec);
     await app.run(`(__pill.integrations.openSetup(${J({ integration: m.id, node: ctx.nodeId })}), true)`);
   }
-  const ready = await pressThrough(ctx, rec, m, { snapIdle: false, snapChallenge: false, fail: true, opened: real });
+  const ready = await pressThrough(ctx, rec, m, { snapIdle: false, snapChallenge: false, fail: true, opened: real, opening: { attempt: 1, of: 1, method: "", refusal: tagged } });
   if (!ready) return;
   // The refusal: said as a fault, or the stage back with its words. Never a spinner without end.
   const ms = real ? 120_000 : DRAWN_MS;
@@ -1439,11 +1473,12 @@ export function markdown(report) {
   const grouped = new Map();
   for (const r of records)
     for (const f of r.findings) {
-      const key = `${f.sev}|${r.id}|${f.code}`;
-      const g = grouped.get(key) ?? { sev: f.sev, id: r.id, kind: r.kind, code: f.code, what: f.what, state: f.state ?? "", cells: new Map(), shots: new Set() };
-      // Each opening that failed is said beside its own cell, never the first one's for them all.
+      // Each opening that failed is said beside its own cell, never the first one's for them all; and each reason on a
+      // line of its own, with the cells it is the reason in.
       const at = openingAt(f);
-      if (at) g.what = g.what.replace(` (${at})`, "");
+      const what = at ? f.what.replace(` (${at})`, "") : f.what;
+      const key = J([f.sev, r.id, f.code, f.state ?? "", what]);
+      const g = grouped.get(key) ?? { sev: f.sev, id: r.id, kind: r.kind, code: f.code, what, state: f.state ?? "", cells: new Map(), shots: new Set() };
       const cell = `${r.cell}${r.phase === "macos" ? "(mac)" : ""}`;
       g.cells.set(cell, [...(g.cells.get(cell) ?? []), ...(at ? [at] : [])]);
       for (const s of r.shots ?? []) if (s.includes(f.state?.replace(/:.*/, "") ?? "~")) g.shots.add(s);
@@ -1451,14 +1486,16 @@ export function markdown(report) {
     }
   for (const sev of ["P1", "P2"]) {
     const gs = [...grouped.values()].filter((g) => g.sev === sev).sort((a, b) => a.code.localeCompare(b.code) || a.id.localeCompare(b.id));
-    lines.push(`### ${sev} (${gs.length})`, "");
+    lines.push(`### ${sev} (${new Set(gs.map((g) => J([g.id, g.code]))).size})`, "");
     if (!gs.length) lines.push("None.", "");
     const byCode = new Map();
     for (const g of gs) byCode.set(g.code, [...(byCode.get(g.code) ?? []), g]);
     for (const [code, xs] of byCode) {
-      lines.push(`- **${code}** (${xs.length} manifest${xs.length > 1 ? "s" : ""})`);
-      for (const g of xs.slice(0, 40)) lines.push(`  - \`${g.id}\` (${g.kind}) ${g.state ? `[${g.state}] ` : ""}${g.what} — ${[...g.cells].map(([cell, at]) => (at.length ? `${cell} (${at.join("; ")})` : cell)).join(", ")}`);
-      if (xs.length > 40) lines.push(`  - … ${xs.length - 40} more in the JSON`);
+      const ids = [...new Set(xs.map((g) => g.id))];
+      const listed = new Set(ids.slice(0, 40));
+      lines.push(`- **${code}** (${ids.length} manifest${ids.length > 1 ? "s" : ""})`);
+      for (const g of xs.filter((g) => listed.has(g.id))) lines.push(`  - \`${g.id}\` (${g.kind}) ${g.state ? `[${g.state}] ` : ""}${g.what} — ${[...g.cells].map(([cell, at]) => (at.length ? `${cell} (${at.join("; ")})` : cell)).join(", ")}`);
+      if (ids.length > 40) lines.push(`  - … ${ids.length - 40} more in the JSON`);
     }
     lines.push("");
   }
