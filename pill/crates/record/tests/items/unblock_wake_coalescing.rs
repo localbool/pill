@@ -178,38 +178,6 @@ fn end(w: &mut World, thread: &ThreadId) {
     w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap();
 }
 
-/// An ask Hive raises, not blocking.
-fn hive_asks(w: &mut World, hive: &ThreadId, title: &str) -> AskId {
-    let mut part = PartKind::Text.example();
-    part["id"] = "p1".into();
-    let raised = w.ok(
-        World::agent(hive),
-        Command::AskRaise(AskRaise {
-            deliverables: Vec::new(),
-            retention_sources: Default::default(),
-            id: None,
-            item: None,
-            thread: Some(hive.clone()),
-            to: None,
-            title: title.into(),
-            attachments: Vec::new(),
-            blocking: false,
-            gate: None,
-            gates: Vec::new(),
-            parts: vec![serde_json::from_value(part).unwrap()],
-            together: false,
-            brief: pill_proto::Brief { context: "Hive asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
-            blocks: Vec::new(),
-            kept_media: Vec::new(),
-            project: None,
-        }),
-    );
-    match raised.output {
-        Output::Raised { ask } => ask.id,
-        other => panic!("raising gave {other:?}"),
-    }
-}
-
 /// The member answers an ask.
 fn member_answers(w: &mut World, ask: &AskId) -> Applied {
     w.ok(
@@ -228,6 +196,28 @@ fn member_answers(w: &mut World, ask: &AskId) -> Applied {
             expect_rev: None,
         }),
     )
+}
+
+/// An ask of a worker's, for the member: what its answer readies is Hive's
+/// to be told of, never left to who asked.
+fn workers_ask(w: &mut World, l: &Launch, title: &str) -> AskId {
+    let worker = w.thread_in(&l.project, &l.workhorse, "Caterer's worker");
+    let Actor::Member { member } = w.member() else { panic!("the member") };
+    let mut part = PartKind::Text.example();
+    part["id"] = "p1".into();
+    let args = serde_json::json!({ "title": title, "to": member, "context": "A worker asks so its work can go on: this ask is a test fixture.", "parts": [part] });
+    match w.ok(World::agent(&worker), serde_json::from_value(serde_json::json!({ "name": "ask.raise", "args": args })).unwrap()).output {
+        Output::Raised { ask } => ask.id,
+        other => panic!("raising gave {other:?}"),
+    }
+}
+
+/// What an answer readies is told to a hidden Hive thread, as any wake's, not
+/// left to the live Hive thread that asked (`hub::defer_to_asker`, tested in
+/// `check_in_coalescing`): how such wakes coalesce is what is tested here.
+fn never_left_to_the_asker(w: &mut World, project: &ProjectId) {
+    let policy = serde_json::json!({ "name": "project.set_check_in_policy", "args": { "project": project, "route_item_events_to_owner": false } });
+    w.ok(w.member(), serde_json::from_value(policy).unwrap());
 }
 
 /// A wait on an ask's answer.
@@ -423,6 +413,7 @@ fn a_released_hold_or_an_answered_ask_readying_two_items_wakes_hive_once() {
     // An ask answered that two items wait on.
     let mut w = World::new();
     let l = launch(&mut w, "Orbix");
+    never_left_to_the_asker(&mut w, &l.project);
     let mut part = PartKind::Text.example();
     part["id"] = "p1".into();
     let ask = match w
@@ -749,7 +740,7 @@ fn a_suppressed_close_burst_never_swallows_what_was_readied() {
 fn a_woken_item_still_waiting_is_told_at_once_and_a_ready_one_as_the_change_rests() {
     let mut w = World::new();
     let l = launch(&mut w, "Orbix");
-    let ask = hive_asks(&mut w, &l.hive, "Which caterer?");
+    let ask = workers_ask(&mut w, &l, "Which caterer?");
     let dep = dependency(&mut w, &l.outcome, "Sign the contract");
     let ready = waiter(&mut w, &l.outcome, "Book the caterer", &l.workhorse, vec![on_answer(&ask)]);
     let waiting = waiter(&mut w, &l.outcome, "Order the cake", &l.workhorse, vec![on_answer(&ask), waits_on_item(&dep)]);

@@ -9854,6 +9854,12 @@ pub(crate) fn thread_interrupt(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
         }
         dropped = Some(head.id);
     }
+    // The notice kept rests, as what a cancelled wait leaves does
+    // ([`queue_cancel`]), and the row says so: whoever asks whether a turn of
+    // this thread is coming (`hub::wakes_by_its_queue`) hears it is not.
+    if kept_notice.is_some() {
+        row.wait_cancelled_at = Some(ctx.now);
+    }
     ctx.put(&mut row)?;
     // A routine's turn that never started still ended as that run's.
     let mut detail = json!({ "turn": turn, "how": HowEnded::Interrupted, "reason": "interrupted before it started" });
