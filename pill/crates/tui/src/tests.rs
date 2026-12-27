@@ -1925,6 +1925,27 @@ fn a_small_window_keeps_what_is_chosen_in_sight() {
     }
 }
 
+/// At 70 by 20 nothing a person needs is cut, or said of nothing.
+#[test]
+fn a_window_under_the_usual_size_cuts_no_words_in_two() {
+    let mut app = app(Asked::Home, down());
+    assert!(app.text(70, 20).contains("Scan a QR code to add your phone or browser"));
+    app.press("a↓→→→");
+    let text = app.text(70, 20);
+    assert!(text.contains("▌  Connection      This machine\n") && !text.contains('…'), "{text}");
+    let mut app = self::app(Asked::Home, Ok(hub("connected", &[request("prq_1", "enr_1", "iPad", 161_000)])));
+    app.after(0);
+    app.after(1_000);
+    let text = app.text(70, 20);
+    assert!(text.contains("Devices 3") && text.contains("Machines 2") && !text.contains(" more"), "{text}");
+    let (buf, _) = app.cells(70, 20);
+    let button = theme(Depth::True, Ground::Dark).tone(Tone::Button);
+    let y = text.lines().position(|row| row.contains("Approve  a")).unwrap() as u16;
+    let lit: Vec<u16> = (0..70).filter(|x| buf[(*x, y)].bg == button).collect();
+    let words: Vec<u16> = lit.iter().copied().filter(|x| buf[(*x, y)].symbol() != " ").collect();
+    assert!(lit[0] + 2 <= words[0] && words[words.len() - 1] + 2 <= lit[lit.len() - 1], "room either side of its words: {text}");
+}
+
 #[test]
 fn a_locale_with_no_utf8_is_given_none() {
     let mut theme = theme(Depth::True, Ground::Dark);

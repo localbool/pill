@@ -371,10 +371,12 @@ impl Canvas<'_> {
     }
 
     /// Two of them side by side in `card`, as wide as they are asked to be
-    /// where both fit, and half of it each where they do not.
+    /// where both fit; else as wide as their words need, or half of it each.
     pub fn buttons(&mut self, card: Card, y: u16, wide: (u16, u16), first: &Button, second: &Button) {
         let room = card.room() as u16;
-        let wide = if wide.0 + 2 + wide.1 <= room { wide } else { (room.saturating_sub(1) / 2, room.saturating_sub(1) / 2) };
+        let needs = |button: &Button| (width(button.label) + width(button.key)) as u16 + 6;
+        let half = room.saturating_sub(1) / 2;
+        let wide = [wide, (needs(first), needs(second))].into_iter().find(|wide| wide.0 + 1 + wide.1 <= room).unwrap_or((half, half));
         let gap = if wide.0 + 2 + wide.1 <= room { 2 } else { 1 };
         self.button(card.left(), y, wide.0, first);
         self.button(card.left() + wide.0 + gap, y, wide.1, second);
@@ -480,10 +482,13 @@ impl Canvas<'_> {
     }
 
     /// The sides of a choice, one space round each: the chosen one is bold,
-    /// and on the selected row has a tone of its own.
+    /// and on the selected row has a tone of its own. Where they do not all
+    /// fit it is shown alone: none is ever cut.
     pub fn choice(&mut self, x: u16, y: u16, limit: u16, sides: &[&str], chosen: usize, selected: bool) {
+        let all = sides.iter().map(|side| width(side) + 3).sum::<usize>().saturating_sub(3);
+        let fits = all <= usize::from(limit.saturating_sub(x));
         let mut x = x - 1;
-        for (at, side) in sides.iter().enumerate() {
+        for (at, side) in sides.iter().enumerate().filter(|(at, _)| fits || *at == chosen) {
             let style = match (at == chosen, selected) {
                 (true, true) if self.theme.painted() => self.theme.strong().bg(self.theme.tone(Tone::High)),
                 (true, true) => Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED),

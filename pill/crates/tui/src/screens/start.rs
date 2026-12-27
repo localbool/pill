@@ -157,7 +157,8 @@ impl Stage {
         let (strong, text, text2) = (c.theme.strong(), c.theme.text(), c.theme.text2());
         c.mark(self.card.x + 3, y, mark);
         c.put_within(self.card.x + 6, y, name, self.card.x + 22, if begun { strong } else { text2 });
-        c.put_within(self.card.x + 23, y, value, self.card.right(), if now { text } else { text2 });
+        // Up to the card's last column but one, where it is a narrow one.
+        c.put_within(self.card.x + 23, y, value, self.card.right() + 2, if now { text } else { text2 });
     }
 
     #[allow(clippy::too_many_arguments)]

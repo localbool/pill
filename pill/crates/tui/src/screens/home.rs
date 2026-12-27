@@ -372,7 +372,10 @@ fn draw_lists(app: &App, now: &Now, c: &mut Canvas, at: Card, end: u16) {
             // What fits, a row each; the machines keep half of it at least.
             let rows = usize::from(room.saturating_sub(6));
             let for_machines = machines.len().min((rows / 2).max(rows.saturating_sub(devices.len())));
-            (CLOSE[3], (rows - for_machines, for_machines))
+            // One row for several would say `3 more` than none: the heading
+            // says how many there are.
+            let some = |rows: usize, count: usize| if rows < 2 && count > rows { 0 } else { rows };
+            (CLOSE[3], (some(rows - for_machines, devices.len()), some(for_machines, machines.len())))
         }
     };
     let first = draw_list(c, at, "Devices", if devices.is_empty() { "" } else { "Paired" }, &devices, close, shown.0);

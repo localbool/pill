@@ -344,14 +344,22 @@ impl Fresh {
     }
 }
 
+/// What was waited for is what the picture just taken is of.
+#[track_caller]
+fn still(terminal: &Terminal, words: &str) {
+    let text = terminal.text();
+    assert!(text.contains(words), "{words:?} had gone by when the picture was taken:\n{text}");
+}
+
 /// The first run on its way, and pill.link out of reach: a relay that never
 /// answers, and a port with none.
 #[test]
 #[ignore = "takes pictures: scripts/tui-screenshots.sh"]
 fn shots_starting_and_offline() {
     let camera = Camera::from_env();
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let (silent, none) = (silent.local_addr().unwrap().port(), (free_port(), silent).0);
+    // Held to the end: let go of, it would be one with nothing there too.
+    let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (silent, none) = (listens.local_addr().unwrap().port(), free_port());
     let first_run = |look: &Look, size, relay: u16, refused: bool| {
         let fresh = Fresh::new("sh-first", false);
         if refused {
@@ -370,15 +378,18 @@ fn shots_starting_and_offline() {
         terminal.shows("Connecting to pill.link");
         terminal.shows("✓  Always on        Running");
         camera.take_awake(&terminal, &name(3, "starting", &look, size));
+        still(&terminal, "Connecting to pill.link");
     }
     for look in [DARK, LIGHT] {
         let (_fresh, terminal) = first_run(&look, SMALL, none, false);
         terminal.shows("Can't reach pill.link. Trying again");
         camera.take_awake(&terminal, &name(9, "offline", &look, SMALL));
+        still(&terminal, "Can't reach pill.link");
         let (_fresh, terminal) = first_run(&look, SMALL, silent, true);
         terminal.shows("Stops when you log out. To keep it running:");
         terminal.shows("Continue  Enter");
         camera.take_awake(&terminal, &extra("after-logout", &look, SMALL));
+        still(&terminal, "Continue  Enter");
     }
 }
 
