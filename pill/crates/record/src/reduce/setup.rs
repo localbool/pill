@@ -583,7 +583,8 @@ fn members_alone(ctx: &Ctx, command: &str, sets: bool) -> R<()> {
 /// than one does, the role names one of them. A model the record does not
 /// know is not checked. A model its accounts serve in no added harness is
 /// refused whatever is named, with the harnesses that would run it once
-/// added.
+/// added: none where adding one would not help ([`would_run`]), as when what
+/// serves it is switched off.
 pub(crate) fn harness_runs(ctx: &Ctx, model: &str, harness: Option<&String>) -> R<()> {
     if let Some(harness) = harness {
         super::account::harness_added(ctx, harness)?;
@@ -1059,15 +1060,28 @@ fn known_harnesses(ctx: &Ctx) -> R<Vec<String>> {
 }
 
 /// The harnesses, added or not, that would run `row` on the accounts that
-/// serve it: what a member is told to add when no added one does.
+/// serve it and are on: what a member is told to add when no added one does
+/// ([`could_run`] gave none).
+///
+/// None where adding one would not help: a model with harness names runs in
+/// those alone, and [`could_run_with`] weighed each of them, added or not;
+/// one that is switched off ([`switched_off`]) runs on no account, nor on
+/// pill-router.
 fn would_run(ctx: &Ctx, row: &Model) -> R<Vec<String>> {
-    let known = known_harnesses(ctx)?;
+    if !row.harnesses().is_empty() {
+        return Ok(Vec::new());
+    }
     let (routing, accounts, pill_router) = auth_of(ctx)?;
+    if switched_off(row, &accounts) {
+        return Ok(Vec::new());
+    }
+    let known = known_harnesses(ctx)?;
     let natives = Natives::of(ctx, &routing, &accounts)?;
+    let on: Vec<Account> = accounts.iter().filter(|a| a.state != AccountState::Off).cloned().collect();
     let family = family_of(row, &accounts);
     let mut would: Vec<String> = known
         .into_iter()
-        .filter(|h| fits_family(h, row, family, &routing, &accounts, pill_router.as_ref()) && runs_on_serving(h, row, &routing, &accounts, &accounts, pill_router.as_ref(), &natives))
+        .filter(|h| fits_family(h, row, family, &routing, &accounts, pill_router.as_ref()) && runs_on_serving(h, row, &routing, &accounts, &on, pill_router.as_ref(), &natives))
         .collect();
     would.sort();
     would.dedup();
