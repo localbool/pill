@@ -18,7 +18,7 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
 import { hapticTick } from "../platform/haptics";
-import { TICK_DRAG_PX, TICK_HOLD_MS, pillTop } from "../shell/sweep";
+import { TICK_DRAG_PX, TICK_HOLD_MS, dropPicked, markSweep, pillTop } from "../shell/sweep";
 import type { PillAt } from "../shell/sweep";
 import { edgeStep } from "../shell/swipe";
 import { scrollerOf } from "../shell/window";
@@ -29,6 +29,8 @@ import type { SweepWord } from "./rowAnswer";
 
 /** The rows a sweep may reach: every ask and access request drawn, but a Settled one. */
 const ROWS = "li:is([data-ask-id], [data-request-id]):not(.akd-st)";
+/** The rows' ticks, the desktop's and the phone's: their own clicks are `tick`'s. */
+const TICKS = ".apr, .mbi-tick";
 /** The head the count stands on: the desktop's pane header, the phone's tabs. */
 const HEAD = ":scope > .mh, .mbi-tabs";
 /** How far a finger moves before the list may move by itself near its edges. */
@@ -98,12 +100,12 @@ function blockingStart(): void {}
  * `touchstart` and `touchmove` from the first (as a View's row, `views/SidebarSlot.tsx`). A move is refused only while a
  * sweep is under way, so a finger that moves before its hold is up still scrolls; one that only drifts, then holds, has
  * the list held still for it as well (`freeze`). Its `mousedown` selects no words and takes no focus, where `pointerdown`
- * alone may not stop them (Safari with a trackpad).
+ * alone may not stop them (Safari with a trackpad); nor is a selection or a drag ever begun on it.
  */
 export function sweepableTick(tick: HTMLElement): void {
   tick.addEventListener("touchstart", blockingStart, { passive: false });
   tick.addEventListener("touchmove", refusePan, { passive: false });
-  tick.addEventListener("mousedown", (e) => e.preventDefault());
+  for (const type of ["mousedown", "selectstart", "dragstart"]) tick.addEventListener(type, (e) => e.preventDefault());
 }
 
 const keyOf = (li: HTMLElement): string => (li.dataset.askId ? askKey(li.dataset.askId) : reqKey(li.dataset.requestId ?? ""));
@@ -146,6 +148,8 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   });
 
   const clearSelection = () => window.getSelection()?.removeAllRanges();
+  /** Whether a press here is a sweep's, or a finger's that may become one. */
+  const pressing = () => !!(s || hold);
   const letCaptureGo = (e: PointerEvent) => {
     try {
       (e.target as Element | null)?.releasePointerCapture?.(e.pointerId);
@@ -175,8 +179,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   };
 
   const set = (v: Live | null) => {
-    if (v) document.documentElement.dataset.sweeping = "";
-    else if (s) delete document.documentElement.dataset.sweeping;
+    if (!!v !== !!s) markSweep("sweeping", v ? 1 : -1);
     sweeping = !!v;
     s = v;
     setState(v);
@@ -187,8 +190,10 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     setAt(null);
   };
   const dropHold = () => {
-    if (hold) clearTimeout(hold.timer);
+    if (!hold) return;
+    clearTimeout(hold.timer);
     hold = null;
+    markSweep("sweepingHold", -1);
   };
   /** Lets it go with nothing approved; the click a release still to come makes is no tick. */
   const letGo = () => {
@@ -263,7 +268,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   /** The finger has held its tick: it sweeps from here. */
   const engage = () => {
     const h = hold;
-    hold = null;
+    dropHold();
     if (h && opts.tickable(h.key) && begin(h.key, h.pointer, h.x, h.y, h.since, true)) hapticTick();
   };
 
@@ -276,6 +281,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
       letCaptureGo(e);
       dropHold();
       hold = { key, pointer: e.pointerId, x: e.clientX, y: e.clientY, since: performance.now(), timer: setTimeout(engage, TICK_HOLD_MS) };
+      markSweep("sweepingHold", 1);
       return;
     }
     // A Mac's Ctrl+click asks for a menu: no sweep.
@@ -297,6 +303,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     if (!opts.list() || (!s.touch && (e.buttons & 1) === 0)) return void (letGo(), (swallow = false));
     // Only the pointer moving extends a sweep: a row that comes under a still one is never one it crossed.
     if (e.clientX === pointer.x && e.clientY === pointer.y) return;
+    dropPicked();
     pointer = { x: e.clientX, y: e.clientY };
     reach();
     // From here on the list may move by itself: a finger's hold is meant already; a mouse's press only once it is drawn
@@ -312,6 +319,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     // Where it was lit, over the rows as they stood, less any that left the list meanwhile. Off the list: nothing.
     const live = drawn().map(keyOf);
     const end = sweepEnd(v, inside(e.clientX, e.clientY, v.touch) ? v.current : null, live);
+    dropPicked();
     set(null);
     // A press that never left its row is the tick's own click.
     if (!v.touch && !v.wandered && end !== null) return;
@@ -347,12 +355,23 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   };
 
   const onDown = (e: PointerEvent) => {
+    // A new press: the click of the one before it has come, or never will.
+    if (e.isPrimary) swallow = false;
     // A second finger lets a hold or a finger's sweep go.
     if ((hold && e.pointerId !== hold.pointer) || (s?.touch && e.pointerId !== s.pointer)) letGo();
   };
   const onCancel = (e: PointerEvent) => {
     if (hold && e.pointerId === hold.pointer) dropHold();
-    if (s && e.pointerId === s.pointer) set(null);
+    if (!s || e.pointerId !== s.pointer) return;
+    dropPicked();
+    set(null);
+  };
+  /** The click a sweep's release makes anywhere but on a tick (a row's own button, a group's head) opens nothing. */
+  const onClick = (e: MouseEvent) => {
+    if (!swallow || e.detail === 0 || (e.target as Element | null)?.closest?.(TICKS)) return;
+    swallow = false;
+    e.preventDefault();
+    e.stopPropagation();
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !s) return;
@@ -362,26 +381,32 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   };
   // A press drawn across rows never selects their words or drags them, and a held finger opens no callout.
   const onSelect = (e: Event) => {
-    if (s || hold) e.preventDefault();
+    if (pressing()) e.preventDefault();
+  };
+  // What the browser picks all the same (WebKit's long press asks no `selectstart`) is let go as it comes.
+  const onSelection = () => {
+    if (pressing()) dropPicked();
   };
   const onMenu = (e: Event) => {
-    if (s || hold) e.preventDefault();
+    if (pressing()) e.preventDefault();
   };
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
   window.addEventListener("pointercancel", onCancel);
   window.addEventListener("pointerdown", onDown, true);
+  window.addEventListener("click", onClick, true);
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("blur", letGo);
   document.addEventListener("selectstart", onSelect, true);
+  document.addEventListener("selectionchange", onSelection, true);
   document.addEventListener("dragstart", onSelect, true);
   document.addEventListener("contextmenu", onMenu, true);
   onCleanup(() => {
     dropHold();
     clearTimeout(swallowTimer);
     if (frame) cancelAnimationFrame(frame);
-    if (s) delete document.documentElement.dataset.sweeping;
+    if (s) markSweep("sweeping", -1);
     if (s) sweeping = false;
     thaw();
     s = null;
@@ -389,9 +414,11 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     window.removeEventListener("pointerup", onUp);
     window.removeEventListener("pointercancel", onCancel);
     window.removeEventListener("pointerdown", onDown, true);
+    window.removeEventListener("click", onClick, true);
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("blur", letGo);
     document.removeEventListener("selectstart", onSelect, true);
+    document.removeEventListener("selectionchange", onSelection, true);
     document.removeEventListener("dragstart", onSelect, true);
     document.removeEventListener("contextmenu", onMenu, true);
   });

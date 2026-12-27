@@ -332,8 +332,8 @@
 .bd .app ul.al.akrl>li.akno>.ar.akno-face:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] *){grid-template-columns:20px minmax(0,max-content) auto minmax(0,1fr);grid-template-areas:"pi body body body" ". who at ."}
 /* The tick: grey until reached for; a drag fills the rows it will answer, and dims the ones it passes over */
 /* A drag down the ticks is a sweep, never a selection: a row's words are selected where it opens (`.akv`, a notice's
-   sheet). */
-.bd .akn .akrl,.bd .akn .gp>:is(h2,.akno-gh){-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+   sheet). The whole list, its head, its groups and the room between them, so a drag begun anywhere on it picks none. */
+.bd .akn :is(.akn-l,.ng,.gp,.akrl,.mh){-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 /* A finger on a tick scrolls the list, taps it, or held first sweeps (inboxSweep.ts); a mouse and a pen sweep at once. */
 .bd .app ul.al.akrl>li.akr.tk>.apr{color:var(--u-text-2);touch-action:pan-y}
 @media (hover:hover) and (pointer:fine){.bd .app ul.al.akrl>li.akr.tk>.apr{touch-action:none}}

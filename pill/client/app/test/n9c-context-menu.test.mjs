@@ -543,6 +543,30 @@ test("the row's More, matched: Don't auto settle where Thread.tsx offers it, Sno
   assert.match(host, /"\.sr, \.echs, /);
 });
 
+test("a held finger's page: nothing selected or lifted while it holds or its menu is up, every word selectable at rest", () => {
+  const css = src("design/context-menu.css");
+  const host = src("kit/ContextMenuHost.tsx");
+  assert.match(css, /\n\.cxm-layer,\.cxm-layer \*\{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none\}/);
+  assert.match(css, /\n\[data-ctx-lock\],\[data-ctx-lock\] \*,\n:root\[data-ctx-open\],:root\[data-ctx-open\] \*\{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important;-webkit-user-drag:none!important\}/);
+  // Marked as a finger lands, but nothing restyled then: every tap and scroll begun on a row would wait for the page.
+  for (const f of ["design/context-menu.css", "design/settle-touch.css", "shell/sidebar-reorder.css"]) assert.doesNotMatch(src(f).replace(/\/\*[\s\S]*?\*\//g, ""), /data-ctx-hold|data-sweeping-hold/, f);
+  // At rest: wherever a finger may press, an iPad with a trackpad too; never a file a notice shows whole, nor a chip in
+  // the middle of a message's words, which a copied message would then leave out.
+  const rest = css.match(/@media \(any-pointer:coarse\)\{\n([\s\S]*?)\n\}/)[1].split("\n").map((l) => l.trim());
+  assert.deepEqual(rest, [
+    "li.trw[data-row-id],li.swr[data-row-id],[data-thread-id],button[data-project],[data-deliverable]:not(.akn-file){-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}",
+    "[data-deliverable] .dlc-live{-webkit-user-select:text;user-select:text}",
+    "[data-entity][data-kind],.akn-file :is(img,canvas,video){-webkit-touch-callout:none}",
+  ]);
+  // The browser's own drag is stopped at the window, before the row's own drag on its pointer hears it and lets go.
+  assert.match(host, /window\.addEventListener\("dragstart", onNativeDrag, true\);/);
+  assert.match(host, /const onNativeDrag = [\s\S]*?e\.preventDefault\(\);\n\s*e\.stopImmediatePropagation\(\);/);
+  const rail = src("shell/sidebar-reorder.css");
+  const lift = rail.indexOf('{-webkit-user-drag:element}');
+  const none = rail.search(/@media \(any-hover:none\) and \(any-pointer:coarse\)\{\.rail>button\[draggable="true"\],\.col li\.trw\[draggable="true"\],\.col li\.og\[draggable="true"\]\{-webkit-user-drag:none\}\}/);
+  assert.ok(lift > 0 && none > lift, "no lift of the browser's own where there is only a finger");
+});
+
 /**
  * M3: whether a right click that opened no menu may be tried once more at a fresh point. Only a layout shift between
  * the point picked and the press is: nothing of the five under it (`no target`), or the browser's own menu for where it
@@ -1319,6 +1343,160 @@ test("an iPad held by a finger: a thread's lifted preview and its menu; a tap on
   }
 });
 
+/** What the page allows now: its two marks, whether words and a row's own drag may be taken, and what is picked. */
+const locks = (app, target) => app.run(`(() => { const h = document.documentElement.dataset, s = getSelection(), e = ${target}; return { hold: h.ctxHold !== undefined, open: h.ctxOpen !== undefined, words: getComputedStyle(document.querySelector('.main')).userSelect !== 'none', lift: getComputedStyle(e).webkitUserDrag, picked: !s.isCollapsed, dragging: h.dragging ?? null }; })()`);
+/**
+ * The whole page picked, as WebKit's long press does it (no `selectstart`), after `frames`: whether it is still picked
+ * half a second on. Chrome sends no `selectionchange` (nor runs any timer) for 100ms after a finger lands, so it is waited for.
+ */
+const wash = (app, frames = 0) => app.run(`(async () => {
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  for (let i = 0; i < ${frames}; i++) await frame();
+  getSelection().selectAllChildren(document.body);
+  const took = !getSelection().isCollapsed;
+  for (const end = performance.now() + 500; !getSelection().isCollapsed && performance.now() < end; ) await frame();
+  return { took, stays: !getSelection().isCollapsed };
+})()`);
+/** An event of the browser's own on `target`: whether the page refused it. */
+const refused = (app, target, type) => app.run(`(() => { const e = ${type === "dragstart" ? "new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })" : `new Event(${J(type)}, { bubbles: true, cancelable: true })`}; ${target}.dispatchEvent(e); return e.defaultPrevented; })()`);
+const GONE = { took: true, stays: false };
+
+/**
+ * What the next hold does to `target` as its lock comes (160ms) and until its menu is up (420ms), kept in the page as it
+ * happens: the time between is too short to look at from here. `words`: an element in it whose words may be picked at rest.
+ */
+const watchLock = (app, target, words) => app.run(`(() => {
+  window.__lockOff?.();
+  const h = document.documentElement, t = ${target}.closest('[data-entity][data-kind], [data-deliverable]'), w = ${words};
+  const now = () => ({ lock: t.dataset.ctxLock !== undefined, shrunk: t.dataset.ctxPressing !== undefined, open: h.dataset.ctxOpen !== undefined, words: getComputedStyle(w).userSelect !== 'none' });
+  window.__lock = { tall: t.offsetHeight, seen: [now()] };
+  const o = new MutationObserver(() => { const n = now(); if (JSON.stringify(n) !== JSON.stringify(window.__lock.seen.at(-1))) window.__lock.seen.push(n); });
+  o.observe(t, { attributes: true, attributeFilter: ['data-ctx-lock', 'data-ctx-pressing'] });
+  o.observe(h, { attributes: true, attributeFilter: ['data-ctx-open'] });
+  window.__lockOff = () => o.disconnect();
+  return true;
+})()`);
+/** The hold seen whole, its menu up: words free at rest, the target locked before its menu (`shrinks` or not), then the page. */
+async function lockedThrough(app, what, shrinks) {
+  const { tall, seen } = await app.run(`window.__lock`);
+  const at = `${what}: ${J({ tall, seen })}`;
+  assert.deepEqual(seen[0], { lock: false, shrunk: false, open: false, words: true }, `at rest, ${at}`);
+  assert.deepEqual(seen[1], { lock: true, shrunk: shrinks, open: false, words: false }, `locked before its menu, ${at}`);
+  assert.deepEqual(seen.at(-1), { lock: false, shrunk: false, open: true, words: false }, `its menu up, ${at}`);
+  return tall;
+}
+
+for (const [width, height] of [
+  [834, 1194],
+  [390, 844],
+]) {
+  test(`held on past the menu's opening at ${width}x${height}: no words picked, no drag of the browser's, on a project and a row; let go, taken, left or dragged on, the page is as it was`, { skip }, async (t) => {
+    const { openApp } = await import("./browser.mjs");
+    const app = await openApp({ width, height, signal: t.signal });
+    try {
+      if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await byTouch(app);
+      await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "none" } })`);
+      await app.until(`document.querySelectorAll('.col li.trw[data-row-id]').length >= 3`, 20_000);
+      const PROJECT = `document.querySelector('.rail button[data-project]')`;
+      const rest = async (what, target) => {
+        await app.until(`document.documentElement.dataset.ctxHold === undefined && document.documentElement.dataset.ctxOpen === undefined`, 3000).catch(async () => assert.fail(`${what}: still marked: ${J(await locks(app, target))}`));
+        const now = await locks(app, target);
+        assert.deepEqual([now.words, now.dragging], [true, null], `${what}: ${J(now)}`);
+      };
+      const opened = (what) => app.until(`__pillContextMenu.state()?.touch === true`, 5000).catch(async () => assert.fail(`${what}: no menu: ${await app.run(`__pillContextMenu.why()`)}`));
+      const done = async () => {
+        await app.run(`(__pillContextMenu.close(), getSelection().removeAllRanges(), true)`);
+        await sleep(950);
+      };
+      for (const [kind, target] of [["project", PROJECT], ["thread", ROW]]) {
+        await rest(`${kind}, at rest`, target);
+        assert.equal((await locks(app, target)).lift, "none", `${kind}: a finger alone never lifts the browser's own drag`);
+        assert.equal(await app.run(`getComputedStyle(${target}).userSelect`), "none", `${kind}: its own words are never the finger's to pick`);
+
+        // Held 900ms: the menu's own time, then well past it, as a person holds.
+        const at = await centre(app, target);
+        const from = Date.now();
+        await touch(app, "touchStart", at.x, at.y);
+        const armed = await locks(app, target);
+        assert.deepEqual([armed.hold, armed.open], [true, false], `${kind}, as the finger lands: ${J(armed)}`);
+        assert.deepEqual(await wash(app), GONE, `${kind}, held`);
+        assert.equal(await refused(app, target, "selectstart"), true, `${kind}, held: no selection begins`);
+        await opened(kind);
+        await sleep(Math.max(0, 900 - (Date.now() - from)));
+        assert.deepEqual(await locks(app, target), { hold: true, open: true, words: false, lift: "none", picked: false, dragging: null }, `${kind}, held on`);
+        assert.deepEqual(await wash(app), GONE, `${kind}, held on under its menu`);
+        assert.equal(await refused(app, target, "dragstart"), true, `${kind}: the browser's own drag is refused`);
+        assert.equal((await locks(app, target)).dragging, null, `${kind}: and leaves no mark of a drag`);
+        await touch(app, "touchEnd");
+        assert.deepEqual(await wash(app, 1), GONE, `${kind}: a frame after its lift`);
+        const lifted = await locks(app, target);
+        assert.deepEqual([lifted.hold, lifted.open, lifted.words], [false, true, false], `${kind}, its menu up: ${J(lifted)}`);
+        await done();
+        await rest(`${kind}, its menu closed`, target);
+        assert.equal((await wash(app)).stays, true, `${kind}: the page's words can be picked again`);
+        await app.run(`(getSelection().removeAllRanges(), true)`);
+
+        // The system takes the finger: before the menu, and once it is up.
+        for (const [when, ms] of [["before its menu", 200], ["under its menu", 0]]) {
+          const p = await centre(app, target);
+          await touch(app, "touchStart", p.x, p.y);
+          if (ms) await sleep(ms);
+          else await opened(kind);
+          await touch(app, "touchCancel");
+          assert.deepEqual(await wash(app, 1), GONE, `${kind}: taken ${when}, a frame on`);
+          assert.equal((await locks(app, target)).hold, false, `${kind}: taken ${when}`);
+          if (!ms) assert.ok(await state(app), `${kind}: its menu stays`);
+          await done();
+          await rest(`${kind}, taken ${when}`, target);
+        }
+      }
+
+      // The window left, or the app put away, with the finger down: nothing kept, and its lift is still no pick.
+      const HIDE = `(Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange')), delete document.visibilityState, true)`;
+      for (const [what, leave] of [["blur", `(window.dispatchEvent(new Event('blur')), true)`], ["put away", HIDE]]) {
+        const hash = await app.run(`location.hash`);
+        let p = await centre(app, ROW);
+        await touch(app, "touchStart", p.x, p.y);
+        await app.run(leave);
+        assert.equal((await locks(app, ROW)).hold, false, `${what}: the hold is gone`);
+        await sleep(600);
+        assert.equal(await state(app), null, `${what}: no menu after it`);
+        await touch(app, "touchCancel");
+        await rest(what, ROW);
+        p = await centre(app, ROW);
+        await touch(app, "touchStart", p.x, p.y);
+        await opened(what);
+        await sleep(950);
+        await app.run(leave);
+        assert.equal((await locks(app, ROW)).hold, false, `${what}, its menu up`);
+        await touch(app, "touchEnd");
+        await sleep(300);
+        assert.equal(await app.run(`location.hash`), hash, `${what}: the lift opened nothing`);
+        await done();
+        await rest(`${what}, its menu up`, ROW);
+      }
+
+      // Held past its menu, then moved on: the row drags on its pointer and the menu goes, though the browser tried a drag.
+      const p = await centre(app, ROW);
+      await touch(app, "touchStart", p.x, p.y);
+      await opened("dragged on");
+      await sleep(300);
+      assert.equal(await refused(app, ROW, "dragstart"), true);
+      for (let i = 1; i <= 6; i++) {
+        await touch(app, "touchMove", p.x + i * 4, p.y + i * 6);
+        await sleep(16);
+      }
+      const drag = await locks(app, ROW);
+      assert.deepEqual([await app.run(`!!document.querySelector('.ref-ghost')`), await state(app), drag.hold, drag.open, drag.dragging], [true, null, false, false, "ref"], `the row drags, its menu gone: ${J(drag)}`);
+      await touch(app, "touchCancel");
+      await rest("a drag let go", ROW);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
 for (const [width, height] of [
   [834, 1194],
   [390, 844],
@@ -1373,6 +1551,9 @@ for (const [width, height] of [
       // A chip and a file's card inside a message: words selected anywhere keep a hold the device's; none, and each opens its menu.
       await app.run(putInMessage(disc.id));
       await app.until(`!!${CHIP_IN} && !!${CARD_IN}`, 10_000);
+      // A chip is a word among the message's: picked with them, its title is in what is copied.
+      const across = await app.run(`(() => { getSelection().selectAllChildren(document.querySelector('#n9c-chip')); const s = getSelection().toString(); getSelection().removeAllRanges(); return { s, title: ${CHIP_IN}.querySelector('.echt').textContent }; })()`);
+      assert.ok(across.title && across.s.includes(across.title) && across.s.includes("for the address"), `a chip's words among the message's: ${J(across)}`);
       for (const [kind, target] of [["entity", CHIP_IN], ["deliverable", CARD_IN]]) {
         // Words of the reply the chip is in: a message scrolled away from is taken off the page, its selection with it.
         const words = await app.run(`(() => { const w = document.createTreeWalker(document.querySelector('#n9c-in').closest('article').querySelector('.txb'), NodeFilter.SHOW_TEXT); let n = w.nextNode(); while (n && n.textContent.trim().length < 4) n = w.nextNode(); const r = document.createRange(); r.selectNodeContents(n); getSelection().removeAllRanges(); getSelection().addRange(r); return getSelection().toString(); })()`);
@@ -1390,14 +1571,22 @@ for (const [width, height] of [
         await sleep(200);
 
         at = await centre(app, target);
+        if (kind === "entity") await watchLock(app, target, target);
         await touch(app, "touchStart", at.x, at.y);
         await app.until(`__pillContextMenu.state()?.touch === true`, 5000).catch(async () => assert.fail(`a finger held on ${kind} in a message opened no menu: ${J({ at, why: await why() })}`));
         assert.equal((await state(app)).target.kind, kind);
+        if (kind === "entity") {
+          await app.until(`document.documentElement.dataset.ctxOpen !== undefined`, 3000);
+          await lockedThrough(app, "a chip in a message", true);
+          assert.deepEqual(await wash(app), GONE, "words picked while a chip is held are let go");
+          for (const type of ["selectstart", "dragstart"]) assert.equal(await refused(app, target, type), true, `a chip held: ${type}`);
+        }
         await touch(app, "touchEnd");
         await sleep(200);
         assert.equal((await state(app))?.target.kind, kind, `${kind}: its menu stays once let go`);
         await app.run(`__pillContextMenu.close()`);
         await sleep(950);
+        if (kind === "entity") assert.ok((await app.run(`(() => { getSelection().selectAllChildren(document.querySelector('#n9c-chip')); const s = getSelection().toString(); getSelection().removeAllRanges(); return s; })()`)).includes(across.title), "its menu closed, a chip is copied with its message again");
       }
 
       // Right after a finger: a menu at no point (a script's) on a message is the app's still, and so is a trackpad's right
@@ -1701,6 +1890,7 @@ for (const [width, height] of [
       const PROSE = `document.querySelector('.akn-file .dla-md-body')`;
       const BAR = `document.querySelector('.akn-file .dlv-bar .dlv-title')`;
       await app.until(`!!${PROSE}?.textContent.includes('Tuesday') && !!${BAR}`, 30_000);
+      assert.notEqual(await app.run(`getComputedStyle(${PROSE}).userSelect`), "none", "the file's words stay selectable at rest");
       await putPen(app);
 
       // A finger, held past the hold's clock: nothing pressed in, no menu of ours, the device's own let through, its word kept.
@@ -1740,6 +1930,22 @@ for (const [width, height] of [
       await sleep(200);
       await clear();
       await sleep(950);
+
+      // A picture among its words has none to select: held, it opens the file's menu, and the file, too tall to shrink, is
+      // locked before that menu comes as anything held is; let go, its words are selected as ever.
+      await app.run(`(async () => { const c = document.createElement('canvas'); c.width = 300; c.height = 360; const x = c.getContext('2d'); x.fillStyle = '#5a7d9a'; x.fillRect(0, 0, 300, 360); const i = new Image(); i.id = 'n9c-pic'; i.alt = 'The launch room'; i.style.cssText = 'display:block;width:300px;height:360px'; i.src = c.toDataURL(); await i.decode(); ${PROSE}.append(i); return true; })()`);
+      const PIC = `document.getElementById('n9c-pic')`;
+      at = await centre(app, PIC);
+      await watchLock(app, PIC, `${PROSE}.querySelector('p')`);
+      await touch(app, "touchStart", at.x, at.y);
+      await app.until(`__pillContextMenu.state()?.touch === true && document.documentElement.dataset.ctxOpen !== undefined`, 5000).catch(async () => assert.fail(`a finger held on a picture in the file opened no menu: ${J({ at, why: await why() })}`));
+      assert.equal((await state(app)).target.kind, "deliverable");
+      assert.ok((await lockedThrough(app, "a picture in a notice's file", false)) > 280, "taller than what shrinks");
+      await touch(app, "touchEnd");
+      await sleep(200);
+      await clear();
+      await sleep(950);
+      assert.equal(await app.run(`(() => { const p = ${PROSE}.querySelector('p'); getSelection().selectAllChildren(p); const s = getSelection().toString().trim(); getSelection().removeAllRanges(); return s === p.textContent.trim() && s.length > 0; })()`), true, "its words are selected again");
 
       // A right click on its words (an iPad's trackpad) is the file's menu still.
       if (width > 600) {

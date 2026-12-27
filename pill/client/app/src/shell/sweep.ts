@@ -93,18 +93,27 @@ let lastPointer = "mouse";
 if (typeof document !== "undefined") document.addEventListener("pointerdown", (e) => (lastPointer = e.pointerType || "mouse"), true);
 export const lastPointerType = (): string => lastPointer;
 
-/** How many sweeps are under way now, across every list. */
-let underWay = 0;
+/** How many sweeps are under way now, and how many fingers hold a tick for one, across every list and the Inbox's. */
+const marks = { sweeping: 0, sweepingHold: 0 };
 /**
  * Whether any list's sweep is under way, read at once. Another gesture on the same rows (#26877's held-row drag) stands
  * down while one is; `<html data-sweeping>` says the same to CSS and to code that reads the page.
  */
-export const sweepActive = (): boolean => underWay > 0;
-function countSweep(by: 1 | -1): void {
-  underWay = Math.max(0, underWay + by);
+export const sweepActive = (): boolean => marks.sweeping > 0;
+/**
+ * Counts a sweep (or a hold that may become one) in or out: `<html data-sweeping>` and `<html data-sweeping-hold>` stand
+ * while any is, so one list taken off the page never clears another's.
+ */
+export function markSweep(mark: keyof typeof marks, by: 1 | -1): void {
+  marks[mark] = Math.max(0, marks[mark] + by);
   if (typeof document === "undefined") return;
-  if (underWay > 0) document.documentElement.dataset.sweeping = "";
-  else delete document.documentElement.dataset.sweeping;
+  if (marks[mark] > 0) document.documentElement.dataset[mark] = "";
+  else delete document.documentElement.dataset[mark];
+}
+/** Lets selected words go; a bare caret (a composer's) stays. */
+export function dropPicked(): void {
+  const s = window.getSelection();
+  if (s && !s.isCollapsed) s.removeAllRanges();
 }
 
 /**
@@ -174,9 +183,9 @@ export function createSweep(opts: SweepOpts): Sweep {
   let clickTaken = false;
 
   const set = (v: SweepState | null) => {
-    if (!s && v) countSweep(1);
+    if (!s && v) markSweep("sweeping", 1);
     else if (s && !v) {
-      countSweep(-1);
+      markSweep("sweeping", -1);
       // However a mouse's sweep ends (let go, Escape, the window left), the row it was pressed on is not left filled.
       if (!s.touch) letFocusGo();
     }
@@ -279,6 +288,7 @@ export function createSweep(opts: SweepOpts): Sweep {
     if (!pending) return;
     clearTimeout(pending.timer);
     pending = null;
+    markSweep("sweepingHold", -1);
   };
 
   /** The click a finger's release makes after a sweep or a pick is not a tap on the row (it would open it). */
@@ -302,8 +312,7 @@ export function createSweep(opts: SweepOpts): Sweep {
   const engage = () => {
     const p = pending;
     if (!p) return;
-    clearTimeout(p.timer);
-    pending = null;
+    dropPending();
     if (!p.el.isConnected) return;
     closeSwiped();
     opts.onHold?.();
@@ -439,9 +448,14 @@ export function createSweep(opts: SweepOpts): Sweep {
     if (s && !s.touch) escapedMouse = pointer.id;
     cancel();
   };
-  // A mouse's press drawn across rows never selects their words.
+  // A press drawn across rows, a mouse's or a finger's, never selects their words; what the browser picks all the same
+  // (WebKit's long press asks no `selectstart`) is let go as it comes.
+  const pressing = () => !!(s || pending || mousePending);
   const onSelectStart = (e: Event) => {
-    if (mousePending || (s && !s.touch)) e.preventDefault();
+    if (pressing()) e.preventDefault();
+  };
+  const onSelection = () => {
+    if (pressing()) dropPicked();
   };
 
   // A second finger lets a hold or a finger's sweep go.
@@ -467,6 +481,7 @@ export function createSweep(opts: SweepOpts): Sweep {
   window.addEventListener("keydown", onKey);
   window.addEventListener("blur", onBlur);
   document.addEventListener("selectstart", onSelectStart, true);
+  document.addEventListener("selectionchange", onSelection, true);
   document.addEventListener("touchmove", onTouchMove, { passive: false });
   document.addEventListener("contextmenu", onMenu, true);
   onCleanup(() => {
@@ -475,7 +490,7 @@ export function createSweep(opts: SweepOpts): Sweep {
     if (frame) cancelAnimationFrame(frame);
     if (s) {
       s = null;
-      countSweep(-1);
+      markSweep("sweeping", -1);
       opts.onChange?.(null);
     }
     headEl?.classList.remove("swp-head");
@@ -486,6 +501,7 @@ export function createSweep(opts: SweepOpts): Sweep {
     window.removeEventListener("keydown", onKey);
     window.removeEventListener("blur", onBlur);
     document.removeEventListener("selectstart", onSelectStart, true);
+    document.removeEventListener("selectionchange", onSelection, true);
     document.removeEventListener("touchmove", onTouchMove);
     document.removeEventListener("contextmenu", onMenu, true);
   });
@@ -522,6 +538,7 @@ export function createSweep(opts: SweepOpts): Sweep {
         (e.target as Element | null)?.releasePointerCapture?.(e.pointerId);
       } catch {}
       pending = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, el: li, timer: setTimeout(engage, TICK_HOLD_MS) };
+      markSweep("sweepingHold", 1);
     },
     cancel,
     takeClick() {

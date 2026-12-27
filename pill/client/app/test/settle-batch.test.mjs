@@ -93,6 +93,31 @@ test("a sweep moves the list near its edges, and let go a little past the list s
   assert.equal(W.within(900, 400, box), false, "another pane");
 });
 
+test("the page's sweep marks are counted: one list let go, or taken off the page, never clears another's", async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const dataset = {};
+  Object.defineProperty(globalThis, "document", { value: { documentElement: { dataset }, addEventListener() {} }, configurable: true, writable: true });
+  try {
+    const S = await load("shell/sweep");
+    S.markSweep("sweeping", 1);
+    S.markSweep("sweeping", 1);
+    S.markSweep("sweepingHold", 1);
+    assert.deepEqual([{ ...dataset }, S.sweepActive()], [{ sweeping: "", sweepingHold: "" }, true]);
+    S.markSweep("sweeping", -1);
+    S.markSweep("sweepingHold", -1);
+    assert.deepEqual([{ ...dataset }, S.sweepActive()], [{ sweeping: "" }, true]);
+    S.markSweep("sweeping", -1);
+    S.markSweep("sweeping", -1);
+    assert.deepEqual([{ ...dataset }, S.sweepActive()], [{}, false], "never under none");
+    S.markSweep("sweeping", 1);
+    assert.equal(dataset.sweeping, "");
+    S.markSweep("sweeping", -1);
+  } finally {
+    if (had) Object.defineProperty(globalThis, "document", had);
+    else delete globalThis.document;
+  }
+});
+
 test("settle.tsx: every settle joins the run whose toast is up; Restore keeps the toast; the kit lets a Details link keep it", () => {
   const src = (p) => readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src", p), "utf8");
   const s = src("shell/settle.tsx");
@@ -681,6 +706,7 @@ test("touch (reorder_on_hold): a held row never sweeps; a swiped row's Settle pi
     hand = await f.down(...at);
     await hand.lift();
     await waitFor("the tapped row settled", () => archived(app, now[0]));
+    assert.equal(await app.run(`document.documentElement.hasAttribute('data-sweeping-hold') || document.documentElement.hasAttribute('data-sweeping')`), false, "a tap leaves no mark");
     await app.until(`(() => { const t = ${toastNow}; return t && t.text === ${J(`Settled “${title(now[0])}”`)}; })()`, 5000);
     await sleep(300);
     assert.ok(now.slice(1).every((id) => !archived(app, id)), "that row alone");
@@ -698,6 +724,9 @@ test("touch (reorder_on_hold): a held row never sweeps; a swiped row's Settle pi
     await app.until(`document.querySelectorAll('.col li.trw.swept').length === 1 && !document.querySelector('li[data-sw]')`, 2000);
     assert.equal(await app.run(pill), "Settle 1 thread");
     assert.equal(await app.run(`document.documentElement.hasAttribute('data-sweeping')`), true);
+    assert.equal(await app.run(`document.documentElement.hasAttribute('data-sweeping-hold')`), false, "swept, no longer only held");
+    // WebKit's long press picks words with no `selectstart`: let go as they come, and none begins from a row.
+    assert.deepEqual(await app.run(`(async () => { const frame = () => new Promise((r) => requestAnimationFrame(r)); const e = new Event('selectstart', { bubbles: true, cancelable: true }); document.querySelector('.col li.trw').dispatchEvent(e); getSelection().selectAllChildren(document.querySelector('.col')); const took = !getSelection().isCollapsed; await frame(); await frame(); return { refused: e.defaultPrevented, took, stays: !getSelection().isCollapsed, words: getComputedStyle(document.querySelector('.app')).userSelect }; })()`), { refused: true, took: true, stays: false, words: "none" });
     await hand.to(at[0], await midOf(now[2]));
     await app.until(`document.querySelectorAll('.col li.trw.swept').length === 3`, 3000);
     assert.equal(await app.run(pill), "Settle 3 threads");

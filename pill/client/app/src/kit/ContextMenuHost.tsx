@@ -11,7 +11,7 @@
 // a finger held on them, or anywhere while words are selected, is never the menu's (`allowTouchHold`). So are the words
 // of a file a notice shows whole (`onFileWords`).
 
-import { Show, createSignal, flush, onSettled } from "solid-js";
+import { Show, createEffect, createSignal, flush, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { getPlatform } from "../platform";
@@ -56,6 +56,10 @@ interface Built {
 const COPY_FAILED = "Copying did not work. Select it and copy by hand.";
 /** A held target taller than this (a long file's card) gives no little shrink: px. */
 const PRESS_SHRINK_MAX = 280;
+/** How long after a held finger lifts, or the system takes it, the words its long press picked may still come: ms. */
+const LATE_PICK_MS = 350;
+/** Where a selection is always the person's own: a field they type in. */
+const TYPED = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
 const urlOf = (p: Place) => `${location.origin}${location.pathname}${location.search}${hashOf(p)}`;
 /**
  * The page's selection as it stands, copied: `picked`, words chosen (never a bare caret); `ranges`, what puts it back,
@@ -86,6 +90,15 @@ const selectAgain = (sel: Sel) => {
       s.addRange(r);
     } catch {}
   }
+};
+/** Lets go of words the device's long press picked, with a caret from before the hold put back; what is typed in stays. */
+const dropPick = (before: Sel) => {
+  const s = window.getSelection();
+  if (!s || s.isCollapsed) return;
+  const typed = (n: Node | null) => (n instanceof Element ? n : n?.parentElement)?.closest(TYPED);
+  if (typed(s.anchorNode) && typed(s.focusNode)) return;
+  // Carets alone: words put back would be told as picked again, and again.
+  selectAgain({ ranges: before.ranges.filter((r) => r.collapsed), picked: false });
 };
 const threadOnScreen = (): string | null => {
   const s = place().screen;
@@ -462,6 +475,10 @@ export function ContextMenuHost(): JSX.Element {
   let liftClickUntil = 0;
   /** The selection from before the hold, put back again past the device's own long-press pick (its word, after 420ms). */
   let heldSel: Sel | null = null;
+  /** A held finger the window lost sight of (`onLeave`): its lift's click is still no pick. */
+  let lostFinger: number | null = null;
+  /** Until when words picked late by a hold that has ended are let go (`LATE_PICK_MS`; ms, Date.now()). */
+  let latePickUntil = 0;
   let lastPointer = "";
   let lastTouchDown = 0;
   let keyedAt = 0;
@@ -484,12 +501,42 @@ export function ContextMenuHost(): JSX.Element {
     return selectable(said);
   };
 
+  /**
+   * `<html data-ctx-hold>` while a finger is held on a target, from the moment it lands. It styles nothing: a page
+   * restyled there held the finger's own events back past the row's hold (`pointerRefDrag`), and the row never dragged.
+   */
+  const markHold = () => {
+    const root = document.documentElement;
+    if (press || heldFinger !== null) root.dataset.ctxHold = "";
+    else delete root.dataset.ctxHold;
+  };
+  // `<html data-ctx-open>` while a held finger's menu is up: nothing on the page is selected or lifted (context-menu.css).
+  createEffect(
+    () => contextMenuState()?.touch === true,
+    (open) => {
+      if (!open) return;
+      document.documentElement.dataset.ctxOpen = "";
+      return () => {
+        delete document.documentElement.dataset.ctxOpen;
+      };
+    },
+  );
+  /** Whether the finger is the menu's: the device picks no words and lifts no drag of its own. */
+  const guarding = () => !!press || heldFinger !== null || contextMenuState()?.touch === true || Date.now() < latePickUntil;
+
   const unarm = () => {
     if (!press) return;
     clearTimeout(press.pre);
     clearTimeout(press.commit);
+    delete press.hit.el.dataset.ctxLock;
     delete press.hit.el.dataset.ctxPressing;
     press = null;
+    markHold();
+  };
+  /** WebKit may show what its long press picked a frame after the finger is taken from it: let go then too. */
+  const dropLatePick = (sel: Sel) => {
+    latePickUntil = Date.now() + LATE_PICK_MS;
+    requestAnimationFrame(() => guarding() && dropPick(sel));
   };
 
   const commit = () => {
@@ -500,12 +547,17 @@ export function ContextMenuHost(): JSX.Element {
       said(() => "hold: a sweep or a drag took it");
       return unarm();
     }
+    // Held on, from the hold to the menu with no moment between them.
+    heldFinger = p.id;
     unarm();
     const ok = openFor(p.hit, { x: p.x, y: p.y, touch: true });
-    if (!ok) return said(() => `hold: nothing to show: ${p.hit.kind}`);
+    if (!ok) {
+      heldFinger = null;
+      markHold();
+      return said(() => `hold: nothing to show: ${p.hit.kind}`);
+    }
     said(() => `hold opened ${p.hit.kind}`);
     swallowUntil = Date.now() + 900;
-    heldFinger = p.id;
     heldSel = p.sel;
     // The finger is the menu's now: whatever else was waiting on it (a row's swipe) lets go. Sent from what it pressed,
     // so a row's own listener hears it on the way up to the window. A row already lifted to drag stays lifted
@@ -518,6 +570,7 @@ export function ContextMenuHost(): JSX.Element {
     cancelling = false;
     // The word the hold picked goes; what was there before (a caret in the composer) comes back.
     selectAgain(p.sel);
+    dropLatePick(p.sel);
     void getPlatform().haptics.impact("medium");
     window.dispatchEvent(new CustomEvent("pill:context-menu-haptic", { detail: { kind: p.hit.kind } }));
   };
@@ -527,6 +580,8 @@ export function ContextMenuHost(): JSX.Element {
     // A new press: whatever the last lift would have sent is gone.
     liftClickUntil = 0;
     heldSel = null;
+    lostFinger = null;
+    latePickUntil = 0;
     if (penDown && pressEndsPen(e.pointerType, penDown.lifted)) penDown = null;
     // A row's More pressed: its menu comes, this one goes (never both on screen).
     if ((e.target as Element | null)?.closest?.(".row-more")) closeContextMenu(false);
@@ -548,7 +603,10 @@ export function ContextMenuHost(): JSX.Element {
     lastTouchDown = Date.now();
     // A second finger (a pinch, a two-finger scroll) is never a hold.
     if (!e.isPrimary) return unarm();
+    // The first finger down: one held before it has lifted, heard or not.
+    heldFinger = null;
     unarm();
+    markHold();
     if (contextMenuState()) return;
     if (penHeld !== null) return said(() => "hold: a pen is down");
     const t = e.target as Element | null;
@@ -575,12 +633,17 @@ export function ContextMenuHost(): JSX.Element {
       sel,
       top: box.top,
       left: box.left,
-      // A tall target (a long file's card) is not shrunk: the words under the finger would slide away from it.
+      // Every target is locked (context-menu.css), but a tall one (a long file's card) is not shrunk: the words under the
+      // finger would slide away from it.
       pre: setTimeout(() => {
-        if (press?.hit === hit && hit.el.offsetHeight <= PRESS_SHRINK_MAX) hit.el.dataset.ctxPressing = "1";
+        if (press?.hit !== hit) return;
+        const shrinks = hit.el.offsetHeight <= PRESS_SHRINK_MAX;
+        hit.el.dataset.ctxLock = "";
+        if (shrinks) hit.el.dataset.ctxPressing = "1";
       }, LONG_PRESS.PRE_ARM_MS),
       commit: setTimeout(commit, LONG_PRESS.COMMIT_MS),
     };
+    markHold();
   };
   const onMove = (e: PointerEvent) => {
     // A pen that hovers has lifted, whatever became of its lift.
@@ -594,8 +657,14 @@ export function ContextMenuHost(): JSX.Element {
     if (cancelling) return;
     if (e.pointerId === penHeld) penHeld = null;
     if (penDown && e.pointerId === penDown.id) penDown.lifted = Date.now();
+    if (e.pointerId === lostFinger) {
+      lostFinger = null;
+      if (e.type === "pointerup") liftClickUntil = Date.now() + 500;
+    }
     if (heldFinger !== null && e.pointerId === heldFinger) {
       heldFinger = null;
+      markHold();
+      dropLatePick(heldSel ?? NO_SEL);
       // Put back now, and again past the lift's own mouse events (its mousedown moves the selection to where it lands).
       if (heldSel) selectAgain(heldSel);
       // A lift sends its click at once; a cancel (the browser took the finger for a scroll) sends none.
@@ -603,8 +672,35 @@ export function ContextMenuHost(): JSX.Element {
     }
     if (press && e.pointerId === press.id) {
       said(() => `hold: let go (${e.type})`);
+      dropLatePick(press.sel);
       unarm();
     }
+  };
+  // The window left with a finger down (another app, the screen locked): its lift may never be heard, so the hold ends.
+  const onLeave = () => {
+    unarm();
+    if (heldFinger === null) return;
+    lostFinger = heldFinger;
+    heldFinger = null;
+    markHold();
+  };
+  const onHidden = () => {
+    if (document.visibilityState === "hidden") onLeave();
+  };
+  // Words the device's long press picks (WebKit asks no `selectstart` for them) are let go as they come.
+  const onSelection = () => {
+    if (guarding()) dropPick(heldSel ?? press?.sel ?? NO_SEL);
+  };
+  const onSelectStart = (e: Event) => {
+    if (guarding()) e.preventDefault();
+  };
+  // The browser's own drag, lifted by the same hold (WebKit's, Android Chrome's), never starts. Heard first, at the
+  // window, and by nobody after: the row's drag on its pointer (`pointerRefDrag`) lets go at any `dragstart`, and a row's
+  // own marks what no `dragend` would clear.
+  const onNativeDrag = (e: DragEvent) => {
+    if (!guarding()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
   };
   // The held finger moved on with its menu open and drags the row it held (`attach/drag.ts`): the menu goes at once,
   // before the drag reads what is under the finger, and the finger is the drag's: its lift and its click are no pick
@@ -618,6 +714,8 @@ export function ContextMenuHost(): JSX.Element {
     heldSel = null;
     liftClickUntil = 0;
     swallowUntil = 0;
+    latePickUntil = 0;
+    markHold();
     closeContextMenu(false);
     flush();
   };
@@ -755,11 +853,19 @@ export function ContextMenuHost(): JSX.Element {
     window.addEventListener("pointerup", onEnd, true);
     window.addEventListener("pointercancel", onEnd, true);
     window.addEventListener(REF_DRAG_START, onRefDrag);
+    window.addEventListener("dragstart", onNativeDrag, true);
+    window.addEventListener("blur", onLeave);
+    document.addEventListener("visibilitychange", onHidden);
+    document.addEventListener("selectstart", onSelectStart, true);
+    document.addEventListener("selectionchange", onSelection, true);
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     window.addEventListener("click", onClick, true);
     document.addEventListener("toggle", onToggle, true);
     return () => {
       unarm();
+      heldFinger = null;
+      markHold();
+      delete document.documentElement.dataset.ctxOpen;
       closeContextMenu(false);
       document.removeEventListener("contextmenu", onMenu, true);
       document.removeEventListener("keydown", onKey);
@@ -768,6 +874,11 @@ export function ContextMenuHost(): JSX.Element {
       window.removeEventListener("pointerup", onEnd, true);
       window.removeEventListener("pointercancel", onEnd, true);
       window.removeEventListener(REF_DRAG_START, onRefDrag);
+      window.removeEventListener("dragstart", onNativeDrag, true);
+      window.removeEventListener("blur", onLeave);
+      document.removeEventListener("visibilitychange", onHidden);
+      document.removeEventListener("selectstart", onSelectStart, true);
+      document.removeEventListener("selectionchange", onSelection, true);
       document.removeEventListener("scroll", onScroll, { capture: true });
       window.removeEventListener("click", onClick, true);
       document.removeEventListener("toggle", onToggle, true);

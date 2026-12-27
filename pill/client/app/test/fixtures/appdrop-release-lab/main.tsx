@@ -138,7 +138,7 @@ const said = <p style="margin:0 0 12px;font:var(--u-t-read);color:var(--u-text)"
  *  surface is the app's own CSS, never one given here: the lab once drew a panel the app did not have. */
 function Card() {
   return (
-    <article class="ue-card dlc" data-release="true">
+    <article class="ue-card dlc" data-release="true" data-deliverable="del_01MA9F00000000000000000001">
       <header class="dlc-head">
         <span class="dlc-name">App build</span>
         <button type="button" class="btn dlc-act">
