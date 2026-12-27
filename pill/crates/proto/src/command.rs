@@ -7880,6 +7880,22 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "channel.send",
 ];
 
+/// What a Hive's check-in reaches for first beyond [`HIVE_FIRST_REACHED`]:
+/// the ledger it writes, the state it reads and an outcome it hands over.
+/// A tiered lazy opening (`node::lazy_tools::note`) says them in this order
+/// just before [`HIVE_CHECK_IN_BEFORE`], whole, in the room `job.start` is
+/// given in any other Hive's. Only a check-in is listed them there
+/// (`hub::tools::CHECK_IN_LISTED`), so no other thread's opening changes.
+///
+/// A list of its own, and never part of [`HIVE_FIRST_REACHED`]: that one
+/// ranks Pi's bare tools too, and the full surface's opening, where every
+/// Hive is listed these.
+pub const HIVE_CHECK_IN_FIRST_REACHED: &[&str] = &["project.set_check_in_ledger", "project.check_in_state", "outcome.hand_over"];
+
+/// The tool of [`HIVE_FIRST_REACHED`] that [`HIVE_CHECK_IN_FIRST_REACHED`]
+/// is said just before.
+pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
+
 /// What a Hive's lazy opening (`node::lazy_tools::note`) never says, however
 /// much room is left: each stays listed and callable, its schema read when
 /// needed. The opening alone: Pi's bare tools ([`HIVE_FIRST_REACHED`]) and
