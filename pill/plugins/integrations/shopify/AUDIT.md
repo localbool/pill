@@ -198,15 +198,15 @@ An earlier draft put the cursor inside a search string (`query: "created_at:>'{c
 - **What Pill reads.** Number, times, status, total and whether it is a test. No customer, email, phone, address, note or item is asked for, so Shopify never sends one. `field_allowlist` names the same fields.
 - **An order that goes.** When one is deleted, an older one moves up onto the page. It is noted and not told.
 - **What is missed.** More than 50 orders between two polls. The descriptions say so.
-- **It needs a Node.js that can use a proxy by itself.** An unattended run's only way out is Pill's own proxy. This CLI reads `SHOPIFY_HTTP_PROXY` and `SHOPIFY_HTTPS_PROXY` alone, which Pill does not set yet, so it relies on Node's `NODE_USE_ENV_PROXY`, which Pill does set. Run on 2026-12-27 in a network with no other way out than a proxy:
+- **It is told its proxy in its own variables.** An unattended run's only way out is Pill's own proxy. This CLI reads `SHOPIFY_HTTP_PROXY` and `SHOPIFY_HTTPS_PROXY` alone. `pill-node` sets both on a confined run (`Egress::env`, since `990f857c08da`) and clears `SHOPIFY_NO_PROXY`, so even 22.12, the oldest Node.js the CLI accepts, reads orders. No manifest or profile may name any of the three (`DANGEROUS_ENV`). An older Pill sets neither, so there the CLI relies on Node's `NODE_USE_ENV_PROXY`, which it does set. Run on 2026-12-27 in a network with no other way out than a proxy, the two given by hand:
 
-  | Node.js | With what Pill sets | With the two `SHOPIFY_` variables too |
+  | Node.js | With what an older Pill sets | With the two `SHOPIFY_` variables too, as Pill now sets |
   |---|---|---|
   | 24.23.0 | reads orders | reads orders |
   | 22.24.0 | reads orders | reads orders |
   | 22.12.0, the oldest the CLI accepts | fails, and never contacts the proxy | reads orders |
 
-  Node's documentation dates the variable to 22.21.0 on the 22 line, and `--use-env-proxy`, which does the same, to 24.5.0 on the 24 line. The versions in between were not run. With an older one each poll fails, and the reason is withheld (`field_allowlist`). The descriptions give the versions. Setting the two variables for such runs lifts this, and is a change to the node, not to this manifest.
+  Node's documentation dates the variable to 22.21.0 on the 22 line, and `--use-env-proxy`, which does the same, to 24.5.0 on the 24 line. The versions in between were not run. On an older Pill, a Node.js older than those fails each poll, and the reason is withheld (`field_allowlist`). The descriptions give the versions for both.
 
 Not yet run against a real store.
 

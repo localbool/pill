@@ -61,7 +61,7 @@ In a clean cloud sandbox (2026-12-19), with no Pill guard in the way, `MLFLOW_TR
 
 ## Triggers
 
-None yet. It cannot run as a trigger does: Pill runs a trigger confined to the hosts its manifest names, behind a proxy that dials public addresses on ports 80 and 443 alone. MLflow has no fixed host to name: its store is a local `mlflow.db`, or a tracking server at whatever address and port the member gives.
+None yet. It cannot run as a trigger does: Pill runs a trigger confined to the hosts its manifest names, behind a proxy that dials public addresses on ports 80 and 443 alone. MLflow has no fixed host to name. Its store is a local `mlflow.db`, a file behind no host at all, or a tracking server at whatever host and port the member gives: no manifest can name that host ahead of time, and the proxy would not dial one on a private address or another port (`mlflow server` listens on 5000 unless told otherwise).
 
 ## Working folder (`runtime.run_folder`: `thread_or_profile`)
 

@@ -266,6 +266,9 @@ const DANGEROUS_ENV = new Set([
   // OpenSSL's configuration and native modules, the roots Git and gRPC trust,
   // and whether Node's own `fetch` reads the proxy variables.
   'OPENSSL_CONF', 'OPENSSL_MODULES', 'OPENSSL_ENGINES', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'NODE_USE_ENV_PROXY', 'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+  // Where Shopify CLI's own HTTP agent sends its traffic, and what it exempts.
+  // Never a `SHOPIFY_` prefix: a profile's store is `SHOPIFY_FLAG_STORE`.
+  'SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY',
 ]);
 const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
@@ -4195,6 +4198,8 @@ async function selfTest() {
   ok(!dangerousEnv('JAVA_VERSION') && !dangerousEnv('MUSTANG_TOKEN'), 'only the JVM escape hatches are refused');
   for (const name of ['MAGICK_CONFIGURE_PATH', 'MAGICK_CODER_MODULE_PATH', 'MAGICK_CODER_FILTER_PATH', 'MAGICK_HOME', 'magick_configure_path', 'magick_home']) ok(dangerousEnv(name), `env ${name} allowed`);
   ok(!dangerousEnv('MAGICK_THREAD_LIMIT') && !dangerousEnv('MAGICK_MEMORY_LIMIT'), 'only ImageMagick\'s policy and coder folders are refused');
+  for (const name of ['SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY', 'shopify_http_proxy', 'shopify_https_proxy', 'shopify_no_proxy']) ok(dangerousEnv(name), `env ${name} allowed`);
+  ok(!envReserved('SHOPIFY_FLAG_STORE') && !envReserved('SHOPIFY_CLI_NO_ANALYTICS'), 'only Shopify CLI\'s proxy variables are refused');
   for (const name of ['HF_HOME', 'STRIPE_NO_AUTO_UPDATE', 'BW_SESSION', 'SENTRY_CONFIG_DIR']) ok(!dangerousEnv(name), `env ${name} refused`);
   // The node's env_reserved: bare EDITOR/VISUAL/PAGER and the rest are
   // refused even emptied; a tool's own pager switch and the baseline pass.
@@ -5703,6 +5708,8 @@ async function selfTest() {
     ok(gone.length === 1 && gone[0].folder === 'gone' && gone[0].errors[0].includes('remove gone from PENDING_TRIGGER_ALLOWLIST'), 'pending triggers: one that is no built-in is caught');
     ok(exitCode(summarize(gone), { offline: true }) === 1 && gonePendingEntries(['here'], ['here']).length === 0, 'pending triggers: one that is no built-in fails the audit, and one that is does not');
     ok(PENDING_TRIGGER_ALLOWLIST.every((folder, i, all) => !i || all[i - 1] < folder), 'PENDING_TRIGGER_ALLOWLIST is sorted and names each once');
+    // Lower this as entries come off; never raise it.
+    ok(PENDING_TRIGGER_ALLOWLIST.length <= 67, `PENDING_TRIGGER_ALLOWLIST only shrinks: ${PENDING_TRIGGER_ALLOWLIST.length} entries, at most 67`);
     // `checkPackage` asks: a shipped manifest that stops saying is refused.
     const quiet = JSON.parse(readFileSync(join(ROOT, 'linear', 'pill-plugin.json'), 'utf8'));
     const says = () => checkPackage(join(ROOT, 'linear'), 'linear', quiet, JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')), false).errors;
