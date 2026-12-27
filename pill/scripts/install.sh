@@ -1577,7 +1577,7 @@ node_last() {
 # standard input, from the shell itself: in no process's arguments or
 # environment, and in no file. Fails with why in node_why.
 node_join() {
-  local until_at log="$tmp/join.log" as=""
+  local from log="$tmp/join.log" as=""
   node_why=""
   if [ -n "$service_user" ]; then
     if command -v runuser >/dev/null 2>&1; then as="runuser -u $service_user --"
@@ -1592,7 +1592,9 @@ node_join() {
     "$(node_program)" join --join-stdin --hub "$node_hub" >"$log" 2>&1 &
   join_pid=$!
   joining=0
-  until_at=$(($(date +%s) + node_wait))
+  # By SECONDS, not $(date): bash can lose a Ctrl-C that comes as it runs a
+  # $(...), and this would wait on.
+  from=$SECONDS
   while :; do
     if grep -q 'hub: connected' "$log"; then break; fi
     if grep -q 'join token was refused' "$log"; then node_why="the hub refused the join token (used, expired or not its own): ask it for a new one"; break; fi
@@ -1601,7 +1603,7 @@ node_join() {
       node_why="pill-node ended before the hub let it in$(node_last "$log")"
       break
     fi
-    if [ "$(date +%s)" -ge "$until_at" ]; then node_why="$node_hub did not let this machine in within ${node_wait}s$(node_last "$log")"; break; fi
+    if [ "$((SECONDS - from))" -ge "$node_wait" ]; then node_why="$node_hub did not let this machine in within ${node_wait}s$(node_last "$log")"; break; fi
     sleep 1
   done
   if ! node_join_end 30; then node_why="the pill-node that joined would not end, and still holds $node_data: end it, then run this again${node_why:+ ($node_why)}"; fi
@@ -1804,6 +1806,9 @@ unmount() {
   mounted=""
 }
 cleanup() {
+  # This shell's to do alone: a Ctrl-C as bash forks for a $(...) can have the
+  # child run this as well, and start the node again beside it.
+  [ "$BASH_SUBSHELL" = 0 ] || return 0
   # Seen through: a second Ctrl-C would leave the node stopped.
   trap '' INT TERM HUP
   node_join_end 5 || warn "a pill-node this started to join still runs, and holds $node_data"
@@ -1814,10 +1819,18 @@ cleanup() {
 trap cleanup EXIT
 # Ignored from the first on: Ctrl-C reaches what bash waits for as well, and
 # bash then raises it again, which would end cleanup before it is done.
+interrupted() { trap '' HUP INT TERM; exit "$1"; }
+# The ) on a line of its own is for bash 5.2: a signal that waits as it comes
+# to a $(...) has its trap read as what is in there, up to a ). With none
+# that is a syntax error, and the signal is lost or this exits 2. Read as any
+# other trap, the first line exits before the second is looked at.
 interrupts() {
-  trap 'trap "" HUP INT TERM; exit 129' HUP
-  trap 'trap "" HUP INT TERM; exit 130' INT
-  trap 'trap "" HUP INT TERM; exit 143' TERM
+  trap 'interrupted 129
+)' HUP
+  trap 'interrupted 130
+)' INT
+  trap 'interrupted 143
+)' TERM
 }
 interrupts
 
@@ -2495,7 +2508,9 @@ choose() {
     *) default="Join an existing hub" others="1 or 2" ;;
   esac
   echo >/dev/tty
-  trap 'printf "\n  Nothing was installed.\n" >/dev/tty; exit 130' INT
+  # Its ) as in interrupts.
+  trap 'printf "\n  Nothing was installed.\n" >/dev/tty; exit 130
+)' INT
   while :; do
     printf '  Press Enter for %s, or type %s: ' "$default" "$others" >/dev/tty
     if ! IFS= read -r said </dev/tty; then

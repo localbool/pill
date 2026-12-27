@@ -1980,6 +1980,37 @@ for c in a B c.off _; do : >"$tmp/order.d/$c.conf"; done
 check "install.sh: drop-ins in systemd's order, whatever the locale" env LC_ALL=en_US.UTF-8 "$bash_bin" "$tmp/hub_fn.sh" "$tmp/hub_fns.sh" "hub_sd_files_in '$tmp/order.d'"
 [ "$(sed 's|.*/||' "$tmp/out" | tr '\n' ' ')" = "B.conf _.conf a.conf c.off.conf " ] && ok "  ... by their bytes" || bad "  ... $(cat "$tmp/out")"
 
+# ------------------- install.sh: a signal that comes as a $(...) is read
+# Sent from one $(...) of a word, so that it waits as bash comes to the next:
+# bash 5.2 reads the trap as part of that one (and by chance on any Ctrl-C).
+# The traps are install.sh's own, cut from it. INT waits so only while bash
+# reads what the first says, hence the sleep.
+{
+  echo 'trap "echo cleaned" EXIT'
+  sed -n -e '/^interrupted() {/p' -e '/^interrupts() {/,/^}$/p' "$inst"
+  echo interrupts
+  echo 'if [ "$2" = within ]; then x="$(kill -"$1" $$; sleep 0.3)$(echo x)"; else kill -"$1" $$; fi'
+  echo 'echo "went on"'
+} >"$tmp/signals.sh"
+if command -v python3 >/dev/null 2>&1; then
+  for c in "HUP 129" "INT 130" "TERM 143"; do
+    for at in within between; do
+      # As pty.py: a run in the background (CI) has Ctrl-C ignored.
+      exits "install.sh: SIG${c% *} $at \$(...)s" "${c#* }" python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$bash_bin" "$tmp/signals.sh" "${c% *}" "$at"
+      [ "$(cat "$tmp/out")" = cleaned ] && [ ! -s "$tmp/err" ] && ok "  ... cleaned up once, nothing else said" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
+    done
+  done
+fi
+# A child bash forked can come to run cleanup too: it is left to the script.
+{
+  echo 'node_join_end() { echo ended; }; node_back() { echo back; }; unmount() { :; }; tmp="$1"'
+  sed -n '/^cleanup() {/,/^}$/p' "$inst"
+  echo 'x="$(cleanup)"; (cleanup); [ -z "$x" ] && [ -d "$tmp" ] && echo kept; cleanup; [ -d "$tmp" ] || echo removed'
+} >"$tmp/cleanup.sh"
+mkdir "$tmp/cleaned"
+check "install.sh: cleanup in a subshell" "$bash_bin" "$tmp/cleanup.sh" "$tmp/cleaned"
+[ "$(tr '\n' ' ' <"$tmp/out")" = "kept ended back removed " ] && ok "  ... does nothing, and the script's own does it all" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
+
 # --------------- install.sh: what to install, the desktop app and the node
 # The whole script again, on a release that has desktop installers and a pill
 # with setup and join of its own, signed by the same key made here. Asked at
