@@ -116,7 +116,7 @@ const STUBS = {
     export const reading = () => false;
     export const place = () => ({ project: null, screen: { kind: "none" } });
     export const stepInFlight = () => false;
-    export const SETTINGS_AREAS = ["general", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "updates", "projects"];
+    export const SETTINGS_AREAS = ["general", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "isolated-vms", "devices", "updates", "projects"];
     export const settingsOfTab = (tab) => ({ settings: [tab] });
     export const goBack = (to) => globalThis.__vault.went.push(to);
     export const back = () => false;

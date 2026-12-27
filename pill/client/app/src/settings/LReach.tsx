@@ -38,12 +38,12 @@ export function LReachSection(props: {
   /** The section's name; left out, "Access". */
   section?: string;
   /**
-   * A thing that inherits a reach (an Isolated VM: its machine's; a sandbox provider: everywhere): a "Mode" row first,
-   * `same` (what it inherits, in words: "Same as machine", "Everywhere"), "Personal & Home only" or "Custom", and the
-   * rows below only while it sets its own. `inheriting`: it sets none of its own now. `from`: the reach it
-   * inherits. `said`: that, in a few words, under the Mode row while it follows it.
+   * A thing that inherits a reach (an Isolated VM: its machine's; a sandbox provider: everywhere): a row first, "Mode"
+   * unless `label` names it, `same` (what it inherits, in words: "Same as this machine", "Everywhere"), "Personal &
+   * Home only" or "Custom", and the rows below only while it sets its own. `inheriting`: it sets none of its own now.
+   * `from`: the reach it inherits. `said`: that, in a few words, under that row while it follows it.
    */
-  inherit?: { inheriting: boolean; from: Reach; same: string; said?: string };
+  inherit?: { inheriting: boolean; from: Reach; same: string; said?: string; label?: string };
   data?: Record<`data-${string}`, string>;
 }): JSX.Element {
   const { name, channels, why, busy, inheriting, r, p, t, live, comps, threads, threadsPage, setThreadsOpen, sealed, except, only, inComps, someThreads, kinds, held, answering, unbind, asking, setAsking, reset, set, patch, pickProjects, pickHome, picking, dismiss, cancel, root } = useReachEdit(props);
@@ -51,6 +51,7 @@ export function LReachSection(props: {
   const patchList = (change: Partial<Reach>) => void patch(change).then((w) => w === true || toast({ text: typeof w === "string" && w ? w : "Not changed", tone: "fault" }));
   // Custom picked over Personal & Home only: its rows are what is edited now, so Mode says Custom though they match.
   const [customizing, setCustomizing] = createSignal(false);
+  const modeName = () => props.inherit?.label ?? "Mode";
   const mode = (): InheritMode => inheritModeOf(inheriting(), r(), customizing());
   /**
    * A Mode picked: what it inherits (`inherit: true`), Personal & Home only, or Custom (from what it inherits: its own,
@@ -58,7 +59,7 @@ export function LReachSection(props: {
    * question asks first, as any row's change does.
    */
   const pickMode = (v: string): Promise<Wrote> | Wrote => {
-    picking("Mode");
+    picking(modeName());
     setCustomizing(v === "custom");
     if (v === "inherit") return set(null);
     if (v === "home") return set(PERSONAL_ONLY);
@@ -73,7 +74,7 @@ export function LReachSection(props: {
         <Show when={props.inherit}>
           {(inh) => (
             <Show when={String(reset())} keyed>
-              {(_drawn) => <LChoice name="Mode" line={inheriting() ? inh().said : undefined} value={mode()} options={inheritModes(inh().same)} refused="Not changed" onChange={pickMode} />}
+              {(_drawn) => <LChoice name={modeName()} line={inheriting() ? inh().said : undefined} value={mode()} options={inheritModes(inh().same)} refused="Not changed" onChange={pickMode} />}
             </Show>
           )}
         </Show>

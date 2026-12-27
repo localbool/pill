@@ -1,9 +1,9 @@
 // Where Settings' refusals stand and how long they last, in the real app on the demo's hub:
 //   Auto-settle's sheet: its title, Amount, Unit, its refusal and Save on the same edges at every size, the rows on no
 //   surface of their own on the phone.
-//   A refusal under a section's buttons (Add plugin; Fit to this machine on a machine's Isolated VM): 8 under them. Fit
-//   to this machine answers a fault said over it: 8 under that too on the desktop and the tablet. A machine's Storage,
-//   whose last cleanup failed, keeps the room its own sheet gives it over Run cleanup and Refresh.
+//   A refusal under a section's buttons (Add plugin): 8 under them. A machine's Storage, whose last cleanup failed, keeps
+//   the room its own sheet gives it over Run cleanup and Refresh. (Fit to this machine says its own in a toast, as every
+//   row of Isolated VMs does: isolated-vms.test.mjs.)
 //   Transcription: a refused Turn off said under Turn off on both tabs, cleared by what is pressed next; it and the Cloud
 //   form's own refusal clear each other.
 //   A voice model's page: a refused Cancel goes with its Runner row, a refused Remove with Remove, a refused Use with Use,
@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { rows } from "./deliverables-seed.mjs";
-import { IN_USE, INSTALLED, RUNNER_COMING, failedCleanup, overcommitted, pluginWorld, voiceWorld } from "./settings-refusal-world.mjs";
+import { IN_USE, INSTALLED, RUNNER_COMING, failedCleanup, pluginWorld, voiceWorld } from "./settings-refusal-world.mjs";
 
 const J = JSON.stringify;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -102,8 +102,6 @@ test("Auto-settle's sheet: the title, Amount, Unit, the refusal and Save stand o
 test("a refusal under a section's buttons stands 8 under them, in the fault colour, at every size", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
-    const node = rows(app.hub, "node").find((n) => n.microvm?.available === true && n.vm?.enabled !== false)?.id;
-    assert.ok(node, "a machine that runs Isolated VMs");
     for (const size of SIZES) {
       await open(app, size, "#/settings/models", `!!document.querySelector('.us-page .u-set-col')`);
       await pluginWorld(app);
@@ -111,23 +109,9 @@ test("a refusal under a section's buttons stands 8 under them, in the fault colo
       const [plugin, ...more] = await until(app, 1);
       assert.equal(more.length, 0);
       assert.equal(plugin.over, "Add plugin", J(plugin));
-
-      await open(app, size, "#/settings/models", `!!document.querySelector('.us-page .u-set-col')`);
-      await overcommitted(app, node);
-      await press(app, "Fit to this machine");
-      const [fit] = await until(app, 1);
-      assert.equal(fit.over, "Fit to this machine", J(fit));
-      // From the fault said over the button (its words' box, less any room it keeps under them) to the button's row.
-      const above = await app.run(`(() => { const p = document.querySelector('.us-page [data-vm] > .us-none.fault'); const a = p.nextElementSibling; return { next: a.className, room: Math.round((a.getBoundingClientRect().top - p.getBoundingClientRect().bottom + parseFloat(getComputedStyle(p).paddingBottom)) * 10) / 10 }; })()`);
-      assert.equal(above.next, "us-acts");
-      if (size.name === "phone") assert.ok(above.room > 8, `phone: the sentence keeps its own room over the button: ${above.room}`);
-      else assert.ok(Math.abs(above.room - 8) <= 0.5, `${size.name}: ${above.room} over Fit to this machine, not 8`);
-
-      for (const w of [plugin, fit]) {
-        assert.equal(w.role, "alert", J(w));
-        assert.ok(Math.abs(w.gap - 8) <= 0.5, `${size.name}: ${w.gap} under ${w.over}, not 8`);
-        assert.ok(w.fault, `${size.name}: the refusal under ${w.over} in the fault colour`);
-      }
+      assert.equal(plugin.role, "alert", J(plugin));
+      assert.ok(Math.abs(plugin.gap - 8) <= 0.5, `${size.name}: ${plugin.gap} under ${plugin.over}, not 8`);
+      assert.ok(plugin.fault, `${size.name}: the refusal under ${plugin.over} in the fault colour`);
     }
   } finally {
     await app.close();

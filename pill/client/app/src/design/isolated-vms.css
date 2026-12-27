@@ -1,0 +1,166 @@
+/* The page's own sentence, its two lines as long as each other: never one word alone on the second. */
+.ivm .us-lead {
+  text-wrap: balance;
+}
+
+/* Isolated VMs' Workload: the preset, what it may take of the machine, and an over-limit's fix, in one row of the ledger. */
+.ivm .ivm-w {
+  display: grid;
+  gap: 16px;
+  padding: 12px 0 16px;
+}
+.ivm-seg.u-seg {
+  display: flex;
+  width: 100%;
+  max-width: 360px;
+}
+.ivm-seg.u-seg > button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
+}
+/* Its fill is every Settings choice's (settings-next.css, S7). */
+.ivm-seg.u-seg > button[aria-checked="true"] {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+
+.ivm .ivm-use {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+.ivm .ivm-use > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 144px;
+  align-items: center;
+  gap: 0 16px;
+}
+.ivm .ivm-use dt {
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+}
+.ivm .ivm-use dd {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-val);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.ivm .ivm-use dd.fault,
+.ivm-over > p {
+  color: var(--u-fault);
+}
+.ivm-bar {
+  display: flex;
+  gap: 3px;
+  height: 8px;
+}
+.ivm-bar > span {
+  flex: 0 1 0;
+  min-width: 4px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-text);
+}
+.ivm-bar > span[data-rest] {
+  background: var(--u-switch-track);
+}
+.ivm-over {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.ivm-over > p {
+  margin: 0;
+  font: var(--u-t-ui);
+}
+
+/* No machines yet: what the page is about, then that there is none, a section's room apart. */
+html:not([data-u-at="phone"]) .ivm .us-lead + .us-none {
+  margin-top: 20px;
+}
+
+/* Beside the section's name: Custom, and that a machine offline takes a change later. No taller than the name, so the
+   presets under it stand still as Custom comes and goes. */
+.ivm-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-block: -4px;
+}
+html[data-u-at="phone"] .ivm-note {
+  margin-block: -2px;
+}
+
+/* Facts a row ends with, apart by room alone: no mid-dot (layout-lint's copy floor). */
+.ivm-facts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 12px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.ivm-facts > .fault {
+  color: var(--u-fault);
+}
+/* How a machine stands, as the list of settings says it: "On, Light, 2 active". */
+.ivm-said {
+  gap: 0 4px;
+}
+.ivm-said > span:not(:last-child)::after {
+  content: ",";
+}
+
+/* The exact limits stand in from the row they unfold from, as an integration's access does (settings-next.css, S8). */
+.ivm-fold-i ~ li > .us-row {
+  padding-inline-start: 16px;
+}
+/* Turned over, never round, as an integration's access (settings-next.css, S8): its glyph stands off the middle of its box
+   on the phone, and keeps to the arrows' column. */
+.ivm-fold > .us-row-e > .ic {
+  transition: scale 160ms;
+}
+.ivm-fold[aria-expanded="true"] > .us-row-e > .ic {
+  scale: 1 -1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ivm-fold > .us-row-e > .ic {
+    transition: none;
+  }
+}
+
+/* A narrow column and the phone: a meter's name and value on one line, its bar under them. */
+@container sdb (max-width: 449.98px) {
+  /* Each name nearer its own bar than the one over it. */
+  .ivm .ivm-use {
+    gap: 16px;
+  }
+  .ivm-seg.u-seg {
+    max-width: none;
+  }
+  .ivm .ivm-use > div {
+    grid-template: "k v" auto "b b" auto / minmax(0, 1fr) max-content;
+    gap: 8px 12px;
+  }
+  .ivm .ivm-use dt {
+    grid-area: k;
+  }
+  .ivm .ivm-use dd {
+    grid-area: v;
+  }
+  .ivm-bar {
+    grid-area: b;
+  }
+}
+@media (forced-colors: active) {
+  .ivm-bar > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .ivm-bar > span[data-rest] {
+    background: GrayText;
+  }
+}

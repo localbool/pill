@@ -506,6 +506,8 @@ const MICROVM = {
     { id: "vm-demo-rollups", label: "Usage rollups", started_at: STARTED - 18 * 60_000, idle_since: STARTED - 60_000, state: "running" },
   ],
 };
+/** Its machine: 32 GB and 10 CPUs, room for all three of Isolated VMs' presets. */
+const CAPACITY = { total_ram_mb: 32 * 1024, total_cpus: 10 };
 /** A Linux machine with no KVM: its Isolated VM is unavailable, and says why. */
 const NO_KVM = { available: false, reason: "This machine does not offer hardware virtualization", driver: "none" };
 // What it says it carries: the three harnesses, Codex a version behind the workspace's (10g "A harness is behind").
@@ -552,7 +554,7 @@ function startNode() {
   const log = (nodeLog = stderrFile("node.log", "[node]"));
   // `--studio-os`: the system it says it runs ("macOS 26.1" for a Mac's states: Dia under Your Browser); else none.
   const os = arg("studio-os", "");
-  const child = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", paired.node, "--key", paired.key, "--carries", JSON.stringify(CARRIES), "--changes", work, "--microvm", JSON.stringify(MICROVM), ...(os ? ["--os", os] : [])], { stdio: ["pipe", "pipe", log.fd] });
+  const child = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", paired.node, "--key", paired.key, "--carries", JSON.stringify(CARRIES), "--changes", work, "--microvm", JSON.stringify(MICROVM), "--capacity", JSON.stringify(CAPACITY), ...(os ? ["--os", os] : [])], { stdio: ["pipe", "pipe", log.fd] });
   child.stdin.on("error", () => {});
   node = child;
   createInterface({ input: child.stdout }).on("line", (line) => {

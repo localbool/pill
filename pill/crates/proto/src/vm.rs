@@ -22,6 +22,9 @@ pub const VM_MEMORY_MB: u32 = 2048;
 pub const VM_IDLE_SLEEP_CHOICES_MS: [u64; 4] = [2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
 /// The memory caps a screen offers.
 pub const VM_MEMORY_CHOICES_MB: [u32; 4] = [1024, 2048, 4096, 8192];
+/// What a VM's default memory cap comes down to on a machine that cannot
+/// give one that much, the largest that fits: sizes the screens offer.
+pub const VM_MEMORY_FITTED_MB: [u32; 2] = [1024, VM_MEMORY_MIN_MB];
 /// The shortest and longest idle time a member may set.
 pub const VM_IDLE_SLEEP_MIN_MS: u64 = 60_000;
 pub const VM_IDLE_SLEEP_MAX_MS: u64 = 60 * 60_000;
@@ -275,14 +278,23 @@ impl VmSettings {
     }
 
     /// These settings with the caps the member left at their defaults
-    /// brought down to what `host` can give: CPUs a VM, then VMs at once
-    /// (never below one), so turning the VM on or changing its memory on a
-    /// small machine is not refused for defaults no one chose. `keep_*`:
-    /// the member set that one, and it is held as set.
-    pub fn fitted_to(&self, host: &HostCapacity, keep_max_vms: bool, keep_cpus: bool) -> VmSettings {
+    /// brought down to what `host` can give: memory a VM (to a size screens
+    /// offer, [`VM_MEMORY_FITTED_MB`], never one only this would set), CPUs
+    /// a VM, then VMs at once (never below one), so turning the VM on or
+    /// changing one cap on a small machine is not refused for defaults no
+    /// one chose. A machine with no memory to give keeps its memory cap:
+    /// [`VmSettings::fits`] says why it runs none. `keep_*`: the member set
+    /// that one, and it is held as set.
+    pub fn fitted_to(&self, host: &HostCapacity, keep_max_vms: bool, keep_memory: bool, keep_cpus: bool) -> VmSettings {
         let mut fitted = *self;
         if host.total_ram_mb == 0 || host.total_cpus == 0 {
             return fitted;
+        }
+        if !keep_memory {
+            let most = host.most_memory_mb_per_vm();
+            if fitted.memory_mb > most {
+                fitted.memory_mb = VM_MEMORY_FITTED_MB.into_iter().find(|mb| *mb <= most).unwrap_or(fitted.memory_mb);
+            }
         }
         if !keep_cpus {
             fitted.cpus = fitted.cpus.min(host.most_cpus_per_vm()).max(1);
@@ -891,15 +903,51 @@ mod tests {
         let small = HostCapacity { total_ram_mb: 16_384, total_cpus: 4 };
         // 2 VMs of 2 CPUs need 4; this machine gives 3.
         assert!(VmSettings::default().fits(Some(&small)).is_err());
-        let fitted = VmSettings::default().fitted_to(&small, false, false);
+        let fitted = VmSettings::default().fitted_to(&small, false, false, false);
         assert_eq!((fitted.max_vms, fitted.cpus), (1, 2));
         assert!(fitted.fits(Some(&small)).is_ok());
         let two = HostCapacity { total_ram_mb: 16_384, total_cpus: 2 };
-        let fitted = VmSettings::default().fitted_to(&two, false, false);
+        let fitted = VmSettings::default().fitted_to(&two, false, false, false);
         assert_eq!((fitted.max_vms, fitted.cpus), (1, 1));
         // What the member set is held as set: still refused.
-        let kept = VmSettings { max_vms: 2, ..VmSettings::default() }.fitted_to(&small, true, true);
+        let kept = VmSettings { max_vms: 2, ..VmSettings::default() }.fitted_to(&small, true, true, true);
         assert_eq!((kept.max_vms, kept.cpus), (2, 2));
+        assert!(kept.fits(Some(&small)).is_err());
+    }
+
+    /// A machine of 4.5 to 6 GB has less than the default 2 GB to give a VM:
+    /// it starts on the largest offered size it can give, and fits.
+    #[test]
+    fn default_memory_is_fitted_to_a_machine_that_cannot_give_it() {
+        let fitted = |total_ram_mb: u64, total_cpus: u32| {
+            let host = HostCapacity { total_ram_mb, total_cpus };
+            let vm = VmSettings::default().fitted_to(&host, false, false, false);
+            ((vm.max_vms, vm.memory_mb, vm.cpus), vm.fits(Some(&host)).is_ok())
+        };
+        // A Linux machine sold as 6 GB: 1844 MB to give.
+        assert_eq!(fitted(5940, 4), ((1, 1024, 2), true));
+        // The edges: 512 MB to give, one under 1 GB, 1 GB, one under 2 GB, 2 GB.
+        assert_eq!(fitted(4608, 4), ((1, 512, 2), true));
+        assert_eq!(fitted(5119, 4), ((1, 512, 2), true));
+        assert_eq!(fitted(5120, 4), ((1, 1024, 2), true));
+        assert_eq!(fitted(6143, 4), ((1, 1024, 2), true));
+        assert_eq!(fitted(6144, 4), ((1, 2048, 2), true));
+        // One CPU to give, and room for two of them.
+        assert_eq!(fitted(5940, 1), ((1, 1024, 1), true));
+        assert_eq!(fitted(8192, 8), ((2, 2048, 2), true));
+        // Nothing to give: left as it is, and said by `fits`.
+        assert_eq!(fitted(4607, 4), ((1, 2048, 2), false));
+        // Every machine with memory to give starts on caps it can give.
+        for total_ram_mb in (4608..=65_536).step_by(64) {
+            for total_cpus in 1..=32 {
+                let (caps, fits) = fitted(total_ram_mb, total_cpus);
+                assert!(fits, "{total_ram_mb} MB, {total_cpus} CPUs: {caps:?}");
+            }
+        }
+        // Set by the member, it is held as set: still refused.
+        let small = HostCapacity { total_ram_mb: 5940, total_cpus: 4 };
+        let kept = VmSettings::default().fitted_to(&small, false, true, false);
+        assert_eq!(kept.memory_mb, 2048);
         assert!(kept.fits(Some(&small)).is_err());
     }
 }

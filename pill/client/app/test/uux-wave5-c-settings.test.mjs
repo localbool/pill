@@ -793,7 +793,7 @@ test("Settings 9: the place's addresses, Connection with the relay first, and th
   // A machine's page: one ledger (7.12; "Machine", never "Node"), its own rows, its refusals said (P2-9), its place's
   // Work and Access set right on the page (no Edit or Who uses it sheet in its stead), and "Turn off machine" last
   // (P2-15).
-  for (const w of ['<LSection name="Machine" id={`${panel}-h`}>', '<LText', 'name="Name"', '"node.rename"', '<LRow name="State"', '<LRow name="Threads"', '<LRow name="System"', '<LRow name="Version"', '<PlaceWork place={pl()} name={machineName(n())} named={!pl().auto_node} offOn />', '<LReachSection target={{ kind: "place", place: str(pl().id) }} row={pl()} name={machineName(n())} />', '<LWords name="At once" nameId={`${panel}-a`} />', '<LSection name="Isolated VM" data={{ "data-vm": id() }}', '<LSection name="Active VMs"', '<LSection name="Screen and files">', 'label="Turn off machine"', "<NodeActs n={n()} noOff />"]) assert.ok(s.includes(w), w);
+  for (const w of ['<LSection name="Machine" id={`${panel}-h`}>', '<LText', 'name="Name"', '"node.rename"', '<LRow name="State"', '<LRow name="Threads"', '<LRow name="System"', '<LRow name="Version"', '<PlaceWork place={pl()} name={machineName(n())} named={!pl().auto_node} offOn />', '<LReachSection target={{ kind: "place", place: str(pl().id) }} row={pl()} name={machineName(n())} />', '<LWords name="At once" nameId={`${panel}-a`} />', "<IsolatedVmsRow node={n()} go={props.go} />", '<LSection name="Screen and files">', 'label="Turn off machine"', "<NodeActs n={n()} noOff />"]) assert.ok(s.includes(w), w);
   const page = s.slice(s.indexOf("// The machine's page (7.12, a machine's page)"), s.indexOf("// ---------------------------------------------------------- where new runs start"));
   assert.ok(page.length > 500, "the machine's page");
   for (const gone of ['name="Node"', 'class="ndd', "ndp", "fld nrn", "<Kv ", 'class="kv"', 'class="set"', 'class="lk"', "<NodeLinks", "<LegacyTools", 'label="Turn off node"', "editing()", "<PlaceSheet", "<ReachSheet", 'label: "Edit"', 'label: "Who uses it"']) assert.ok(!page.includes(gone), gone);
@@ -865,12 +865,12 @@ test("Settings 9: the place's addresses, Connection with the relay first, and th
     /\.us-rows \.us-row > \.us-row-e > \.nst input \{\s*width: auto;\s*min-width: 3ch;\s*max-width: 7ch;\s*field-sizing: content;/,
   ]) assert.match(s2, rule);
   assert.match(source("design/stepper.css"), /\.us-row-e>\.nst\{flex:none;width:auto;max-width:100%\}/);
-  // The Isolated VM is ledger rows, never the old boxed card.
-  const vm = s.slice(s.indexOf("const VmPanel = "), s.indexOf("const nodeIds = createMemo("));
-  for (const w of ['<LSwitch\n              name="On"', "onChange={turn}", 'name="Auto-sleep when idle"', 'name="VMs at once"', 'name="Memory per VM"', 'name="CPUs per VM"', 'role="status"', "Fit to this machine", 'data={{ "data-vm-id": x().id }}']) assert.ok(vm.includes(w), w);
-  for (const gone of ['class="pvm"', "pvmh", "pvmc", "pvml", "pvf", "<Toggle", "<Select"]) assert.ok(!vm.includes(gone), gone);
-  // The switch waits on its write (no busy-disabled control dropping focus); a refusal is said once, in the toast.
-  assert.doesNotMatch(vm, /disabled=\{[^}]*own\.busy\(\)[^}]*\}\s*\n\s*line=/);
+  // Isolated VMs are an area of their own, of ledger rows; Places keeps the one row that leads there.
+  const vm = source("settings/IsolatedVms.tsx");
+  const places = source("settings/Places.tsx");
+  for (const w of ['<LSwitch name="Isolated VMs"', "onChange={turn}", '<Seg label="Workload"', 'name="Sleep when idle"', 'name="Custom limits"', 'name="VMs at once"', 'name="Memory per VM"', 'name="CPUs per VM"', 'name="Network access"', 'name="Tailscale network"', 'section="Who can use these VMs"', '<LSection name="Active VMs"', 'role="status"', "Fit to this machine", 'data={{ "data-vm-id": x().vm.id }}', '"node.vm_configure"', '"node.vm_stop"', '"workspace.set_target"']) assert.ok(vm.includes(w), w);
+  for (const gone of ["VmPanel", "node.vm_configure", "node.vm_stop", "node.capacity", 'name="Active VMs"']) assert.ok(!places.includes(gone), `Places: ${gone}`);
+  for (const gone of ["<Toggle", "<Select", "SelectIn"]) assert.ok(!vm.includes(gone), gone);
   // Turning off a machine from its page says what it does, never "node".
   assert.match(s, /Turn it on again from Places\.\$\{tail\}`, ok: "Turn off" \}/);
   // A place's page: Name (set on the page), On and State; its removal lists the threads that stop.
@@ -1204,8 +1204,9 @@ const PARITY = {
 // And Updates' "Release notes" (its row and its own page, `#/settings/updates/release-notes`): a release on offer's notes
 // are What's new's now (the owner's "just add it to whats new"), led by how its update stands; the row "What's new"
 // carries its version, and a search for release notes lands there. Taken out of Updates' words above.
-const LEFT = new Set(["Actions", "node.set_skills", "node.set_mcp_servers", "An MCP server's name", "Its command or https address", "Interrupts running threads", "No connections yet", "git.detect", "On your machines", "Added", "place.add", "Edit", "Who uses it", "MCP servers"]);
-const AREA_FILES = ["Places", "Integrations", "Git", "Sandboxes", "Updates", "PlaceTargetPicker", "Skills"];
+// "Auto-sleep when idle" is "Sleep when idle" in Isolated VMs, an area of its own since (wiki design/isolated-vms-settings).
+const LEFT = new Set(["Actions", "Auto-sleep when idle", "node.set_skills", "node.set_mcp_servers", "An MCP server's name", "Its command or https address", "Interrupts running threads", "No connections yet", "git.detect", "On your machines", "Added", "place.add", "Edit", "Who uses it", "MCP servers"]);
+const AREA_FILES = ["Places", "IsolatedVms", "Integrations", "Git", "Sandboxes", "Updates", "PlaceTargetPicker", "Skills"];
 
 test("Settings 10, Deltas 3 and 6: every command and every word the base copy's tabs had is still in an area", () => {
   const all = AREA_FILES.map((f) => source(`settings/${f}.tsx`)).join("\n");

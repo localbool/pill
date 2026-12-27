@@ -115,6 +115,8 @@ test("a node's Isolated VM: settings from the record over what the node said", (
   assert.equal(v.enabled, true, "the record's settings win");
   assert.equal(v.idleSleepMs, 900_000);
   assert.equal(v.memoryMb, 4096);
+  assert.deepEqual([v.maxVms, v.cpus], [2, 2], "what the row leaves out is the hub's default");
+  assert.deepEqual(v.network, { on: true, lan: true, tailnet: false }, "a row from before networking: the internet and the local network");
   assert.deepEqual(v.active.map((a) => [a.id, a.state]), [["vm-1", "running"], ["vm-2", "booting"]]);
 
   const none = vmOf({ id: "nod_b", microvm: { available: false, reason: "no KVM", driver: "none" } });
@@ -134,6 +136,17 @@ test("a node's Isolated VM: settings from the record over what the node said", (
   assert.equal(listed.enabled, false);
   assert.equal(listed.idleSleepMs, 1_800_000);
   assert.equal(listed.memoryMb, 8192);
+});
+
+test("a node's Isolated VM caps and network: the row's own, each field left out or malformed at its default", () => {
+  const v = vmOf({ vm: { max_vms: 6, cpus: 4, memory_mb: 1024, network: { on: true, lan: false, tailnet: true } }, microvm: { available: true, settings: { max_vms: 1, cpus: 1, network: { on: false } } } });
+  assert.deepEqual([v.maxVms, v.cpus, v.memoryMb], [6, 4, 1024]);
+  assert.deepEqual(v.network, { on: true, lan: false, tailnet: true });
+  assert.deepEqual(vmOf({ vm: { network: { on: false } } }).network, { on: false, lan: true, tailnet: false });
+  for (const network of [null, "off", 0, [], { on: "no", lan: null, tailnet: "yes" }]) assert.deepEqual(vmOf({ vm: { network } }).network, { on: true, lan: true, tailnet: false }, JSON.stringify(network));
+  for (const bad of [0, -1, "4", Number.NaN, null]) assert.deepEqual([vmOf({ vm: { max_vms: bad } }).maxVms, vmOf({ vm: { cpus: bad } }).cpus], [2, 2], String(bad));
+  // A node that said its settings before the record kept any.
+  assert.deepEqual([vmOf({ microvm: { settings: { max_vms: 5, cpus: 1 } } }).maxVms, vmOf({ microvm: { settings: { max_vms: 5, cpus: 1 } } }).cpus], [5, 1]);
 });
 
 test("choices keep a value set elsewhere; units read as the screens offer them", () => {

@@ -88,7 +88,7 @@ test("Settings 1: a tab of the retired window, by its name or an older one, open
   assert.equal(to("Assistant"), "#/assistant/lines");
   for (const t of ["Connections", "Git", "Integrations"]) assert.equal(to(t), "#/settings/integrations", t);
   for (const t of ["Read aloud", "Dictation"]) assert.equal(to(t), "#/settings/voice", t);
-  for (const [t, a] of [["Memory", "memory"], ["Places", "places"], ["Devices", "devices"]]) assert.equal(to(t), `#/settings/${a}`, t);
+  for (const [t, a] of [["Memory", "memory"], ["Places", "places"], ["Isolated VMs", "isolated-vms"], ["Devices", "devices"]]) assert.equal(to(t), `#/settings/${a}`, t);
   for (const t of ["Roles", "Rules", "Compartments", "System"]) assert.equal(to(t), "#/settings/general", t);
   assert.equal(to("Nothing knows this"), "#/settings");
   assert.equal(isTabName("Harnesses"), true);
@@ -147,6 +147,7 @@ test("Settings 1: the areas are made once, with the whole record; U5-C's areas f
   for (const a of ["models", "voice", "devices"]) assert.match(slots, new RegExp(`\\n  ${a}: \\{`), a);
   // Lockstep: U5-C's own areas, never the window's shipped parts.
   for (const a of ["places", "integrations", "updates", "skills"]) assert.match(slots, new RegExp(`\\n  ${a}: ${a}Area,`), a);
+  assert.match(slots, /\n  "isolated-vms": isolatedVmsArea,/);
   assert.doesNotMatch(settings, /SHIPPED_PAGE|leaveNot|<SystemPlaces|<GitPart|<UpdatesSection|<IntegrationsPart/);
   assert.match(slots, /up: modelsUp/);
   // The page and the list are each given the one object and the whole record (#10284 note 7).

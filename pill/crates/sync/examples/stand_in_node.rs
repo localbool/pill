@@ -9,8 +9,10 @@
 //! `--hub` is the address in the hub's `nodes.addr`; `--node` and `--key`
 //! are what `pill-hub pair` printed. `--carries` is the JSON of what it says
 //! it carries in its hello (its harnesses, each installed and its version),
-//! nothing when left out. It answers every order of the hub
-//! that wants an answer as done, and keeps nothing. A sign-in it is
+//! nothing when left out. `--capacity` is the JSON of its machine's memory
+//! and CPUs (`{"total_ram_mb":32768,"total_cpus":10}`), unsaid when left
+//! out. It answers every order of the hub that wants an answer as done,
+//! and keeps nothing. A sign-in it is
 //! ordered to do is a harness's own, played: the address to open (with a
 //! code to check there) at once, then done after `PILL_STAND_IN_SIGN_IN_MS`
 //! (3000 by default). `--changes` is a git folder: a read of a thread's
@@ -1193,7 +1195,9 @@ async fn main() {
         os: arg("--os"),
         microvm: microvm.clone(),
         computer_use: cua.then(cua_status),
-        capacity: None,
+        // `--capacity '<json>'`: its memory and CPUs, as a real node reads them
+        // (`{"total_ram_mb":32768,"total_cpus":10}`).
+        capacity: arg("--capacity").map(|text| serde_json::from_str(&text).expect("--capacity is the JSON of a machine's memory and CPUs")),
         sandbox: arg("--sandbox"),
         jobs: Vec::new(),
         // `--legacy-hello`: a node from before Slice D2, which says none of

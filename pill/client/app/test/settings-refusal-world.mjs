@@ -1,6 +1,6 @@
 // Stand-ins for the hub's answers behind Settings' refusals, for the pages whose refusal needs a state the demo does not
 // hold: a voice model on the hub (in use, its runner on its way, taken elsewhere meanwhile), a custom plugin's file that
-// passed its check, a machine whose Isolated VM asks for more than it can give, one whose last cleanup failed. Each is put in the open page, over the
+// passed its check, a machine whose last cleanup failed. Each is put in the open page, over the
 // client the app itself uses (`__pill.the()`); a page drawn again reads through it. Nothing is sent, so nothing is kept.
 // Used by settings-refusal-edges.test.mjs and settings-phone-sec-shots.mjs.
 
@@ -84,19 +84,6 @@ export async function pluginWorld(app) {
   await app.run(`(() => { const i = ${field}; i.value = '~/weatherdesk/pill-plugin.json'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await app.run(`([...document.querySelectorAll('.us-page button')].find((b) => b.textContent.trim() === 'Check file').click(), true)`);
   await app.until(`[...document.querySelectorAll('.us-page .um-int-add-out .us-acts button')].some((b) => b.textContent.trim() === 'Add plugin')`, 10_000);
-}
-
-/** The machine `node`, its Isolated VM on with caps it cannot give: Fit to this machine under them, refused. */
-export async function overcommitted(app, node) {
-  await app.run(`(() => {
-    const c = __pill.the(), read = c.read.bind(c);
-    const limits = { safe_ram_mb: 1024, safe_cpus: 1, most_vms_at_caps: 1, most_memory_mb_per_vm: 1024, most_cpus_per_vm: 1 };
-    c.read = (name, ...rest) => (name === 'node.capacity' ? Promise.resolve({ nodes: [{ node: ${J(node)}, limits }] }) : read(name, ...rest));
-    return true;
-  })()`);
-  await app.run(refuseAll);
-  await drawAgain(app, `#/settings/places/${node}`);
-  await app.until(`[...document.querySelectorAll('.us-page [data-vm] .us-acts button')].some((b) => b.textContent.trim() === 'Fit to this machine')`, 12_000);
 }
 
 /**

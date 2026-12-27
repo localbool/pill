@@ -185,7 +185,7 @@ test("the page: desktop unchanged, the tablet's table, the phone's rows and its 
         const first = await app.run(`(() => { const rows = [...document.querySelectorAll('.us-page #pl-nodes li.ndr')]; return (rows.find((tr) => tr.querySelector('.pac .u-btn, .us-more')) ?? rows[0])?.dataset.node ?? null; })()`);
         if (first) {
           await open(app, "places", first);
-          await app.until(`!!document.querySelector('.us-page section[data-sec-name="Isolated VM"], .us-page .us-col')`, 15_000);
+          await app.until(`!!document.querySelector('.us-page section[data-sec-name="Machine"], .us-page .us-col')`, 15_000);
           const btns = await app.run(BUTTONS);
           for (const b of btns) {
             if (v.finger) {

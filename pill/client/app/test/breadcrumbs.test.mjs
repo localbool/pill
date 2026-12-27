@@ -127,6 +127,11 @@ test("every kind of screen: its trail, root first, never the screen itself", () 
   }
 });
 
+test("a machine's Isolated VMs stand under the area by its name, the machine named by its own page", () => {
+  const vms = P(null, { kind: "settings-page", area: "isolated-vms", path: ["nod_1"] });
+  assert.deepEqual(says(vms, {}, null, { names: { settings: (area, path) => (area === "isolated-vms" && path[0] === "nod_1" ? "Studio" : "") } }), ["Settings", "Isolated VMs"]);
+});
+
 test("a pinned View stands under its project, any other under Views; a chat under its contact, which says its kind when the names repeat", () => {
   const view = P(X, { kind: "view", slug: "burn" });
   assert.deepEqual(says(view, {}, null, { pinned: (slug, project) => slug === "burn" && project === X }), ["Pill"]);

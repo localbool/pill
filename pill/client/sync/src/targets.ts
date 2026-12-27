@@ -125,6 +125,15 @@ export interface ActiveVm {
   state: VmState;
 }
 
+/** How a node's VMs reach the network (`VmNetwork`, crates/proto/src/vm.rs). Left out, the internet and the local network. */
+export interface VmNetwork {
+  /** Any network at all. Off: no run can reach its model, and the hub refuses it. */
+  on: boolean;
+  /** The local network: the member's other devices, and what the machine shares with them. */
+  lan: boolean;
+  tailnet: boolean;
+}
+
 /** A node's Isolated VM as a screen draws it. */
 export interface VmView {
   /** The node's machine can run one. A node that never said is not available. */
@@ -133,7 +142,11 @@ export interface VmView {
   reason: string;
   enabled: boolean;
   idleSleepMs: number;
+  /** How many run at once, and what each may take. */
+  maxVms: number;
   memoryMb: number;
+  cpus: number;
+  network: VmNetwork;
   active: ActiveVm[];
 }
 
@@ -142,6 +155,8 @@ export const VM_SLEEP_MINUTES: readonly number[] = [2, 5, 15, 30];
 export const VM_MEMORY_GB: readonly number[] = [1, 2, 4, 8];
 export const VM_IDLE_SLEEP_MS = 5 * 60_000;
 export const VM_MEMORY_MB = 2048;
+export const VM_MAX_VMS = 2;
+export const VM_CPUS = 2;
 
 const VM_STATES: readonly VmState[] = ["booting", "running", "sleeping", "stopping"];
 
@@ -155,6 +170,7 @@ export function vmOf(node: Row | null | undefined): VmView {
   const report = (n.microvm ?? null) as Row | null;
   const set = ((n.vm ?? report?.settings ?? report ?? {}) as Row) || {};
   const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d);
+  const net = (set.network && typeof set.network === "object" ? set.network : {}) as Row;
   const active = (Array.isArray(report?.active_vms) ? (report!.active_vms as Row[]) : [])
     .filter((v) => v && text(v.id))
     .map((v) => ({
@@ -171,7 +187,10 @@ export function vmOf(node: Row | null | undefined): VmView {
     reason: text(report?.reason),
     enabled: set.enabled !== false,
     idleSleepMs: num(set.idle_sleep_ms, VM_IDLE_SLEEP_MS),
+    maxVms: num(set.max_vms, VM_MAX_VMS),
     memoryMb: num(set.memory_mb, VM_MEMORY_MB),
+    cpus: num(set.cpus, VM_CPUS),
+    network: { on: net.on !== false, lan: net.lan !== false, tailnet: net.tailnet === true },
     active,
   };
 }

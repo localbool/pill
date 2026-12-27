@@ -625,7 +625,6 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 #[cfg(unix)]
 const TARBALL: &str = "pill-v1.7.0-linux-x86_64.tar.gz";
 
-#[cfg(unix)]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

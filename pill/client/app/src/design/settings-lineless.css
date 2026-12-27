@@ -142,6 +142,10 @@ html[data-u-at="desk"]
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+/* But for the plural of an abbreviation: "VMs", never "VMS" (DetailParts.tsx, headWords). */
+html[data-u-at="desk"] :is(.us-page, .pjp) .us-lc {
+  text-transform: none;
+}
 /* What stands beside the name is said in sentence case: a note, a count, the head's action. */
 html[data-u-at="desk"] :is(.us-page, .pjp) :is(.us-sec-note, .us-sec-a) {
   letter-spacing: normal;

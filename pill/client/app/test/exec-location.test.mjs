@@ -307,7 +307,8 @@ test("Settings search offers Where new runs start only while Places draws it", (
   assert.deepEqual(words(F.findSettings("Where new runs start", false, list)), ["Places: Where new runs start"], "shown by default");
   assert.deepEqual(F.findSettings("Where new runs start", false, list, false), []);
   assert.deepEqual(F.findSettings("where new", false, [], false), [], "nor its own words");
-  assert.deepEqual(words(F.findSettings("Isolated VM", false, list, false)), ["Places: Isolated VM"], "the rest of Places stays");
+  assert.deepEqual(F.findSettings("Isolated VM", false, list, false), [], "Isolated VMs is an area of its own, found by its own index");
+  assert.deepEqual(words(F.findSettings("Machines", false, list, false)), ["Places: Machines"], "the rest of Places stays");
 });
 
 test("the indicator: with a choice of where, or always in a VM or a sandbox; one machine and it runs there, nothing", () => {

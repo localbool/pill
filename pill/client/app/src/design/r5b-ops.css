@@ -80,22 +80,6 @@ html[data-u-at="phone"] .mmqds{display:grid;grid-template-columns:minmax(0,1fr);
 html[data-u-at="phone"] .mmqd{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:8px}
 html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 
-/* ---------- Places > a node's Isolated VM: its caps on a two-column grid, each label and its choice on one line ---------- */
-.plc .pvm>.pvmc{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 24px;align-items:center}
-.plc .pvm>.pvmc>.pvf{justify-content:space-between;min-width:0}
-.plc .pvm>.pvmc>.pvf>.q{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.plc .pvm>.pvmc>.pvf .sel select{min-width:104px}
-.plc .pvm>.pvmu{margin:8px 0 0;font-variant-numeric:tabular-nums}
-.plc .pvm>.pvmw,.plc .pvmo>.pvmw{margin:8px 0 0;font:var(--t-ui);color:var(--text-2);overflow-wrap:anywhere;max-width:72ch}
-.plc .pvm>.pvmw.bad,.plc .pvmo>.pvmw.bad{color:var(--fault)}
-.plc .pvm>.pvmo{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px 0 0}
-.plc .pvmo>.pvmw{margin:0;flex:1 1 32ch;min-width:0}
-.plc .pvmo>.btn{flex:none}
-@container sdb (max-width:519.98px){.plc .pvm>.pvmc{grid-template-columns:minmax(0,1fr)}}
-:is(.phn,.phw) .plc .pvm>.pvmc{grid-template-columns:minmax(0,1fr)}
-:is(.phn,.phw) .plc .pvm>.pvmc>.pvf .sel select{height:44px}
-:is(.phn,.phw) .plc .pvm>.pvmc>.pvf .sel .ic{top:50%}
-
 .pdr .bwz>.stfa,.apf>.stfa{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .pdr .bwz>.stfa>.sp,.apf>.stfa>.sp{flex:1}
 

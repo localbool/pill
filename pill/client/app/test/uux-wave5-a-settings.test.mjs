@@ -360,7 +360,7 @@ test("Settings 2: a table on the ground on the desktop, rows on the phone; the m
 });
 
 test("Settings 1, U5-A's half: the list of areas, the page at an address on one geometry, Not found", () => {
-  const order = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"].map((n) => settings.indexOf(`name: "${n}", group:`));
+  const order = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Isolated VMs", "Devices", "Updates"].map((n) => settings.indexOf(`name: "${n}", group:`));
   assert.ok(order.every((i) => i > 0), "every area");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in the list's order");
   assert.doesNotMatch(settings, /id: "mcp"|name: "MCP servers"/, "no MCP servers area: Integrations holds them");
@@ -483,7 +483,8 @@ test("P2-2: with the hub's own record, Settings' search offers General's rows by
   assert.equal(find("default model").filter((f) => f.area === "general").length, 0, "no General hit for Default model");
   assert.equal(find("naming threads").filter((f) => f.area === "general").length, 0, "no General hit for Naming threads");
   // The other tabs still find by the record and their own words.
-  assert.ok(find("isolated vm").some((f) => f.tab === "Places"));
+  assert.ok(find("machines").some((f) => f.tab === "Places"));
+  assert.ok(!find("isolated vm").some((f) => f.tab === "Places"), "Isolated VMs is an area of its own");
   assert.ok(find("connections").some((f) => f.tab === "Integrations"));
   // No stale System or Memory word list is left in find.ts.
   const src = read("settings/find.ts");

@@ -614,8 +614,8 @@ impl Pass {
         if !hub::outcome_open(ctx, &item)? {
             return Ok(refused(&id, "outcome_closed", "its outcome, or one above it, is not open"));
         }
-        if let Some(placing) = crate::reduce::item::placing_blocker(ctx, &item)? {
-            return Ok(refused(&id, "placing", format!("{placing} is placing it now")));
+        if let Some(who) = crate::reduce::item::placing_blocker_named(ctx, &item)? {
+            return Ok(refused(&id, "placing", format!("{who} is placing it now")));
         }
         let busy = self.busy.as_mut().expect("a dispatch pass reads what is under way");
         if busy.undecided(ctx, &item)? {
@@ -744,8 +744,8 @@ impl Pass {
         // Another Hive thread placing it mid-turn keeps it, as `item.hold`
         // and a `dispatch` leave it: refused before the ledger or the item
         // changes.
-        if let Some(placing) = crate::reduce::item::placing_blocker(ctx, &item)? {
-            return Ok(refused(&id, "placing", format!("{placing} is placing it now")));
+        if let Some(who) = crate::reduce::item::placing_blocker_named(ctx, &item)? {
+            return Ok(refused(&id, "placing", format!("{who} is placing it now")));
         }
         if let Some((reason, recheck)) = words {
             let project = item.project.clone().expect("in the project");
@@ -1946,6 +1946,70 @@ mod tests {
                 .unwrap()
                 .join("; ");
             assert!(plan.contains(&format!("SEARCH {table}")) && plan.contains("USING INDEX"), "a search, not a scan: {sql}: {plan}");
+        }
+    }
+
+    /// A batch's `dispatch` and `hold` name the thread placing an item only
+    /// to a Hive that sees it, as `check_placing` does: placed by a thread
+    /// behind a sealed wall, or by the owner's assistant, the refusal says
+    /// only that there is one, its id nowhere in the answer.
+    #[test]
+    fn a_batch_names_the_placing_thread_only_to_a_hive_that_sees_it() {
+        use crate::{RecordStore, SqliteStore};
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut send = |name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 1_000).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let open = send("project.create", json!({ "name": "Spring launch" }));
+        let vault = send("project.create", json!({ "name": "Vault" }));
+        let sealed = send("compartment.create", json!({ "name": "A", "sealed": true }));
+        let mut thread = |project: &str, title: &str| -> ThreadId { send("thread.create", json!({ "project": project, "title": title })).parse().unwrap() };
+        let (hive, rival, walled) = (thread(&open, "Hive"), thread(&open, "Hive, too"), thread(&vault, "Hive, sealed"));
+        let item: ItemId = send("item.file", json!({ "project": open, "title": "Merge the kit", "holder": { "kind": "agent" }, "auto_dispatch": false })).parse().unwrap();
+        store
+            .apply(&Envelope::new("seal", member.clone(), serde_json::from_value(json!({ "name": "project.set_compartment", "args": { "project": vault, "compartment": sealed } })).unwrap()), 1_000)
+            .unwrap();
+
+        // None: the owner's assistant, made in the test's own change.
+        for (placing, named) in [(Some(&rival), true), (Some(&walled), false), (None, false)] {
+            store
+                .in_test_ctx(Actor::Thread { thread: hive.clone() }, |ctx| {
+                    let placing = match placing {
+                        Some(placing) => placing.clone(),
+                        // Made by the hub: a thread's own threads come from it.
+                        None => {
+                            let hive = std::mem::replace(&mut ctx.actor, Actor::Hub);
+                            let made = crate::reduce::assistant::ensure_assistant_thread(ctx, None)?.expect("the owner has an assistant");
+                            ctx.actor = hive;
+                            made
+                        }
+                    };
+                    let mut by: Thread = ctx.need(placing.as_str())?;
+                    by.state = ThreadState::Running;
+                    ctx.put(&mut by)?;
+                    let mut row: Item = ctx.need(item.as_str())?;
+                    row.placing = Some(placing.clone());
+                    ctx.put(&mut row)?;
+                    let who = if named { placing.as_str() } else { "another Hive thread" };
+                    for action in ["dispatch", "hold"] {
+                        let asked: ItemBatch = serde_json::from_value(json!({ "project": open, "action": action, "items": [item] })).unwrap();
+                        let output = batch(ctx, &asked)?;
+                        let Output::Batched { results, .. } = &output else { panic!("{action}: {output:?}") };
+                        assert_eq!(*results, [refused(&item, "placing", format!("{who} is placing it now"))], "{action}");
+                        let said = serde_json::to_string(&output).unwrap();
+                        assert_eq!(said.contains(placing.as_str()), named, "{action}: {said}");
+                    }
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
