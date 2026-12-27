@@ -1896,8 +1896,8 @@
             "properties": {
               "id": {
                 "type": "string",
-                "pattern": "^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$",
-                "description": "Its id within the bundle: a lowercase letter, then lowercase letters, digits and `-`, at most 24, not ending in `-`."
+                "pattern": "^[a-z][a-z0-9]{0,23}$",
+                "description": "Its id within the bundle: a lowercase letter, then lowercase letters and digits, at most 24 (no `-` or `_`, so no two profiles' servers read as one name)."
               },
               "name": {
                 "type": "string",

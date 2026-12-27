@@ -2203,9 +2203,10 @@ its tools are held to these rules, whatever the server says:
   Workspace's Gmail, Drive, Calendar... servers share one Google grant).
   Each is a server of its own to a thread, named `<integration>_<id>`
   (`google-workspace_gmail`). Ids are a lowercase letter, then lowercase
-  letters, digits and `-`, at most 24; ids and addresses are each named
-  once; each address is held as `remote_mcp_url` is, and each host written
-  out is in `permissions.network`, since every one is sent the sign-in.
+  letters and digits (no `-` or `_`, so no two profiles' servers read as
+  one name), at most 24; ids and addresses are each named once; each
+  address is held as `remote_mcp_url` is, and each host written out is in
+  `permissions.network`, since every one is sent the sign-in.
   The sign-in is found at the first. Before the browser is opened, every
   other server's RFC 9728 metadata is read (its `resource` its own
   address) and must name that same authorization server, or the sign-in

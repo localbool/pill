@@ -1323,7 +1323,7 @@ pub const REMOTE_MCP_SERVERS_REFUSED: &str = "runtime.remote_mcp_servers is only
 pub struct RemoteMcpServer {
     /// Its id within the bundle, which names it to a harness after the
     /// integration's (`google-workspace_gmail`): a lowercase letter, then
-    /// lowercase letters, digits and `-`, at most 24.
+    /// lowercase letters and digits, at most 24 ([`is_remote_mcp_server_id`]).
     pub id: String,
     /// Its name as the owner reads it (`Gmail`); left out: its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1489,9 +1489,12 @@ pub fn check_remote_mcp_headers(headers: &BTreeMap<String, String>) -> Result<()
 }
 
 /// Whether `id` is a `runtime.remote_mcp_servers` id: a lowercase letter,
-/// then lowercase letters, digits and `-`, at most 24, not ending in `-`.
+/// then lowercase letters and digits, at most 24. Never a `-` or `_`: its
+/// server is named `<integration>_<profile>_<id>`, and a harness may say `_`
+/// for a `-`, so `work`'s `log-drain` would be `work-log`'s `drain`. An
+/// integration of one server has no such id: its own may have a `-`.
 pub fn is_remote_mcp_server_id(id: &str) -> bool {
-    id.len() <= 24 && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.ends_with('-')
+    id.len() <= 24 && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// The host of an `https://` address, lowercase, without its port: what
@@ -7730,7 +7733,7 @@ impl IntegrationManifest {
         let mut urls: Vec<&str> = Vec::new();
         for (at, server) in servers.iter().enumerate() {
             if !is_remote_mcp_server_id(&server.id) {
-                wrong.push(format!("{FIELD}[{at}].id {:?} is a lowercase letter, then lowercase letters, digits and `-`, at most 24", server.id));
+                wrong.push(format!("{FIELD}[{at}].id {:?} is not a lowercase letter, then lowercase letters and digits (no `-` or `_`), at most 24", server.id));
             } else if ids.contains(&server.id.as_str()) {
                 wrong.push(format!("{FIELD}[{at}].id {:?} is named twice", server.id));
             }
