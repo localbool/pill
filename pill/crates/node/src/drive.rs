@@ -6782,11 +6782,14 @@ mod tests {
     #[test]
     fn the_hub_install_sh_sets_up_for_a_user_is_found_where_it_lies() {
         use std::ffi::OsStr;
-        let at = |path: &str| Some(std::path::PathBuf::from(path));
-        assert_eq!(install_user_hub_in(None, Some(OsStr::new("/home/ana"))), at("/home/ana/.local/share/pill-hub"));
-        assert_eq!(install_user_hub_in(Some(OsStr::new("/data/xdg")), Some(OsStr::new("/home/ana"))), at("/data/xdg/pill-hub"));
-        assert_eq!(install_user_hub_in(Some(OsStr::new("")), Some(OsStr::new("/home/ana"))), at("/home/ana/.local/share/pill-hub"));
-        assert_eq!(install_user_hub_in(Some(OsStr::new("relative/xdg")), Some(OsStr::new("/home/ana"))), at("/home/ana/.local/share/pill-hub"));
+        // On Windows a path is absolute only with its drive.
+        let (home, xdg) = if cfg!(windows) { ("C:/home/ana", "C:/data/xdg") } else { ("/home/ana", "/data/xdg") };
+        let (home, xdg) = (Some(OsStr::new(home)), Some(OsStr::new(xdg)));
+        let under = |dir: Option<&OsStr>, rest: &str| dir.map(|dir| std::path::Path::new(dir).join(rest));
+        assert_eq!(install_user_hub_in(None, home), under(home, ".local/share/pill-hub"));
+        assert_eq!(install_user_hub_in(xdg, home), under(xdg, "pill-hub"));
+        assert_eq!(install_user_hub_in(Some(OsStr::new("")), home), under(home, ".local/share/pill-hub"));
+        assert_eq!(install_user_hub_in(Some(OsStr::new("relative/xdg")), home), under(home, ".local/share/pill-hub"));
         assert_eq!(install_user_hub_in(None, None), None);
         assert_eq!(install_user_hub_in(None, Some(OsStr::new(""))), None);
     }
