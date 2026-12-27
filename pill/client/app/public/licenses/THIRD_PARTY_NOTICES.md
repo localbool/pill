@@ -443,9 +443,10 @@ In particular:
   their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are
   made available under the
   [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in
-  addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of `pill-tech/pill`
-  remains solely under the MIT License. (Those lines are as in its published
-  package: the assignment to `_.toString`, and `Object.assign({}, options)`.)
+  addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of pill.dev's own code
+  in `pill-tech/pill` remains solely under the MIT License. (The line numbers
+  are those of elkjs's published package: the assignment to `_.toString`, and
+  `Object.assign({}, options)`.)
   The bundle names no ELK version of its own: Mermaid 12.3.0 asks for
   `elkjs ^0.12.0`, and its own release lockfile (`pnpm-lock.yaml` at the tag
   `mermaid@12.3.0` of

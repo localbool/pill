@@ -87,7 +87,8 @@ test("THIRD_PARTY_NOTICES.md says the build changes Mermaid's bundle, elkjs in i
   for (const said of [
     "modifies `elkjs` in two places (`lib/elk-worker.js:161` and `lib/main.js:35`).",
     // What is under EPL-2.0 too, and that nothing else of the repository is.
-    "Solely those modifications to `elkjs`—together with `frozenMermaid`, `ownTargets`, and their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are made available under the [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of `pill-tech/pill` remains solely under the MIT License.",
+    "Solely those modifications to `elkjs`—together with `frozenMermaid`, `ownTargets`, and their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are made available under the [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of pill.dev's own code in `pill-tech/pill` remains solely under the MIT License.",
+    "(The line numbers are those of elkjs's published package: the assignment to `_.toString`, and `Object.assign({}, options)`.)",
   ]) assert.ok(elk.includes(said), said);
 });
 
