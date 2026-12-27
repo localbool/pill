@@ -3247,6 +3247,40 @@ fn work_left_in_a_sandbox_never_says_what_the_next_turn_may_run() {
     }
 }
 
+/// A thread's subscriptions are held to the turn that runs, once placed, and
+/// between turns to where its next one runs (`itm_01MASXFBS1JGNK8KA2775M10T2`):
+/// an idle thread in a cloud sandbox still listens, while a turn placed where
+/// the record knows of nothing is given nothing by its target.
+#[test]
+fn a_subscription_is_held_to_the_turn_that_runs_else_to_where_the_next_one_will() {
+    use crate::integrations::subscriptions::listens_from;
+    use pill_proto::targets::ExecTarget;
+    use pill_proto::EffectiveRuntime;
+    let (w, studio, _laptop) = sandbox_world();
+    let read = |row: &Thread| listens_from(&w.store, row).unwrap();
+    let placed = Thread { target: Some(ExecTarget::SandboxAuto), state: ThreadState::Running, turn_unsaid: false, ..placed_in_cloud(&w, &w.row(&w.task)) };
+    let in_box = Some(EffectiveRuntime::Sandbox { provider: placed.turn_sandbox_provider.clone().unwrap() });
+    assert_eq!(read(&placed), in_box, "its turn runs there");
+
+    let idle = Thread { state: ThreadState::Warm, turn: None, turn_in_sandbox: false, turn_sandbox_provider: None, ..placed.clone() };
+    assert_eq!(crate::access_policy::runtime_of(&w.store, &idle).unwrap(), None, "the premise: between turns it runs nowhere");
+    assert_eq!(read(&idle), in_box, "it waits for the turn that runs there");
+    let wanted = Thread { state: ThreadState::Running, turn_unsaid: true, ..idle.clone() };
+    assert_eq!(read(&wanted), in_box, "its next turn let in, not placed yet");
+
+    // Moved to a machine since: the turn placed in the sandbox is held to the
+    // sandbox to its end, the next to that machine.
+    let to_studio = Some(ExecTarget::Node { node: studio.clone() });
+    assert_eq!(read(&Thread { target: to_studio.clone(), ..placed.clone() }), in_box);
+    assert_eq!(read(&Thread { target: to_studio.clone(), ..idle.clone() }), Some(EffectiveRuntime::Node { node: studio }));
+
+    // A turn the hub said runs on no machine, where its target allows no
+    // sandbox: not known, never the machine it is set to.
+    let turn: pill_proto::TurnId = "trn_01JD0000000000000000000001".parse().unwrap();
+    let off = Thread { target: to_studio, turn: Some(turn.clone()), turn_off_machines: Some(turn), turn_in_sandbox: false, turn_sandbox_provider: None, ..placed };
+    assert_eq!(read(&off), None);
+}
+
 /// A CLI registered as a connection beside one of the catalog's, in one
 /// opening: each in its own list, and only the catalog's sent to
 /// `integration_exec`, which knows no other. Nothing said keeps a thread

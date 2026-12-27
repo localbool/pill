@@ -554,12 +554,28 @@ fn keeps_no_events(entry: &Entry) -> Option<String> {
     entry.manifest.retention.is_some().then(|| format!("{} bounds how long Pill keeps its data, so its events are never sent to a thread", entry.name()))
 }
 
+/// Where a thread's subscriptions are held to: its turn, while one runs and
+/// is placed, as a call of its own is (`access_policy::runtime_of`: one the
+/// record cannot place stays unknown, whatever its target says); else where
+/// its next turn runs ([`super::effective_runtime_for_opening`]), the one
+/// told what comes. Between turns a thread in a cloud sandbox runs nowhere,
+/// and that is when it waits: held to where it runs now, a subscription of
+/// one at `sandbox:auto`, at a list or at a target it inherits is never told
+/// anything (`itm_01MASXFBS1JGNK8KA2775M10T2`).
+pub fn listens_from(store: &SqliteStore, row: &Thread) -> Result<Option<EffectiveRuntime>, StoreError> {
+    if row.state == ThreadState::Running && !row.turn_unsaid {
+        return crate::access_policy::runtime_of(store, row);
+    }
+    super::effective_runtime_for_opening(store, row)
+}
+
 /// Whether a thread may use an integration's profile (its own `id`; none for
-/// an integration with none) where it runs now, by every rule its own
-/// `integration_exec` is held to: its place's grant or an Allow once, the
-/// profile signed in, its owner's say on other machines, and the levels the
-/// manifest offers, no higher than a call from there may run; while its
-/// project goes on, and the integration sets no limit on what is kept of it.
+/// an integration with none) from where it listens ([`listens_from`]), by
+/// every rule its own `integration_exec` is held to: its place's grant or an
+/// Allow once, the profile signed in, its owner's say on other machines, and
+/// the levels the manifest offers, no higher than a call from there may run;
+/// while its project goes on, and the integration sets no limit on what is
+/// kept of it.
 pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, integration: &str, profile: Option<&str>, now: Millis) -> Result<Standing, StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())?.filter(|row| row.state != ThreadState::Archived) else { return Ok(Standing::Closed) };
     if let Some(held) = project_holds(store, &row)? {
@@ -569,7 +585,7 @@ pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, i
     if let Some(why) = keeps_no_events(entry) {
         return Ok(Standing::Lost(why));
     }
-    let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Standing::Waits(super::RUNTIME_UNKNOWN.to_owned())) };
+    let Some(runtime) = listens_from(store, &row)? else { return Ok(Standing::Waits(super::RUNTIME_UNKNOWN.to_owned())) };
     let hosted_by_hub = entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::RemoteMcp;
     let lost = || Ok(Standing::Lost(format!("this thread may no longer use that profile of {}", entry.name())));
     let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration && c.enabled) else {

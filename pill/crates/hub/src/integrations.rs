@@ -3585,7 +3585,8 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
 /// none until then, and is told what it may run there once placed. Never a
 /// contact's conversation, which uses no integration.
 ///
-/// For what a thread is told and listed alone. What runs a tool
+/// For what a thread is told and listed, and what its subscriptions wait on
+/// between turns ([`subscriptions::listens_from`]). What runs a tool
 /// ([`exec`]) holds the call to `runtime_of` itself.
 pub fn effective_runtime_for_opening(store: &SqliteStore, row: &Thread) -> Result<Option<EffectiveRuntime>, pill_record::StoreError> {
     use pill_proto::targets::{leaves_node, provider_covers, thread_candidates_for, ExecTarget};
