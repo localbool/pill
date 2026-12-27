@@ -17,6 +17,7 @@ on Linux, and up to Apple's signatures on macOS.
 | `pill-vm-source-v<ver>-linux-<arch>.json` | Where the guest image's sources come from. |
 | `pill-vm-gpl-sources-v<ver>-linux-<arch>.tar` | The source of the GPL software in the guest image. |
 | `pill-web-ui-v<ver>.zip` | The web app alone, without its source maps and the brotli copies a hub sends: what the iOS and Android apps update their screens to. |
+| `install.sh`, `install.ps1` | The release's own installers, as they are in `pill/scripts/` at its commit. In `SHA256SUMS` but not in the signed manifest. Releases before these were added have none. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
 | `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
@@ -173,13 +174,16 @@ with the same `gh attestation verify`, each time a release moves on:
   `SHA256SUMS` too, and that all of it was built from that commit.
 - **Publishing.** `pill-release publish` checks every artifact of a stable release again, and `SHA256SUMS`
   where it is beside them, against the commit its signed manifest names, before anything is made public or
-  uploaded to `releases.pill.dev`.
+  uploaded to `releases.pill.dev`. It holds `install.sh` and `install.ps1` to the same, and to the release
+  keys they must carry, and only once the `stable` channel names the release does it move them to
+  `https://releases.pill.dev/channels/stable/`.
 - **The signing console.** `pill-release-sign`, which signs and publishes in a browser, runs both of those
   with `--deny-self-hosted-runners`, so provenance from a self-hosted runner is refused each time. By hand,
   they refuse it when given that option.
 - **Mirroring again.** [`mirror.yml`](../../.github/workflows/mirror.yml) is a backup, run by hand alone, that
   copies a published release to `releases.pill.dev` again. It checks every artifact and `SHA256SUMS` against
-  the tag's commit first, and refuses provenance from a self-hosted runner too.
+  the tag's commit first, and refuses provenance from a self-hosted runner too. The installers it copies are
+  that commit's own.
 - **The bundled Cua Driver.** Pill does not build it: it is fetched and checked by its pinned SHA-256, and
   every release build also requires its Sigstore bundle to verify as made by Cua's own release workflow
   (`PILL_CUA_SIGSTORE=require`, with the cosign pinned in

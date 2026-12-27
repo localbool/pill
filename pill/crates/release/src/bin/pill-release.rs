@@ -19,6 +19,8 @@
 //! pill-release publish <vX.Y.Z> --dist <dir> [--repo pill-tech/pill] [--bucket releases-pill-dev]
 //!     (--whats-new <changelog.json> [--whats-new-sig <f>] | --no-whats-new) [--github-release] [--dry-run]
 //!     [--deny-self-hosted-runners]
+//! pill-release installers <install.sh> <install.ps1> [--root <f>] [--channel stable]
+//!     checks the installers as `publish` does before it puts them where pill.dev serves them from
 //! pill-release whats-new validate <changelog.json>
 //! pill-release whats-new render <changelog.json> --version <vX.Y.Z>   the release's notes, in Markdown
 //! pill-release whats-new sign <changelog.json> [--channel stable] (--key <f> | --test-key <name>) [--root <f>]
@@ -56,6 +58,17 @@
 //! listed there. Where it is in `--dist` it is checked as well, and `publish`
 //! uploads it to `v<version>/`, as it does `SHA256SUMS`; `verify --slsa
 //! --bundle <f>` reads it in place of GitHub's API.
+//!
+//! A `stable` release carries its commit's `install.sh` and `install.ps1`,
+//! which `release.yml` puts in `--dist` beside its artifacts: in `SHA256SUMS`
+//! and the provenance, never in the manifest. `publish` holds each to both,
+//! and to what `pill.dev` serves it by (its size, its first and last lines,
+//! the root's own keys baked in: `check_installer`), before anything is made
+//! public. It uploads them to `v<version>/`, and once the channel names the
+//! release to `channels/stable/`, where `pill.dev/install.sh` and
+//! `pill.dev/install.ps1` are read from. A folder that neither holds nor
+//! lists one is published without it, as before. A `redpill` release never
+//! publishes them: they install `stable`.
 //!
 //! Every release ships its What's New: `sign --whats-new` puts the release's
 //! notes in the manifest and signs the feed (`<changelog.json>.sig`, under
@@ -126,6 +139,14 @@ const NODE_MANIFEST: &str = "node-manifest.json";
 /// The Sigstore bundle of the release's SLSA provenance, which `release.yml`
 /// attaches: one attestation of `SHA256SUMS` and every file it lists.
 const SLSA_BUNDLE: &str = "slsa-provenance.sigstore.json";
+
+/// The scripts `pill.dev/install.sh` and `pill.dev/install.ps1` serve, as
+/// `release.yml` puts them beside a stable release's artifacts.
+const INSTALL_SH: &str = "install.sh";
+const INSTALL_PS1: &str = "install.ps1";
+
+/// How many bytes `pill.dev` takes an installer to be.
+const INSTALLER_BYTES: std::ops::RangeInclusive<usize> = 1024..=524_288;
 
 struct Args {
     words: Vec<String>,
@@ -320,6 +341,127 @@ fn parse_sums(text: &str) -> Result<Vec<(String, String)>, String> {
         out.push((hash.to_ascii_lowercase(), name.to_owned()));
     }
     Ok(out)
+}
+
+/// The keys an installer must bake in to trust `root`'s releases, by the
+/// name of their block: what `check-install-keys.sh` checks and writes.
+fn installer_keys(root: &Root) -> Result<[(&'static str, String); 2], String> {
+    let ssh = root.allowed_signers("pill-release");
+    if ssh.is_empty() {
+        return Err("the release root names no OpenSSH key for an installer to bake in".into());
+    }
+    Ok([("RELEASE", ssh), ("WEBAUTHN", root.webauthn_keys().map_err(fail)?)])
+}
+
+/// The lines between `text`'s `# BEGIN PILL <block> KEYS` and its END line;
+/// None unless it has one of each, in that order.
+fn baked_keys<'a>(text: &'a str, block: &str) -> Option<Vec<&'a str>> {
+    let (begin, end) = (format!("# BEGIN PILL {block} KEYS"), format!("# END PILL {block} KEYS"));
+    let lines: Vec<&str> = text.lines().collect();
+    let marks: Vec<usize> = (0..lines.len()).filter(|&i| lines[i] == begin || lines[i] == end).collect();
+    match marks[..] {
+        [from, to] if lines[from] == begin && lines[to] == end => Some(lines[from + 1..to].to_vec()),
+        _ => None,
+    }
+}
+
+/// Whether `bytes` are the installer `name` as `pill.dev` takes it from
+/// `channels/stable/`, baking in `keys` ([`installer_keys`]). `pill.dev` falls
+/// back in silence to the copy it was deployed with when one is not, so a
+/// script that changed shape is refused here, where someone sees it.
+fn check_installer(name: &str, bytes: &[u8], keys: &[(&str, String)]) -> Result<(), String> {
+    let refuse = |why: String| Err(format!("{name}: {why}"));
+    if !INSTALLER_BYTES.contains(&bytes.len()) {
+        return refuse(format!("it is {} bytes, not {} to {}", bytes.len(), INSTALLER_BYTES.start(), INSTALLER_BYTES.end()));
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return refuse("it starts with a byte order mark".into());
+    }
+    let Some(text) = std::str::from_utf8(bytes).ok().filter(|text| !text.contains('\0')) else {
+        return refuse("it is not UTF-8 text".into());
+    };
+    match name {
+        INSTALL_SH => {
+            if !text.starts_with("#!/usr/bin/env bash\n") {
+                return refuse("its first line is not `#!/usr/bin/env bash`, ended by a line feed alone".into());
+            }
+            if text.contains('\r') {
+                return refuse("it holds a carriage return, which bash reads as part of a line".into());
+            }
+            // Everything runs from `main`, called last: `curl | bash` cut
+            // short runs nothing.
+            if !text.trim_end_matches('\n').ends_with("\nmain \"$@\"") {
+                return refuse("its last line is not `main \"$@\"`: a download cut short could run in part".into());
+            }
+        }
+        INSTALL_PS1 => {
+            if text.starts_with('<') {
+                return refuse("it starts with `<`, as a web page does".into());
+            }
+            if let Some(missing) = ["param(", "$ErrorActionPreference", "https://releases.pill.dev"].into_iter().find(|needed| !text.contains(needed)) {
+                return refuse(format!("it has no `{missing}`"));
+            }
+        }
+        _ => return refuse(format!("it is not {INSTALL_SH} or {INSTALL_PS1}")),
+    }
+    for (block, want) in keys {
+        let Some(baked) = baked_keys(text, block) else {
+            return refuse(format!("it does not have one PILL {block} KEYS block"));
+        };
+        if !baked.iter().copied().eq(want.lines()) {
+            return refuse(format!("its PILL {block} KEYS are not the release root's (pill/scripts/check-install-keys.sh)"));
+        }
+    }
+    Ok(())
+}
+
+/// The installers in a stable release's `dist`, each as its `SHA256SUMS` says
+/// and as `pill.dev` serves it. With `must_be_listed` one that no
+/// `SHA256SUMS` lists is refused; without, only where there is a
+/// `SHA256SUMS`. One that is listed and not there is always refused: the
+/// release was built with it.
+fn installers_in(dist: &Path, sums: Option<&Path>, root: &Root, must_be_listed: bool) -> Result<Vec<&'static str>, String> {
+    let listed = match sums {
+        Some(path) => parse_sums(&String::from_utf8_lossy(&read(path)?))?,
+        None => Vec::new(),
+    };
+    let mut found = Vec::new();
+    for name in [INSTALL_SH, INSTALL_PS1] {
+        let path = dist.join(name);
+        let mut hashes = listed.iter().filter(|(_, file)| file == name).map(|(hash, _)| hash).peekable();
+        // The link itself, not what it names: one that dangles is not absent.
+        if matches!(std::fs::symlink_metadata(&path), Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+            if hashes.peek().is_some() {
+                return Err(format!("SHA256SUMS lists {name}, and {} does not hold it", dist.display()));
+            }
+            continue;
+        }
+        if hashes.peek().is_none() && (sums.is_some() || must_be_listed) {
+            return Err(format!("{name} is in {}, and no SHA256SUMS there lists it", dist.display()));
+        }
+        let got = sha256_file(&path).map_err(|e| e.to_string())?;
+        if let Some(hash) = hashes.find(|hash| **hash != got) {
+            return Err(format!("{name}: its SHA-256 is {got}, SHA256SUMS says {hash}"));
+        }
+        check_installer(name, &read(&path)?, &installer_keys(root)?)?;
+        found.push(name);
+    }
+    Ok(found)
+}
+
+fn cmd_installers(args: &Args) -> Result<(), String> {
+    let files = &args.words[1..];
+    if files.is_empty() {
+        return Err("installers <install.sh> <install.ps1>".into());
+    }
+    let keys = installer_keys(&root_of(args, args.one("channel").unwrap_or(keys::STABLE_CHANNEL))?)?;
+    for file in files {
+        let path = Path::new(file);
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        check_installer(&name, &read(path)?, &keys)?;
+    }
+    println!("{}", json!({ "ok": true, "installers": files }));
+    Ok(())
 }
 
 /// `pill-v1.2.3-linux-x86_64.tar.gz` → (`cli`, `linux`, `x86_64`);
@@ -756,7 +898,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
         return Err(format!("this build's {channel} release root is the test keys': enroll {enroll} before publishing"));
     }
     let sig = String::from_utf8_lossy(&read(&dist.join("manifest.json.sig"))?).into_owned();
-    let state = TrustState::with_channel_root(channel, root).map_err(fail)?;
+    let state = TrustState::with_channel_root(channel, root.clone()).map_err(fail)?;
     let now = now_secs();
     state.verify(&bytes, &[sig], &Check { channel, now, current: None, allow_downgrade: false }).map_err(fail)?;
     // A hub-only release naming an older node build is never published
@@ -823,6 +965,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     if stable && !is_commit(&manifest.commit) {
         return Err(format!("manifest.json names no full commit (`{}`), so nothing says what its files were built from: sign it again with --commit", manifest.commit));
     }
+    let installers = if stable { installers_in(&dist, sums.as_deref(), &root, !dry)? } else { Vec::new() };
     if stable && !dry {
         let slsa = Slsa::of(args, Some(&manifest.commit));
         if let Some(sums) = &sums {
@@ -837,6 +980,13 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
             slsa.check(&path, &artifact.name, None)?;
             if let Some(bundle) = &bundle {
                 slsa.check(&path, &artifact.name, Some(bundle))?;
+            }
+        }
+        for name in &installers {
+            let path = dist.join(name);
+            slsa.check(&path, name, None)?;
+            if let Some(bundle) = &bundle {
+                slsa.check(&path, name, Some(bundle))?;
             }
         }
     }
@@ -896,6 +1046,15 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
             "--cache-control", "public, max-age=31536000, immutable", "--content-type", "application/json",
         ]));
     }
+    let put_installer = |name: &str, folder: &str, cache: &str| {
+        s(&[
+            "aws", "s3", "cp", &dist.join(name).display().to_string(), &format!("s3://{bucket}/{folder}/{name}"), "--endpoint-url", &endpoint,
+            "--cache-control", cache, "--content-type", "text/plain; charset=utf-8",
+        ])
+    };
+    for name in &installers {
+        steps.push(put_installer(name, &tag, "public, max-age=31536000, immutable"));
+    }
     // The node build it names, re-signed, in this release's own folder:
     // before the channel's mirror names the release.
     let mut files = vec![(manifest_file.clone(), "manifest.json".to_owned()), (sig_file.clone(), "manifest.json.sig".to_owned())];
@@ -915,9 +1074,14 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
             ]));
         }
     }
-    // The channel's mirror last, once everything it names is in place.
+    // The channel's mirror, once everything it names is in place.
     for (file, name) in [(&manifest_file, format!("channels/{channel}.json")), (&sig_file, format!("channels/{channel}.json.sig"))] {
         steps.push(s(&["aws", "s3", "cp", file, &format!("s3://{bucket}/{name}"), "--endpoint-url", &endpoint, "--cache-control", "public, max-age=60"]));
+    }
+    // What pill.dev serves, once the channel names the release it came with:
+    // a new installer never runs against the release before it.
+    for name in &installers {
+        steps.push(put_installer(name, "channels/stable", "public, max-age=60, must-revalidate"));
     }
     for step in &steps {
         println!("{}", step.join(" "));
@@ -1034,6 +1198,7 @@ fn run() -> Result<(), String> {
         Some("sign") => cmd_sign(&args),
         Some("verify") => cmd_verify(&args),
         Some("publish") => cmd_publish(&args),
+        Some("installers") => cmd_installers(&args),
         Some("whats-new") => cmd_whats_new(&args),
         Some("github-notes") => cmd_github_notes(&args),
         Some("root") => cmd_root(&args),
@@ -1049,7 +1214,7 @@ fn run() -> Result<(), String> {
             println!("pill-release {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => Err("pill-release sums | sign | verify | publish | whats-new | github-notes | root | allowed-signers | webauthn-keys (see the source's header)".into()),
+        _ => Err("pill-release sums | sign | verify | publish | installers | whats-new | github-notes | root | allowed-signers | webauthn-keys (see the source's header)".into()),
     }
 }
 
