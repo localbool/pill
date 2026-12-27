@@ -3,7 +3,8 @@
 // hub keeps, said at the form's foot; one refused after it was saved, back in its form with why (its slug taken on another
 // device meanwhile, beside the slug; as many as a place holds, its project archived, no answer, at the foot); and the
 // toast where the form is gone by then. A desktop (1440 by 900, a mouse), a tablet (834 by 1194, a finger) and a phone
-// (390 by 844, a finger), in Dark and in Light. `pair`: one snippet saved on a desktop, in the list there and on a phone.
+// (390 by 844, a finger), in Dark and in Light. `list-not-synced`: the list after, those the hub refused among those it
+// has. `pair`: one snippet saved on a desktop, in the list there and on a phone.
 //
 // The slug, the limit and the archived project are the hub's own refusals: the page's save is held back while the hub is
 // made to have a reason. The page is told of two itself: `not-synced`, a save that failed, and `slug-alone`, a slug taken
@@ -55,6 +56,7 @@ const STATES = {
   "at-once": { at: "slug", says: "Taken", will: `/${SLUG}-2` },
   "slug-long": { at: "slug", says: "Taken", will: `/${LONG_SLUG.slice(0, 30).replace(/-+$/, "")}-2`, only: "desktop" },
   "slug-kb": { at: "slug", says: "Taken", will: `/${SLUG}-2`, kb: true, only: "phone" },
+  "list-not-synced": { list: true, says: "Not synced" },
 };
 /** The hub's limit in one place (`SNIPPETS_PER_SCOPE_MOST`). */
 const MOST = 500;
@@ -64,6 +66,15 @@ const BODY = lines(6, (i) => ["Release checklist", "- Version bumped", "- Notes 
 /** As many lines as make their count the widest it gets in what the hub keeps. */
 const LONG = lines(1_240, (i) => `- Step ${i + 1}`).slice(0, 16_000);
 const OVER = lines(240, (i) => `${i + 1}. Compare the row counts of both stores, and post the receipts here before the next one.`);
+/** What `list-not-synced` holds, in its order: two the hub has, then three it refused (a slug and a count, both as wide as they
+ *  get under a long title, and neither). */
+const LISTED = [
+  { title: "Bug report", slug: "bug", body: "Steps:\n1. {{cursor}}\nExpected:\nActual:", synced: true },
+  { title: "Review ask", slug: "review", body: "Please review base..head with receipts.", synced: true },
+  { title: "Release checklist", slug: SLUG, body: BODY },
+  { title: LONG_TITLE, slug: LONG_SLUG, body: LONG },
+  { title: "Standup note", slug: "", body: "Shipped, next, stuck" },
+];
 
 const MEASURE = `(() => {
   const at = (sel) => { const e = document.querySelector(sel); if (!e || !e.getClientRects().length || !e.textContent.trim() && !/snp-b|comp/.test(sel)) return null; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, cut: e.scrollWidth - e.clientWidth > 1 && s.display !== 'inline', rows: Math.round(r.height / parseFloat(s.lineHeight)) || 1, text: e.textContent.trim(), radius: s.borderTopLeftRadius, color: s.color }; };
@@ -72,6 +83,60 @@ const MEASURE = `(() => {
   const focus = ['.u-sheet-bk', '.snp-slugf input', '.snp-b', '.snp-save'].find((sel) => document.activeElement && document.activeElement === q(sel)) ?? null;
   return { ...parts, focus, state: q('.snp-comp')?.dataset.state ?? null, promptInvalid: q('.snp-b')?.getAttribute('aria-invalid') ?? null, slugInvalid: q('.snp-slugf input')?.getAttribute('aria-invalid') ?? null, over: document.documentElement.scrollWidth - innerWidth, w: innerWidth, h: innerHeight, kb: 'uKb' in document.documentElement.dataset, coarse: matchMedia('(pointer: coarse)').matches, toastLines: [...document.querySelectorAll('.u-toasts .u-toast-item *')].filter((e) => !e.children.length && e.textContent.trim()).map((e) => e.textContent.trim()), toasts: [...document.querySelectorAll('.u-toasts .u-toast-item')].map((t) => t.textContent.trim()) };
 })()`;
+
+/** The list's cards: the boxes of what each says, and how its `Not synced` reads on the card at rest and lit (WCAG). */
+const MEASURE_LIST = `(() => {
+  const box = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, cut: e.scrollWidth - e.clientWidth > 1, rows: Math.round(r.height / parseFloat(s.lineHeight)) || 1, text: e.textContent.trim() }; };
+  const g = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const rgb = (c) => { g.clearRect(0, 0, 1, 1); g.fillStyle = c; g.fillRect(0, 0, 1, 1); return [...g.getImageData(0, 0, 1, 1).data]; };
+  const lum = (c) => { const [r, gr, b] = rgb(c).slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * gr + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return Math.round(((x + 0.05) / (y + 0.05)) * 100) / 100; };
+  const probe = document.querySelector('.snp-sheet').appendChild(Object.assign(document.createElement('i'), { style: 'position:absolute;background:var(--snp-lit)' }));
+  const lit = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  const list = document.querySelector('.snp-sheet .snp-list').getBoundingClientRect();
+  const rows = [...document.querySelectorAll('.snp-sheet .snp-row')].map((row) => {
+    const at = (sel) => box(row.querySelector(sel));
+    const ns = row.querySelector('.snp-ns');
+    const ins = row.querySelector('.snp-ins');
+    const rest = getComputedStyle(ins).backgroundColor;
+    const color = ns && getComputedStyle(ns).color;
+    return { card: box(ins), title: at('.snp-t'), slug: at('.snp-slug'), count: at('.snp-l'), ns: at('.snp-ns'), actions: at('.snp-x'), label: ins.getAttribute('aria-label'), contrast: ns && { color: rgb(color).slice(0, 3), rest: rgb(rest).slice(0, 3), lit: rgb(lit).slice(0, 3), onRest: ratio(color, rest), onLit: ratio(color, lit) } };
+  });
+  return { rows, list: { top: list.top, bottom: list.bottom }, over: document.documentElement.scrollWidth - innerWidth, w: innerWidth, h: innerHeight, coarse: matchMedia('(pointer: coarse)').matches, toasts: [...document.querySelectorAll('.u-toasts .u-toast-item')].map((t) => t.textContent.trim()) };
+})()`;
+
+/** What is wrong with a picture of the list. */
+function wrongList(m, device) {
+  const no = [];
+  const expect = (what, is, be) => is !== be && no.push(`${what}: ${J(is)}, not ${J(be)}`);
+  if (m.over > 0) no.push(`runs ${m.over}px past the screen`);
+  expect("a coarse pointer", m.coarse, device.touch);
+  expect("the cards", J(m.rows.map((r) => r.title?.text)), J(LISTED.map((s) => s.title)));
+  if (m.toasts.length) no.push(`toasts up: ${J(m.toasts)}`);
+  if (no.length) return no;
+  for (const [i, r] of m.rows.entries()) {
+    const of = LISTED[i];
+    const say = (what) => no.push(`${of.title.slice(0, 20)}: ${what}`);
+    if ((r.ns?.text ?? null) !== (of.synced ? null : "Not synced")) say(`says ${J(r.ns?.text ?? null)}`);
+    if (r.label !== `Insert ${of.title}${of.synced ? "" : ", not synced"}`) say(`is called ${J(r.label)}`);
+    if ((r.slug?.text ?? "") !== (of.slug ? `/${of.slug}` : "")) say(`has the slug ${J(r.slug?.text)}`);
+    if (r.card.top < m.list.top - 0.5 || r.card.bottom > m.list.bottom + 0.5) say("out of the list's view");
+    const parts = ["title", "slug", "count", "ns"].filter((k) => r[k]);
+    for (const k of parts) {
+      if (r[k].rows > 1) say(`${k} on ${r[k].rows} lines`);
+      // Only the title and the slug may give way, each to an ellipsis.
+      if (r[k].cut && !["title", "slug"].includes(k)) say(`${k} cut`);
+      if (r[k].left < r.card.left - 0.5 || r[k].top < r.card.top - 0.5 || r[k].bottom > r.card.bottom + 0.5) say(`${k} out of its card`);
+      if (r[k].right > r.actions.left + 0.5) say(`${k} under Edit and Delete`);
+    }
+    if (r.slug?.cut && r.slug.width < 40) say(`its slug is ${r.slug.width.toFixed(1)}px wide`);
+    for (const [n, a] of parts.entries())
+      for (const b of parts.slice(n + 1)) if (Math.min(r[a].bottom, r[b].bottom) - Math.max(r[a].top, r[b].top) > 1 && r[a].right + 7.5 > r[b].left) say(`${a} and ${b} ${(r[b].left - r[a].right).toFixed(1)}px apart`);
+    if (r.contrast && Math.min(r.contrast.onRest, r.contrast.onLit) < 4.5) say(`contrast ${J(r.contrast)}`);
+  }
+  return no;
+}
 
 /** What is wrong with a picture of the form, by its boxes. */
 function wrong(m, { at, says, will, kb }, device) {
@@ -224,6 +289,32 @@ for (const device of DEVICES.filter((d) => wanted(3, d.name))) {
         await quiet();
         await letGo("fail");
       },
+      async "list-not-synced"() {
+        const at = place("Storefront");
+        for (const { title, slug, body } of LISTED.filter((s) => s.synced)) run("snippet.save", { project: at.project, title, slug, body });
+        await form(at);
+        // From the first on, no save of the page's is answered but with a failure: back from each form it comes back in.
+        for (const [i, s] of LISTED.filter((x) => !x.synced).entries()) {
+          if (i) {
+            await click(".snp-sheet .snp-new");
+            await app.until(`document.querySelector('.snp-sheet .snp-b')?.value === ''`, 5_000);
+          }
+          await save(s.body, s);
+          if (!i) {
+            await held();
+            await letGo("fail");
+          }
+          await app.until(`document.querySelector('.snp-why')?.textContent.trim() === 'Not synced'`, 10_000);
+          // Cancel, or a phone's way back, which has none.
+          await click(device.mobile ? ".snp-sheet .u-sheet-bk" : ".snp-sheet .snp-cancel");
+          await app.until(`document.querySelectorAll('.snp-sheet .snp-ns').length === ${i + 1}`, 5_000);
+        }
+        await quiet();
+        await sleep(300);
+        // At rest: no card lit by the focus or the mouse.
+        await app.run(`(document.activeElement?.blur(), document.querySelector('.snp-sheet .snp-list').scrollTo(0, 0), true)`);
+        if (!device.touch) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+      },
     };
 
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
@@ -239,6 +330,8 @@ for (const device of DEVICES.filter((d) => wanted(3, d.name))) {
           if (said.toast) {
             await app.until(`document.querySelector('.u-toasts')?.textContent.includes('Snippet not synced')`, 10_000);
             await sleep(350);
+          } else if (said.list) {
+            await sleep(450);
           } else {
             await app.until(`document.querySelector(${J(said.at === "slug" ? ".snp-slugf .u-field-h" : ".snp-why")})?.textContent.trim() === ${J(said.says)}`, 10_000);
             if (said.will) await app.until(`document.querySelector('.snp-will')?.textContent.trim() === ${J(`Saves as ${said.will}`)}`, 5_000);
@@ -250,14 +343,14 @@ for (const device of DEVICES.filter((d) => wanted(3, d.name))) {
             // Past 300 ms: a toast taken down as the form came back has left.
             await sleep(450);
           }
-          m = await app.run(MEASURE);
+          m = await app.run(said.list ? MEASURE_LIST : MEASURE);
           await app.shot(join(out, `${file}.png`));
           if (said.toast) {
             const t = m.toast;
             if (!t || t.left < 0 || t.right > m.w + 0.5 || t.top < 0) problems.push(`the toast off the screen: ${J(t)}`);
             if (m.toasts.length !== 1 || !m.toastLines.includes(said.toast)) problems.push(`the toast says ${J(m.toastLines)}`);
             if (m.over > 0) problems.push(`runs ${m.over}px past the screen`);
-          } else problems = wrong(m, said, device);
+          } else problems = said.list ? wrongList(m, device) : wrong(m, said, device);
         } catch (e) {
           problems.push(`not shot: ${String(e?.message ?? e).slice(0, 600)}`);
           await app.shot(join(out, `${file}-failed.png`)).catch(() => {});

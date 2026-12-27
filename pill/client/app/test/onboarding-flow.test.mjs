@@ -15,7 +15,7 @@ const FLOORS = {
   phone: { w: 390, h: 844, room: { x: 0, y: 0, w: 390, h: 462 }, wide: false },
   small: { w: 360, h: 640, room: { x: 0, y: 0, w: 360, h: 300 }, wide: false },
 };
-const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, link: "off", device: "Studio Mac" };
+const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, sessions: 0, link: "off", device: "Studio Mac" };
 const take = (floor, act = "meet", facts = FACTS) => {
   const t = new Take();
   t.act = act;
@@ -130,7 +130,7 @@ test("a place is made for the second one while a device can come in; it lands th
 });
 
 test("at rest nothing asks to be drawn", () => {
-  for (const act of ["meet", "name", "power", "mac", "phone", "agent", "ready"]) {
+  for (const act of ["meet", "name", "power", "memory", "mac", "phone", "agent", "ready"]) {
     const t = take(FLOORS.phone, act);
     run(t, 8);
     assert.equal(t.play(1 / 60).moving, false, act);
@@ -179,7 +179,7 @@ test("a window made another size: everything is where it is to be at once", () =
 });
 
 /** The room each screen's words leave on a narrow window, as flow.css gives it: a move is into another one. */
-const ROOMS = { tablet: { meet: 800, power: 382, mac: 382, phone: 382, join: 382, name: 700 }, phone: { meet: 462, power: 169, mac: 169, phone: 169, join: 169, name: 420 }, small: { meet: 300, power: 128, mac: 128, phone: 128, join: 128, name: 240 } };
+const ROOMS = { tablet: { meet: 800, power: 382, memory: 382, mac: 382, phone: 382, join: 382, name: 700 }, phone: { meet: 462, power: 169, memory: 169, mac: 169, phone: 169, join: 169, name: 420 }, small: { meet: 300, power: 128, memory: 128, mac: 128, phone: 128, join: 128, name: 240 } };
 const roomed = (name, act) => ({ ...FLOORS[name], room: { ...FLOORS[name].room, y: act === "meet" || !ROOMS[name] ? FLOORS[name].room.y : 60, h: ROOMS[name]?.[act] ?? FLOORS[name].room.h } });
 /** From one screen to another, the page laid out again a frame after, as the browser says it: the least gap there was. */
 const least = (name, from, to, facts = FACTS) => {
@@ -200,16 +200,16 @@ const least = (name, from, to, facts = FACTS) => {
 
 test("back to the first screen, and on to this Mac's: no capsule goes through another, with the room made another size", () => {
   for (const name of Object.keys(FLOORS)) {
-    for (const from of ["power", "mac", "phone", "name"]) {
+    for (const from of ["power", "memory", "mac", "phone", "name"]) {
       const { gap, t } = least(name, from, "meet");
       assert.ok(gap > -1, `${name}, ${from} back to the first: ${gap.toFixed(1)}px`);
       const rest = take(roomed(name, "meet"));
       run(rest, 4);
       t.others.forEach((c, i) => assert.ok(Math.hypot(c.x.x - rest.others[i].x.x, c.y.x - rest.others[i].y.x) < 1, `${name}, from ${from}: ${c.finish.id} is where it was`));
     }
-    for (const [from, to] of [["power", "mac"], ["mac", "phone"], ["phone", "mac"], ["mac", "power"]]) assert.ok(least(name, from, to).gap > -1, `${name}, ${from} to ${to}`);
+    for (const [from, to] of [["power", "memory"], ["memory", "mac"], ["memory", "phone"], ["memory", "power"], ["mac", "memory"], ["phone", "memory"], ["power", "mac"], ["mac", "phone"], ["phone", "mac"], ["mac", "power"]]) assert.ok(least(name, from, to).gap > -1, `${name}, ${from} to ${to}`);
     // Straight in from the first screen is a typed address alone: held to Connect's own way in, not to none.
-    assert.ok(least(name, "meet", "mac").gap >= Math.min(-1, least(name, "meet", "power").gap) - 0.5, `${name}: ${least(name, "meet", "mac").gap.toFixed(1)} against ${least(name, "meet", "power").gap.toFixed(1)}`);
+    for (const to of ["memory", "mac"]) assert.ok(least(name, "meet", to).gap >= Math.min(-1, least(name, "meet", "power").gap) - 0.5, `${name}, ${to}: ${least(name, "meet", to).gap.toFixed(1)} against ${least(name, "meet", "power").gap.toFixed(1)}`);
   }
 });
 
@@ -249,6 +249,107 @@ test("a permission that comes on turns it once: one or two at once, none for the
   assert.equal(turns("mac", 2), 0, "on already as the screen opens");
   assert.equal(turns("mac", 2, 1), 0, "taken back");
   assert.equal(turns("phone", 0, 1), 0);
+});
+
+test("past sessions: it lies between Connect and the next, whole, a little from where the last screen had it", () => {
+  for (const name of Object.keys(FLOORS)) {
+    const [power, memory, mac] = ["power", "memory", "mac"].map((act) => {
+      const t = take(roomed(name, act), act);
+      run(t, 4);
+      return t.pill;
+    });
+    assert.equal(memory.gap.x, 0, `${name}: the cap is on though nothing can run`);
+    assert.ok(Math.hypot(memory.x.x - power.x.x, memory.y.x - power.y.x) < 24, name);
+    assert.ok(memory.tilt.x < power.tilt.x && memory.tilt.x > mac.tilt.x, `${name}: between the two`);
+  }
+});
+
+test("past sessions imported: one turn, for one row or for all, and it comes round with their number on it", () => {
+  const TURN = Math.PI * 2;
+  const t = take(FLOORS.desktop, "power");
+  run(t, 3);
+  const turns = (f) => {
+    const before = t.pill.roll.to;
+    f();
+    const n = Math.round((t.pill.roll.to - before) / TURN);
+    run(t, 3);
+    assert.equal(t.play(1 / 60).moving, false, "and comes to rest");
+    return n;
+  };
+  const know = (more) => t.know({ ...t.facts, ...more });
+  assert.equal(turns(() => t.go("memory")), 0, "none on arrival with nothing in");
+  assert.equal(t.pill.words, "Pill-E");
+  // A name is along the body, with room left before the cap; its strength as one, the number over the word.
+  const printed = () => t.play(1 / 60).scene.caps.filter((c) => c.finish === t.pill.finish).map((c) => [c.print, c.strength]);
+  assert.deepEqual(printed(), [["Pill-E\u2002", false]]);
+  know({ sessions: 412 });
+  assert.deepEqual(printed(), [["Pill-E\u2002", false]], "the name stays a name till it faces away");
+  run(t, 3);
+  assert.deepEqual(printed(), [["412 sessions", true]]);
+  know({ sessions: 0 });
+  run(t, 3);
+  assert.deepEqual(printed(), [["Pill-E\u2002", false]]);
+  assert.equal(turns(() => know({ sessions: 412 })), 1);
+  assert.equal(t.pill.words, "412 sessions");
+  assert.equal(turns(() => know({ sessions: 559 })), 1, "two more rows at once");
+  assert.equal(t.pill.words, "559 sessions");
+  // A name learned meanwhile is not printed over it, and is there on the way out.
+  assert.equal(turns(() => know({ name: "Otto" })), 0);
+  assert.equal(t.pill.words, "559 sessions");
+  assert.equal(t.twin.words, "Otto", "the second one always has the name");
+  assert.equal(turns(() => t.go("mac")), 1);
+  assert.equal(t.pill.words, "Otto");
+  assert.equal(turns(() => t.go("memory")), 1, "come back to");
+  assert.equal(t.pill.words, "559 sessions");
+  // Left at once after a press: its name, whatever was on its way.
+  know({ sessions: 1204 });
+  t.play(1 / 60);
+  t.go("phone");
+  run(t, 3);
+  assert.equal(t.pill.words, "Otto");
+  assert.equal(t.twin.words, "Otto");
+  // Taken out of Memory again elsewhere: its name.
+  t.go("memory");
+  run(t, 3);
+  know({ sessions: 1 });
+  run(t, 3);
+  assert.equal(t.pill.words, "1 session");
+  know({ sessions: 0 });
+  run(t, 3);
+  assert.equal(t.pill.words, "Otto");
+  // Told on the first screen, back there it says that.
+  t.go("meet");
+  run(t, 4);
+  assert.equal(t.pill.words, "");
+});
+
+test("past sessions, laid out only now or with nothing to draw it: the number is there at once", () => {
+  const t = new Take();
+  t.act = "memory";
+  t.know({ ...FACTS, sessions: 559 });
+  t.lay(FLOORS.phone);
+  assert.deepEqual([t.pill.words, t.pill.strength], ["559 sessions", true]);
+  const flat = take(FLOORS.phone, "memory");
+  flat.still();
+  flat.know({ ...FACTS, sessions: 138 });
+  assert.equal(flat.pill.says, "138 sessions");
+});
+
+test("whether what is said is its strength goes with the words from when they are asked for, and stays with them at rest", () => {
+  const t = take(FLOORS.phone, "memory");
+  run(t, 3);
+  const said = () => [t.pill.says, t.pill.strong, t.pill.words, t.pill.strength];
+  assert.deepEqual(said(), ["Pill-E", false, "Pill-E", false]);
+  // Not turned round yet: what is on it is still the name.
+  t.know({ ...FACTS, sessions: 559 });
+  assert.deepEqual(said(), ["559 sessions", true, "Pill-E", false]);
+  t.pill.rest();
+  assert.deepEqual(said(), ["559 sessions", true, "559 sessions", true]);
+  // And a name on its way over a strength is a name.
+  t.go("mac");
+  assert.deepEqual(said(), ["Pill-E", false, "559 sessions", true]);
+  t.pill.rest();
+  assert.deepEqual(said(), ["Pill-E", false, "Pill-E", false]);
 });
 
 test("back within a moment of leaving the first screen: what is still on the page goes back from where it is, never put elsewhere", () => {

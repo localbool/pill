@@ -219,9 +219,10 @@ export function hubCommand(cli: HubCli | null | undefined): string {
 /**
  * The prompt a person pastes into an agent they already run (Claude Code, Codex, Cursor) on the hub's machine. Every
  * command in it is one `pill-hub` ships today (`read <read>`, `cmd <command> '<json>'`), with the hub's own folder
- * (`--data`), so it runs as written in a shell that was never told where the hub keeps its data.
+ * (`--data`), so it runs as written in a shell that was never told where the hub keeps its data. `memory`: the hub
+ * offers the guide's Memory step, so past sessions are a step of it too, one that holds nothing else up.
  */
-export function agentPrompt(name: string, cli?: HubCli | null): string {
+export function agentPrompt(name: string, cli?: HubCli | null, { memory = false }: { memory?: boolean } = {}): string {
   const hub = hubCommand(cli);
   const args = (o: Record<string, unknown>) => `'${JSON.stringify(o)}'`;
   // What the hub could not say is left to the agent to find: its own `pill-hub` (when it is not on the PATH), its folder.
@@ -232,6 +233,11 @@ export function agentPrompt(name: string, cli?: HubCli | null): string {
     : cli?.data
       ? ["If `pill-hub` is not on the PATH, find the Pill hub's own `pill-hub` and run it in its place."]
       : ["If `pill-hub` is not on the PATH, find the Pill hub's own `pill-hub` and its data folder, and add `--data <folder>` to each command."];
+  const past = [
+    `4. Optional: my past sessions. \`${hub} read memory.detect\` also counts them (\`sessions\`, and \`sessions_extra\` for other folders). Tell me what you found and ask which to add to Memory. Skip "usage_only" and a count of 0.`,
+    `   For each one: \`${hub} cmd source.add ${args({ node: "<node>", path: "<folder>", name: "<harness>", format: { kind: "harness", harness: "<harness>" } })}\``,
+    "   Pill reads them in the background. Do not wait for it.",
+  ];
   return [
     "Set up Pill on this machine for me. Pill is running here; every command below talks to it.",
     ...hint,
@@ -244,7 +250,8 @@ export function agentPrompt(name: string, cli?: HubCli | null): string {
     `   For pill-router, connect it once (it listens on http://127.0.0.1:8317 when it runs here): \`${hub} cmd pill_router.connect ${args({ url: "<url>" })}\``,
     `   Then put each harness on it: \`${hub} cmd harness.set_auth ${args({ harness: "<harness>", mode: "pill_router" })}\``,
     "   If one needs me to sign in or give a key, tell me and wait.",
-    "4. Ask me before anything that costs money or changes settings outside Pill.",
+    ...(memory ? past : []),
+    `${memory ? 5 : 4}. Ask me before anything that costs money or changes settings outside Pill.`,
     "",
     "When you are done, tell me what you set up and what you skipped.",
   ].join("\n");

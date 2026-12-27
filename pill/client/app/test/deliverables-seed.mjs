@@ -30,6 +30,12 @@ export function cmd(hub, name, args, thread) {
 export function rows(hub, kind) {
   return JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub], { timeout: 20_000 }).toString()).result.map((r) => r.row);
 }
+/** The hub's harnesses as a new hub has them: none added, each one shipped available. */
+export function shipped(hub) {
+  for (const h of rows(hub, "harness").filter((x) => x.state !== "available")) cmd(hub, "harness.remove", { harness: h.name });
+  const here = rows(hub, "harness").map((h) => h.name);
+  for (const name of ["claude-code", "codex", "antigravity", "opencode", "pi"].filter((n) => !here.includes(n))) cmd(hub, "harness.add", { name, version: "latest", available: true });
+}
 export function hubRead(hub, name, args) {
   return JSON.parse(execFileSync(HUB, ["read", name, J(args), "--data", hub], { timeout: 20_000 }).toString()).result;
 }

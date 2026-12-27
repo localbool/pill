@@ -16,7 +16,7 @@ import { dismissToast, toast } from "../../kit/Toast";
 import { Ic } from "../../ui";
 import { useTouchOnlyPointer } from "../composerKeys";
 import { RESERVED_SLUGS } from "./registry";
-import { backInForm, deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetTaken, snippetTooLong, snippetsOf, uniqueSlug, NOT_SYNCED, SLUG_MOST, TITLE_MOST } from "./snippets";
+import { backInForm, deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetNotSynced, snippetTaken, snippetTooLong, snippetWhyNot, snippetsOf, uniqueSlug, NOT_SYNCED, SLUG_MOST, TITLE_MOST, TOO_LONG } from "./snippets";
 import type { Snippet } from "./snippets";
 
 /** A slug as it is typed: what a slug may hold, a dash at its end kept (`normalizeSlug` trims it once saved). */
@@ -54,7 +54,7 @@ const titleOf = (body: string): string => body.split(/\r?\n/).find((l) => l.trim
  *  or of the save alone (nothing in the form is wrong then). */
 type Wrong = { at: "slug" | "prompt" | "save"; text: string };
 /** Where what `snippetTaken` answers is said, and as what: the Slug label stands beside it. */
-const wrongOf = (no: string): Wrong => (no === "Slug taken" ? { at: "slug", text: "Taken" } : { at: no === "Prompt over 16 KB" ? "prompt" : "save", text: no });
+const wrongOf = (no: string): Wrong => (no === "Slug taken" ? { at: "slug", text: "Taken" } : { at: no === TOO_LONG ? "prompt" : "save", text: no });
 
 /** What the modal opens on: the list, or a new snippet with the composer's words (if any) as its own. */
 export type SnippetStart = "list" | "save-draft";
@@ -153,7 +153,9 @@ export function SnippetModal(props: {
     focusSoon(".snp-title input");
   };
   const startEdit = (s: Snippet) => {
-    setWhy(null);
+    // One the hub does not take opens with why, as it came back in its form when it was refused.
+    const no = untrack(() => snippetWhyNot(s));
+    setWhy(no ? wrongOf(no) : null);
     setEditing({ id: s.id, title: s.title, slug: s.slug, body: s.body });
     // One changed is read first: under a finger its words are not covered by a keyboard.
     focusSoon(touch() ? ".u-sheet-bk" : ".snp-title input");
@@ -188,7 +190,7 @@ export function SnippetModal(props: {
     }
     // Where the hub keeps snippets it holds shorter ones than this device could.
     if (snippetTooLong(e.body)) {
-      setWhy({ at: "prompt", text: "Prompt over 16 KB" });
+      setWhy({ at: "prompt", text: TOO_LONG });
       body?.focus();
       return;
     }
@@ -301,30 +303,36 @@ export function SnippetModal(props: {
               >
                 <ul class="snp-list" id="snp-list" aria-label="Snippets" tabindex={-1}>
                   <For each={shown()} keyed={(s) => s.id}>
-                    {(s) => (
-                      <li class="snp-row" data-snp={s().id}>
-                        <button type="button" class="snp-ins" aria-label={`Insert ${s().title}`} onClick={() => props.onInsert(s())}>
-                          <span class="snp-hd">
-                            <span class="snp-t">{s().title}</span>
-                            <Show when={s().slug || snippetLines(s().body) > 1}>
-                              <span class="snp-m">
-                                <Show when={s().slug}>
-                                  <code class="snp-slug">/{s().slug}</code>
-                                </Show>
-                                <Show when={snippetLines(s().body) > 1}>
-                                  <span class="snp-l num">{linesWord(s().body)}</span>
-                                </Show>
-                              </span>
-                            </Show>
+                    {(s) => {
+                      const unsynced = createMemo(() => snippetNotSynced(s()));
+                      return (
+                        <li class="snp-row" data-snp={s().id}>
+                          <button type="button" class="snp-ins" aria-label={`Insert ${s().title}${unsynced() ? ", not synced" : ""}`} onClick={() => props.onInsert(s())}>
+                            <span class="snp-hd">
+                              <span class="snp-t">{s().title}</span>
+                              <Show when={s().slug || snippetLines(s().body) > 1 || unsynced()}>
+                                <span class="snp-m">
+                                  <Show when={s().slug}>
+                                    <code class="snp-slug">/{s().slug}</code>
+                                  </Show>
+                                  <Show when={snippetLines(s().body) > 1}>
+                                    <span class="snp-l num">{linesWord(s().body)}</span>
+                                  </Show>
+                                  <Show when={unsynced()}>
+                                    <span class="snp-ns">{NOT_SYNCED}</span>
+                                  </Show>
+                                </span>
+                              </Show>
+                            </span>
+                            <span class="snp-p">{previewOf(s())}</span>
+                          </button>
+                          <span class="snp-x u-on-float">
+                            <IconBtn class="snp-ed" icon="i-edit" label={`Edit ${s().title}`} onClick={() => startEdit(s())} />
+                            <IconBtn class="snp-rm" icon="i-trash" label={`Delete ${s().title}`} onClick={() => remove(s())} />
                           </span>
-                          <span class="snp-p">{previewOf(s())}</span>
-                        </button>
-                        <span class="snp-x u-on-float">
-                          <IconBtn class="snp-ed" icon="i-edit" label={`Edit ${s().title}`} onClick={() => startEdit(s())} />
-                          <IconBtn class="snp-rm" icon="i-trash" label={`Delete ${s().title}`} onClick={() => remove(s())} />
-                        </span>
-                      </li>
-                    )}
+                        </li>
+                      );
+                    }}
                   </For>
                 </ul>
               </Show>

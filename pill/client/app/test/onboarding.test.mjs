@@ -95,6 +95,15 @@ test("the agent's prompt: the `pill-hub` commands Pill ships, with the hub's own
     assert.doesNotMatch(text, /pill setup/);
     assert.doesNotMatch(text, BAD_COPY);
   }
+  // Offered the guide's Memory step: past sessions are one more step, after the harnesses; without it, to the letter as above.
+  assert.equal(d.agentPrompt("Fern", null, { memory: false }), bare);
+  const past = d.agentPrompt("Fern", null, { memory: true });
+  assert.deepEqual(past.match(/^\d+(?=\. )/gm), ["1", "2", "3", "4", "5"]);
+  assert.match(past, /^4\. Optional: my past sessions\. `pill-hub read memory\.detect` also counts them \(`sessions`, and `sessions_extra` for other folders\)\. Tell me what you found and ask which to add to Memory\. Skip "usage_only" and a count of 0\.$/m);
+  assert.ok(past.includes(`   For each one: \`pill-hub cmd source.add '{"node":"<node>","path":"<folder>","name":"<harness>","format":{"kind":"harness","harness":"<harness>"}}'\``));
+  assert.match(past, /Do not wait for it\.\n5\. Ask me before anything that costs money/);
+  assert.doesNotMatch(past, BAD_COPY);
+  assert.equal(past.replace(/^4\. Optional[\s\S]*?(?=^5\. )/m, "").replace("\n5. ", "\n4. "), bare, "nothing else is said otherwise");
   // A name never breaks out of its quotes.
   assert.equal(d.promptName(`O'Neil "the" \`bot\`\n`), "ONeil the bot");
   assert.equal(d.promptName("   "), "Pill-E");

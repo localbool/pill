@@ -177,6 +177,9 @@ test("where macOS quit Pill to apply one: the guide opens at the step again for 
   // The address, and the older guide's step for it.
   assert.deepEqual(S.onboardingFromParts(["permissions"]), { step: "permissions" });
   assert.equal(S.onboardingPath({ step: "permissions" }), "onboarding/permissions");
+  assert.deepEqual(S.onboardingFromParts(["memory"]), { step: "memory" });
+  assert.equal(S.onboardingPath({ step: "memory" }), "onboarding/memory");
+  assert.equal(S.navStepOf("memory", { how: true, assistant: true, harnesses: false, devices: false, ready: false }), "devices");
   assert.equal(S.navStepOf("permissions", { how: true, assistant: true, harnesses: false, devices: false, ready: false }), "devices");
 });
 

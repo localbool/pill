@@ -1230,6 +1230,8 @@ fn a_bundle_of_remote_mcp_servers_shares_one_sign_in() {
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "Mail", "url": "https://mailmcp.example.com/mcp" }]), "lowercase letter"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "9mail", "url": "https://mailmcp.example.com/mcp" }]), "lowercase letter"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "mail-", "url": "https://mailmcp.example.com/mcp" }]), "lowercase letter"),
+        (&["runtime", "remote_mcp_servers"], json!([{ "id": "log-drain", "url": "https://mailmcp.example.com/mcp" }]), "no `-` or `_`"),
+        (&["runtime", "remote_mcp_servers"], json!([{ "id": "log_drain", "url": "https://mailmcp.example.com/mcp" }]), "no `-` or `_`"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "https://a.example.com/mcp" }, { "id": "a", "url": "https://b.example.com/mcp" }]), "named twice"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "https://a.example.com/mcp" }, { "id": "b", "url": "https://a.example.com/mcp" }]), "already named"),
         (&["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "http://a.example.com/mcp" }]), "remote_mcp_servers[0].url"),
@@ -1254,6 +1256,47 @@ fn a_bundle_of_remote_mcp_servers_shares_one_sign_in() {
     let mut local = cli_manifest();
     set(&mut local, &["runtime", "remote_mcp_servers"], json!([{ "id": "a", "url": "https://a.example.com/mcp" }]));
     says(&wrong(local), "remote_mcp_servers is only for runtime.mode remote_mcp");
+}
+
+/// A bundle's server's id has no `-` (nor `_`): `work`'s `log-drain` and
+/// `work-log`'s `drain` would be one name to a harness that says `_` for a
+/// `-`. The schema says the same, every bundle pill ships holds to it, and
+/// an integration of one server keeps the `-` of its own id.
+#[test]
+fn a_bundles_server_id_has_no_dash_and_one_servers_integration_may() {
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/pill-plugin.schema.json")).unwrap()).unwrap();
+    let mut patterns = Vec::new();
+    let mut within = vec![&schema];
+    while let Some(at) = within.pop() {
+        if let Some(pattern) = at.pointer("/remote_mcp_servers/items/properties/id/pattern").and_then(Value::as_str) {
+            patterns.push(regex::Regex::new(pattern).unwrap());
+        }
+        within.extend(at.as_object().into_iter().flat_map(|fields| fields.values()).chain(at.as_array().into_iter().flatten()));
+    }
+    assert_eq!(patterns.len(), 1, "the schema's one");
+    let long = "a".repeat(24);
+    for (id, holds) in [("gmail", true), ("s3", true), ("logdrain", true), (long.as_str(), true), ("log-drain", false), ("log_drain", false), ("mail-", false), ("-mail", false), ("3s", false), ("Mail", false), ("", false), (&"a".repeat(25), false)] {
+        let mut manifest = bundle_manifest();
+        set(&mut manifest, &["runtime", "remote_mcp_servers"], json!([{ "id": id, "url": "https://mailmcp.example.com/mcp" }]));
+        let checked = parse(manifest).check(None, true);
+        assert_eq!((integ::is_remote_mcp_server_id(id), checked.is_ok(), patterns[0].is_match(id)), (holds, holds, holds), "{id:?}: {checked:?}");
+    }
+
+    let mut bundles = 0;
+    for folder in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations")).unwrap() {
+        let Ok(text) = std::fs::read_to_string(folder.unwrap().path().join("pill-plugin.json")) else { continue };
+        let shipped: Value = serde_json::from_str(&text).unwrap();
+        let Some(servers) = shipped["runtime"]["remote_mcp_servers"].as_array() else { continue };
+        bundles += 1;
+        for server in servers {
+            assert!(integ::is_remote_mcp_server_id(server["id"].as_str().unwrap()), "{}: {}", shipped["id"], server["id"]);
+        }
+    }
+    assert!(bundles > 0, "pill ships one");
+
+    let mut one = remote_manifest();
+    set(&mut one, &["id"], json!("dev.pill.better-stack"));
+    assert_eq!(parse(one).check(None, true), Ok(()), "one server's own id");
 }
 
 #[test]

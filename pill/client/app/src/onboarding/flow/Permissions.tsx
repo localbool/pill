@@ -7,7 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { announce } from "../../shell/Announcer";
 import { MAC_PERMISSIONS, macHow } from "../../kit/permission";
 import type { Setup } from "../live";
-import { I, openOnboarding } from "../parts";
+import { I } from "../parts";
 import { allowedOf } from "./mac";
 import type { MacRow } from "./mac";
 import { Pane } from "./parts";
@@ -15,7 +15,7 @@ import { Pane } from "./parts";
 /** How long a row may say Checking before it is offered anyway. */
 const CHECK_MS = 10_000;
 
-export function Permissions(props: { s: Setup }): JSX.Element {
+export function Permissions(props: { s: Setup; /** On to the step after this one. */ onNext: () => void }): JSX.Element {
   const m = props.s.mac;
   const rows = m.rows;
   // The one row whose instructions are open.
@@ -95,7 +95,7 @@ export function Permissions(props: { s: Setup }): JSX.Element {
       h="Let Pill use this Mac"
       lede="So agents can work in your apps and files."
       acts={
-        <button type="button" class={{ "onb-btn": true, pri: some() }} onClick={() => openOnboarding("devices")}>
+        <button type="button" class={{ "onb-btn": true, pri: some() }} onClick={() => props.onNext()}>
           {some() ? "Continue" : "Skip for now"}
         </button>
       }

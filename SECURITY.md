@@ -285,6 +285,23 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   credentials or the sign-in need renewing. The sign-in's tokens, its client secret and the minted
   credentials stay in that profile's private secrets file on that node (readable by the node's
   user alone), and are never sent to the hub or written to `~/.aws`.
+- **Hosted MCP servers' sign-ins.** Only for an integration that is a hosted MCP server, the hub
+  signs in and calls the server itself, at the address in its manifest and the sign-in addresses
+  that server names, each on the server's own host or one the manifest names. When a sign-in is let
+  go (its integration disconnected, its profile removed or its level lowered), the hub asks the same
+  sign-in server to revoke its tokens, where that server names an address for it on one of those
+  hosts. One is only deleted here, and stays valid at the service until it lapses or you remove
+  Pill's access there, where:
+  - another sign-in you keep was made by the same client at the same sign-in server, as revoking
+    one can end the other;
+  - it is Google's, where revoking one sign-in ends every one made through the same Google Cloud
+    project;
+  - it was made before Pill kept that address: sign in again once for it to be revoked later;
+  - the server is still away after a few tries.
+
+  These requests, and those to Pill's QuickBooks sign-in broker, to Intuit and to Google Workspace
+  for your documents, which go out the same way, carry a `User-Agent` header that names only the
+  app's version (`Pill/<version>`), unless the integration sets its own.
 - **QuickBooks Online sign-ins (`oauth.pill.dev`).** Only for a QuickBooks integration profile.
   Intuit gives sign-ins only to an app that keeps a secret, so Pill's own broker at
   `oauth.pill.dev` keeps that secret and stores nothing else. When you sign in, the hub reads

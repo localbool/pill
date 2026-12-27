@@ -133,3 +133,14 @@
 @media (pointer:coarse) and (max-height:500px){
   .bd .app.r27:not(.phn) .comp .comp-r .u-btn:is(.u-mp-chip,.u-mp-place){height:32px;min-width:40px}
 }
+/* Windows' High Contrast draws a clear border in the button's own ink: the 6px one these keep round their 32 circle stood
+   as a thick ring. Opted out, it stays clear, as the Assistant's icon buttons' does (assistant.css): never the page's
+   colour, which would paint over the 6px of the head, and of the next button's ring, that these lie over. Pointed at,
+   pressed or open, the circle is told by an edge, its fill there being the page's. */
+@media (pointer:coarse) and (forced-colors:active){
+  .bd .app.r27:not(.phn) .s10e :is(.tkbar>.xb,.mh.omh>:is(.bk,.omc),.tkd>.ih>:is(.cpi,.tf-open)){--step:ButtonFace;--u-step:ButtonFace;--u-hover:ButtonFace;--text:ButtonText;--text-2:ButtonText;--u-text:ButtonText;--u-text-2:ButtonText;forced-color-adjust:none;color:ButtonText}
+  .bd .app.r27:not(.phn) .s10e :is(.tkbar>.xb,.mh.omh>:is(.bk,.omc),.tkd>.ih>:is(.cpi,.tf-open)):is(:active,[aria-pressed=true]){box-shadow:inset 0 0 0 1px ButtonBorder}
+  @media (any-hover:hover){
+    .bd .app.r27:not(.phn) .s10e :is(.tkbar>.xb,.mh.omh>:is(.bk,.omc),.tkd>.ih>:is(.cpi,.tf-open)):hover{box-shadow:inset 0 0 0 1px ButtonBorder}
+  }
+}

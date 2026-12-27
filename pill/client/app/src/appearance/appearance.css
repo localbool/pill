@@ -169,14 +169,16 @@ html[data-u-theme][data-mode] .boot button {
 /* ── The accent ────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 /* The caret, wherever words are typed. Not in a field that hides its own, on a document's paper, nor in the In-app
-   chat, whose blue is its own. */
-html[data-u-accent] :is(input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]):not([data-covered], .iac *, .dlv-office-doc *, .dla-pdf-page *) {
-  caret-color: var(--u-caret) !important;
-}
-/* Selected words, on the app's own surfaces: a file's paper and a message in blue keep theirs. */
-html[data-u-accent] body :not(.iac *, .s10k .bu, .s10k .bu *, .dlv-office-doc, .dlv-office-doc *, .dla-pdf-page *, [data-covered])::selection {
-  background: var(--u-select) !important;
-  color: var(--u-text) !important;
+   chat, whose blue is its own. Neither it nor the selection in High Contrast: there both are the system's. */
+@media (forced-colors: none) {
+  html[data-u-accent] :is(input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]):not([data-covered], .iac *, .dlv-office-doc *, .dla-pdf-page *) {
+    caret-color: var(--u-caret) !important;
+  }
+  /* Selected words, on the app's own surfaces: a file's paper and a message in blue keep theirs. */
+  html[data-u-accent] body :not(.iac *, .s10k .bu, .s10k .bu *, .dlv-office-doc, .dlv-office-doc *, .dla-pdf-page *, [data-covered])::selection {
+    background: var(--u-select) !important;
+    color: var(--u-text) !important;
+  }
 }
 /* The sidebar's open row. */
 html[data-u-accent] .bd .app .col li > .row[aria-current] {

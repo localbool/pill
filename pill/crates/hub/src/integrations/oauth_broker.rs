@@ -22,7 +22,9 @@
 //!   ([`spawn_revokes`]): its profile removed, its level lowered, its
 //!   integration disconnected, another company signed in to in its place, or
 //!   a sign-in granted and then stopped. Signing in again to the same company
-//!   revokes nothing.
+//!   revokes nothing. A hosted MCP server's sign-in let go is revoked from
+//!   here too, at its own server ([`crate::remote_mcp::revoke_sign_in`]),
+//!   unless another kept is by the same client there.
 //! - **Support.** The vendor's own request id (`intuit_tid`) is said in the
 //!   hub's log and in errors ([`trace_of`]); a token, a code, a secret or a
 //!   company id never is.
@@ -35,11 +37,10 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use pill_plugin::integration::{check_runtime_public_https, whole_placeholder, AuthWay, IntegrationManifest, IntegrationOauth, OauthRedirect};
-use pill_proto::IntegrationProfileRow;
 use serde_json::{json, Value};
 
 use super::oauth_pkce::{paste_redirect, read_granted, redirect_for, Granted};
-use crate::remote_mcp::{base64_standard, percent_decode, HttpRequest, HttpResponse, LoopbackTransport, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
+use crate::remote_mcp::{base64_standard, percent_decode, revoke_sign_in, same_issuer, HttpRequest, HttpResponse, LoopbackTransport, RemoteMcpTokenStore, RemoteMcpTokens, Revoked, Transport, SHARED_GRANT};
 use crate::remote_mcp_oauth::{callback_redirect, CallbackMode};
 use crate::way_in::WayIn;
 
@@ -404,10 +405,17 @@ pub(crate) async fn renew(way: &WayIn, broker: &str, env: &str, kept: &RemoteMcp
 
 // ------------------------------------------------------------- let go
 
-/// The brokered sign-ins kept under `keys`, read before they are let go.
+/// Whether a sign-in let go here is revoked: a brokered one, or a hosted MCP
+/// server's whose server says where ([`RemoteMcpTokens::revocation_endpoint`]).
+fn is_revoked(tokens: &RemoteMcpTokens) -> bool {
+    tokens.confidential.is_some() || tokens.revocation_endpoint.is_some()
+}
+
+/// The sign-ins kept under `keys` to revoke ([`is_revoked`]), read before
+/// they are let go.
 pub(crate) fn to_revoke(way: &WayIn, keys: &[String]) -> Vec<RemoteMcpTokens> {
     let store = RemoteMcpTokenStore::new(way.keys.clone());
-    keys.iter().filter(|key| store.holds(key)).filter_map(|key| store.load(key)).map(|(tokens, _)| tokens).filter(|tokens| tokens.confidential.is_some()).collect()
+    keys.iter().filter(|key| store.holds(key)).filter_map(|key| store.load(key)).map(|(tokens, _)| tokens).filter(is_revoked).collect()
 }
 
 /// Whether two sign-ins are to one company in one environment of the
@@ -416,22 +424,28 @@ pub(crate) fn same_company(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
     matches!((&a.confidential, &b.confidential), (Some(a), Some(b)) if a.env == b.env && a.params == b.params)
 }
 
-/// The keys of the sign-ins kept to the company `gone` was to.
-async fn kept_to(way: &WayIn, gone: &RemoteMcpTokens) -> BTreeSet<String> {
-    let Ok(rows) = way.record.read(|store| store.all::<IntegrationProfileRow>()).await else { return BTreeSet::new() };
-    let store = RemoteMcpTokenStore::new(way.keys.clone());
-    rows.iter()
-        .map(|row| crate::remote_mcp::token_key(&row.integration_id, Some(row.id.as_str())))
-        .filter(|key| store.holds(key) && store.load(key).is_some_and(|(kept, _)| kept.client_id == gone.client_id && same_company(&kept, gone)))
-        .collect()
+/// Whether two hosted MCP servers' sign-ins are one client's at one
+/// authorization server: one of them revoked may end the other there.
+fn same_grantor(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
+    a.confidential.is_none() && b.confidential.is_none() && same_issuer(&a.issuer, &b.issuer)
 }
 
-/// How one try to revoke ended.
-#[derive(Debug, PartialEq, Eq)]
-enum Revoked {
-    Done,
-    Again(String),
-    Refused(String),
+/// Sign-ins kept, by key and version: one signed in anew under the same key
+/// is another.
+pub(crate) type KeptTo = BTreeSet<(String, u64)>;
+
+/// The sign-ins kept, by the client `gone` was made by, to the company it was
+/// to ([`same_company`]), or for a hosted MCP server's at its authorization
+/// server ([`same_grantor`]). None where that cannot be told: never taken as
+/// there being none.
+///
+/// Read from the key store alone, at once: whoever lets a sign-in go knows
+/// what else is kept before anything else is done, with no wait in which a
+/// new one could be kept unseen.
+pub(crate) fn kept_to(way: &WayIn, gone: &RemoteMcpTokens) -> Option<KeptTo> {
+    let every = RemoteMcpTokenStore::new(way.keys.clone()).every().map_err(|why| eprintln!("pill-hub: the sign-ins kept could not be read: {why}")).ok()?;
+    let shares = |kept: &RemoteMcpTokens| kept.client_id == gone.client_id && (same_company(kept, gone) || same_grantor(kept, gone));
+    Some(every.into_iter().filter(|(_, _, kept)| shares(kept)).map(|(key, version, _)| (key, version)).collect())
 }
 
 async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential) -> Revoked {
@@ -450,28 +464,29 @@ async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential)
         Err(_) => Revoked::Again("not reached".into()),
         Ok(response) => {
             let said = traced("revocation", &response);
-            match response.status {
-                200..=299 => Revoked::Done,
-                429 | 500..=599 => Revoked::Again(format!("{said} answered {}", response.status)),
-                status => Revoked::Refused(format!("{said} answered {status}")),
-            }
+            Revoked::of(response.status, &said)
         }
     }
 }
 
 /// Revokes at their vendor the sign-ins just let go here (those that need it:
-/// [`RemoteMcpTokens::confidential`]), in a task of its own: a vendor slow or
+/// [`is_revoked`]), in a task of its own: a vendor slow or
 /// away never holds the member's command, and what is kept here is gone
-/// whatever it says.
+/// whatever it says. What else is kept is read before this returns
+/// ([`kept_to`]), so under whatever turn its caller holds.
 pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
-    let gone: Vec<RemoteMcpTokens> = gone.into_iter().filter(|tokens| tokens.confidential.is_some()).collect();
+    let with_kept = |tokens: RemoteMcpTokens| {
+        let there = kept_to(way, &tokens);
+        (tokens, there)
+    };
+    let gone: Vec<(RemoteMcpTokens, Option<KeptTo>)> = gone.into_iter().filter(is_revoked).map(with_kept).collect();
     if gone.is_empty() {
         return;
     }
     let Some(way) = way.me.get().and_then(Weak::upgrade) else { return };
     tokio::spawn(async move {
-        let each = gone.iter().map(|tokens| async {
-            if let Err(why) = revoke(&way, tokens).await {
+        let each = gone.iter().map(|(tokens, there)| async {
+            if let Err(why) = revoke(&way, tokens, there.as_ref(), &REVOKE_TRIES).await {
                 eprintln!("pill-hub: a sign-in let go here could not be revoked at its vendor ({why}): it may still list Pill, and can end that access itself");
             }
         });
@@ -479,21 +494,32 @@ pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
     });
 }
 
-/// Revokes one sign-in, tried again ([`REVOKE_TRIES`]) while the vendor is
-/// away or busy. A later try is called off once the same company is signed in
-/// to anew: it could end the sign-in just made.
-async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens) -> Result<(), String> {
-    let Some(kept) = &tokens.confidential else { return Ok(()) };
-    let there = kept_to(way, tokens).await;
+/// Revokes one sign-in, tried again (`tries`: how long each waits first) while
+/// the vendor is away or busy. `there`: what else was kept as it was let go
+/// ([`kept_to`]).
+///
+/// A hosted MCP server's is revoked only while no other kept is by the same
+/// client at the same authorization server: that one could end with it. A
+/// brokered one is revoked whatever else is kept, but a later try is called
+/// off once its company is signed in to anew, or that cannot be told.
+pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&KeptTo>, tries: &[Duration]) -> Result<(), String> {
+    let Some(kept) = &tokens.confidential else {
+        if !there.is_some_and(BTreeSet::is_empty) {
+            return Err(SHARED_GRANT.into());
+        }
+        let alone = || kept_to(way, tokens).is_some_and(|now| now.is_empty());
+        return revoke_sign_in(&way.remote_mcp_oauth.transport(&way.trusted)?, tokens, tries, alone).await;
+    };
+    let as_it_was = || matches!((there, kept_to(way, tokens)), (Some(there), Some(now)) if now.is_subset(there));
     let mut last = Err("not tried".to_owned());
-    for (n, wait) in REVOKE_TRIES.into_iter().enumerate() {
-        tokio::time::sleep(wait).await;
-        if n > 0 && !kept_to(way, tokens).await.is_subset(&there) {
-            return Err("its company was signed in to again meanwhile".into());
+    for (n, wait) in tries.iter().enumerate() {
+        tokio::time::sleep(*wait).await;
+        if n > 0 && !as_it_was() {
+            return Err("its company was signed in to again meanwhile, or that could not be told".into());
         }
         match revoke_once(way, tokens, kept).await {
             Revoked::Done => return Ok(()),
-            Revoked::Refused(why) => return Err(why),
+            Revoked::Declined(why) | Revoked::Refused(why) => return Err(why),
             Revoked::Again(why) => last = Err(why),
         }
     }

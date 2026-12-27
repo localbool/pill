@@ -1765,6 +1765,8 @@ html[data-u-at="phone"] {
     background: Field;
     color: FieldText;
     box-shadow: inset 0 0 0 1px ButtonBorder;
+    /* Inherited, it is the screen's own ink as Pill's theme has it: a dark theme's on a light palette is not seen. */
+    caret-color: FieldText;
   }
   .u-input::placeholder {
     color: GrayText;
@@ -2586,6 +2588,7 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
     --u-text-2: FieldText;
     forced-color-adjust: none;
     box-shadow: inset 0 0 0 1px ButtonBorder;
+    caret-color: FieldText;
   }
   .u-search > .u-search-in::placeholder {
     color: GrayText;

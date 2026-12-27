@@ -868,10 +868,10 @@ fn a_stuck_let_go_stops_holding_the_record_stage_past_its_cap() {
 /// only begins alike stays too.
 #[test]
 fn a_server_is_matched_in_any_case_and_with_an_underscore_for_a_dash() {
-    let stack = entry("better-stack", &["log-drain"], bound());
+    let stack = entry("better-stack", &["drain"], bound());
     let catalog = Catalog::of([stack.clone(), entry("better-stack-logs", &[], None), entry("better-stack_extra", &[], None)]);
     let whole = Matcher::new(&stack, None, true, &catalog);
-    for server in ["better-stack", "better_stack", "Better-Stack", "BETTER_STACK", "better-stack_acme-us", "better_stack_acme_us", "Better_Stack_Acme-US", "better_stack_log_drain"] {
+    for server in ["better-stack", "better_stack", "Better-Stack", "BETTER_STACK", "better-stack_acme-us", "better_stack_acme_us", "Better_Stack_Acme-US", "better_stack_drain"] {
         assert!(whole.matches(&mcp(server), None), "{server}");
         assert!(whole.matches(&format!("mcp__{server}__search"), None), "as a harness names it: {server}");
     }
@@ -882,7 +882,7 @@ fn a_server_is_matched_in_any_case_and_with_an_underscore_for_a_dash() {
 
     let acme = profile("acme-us");
     let own = Matcher::new(&stack, Some(&acme), false, &catalog);
-    for server in ["better-stack_acme-us_log-drain", "better_stack_acme_us_log_drain", "Better_Stack_ACME_us_Log-Drain"] {
+    for server in ["better-stack_acme-us_drain", "better_stack_acme_us_drain", "Better_Stack_ACME_us_Drain"] {
         assert!(own.matches(&mcp(server), None), "{server}");
     }
     let single = entry("better-stack", &[], bound());
@@ -890,7 +890,7 @@ fn a_server_is_matched_in_any_case_and_with_an_underscore_for_a_dash() {
     for server in ["better-stack_acme-us", "better_stack_acme_us", "Better_Stack_ACME_us"] {
         assert!(its.matches(&mcp(server), None), "{server}");
     }
-    for server in ["better-stack", "better_stack", "better_stack_acme_eu", "better_stack_log_drain"] {
+    for server in ["better-stack", "better_stack", "better_stack_acme_eu", "better_stack_drain"] {
         assert!(!own.matches(&mcp(server), None) && !its.matches(&mcp(server), None), "{server}");
     }
 
@@ -1089,5 +1089,150 @@ fn a_profiles_matcher_takes_a_script_by_the_profile_its_run_names() {
     ] {
         assert_eq!((run(&work, code), run(&bare, code)), (of_work, of_bare), "{code}");
         assert!(run(&whole, code), "the whole integration's: {code}");
+    }
+}
+
+/// Whether each of `matchers` takes a Code Mode run of `code`.
+fn takes_script(matchers: [&Matcher; 2], code: &str) -> [bool; 2] {
+    matchers.map(|matcher| matcher.matches("codemode", Some(&json!({ "code": code }))))
+}
+
+/// A script is one profile's by the arguments each of its runs is given:
+/// never by another integration's run as a profile of the same name, nor by
+/// a comment, wherever this integration is mentioned beside it.
+#[test]
+fn a_profiles_matcher_leaves_a_script_that_only_mentions_the_integration() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    let whole = Matcher::new(&acme, None, true, &catalog);
+    for code in [
+        // Another integration's, as its own `work`.
+        "// Like acme's.\nintegration_exec({ integration: 'github', profile: 'work', args: ['pr', 'list'] })",
+        "integration_exec({ integration: 'github', profile: 'work', args: ['search', 'acme'] })",
+        "integration_exec({ integration: 'acme', profile: 'home', args: [] }); integration_exec({ integration: 'github', profile: 'work', args: ['acme'] })",
+        "integration_exec({ integration: 'github', profile: 'work', args: [] }); integration_exec({ integration: 'acme', profile: 'home', args: [] })",
+        "const [a, b] = await Promise.all([tools.pill.integration_exec({ profile: 'work', integration: 'github', args: ['x'] }), tools.pill.integration_exec({ profile: 'home', integration: 'acme', args: ['x'] })])",
+        "tools['mcp__pill__integration_exec']({ integration: `github`, profile: \"work\", args: ['acme'] })",
+        "call('integration_exec', { integration: 'github', profile: 'work', args: ['acme'] })",
+        "tool_run({ name: 'integration_exec', args: { integration: 'github', profile: 'work', args: ['acme'] } })",
+        "tool_run({ \"name\": \"integration_exec\", \"arguments\": { \"integration\": \"github\", \"profile\": \"work\", \"args\": [\"acme\"] }, })",
+        // A sibling's, under a comment naming the integration.
+        "// List acme invoices\nintegration_exec({ integration: 'acme', profile: 'home', args: ['invoices', 'list'] })",
+        "/* acme: it's\n   the `home` one */ integration_exec({ integration: 'acme', profile: 'home', args: [] }) // acme",
+        "integration_exec({\n  integration: 'acme', // acme, not 'work'\n  profile: 'home',\n  args: [],\n})",
+        "// integration_exec({ integration: 'acme', profile: 'work' })\n// integration_exec({ integration: 'acme' })\nintegration_exec({ integration: 'acme', profile: 'home' })",
+        // Its words told from a string's, a pattern's and a division's.
+        "const site = 'https://acme.example.com'.length / 2; // acme\nintegration_exec({ integration: 'github', profile: 'home', args: [`${site / 2}`] })",
+        "const out = (await integration_exec({ integration: 'acme', profile: 'home' })).split(/['\"/]/); // acme's",
+        "const ok = !/'/.test(s) && !!/\"/.test(s), all = [.../'/.exec(s)]; return !/'/.test(integration_exec({ integration: 'github', profile: 'work', args: ['acme'] }))",
+    ] {
+        // The one with an address says it in a string: the bare server's name.
+        let said = code.contains("https:");
+        assert_eq!(takes_script([&work, &bare], code), [false, said], "{code}");
+        assert!(whole.matches("codemode", Some(&json!({ "code": code }))), "the whole integration's: {code}");
+    }
+}
+
+/// A run of the profile is never missed for how its script is written: one
+/// whose arguments are made before it, spread or worked out is told by all
+/// the script says, and so is one in a script that cannot be told apart.
+#[test]
+fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    for (code, of_work, of_bare) in [
+        // Written out, beside another's and under a comment.
+        ("// github's\nintegration_exec({ integration: 'github', profile: 'home' }); integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("integration_exec({ integration: 'github', args: [await integration_exec({ integration: 'acme', profile: 'work' })] })", true, false),
+        ("`${await integration_exec({ integration: 'acme', profile: 'work' })}`", true, false),
+        ("tool_run({ name: 'integration_exec', args: { integration: 'acme', profile: 'work' } })", true, false),
+        ("integration_exec?.({ 'integration': `acme`, 'profile': 'work account', })", true, false),
+        ("integration_exec({ integration: 'acme', profile: 'home', profile: 'work' })", true, false),
+        ("integration_exec({ integration: 'acme',\u{a0}profile: 'work' })", true, false),
+        ("integration_exec({ integration: 'acme', profile: null }); integration_exec({ integration: 'github', profile: 'work' })", false, true),
+        // Its profile worked out, and written somewhere.
+        ("const p = 'work'; integration_exec({ integration: 'acme', profile: p })", true, false),
+        ("const profile = 'work'; integration_exec({ integration: 'acme', profile })", true, false),
+        ("integration_exec({ integration: 'acme', profile: late ? 'work' : 'home' })", true, false),
+        ("for (const p of ['home', 'work']) await integration_exec({ integration: 'acme', profile: p })", true, false),
+        ("for (const p of ['home', 'default']) await integration_exec({ integration: 'acme', profile: p })", false, true),
+        ("const go = (p) => integration_exec({ integration: 'acme', profile: p }); go(JSON.parse('{\"profile\":\"work\"}').profile)", true, false),
+        ("const go = (p) => integration_exec({ integration: 'acme', profile: p }); go(JSON.parse('{\"profile\":\"default\"}').profile)", false, true),
+        // Its integration, or all of its arguments, too (`'acme'` alone may
+        // be the bare server's name).
+        ("const run = (i, p) => integration_exec({ integration: i, profile: p }); run('acme', 'work')", true, true),
+        ("const run = (integration, profile = 'home') => integration_exec({ integration, profile, args: [] });\nawait run('acme', 'work')", true, true),
+        ("const i = 'acme'; integration_exec({ integration: i, profile: 'work' })", true, true),
+        ("const i = 'acme'; integration_exec({ integration: i })", false, true),
+        ("const base = { profile: 'work' }; integration_exec({ ...base, integration: 'acme' })", true, true),
+        ("const base = { integration: 'acme' }; integration_exec({ ...base, args: [] })", false, true),
+        ("const a = { integration: 'acme', profile: 'home' }; a.profile = 'work'; integration_exec(a)", true, false),
+        ("const a = { integration: 'acme' }, b = { integration: 'github', profile: 'home' }; integration_exec(b); integration_exec(a)", false, true),
+        ("integration_exec({ integration: 'github' }); console.log('acme'); const a = { integration: 'acme', profile: 'work' }; integration_exec(a)", true, true),
+        ("integration_exec({ integration: 'acme', profile: 'home' }); integration_exec({ ...last, profile: 'work' })", true, false),
+        ("const run = integration_exec; run({ integration: 'acme', profile: 'work' })", true, false),
+        ("const call = { name: 'integration_exec', args: { integration: 'acme', profile: 'home' } }; call.args.profile = 'work'; tool_run(call)", true, false),
+        ("integration_exec(Object.assign({ integration: 'acme' }, { profile: 'work' }))", true, true),
+        ("integration_exec({ integration: 'ac\\u006de', profile: 'work' }) || 'acme'", true, true),
+        // Not told apart: a `/` that may divide or begin a pattern, a quote
+        // left open, a bracket too many.
+        ("if (x) /'/.test(y); integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("if (x) /[/*]/.test(y); integration_exec({ integration: 'acme', profile: 'work' }) /* */", true, false),
+        ("if (x) /'/.test(y); const p = 'work'; integration_exec({ integration: 'acme', profile: p })", true, false),
+        ("if (x) /'/.test(y); const p = 'default'; integration_exec({ integration: 'acme', profile: p })", false, true),
+        ("if (x) /'/.test(y); integration_exec({ integration: 'acme', profile: pick() })", false, false),
+        ("const r = n! / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("const r = f(n)!! / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("const r = 1. / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("const r = this.#in / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("const r = x.in! / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("([)] integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("# it's\nintegration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("} integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("integration_exec({ integration: 'acme', profile: 'work' }) /* cut sho", true, false),
+        ("integration_exec({ integration: 'acme', profile: 'work', args: [", true, false),
+        ("// it's cut\u{2028}integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        // One of its servers named outside a comment, whatever runs beside it.
+        ("integration_exec({ integration: 'github', profile: 'work' }); tools['acme'].search({})", false, true),
+        ("integration_exec({ integration: 'github', profile: 'home' }); callTool('acme_work', 'search')", true, false),
+        ("name: 'integration_exec', integration: 'acme', profile: 'work'", true, false),
+        ("'integration_exec'", false, false),
+    ] {
+        assert_eq!(takes_script([&work, &bare], code), [of_work, of_bare], "{code}");
+    }
+}
+
+/// A script is read in time that grows with its length alone, whatever it
+/// holds: one whose brackets go deeper than any person's is left to its
+/// words, and never missed for it.
+#[test]
+fn a_profiles_matcher_reads_a_long_or_deep_script_at_once() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    let nested = |open: &str, close: &str, deep: usize| format!("{}1{}", open.repeat(deep), close.repeat(deep));
+    for (open, close) in [("(", ")"), ("[", "]"), ("({a:", "})"), ("`${", "}`")] {
+        let each = open.matches(['(', '[', '{']).count();
+        assert!(script::Script::read(&nested(open, close, 64 / each)).is_some(), "{open}");
+        assert!(script::Script::read(&nested(open, close, 64 / each + 1)).is_none(), "{open}");
+    }
+    let run = "; const a = { integration: 'acme', profile: 'work' }; integration_exec(a)";
+    for (what, code) in [
+        ("nested objects", nested("{a:", "}", 60_000)),
+        ("nested runs", nested("integration_exec({a:", "})", 12_000)),
+        ("closed by another's", "{a:(};".repeat(40_000)),
+        ("divisions on one line", format!("{}a", "a/".repeat(120_000))),
+        ("patterns on one line", "a=/x/;".repeat(40_000)),
+        ("comments and strings", "/**/'';".repeat(40_000)),
+    ] {
+        let start = std::time::Instant::now();
+        assert_eq!(takes_script([&work, &bare], &format!("{code}{run}")), [true, false], "{what}");
+        // Read again for each object or line of it, each takes minutes.
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{what}: {:?}", start.elapsed());
     }
 }

@@ -9,7 +9,7 @@ import { closeGoTo, goToOpen, isGoToShortcut, openGoTo } from "./files/goToState
 import { ModelContext, makeModel, useModel } from "./model";
 import { cleanWords } from "./attach/entityMeta";
 import { ShownOnce, holdsOnce } from "./asks/ShownOnce";
-import { back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, onNavTransition, openThread, outcomeKey, parseHash, phone, place, settingsAt, shownEntry } from "./route";
+import { back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, isOtherOutcome, onNavTransition, openThread, outcomeKey, parseHash, phone, place, settingsAt, shownEntry } from "./route";
 import { installNavKeys } from "./shell/navKeys";
 import { installAppShortcuts, installHoldToggle, isSearchShortcut } from "./shell/shortcuts";
 import { backLabel } from "./shell/backLabel";
@@ -688,7 +688,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
         under: from.project === to.project,
         onPeek: (on) => setPeeking(on, "push"),
         still: frameStill,
-        left: from.screen.kind === "thread" ? from.screen.id : null,
+        // Every project's Other has one id: from another project's, this list's own row is not the one left.
+        left: from.screen.kind === "thread" || (from.screen.kind === "outcome" && (from.project === to.project || !isOtherOutcome(from.screen.id))) ? from.screen.id : null,
       });
     }),
   );

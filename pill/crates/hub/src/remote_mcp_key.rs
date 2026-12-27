@@ -84,6 +84,7 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
         signed_in_scopes: Vec::new(),
         issuer: String::new(),
         token_endpoint: String::new(),
+        revocation_endpoint: None,
         client_id: String::new(),
         client_secret: None,
         auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,

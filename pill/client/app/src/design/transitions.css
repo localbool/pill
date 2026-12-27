@@ -63,6 +63,8 @@
 
 /* The pane pushed in rides on its plate, which has the lift, on a ground of its own that hides what is under it. */
 .bd .app.r27.phn>[data-tx-in]{z-index:2;background:var(--ground)}
+/* One that takes its place part way (its code came in) is not drawn until it moves with the plate: a frame. */
+.bd .app.r27.phn>[data-tx-in=wait]{visibility:hidden}
 
 /* The phone's list a push leaves (`data-tx-peek=side`, spatialTransition.ts `holdList`) stays drawn under the pane and its
    dimmed room until the pane covers it (app.css's rule that hides it leaves it be, so each part keeps the layout it has),

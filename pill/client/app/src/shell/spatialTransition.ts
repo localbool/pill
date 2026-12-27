@@ -437,12 +437,15 @@ interface Running {
   letGo: (() => void) | null;
   /** A push between two screens that both have the dock: it stands still over them. */
   stands?: boolean;
+  /** Sees a push's pane swapped for another part way (its code came in): the new one takes its place on the slide. */
+  swaps?: MutationObserver;
 }
 let running: Running | null = null;
 
 /** Takes off the page all a phone's transition put there. */
 function clearOff(r: Running): void {
   if (running === r) running = null;
+  r.swaps?.disconnect();
   for (const l of r.layers) l.remove();
   if (r.pane && running?.pane !== r.pane) delete r.pane.dataset.txIn;
   delete r.app.dataset.txDock;
@@ -457,6 +460,7 @@ export function cancelPhoneTransition(): void {
   running = null;
   if (!r) return;
   if (r.frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(r.frame);
+  r.swaps?.disconnect();
   for (const a of r.anims) {
     // Its cancel is told a frame late, when the next move may be on the same pane.
     a.onfinish = a.oncancel = null;
@@ -484,7 +488,7 @@ export interface PhoneMove {
   onPeek?: (on: boolean) => void;
   /** A still picture of `parts` of the frame as they stand now (`kit/motion.ts` `frameStill`); left out, or null: bare ground. */
   still?: StillOf;
-  /** The thread a pop leaves: its row in the list gone back to is lit until the list has landed. */
+  /** The thread or outcome a pop leaves: its row in the list gone back to (`data-row-id`) is lit until the list has landed. */
   left?: string | null;
 }
 export type StillOf = (app: HTMLElement, parts: HTMLElement[]) => Still | null;
@@ -639,9 +643,28 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
     if (r.anims.some((a) => a.playState === "running" || a.pending)) return;
     clearOff(r);
   };
-  const add = (el: HTMLElement | null, frames: Keyframe[], time: KeyframeAnimationOptions, done: () => void = finish) => {
+  const add = (el: HTMLElement | null, frames: Keyframe[], time: KeyframeAnimationOptions, done: () => void = finish): Animation | null => {
     const a = animates(el) ? play(el, frames, time, done) : null;
     if (a) r.anims.push(a);
+    return a;
+  };
+  /**
+   * Puts `el` on the push under way, on the clock of `slide` (its plate: there from the first frame to the last): where
+   * the rest is by now, never from the start again. Its move begins only once that clock runs, and takes it in the same
+   * step: WebKit leaves a move already begun on the clock it began on, a frame behind to the end. `show` lets it be seen a
+   * frame later. WebKit hands a move begun part way to the screen only with the page's next update: seen before that, it
+   * stands still while its sheet goes on for as long as the page is busy (iOS: 126px off its page with the page held for
+   * 83ms).
+   */
+  const join = (el: HTMLElement, slide: Animation | null, time: KeyframeAnimationOptions, show: () => void): void => {
+    if (running !== r) return;
+    // The slide's first frame is not out yet: asked again on the next, `el` still unseen (unless swapped for another since).
+    if (slide && slide.startTime === null) return void requestAnimationFrame(() => el.isConnected && join(el, slide, time, show));
+    const a = add(el, [x(vw), x(0)], time);
+    if (a && slide) a.startTime = slide.startTime;
+    requestAnimationFrame(() => {
+      if (running === r) show();
+    });
   };
   /** Looks for the screen gone to: first through this turn's microtasks, then on each frame until `PANE_WAIT_MS`. */
   const draw = (hop: number): void => {
@@ -669,29 +692,36 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
       pane.dataset.txIn = "";
       r.pane = pane;
       add(pane, [x(vw), x(0)], time);
-      add(plate, [x(vw), x(0)], time);
+      const slide = add(plate, [x(vw), x(0)], time);
       add(scrim, [{ opacity: 0 }, { opacity: SCRIM_MAX }], time);
+      // The pane swapped for another part way (`kit/later.tsx`: the screen's code came in): that one slides on. Its plate
+      // stands in for it until it is seen.
+      if (typeof MutationObserver === "function") {
+        r.swaps = new MutationObserver(() => {
+          if (running !== r || r.pane?.isConnected) return;
+          const next = visibleKids(app, PANE_SEL)[0];
+          if (!next) return;
+          r.pane = next;
+          next.dataset.txIn = "wait";
+          join(next, slide, time, () => void (next.dataset.txIn = ""));
+        });
+        r.swaps.observe(app, { childList: true });
+      }
       if (isDock) dock?.remove();
       r.stands = !!(wasDock && isDock);
-      const slide = r.anims[0];
-      const board = (el: HTMLElement): void => {
-        app.dataset.txDock = "in";
-        add(el, [x(vw), x(0)], time);
-      };
-      // One that comes up later than this (the keyboard going away) gets on where the pane is by then, on the pane's own
+      // One that comes up later than this (the keyboard going away) gets on where the pane is by then, on the slide's own
       // clock, once that runs. Its move begins only when it is drawn: WebKit holds one begun before that where it first shows.
       const late = (): void => {
         r.frame = 0;
         if (running !== r) return;
         const el = visibleKids(app, DOCK_SEL)[0];
-        const from = slide?.startTime ?? null;
-        if (!el || from === null) return void (r.frame = requestAnimationFrame(late));
-        board(el);
-        const on = r.anims.at(-1);
-        if (on && on !== slide) on.startTime = from;
+        if (!el || (slide && slide.startTime === null)) return void (r.frame = requestAnimationFrame(late));
+        join(el, slide, time, () => void (app.dataset.txDock = "in"));
       };
-      if (isDock && !wasDock) board(isDock);
-      else if (!wasDock) r.frame = requestAnimationFrame(late);
+      if (isDock && !wasDock) {
+        app.dataset.txDock = "in";
+        add(isDock, [x(vw), x(0)], time);
+      } else if (!wasDock) r.frame = requestAnimationFrame(late);
       for (const el of [...list, still, isDock ? null : dock]) add(el, [x(0), x(-POP_PARALLAX * vw)], time);
       if (!r.anims.length) finish();
       return;

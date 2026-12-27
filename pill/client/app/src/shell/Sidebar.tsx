@@ -2572,6 +2572,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
               return (
                 <li
                   class={{ og: true, cpw: true, lift: lifted() === id() }}
+                  data-row-id={id()}
                   draggable="true"
                   ref={(li: HTMLLIElement) => {
                     li.addEventListener("pointerdown", (e) => (fromActions = onAction(e.target) && !(e.target as Element).closest(".ogh, .row")), true);
@@ -2642,6 +2643,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
               return (
                 <li
                   class="og og-later cpw"
+                  data-row-id={id()}
                   draggable="true"
                   ref={(li: HTMLLIElement) => {
                     li.addEventListener("pointerdown", (e) => (fromActions = onAction(e.target) && !(e.target as Element).closest(".row")), true);
@@ -2682,7 +2684,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
           <OutcomePager left={remaining()} limit={limit()} total={shown().length + later().length} noun="outcomes" more={() => setLimit((n) => n + OUTCOME_STEP)} less={() => setLimit(OUTCOME_PAGE)} />
           {/* The tasks in no outcome, on a page of their own: never ranked, dragged or copied as an outcome is. */}
           <Show when={otherCount() > 0}>
-            <li class="og-oth">
+            <li class="og-oth" data-row-id={OTHER_OUTCOME}>
               <SideRow
                 name={`Other ${otherCount()}`}
                 more
@@ -2702,7 +2704,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
               <ul>
                 <For each={visibleDone()} keyed={(o) => str(o.id)}>
                   {(o) => (
-                    <li class="cpw">
+                    <li class="cpw" data-row-id={str(o().id)}>
                       <SideRow
                         name={str(o().title)}
                         current={place().screen.kind === "outcome" && (place().screen as { id: string }).id === o().id}

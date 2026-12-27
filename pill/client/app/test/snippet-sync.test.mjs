@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { project, world } from "./composer-sync-world.mjs";
+import { loadMany } from "./ts.mjs";
 
 const P = project(1);
 const names = (page, scope = "home") => page.N.snippetsOf(scope).map((s) => [s.title, s.slug, s.body]);
@@ -333,6 +334,165 @@ test("one from before, longer than the hub keeps, stays on this device and is ne
   }
   assert.equal(w.hub.log.length, 1);
   assert.deepEqual(names(p).map(([title]) => title).sort(), ["Long", "Short"]);
+});
+
+/** Which snippets of a page are said not to be synced, by title. */
+const notSynced = (page, scope = "home") => page.N.snippetsOf(scope).filter((s) => page.N.snippetNotSynced(s)).map((s) => s.title);
+const refusing = (w, on = true) => (w.hub.refuse = on ? (name) => (name === "snippet.save" ? { ok: false, reason: "no" } : null) : null);
+
+test("not synced: one the hub refused, until it is saved again, and never one yet to be sent", async () => {
+  const w = world();
+  const one = await w.open(w.browser());
+  one.offline();
+  const s = add(one, "Ship", "ship", "Ship it");
+  await w.pass(60_000);
+  assert.deepEqual(notSynced(one), [], "with no line it only waits");
+  refusing(w);
+  await one.online();
+  await w.pass(100);
+  assert.deepEqual(notSynced(one), ["Ship"]);
+  one.offline();
+  assert.deepEqual(notSynced(one), ["Ship"], "it stays so with no line");
+  await one.online();
+  // Saved again, it is on its way: refused again, it is not synced again.
+  one.N.saveSnippet("home", { id: s.id, title: "Ship", slug: "ship", body: "Ship it" });
+  assert.deepEqual(notSynced(one), []);
+  await w.pass(100);
+  assert.deepEqual(notSynced(one), ["Ship"]);
+  refusing(w, false);
+  one.N.saveSnippet("home", { id: s.id, title: "Ship", slug: "ship", body: "Ship it now" });
+  assert.deepEqual(notSynced(one), []);
+  await w.pass(100);
+  assert.deepEqual([notSynced(one), kept(w)], [[], [["Ship", "ship", "Ship it now"]]]);
+});
+
+test("not synced: a change the hub refused of one it has, until the hub's own is taken in, or it is as the hub has it", async () => {
+  const w = world();
+  const one = await w.open(w.browser());
+  const two = await w.open(w.browser());
+  const s = add(one, "Ship", "ship", "Ship it");
+  await w.pass(1_000);
+  assert.deepEqual([notSynced(one), notSynced(two)], [[], []]);
+  const change = (body) => one.N.saveSnippet("home", { id: s.id, title: "Ship", slug: "ship", body });
+  refusing(w);
+  change("Refused");
+  await w.pass(1_000);
+  assert.deepEqual([notSynced(one), notSynced(two)], [["Ship"], []]);
+  change("Ship it");
+  await w.pass(1_000);
+  assert.deepEqual(notSynced(one), [], "back to what the hub has");
+  change("Refused");
+  await w.pass(1_000);
+  assert.deepEqual(notSynced(one), ["Ship"]);
+  refusing(w, false);
+  two.N.saveSnippet("home", { id: two.N.snippetsOf("home")[0].id, title: "Ship", slug: "ship", body: "Written there after" });
+  await w.pass(1_000);
+  assert.deepEqual([names(one), notSynced(one)], [[["Ship", "ship", "Written there after"]], []]);
+});
+
+test("not synced: deleted and undone it is sent anew, and signed out nothing is said of it", async () => {
+  const w = world();
+  const one = await w.open(w.browser());
+  refusing(w);
+  const s = add(one, "Ship", "ship", "Ship it");
+  await w.pass(100);
+  assert.equal(one.N.snippetNotSynced(s), true);
+  const gone = one.N.deleteSnippet("home", s.id);
+  assert.equal(one.N.snippetNotSynced(s), false);
+  one.N.restoreSnippet("home", gone.snippet, gone.at);
+  assert.deepEqual(notSynced(one), []);
+  await w.pass(100);
+  assert.deepEqual(notSynced(one), ["Ship"]);
+  one.D.clearAllDrafts();
+  await w.pass(100);
+  assert.equal(one.N.snippetNotSynced(s), false);
+});
+
+test("not synced: one from before, longer than the hub keeps; on a hub that keeps none, no snippet is", async () => {
+  const w = world();
+  const [p] = await before(w, {}, [["Long", "long", "x".repeat(20_000)], ["Short", "short", "x"]]);
+  await p.online([]);
+  assert.deepEqual(notSynced(p), []);
+  p.offline();
+  await p.online(["synced_snippets"]);
+  await w.pass(20_000);
+  assert.deepEqual(notSynced(p), ["Long"]);
+});
+
+test("why one is not synced, as its form says it: the hub's own reason, or its length; none where it has it, or keeps none", async () => {
+  const w = world();
+  const one = await w.open(w.browser());
+  const whys = () => Object.fromEntries(one.N.snippetsOf("home").map((s) => [s.title, one.N.snippetWhyNot(s)]));
+  add(one, "Synced", "synced", "Kept there");
+  await w.pass(100);
+  const reasons = {
+    Slug: "another snippet here answers to `/slug` already: choose another `slug`",
+    Limit: "at most 500 snippets are kept in one place: remove one first",
+    Archived: "the project is archived",
+    Other: "no",
+  };
+  w.hub.refuse = (name, args) => (name === "snippet.save" && reasons[args.title] ? { ok: false, reason: reasons[args.title] } : null);
+  for (const title of Object.keys(reasons)) {
+    const s = add(one, title, title.toLowerCase(), title);
+    // As the modal does: somebody waits to hear.
+    void one.N.snippetTaken(s.id);
+    assert.equal(one.N.snippetWhyNot(s), "", "on its way");
+  }
+  add(one, "Long", "long", "x".repeat(20_000));
+  await w.pass(1_000);
+  assert.deepEqual(whys(), { Synced: "", Slug: "Slug taken", Limit: "Snippet limit reached", Archived: "Project archived", Other: "Not synced", Long: "Prompt over 16 KB" });
+  one.offline();
+  await one.online([]);
+  assert.ok(Object.values(whys()).every((why) => why === ""), "a hub that keeps none");
+});
+
+test("not synced, as a list on screen reads it: followed as the hub refuses, as it is saved again, deleted, and as this device signs out", async () => {
+  // Solid's browser build: Node's own keeps no memo and runs no effect.
+  const solid = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+  const { createEffect, createMemo, createRoot, flush } = await import(solid);
+  const [N] = await loadMany(["thread/slash/snippets"], {
+    "solid-js": `import { createSignal, runWithOwner, untrack } from ${JSON.stringify(solid)};`,
+    "./registry": "const RESERVED_SLUGS = [];",
+  }, "const globalThis = {};");
+  let takes = false;
+  const port = { on: () => true, ready: () => true, hub: () => "hpk_one", leads: () => true, rows: () => [], rev: () => 0, send: async () => (takes ? { ok: true, rev: 1, output: { kind: "created", row: { id: "snp_hub" } } } : { ok: false, reason: "no" }) };
+  const settled = async () => {
+    await new Promise((r) => setImmediate(r));
+    flush();
+  };
+  N.syncSnippetsWith(port);
+  const s = N.saveSnippet("home", { title: "Ship", slug: "ship", body: "Ship it" });
+  const seen = [];
+  // The snippet itself is held still: what is followed is the hub's word on it alone.
+  const stop = createRoot((dispose) => {
+    const is = createMemo(() => N.snippetNotSynced(s));
+    createEffect(is, (now) => void seen.push(now));
+    return dispose;
+  });
+  flush();
+  assert.deepEqual(seen, [false]);
+  await settled();
+  assert.deepEqual(seen, [false, true], "refused");
+  N.saveSnippet("home", { ...s });
+  flush();
+  assert.deepEqual(seen, [false, true, false], "saved again");
+  await settled();
+  assert.deepEqual(seen.splice(0), [false, true, false, true], "refused again");
+  N.deleteSnippet("home", s.id);
+  flush();
+  assert.deepEqual(seen.splice(0), [false], "deleted");
+  N.restoreSnippet("home", s, 0);
+  await settled();
+  assert.deepEqual(seen.splice(0), [true], "undone, and refused");
+  N.syncSnippetsWith(null);
+  flush();
+  assert.deepEqual(seen.splice(0), [false], "signed out");
+  N.syncSnippetsWith(port);
+  takes = true;
+  N.saveSnippet("home", { ...s });
+  await settled();
+  assert.deepEqual(seen, [], "taken");
+  stop();
 });
 
 test("changed with no line, loaded again and online within a moment: it goes once it is plain no page has it", async () => {

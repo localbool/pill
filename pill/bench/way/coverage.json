@@ -4095,13 +4095,13 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Dark: no hub offers a thread the composer's snippets unless told to (`synced_snippets` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+      "exempt": "Offered only where the hub keeps the composer's snippets (`synced_snippets` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
     },
     "snippet_save": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Dark: no hub offers a thread the composer's snippets unless told to (`synced_snippets` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+      "exempt": "Offered only where the hub keeps the composer's snippets (`synced_snippets` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
     },
     "source_add": {
       "kind": "command",

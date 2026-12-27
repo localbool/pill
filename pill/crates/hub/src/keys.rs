@@ -1606,6 +1606,19 @@ impl Keys {
         rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
     }
 
+    /// The names that begin with `prefix` secrets are kept under, or why they
+    /// could not be read: for a caller that must never take "not read" for
+    /// "none kept", as [`Keys::secret_names`] does.
+    pub(crate) fn secret_names_under(&self, prefix: &str) -> Result<Vec<String>, String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT name FROM secret WHERE substr(name, 1, length(?1)) = ?1 ORDER BY name")?;
+            let names = stmt.query_map([prefix], |row| row.get(0))?;
+            names.collect()
+        };
+        read().map_err(|err| format!("keys.db: {err}"))
+    }
+
     /// Lets a secret go. Its last version is remembered, so one kept under
     /// the name later is newer than it.
     pub fn drop_secret(&self, name: &str) -> Result<bool, String> {

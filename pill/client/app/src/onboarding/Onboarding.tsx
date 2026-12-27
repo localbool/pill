@@ -99,8 +99,8 @@ function Guide(): JSX.Element {
   const s = useSetup();
   const at = () => {
     const sc = place().screen;
-    // The rebuilt guide's Permissions is no step of this one: its address is Devices here. Nor is its connect screen.
-    return sc.kind === "onboarding" ? { step: sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step === "join" ? "welcome" : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
+    // The rebuilt guide's Memory and Permissions are no steps of this one: their address is Devices here. Nor is its connect screen.
+    return sc.kind === "onboarding" ? { step: sc.step === "memory" || sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step === "join" ? "welcome" : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
   };
   const step = () => at().step;
   const cur = () => navStepOf(step(), s.done());

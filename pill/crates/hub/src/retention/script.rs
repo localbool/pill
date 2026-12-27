@@ -1,0 +1,407 @@
+//! A Code Mode script, read for the `integration_exec` runs it makes: whose
+//! each is, for one profile's purge ([`super::Matcher`]). JavaScript or
+//! TypeScript, as every harness's Code Mode is.
+//!
+//! Only what is certain is told apart: a run whose arguments are written out
+//! in its own call. Any other (arguments made before it, spread, or worked
+//! out) leaves the script [`Script::unread`], and one whose words cannot be
+//! told from its strings and comments is not read at all ([`Script::read`]):
+//! its matcher then goes by every word of it, so what may be the profile's
+//! is never missed for being read wrong.
+
+use std::ops::Range;
+
+use pill_proto::tool_run::{normalized_name, served};
+
+const EXEC: &str = "integration_exec";
+
+/// The most brackets a script read has open at once. Each object is read to
+/// its end, so one within many is read as many times.
+const DEEPEST: usize = 64;
+
+/// The words a `/` after which begins a pattern, never divides.
+const BEFORE_PATTERN: &[&str] = &["return", "typeof", "case", "in", "do", "else", "void", "delete", "throw", "new", "instanceof"];
+
+/// Which profile a run names.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Named<'a> {
+    /// None, or nothing (`null`).
+    None,
+    Said(&'a str),
+    /// One the script works out.
+    WorkedOut,
+}
+
+/// An `integration_exec` run's arguments, its integration written out.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Run<'a> {
+    pub integration: &'a str,
+    pub profile: Named<'a>,
+}
+
+#[derive(Debug)]
+pub(super) struct Script<'a> {
+    /// The script with its comments, and what the arguments of each of
+    /// [`Self::runs`] say, blanked.
+    pub rest: String,
+    /// The runs whose arguments are written out in their own call.
+    pub runs: Vec<Run<'a>>,
+    /// Whether it names `integration_exec` in any other way.
+    pub unread: bool,
+    /// Every other object it writes that names an integration: what a run
+    /// left unread may be given.
+    pub objects: Vec<Run<'a>>,
+    /// The strings [`Self::rest`] keeps, trimmed.
+    pub texts: Vec<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// A name, keyword or number.
+    Word,
+    /// A string, its quotes aside; `plain`: just as written, with no escape
+    /// and nothing filled in.
+    Text { plain: bool },
+    /// A regular expression.
+    Pattern,
+    /// Any other character.
+    Mark(u8),
+}
+
+#[derive(Clone, Debug)]
+struct Token {
+    kind: Kind,
+    at: Range<usize>,
+}
+
+/// An object's `key: value`, its value by its tokens (none for `{ key }`).
+struct Field {
+    key: usize,
+    value: Range<usize>,
+}
+
+impl<'a> Script<'a> {
+    /// `code` (in lowercase) read; none where a quote, `/` or bracket of it
+    /// may be read more than one way, or its brackets are past [`DEEPEST`].
+    pub fn read(code: &'a str) -> Option<Script<'a>> {
+        let (tokens, mut blank) = tokens(code)?;
+        let words = Words { code, tokens };
+        let (mut runs, mut unread, mut taken) = (Vec::new(), false, Vec::new());
+        for at in 0..words.tokens.len() {
+            if matches!(words.tokens[at].kind, Kind::Mark(_)) || !words.text(at).contains(EXEC) {
+                continue;
+            }
+            let given = words.given(at).and_then(|open| {
+                let (fields, end) = words.object(open)?;
+                Some((open, words.run(&fields)?, fields, end))
+            });
+            let Some((open, run, fields, end)) = given else {
+                unread = true;
+                continue;
+            };
+            taken.push(open);
+            if words.written_out(open..end) {
+                blank.push(words.span(open..end));
+            } else {
+                blank.extend(fields.iter().filter(|field| matches!(words.text(field.key), "integration" | "profile") && words.plain(&field.value).is_some()).map(|field| words.span(field.key..field.value.end)));
+            }
+            runs.push(run);
+        }
+        let mut objects = Vec::new();
+        if unread {
+            let others = (0..words.tokens.len()).filter(|at| words.mark(*at, b'{') && !taken.contains(at));
+            objects.extend(others.filter_map(|at| words.run(&words.object(at)?.0)));
+        }
+        let mut rest = code.as_bytes().to_vec();
+        for gone in &blank {
+            rest[gone.clone()].fill(b' ');
+        }
+        let rest = String::from_utf8(rest).ok()?;
+        let kept = |at: &Range<usize>| rest[at.clone()] == code[at.clone()];
+        let texts = words.tokens.iter().filter(|token| token.kind == Kind::Text { plain: true } && kept(&token.at)).map(|token| code[token.at.clone()].trim()).collect();
+        Some(Script { rest, runs, unread, objects, texts })
+    }
+}
+
+struct Words<'a> {
+    code: &'a str,
+    tokens: Vec<Token>,
+}
+
+impl<'a> Words<'a> {
+    fn text(&self, at: usize) -> &'a str {
+        self.tokens.get(at).map_or("", |token| &self.code[token.at.clone()])
+    }
+
+    fn mark(&self, at: usize, mark: u8) -> bool {
+        self.tokens.get(at).is_some_and(|token| token.kind == Kind::Mark(mark))
+    }
+
+    fn span(&self, tokens: Range<usize>) -> Range<usize> {
+        self.tokens[tokens.start].at.start..self.tokens[tokens.end - 1].at.end
+    }
+
+    /// The token at `at` as an object's key.
+    fn key(&self, at: usize) -> Option<&'a str> {
+        matches!(self.tokens.get(at)?.kind, Kind::Word | Kind::Text { plain: true }).then(|| self.text(at))
+    }
+
+    /// The one string a value is, as written.
+    fn plain(&self, value: &Range<usize>) -> Option<&'a str> {
+        (value.len() == 1 && self.tokens[value.start].kind == Kind::Text { plain: true }).then(|| self.text(value.start).trim())
+    }
+
+    /// The `{` of the arguments that the call naming `integration_exec` at
+    /// `at` writes out, and nothing can change before it runs:
+    /// `integration_exec({…})`, `tools['integration_exec']({…})`,
+    /// `call('integration_exec', {…})` or
+    /// `tool_run({ name: 'integration_exec', args: {…} })`.
+    fn given(&self, at: usize) -> Option<usize> {
+        if normalized_name(self.text(at), &served) != EXEC {
+            return None;
+        }
+        let ends = |open: usize, ends: &[u8]| self.object(open).filter(|(_, end)| ends.iter().any(|mark| self.mark(*end, *mark))).map(|(_, end)| end);
+        let called = |mut next: usize| {
+            if self.mark(next, b'?') && self.mark(next + 1, b'.') {
+                next += 2;
+            }
+            (self.mark(next, b'(') && ends(next + 1, b"),").is_some()).then_some(next + 1)
+        };
+        match self.tokens[at].kind {
+            Kind::Word => called(at + 1),
+            Kind::Text { plain: true } if self.mark(at + 1, b']') => called(at + 2),
+            Kind::Text { plain: true } if self.mark(at + 1, b',') => {
+                let before = |back: usize, mark: u8| at.checked_sub(back).is_some_and(|at| self.mark(at, mark));
+                if before(1, b'(') || before(1, b',') {
+                    return ends(at + 2, b"),").map(|_| at + 2);
+                }
+                let named = before(1, b':') && at.checked_sub(2).and_then(|at| self.key(at)) == Some("name") && before(3, b'{') && before(4, b'(');
+                if !named || !matches!(self.key(at + 2)?, "args" | "arguments") || !self.mark(at + 3, b':') {
+                    return None;
+                }
+                let end = ends(at + 4, b"},")?;
+                let end = if self.mark(end, b',') { end + 1 } else { end };
+                (self.mark(end, b'}') && self.mark(end + 1, b')')).then_some(at + 4)
+            }
+            _ => None,
+        }
+    }
+
+    /// The object whose `{` is at `open`: its fields, and what follows its
+    /// `}`. None for a block, or one with a field not named as written (a
+    /// spread, `[key]`, a method).
+    fn object(&self, open: usize) -> Option<(Vec<Field>, usize)> {
+        if !self.mark(open, b'{') {
+            return None;
+        }
+        let (mut fields, mut at) = (Vec::new(), open + 1);
+        while !self.mark(at, b'}') {
+            self.key(at)?;
+            let value = if self.mark(at + 1, b':') { at + 2..self.value_end(at + 2)? } else { at + 1..at + 1 };
+            let end = value.end;
+            fields.push(Field { key: at, value });
+            at = match self.tokens.get(end)?.kind {
+                Kind::Mark(b',') => end + 1,
+                Kind::Mark(b'}') => end,
+                _ => return None,
+            };
+        }
+        Some((fields, at + 1))
+    }
+
+    /// Where the value begun at `at` ends: at its object's next `,` or `}`.
+    fn value_end(&self, at: usize) -> Option<usize> {
+        let mut deep = 0usize;
+        for (next, token) in self.tokens.iter().enumerate().skip(at) {
+            match token.kind {
+                Kind::Mark(b'(' | b'[' | b'{') => deep += 1,
+                Kind::Mark(b',') if deep == 0 => return Some(next),
+                Kind::Mark(b')' | b']' | b'}') if deep == 0 => return Some(next),
+                Kind::Mark(b')' | b']' | b'}') => deep -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// `fields` as a run's arguments, where they write out its integration.
+    fn run(&self, fields: &[Field]) -> Option<Run<'a>> {
+        let last = |key: &str| fields.iter().rfind(|field| self.text(field.key) == key).map(|field| &field.value);
+        let integration = self.plain(last("integration")?)?;
+        let profile = match last("profile") {
+            None => Named::None,
+            Some(value) => match self.plain(value) {
+                Some(said) => Named::Said(said),
+                None if value.len() == 1 && matches!(self.text(value.start), "null" | "undefined") => Named::None,
+                None => Named::WorkedOut,
+            },
+        };
+        Some(Run { integration, profile })
+    }
+
+    /// Whether `tokens`, an object, are its keys and plain values alone.
+    fn written_out(&self, tokens: Range<usize>) -> bool {
+        tokens.into_iter().all(|at| match self.tokens[at].kind {
+            Kind::Text { plain } => plain,
+            Kind::Mark(mark) => b"{}[]:,-.".contains(&mark),
+            Kind::Word => self.mark(at + 1, b':') || self.text(at).starts_with(|c: char| c.is_ascii_digit()) || matches!(self.text(at), "true" | "false" | "null" | "undefined"),
+            Kind::Pattern => false,
+        })
+    }
+}
+
+/// `code`'s tokens, and where its comments are.
+fn tokens(code: &str) -> Option<(Vec<Token>, Vec<Range<usize>>)> {
+    let bytes = code.as_bytes();
+    let (mut out, mut comments): (Vec<Token>, Vec<Range<usize>>) = (Vec::new(), Vec::new());
+    // What closes each bracket still open: a template's `${`, "`".
+    let mut open: Vec<u8> = Vec::new();
+    let mut at = 0;
+    while let Some(c) = code[at..].chars().next() {
+        if open.len() > DEEPEST {
+            return None;
+        }
+        let end = at + c.len_utf8();
+        let mut kind = Kind::Mark(bytes[at]);
+        let mut token = at..end;
+        let mut next = end;
+        match c {
+            _ if c.is_whitespace() || c == '\u{feff}' => {
+                at = end;
+                continue;
+            }
+            '/' if matches!(bytes.get(end), Some(b'/' | b'*')) => {
+                let after = &code[end + 1..];
+                let length = if bytes[end] == b'/' { after.find(line_ends).unwrap_or(after.len()) } else { after.find("*/")? + 2 };
+                comments.push(at..end + 1 + length);
+                at = end + 1 + length;
+                continue;
+            }
+            '/' => {
+                if let Some(end) = pattern(code, at, &out)? {
+                    (kind, token, next) = (Kind::Pattern, at..end, end);
+                }
+            }
+            '\'' | '"' => {
+                let (close, plain) = quoted(bytes, end, bytes[at])?;
+                (kind, token, next) = (Kind::Text { plain }, end..close, close + 1);
+            }
+            '`' => {
+                at = template(bytes, end, true, &mut out, &mut open)?;
+                continue;
+            }
+            '(' => open.push(b')'),
+            '[' => open.push(b']'),
+            '{' => open.push(b'}'),
+            ')' | ']' | '}' => match open.pop()? {
+                b'`' if c == '}' => {
+                    out.push(Token { kind, at: token });
+                    at = template(bytes, end, false, &mut out, &mut open)?;
+                    continue;
+                }
+                closes if closes == bytes[at] => {}
+                _ => return None,
+            },
+            // A name written with an escape reads as another.
+            '\\' => return None,
+            _ if in_word(c) => {
+                next = at + code[at..].find(|c: char| !in_word(c)).unwrap_or(code.len() - at);
+                (kind, token) = (Kind::Word, at..next);
+            }
+            _ => {}
+        }
+        out.push(Token { kind, at: token });
+        at = next;
+    }
+    open.is_empty().then_some((out, comments))
+}
+
+fn in_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$') || (!c.is_ascii() && !c.is_whitespace() && c != '\u{feff}')
+}
+
+fn line_ends(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// The end of the string begun at `at`, and whether it is as written; none
+/// for one its line ends in.
+fn quoted(bytes: &[u8], mut at: usize, quote: u8) -> Option<(usize, bool)> {
+    let mut plain = true;
+    loop {
+        match *bytes.get(at)? {
+            b'\\' => (plain, at) = (false, at + 2),
+            b'\n' | b'\r' => return None,
+            byte if byte == quote => return Some((at, plain)),
+            _ => at += 1,
+        }
+    }
+}
+
+/// A template's text from `at`, to its end or its next `${`: where to read on.
+fn template(bytes: &[u8], from: usize, whole: bool, out: &mut Vec<Token>, open: &mut Vec<u8>) -> Option<usize> {
+    let (mut at, mut plain) = (from, whole);
+    loop {
+        match *bytes.get(at)? {
+            b'\\' => (plain, at) = (false, at + 2),
+            b'`' => {
+                out.push(Token { kind: Kind::Text { plain }, at: from..at });
+                return Some(at + 1);
+            }
+            b'$' if bytes.get(at + 1) == Some(&b'{') => {
+                out.push(Token { kind: Kind::Text { plain: false }, at: from..at });
+                out.push(Token { kind: Kind::Mark(b'{'), at: at + 1..at + 2 });
+                open.push(b'`');
+                return Some(at + 2);
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// The end of the pattern the `/` at `at` begins, after `before`; no end
+/// where it divides, and none at all where it may do either.
+fn pattern(code: &str, at: usize, before: &[Token]) -> Option<Option<usize>> {
+    let mark = |back: usize| before.len().checked_sub(back).and_then(|at| before.get(at)).map(|token| token.kind);
+    // Whether a word is one of `words`, not a name just like it (`x.in`, `#in`).
+    let keyword = |word: usize, words: &[&str]| words.contains(&&code[before[word].at.clone()]) && !matches!(word.checked_sub(1).map(|at| before[at].kind), Some(Kind::Mark(b'.' | b'#')));
+    // Never read further than it must be: a line may hold any number of `/`.
+    let mut line = code[at + 1..].char_indices().take_while(|(_, c)| !line_ends(*c));
+    let either = match mark(1) {
+        Some(Kind::Text { .. } | Kind::Pattern | Kind::Mark(b']')) => return Some(None),
+        Some(Kind::Word) => {
+            let word = before.len() - 1;
+            let begins = keyword(word, BEFORE_PATTERN);
+            if !begins && !keyword(word, &["await", "yield", "of"]) {
+                return Some(None);
+            }
+            !begins
+        }
+        Some(Kind::Mark(b')' | b'}')) => true,
+        Some(Kind::Mark(sign @ (b'+' | b'-'))) => mark(2) == Some(Kind::Mark(sign)),
+        // A number's own (`1. / 2`).
+        Some(Kind::Mark(b'.')) => mark(2) == Some(Kind::Word),
+        // TypeScript's, after a value (`n! / 2`), or a `not`.
+        Some(Kind::Mark(b'!')) => before.iter().rposition(|token| token.kind != Kind::Mark(b'!')).is_some_and(|value| match before[value].kind {
+            Kind::Word => !keyword(value, BEFORE_PATTERN),
+            Kind::Mark(mark) => matches!(mark, b')' | b']' | b'}'),
+            Kind::Text { .. } | Kind::Pattern => true,
+        }),
+        _ => false,
+    };
+    if either {
+        return if line.any(|(_, c)| c == '/') { None } else { Some(None) };
+    }
+    let (mut class, mut escaped) = (false, false);
+    for (length, c) in line {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => class = true,
+            ']' => class = false,
+            '/' if !class => return Some(Some(at + 1 + length + 1)),
+            _ => {}
+        }
+    }
+    None
+}

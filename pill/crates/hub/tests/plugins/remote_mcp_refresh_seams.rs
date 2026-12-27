@@ -257,6 +257,7 @@ impl Vendor {
                 signed_in_scopes: vec!["read".into()],
                 issuer: issuer(n),
                 token_endpoint: token_at(n),
+                revocation_endpoint: None,
                 client_id: "pill-seams".into(),
                 client_secret: None,
                 auth_method: TokenEndpointAuthMethod::None,

@@ -35,7 +35,7 @@ export const agentRows = (s: Setup) =>
 
 export function Agent(props: { s: Setup }): JSX.Element {
   const s = props.s;
-  const prompt = createMemo(() => agentPrompt(s.name(), s.cli()));
+  const prompt = createMemo(() => agentPrompt(s.name(), s.cli(), { memory: s.memory.offered() }));
   const remote = () => narrow() || !onHubsComputer();
   const [copied, setCopied] = createSignal<"" | "yes" | "no">("", { ownedWrite: true });
   let timer: ReturnType<typeof setTimeout> | undefined;

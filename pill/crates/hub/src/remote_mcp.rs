@@ -121,6 +121,10 @@ pub const RESPONSE_MOST: usize = 256 * 1024;
 pub const META: &str = "_meta";
 /// The name a client registers under, and a CIMD document says.
 pub const CLIENT_NAME: &str = "Pill";
+/// The `User-Agent` of a request that names none of its own: the release
+/// alone. A server behind a web firewall may refuse a request with none
+/// (Monarch's answers `403`).
+pub const USER_AGENT: &str = concat!("Pill/", env!("CARGO_PKG_VERSION"));
 /// The MCP protocol version the unauthenticated probe says.
 pub const PROBE_PROTOCOL_VERSION: &str = "2025-11-25";
 /// The revision that holds no session: no `initialize`, each request on its
@@ -555,7 +559,7 @@ where
 }
 
 /// One HTTP/1.1 request sent over a connection already made, and its
-/// answer's head.
+/// answer's head. It says [`USER_AGENT`] where the request names none.
 async fn send_on<Io>(io: Io, request: HttpRequest, host: &str, path: &str, at: &str) -> Result<hyper::Response<hyper::body::Incoming>, String>
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -565,6 +569,9 @@ where
         let _ = connection.await;
     });
     let mut builder = hyper::Request::builder().method(request.method).uri(path).header("host", host);
+    if request.header("user-agent").is_none() {
+        builder = builder.header("user-agent", USER_AGENT);
+    }
     for (name, value) in &request.headers {
         // Never a name or value HTTP cannot carry (a line break in either
         // would add a header): not sent at all. Neither is said back.
@@ -1203,8 +1210,9 @@ impl SignInHosts<'_> {
     }
 
     /// Whether a sign-in at `mcp_url` may use every endpoint of `server` it
-    /// is sent to. The revocation endpoint, which the hub never calls, is
-    /// held to a company's own subdomain alone.
+    /// is sent to. The revocation endpoint stops a sign-in only where the
+    /// server is a company's own subdomain: anywhere else, one on a host not
+    /// named is left uncalled ([`Self::revocation_endpoint`]).
     fn hold_endpoints(&self, server: &AuthorizationServer, mcp_url: &str) -> Result<(), String> {
         let endpoints = [
             ("authorization_endpoint", Some(&server.authorization_endpoint)),
@@ -1213,6 +1221,18 @@ impl SignInHosts<'_> {
             ("revocation_endpoint", server.revocation_endpoint.as_ref().filter(|_| matches!(self, SignInHosts::Tenant(_)))),
         ];
         endpoints.into_iter().filter_map(|(what, url)| Some((what, url?))).try_for_each(|(what, url)| self.hold(what, url, mcp_url))
+    }
+
+    /// Where a sign-in at `mcp_url` is revoked once let go
+    /// ([`RemoteMcpTokens::revocation_endpoint`]): the one `server` names,
+    /// where it is a public `https://` address on a host the sign-in may use.
+    /// None otherwise: a token or a client secret is never sent to a host the
+    /// integration does not name, and the sign-in goes on without. None
+    /// either where revoking ends more than the sign-in
+    /// ([`revokes_whole_project`]).
+    pub fn revocation_endpoint(&self, server: &AuthorizationServer, mcp_url: &str) -> Option<String> {
+        const WHAT: &str = "revocation_endpoint";
+        server.revocation_endpoint.clone().filter(|url| check_runtime_public_https(WHAT, url).is_ok() && !revokes_whole_project(url) && self.hold(WHAT, url, mcp_url).is_ok())
     }
 }
 
@@ -1955,13 +1975,19 @@ impl std::fmt::Debug for Tokens {
 }
 
 /// A token request: `fields`, the RFC 8707 `resource` as given, and the client as
-/// its method says (`none`: its id in the form; `client_secret_post`: id
-/// and secret in the form; `client_secret_basic`: both, form-encoded, in
-/// HTTP Basic, and neither in the form).
+/// its method says ([`client_request`]).
 pub fn token_request(client: &TokenClient, mut fields: Vec<(&'static str, String)>, resource: &str) -> Result<HttpRequest, String> {
     check_runtime_public_https("token_endpoint", &client.token_endpoint)?;
     canonical_resource(resource)?;
     fields.push(("resource", resource.to_owned()));
+    client_request(client, &client.token_endpoint, fields)
+}
+
+/// `fields` posted as a form to `url`, one of the authorization server's own
+/// endpoints, with the client as its method says (`none`: its id in the form;
+/// `client_secret_post`: id and secret in the form; `client_secret_basic`:
+/// both, form-encoded, in HTTP Basic, and neither in the form).
+fn client_request(client: &TokenClient, url: &str, mut fields: Vec<(&'static str, String)>) -> Result<HttpRequest, String> {
     let mut headers = vec![("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned()), ("accept".to_owned(), "application/json".to_owned())];
     let secret = || client.client_secret.clone().filter(|secret| !secret.is_empty()).ok_or_else(|| format!("token_endpoint_auth_method {} sends a client secret, and none is set", client.method.as_str()));
     match client.method {
@@ -1976,7 +2002,7 @@ pub fn token_request(client: &TokenClient, mut fields: Vec<(&'static str, String
         }
     }
     let body = fields.iter().map(|(key, value)| format!("{key}={}", form(value))).collect::<Vec<_>>().join("&");
-    Ok(HttpRequest { method: "POST", url: client.token_endpoint.clone(), headers, body: body.into_bytes() })
+    Ok(HttpRequest { method: "POST", url: url.to_owned(), headers, body: body.into_bytes() })
 }
 
 /// Why a token endpoint's answer gave no token to use. Its `Debug` never
@@ -2071,6 +2097,122 @@ pub async fn refresh_tokens<T: Transport>(transport: &T, client: &TokenClient, r
         fields.push(("scope", narrowed.join(" ")));
     }
     post_token(transport, client, fields, resource, "refresh token").await
+}
+
+/// How one try to revoke a token ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Revoked {
+    Done,
+    /// The server is away or busy: worth another try.
+    Again(String),
+    /// The server read the request and refused it (`4xx`).
+    Declined(String),
+    /// Never sent, or answered with something else (a redirect).
+    Refused(String),
+}
+
+impl Revoked {
+    /// What an answer of `status` says: `what` answered it.
+    pub(crate) fn of(status: u16, what: &str) -> Revoked {
+        match status {
+            200..=299 => Revoked::Done,
+            429 | 500..=599 => Revoked::Again(format!("{what} answered {status}")),
+            400..=499 => Revoked::Declined(format!("{what} answered {status}")),
+            _ => Revoked::Refused(format!("{what} answered {status}")),
+        }
+    }
+}
+
+/// Whether `url` is on a host of Google's sign-in, whose revocation Pill
+/// never calls. Google's ends every token of every client in the member's
+/// Google Cloud project, not the one it is sent: one profile let go would
+/// sign out the others on that account, and the member's own apps there.
+fn revokes_whole_project(url: &str) -> bool {
+    parse_https(url).is_ok_and(|url| matches!(url.host.as_str(), "oauth2.googleapis.com" | "accounts.google.com"))
+}
+
+/// The `token_type_hint`s (RFC 7009 2.1).
+const REFRESH_HINT: &str = "refresh_token";
+const ACCESS_HINT: &str = "access_token";
+/// Why a sign-in is left as it is at its server.
+pub(crate) const SHARED_GRANT: &str = "another sign-in kept here is by the same client at the same server, or that could not be told: revoking this one could end it";
+
+/// The request that revokes `token` (RFC 7009 2.1), `hint` its
+/// `token_type_hint`, where the sign-in is revoked
+/// ([`RemoteMcpTokens::revocation_endpoint`]), as the client that signed in.
+fn revocation_request(tokens: &RemoteMcpTokens, hint: &str, token: &str) -> Result<HttpRequest, String> {
+    let url = tokens.revocation_endpoint.as_deref().ok_or("the sign-in server names nowhere to revoke it")?;
+    // Its own words may repeat the address whole, its query with it.
+    check_runtime_public_https("revocation_endpoint", url).map_err(|_| format!("{} is not a public https:// address: never called", shown(url)))?;
+    if revokes_whole_project(url) {
+        return Err(format!("{} ends more than this sign-in: never called", shown(url)));
+    }
+    client_request(&tokens.client(), url, vec![("token", token.to_owned()), ("token_type_hint", hint.to_owned())])
+}
+
+/// One try to revoke one token. A redirect is a refusal, never followed; what
+/// the server says beside its status is never read or said.
+async fn revoke_token<T: Transport>(transport: &T, tokens: &RemoteMcpTokens, hint: &str, token: &str) -> Revoked {
+    let request = match revocation_request(tokens, hint, token) {
+        Ok(request) => request,
+        Err(why) => return Revoked::Refused(why),
+    };
+    let what = format!("{} ({hint})", shown(&request.url));
+    match transport.send(request).await {
+        Ok(response) => Revoked::of(response.status, &what),
+        Err(_) => Revoked::Again(format!("{what} was not reached")),
+    }
+}
+
+/// Revokes a hosted MCP server's sign-in (RFC 7009): its refresh token, then
+/// its access token as well, which not every server ends with the refresh
+/// token it came with. Each on its own: one refused never keeps the other
+/// from being revoked, and only one the server was away or busy for is sent
+/// again, once `tries` says how long to wait first. No try is made, the first
+/// or a later one, unless `alone` says no other sign-in kept is by its client
+/// at its server: a server may end every sign-in of one client and account
+/// with any of its tokens (Xero's does).
+///
+/// Why not, where any was not revoked: never a token or a secret. An access
+/// token its server declines once the refresh token is revoked is no failure:
+/// a server need not take one (RFC 7009 2.2.1's `unsupported_token_type`).
+pub(crate) async fn revoke_sign_in<T: Transport>(transport: &T, tokens: &RemoteMcpTokens, tries: &[Duration], alone: impl Fn() -> bool) -> Result<(), String> {
+    let mut refresh_ended = false;
+    let mut access_declined = None;
+    let mut left = tokens.revocable();
+    let mut refused = Vec::new();
+    let mut away = Vec::new();
+    for wait in tries {
+        tokio::time::sleep(*wait).await;
+        if !alone() {
+            away.push(SHARED_GRANT.to_owned());
+            break;
+        }
+        away.clear();
+        let mut again = Vec::new();
+        for (hint, token) in left {
+            match revoke_token(transport, tokens, hint, token).await {
+                Revoked::Done => refresh_ended |= hint == REFRESH_HINT,
+                Revoked::Declined(why) if hint == ACCESS_HINT => access_declined = Some(why),
+                Revoked::Declined(why) | Revoked::Refused(why) => refused.push(why),
+                Revoked::Again(why) => {
+                    away.push(why);
+                    again.push((hint, token));
+                }
+            }
+        }
+        left = again;
+        if left.is_empty() {
+            break;
+        }
+    }
+    refused.extend(access_declined.filter(|_| !refresh_ended));
+    refused.append(&mut away);
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
 }
 
 /// An access token's audience, where it says one: a JWT (three parts, a
@@ -2694,6 +2836,13 @@ pub struct RemoteMcpTokens {
     pub issuer: String,
     #[serde(default)]
     pub token_endpoint: String,
+    /// Where the authorization server revokes it (RFC 7009) once it is let go
+    /// ([`revoke_sign_in`]), held to the sign-in's own hosts
+    /// ([`SignInHosts::revocation_endpoint`]). None where the server names
+    /// none there, for a sign-in kept before it was read, and for one that is
+    /// no hosted MCP server's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_endpoint: Option<String>,
     #[serde(default)]
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2762,6 +2911,7 @@ impl std::fmt::Debug for RemoteMcpTokens {
             .field("signed_in_scopes", &self.signed_in_scopes)
             .field("issuer", &shown(&self.issuer))
             .field("token_endpoint", &shown(&self.token_endpoint))
+            .field("revocation_endpoint", &self.revocation_endpoint.as_deref().map(shown))
             .field("client_id", &self.client_id)
             .field("client_secret", &self.client_secret.as_ref().map(|_| "<sealed>"))
             .field("auth_method", &self.auth_method)
@@ -2790,6 +2940,18 @@ impl RemoteMcpTokens {
     /// its access and refresh tokens and its client secret.
     pub fn secrets(&self) -> Vec<String> {
         [Some(self.access_token.clone()), self.refresh_token.clone(), self.client_secret.clone()].into_iter().flatten().filter(|secret| !secret.is_empty()).collect()
+    }
+
+    /// Its tokens to revoke, each with its `token_type_hint`: the refresh
+    /// token first, and the access token where it is another.
+    fn revocable(&self) -> Vec<(&'static str, &str)> {
+        let refresh = self.refresh_token.as_deref().unwrap_or_default();
+        let mut out = vec![(REFRESH_HINT, refresh)];
+        if self.access_token != refresh {
+            out.push((ACCESS_HINT, &self.access_token));
+        }
+        out.retain(|(_, token)| !token.is_empty());
+        out
     }
 
     /// Whether this sign-in was made for the server at `url`
@@ -2945,6 +3107,20 @@ impl RemoteMcpTokenStore {
                 None
             }
         }
+    }
+
+    /// Every sign-in kept, by its key and version; or why one could not be
+    /// told, never taken as none. What is kept under [`TOKEN_PREFIX`] and is
+    /// no sign-in is passed over.
+    pub(crate) fn every(&self) -> Result<Vec<(String, u64, RemoteMcpTokens)>, String> {
+        let mut out = Vec::new();
+        for key in self.keys.secret_names_under(TOKEN_PREFIX)? {
+            let Some((text, version)) = self.keys.try_secret(&key)? else { continue };
+            if let Ok(tokens) = serde_json::from_str::<RemoteMcpTokens>(&text) {
+                out.push((key, version, tokens));
+            }
+        }
+        Ok(out)
     }
 
     /// Whether a sign-in is kept under `key`: told from the key store's
@@ -4540,10 +4716,22 @@ mod tests {
                 assert!(found(&with(key, url), &named).is_ok(), "{key} {url}");
             }
         }
-        // Never called, so never what stops a sign-in; a company's own
+        // The revocation endpoint is kept only on a host named, and one
+        // elsewhere never stops a sign-in: it is left out. A company's own
         // subdomain holds even that.
+        let kept = |url: &str| SignInHosts::Network(&named).revocation_endpoint(&found(&with("revocation_endpoint", url), &named).unwrap().server, MCP);
+        for url in ["https://api.run.cloud/revoke", "https://api.run.cloud/token?request=revoke", "https://mcp.run.cloud/revoke"] {
+            assert_eq!(kept(url).as_deref(), Some(url));
+        }
+        for url in ["https://elsewhere.example.com/revoke", "https://api.run.cloud.evil.example.com/revoke", "https://api.run.cloud:8443/revoke"] {
+            assert_eq!(kept(url), None, "{url}");
+        }
+        let none = found(&run_cloud(), &named).unwrap().server;
+        for unsafe_url in [None, Some("http://api.run.cloud/revoke"), Some("https://10.1.1.1/revoke"), Some("https://api.run.cloud@evil.example.com/revoke")] {
+            let server = AuthorizationServer { revocation_endpoint: unsafe_url.map(str::to_owned), ..none.clone() };
+            assert_eq!(SignInHosts::Network(&network(&["api.run.cloud", "10.1.1.1"])).revocation_endpoint(&server, MCP), None, "{unsafe_url:?}");
+        }
         let mock = with("revocation_endpoint", "https://elsewhere.example.com/revoke");
-        assert!(found(&mock, &named).is_ok());
         let tenant = ["api.run.cloud".to_owned()];
         let why = block(discover(&mock, MCP, SignInHosts::Tenant(&tenant))).unwrap_err();
         assert!(why.contains("revocation_endpoint") && !why.contains("permissions.network"), "one company's own subdomain: nothing to add: {why}");
@@ -5280,6 +5468,216 @@ mod tests {
         // A token endpoint that is not public is never called.
         let private = TokenClient { token_endpoint: "https://10.1.1.1/token".into(), ..public.clone() };
         assert!(token_request(&private, vec![], resource).is_err());
+    }
+
+    fn revoked_at(url: &str) -> RemoteMcpTokens {
+        RemoteMcpTokens { access_token: "at/1".into(), refresh_token: Some("rt+1".into()), client_id: "my app".into(), revocation_endpoint: Some(url.into()), ..kept_for("https://mcp.run.cloud/mcp") }
+    }
+
+    const REVOKE: &str = "https://api.run.cloud/revoke?request=revoke";
+    /// Two tries, with no wait.
+    const TWICE: [Duration; 2] = [Duration::ZERO; 2];
+
+    /// No other sign-in kept is by its client.
+    fn alone() -> bool {
+        true
+    }
+
+    #[test]
+    fn a_sign_in_is_revoked_as_the_client_that_made_it() {
+        use TokenEndpointAuthMethod::{ClientSecretBasic, ClientSecretPost, None as Public};
+        let basic = format!("Basic {}", base64_standard(b"my%20app:s%3Acr%2Bt"));
+        for (method, client, header) in [(Public, "&client_id=my%20app", None), (ClientSecretPost, "&client_id=my%20app&client_secret=s%3Acr%2Bt", None), (ClientSecretBasic, "", Some(basic.as_str()))] {
+            let mock = Mock::default().on("POST", REVOKE, 200, &[], "");
+            let tokens = RemoteMcpTokens { auth_method: method, client_secret: method.uses_secret().then(|| "s:cr+t".to_owned()), ..revoked_at(REVOKE) };
+            block(revoke_sign_in(&mock, &tokens, &TWICE, alone)).unwrap();
+            let seen = mock.seen();
+            let forms: Vec<String> = seen.iter().map(|request| String::from_utf8(request.body.clone()).unwrap()).collect();
+            assert_eq!(forms, [format!("token=rt%2B1&token_type_hint=refresh_token{client}"), format!("token=at%2F1&token_type_hint=access_token{client}")], "{method:?}");
+            for request in &seen {
+                assert_eq!((request.method, request.url.as_str(), request.header("authorization")), ("POST", REVOKE, header), "{method:?}");
+                assert_eq!((request.header("content-type"), request.header("accept")), (Some("application/x-www-form-urlencoded"), Some("application/json")));
+            }
+        }
+        // No secret where the method sends one: nothing is sent.
+        let mock = Mock::default().on("POST", REVOKE, 200, &[], "");
+        assert!(block(revoke_sign_in(&mock, &RemoteMcpTokens { auth_method: ClientSecretPost, client_secret: None, ..revoked_at(REVOKE) }, &TWICE, alone)).is_err());
+        assert!(mock.seen().is_empty());
+    }
+
+    #[test]
+    fn each_token_a_sign_in_has_is_revoked_once() {
+        let hints = |access: &str, refresh: Option<&str>| {
+            let tokens = RemoteMcpTokens { access_token: access.into(), refresh_token: refresh.map(str::to_owned), ..revoked_at(REVOKE) };
+            tokens.revocable().into_iter().map(|(hint, token)| format!("{hint} {token}")).collect::<Vec<_>>()
+        };
+        assert_eq!(hints("a", Some("r")), ["refresh_token r", "access_token a"]);
+        assert_eq!(hints("a", None), ["access_token a"]);
+        assert_eq!(hints("a", Some("")), ["access_token a"]);
+        assert_eq!(hints("", Some("r")), ["refresh_token r"]);
+        assert_eq!(hints("same", Some("same")), ["refresh_token same"]);
+        assert!(hints("", None).is_empty());
+    }
+
+    #[test]
+    fn a_revocation_is_tried_again_only_while_its_server_is_away() {
+        let revoke = |status: u16| {
+            let mock = Mock::default().on("POST", REVOKE, status, &[("location", "https://evil.example.com/revoke")], r#"{"error":"rt+1 at/1"}"#);
+            (block(revoke_sign_in(&mock, &revoked_at(REVOKE), &TWICE, alone)), mock.urls())
+        };
+        for status in [200, 204] {
+            assert_eq!(revoke(status), (Ok(()), vec![REVOKE.to_owned(); 2]), "{status}");
+        }
+        // Each token asked for on its own, one refused or not.
+        for (status, asked) in [(429, 4), (500, 4), (503, 4), (400, 2), (401, 2), (302, 2), (307, 2)] {
+            let (said, urls) = revoke(status);
+            let why = said.unwrap_err();
+            assert_eq!(why, format!("https://api.run.cloud/revoke (refresh_token) answered {status}; https://api.run.cloud/revoke (access_token) answered {status}"));
+            assert_eq!(urls, vec![REVOKE.to_owned(); asked], "{status}: never followed elsewhere");
+        }
+
+        // Away, then back: done, with nothing sent past that.
+        struct Back(Mutex<Vec<Result<u16, String>>>, Mutex<usize>);
+        impl Transport for Back {
+            async fn send(&self, _: HttpRequest) -> Result<HttpResponse, String> {
+                *self.1.lock().unwrap() += 1;
+                self.0.lock().unwrap().remove(0).map(|status| HttpResponse { status, ..HttpResponse::default() })
+            }
+        }
+        let back = Back(Mutex::new(vec![Err("rt+1 lost".into()), Ok(200), Ok(200)]), Mutex::new(0));
+        assert_eq!(block(revoke_sign_in(&back, &revoked_at(REVOKE), &[Duration::ZERO; 4], alone)), Ok(()));
+        assert_eq!(*back.1.lock().unwrap(), 3, "the access token, revoked at once, is not sent again");
+        let lost = Back(Mutex::new(vec![Err("rt+1 lost".into()), Err("at/1 lost".into())]), Mutex::new(0));
+        let why = block(revoke_sign_in(&lost, &revoked_at(REVOKE), &[Duration::ZERO], alone)).unwrap_err();
+        assert!(why.contains("not reached") && !why.contains("rt+1") && !why.contains("at/1"), "{why}");
+    }
+
+    /// Asked before every try: one not alone at first is never sent, and one
+    /// signed in to again between two is not sent again.
+    #[test]
+    fn a_sign_in_is_revoked_only_while_no_other_shares_its_grant() {
+        for (tries, sent) in [(0_usize, 0), (1, 2)] {
+            let mock = Mock::default().on("POST", REVOKE, 503, &[], "");
+            let left = std::cell::Cell::new(tries);
+            let alone = || left.replace(left.get().saturating_sub(1)) > 0;
+            let why = block(revoke_sign_in(&mock, &revoked_at(REVOKE), &TWICE, alone)).unwrap_err();
+            let answered = if tries == 0 { "" } else { "https://api.run.cloud/revoke (refresh_token) answered 503; https://api.run.cloud/revoke (access_token) answered 503; " };
+            assert_eq!(why, format!("{answered}{SHARED_GRANT}"), "alone for {tries} tries");
+            assert_eq!(mock.urls(), vec![REVOKE.to_owned(); sent], "alone for {tries} tries");
+        }
+    }
+
+    /// A server that takes no access token to revoke has still ended the
+    /// sign-in with its refresh token; one that refuses the refresh token, or
+    /// sends the access token elsewhere, has not.
+    #[test]
+    fn an_access_token_declined_after_the_refresh_token_is_no_failure() {
+        struct Each(u16, u16, Mutex<usize>);
+        impl Transport for Each {
+            async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+                *self.2.lock().unwrap() += 1;
+                let refresh = String::from_utf8(request.body).unwrap().contains("token_type_hint=refresh_token");
+                Ok(HttpResponse { status: if refresh { self.0 } else { self.1 }, body: br#"{"error":"unsupported_token_type"}"#.to_vec(), ..HttpResponse::default() })
+            }
+        }
+        for (refresh, access, fails) in [(200, 200, None), (200, 400, None), (200, 401, None), (200, 302, Some("access_token")), (400, 200, Some("refresh_token")), (503, 400, Some("access_token"))] {
+            let each = Each(refresh, access, Mutex::new(0));
+            let said = block(revoke_sign_in(&each, &revoked_at(REVOKE), &TWICE, alone));
+            assert_eq!(said.as_ref().err().map(|why| why.contains(fails.unwrap_or("none"))), fails.map(|_| true), "{refresh} {access}: {said:?}");
+            assert_eq!(*each.2.lock().unwrap(), if refresh == 503 { 3 } else { 2 }, "{refresh} {access}");
+        }
+        // Only an access token to revoke: declined is a failure.
+        let each = Each(200, 400, Mutex::new(0));
+        assert!(block(revoke_sign_in(&each, &RemoteMcpTokens { refresh_token: None, ..revoked_at(REVOKE) }, &TWICE, alone)).is_err());
+    }
+
+    /// Google's revocation ends every client's tokens in the member's Google
+    /// Cloud project: Google Workspace signs in, with its shipped manifest's
+    /// own hosts, and keeps nowhere to revoke; one kept all the same is never
+    /// called.
+    #[test]
+    fn googles_project_wide_revocation_is_never_kept_nor_called() {
+        const GMAIL: &str = "https://gmailmcp.googleapis.com/mcp/v1";
+        let shipped = &crate::integrations::catalog().get("google-workspace").expect("google-workspace is carried").manifest.permissions;
+        for url in ["https://oauth2.googleapis.com/revoke", "https://OAuth2.GoogleAPIs.com:443/revoke", "https://accounts.google.com/o/oauth2/revoke", "https://ACCOUNTS.google.com/revoke?x=1"] {
+            let google = Mock::default()
+                .on("POST", GMAIL, 401, &[], "")
+                .json("https://gmailmcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1", json!({ "resource": GMAIL, "authorization_servers": ["https://accounts.google.com/"] }))
+                .json(
+                    "https://accounts.google.com/.well-known/oauth-authorization-server",
+                    json!({ "issuer": "https://accounts.google.com", "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth", "token_endpoint": "https://oauth2.googleapis.com/token", "revocation_endpoint": url, "code_challenge_methods_supported": ["S256"] }),
+                );
+            let hosts = SignInHosts::Network(shipped);
+            let found = block(discover(&google, GMAIL, hosts)).expect("still signs in");
+            assert_eq!(found.server.revocation_endpoint.as_deref(), Some(url), "advertised");
+            assert_eq!(hosts.revocation_endpoint(&found.server, GMAIL), None, "{url}");
+
+            let mock = Mock::default().on("POST", url, 200, &[], "");
+            let why = block(revoke_sign_in(&mock, &revoked_at(url), &TWICE, alone)).unwrap_err();
+            assert!(why.contains("never called") && mock.seen().is_empty(), "{url}: {why}");
+        }
+        // Another host of a like name is not Google's sign-in.
+        for url in ["https://oauth2.googleapis.com.example.com/revoke", "https://api.run.cloud/oauth2.googleapis.com"] {
+            assert!(!revokes_whole_project(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_token_is_revoked_only_at_a_public_https_address() {
+        for url in ["http://api.run.cloud/revoke", "https://10.1.1.1/revoke", "https://localhost/revoke", "http://127.0.0.1:8080/revoke", "not an address"] {
+            let mock = Mock::default().on("POST", url, 200, &[], "");
+            let address = format!("{url}?key=hidden-value");
+            let why = block(revoke_sign_in(&mock, &revoked_at(&address), &TWICE, alone)).unwrap_err();
+            assert!(why.contains("not a public https:// address") && !why.contains("hidden-value"), "{why}");
+            assert!(mock.seen().is_empty(), "{url}");
+        }
+    }
+
+    #[test]
+    fn where_a_sign_in_is_revoked_is_kept_with_it_and_shown_without_its_query() {
+        let kept = revoked_at("https://api.run.cloud/revoke?key=hidden-value");
+        let renewed = kept.renewed(Tokens { access_token: "at-2".into(), refresh_token: None, expires_in: None, scope: GrantedScope::Unsaid }, 0);
+        assert_eq!(renewed.revocation_endpoint, kept.revocation_endpoint);
+        let shown = format!("{kept:?}");
+        assert!(shown.contains(r#"revocation_endpoint: Some("https://api.run.cloud/revoke")"#) && !shown.contains("hidden-value"), "{shown}");
+        let text = serde_json::to_string(&kept).unwrap();
+        assert_eq!(serde_json::from_str::<RemoteMcpTokens>(&text).unwrap(), kept);
+        // One kept before it was read, and one with none.
+        let before: RemoteMcpTokens = serde_json::from_value(json!({ "access_token": "at" })).unwrap();
+        assert!(before.revocation_endpoint.is_none() && !serde_json::to_string(&before).unwrap().contains("revocation_endpoint"));
+    }
+
+    /// Over a real line, whole and as it comes: Pill's own `User-Agent` where
+    /// the request names none, else the caller's alone.
+    #[tokio::test]
+    async fn a_request_says_one_user_agent() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        assert_eq!(USER_AGENT, format!("{CLIENT_NAME}/{}", env!("CARGO_PKG_VERSION")));
+        for (given, says) in [(None, USER_AGENT), (Some("user-agent"), "Its-Own/2"), (Some("User-Agent"), "Its-Own/2")] {
+            for whole in [true, false] {
+                let (ours, mut theirs) = tokio::io::duplex(16 * 1024);
+                let served = tokio::spawn(async move {
+                    let mut read = Vec::new();
+                    while !read.windows(4).any(|end| end == b"\r\n\r\n") {
+                        assert_ne!(theirs.read_buf(&mut read).await.unwrap(), 0);
+                    }
+                    theirs.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+                    String::from_utf8(read).unwrap()
+                });
+                let mut request = HttpRequest::get("https://mcp.example.com/mcp");
+                request.headers.extend(given.map(|name| (name.to_owned(), "Its-Own/2".to_owned())));
+                let status = if whole {
+                    exchange(ours, request, "mcp.example.com", "/mcp", RESPONSE_MOST, "it").await.unwrap().status
+                } else {
+                    let deadline = tokio::time::Instant::now() + WITHIN;
+                    exchange_open(ours, request, "mcp.example.com", "/mcp", RESPONSE_MOST, "it", deadline).await.unwrap().0.status
+                };
+                assert_eq!(status, 200);
+                let asked = served.await.unwrap();
+                let agents: Vec<&str> = asked.lines().filter_map(|line| line.split_once(": ")).filter(|(name, _)| name.eq_ignore_ascii_case("user-agent")).map(|(_, value)| value).collect();
+                assert_eq!(agents, [says], "{given:?}, whole {whole}: {asked}");
+            }
+        }
     }
 
     #[test]
@@ -6940,6 +7338,7 @@ mod tests {
             signed_in_scopes: Vec::new(),
             issuer: String::new(),
             token_endpoint: String::new(),
+            revocation_endpoint: None,
             client_id: String::new(),
             client_secret: None,
             auth_method: TokenEndpointAuthMethod::None,
@@ -7784,6 +8183,7 @@ mod tests {
             signed_in_scopes: vec!["channels:read".into()],
             issuer: "https://mcp.slack.com".into(),
             token_endpoint: SLACK_TOKEN.into(),
+            revocation_endpoint: None,
             client_id: "c".into(),
             client_secret: Some("s".into()),
             auth_method: TokenEndpointAuthMethod::ClientSecretPost,

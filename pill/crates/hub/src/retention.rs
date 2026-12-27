@@ -422,32 +422,98 @@ impl Matcher {
     }
 
     /// A `codemode` run's code: whether it names one of its servers, or
-    /// runs `integration_exec` of it (for one profile, as that profile: a
-    /// sibling's run stays, and so does one whose profile the code works
-    /// out, which its steps alone say).
+    /// runs `integration_exec` of it. For one profile, as that profile: a
+    /// sibling's run stays, and so does another integration's that only
+    /// mentions this one, each run told by its own arguments
+    /// ([`script::Script`]).
     fn code(&self, code: &str) -> bool {
         let code = code.to_lowercase();
-        let words: Vec<&str> = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).filter(|word| !word.is_empty()).collect();
-        let id = self.integration_id.as_str();
-        // The integration's id given a run is no server's name, though the
-        // bare server's is the same word: for one profile, whose run it is
-        // is read below.
-        let given = if self.profile.is_some() { said(&code, "integration").into_iter().filter(|named| *named == Some(id)).count() } else { 0 };
-        let named = words.iter().any(|word| *word != id && (self.server(word) || word.split("__").any(|part| self.server(part)))) || (self.server(id) && words.iter().filter(|word| **word == id).count() > given);
-        if named || !code.contains("integration_exec") || !code.contains(id) {
-            return named;
-        }
         if self.profile.is_none() {
+            return self.names_server(&code) || (code.contains(crate::integrations::EXEC_TOOL) && code.contains(&self.integration_id));
+        }
+        match script::Script::read(&code) {
+            Some(script) => self.script(&script),
+            None => self.words(&code) || self.may_name(&code),
+        }
+    }
+
+    /// One profile's, of `code` (in lowercase) that cannot be read as a
+    /// script: whether a run of the integration in it has its profile worked
+    /// out, with the profile's name a string somewhere in it.
+    fn may_name(&self, code: &str) -> bool {
+        let names = self.profile.iter().flatten().map(String::as_str).chain(self.include_bare.then_some(DEFAULT_PROFILE));
+        code.contains(crate::integrations::EXEC_TOOL)
+            && code.contains(&self.integration_id)
+            && said(code, "profile").contains(&None)
+            && names.filter(|name| !name.is_empty()).any(|name| ['\'', '"', '`'].iter().any(|quote| code.contains(&format!("{quote}{name}{quote}"))))
+    }
+
+    /// One profile's: whether `script` names one of its servers (a comment
+    /// is no call), or makes a run of it that is the profile's. A run whose
+    /// profile the script works out is the profile's where some string of the
+    /// script is its name, or says it (`'{"profile":"work"}'`); where none
+    /// does, only the run's steps can say. Runs not given their arguments in
+    /// their own call are told together, by all the script says outside the
+    /// ones that are.
+    fn script(&self, script: &script::Script<'_>) -> bool {
+        use script::Named;
+        let written = || {
+            let texts = script.texts.iter().copied().filter(|text| !text.is_empty());
+            texts.chain(said(&script.rest, "profile").into_iter().flatten()).any(|named| self.profile_named(Some(named)))
+        };
+        let ran = |run: &script::Run<'_>| {
+            run.integration == self.integration_id
+                && match run.profile {
+                    Named::None => self.profile_named(None),
+                    Named::Said(named) => self.profile_named(Some(named)),
+                    Named::WorkedOut => written(),
+                }
+        };
+        if self.names_server(&script.rest) || script.runs.iter().any(ran) {
             return true;
         }
-        // Each run by what is said after it, up to the next; where none says
-        // the integration there (its arguments made before it), by the whole.
-        let runs: Vec<&str> = code.split("integration_exec").skip(1).filter(|run| run.contains(id)).collect();
-        let runs = if runs.is_empty() { vec![code.as_str()] } else { runs };
+        // One may be given what another was, so an integration named there
+        // counts too.
+        if !script.unread || !(script.rest.contains(&self.integration_id) || script.runs.iter().any(|run| run.integration == self.integration_id)) {
+            return false;
+        }
+        script.objects.iter().any(ran) || self.words(&script.rest) || written()
+    }
+
+    /// One profile's: whether `code` (in lowercase) names one of its
+    /// servers, or runs `integration_exec` of it as the profile, by its words
+    /// alone: each run by what is said after it, up to the next; where none
+    /// says the integration there (its arguments made before it), by the
+    /// whole.
+    fn words(&self, code: &str) -> bool {
+        let id = self.integration_id.as_str();
+        if self.names_server(code) {
+            return true;
+        }
+        if !code.contains(crate::integrations::EXEC_TOOL) || !code.contains(id) {
+            return false;
+        }
+        let runs: Vec<&str> = code.split(crate::integrations::EXEC_TOOL).skip(1).filter(|run| run.contains(id)).collect();
+        let runs = if runs.is_empty() { vec![code] } else { runs };
         runs.into_iter().any(|run| {
             let profiles = said(run, "profile");
             if profiles.is_empty() { self.profile_named(None) } else { profiles.into_iter().flatten().any(|named| self.profile_named(Some(named))) }
         })
+    }
+
+    /// Whether `code` (in lowercase) has a word that is one of its servers'
+    /// names, alone or within an MCP tool's.
+    fn names_server(&self, code: &str) -> bool {
+        let id = self.integration_id.as_str();
+        let words = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).filter(|word| !word.is_empty());
+        if words.clone().any(|word| word != id && (self.server(word) || word.split("__").any(|part| self.server(part)))) {
+            return true;
+        }
+        // The integration's id given a run is no server's name, though the
+        // bare server's is the same word: for one profile, whose run it is
+        // is read apart.
+        let given = if self.profile.is_some() { said(code, "integration").into_iter().filter(|named| *named == Some(id)).count() } else { 0 };
+        self.server(id) && words.filter(|word| *word == id).count() > given
     }
 
     /// Whether `server`, as a harness names it, is one of its servers
@@ -1750,5 +1816,6 @@ pub fn prompt_line(entries: &[&Entry]) -> Option<String> {
     ))
 }
 
+mod script;
 #[cfg(test)]
 mod tests;
