@@ -107,7 +107,7 @@ fn handoffs_are_kept_found_by_commit_prefix_and_held_to_their_project() {
     // A bundle path never leaves its folder, whatever the names say.
     assert!(store.bundle_path("../../etc", "../passwd").starts_with(tmp.0.join("git-handoffs")));
     // The JSON a tool answers with names the handoff, never a key.
-    let shown = resolve(&store, "prj_a", Some("gho_1"), None, None, now).unwrap().json();
+    let shown = resolve(&store, "prj_a", Some("gho_1"), None, None, now).unwrap().json(true);
     assert_eq!(shown["handoff"], "gho_1");
     assert_eq!(shown["subjects"], json!(["C2", "C1"]));
 }
@@ -179,7 +179,7 @@ fn handoffs_are_listed_by_their_thread_item_and_commit_and_auto_ones_only_when_a
 #[test]
 fn a_list_that_fits_says_nothing_of_being_cut() {
     assert_eq!(list_page(Vec::new()), json!({ "handoffs": [] }));
-    let entries: Vec<Value> = (0..3).map(|n| handoff(&format!("gho_{n}"), "prj_a", "feat/x", &"a".repeat(40), 1_000 + n).json()).collect();
+    let entries: Vec<Value> = (0..3).map(|n| handoff(&format!("gho_{n}"), "prj_a", "feat/x", &"a".repeat(40), 1_000 + n).json(true)).collect();
     let page = list_page(entries.clone());
     assert_eq!(page, json!({ "handoffs": entries }), "whole, in order, and no other key");
     assert!(crate::projection::json_bytes(&page) <= crate::projection::AGENT_READ_BYTE_CAP);
@@ -207,7 +207,7 @@ fn a_list_past_the_cap_keeps_its_first_entries_and_names_the_rest() {
     // fit are, and the rest counted.
     for (args, total) in [(json!({}), LIST_DEFAULT), (json!({ "limit": LIST_MOST }), LIST_MOST)] {
         let found = store.list("prj_a", &filter_of(&args).unwrap(), 5_000).unwrap();
-        let entries: Vec<Value> = found.iter().map(Handoff::json).collect();
+        let entries: Vec<Value> = found.iter().map(|handoff| handoff.json(true)).collect();
         assert_eq!(entries.len(), total, "the premise");
         let page = list_page(entries.clone());
         assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
@@ -264,7 +264,7 @@ fn every_backup_of_a_replaced_sandbox_is_listed_or_named() {
     }
     let found = store.list("prj_a", &filter_of(&json!({ "include_auto": true, "thread": thread })).unwrap(), 5_000).unwrap();
     assert_eq!(found.len(), count as usize, "the premise");
-    let page = list_page(found.iter().map(Handoff::json).collect());
+    let page = list_page(found.iter().map(|handoff| handoff.json(true)).collect());
     assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
     assert_eq!((&page["truncated"], &page["remaining"]), (&json!(true), &json!(0)));
     let (listed, named) = listed_and_named(&page);
@@ -278,8 +278,8 @@ fn an_oversized_newest_entry_leaves_room_for_those_after_it() {
     use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
     let commit = "a".repeat(40);
     let wide = Handoff { files: (0..100).map(|f| format!("crates/hub/src/a_rather_long_folder/part_{f}.rs")).collect(), ..handoff("gho_wide", "prj_a", "feat/x", &commit, 9_000) };
-    let after: Vec<Value> = (0..7).map(|n| handoff(&format!("gho_{n:026}"), "prj_a", "feat/x", &commit, 1_000 + n).json()).collect();
-    let page = list_page([vec![wide.json()], after.clone()].concat());
+    let after: Vec<Value> = (0..7).map(|n| handoff(&format!("gho_{n:026}"), "prj_a", "feat/x", &commit, 1_000 + n).json(true)).collect();
+    let page = list_page([vec![wide.json(true)], after.clone()].concat());
     assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
     let kept = page["handoffs"].as_array().unwrap();
     assert!(kept.len() >= 4, "{}", kept.len());
@@ -289,7 +289,7 @@ fn an_oversized_newest_entry_leaves_room_for_those_after_it() {
     assert_eq!(kept[1..], after[..kept.len() - 1], "the others whole");
     assert_eq!((&page["remaining"], kept.len() + page["more_handoffs"].as_array().unwrap().len()), (&json!(0), 8));
     // Every one oversized: each is trimmed, not the first alone.
-    let page = list_page(vec![wide.json(); 3]);
+    let page = list_page(vec![wide.json(true); 3]);
     assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
     let kept = page["handoffs"].as_array().unwrap();
     assert_eq!((kept.len(), &page["more_handoffs"], &page["remaining"]), (3, &json!([]), &json!(0)));
@@ -305,12 +305,12 @@ fn the_one_entry_a_cut_list_keeps_is_held_under_the_cap_too() {
     let commit = "a".repeat(40);
     // Many files: they alone are cut.
     let wide = Handoff { files: (0..FILES_MOST).map(|f| format!("crates/hub/src/a_rather_long_folder/part_{f}.rs")).collect(), note: Some("ready".into()), ..handoff("gho_wide", "prj_a", "feat/x", &commit, 2_000) };
-    let page = list_page(vec![wide.json()]);
+    let page = list_page(vec![wide.json(true)]);
     assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
     assert_eq!((&page["truncated"], &page["more_handoffs"], &page["remaining"]), (&json!(true), &json!([]), &json!(0)));
     let [entry] = &page["handoffs"].as_array().unwrap()[..] else { panic!("{page}") };
     let files = entry["files_changed"].as_array().unwrap();
-    assert!(!files.is_empty() && files[..] == wide.json()["files_changed"].as_array().unwrap()[..files.len()], "{entry}");
+    assert!(!files.is_empty() && files[..] == wide.json(true)["files_changed"].as_array().unwrap()[..files.len()], "{entry}");
     assert!(json_bytes(entry) > LIST_ENTRY_BYTES, "alone, it has the page");
     assert_eq!(entry["files_omitted"], json!(FILES_MOST - files.len()));
     assert_eq!((&entry["subjects"], &entry["note"], entry.get("subjects_omitted")), (&json!(["C2", "C1"]), &json!("ready"), None));
@@ -326,7 +326,7 @@ fn the_one_entry_a_cut_list_keeps_is_held_under_the_cap_too() {
         files: vec![long(FILE_CHARS); FILES_MOST],
         ..handoff("gho_worst", "prj_a", "feat/x", &commit, 2_000)
     };
-    let page = list_page(vec![worst.json(), worst.json()]);
+    let page = list_page(vec![worst.json(true), worst.json(true)]);
     assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
     let entry = &page["handoffs"][0];
     assert_eq!((&entry["handoff"], &entry["commit"], &entry["branch"]), (&json!("gho_worst"), &json!(commit), &json!(worst.branch)));
@@ -662,7 +662,7 @@ fn an_item_not_held_is_refused_saying_where_it_stands() {
 #[test]
 fn the_holder_of_an_item_is_named_only_to_a_thread_that_sees_it() {
     let mut w = world();
-    let (project, me) = (world_project(&w), w.me.clone());
+    let project = world_project(&w);
     let (hive, worker) = (w.hive.clone(), w.workhorse.clone());
     let hold = |w: &mut World, title: &str, by: &ThreadId| -> String {
         let item = file_for_agents(w, None, title, &[]);
@@ -704,6 +704,14 @@ fn the_holder_of_an_item_is_named_only_to_a_thread_that_sees_it() {
     named(&w, &hive, &ours, &worker);
 
     // The owner's assistant's own conversation, on his line.
+    let assistant = owners_assistant(&mut w);
+    let kept = hold(&mut w, "Held by the assistant", &assistant);
+    unnamed(&w, &hive, &kept);
+    unnamed(&w, &worker, &kept);
+}
+
+/// The owner's assistant's own conversation, on his iMessage line.
+fn owners_assistant(w: &mut World) -> ThreadId {
     let plugin = pill_proto::command::PluginInstall {
         id: "dev.pill.sendblue".into(),
         name: "iMessage".into(),
@@ -720,14 +728,322 @@ fn the_holder_of_an_item_is_named_only_to_a_thread_that_sees_it() {
         name: "imessage".into(),
         plugin: Some("dev.pill.sendblue".into()),
         assistant: true,
-        member_address: Some(pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+        member_address: Some(phone("+15550100")),
         ..Default::default()
     };
+    let me = w.me.clone();
     w.apply(me, pill_proto::Command::ChannelAdd(line));
-    let assistant = w.store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant thread");
-    let kept = hold(&mut w, "Held by the assistant", &assistant);
-    unnamed(&w, &hive, &kept);
-    unnamed(&w, &worker, &kept);
+    w.store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant thread")
+}
+
+fn phone(address: &str) -> pill_proto::ChannelAddress {
+    pill_proto::ChannelAddress { kind: "phone".into(), address: address.into() }
+}
+
+/// The assistant's conversation with a trusted contact, on the line
+/// [`owners_assistant`] made.
+fn contacts_conversation(w: &mut World) -> ThreadId {
+    let place = made(w, "place.add", json!({ "kind": "node", "name": "Guests", "where": "here", "at_once": 4, "when_full": { "then": "queue" } }));
+    w.apply(Actor::Hub, pill_proto::Command::HubChannelReceived(pill_proto::command::ChannelReceived::text("imessage", phone("+15550111"), "hi it's Maya", 2)));
+    let request = w.store.all::<pill_proto::AssistantRequest>().unwrap().into_iter().find(|asked| asked.from.address == "+15550111").expect("her request").id;
+    let approve = pill_proto::ContactApprove {
+        request,
+        access: pill_proto::AccessChoice::preset(pill_proto::Tier::Trusted),
+        runs_at: Some(pill_proto::RunsAt::Place(place.parse().unwrap())),
+        name: Some("Maya".into()),
+        contact: None,
+        confirm_preapproval: false,
+        preapproval: None,
+        messages: Vec::new(),
+        change_access: false,
+    };
+    let me = w.me.clone();
+    w.apply(me, pill_proto::Command::AssistantContactApprove(approve));
+    w.store.all::<pill_proto::Thread>().unwrap().into_iter().find(pill_proto::Thread::contact_conversation).expect("her conversation").id
+}
+
+/// [`LocalOrigin`], the calling thread seeing only `sees` (none said: its
+/// sight cannot be read), and each time it was asked, of which, kept.
+struct Eyes {
+    origin: LocalOrigin,
+    sees: Option<Vec<ThreadId>>,
+    asked: Mutex<Vec<BTreeSet<ThreadId>>>,
+}
+
+impl Eyes {
+    fn new(bare: &Path, sees: Option<&[&ThreadId]>) -> Eyes {
+        Eyes { origin: LocalOrigin(bare.to_path_buf()), sees: sees.map(|sees| sees.iter().map(|thread| (*thread).clone()).collect()), asked: Mutex::default() }
+    }
+
+    /// Whom it was asked of since last read, one set a read.
+    fn asked(&self) -> Vec<BTreeSet<ThreadId>> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+}
+
+impl Remotes for Eyes {
+    fn remote<'a>(&'a self, origin_url: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<Origin, String>> + Send + 'a>> {
+        self.origin.remote(origin_url)
+    }
+
+    fn repo_of<'a>(&'a self, repo: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
+        self.origin.repo_of(repo)
+    }
+
+    fn allows_local_origin(&self) -> bool {
+        true
+    }
+
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        self.asked.lock().unwrap().push(threads.clone());
+        let seen = self.sees.as_ref().ok_or_else(|| "the record is busy".to_owned()).map(|sees| threads.into_iter().filter(|thread| sees.contains(thread)).collect());
+        Box::pin(async move { seen })
+    }
+}
+
+/// `threads`, as one read asks of them.
+fn asked_of(threads: &[&ThreadId]) -> BTreeSet<ThreadId> {
+    threads.iter().map(|thread| (*thread).clone()).collect()
+}
+
+/// What an answer or a refusal may name, read from the record at once for
+/// every thread asked of: never one across a sealed wall, either way, the
+/// owner's assistant's conversation or a contact's, a removed thread or one
+/// never there; and nothing to a caller no longer there.
+#[test]
+fn the_threads_a_caller_sees_are_read_together_and_never_past_a_wall_an_assistants_hold_or_a_removal() {
+    let mut w = world();
+    let (project, hive, worker) = (world_project(&w), w.hive.clone(), w.workhorse.clone());
+    let client: ProjectId = made(&mut w, "project.create", json!({ "name": "Client A" })).parse().unwrap();
+    let client_hive = made(&mut w, "thread.create", json!({ "project": client, "title": "Hive" }));
+    let walled: ThreadId = made(&mut w, "thread.create", json!({ "project": project, "title": "From Client A", "parent": { "thread": client_hive, "as": "helper" } })).parse().unwrap();
+    let removed: ThreadId = made(&mut w, "thread.create", json!({ "project": project, "title": "Short-lived" })).parse().unwrap();
+    let assistant = owners_assistant(&mut w);
+    let contact = contacts_conversation(&mut w);
+    let never = thread_n(9);
+    let seen = |w: &World, caller: &ThreadId| threads_seen(&w.store, caller, asked_of(&[&hive, &worker, &walled, &removed, &assistant, &contact, &never])).unwrap();
+
+    assert_eq!(seen(&w, &worker), asked_of(&[&hive, &worker, &walled, &removed]), "all of its project's, open");
+    record_command(&mut w, "thread.remove", json!({ "thread": removed }));
+    assert_eq!(seen(&w, &worker), asked_of(&[&hive, &worker, &walled]), "but one removed");
+    let compartment = made(&mut w, "compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    record_command(&mut w, "project.set_compartment", json!({ "project": client, "compartment": compartment }));
+    assert_eq!(seen(&w, &worker), asked_of(&[&hive, &worker]), "nor one sealed from it");
+    assert_eq!(seen(&w, &hive), asked_of(&[&hive, &worker]), "the Hive's as a worker's");
+    let across = seen(&w, &walled);
+    assert!(across.contains(&walled) && !across.contains(&worker) && !across.contains(&hive), "nor from the other side: {across:?}");
+    for gone in [&removed, &never] {
+        assert!(seen(&w, gone).is_empty(), "a caller not there sees none");
+    }
+}
+
+/// `branch_list` names the thread that published each handoff only when the
+/// caller sees it, asked of all of them in one read; else null, the rest of
+/// the row as it was. Narrowed to a thread the caller does not see (or whose
+/// sight cannot be read), it is the answer for a thread that published
+/// nothing.
+#[tokio::test]
+async fn a_list_names_only_the_threads_its_caller_sees_and_is_empty_narrowed_to_one_it_does_not() {
+    let tmp = Tmp::new();
+    let store = Arc::new(Store::open(&tmp.0).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let (caller, seen, unseen, idle) = (thread_n(20), thread_n(21), thread_n(22), thread_n(23));
+    let rows = [("gho_own", caller.as_str()), ("gho_seen", seen.as_str()), ("gho_unseen", unseen.as_str()), ("gho_seen2", seen.as_str()), ("gho_odd", "not a thread")];
+    for (n, (id, by)) in rows.iter().enumerate() {
+        keep(&store, &tmp, &Handoff { source_thread: (*by).into(), ..handoff(id, project.as_str(), "feat/x", &format!("{n}").repeat(40), 1_000 - n as i64) });
+    }
+    let list = async |eyes: &Eyes, thread: Option<&str>| {
+        let filter = Filter { thread: thread.map(str::to_owned), limit: 20, ..Filter::default() };
+        list_with(store.clone(), &project, &caller, eyes, filter, 1_001).await.unwrap()
+    };
+    let by = |page: &Value| -> Vec<(String, Value)> { page["handoffs"].as_array().unwrap().iter().map(|row| (row["handoff"].as_str().unwrap().to_owned(), row["source_thread"].clone())).collect() };
+    let named = |names: [Value; 5]| -> Vec<(String, Value)> { rows.iter().map(|(id, _)| (*id).to_owned()).zip(names).collect() };
+
+    let eyes = Eyes::new(&tmp.0, Some(&[&seen, &idle]));
+    let page = list(&eyes, None).await;
+    assert_eq!(by(&page), named([json!(caller), json!(seen), json!(null), json!(seen), json!(null)]));
+    assert_eq!(eyes.asked(), [asked_of(&[&seen, &unseen])], "one read, each thread once, never of itself");
+    let mut whole = handoff("gho_unseen", project.as_str(), "feat/x", &"2".repeat(40), 998).json(true);
+    whole["source_thread"] = json!(null);
+    assert_eq!(page["handoffs"][2], whole, "the rest of its row stays");
+
+    let nothing = json!({ "handoffs": [] });
+    assert_eq!(list(&eyes, Some(unseen.as_str())).await, nothing, "one it does not see");
+    assert_eq!(list(&eyes, Some(idle.as_str())).await, nothing, "one it sees that published nothing: the same");
+    assert_eq!(list(&eyes, Some("not a thread")).await, nothing);
+    eyes.asked();
+    assert_eq!(by(&list(&eyes, Some(seen.as_str())).await), [("gho_seen".to_owned(), json!(seen)), ("gho_seen2".to_owned(), json!(seen))]);
+    assert_eq!(eyes.asked(), [asked_of(&[&seen])], "asked once, for its rows too");
+    assert_eq!(by(&list(&eyes, Some(caller.as_str())).await), [("gho_own".to_owned(), json!(caller))]);
+    assert!(eyes.asked().is_empty(), "its own: nothing to ask");
+
+    let blind = Eyes::new(&tmp.0, None);
+    assert_eq!(by(&list(&blind, None).await), named([json!(caller), json!(null), json!(null), json!(null), json!(null)]), "a sight that cannot be read names none but itself");
+    assert_eq!(list(&blind, Some(seen.as_str())).await, nothing);
+}
+
+/// `branch_fetch`, `branch_push` and a tag's push name the thread of the
+/// handoff and of each one it is stacked on (`stacked_on`) only when the
+/// caller sees it, else null: asked of them all in one read, which failing
+/// names none and undoes nothing.
+#[tokio::test]
+async fn a_fetch_a_push_and_a_tag_name_only_the_threads_their_caller_sees() {
+    let (caller, seen, unseen) = (thread_n(70), thread_n(71), thread_n(72));
+    for sight in ["mixed", "all", "none", "failed"] {
+        for way in ["fetch", "push", "tag"] {
+            let what = format!("{way}, {sight}");
+            let w = StackWorld::new();
+            let node = EngineNode { repos: [&caller, &seen, &unseen].into_iter().map(|t| (t.clone(), w.a.clone())).collect(), ..w.engine(&w.a) };
+            // Three handoffs, each on the last: one by each thread not the
+            // caller, and the top by the one that is unseen when any is.
+            let mut base = w.b0.clone();
+            for (n, by) in [&seen, &unseen, &unseen].into_iter().enumerate() {
+                let next = commit(&w.a, &format!("{n}.txt"), "x\n", &format!("C{n}"));
+                publish_with(&project_flow(&w.store, &w.project, &w.origin, &node, by, false, 1), &json!({ "base": base }), format!("gho_{n}")).await.unwrap();
+                base = next;
+            }
+            let sees: Option<&[&ThreadId]> = match sight {
+                "mixed" => Some(&[&seen]),
+                "all" => Some(&[&seen, &unseen]),
+                "none" => Some(&[]),
+                _ => None,
+            };
+            let eyes = Eyes::new(&w.bare, sees);
+            let name = |thread: &ThreadId| if sees.is_some_and(|sees| sees.contains(&thread)) { json!(thread) } else { json!(null) };
+            let flow = |hive| project_flow(&w.store, &w.project, &eyes, &node, &caller, hive, 2);
+            let stacked = |out: &Value| -> Vec<(Value, Value)> { out["stacked_on"].as_array().unwrap().iter().map(|h| (h["handoff"].clone(), h["source_thread"].clone())).collect() };
+            let below = vec![(json!("gho_0"), name(&seen)), (json!("gho_1"), name(&unseen))];
+            let sorted = |mut rows: Vec<(Value, Value)>| {
+                rows.sort_by_key(|(id, _)| id.to_string());
+                rows
+            };
+            let out = match way {
+                "fetch" => {
+                    let lower = fetch_with(&flow(false), &json!({ "handoff": "gho_0", "ref_name": "refs/pill/handoffs/lower" })).await.unwrap();
+                    assert_eq!(lower["source_thread"], name(&seen), "{what}: {lower}");
+                    assert_eq!(eyes.asked(), [asked_of(&[&seen])], "{what}");
+                    let out = fetch_with(&flow(false), &json!({ "handoff": "gho_2" })).await.unwrap();
+                    assert_eq!(out["source_thread"], name(&unseen), "{what}: {out}");
+                    assert_eq!(eyes.asked(), [asked_of(&[&unseen])], "{what}");
+                    out
+                }
+                "push" => {
+                    let out = push_with(&flow(false), &json!({ "handoff": "gho_2", "remote_branch": "wip/top" }), "ghp_1".into()).await.unwrap();
+                    assert_eq!((&out["source_thread"], sorted(stacked(&out))), (&name(&unseen), below), "{what}: {out}");
+                    assert_eq!(eyes.asked(), [asked_of(&[&seen, &unseen])], "{what}: one read for them all");
+                    assert_eq!(on_origin(&w.bare, "wip/top"), Some(base.clone()), "{what}");
+                    out
+                }
+                _ => {
+                    let out = tag_with(&flow(true), &json!({ "action": "push", "tag": "snap", "handoff_id": "gho_2" })).await.unwrap();
+                    assert_eq!(sorted(stacked(&out)), below, "{what}: {out}");
+                    assert_eq!(eyes.asked(), [asked_of(&[&seen, &unseen])], "{what}: one read for them all");
+                    assert_eq!(tag_on(&w.bare, "snap"), Some(base.clone()), "{what}");
+                    out
+                }
+            };
+            for (thread, seen) in [(&seen, name(&seen)), (&unseen, name(&unseen))] {
+                assert!(!seen.is_null() || !out.to_string().contains(thread.as_str()), "{what}: {out}");
+            }
+        }
+    }
+}
+
+/// A push, a replace or a deletion of a branch another thread of its line
+/// pushed asks nothing of the record on who that was, one branch or a
+/// batch, and goes through though it could not be read. Only a push that
+/// must be built on another's is asked of once, before it is judged.
+#[tokio::test]
+async fn a_push_or_deletion_that_passes_never_waits_on_its_pushers_sight() {
+    let tmp = Tmp::new();
+    let (bare, _dev, a, _b0) = lease_world(&tmp);
+    commit(&a, "x.txt", "x\n", "C1");
+    let (starter, child, follow) = (thread_n(81), thread_n(82), thread_n(83));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos: [&starter, &child, &follow].into_iter().map(|t| (t.clone(), a.clone())).collect(), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let blind = Eyes::new(&bare, None);
+    let item = item_id(1).to_string();
+    let by_starter = |now| Flow { claimed_items: vec![item.clone()], ..project_flow(&store, &project, &blind, &node, &starter, false, now) };
+    let by_child = |now| Flow { parent: Some(starter.clone()), ..project_flow(&store, &project, &blind, &node, &child, false, now) };
+    let push = |id: &str, branch: &str| json!({ "handoff": id, "remote_branch": branch });
+    publish_with(&by_starter(1), &json!({}), "gho_1".into()).await.unwrap();
+    for branch in ["wip/a", "wip/b", "wip/c", "feat/d", "wip/e", "wip/f"] {
+        push_with(&by_starter(2), &push("gho_1", branch), format!("ghp_{}", branch.replace('/', "_"))).await.unwrap();
+    }
+    let c1 = sh(&a, &["rev-parse", "HEAD"]);
+    let c2 = commit(&a, "y.txt", "y\n", "C2");
+    publish_with(&by_child(3), &json!({}), "gho_2".into()).await.unwrap();
+    assert!(blind.asked().is_empty(), "its own pushes ask nothing");
+
+    push_with(&by_child(4), &push("gho_2", "wip/a"), "ghp_a2".into()).await.unwrap();
+    let replaced = push_with(&by_child(4), &json!({ "handoff": "gho_2", "remote_branch": "wip/b", "force_with_lease": c1 }), "ghp_b2".into()).await.unwrap();
+    assert_eq!((replaced["forced"].as_bool(), on_origin(&bare, "wip/a"), on_origin(&bare, "wip/b")), (Some(true), Some(c2.clone()), Some(c2.clone())));
+    let gone = delete_with(&by_child(5), &json!({ "remote_branch": "wip/c" }), "ghd_c".into()).await.unwrap();
+    assert_eq!(gone["deleted"], json!(true));
+    // The lease named, and so read against the last push of each.
+    let gone = delete_with(&by_child(5), &json!({ "remote_branches": ["feat/d", "wip/e"], "expected_shas": { "wip/e": c1 } }), "ghd_b".into()).await.unwrap();
+    assert_eq!(gone["deleted"].as_array().map(Vec::len), Some(2), "{gone}");
+    assert!(blind.asked().is_empty(), "nothing was asked of who pushed them");
+
+    let by_follow = |now| Flow { claimed_items: vec![item_id(2).to_string()], lineage: Lineage { closed_kin: vec![item.clone()], ..Lineage::default() }, ..project_flow(&store, &project, &blind, &node, &follow, false, now) };
+    publish_with(&by_follow(6), &json!({}), "gho_3".into()).await.unwrap();
+    push_with(&by_follow(7), &push("gho_3", "wip/f"), "ghp_f2".into()).await.unwrap();
+    assert_eq!(on_origin(&bare, "wip/f"), Some(c2));
+    assert_eq!(blind.asked(), [asked_of(&[&starter])], "once, before it is judged in the cache");
+}
+
+/// The refusals of a push that moves another thread's branch on only built
+/// on it ([`Continuation::IfBuiltOn`]), and of a replace or a deletion not
+/// leased at it, name that thread only when the caller sees it: not when
+/// it does not, nor when that cannot be read. So for a batch, refused at
+/// one branch of several, which asks of that one's pusher alone.
+#[tokio::test]
+async fn a_follow_ups_and_a_batchs_refusals_name_the_pusher_only_when_seen() {
+    let tmp = Tmp::new();
+    let (bare, _dev, a, b0) = lease_world(&tmp);
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    let b = tmp.0.join("work").join("b");
+    sh(&tmp.0, &["clone", "-q", "--depth=1", &file_url(&bare), b.to_str().unwrap()]);
+    sh(&b, &["checkout", "-q", "-b", "feat/x"]);
+    commit(&b, "z.txt", "z\n", "D1");
+    let (step1, follow, stranger) = (thread_n(84), thread_n(85), thread_n(86));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos: HashMap::from([(step1.clone(), a.clone()), (follow.clone(), b.clone()), (stranger.clone(), a.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let eyes = [Eyes::new(&bare, Some(&[&step1])), Eyes::new(&bare, Some(&[])), Eyes::new(&bare, None)];
+    let item = item_id(1).to_string();
+    let by_step1 = |now| Flow { claimed_items: vec![item.clone()], ..project_flow(&store, &project, &eyes[0], &node, &step1, false, now) };
+    publish_with(&by_step1(1), &json!({}), "gho_1".into()).await.unwrap();
+    publish_with(&project_flow(&store, &project, &eyes[0], &node, &follow, false, 1), &json!({}), "gho_2".into()).await.unwrap();
+    push_with(&by_step1(2), &json!({ "handoff": "gho_1", "remote_branch": "wip/x" }), "ghp_1".into()).await.unwrap();
+    push_with(&project_flow(&store, &project, &eyes[0], &node, &follow, false, 2), &json!({ "handoff": "gho_2", "remote_branch": "wip/own" }), "ghp_2".into()).await.unwrap();
+    push_with(&project_flow(&store, &project, &eyes[0], &node, &stranger, false, 2), &json!({ "handoff": "gho_1", "remote_branch": "wip/other" }), "ghp_3".into()).await.unwrap();
+    assert_eq!(eyes[0].asked().len(), 1, "the stranger's answer, on Step 1's handoff");
+
+    let kin = Lineage { closed_kin: vec![item.clone()], ..Lineage::default() };
+    for (what, delete, args, says) in [
+        ("push", false, json!({ "handoff": "gho_2", "remote_branch": "wip/x" }), format!("(not built on {})", &c1[..12])),
+        ("replace", false, json!({ "handoff": "gho_2", "remote_branch": "wip/x", "force_with_lease": b0 }), "only leased at its last push".to_owned()),
+        ("delete", true, json!({ "remote_branch": "wip/x" }), "only leased at its last push".to_owned()),
+        ("batch", true, json!({ "remote_branches": ["wip/own", "wip/x", "wip/other"] }), "only leased at its last push".to_owned()),
+    ] {
+        let mut said = Vec::new();
+        for eyes in &eyes {
+            let flow = Flow { claimed_items: vec![item_id(2).to_string()], lineage: kin.clone(), ..project_flow(&store, &project, eyes, &node, &follow, false, 3) };
+            let done = if delete { delete_with(&flow, &args, "ghd_n".into()).await } else { push_with(&flow, &args, "ghp_n".into()).await };
+            said.push(done.unwrap_err());
+            assert_eq!(eyes.asked(), [asked_of(&[&step1])], "{what}: once, of the pusher it is refused for");
+        }
+        assert!(said[0].contains(&format!("was pushed by thread {step1}, another line of work")) && said[0].contains(&says), "{what}: {}", said[0]);
+        assert_eq!(said[1], said[0].replace(&format!("thread {step1}"), "another thread"), "{what}, unseen");
+        assert_eq!(said[2], said[1], "{what}, its sight unread");
+    }
+    assert!(["wip/x", "wip/own", "wip/other"].into_iter().all(|branch| on_origin(&bare, branch).is_some()), "nothing was deleted");
 }
 
 /// The thread that pushed a branch last is named in a refusal only to a
@@ -737,19 +1053,6 @@ fn the_holder_of_an_item_is_named_only_to_a_thread_that_sees_it() {
 /// stays.
 #[tokio::test]
 async fn who_pushed_a_branch_last_is_named_only_to_a_caller_that_sees_it() {
-    /// [`LocalOrigin`], told of no thread, as the trait has it unless said.
-    struct Unsighted(LocalOrigin);
-    impl Remotes for Unsighted {
-        fn remote<'a>(&'a self, origin_url: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<Origin, String>> + Send + 'a>> {
-            self.0.remote(origin_url)
-        }
-        fn repo_of<'a>(&'a self, repo: Option<&'a str>) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
-            self.0.repo_of(repo)
-        }
-        fn allows_local_origin(&self) -> bool {
-            true
-        }
-    }
     let tmp = Tmp::new();
     let (bare, _dev, a, _b0, e1) = origin_world(&tmp);
     let c1 = commit(&a, "x.txt", "x\n", "C1");
@@ -759,7 +1062,7 @@ async fn who_pushed_a_branch_last_is_named_only_to_a_caller_that_sees_it() {
     std::fs::create_dir_all(&scratch).unwrap();
     let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
-    let (origin, unsighted) = (LocalOrigin(bare.clone()), Unsighted(LocalOrigin(bare.clone())));
+    let (origin, unsighted, unread) = (LocalOrigin(bare.clone()), Eyes::new(&bare, Some(&[])), Eyes::new(&bare, None));
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
     let flow = |thread: &ThreadId, hive: bool, now: i64| flow_of(&store, &project, &origin, &node, thread, hive, now);
     let published = publish_with(&flow(&other, false, 1), &json!({}), "gho_1".into()).await.unwrap();
@@ -779,7 +1082,7 @@ async fn who_pushed_a_branch_last_is_named_only_to_a_caller_that_sees_it() {
                 ("batch", true, json!({ "remote_branches": [branch] })),
             ] {
                 let mut said = Vec::new();
-                for remotes in [&origin as &dyn Remotes, &unsighted] {
+                for remotes in [&origin as &dyn Remotes, &unsighted, &unread] {
                     let flow = Flow { capped, remotes, ..flow(&worker, false, 3) };
                     let why = if delete { delete_with(&flow, &args, "ghd_n".into()).await } else { push_with(&flow, &args, "ghp_n".into()).await };
                     said.push(why.unwrap_err());
@@ -787,6 +1090,7 @@ async fn who_pushed_a_branch_last_is_named_only_to_a_caller_that_sees_it() {
                 assert!(said[0].contains(&format!("pushed by thread {pusher}")), "{what} {branch}: {}", said[0]);
                 assert!(!said[1].contains("thr_"), "{what} {branch}: {}", said[1]);
                 assert_eq!(said[1], said[0].replace(&format!("thread {pusher}"), "another thread"), "{what} {branch}");
+                assert_eq!(said[2], said[1], "{what} {branch}: a sight that cannot be read names none");
             }
         }
         // Its own push is its own to see, whoever says so.
@@ -1772,9 +2076,9 @@ impl Remotes for LocalOrigin {
         true
     }
 
-    /// Every thread is seen: what a refusal then names is what is tested.
-    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        Box::pin(async { Ok(true) })
+    /// Every thread is seen: what an answer or refusal then names is tested.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(threads) })
     }
 }
 
@@ -1796,9 +2100,9 @@ impl Remotes for StrictOrigin {
         true
     }
 
-    /// Every thread is seen: what a refusal then names is what is tested.
-    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        Box::pin(async { Ok(true) })
+    /// Every thread is seen: what an answer or refusal then names is tested.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(threads) })
     }
 }
 
@@ -2221,9 +2525,9 @@ impl Remotes for NotedOrigin {
         Box::pin(async move { Ok(Origin { remote, push: PushOptions::default(), token_note, cli_offline: false }) })
     }
 
-    /// Every thread is seen: what a refusal then names is what is tested.
-    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        Box::pin(async { Ok(true) })
+    /// Every thread is seen: what an answer or refusal then names is tested.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(threads) })
     }
 }
 
@@ -2452,9 +2756,9 @@ impl Remotes for NoOrigin {
         Box::pin(async move { Err("this test's origin cannot be reached".to_owned()) })
     }
 
-    /// Every thread is seen: what a refusal then names is what is tested.
-    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        Box::pin(async { Ok(true) })
+    /// Every thread is seen: what an answer or refusal then names is tested.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(threads) })
     }
 }
 
@@ -5359,9 +5663,9 @@ impl Remotes for WarmOrigin {
         Box::pin(async move { picked })
     }
 
-    /// Every thread is seen: what a refusal then names is what is tested.
-    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        Box::pin(async { Ok(true) })
+    /// Every thread is seen: what an answer or refusal then names is tested.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(threads) })
     }
 }
 
@@ -6073,9 +6377,9 @@ impl Remotes for ProjectOrigin {
         Box::pin(async move { Ok(repos) })
     }
 
-    /// Every thread is seen: what a refusal then names is what is tested.
-    fn sees_pusher<'a>(&'a self, _pusher: &'a str) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
-        Box::pin(async { Ok(true) })
+    /// Every thread is seen: what an answer or refusal then names is tested.
+    fn threads_seen<'a>(&'a self, threads: BTreeSet<ThreadId>) -> Pin<Box<dyn Future<Output = Result<BTreeSet<ThreadId>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(threads) })
     }
 }
 

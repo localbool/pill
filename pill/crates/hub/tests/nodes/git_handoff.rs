@@ -1237,6 +1237,88 @@ async fn a_refusal_names_the_thread_holding_an_item_or_a_branch_only_while_the_c
     }
 }
 
+/// Through a real hub: `branch_list` and `branch_fetch` name the thread that
+/// published a handoff only while the caller sees it, else null, and a list
+/// narrowed to one it does not see is empty. Here a thread started from
+/// another project's, sealed midway (from either side), one removed since,
+/// and the owner's assistant's own conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoffs_thread_is_named_only_while_the_caller_sees_it() {
+    let scratch = Scratch::new("git-handoff-source");
+    let bare = scratch.dir.join("origin.git");
+    init_bare(&bare);
+    let dev = scratch.dir.join("dev");
+    let url = format!("file://{}", bare.display());
+    sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    commit(&dev, "README.md", "hi\n", "B0");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+
+    let (hub, mut client, stand, project) = launch(&scratch).await;
+    client.done("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }));
+    let assistant = client.get("row", json!({ "kind": "workspace", "id": "workspace" }))["row"]["assistant_thread"].as_str().expect("the owner's assistant thread").to_owned();
+    let worker = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Worker", "harness": "claude-code" })));
+    let leaver = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Short-lived", "harness": "claude-code" })));
+    let vault = client.created("project.create", json!({ "name": "Client A" }));
+    let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client A's Hive", "harness": "claude-code" }));
+    let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client A", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+    let node_dir = scratch.dir.join("node");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    let mut repos = HashMap::new();
+    for (thread, name) in [(&worker, "worker"), (&leaver, "leaver"), (&walled, "walled")] {
+        let at = scratch.dir.join(name);
+        sh(&scratch.dir, &["clone", "-q", "--depth=1", &url, at.to_str().unwrap()]);
+        sh(&at, &["checkout", "-q", "-b", &format!("feat/{name}")]);
+        commit(&at, &format!("{name}.txt"), "x\n", name);
+        repos.insert(thread.clone(), at);
+    }
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
+    let mut made = HashMap::new();
+    for thread in [&worker, &leaver, &walled] {
+        node.turn(&mut client, thread).await;
+        let published = ok(&node.call(thread, "branch_publish", json!({})).await);
+        assert_eq!(published["source_thread"].as_str(), Some(thread.as_str()), "its own, always");
+        made.insert(thread.to_string(), published["handoff"].as_str().unwrap().to_owned());
+    }
+    // One the owner's assistant published, as the store keeps it.
+    let store = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
+    let own = pill_hub::git_handoff::resolve(&store, &project, Some(&made[worker.as_str()]), None, None, now_ms()).unwrap();
+    let bundle = scratch.dir.join("assistant.bundle");
+    std::fs::copy(store.bundle_path(&project, &own.id), &bundle).unwrap();
+    let kept = pill_hub::git_handoff::Handoff { id: "gho_01JD00000000000000000000AS".into(), source_thread: assistant.clone(), ..own };
+    store.insert(&kept, &bundle).unwrap();
+    made.insert(assistant.clone(), kept.id);
+
+    // Whom `caller`'s list says published each, by handoff.
+    async fn listed(node: &mut Node, caller: &ThreadId, args: Value) -> HashMap<String, Value> {
+        let page = ok(&node.call(caller, "branch_list", args).await);
+        page["handoffs"].as_array().unwrap().iter().map(|row| (row["handoff"].as_str().unwrap().to_owned(), row["source_thread"].clone())).collect()
+    }
+    let expected = |seen: &[&ThreadId]| -> HashMap<String, Value> { made.iter().map(|(by, id)| (id.clone(), if seen.iter().any(|seen| seen.as_str() == by) { json!(by) } else { Value::Null })).collect() };
+
+    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&[&worker, &leaver, &walled]), "all but the assistant's");
+    for by in [&leaver, &walled] {
+        assert_eq!(listed(&mut node, &worker, json!({ "thread": by })).await, HashMap::from([(made[by.as_str()].clone(), json!(by))]));
+        let fetched = ok(&node.call(&worker, "branch_fetch", json!({ "handoff": made[by.as_str()] })).await);
+        assert_eq!(fetched["source_thread"], json!(by));
+    }
+
+    client.done("thread.remove", json!({ "thread": leaver }));
+    let compartment = client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    assert_eq!(listed(&mut node, &worker, json!({})).await, expected(&[&worker]), "nor one removed, or sealed from it");
+    assert_eq!(listed(&mut node, &walled, json!({})).await, expected(&[&walled]), "nor from the other side");
+    for by in [leaver.as_str(), walled.as_str(), assistant.as_str(), "thr_01JD0000000000000000000009"] {
+        assert!(listed(&mut node, &worker, json!({ "thread": by })).await.is_empty(), "narrowed to {by}");
+        if let Some(handoff) = made.get(by) {
+            let fetched = node.call(&worker, "branch_fetch", json!({ "handoff": handoff })).await;
+            assert!(!fetched.content.contains(by), "{}", fetched.content);
+            assert_eq!(ok(&fetched)["source_thread"], Value::Null);
+        }
+    }
+    assert_eq!(listed(&mut node, &worker, json!({ "thread": worker })).await.len(), 1, "its own");
+}
+
 /// The production case (reporting#343): the Hive keeps Step 1's item open
 /// for its merge, no one's, waiting on the fix round's. The fix round ties
 /// its own item to the pull request and pushes at once. Each refusal on the
