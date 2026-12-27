@@ -16,8 +16,9 @@
 // Outline is opened from More and lies over the pane's end; on a phone it is a sheet from the foot, pulled down to close
 // as every sheet is. A finger gets 44px throughout.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
+import { onPark, useParked } from "./parked";
 import type { JSX } from "@solidjs/web";
 import { SheetGrab } from "../kit/Sheet";
 import { hapticTick } from "../platform/haptics";
@@ -191,18 +192,20 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   };
   // The capsule gone from under the hand (a Tile come, a narrower pane, an iPad turned): its release and its leave are
   // never heard, so the drag and the hover end here; and a peek goes with it, never left as a cover over the pane.
+  const gone = () => {
+    drag = null;
+    dropped = false;
+    setScrubbed(null);
+    setToward(0);
+    clearPeek();
+    if (untrack(() => props.open() && !props.pinned())) props.setOpen(false);
+  };
   createEffect(
     () => props.rail(),
-    (drawn) => {
-      if (drawn) return;
-      drag = null;
-      dropped = false;
-      setScrubbed(null);
-      setToward(0);
-      clearPeek();
-      if (props.open() && !props.pinned()) props.setOpen(false);
-    },
+    (drawn) => void (drawn || gone()),
   );
+  // Its thread out of sight, the same: a peek still to open never opens over the next one.
+  onPark(useParked(), gone);
 
   // ── The Outline's rows: the reader's place, and what is kept in sight ──
   /** Where the mark stands in the list: at the reader's row, at the one under the hand while it drags. It glides. */

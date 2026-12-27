@@ -1302,8 +1302,10 @@ describe("the wiring, read from its source", () => {
 
   test("P2-1: the capsule gone mid-drag ends the drag, the hover and a peek; at the thread's end the last landmark is the reader's", () => {
     const src = code(scrub);
-    const off = src.slice(src.indexOf("(drawn) => {"), src.indexOf("const [here, setHere]"));
-    assert.match(off, /if \(drawn\) return;\s*drag = null;\s*dropped = false;\s*setScrubbed\(null\);\s*setToward\(0\);\s*clearPeek\(\);\s*if \(props\.open\(\) && !props\.pinned\(\)\) props\.setOpen\(false\);/);
+    const off = src.slice(src.indexOf("const gone = () => {"), src.indexOf("const [here, setHere]"));
+    assert.match(off, /drag = null;\s*dropped = false;\s*setScrubbed\(null\);\s*setToward\(0\);\s*clearPeek\(\);\s*if \(untrack\(\(\) => props\.open\(\) && !props\.pinned\(\)\)\) props\.setOpen\(false\);/);
+    assert.match(off, /\(\) => props\.rail\(\),\s*\(drawn\) => void \(drawn \|\| gone\(\)\),/, "the capsule gone");
+    assert.match(off, /onPark\(useParked\(\), gone\);/, "and its thread out of sight");
     const active = thread.slice(thread.indexOf("const readActive = "), thread.indexOf("const scheduleActive = "));
     assert.match(active, /const atEnd = !untrack\(detached\) && scroller\.scrollHeight - scroller\.clientHeight - scroller\.scrollTop < 8;/);
     assert.ok(active.indexOf("markHold = null;") < active.indexOf("const atEnd = "), "a landmark jumped to is held to first");

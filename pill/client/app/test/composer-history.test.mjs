@@ -880,11 +880,10 @@ test("the app: a long thread opened at its tail, none of the member's messages o
     step("sent while the thread is open, then pushed out of the window by a long turn: Up still brings it back first");
     await sendWords(app, "fresh one");
     const asked = await app.run(`${pastReads}.length`);
-    // Past the live view's hold: `Thread.tsx` watches with a limit of 200, 400 once a page above has been read (as the
-    // tail's own first page can be), and `window()` in `client/sync/src/engine.ts` holds up to `limit + LIVE_HOLD` (200)
-    // pieces before cutting back by 100, so "fresh one" only leaves the view once a cut keeps 500 pieces after it; 700 is
-    // past that wherever the view stood when it was sent.
-    const PUSHED = 700;
+    // Past the live view's hold: `Thread.tsx` watches with a limit of 200, and `window()` in `client/sync/src/engine.ts`
+    // holds up to `limit + LIVE_HOLD` (200 + 200 = 400) pieces before cutting back to 300, so "fresh one" only leaves the
+    // view once a cut keeps 300 pieces after it; 450 is past that wherever the view stood when it was sent.
+    const PUSHED = 450;
     const last = `v${PUSHED - 1}`;
     const more = Array.from({ length: PUSHED }, (_, i) => ({ kind: "text", text: `v${i}` }));
     const pushed = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread: home.id, entries: more }) }).then((r) => r.json());
@@ -897,7 +896,14 @@ test("the app: a long thread opened at its tail, none of the member's messages o
       await pause(250);
     }
     await app.until(`${win}.pieces.some((p) => p.entry?.kind === 'text' && p.entry?.text === ${J(last)})`, 20_000);
-    const gone = await app.run(`(() => { const w = ${win}; return { after: w.after, fresh: w.pieces.some((p) => p.entry?.kind === 'message' && p.entry?.text === 'fresh one') }; })()`);
+    // Held at the top as its reply came in below, it is being read, and no cut takes what is read (`reading`): the reader
+    // goes back to the end, by the button that says so. A scroll a script makes is no reader's (`thread/follow.ts`).
+    const NOW = `(() => { const w = ${win}; return { after: w.after, fresh: w.pieces.some((p) => p.entry?.kind === 'message' && p.entry?.text === 'fresh one') }; })()`;
+    for (let i = 0; i < 40 && (await app.run(NOW)).fresh; i++) {
+      await app.run(`(document.querySelector('.th .desk-dn')?.click(), true)`);
+      await pause(250);
+    }
+    const gone = await app.run(NOW);
     assert.equal(gone.fresh, false, `pushed out of the window: ${J(gone)}`);
     await app.until(`${pastReads}.length > ${asked}`, 15_000).catch(() => {
       throw new Error(`the hub's first page was never asked for again as the window moved on: ${J(gone)}`);

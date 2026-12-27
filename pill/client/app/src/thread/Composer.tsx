@@ -139,7 +139,7 @@ import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } fr
 import { looksSecret } from "../asks/secretGuard";
 import { openAsk } from "../asks/openAsk";
 import { Kbd } from "../kit/Button";
-import { TOAST_HOST, toast } from "../kit/Toast";
+import { TOAST_HOST, dismissToast, toast } from "../kit/Toast";
 import { IDLE, browsing, draftAfterMove, historyBlocked, historyKey, historyMoved, mayEnter, movesCaret, prependOlder } from "./composerHistory";
 import type { HistoryState, Step } from "./composerHistory";
 import { onSlashRegistryChange, scoreSlash, slashCommands } from "./slash/registry";
@@ -1852,8 +1852,15 @@ export function Composer(props: {
     const at = pasteOpen();
     closePaste();
     if (!at || unsaved === null) return;
-    toast({ text: "Edits discarded", subtitle: pasteMetrics(unsaved), actions: [{ label: "Undo", run: () => openPaste(at.id, at.tokenId, unsaved) }], undoShortcut: true });
+    // Let go of by leaving the thread: said, with no Undo, which would open this thread's paste over the next one.
+    if (untrack(parked)) return void toast({ text: "Edits discarded", subtitle: pasteMetrics(unsaved) });
+    discarded = toast({ text: "Edits discarded", subtitle: pasteMetrics(unsaved), actions: [{ label: "Undo", run: () => openPaste(at.id, at.tokenId, unsaved) }], undoShortcut: true });
   };
+  let discarded: string | undefined;
+  onPark(parked, () => {
+    if (discarded !== undefined) dismissToast(discarded);
+    discarded = undefined;
+  });
   /** The words, where they take the focus back as the paste's editor closes; null where that would raise the keyboard. */
   const pasteBack = () => ((!touchOnly() || pasteByKey) && field?.element()) || null;
   const closePaste = () => {

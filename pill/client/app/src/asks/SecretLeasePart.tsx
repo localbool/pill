@@ -41,7 +41,7 @@ import type { LeaseStatus, Verifier, VaultState } from "./secretLease";
 import type { Fact } from "./preflightApproval";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
 import type { BeforeSend, EnsureActive } from "./AskCard";
-import { useParked } from "../thread/parked";
+import { onPark, useParked } from "../thread/parked";
 import "../design/ni-p3-asks.css";
 
 export { isSecretLeasePart } from "./secretLease";
@@ -186,6 +186,8 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     if (credEl) credEl.value = "";
   };
   onCleanup(forget);
+  // Its thread kept out of sight, the card is kept with it: what is typed never is, nor its Show.
+  onPark(parked, forget);
 
   const [busy, setBusy] = createSignal<"" | "unlock" | "lock" | "yes" | "no" | "revoke">("");
   const [why, setWhy] = createSignal("");
@@ -285,8 +287,8 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   const offered = () => hasFeature("vault_lease");
   /** A hub has answered, and does not offer it: said in the unlock's place, never before its welcome. */
   const withheld = () => !!status()?.features && !offered();
-  /** The credential's field is drawn: answerable here, by the owner, while the vault is still to be unlocked. */
-  const asking = () => props.live && unlockable() && !tooLate() && owner() && verifier().via !== "none" && offered();
+  /** The credential's field is drawn: on screen, answerable here, by the owner, while the vault is still to be unlocked. */
+  const asking = () => !parked() && props.live && unlockable() && !tooLate() && owner() && verifier().via !== "none" && offered();
   // The field gone, whatever took it (the ask answered elsewhere, the hub's word taken back): what was typed goes too.
   createEffect(asking, (on) => {
     if (!on) forget();

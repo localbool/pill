@@ -7,9 +7,11 @@
 // this thread already read; read again only when the thread's turn ends (an agent's change lands in its turn; a card
 // row never syncs, it carries its link's token). A mini-app's press goes to this thread (`drawnIn`).
 
-import { Match, Switch, createEffect, createSignal } from "solid-js";
+import { Match, Switch, createEffect, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRow } from "../sync";
+import { afterPaint } from "../kit/afterPaint";
+import { onUnpark, useParked } from "../thread/parked";
 import { InAppCard } from "./InAppCard";
 import { FILES_RELEASED, readCardIn, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
@@ -96,6 +98,24 @@ export function ThreadCard(props: { id: string; thread: string; messageable?: bo
       };
     },
   );
+  /** Read anew, whatever this thread read already; the stop it returns hears no answer after it. */
+  const again = (): (() => void) => {
+    let left = false;
+    readCardIn(props.id, props.thread, { fresh: true, project: project() ?? "" }).then(
+      (g) => !left && take(g),
+      (e: unknown) => !left && fail(e),
+    );
+    return () => {
+      left = true;
+    };
+  };
+  // Its thread come back to from where it was kept: as when it is opened anew, a card revoked or changed elsewhere
+  // meanwhile says so. Once the thread is on screen: until then it stands as it was left.
+  onUnpark(useParked(), () => {
+    let stop: (() => void) | undefined;
+    const wait = afterPaint(() => (stop = untrack(again)));
+    return () => (wait(), stop?.());
+  });
   // Read again when the thread's turn ends (running, then not): never as the row first arrives, nor on an idle bump.
   let was: string | null = null;
   createEffect(
@@ -106,15 +126,7 @@ export function ThreadCard(props: { id: string; thread: string; messageable?: bo
     (phase) => {
       const ended = was === "running" && phase === "settled";
       if (phase) was = phase;
-      if (!ended) return;
-      let left = false;
-      readCardIn(props.id, props.thread, { fresh: true, project: project() ?? "" }).then(
-        (g) => !left && take(g),
-        (e: unknown) => !left && fail(e),
-      );
-      return () => {
-        left = true;
-      };
+      if (ended) return again();
     },
   );
   return (

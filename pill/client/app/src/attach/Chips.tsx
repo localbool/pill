@@ -15,6 +15,7 @@ import { Ic, str } from "../ui";
 import { hubCheckIn } from "../thread/messageable";
 import { NoteEditCard, flushNoteEdits, persistNoteEdits } from "../thread/NoteEditCard";
 import { onPark, useParked } from "../thread/parked";
+import { onAddressChange } from "../kit/frame";
 import { addRef, changeNote, dropNote, dropRef, notesFor, refsFor } from "./batch";
 import { notePlace, refIcon } from "./format";
 import type { PendingNote, PendingRef } from "./format";
@@ -269,6 +270,11 @@ export function RefPicker(props: {
     return [list, projects, goals, tasks];
   });
   const close = () => (props.onOpenChange(false), setQuery(""));
+  // Its thread out of sight, or another screen under it: closed. Left open it would stand over the next thread, and the
+  // library would keep that one inert under it.
+  const isOpen = createMemo(() => !!props.open);
+  onPark(useParked(), () => untrack(isOpen) && close());
+  onAddressChange(() => untrack(isOpen) && close());
   const pick = (value: string) => {
     const found = hits()
       .flat()

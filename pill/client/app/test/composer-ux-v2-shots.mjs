@@ -195,7 +195,7 @@ for (const f of FRAMES) {
     await state("rest", async () => {
       await go(project, { kind: "thread", id: talked });
       await app.run(`(document.activeElement?.blur?.(), true)`);
-      if (f.phone) await app.until(`!!document.querySelector('form.comp.comp-rest')`, 5_000);
+      if (f.phone) await app.until(`!!document.querySelector('form.comp.comp-rest:not([data-parked] *)')`, 5_000);
       await shot("rest");
     });
     await state("active", async () => {

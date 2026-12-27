@@ -2088,3 +2088,31 @@ test("a filter that keeps the reader's row in a short list: nothing to scroll to
     await app.close();
   }
 });
+
+test("a file's card far from the screen keeps its waiting bars still, and opens once it comes near", SHORT, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.listen();
+    const w = await seeded(app);
+    // A card's crop is said to be near only once `__near()` is called, so it is caught waiting however fast the page is.
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const IO = window.IntersectionObserver, held = [];
+      let near = false;
+      window.__near = () => { near = true; for (const f of held.splice(0)) f(); return true; };
+      window.IntersectionObserver = class extends IO {
+        observe(el) { if (near || !el.matches?.('.dlc-crop')) super.observe(el); else held.push(() => super.observe(el)); }
+      };
+    })()` });
+    await reload(app);
+    await openThread(app, w.project, w.thread);
+    const CROP = ".th:not([data-parked]) .msgs .dlc-crop";
+    await app.until(`!!document.querySelector('${CROP} .dlv-skel')`, 10_000);
+    await sleep(500);
+    const moving = () => app.run(`document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.target?.closest?.('.dlc-crop')).length`);
+    assert.equal(await moving(), 0, "none of them pulses out of sight");
+    await app.run(`(document.querySelector('${CROP}').scrollIntoView({ block: 'center' }), __near())`);
+    await app.until(`!!document.querySelector('${CROP}') && !document.querySelector('${CROP} .dlv-skel')`, 10_000);
+  } finally {
+    await app.close();
+  }
+});

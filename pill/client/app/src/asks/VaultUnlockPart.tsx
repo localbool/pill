@@ -25,6 +25,7 @@ import { NO_LINE, lineUp, vaultLabel } from "../settings/vaultParts";
 import { AskItem } from "../settings/vaultItem";
 import { unlockForAsk, vaultLockOn } from "../settings/vaultLock";
 import type { BeforeSend, EnsureActive } from "./AskCard";
+import { onPark, useParked } from "../thread/parked";
 import { expectRev } from "./expect";
 import { release } from "./held";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
@@ -54,6 +55,8 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
     gone = true;
     proof?.wipe();
   });
+  // Its thread kept out of sight, the card is kept with it: what is typed never is. Emptied, the field covers itself again.
+  onPark(useParked(), () => proof?.wipe());
   const [busy, setBusy] = createSignal<"" | "yes" | "no">("");
   const [filled, setFilled] = createSignal(false);
   const [why, setWhy] = createSignal("");

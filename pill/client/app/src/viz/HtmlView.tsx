@@ -35,7 +35,7 @@ import type { Sink } from "../review/Review";
 import type { Anchor } from "../attach/format";
 import { validThread } from "../dictation/context";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
-import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
+import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
 import { forwardWheel, frameWheels, normalizeDelta } from "../shell/scrollPassThrough";
 import { announce } from "../shell/Announcer";
 import { KEEP_LIVE, inertAround } from "../asks/PinFrame";
@@ -252,6 +252,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   const ok = () => typeof read() !== "string";
   const spec = () => read() as ViewSpec;
   const [height, setHeight] = createSignal(ok() ? spec().height : 320);
+  const parked = useParked();
+  const tall = heldHeight(height, setHeight);
   const [held, setHeld] = createSignal<Held[]>([]);
   const [sending, setSending] = createSignal(false);
   const [why, setWhy] = createSignal("");
@@ -396,7 +398,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   };
   // What holds a page drawn smaller: the stage's height where the view fills it (CSS), else the page's own height
   // drawn smaller.
-  const holdStyle = (inFull: boolean) => (zoomIn(inFull) ? { width: zoomIn(inFull)!.hold } : scaled() && !filled(inFull) ? { height: `${Math.ceil(height() * fitTo().scale)}px` } : undefined);
+  // Its thread out of sight, the frame is gone and its place keeps the height it had.
+  const holdStyle = (inFull: boolean) => (parked() && !scaled() && !filled(inFull) ? { height: `${height()}px` } : zoomIn(inFull) ? { width: zoomIn(inFull)!.hold } : scaled() && !filled(inFull) ? { height: `${Math.ceil(height() * fitTo().scale)}px` } : undefined);
   // Full screen is a modal: what is under it is inert (no tab stop, no press reaches it), and the keyboard goes to
   // Done; leaving frees it all again, then gives the keyboard back to Full screen. The page under it is not locked by
   // hand: the app's body never scrolls (app.css, `overflow: clip`).
@@ -433,8 +436,9 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     });
   };
   // Its thread out of sight: full screen stands over the whole app, not in the pane, so it goes at once and what it made
-  // inert is live again. The keyboard is the next thread's.
-  onPark(useParked(), () => {
+  // inert is live again. The keyboard is the next thread's. The page itself is let go of (`rest`).
+  onPark(parked, () => {
+    rest();
     if (!untrack(full)) return;
     freeAround();
     setFull(false);
@@ -555,8 +559,9 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   const basis = createMemo(() => (docBasis() ? JSON.stringify([docBasis(), dark(), full(), paletteKey()]) : ""));
   // `key` binds the page's one `hello` (`linkView`); `channel` is apart from it: the frame's address names it
   // (`location.hash`, which the page can read) and it is answered once, with the page.
+  // Out of sight (`parked`) there is none, nor a frame; come back to, one is made, with the state as it was kept.
   const made = createMemo(() => {
-    if (!basis()) return { key: "", channel: "", html: "" };
+    if (parked() || !basis()) return { key: "", channel: "", html: "" };
     const key = token();
     return { key, channel: token(), html: untrack(() => viewPage(spec(), props.persist === false ? null : loadState(props.thread, spec().id), key, dark(), !!props.fit, !full())) };
   });
@@ -645,6 +650,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     clearTimeout(late);
     wheels.cancel();
     frame = el;
+    const again = rested !== "" && rested === untrack(docBasis);
+    rested = "";
     // Linked before it loads, so neither its `hello` nor its first load is missed.
     link = linkView({
       frame: el,
@@ -657,7 +664,10 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
         if (frame === el) close();
       },
     });
-    const started = () => clearTimeout(late);
+    const started = () => {
+      clearTimeout(late);
+      if (again) tall.hold();
+    };
     unhand = handDoc(el, m.channel, m.html, window, started);
     late = setTimeout(() => {
       if (closed || frame !== el) return;
@@ -665,12 +675,26 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
       close();
     }, startMostMs());
   };
-  onCleanup(() => {
+  const unlink = () => {
     link?.stop();
+    link = undefined;
     unhand?.();
+    unhand = undefined;
     clearTimeout(late);
     wheels.cancel();
-  });
+    tall.stop();
+  };
+  onCleanup(unlink);
+  /** The page let go of as its thread went out of sight (`docBasis`): loaded again, it starts at the height it had. */
+  let rested = "";
+  // A page still running there could take the keyboard, send, play and count on, as none did once the thread was taken
+  // down. Never the page leaving (`close`): the view is not closed for it, and a note being written on it stays.
+  const rest = () => {
+    if (closed) return;
+    rested = untrack(docBasis);
+    unlink();
+    frame = undefined;
+  };
   // A page it can no longer draw (a version with no html): its frame is let go of as a frame drawn afresh lets go of the
   // one before it, never heard leaving as it is taken out (its bridge says so on `pagehide`), so the view is never closed
   // for it and draws the next page it can, a note kept for it opening there (#49944).
@@ -692,7 +716,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     if (m.t === "save" && props.persist !== false) saveState(props.thread, spec().id, m.state);
     // Its page's height, for the view inline. Full screen's page fills the window and says the window's height: never
     // the height it is given back inline.
-    if (m.t === "resize" && !full()) setHeight(m.height);
+    if (m.t === "resize" && !full()) tall.say(m.height);
     // A wheel the page in place could not use: the pane around the view scrolls on by it. Only the reader's own wheel
     // reaches here (the bridge sends a trusted one alone, over the port only its page holds), at most once a frame,
     // summed (`frameWheels`: no flood of jumps, no distance lost); lines and pages as pixels (a page by the window's

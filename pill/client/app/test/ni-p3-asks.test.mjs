@@ -647,7 +647,7 @@ test("P2-A: Send right after Save, before the part catches up, sends one ask.edi
 test("N1, N2: Unlock is the owner's alone, and the device is read only where the part is answerable", () => {
   const c = code("asks/SecretLeasePart.tsx");
   // NI-W4: the credential's field (and its Unlock) is drawn for the owner alone, only while the part is answerable.
-  assert.match(c, /const asking = \(\) => props\.live && unlockable\(\) && !tooLate\(\) && owner\(\) && verifier\(\)\.via !== "none" && offered\(\);/);
+  assert.match(c, /const asking = \(\) => !parked\(\) && props\.live && unlockable\(\) && !tooLate\(\) && owner\(\) && verifier\(\)\.via !== "none" && offered\(\);/);
   // Sent where the hub offers it alone, asked again at the press and before the device's prompt.
   assert.match(c, /const offered = \(\) => hasFeature\("vault_lease"\);/);
   assert.match(c, /if \(!hasFeatureIn\(untrack\(status\), "vault_lease"\)\) \{\s*forget\(\);\s*return void setWhy\(NOT_OFFERED\);/);

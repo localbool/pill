@@ -314,7 +314,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    second scrollbar. A document still scrolls on the canvas. */
 .dlv-canvas:has(>.dlv-office :is(.dlv-sheet,.dlv-deck)){overflow:hidden}
 /* The bars stand out from the ground and from a card's panel alike, in Dark and in Light; they pulse only where motion
-   is welcome, each a beat after the one above. */
+   is welcome, each a beat after the one above, and never on a crop still far from the screen (CropWait). */
 .dlv-skel{display:block;height:12px;border-radius:6px;background:color-mix(in srgb,var(--u-text) 16%,var(--u-panel))}
 .dlv-skel:nth-child(2n){width:80%}
 .dlv-skel:nth-child(3n){width:60%}
@@ -324,6 +324,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
   .dlv-skel:nth-child(3){animation-delay:.32s}
   .dlv-skel:nth-child(4){animation-delay:.48s}
   .dlv-skel:nth-child(5){animation-delay:.64s}
+  .dlv-state[data-far]>.dlv-skel{animation:none}
 }
 @keyframes dlv-skel-pulse{50%{opacity:.6}}
 

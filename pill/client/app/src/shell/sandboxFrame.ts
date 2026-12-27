@@ -76,6 +76,43 @@ export function emptyFrame(el: HTMLIFrameElement): void {
   el.src = "about:blank";
 }
 
+/** How long a page loaded again may say it is shorter than it was before that is believed (`heldHeight`). */
+const SETTLE_MS = 1200;
+
+/**
+ * A frame's height over its page being let go of and loaded again (its thread kept out of sight, and come back to: the
+ * frame is taken off the page then, never emptied in place, which would be a step of the browser's own history for Back
+ * to go through). A page built by its own script says it is short first and grows: taken at its word, everything under it would jump up and
+ * down again. From `hold` it keeps the height it had while it says it is shorter; as tall or taller is taken at once, and
+ * whatever it last said is, once it has had time to be drawn.
+ */
+export function heldHeight(now: () => number | null, set: (h: number) => void): { hold(): void; say(h: number): void; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let short: number | null = null;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    short = null;
+  };
+  return {
+    hold() {
+      stop();
+      timer = setTimeout(() => {
+        const last = short;
+        stop();
+        if (last !== null) set(last);
+      }, SETTLE_MS);
+    },
+    say(h) {
+      const had = now();
+      if (timer !== undefined && had !== null && h < had) return void (short = h);
+      short = null;
+      set(h);
+    },
+    stop,
+  };
+}
+
 if (TESTING) {
   (globalThis as { __pillFrameDoc?: unknown }).__pillFrameDoc = (el: object | null) => (el ? (docs.get(el) ?? "") : "");
 }

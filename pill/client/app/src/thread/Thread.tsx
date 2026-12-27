@@ -4811,6 +4811,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     setShotsOf(null);
     setFindLinked(false);
     for (const p of sectionEl?.querySelectorAll<HTMLElement>("[popover]") ?? []) if (p.matches(":popover-open")) p.hidePopover();
+    // Nothing plays on out of sight, as nothing did once the thread was taken down.
+    for (const m of sectionEl?.querySelectorAll<HTMLMediaElement>("audio, video") ?? []) if (!m.paused) m.pause();
   };
   const comeBack = () => {
     // Its place is the one it was left at, by whatever way it is come back to: one kept for Back is that same place.

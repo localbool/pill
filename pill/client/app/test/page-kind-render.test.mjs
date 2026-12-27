@@ -203,10 +203,10 @@ test("a note on a web page's element is kept on the page; one refused opens its 
   // smaller or not: a frame that much taller before it is drawn smaller. The stage holds no height of the page's (only
   // a view its page's own height does), so it never scrolls and keeps no bar's room beside the page.
   assert.match(s, /if \(f\.scale < 1\) return \{ width: `\$\{DESKTOP_W\}px`, height: filled\(inFull\) \? `\$\{100 \/ f\.scale\}%` : `\$\{height\(\)\}px`, transform: `scale\(\$\{f\.scale\}\)` \};/);
-  assert.match(s, /const holdStyle = \(inFull: boolean\) => \(zoomIn\(inFull\) \? \{ width: zoomIn\(inFull\)!\.hold \} : scaled\(\) && !filled\(inFull\) \? \{ height: `\$\{Math\.ceil\(height\(\) \* fitTo\(\)\.scale\)\}px` \} : undefined\);/);
+  assert.match(s, /const holdStyle = \(inFull: boolean\) => \(parked\(\) && !scaled\(\) && !filled\(inFull\) \? \{ height: `\$\{height\(\)\}px` \} : zoomIn\(inFull\) \? \{ width: zoomIn\(inFull\)!\.hold \} : scaled\(\) && !filled\(inFull\) \? \{ height: `\$\{Math\.ceil\(height\(\) \* fitTo\(\)\.scale\)\}px` \} : undefined\);/);
   assert.match(s, /<div class=\{\{ vps: true, sc: scaled\(\) \|\| !!zoomIn\(inFull\) \}\} style=\{holdStyle\(inFull\)\}>/);
   // Full screen's page says the window's height: never the height the view is given back inline.
-  assert.match(s, /if \(m\.t === "resize" && !full\(\)\) setHeight\(m\.height\);/);
+  assert.match(s, /if \(m\.t === "resize" && !full\(\)\) tall\.say\(m\.height\);/);
   assert.doesNotMatch(s, /stageH|fullH|scaledWrapH/, "no height of the stage's is measured: CSS holds it");
   assert.match(s, /if \(back\?\.isConnected\) back\.focus\(\{ preventScroll: true \}\);\s*else props\.onLeaveFull\?\.\(\);/);
   assert.match(s, /\(\) => \(\{ narrow: narrow\(\), dark: dark\(\), gone: gone\(\), picking: picking\(\) \}\),\s*(\/\/.*\n\s*)*\(s\) => \{\s*props\.onStatus\?\.\(s\);\s*\},/, "nothing returned: an effect's return is its cleanup");

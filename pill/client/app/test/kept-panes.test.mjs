@@ -338,17 +338,101 @@ test("each menu, popover and full screen of a pane's own closes as the pane goes
   // The library's popovers a thread can draw: each says what closes it. `later` is one the composer closes itself.
   const later = { "thread/slash/VaultPicker.tsx": ["thread/Composer.tsx", /onPark\(parked, \(\) => \{[^}]*setVaultOpen\(false\);/] };
   for (const file of ["thread/Picker.tsx", "thread/RichEditor.tsx", "thread/slash/VaultPicker.tsx", "dictation/DictatedBadge.tsx", "asks/ProposalEditor.tsx", "shell/SessionChromePill.tsx", "attach/Chips.tsx", "viz/HtmlView.tsx"]) {
-    const [where, how] = later[file] ?? [file, /onPark\(useParked\(\), \(\) =>/];
+    const [where, how] = later[file] ?? [file, /onPark\((?:useParked\(\)|parked), \(\) =>/];
     assert.match(source(where), how, file);
   }
-  const drawn = readdirSync(resolve(import.meta.dirname, "../src/thread"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && /@ui-sdk\/solid\/(?:popover|menu)"/.test(source(`thread/${f}`)));
-  assert.deepEqual(drawn.sort(), ["Composer.tsx", "PaneMenu.tsx", "Picker.tsx", "PromptCacheItems.tsx", "RichEditor.tsx", "Thread.tsx", "slash/VaultPicker.tsx"], "a new one says how it closes, here too");
+  // Attach, from an ask's comment: a window, so what it leaves inert is the whole page. Closed with its thread, and as
+  // the screen under it changes.
+  const chips = source("attach/Chips.tsx");
+  assert.match(chips, /onPark\(useParked\(\), \(\) => untrack\(isOpen\) && close\(\)\);\s*onAddressChange\(\(\) => untrack\(isOpen\) && close\(\)\);/);
+  // Every part that opens a menu, a popover or a window of the library's, in each folder a thread draws from: those a
+  // pane holds say above what closes them; the rest are no pane's, and why.
+  const ELSEWHERE = {
+    "asks/AskView.tsx": "an ask's own page",
+    "asks/InboxScopePicker.tsx": "Inbox",
+    "asks/ReviewQueueBar.tsx": "Inbox",
+    "asks/RowChooser.tsx": "Inbox",
+    "chat/StyleField.tsx": "the Assistant's lines",
+    "deliverables/CompareView.tsx": "the one shared surface, drawn beside every pane",
+    "deliverables/DeliverableSignatureBadge.tsx": "the shared surface's bar; a card has its token alone",
+    "deliverables/DeliverableSurface.tsx": "the shared surface",
+    "deliverables/adapters/ProviderAdapter.tsx": "the shared surface's bar",
+  };
+  const IN_A_PANE = ["asks/DismissAsk.tsx", "asks/ProposalEditor.tsx", "attach/Chips.tsx", "dictation/DictatedBadge.tsx", "thread/Composer.tsx", "thread/PaneMenu.tsx", "thread/Picker.tsx", "thread/PromptCacheItems.tsx", "thread/RichEditor.tsx", "thread/Thread.tsx", "thread/slash/VaultPicker.tsx"];
+  const drawn = ["thread", "asks", "attach", "chat", "viz", "md", "dictation", "voice", "deliverables"].flatMap((d) =>
+    readdirSync(resolve(import.meta.dirname, "../src", d), { recursive: true })
+      .map((f) => `${d}/${f}`)
+      .filter((f) => f.endsWith(".tsx") && !f.startsWith("deliverables/office/") && /@ui-sdk\/solid\/(?:popover|menu|dialog|alert-dialog)"/.test(source(f))),
+  );
+  assert.deepEqual(drawn.sort(), [...IN_A_PANE, ...Object.keys(ELSEWHERE)].sort(), "a new one says how it closes, here too");
+  // The kit's own window and question (a job's, a card's, a paste's) close as the address changes under them.
+  assert.equal(source("kit/Sheet.tsx").match(/^  onAddressChange\(/gm)?.length, 2, "Sheet and Confirm");
 });
 
 test("what a pane says, holds or was typed a secret goes with it as it goes out of sight, as when it was taken down", () => {
   assert.match(source("thread/SecretComposerGuard.tsx"), /onPark\(useParked\(\), \(\) => calmSecretGuard\(props\.thread\)\);/, "no stale guard on the way back");
   assert.match(source("asks/SecretPart.tsx"), /onPark\(useParked\(\), \(\) => \{\s*field\?\.clear\(false\);\s*typedFields\?\.wipe\(\);\s*if \(words\) words\.value = "";\s*lastWords = "";\s*wordsBack = "";\s*\}\);/, "no value left in a field that is not on the screen");
+  for (const [file, how] of [
+    ["asks/SecretLeasePart.tsx", /onPark\(parked, forget\);/],
+    ["asks/SecretLeasePart.tsx", /const asking = \(\) => !parked\(\) && props\.live/],
+    ["asks/VaultUnlockPart.tsx", /onPark\(useParked\(\), \(\) => proof\?\.wipe\(\)\);/],
+    ["asks/CardApprovalPart.tsx", /onPark\(useParked\(\), \(\) => \{\s*setPassword\(""\);\s*setShown\(false\);\s*\}\);/],
+    ["chat/InAppCard.tsx", /if \(!open\) return void setPassword\(""\);/],
+  ])
+    assert.match(source(file), how, `${file}: no value left in it, nor shown`);
+  // Every part of an ask's that takes a secret is one of these: a new one says what empties it.
+  const takes = readdirSync(resolve(import.meta.dirname, "../src/asks")).filter((f) => f.endsWith(".tsx") && /type="password"|\? "text" : "password"|<ProofField|<TypedSecretFields|<SealedSecretField|<CoveredLine/.test(source(`asks/${f}`)));
+  assert.deepEqual(takes.sort(), ["CardApprovalPart.tsx", "SecretLeasePart.tsx", "SecretPart.tsx", "VaultUnlockPart.tsx"]);
   assert.match(source("thread/Tray.tsx"), /\(\) => \[parked\(\) \? "" : props\.thread, !parked\(\) && props\.ready !== false,/, "the background group counts unsaid");
   assert.match(source("thread/Thread.tsx"), /\(\) => \[parked\(\) \? null : props\.id, window\(\) as Window \| undefined\] as const,\s*\(\[id, w\]\) => news\.see\(id, w\),/, "a turn that failed meanwhile is history");
   assert.match(source("thread/Composer.tsx"), /onUnpark\(parked, \(\) => \{\s*if \(untrack\(editing\) \|\| field\?\.serialized\(\)\.pending\) return;\s*untrack\(\(\) => openDraft\(shownKey\)\);\s*\}\);/, "the draft, as opened again");
+});
+
+test("what runs on by itself stops as its pane goes out of sight", () => {
+  const thread = source("thread/Thread.tsx");
+  assert.match(thread, /for \(const m of sectionEl\?\.querySelectorAll<HTMLMediaElement>\("audio, video"\) \?\? \[\]\) if \(!m\.paused\) m\.pause\(\);/, "sound and film");
+  // A page in a frame: there is none out of sight, never one emptied in place (a step of the browser's own history).
+  assert.match(source("viz/HtmlView.tsx"), /if \(parked\(\) \|\| !basis\(\)\) return \{ key: "", channel: "", html: "" \};/);
+  assert.match(source("chat/InAppCard.tsx"), /const made = createMemo\(\(\) => \(parked\(\) \? null : \{ page: page\(\), channel: channel\(\) \}\)\);/);
+  assert.match(source("chat/InAppCard.tsx"), /whileShown\(parked, \(\) => \{\s*window\.addEventListener\("message", hear\);/, "a press of its page's is heard on screen alone");
+  for (const f of ["chat/InAppCard.tsx", "viz/HtmlView.tsx"]) assert.match(source(f), /=> \{\s*(?:clearTimeout\(late\);\s*)?if \(again\) tall\.hold\(\);/, `${f}: held from when its page starts, however late that is`);
+  assert.match(source("thread/TurnScrubber.tsx"), /onPark\(useParked\(\), gone\);/, "a peek still to open");
+  assert.match(source("thread/ConsultCard.tsx"), /whileShown\(useParked\(\), \(\) => \{[^}]*\}, WARM_TICK_MS\);\s*return stopTicking;\s*\}\);/, "the warm session's minutes");
+  assert.match(source("chat/ThreadCard.tsx"), /onUnpark\(useParked\(\), \(\) => \{[^}]*afterPaint\(\(\) => \(stop = untrack\(again\)\)\);/, "a card revoked meanwhile says so");
+  const composer = source("thread/Composer.tsx");
+  assert.match(composer, /if \(untrack\(parked\)\) return void toast\(\{ text: "Edits discarded"/, "a paste let go of by leaving has no Undo");
+  assert.match(composer, /onPark\(parked, \(\) => \{\s*if \(discarded !== undefined\) dismissToast\(discarded\);/);
+});
+
+test("a page loaded again keeps its height while it says it is shorter, then takes the last it said", async () => {
+  const { heldHeight } = await load("shell/sandboxFrame");
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let h = 300;
+    const set = [];
+    const held = heldHeight(() => h, (n) => (set.push(n), (h = n)));
+    held.say(120);
+    assert.deepEqual(set.splice(0), [120], "not held: taken as it is said");
+    h = 300;
+    held.hold();
+    for (const n of [8, 140, 300]) held.say(n);
+    assert.deepEqual(set.splice(0), [300], "grown back to what it was: never shorter on the way");
+    mock.timers.tick(5_000);
+    assert.deepEqual(set.splice(0), []);
+    held.hold();
+    held.say(90);
+    held.say(180);
+    assert.deepEqual(set.splice(0), []);
+    mock.timers.tick(5_000);
+    assert.deepEqual(set.splice(0), [180], "shorter for good: said once it settled");
+    held.hold();
+    held.say(420);
+    assert.deepEqual(set.splice(0), [420], "taller at once");
+    held.say(410);
+    held.stop();
+    mock.timers.tick(5_000);
+    assert.deepEqual(set.splice(0), [], "let go of, nothing is said after");
+  } finally {
+    mock.timers.reset();
+  }
 });

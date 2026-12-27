@@ -518,7 +518,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           <div class="dlc-crop-in" inert={!release()}>
             <Show
               when={near()}
-              fallback={<CropWait />}
+              fallback={<CropWait far />}
             >
               <DeliverableView
                 target={{ kind: "deliverable", id: props.deliverable.id }}
@@ -547,11 +547,12 @@ export function releaseCardWord(d: { source?: { kind?: string; provider?: string
 
 /**
  * A crop's stand-in until its file opens, here and on a Notice's card in the Inbox: the bars the file shows while it
- * opens, so the card never moves.
+ * opens, so the card never moves. `far`: it stands only until its crop comes near the screen, so its bars keep still: a
+ * card above where its thread opens would pulse unseen for as long as the thread is open, a frame's work every frame.
  */
-export function CropWait(): JSX.Element {
+export function CropWait(props: { far?: boolean }): JSX.Element {
   return (
-    <div class="dlv-state" role="status" aria-label="Opening">
+    <div class="dlv-state" data-far={props.far ? "" : undefined} role="status" aria-label="Opening">
       <span class="dlv-skel" />
       <span class="dlv-skel" />
       <span class="dlv-skel" />

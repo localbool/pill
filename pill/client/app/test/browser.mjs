@@ -232,6 +232,33 @@ const releaseThrown = (send, sessionId, r) => {
   for (const objectId of ids) if (objectId) send("Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
 };
 
+/**
+ * What a test looks for is what a person can see: a thread kept out of sight for coming back to (`[data-parked]`,
+ * src/thread/parked.ts) is still in the page with the classes it has on screen, so a look through the page made by the
+ * test's own expression, as it is evaluated, leaves it out. A selector that names `data-parked`, and a look from inside such
+ * a pane, see it. Only the expression's own task: never the app's code after it. (What the app itself looks for is held to
+ * the same by test/kept-panes.test.mjs, from its source.)
+ */
+const SEEN_ONLY = `(() => {
+  let on = false;
+  globalThis.__seenOnly = () => { on = true; queueMicrotask(() => (on = false)); };
+  const away = (e) => !!e.closest("[data-parked]");
+  for (const P of [Document.prototype, Element.prototype]) {
+    const one = P.querySelector, all = P.querySelectorAll;
+    const free = (at, sel) => !on || String(sel).includes("data-parked") || (at instanceof Element && away(at));
+    P.querySelector = function (sel) {
+      const e = one.call(this, sel);
+      return !e || free(this, sel) || !away(e) ? e : ([...all.call(this, sel)].find((x) => !away(x)) ?? null);
+    };
+    P.querySelectorAll = function (sel) {
+      const list = all.call(this, sel);
+      return free(this, sel) ? list : [...list].filter((x) => !away(x));
+    };
+  }
+})();`;
+const TEST_PAGE = `globalThis.__PILL_TEST__ = true; ${SEEN_ONLY}`;
+const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;
+
 const aborted = (signal) => signal.reason ?? Object.assign(new Error("evalInSession: aborted"), { name: "AbortError" });
 const pause = (ms, signal) =>
   new Promise((res, rej) => {
@@ -584,7 +611,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
   let targetId;
   let sessionId;
   /** The expression's value in the page, a promise's once settled (evalInSession); `signal` stops a wait. */
-  const run = (expression, opts) => evalInSession(send, sessionId, expression, { signal: opts?.signal });
+  const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), { signal: opts?.signal });
   /** Waits until the expression is truthy in the page; its value. */
   const until = async (expression, ms = 10_000) => {
     const end = Date.now() + ms;
@@ -695,7 +722,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= PHONE_MAX }, sessionId);
     // The app's debug hooks (`window.__pill`) are only there for a test harness.
     await send("Page.enable", {}, sessionId);
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: TEST_PAGE }, sessionId);
     if (diag) await send("Debugger.enable", {}, sessionId);
     if (listen) {
       await send("Runtime.enable", {}, sessionId);
@@ -750,7 +777,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
       ({ targetId } = await send("Target.createTarget", { url: "about:blank" }));
       ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
       await send("Page.enable", {}, sessionId);
-      await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
+      await send("Page.addScriptToEvaluateOnNewDocument", { source: TEST_PAGE }, sessionId);
       if (listen) {
         await send("Runtime.enable", {}, sessionId);
         await send("Log.enable", {}, sessionId);

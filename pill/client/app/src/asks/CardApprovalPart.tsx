@@ -14,6 +14,7 @@ import { lineDown, status } from "../sync";
 import { Btn, Field, toast } from "../kit";
 import { str } from "../ui";
 import { plainWords } from "../shell/refusals";
+import { onPark, useParked } from "../thread/parked";
 import type { BeforeSend } from "./AskCard";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
 import { SETTLED, TERMS_AGAIN, alwaysLabel, answerNotes, answeredRows, guarded, maybeYet, noTerms, offersAlways, readsLive, shareChoiceOf, shareDone, shareHeading, termRows, waitingNotes, waitingRows } from "./cardApproval";
@@ -105,6 +106,11 @@ export function CardApprovalPart(props: {
       if (p === box) break;
     }
     return () => watch.disconnect();
+  });
+  // Its thread kept out of sight, the card is kept with it: a password typed here never is, nor its Show.
+  onPark(useParked(), () => {
+    setPassword("");
+    setShown(false);
   });
   let read = "";
   createEffect(
