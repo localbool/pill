@@ -1248,7 +1248,8 @@ impl Runner {
     /// Copies kept secrets from one profile of this machine to another
     /// ([`IntegrationOp::ProfileSecretCopy`]): each variable of `map` (the
     /// target's) from the one it names (the source's), all of them or none.
-    /// Both profiles' locks are held, always taken in the order of their
+    /// Both profiles' turns are held ([`Runner::change_turn`]: a check of
+    /// either's MCP server gives way), always taken in the order of their
     /// ids, so two copies that cross never wait on each other. No value is
     /// in an answer or an error.
     async fn secrets_copy(&self, from: (&str, &str), to: (&str, &str), map: &BTreeMap<String, String>) -> Result<IntegrationResult, String> {
@@ -1272,8 +1273,8 @@ impl Runner {
         let wiped = || [&from, &to].map(|(integration, profile)| local_import::wipes_of(self, integration, profile));
         let wipes = wiped();
         let (first, second) = if (from.0.as_str(), from.1) < (to.0.as_str(), to.1) { (&from, &to) } else { (&to, &from) };
-        let _first = self.profile_lock(&first.0, first.1).lock_owned().await;
-        let _second = self.profile_lock(&second.0, second.1).lock_owned().await;
+        let _first = self.change_turn(&first.0, first.1).await;
+        let _second = self.change_turn(&second.0, second.1).await;
         // Either removed while this waited: nothing is kept for a profile that
         // is gone, nor read from another made again in its place.
         if wiped() != wipes {
@@ -15319,6 +15320,39 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         drop(turn);
         assert_eq!(copy.await.unwrap(), IntegrationResult::Refused { reason: owner_step::PROFILE_REMOVED.into() });
         assert!(!kept_there(&runner, "calendars", "mine"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy into a profile whose MCP server is being checked stops that
+    /// check, never waiting it out, and the check run again is of what the
+    /// copy kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_copy_never_waits_out_a_check_of_its_targets_mcp_server() {
+        let dir = scratch("secrets-copy-checked");
+        // It answers nothing while it is given the key it starts with.
+        let server = FAKE_MCP.replace(r#"[ "$1" = "ignore-input" ]"#, r#"[ "$EX_KEY" = "silent-key-1" ]"#);
+        assert_ne!(server, FAKE_MCP);
+        let runner = runner(&dir, "ex-mcp", &server);
+        keep(&runner, "emails", "work", r#"{"MAIL_PASSWORD":"pplx-good"}"#);
+        keep(&runner, "perplexity", "work", r#"{"EX_KEY":"silent-key-1"}"#);
+        let mut run = spec("ex-mcp", &[]);
+        run.integration_id = "perplexity".into();
+        run.secret_envs = vec!["EX_KEY".into()];
+        let started = runner.profile_dir("perplexity", "work").unwrap().join("tmp").join("pids");
+        let check = tokio::spawn({
+            let runner = runner.clone();
+            async move { runner.answer(IntegrationOp::Probe { run, timeout_ms: 25_000, cleanup_args: Vec::new(), http: None, mcp: Some(McpProbe::default()), expect_json: Default::default() }).await }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !started.exists() {
+            assert!(std::time::Instant::now() < deadline, "its server never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let copy = runner.answer(copy_op(("emails", "work"), ("perplexity", "work"), &[("EX_KEY", "MAIL_PASSWORD")]));
+        let said = tokio::time::timeout(Duration::from_secs(10), copy).await.expect("the check gives way");
+        assert_eq!(said, IntegrationResult::SecretsSaved { saved: vec!["EX_KEY".into()] });
+        let checked = check.await.unwrap();
+        assert!(matches!(checked, IntegrationResult::Probed { found: true, ok: true, reason: None }), "{checked:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

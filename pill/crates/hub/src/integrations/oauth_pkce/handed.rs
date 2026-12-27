@@ -185,7 +185,10 @@ pub(super) fn note(all: &mut Vec<Handed>, handed: &Handed) {
 
 /// Everything handed over for a profile, and in each of `also` (where its
 /// sign-in would be now, whether or not it was noted), owed back: every place
-/// its profile owes.
+/// its profile owes. A place in `also` that is another profile's own by now
+/// (one made again under the same slug) is left as it is: whatever the machine
+/// keeps there, that one's sign-in or, until it is handed over, one before it,
+/// is that one's to write over or take back.
 pub(super) fn owe(all: &mut Vec<Handed>, integration: &str, profile: &str, also: &[Place]) -> Vec<Place> {
     for place in also {
         if !all.iter().any(|kept| kept.place == *place) {
@@ -193,7 +196,7 @@ pub(super) fn owe(all: &mut Vec<Handed>, integration: &str, profile: &str, also:
         }
     }
     let mut owed = Vec::new();
-    for kept in all.iter_mut().filter(|kept| kept.is_of(integration, profile) || also.contains(&kept.place)) {
+    for kept in all.iter_mut().filter(|kept| kept.is_of(integration, profile) || (also.contains(&kept.place) && !kept.is_current())) {
         kept.owed = true;
         kept.current = false;
         owed.push(kept.place.clone());
@@ -243,6 +246,24 @@ mod tests {
         let kept = all.iter().find(|kept| kept.place == place("work", A)).unwrap();
         assert_eq!((kept.owed, kept.is_current()), (false, true));
         assert!(!all.iter().any(|kept| kept.place == place("old", B)));
+    }
+
+    /// An old profile's sign-in undone just after the one made again under its
+    /// slug was handed its own: the new one's is never owed with it.
+    #[test]
+    fn a_place_that_is_another_profiles_own_now_is_not_owed() {
+        let handed = |slug: &str, node: &str, profile: &str| Handed { place: place(slug, node), profile: profile.into(), provider: None, owed: false, current: true };
+        let mut all = Vec::new();
+        for one in [handed("work", A, "old"), handed("work", B, "old"), handed("work", A, "new")] {
+            note(&mut all, &one);
+        }
+        let also = [place("work", A)];
+        assert_eq!(owe(&mut all, "google-analytics", "old", &also), [place("work", B)], "the old one's other machine alone");
+        assert_eq!(all.iter().find(|kept| kept.place == also[0]), Some(&handed("work", A, "new")), "left as it is");
+        // Its own profile's sign-in let go: owed, and then asked for by
+        // whoever finds it there.
+        assert_eq!(owe(&mut all, "google-analytics", "new", &also), also);
+        assert_eq!(owe(&mut all, "google-analytics", "old", &also), [place("work", A), place("work", B)]);
     }
 
     /// QuickBooks' two variables: an entry each, one order for both, and one
