@@ -4310,14 +4310,16 @@ type ReadsAndWrites = (&'static str, &'static [&'static [&'static str]], &'stati
 /// and a Read-only grant on a higher profile now runs the reads. The same
 /// for Bitwarden, OpenBao and iMessage (`itm_01MAGMPQAF4YGT20F68XZFDRYD`),
 /// and for Docker, Helm, WP-CLI and NotesMD, which sign in to nothing that
-/// could hold them (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`).
+/// could hold them (`itm_01MAKFTZASDR5QAC7JQZCZE7GG`), and for Alibaba Cloud
+/// and Resend, whose keys Pill cannot tell to be read-only, and marimo
+/// (`itm_01MAVMSXF26QZS26984YNN1YES`).
 #[test]
 fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
     use pill_hub::integrations::plan_run_for_tier;
     use pill_proto::integrations_exec::tier_allows_offered;
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let catalog = Catalog::load(&plugins());
-    let cases: [ReadsAndWrites; 11] = [
+    let cases: [ReadsAndWrites; 14] = [
         ("azure", &[&["account", "show"], &["group", "list", "--output", "json"]], &[&["group", "delete", "--name", "rg", "--yes"], &["vm", "delete", "--ids", "x"], &["keyvault", "secret", "show", "--id", "x"], &["--output", "json", "group", "delete"]]),
         ("vercel", &[&["whoami"], &["ls", "--json"]], &[&["remove", "app", "--yes"], &["deploy", "--prod"], &["env", "ls"], &["api", "/v9/projects/x", "-X", "DELETE"], &[]]),
         ("aws", &[&["s3", "ls"], &["ec2", "describe-instances"]], &[&["ec2", "terminate-instances", "--instance-ids", "i-1"], &["s3", "rb", "s3://b", "--force"], &["secretsmanager", "get-secret-value", "--secret-id", "s"]]),
@@ -4329,6 +4331,9 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         ("helm", &[&["list", "-A", "-o", "json"], &["history", "rel"], &["show", "chart", "b/n"]], &[&["uninstall", "rel"], &["upgrade", "rel", "c"], &["get", "values", "rel"], &["status", "rel"], &["template", "rel", "c"], &["lint", "c"], &["repo", "list"], &["env"], &["-n", "dev", "list"]]),
         ("wp-cli", &[&["core", "version", "--path=/srv/site"], &["post", "list", "--format=json"], &["plugin", "list"]], &[&["post", "delete", "1", "--force"], &["db", "reset", "--yes"], &["config", "get", "DB_PASSWORD"], &["option", "get", "k"], &["user", "list"], &["post", "meta", "list", "1"], &["--path=/srv/site", "post", "list"], &["@prod", "post", "list"]]),
         ("notesmd", &[&["list"], &["print", "Plan"], &["frontmatter", "Plan", "--print"]], &[&["delete", "Plan"], &["create", "Plan"], &["move", "Plan", "Old"], &["add-vault", "/v"], &["search"], &["--vault", "v", "list"]]),
+        ("alibaba-cloud", &[&["sts", "GetCallerIdentity"], &["ecs", "DescribeInstances", "--region", "cn-hangzhou"], &["oss", "ls", "oss://b/"]], &[&["ecs", "DeleteInstance", "--InstanceId", "i-1"], &["ecs", "DescribeUserData", "--InstanceId", "i-1"], &["vpc", "DescribeCustomerGateways"], &["ram", "CreateAccessKey"], &["kms", "GetSecretValue"], &["cs", "GET", "/clusters"], &["oss", "rm", "oss://b", "-r", "-f"], &["oss", "sign", "oss://b/k"], &["ecs", "describe-instances"], &["--region:cn-hangzhou", "ecs", "DescribeInstances"], &[]]),
+        ("resend", &[&["whoami", "--json"], &["emails", "list", "--json"], &["emails", "receiving", "get", "id"]], &[&["emails", "send"], &["emails", "share", "id"], &["broadcasts", "send", "id"], &["domains", "delete", "id", "--yes"], &["api-keys", "create", "--name", "x"], &["logs", "get", "id"], &["emails"], &["--json", "emails", "list"]]),
+        ("marimo", &[&["check", "nb.py"], &["cache", "size"]], &[&["export", "html", "nb.py"], &["convert", "http://127.0.0.1/x.md"], &["env"], &["config", "show"], &["cache", "clean"], &["-y", "check", "nb.py"]]),
     ];
     for (id, reads, writes) in cases {
         let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
@@ -4376,6 +4381,20 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         ("wp-cli", &["post", "list", "--fields=_stripe_key"], "--fields"),
         ("notesmd", &["frontmatter", "Plan", "--edit", "--key", "a", "--value", "b"], "--edit"),
         ("notesmd", &["fm", "Plan", "-dk", "a"], "-d"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--endpoint:evil.example"], "--endpoint"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "-e", "evil.example"], "-e"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--force", "--action", "DeleteInstance"], "--force"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--header:Host=evil.example"], "--header"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--ram-role-arn=acs:ram::1:role/x"], "--ram-role-arn"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--dryrun"], "--dryrun"),
+        ("alibaba-cloud", &["oss", "ls", "--loglevel=debug"], "--loglevel"),
+        // The words of its own trigger, which so needs Standard.
+        ("alibaba-cloud", &["ecs", "DescribeInstances", "--region", "cn-hangzhou", "--MaxResults", "100", "--pager", "path=Instances.Instance"], "--pager"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--cli-input-json:in.json"], "--cli-input-json"),
+        ("alibaba-cloud", &["ecs", "DescribeInstances", "--estimate-cost"], "--estimate-cost"),
+        ("alibaba-cloud", &["oss", "ls", "oss://b", "--payer=requester"], "--payer"),
+        ("resend", &["emails", "list", "-p", "other"], "-p"),
+        ("marimo", &["check", "nb.py", "--fix"], "--fix"),
     ] {
         let entry = catalog.get(id).unwrap();
         let why = plan_run_for_tier(entry, "work", ReadOnly, &words(argv)).unwrap_err();
@@ -4411,6 +4430,11 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         ("helm", &["list", "--kube-insecure-skip-tls-verify"], "--kube-insecure-skip-tls-verify"),
         ("helm", &["list", "--kube-as-user=admin"], "--kube-as-user"),
         ("helm", &["list", "--kube-as-group", "system:masters"], "--kube-as-group"),
+        ("resend", &["emails", "list", "--api-key=re_x"], "--api-key"),
+        ("alibaba-cloud", &["oss", "ls", "-i", "LTAIx"], "-i"),
+        ("alibaba-cloud", &["oss", "ls", "--skip-verify-cert"], "--skip-verify-cert"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--auto-plugin-install:true"], "--auto-plugin-install"),
+        ("alibaba-cloud", &["ecs", "DescribeRegions", "--auto-plugin-install-enable-pre=true"], "--auto-plugin-install-enable-pre"),
     ] {
         for granted in [ReadOnly, Standard, Admin] {
             let why = plan_run_for_tier(catalog.get(id).unwrap(), "work", granted, &words(argv)).unwrap_err();
@@ -4426,6 +4450,29 @@ fn a_read_only_profile_signed_in_as_the_member_runs_reads_alone() {
         }
     }
     assert_eq!(tier_allows_offered(&tofu.tier_rules(), &tofu.offered_tiers(), Standard, Standard, &words(&["-chdir=infra", "plan"])), Ok(()));
+    // The same for Agent Browser, Playwright and Baku.
+    let dropped: [(&str, &[CapabilityTier], &[&str]); 3] = [("agent-browser", &[Standard, Admin], &["open", "https://example.com"]), ("playwright", &[Standard], &["test", "--list"]), ("blender", &[Standard], &["--session", "pill-setup", "session.ping"])];
+    for (id, offered, argv) in dropped {
+        let entry = catalog.get(id).unwrap();
+        assert_eq!(entry.offered_tiers(), offered, "{id}");
+        for (granted, own) in [(ReadOnly, ReadOnly), (ReadOnly, Standard), (Standard, ReadOnly)] {
+            for argv in [argv, &["--version"], &[]] {
+                assert!(tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own, &words(argv)).unwrap_err().contains("below every level"), "{id}: {argv:?}: {granted:?} on {own:?}");
+            }
+        }
+        for tier in offered {
+            assert_eq!(tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), *tier, *tier, &words(argv)), Ok(()), "{id}: {argv:?} at {tier:?}");
+            assert!(plan_run_for_tier(entry, "work", *tier, &words(argv)).is_ok(), "{id}: {argv:?} at {tier:?}");
+        }
+    }
+    // `trace snapshot` serves a page and runs the blocked `cli`'s commands, so
+    // no level runs it; its neighbours run.
+    let playwright = catalog.get("playwright").unwrap();
+    for argv in [&["trace", "snapshot", "1"][..], &["trace", "snapshot", "1", "--serve"]] {
+        let why = plan_run_for_tier(playwright, "work", Standard, &words(argv)).unwrap_err();
+        assert!(why.contains("trace snapshot"), "{argv:?}: {why}");
+    }
+    assert!(plan_run_for_tier(playwright, "work", Standard, &words(&["trace", "actions"])).is_ok());
     // vdirsyncer has nothing to run at Read-only, so it offers no such level.
     let vdirsyncer = catalog.get("vdirsyncer").unwrap();
     assert_eq!(vdirsyncer.offered_tiers(), vec![Standard]);

@@ -75,3 +75,16 @@ A call from elsewhere has a folder of its own, never the one this machine's runs
 Chrome's own profile, cookies in it, is in that temporary folder. It is part of Pill's own data as the profile's folder is: agents' file tools, readers and probes are refused all of `/var/tmp/pill-<uid>`.
 
 **A call from another machine or a sandbox still opens no browser**, on macOS or Linux, by design. Checked on macOS with 0.45.0 under the call's Seatbelt rules: past the socket folder, its service may open no Unix socket (`network-bind`), and past that no program but `agent-browser` itself may run (`Failed to launch Chrome ... Operation not permitted`). On Linux the seccomp filter allows no `AF_UNIX` socket. `permissions.network` names `*.browser-use.com` alone besides. Such a call is told so. Opening it up would let a sandbox drive an unconfined browser on the member's machine (`file://`, its local network), which is the owner's to decide.
+
+## No Read-only level (2026-12-27)
+
+`runtime.capability_tiers` is Standard and Admin; Read-only is gone. Before this, a profile kept at Read-only clicked, filled in forms, ran scripts and saved files. The commands of v0.45.0 were gone through in its source (`cli/src/commands.rs`, `main.rs`, `read.rs`), and `read`, `get`, `snapshot`, `open`, `session`, `profiles` and `doctor` were run on the pinned linux-x64 binary (SHA-256 checked). No list of them makes a useful level that only reads:
+
+- **There is nothing to read until a page is opened, and opening one is not a read.** This browser starts with no pages and no sign-ins. `open` sends a request to any address, the machine's own network included, and runs the page's scripts; a link can confirm, unsubscribe or delete.
+- **`read` is no safer.** It fetches a page without a browser, but goes to any address with any `--headers`. `read http://127.0.0.1:8765/confirm?delete=1` sent that request and three more (`/confirm.md`, `/confirm/llms.txt`, `/llms.txt`), and left the service running.
+- **Looking starts a browser.** `get url` and `snapshot` with nothing open each launched Chrome.
+- **What can be read of a page someone else opened is theirs.** `cookies`, `storage`, `state`, `get value` and `network` print sign-ins and what was typed, and `get cdp-url` gives an address that drives the browser. `screenshot`, `pdf`, `download`, `trace`, `record` and `state save` write files.
+- **Flags undo a list.** `--allow-file-access` with `open file:///etc/hostname` opened a file of the machine. `--cdp`, `--profile`, `--state`, `--executable-path`, `--args`, `--extension`, `--proxy`, `--config` and `-p browser-use` (a paid cloud browser) go with any command.
+- **What is left is too little to call a level**: `--version`, `session list`, `profiles`, `doctor` and `skills`.
+
+A profile kept at Read-only from before is refused every call until its owner chooses **Standard** under **Can do** on the profile's page. A project granted Read-only needs its access set to Standard.

@@ -67,5 +67,28 @@ The runner refuses these flags when a caller passes them, before anything starts
 
 - `--sandbox` (global)
 - `--watch` (global)
+- `--fix`, `--unsafe-fixes` under `check` (Read-only alone; see Read-only)
 
 Verified against marimo 0.26.1 (`pip install marimo==0.26.1`, `--help` of `export html|html-wasm|script|md|ipynb|session|thumbnail`, `check`, `convert`): neither `--sandbox` nor `--watch` has a short alias anywhere, so none is blocked. `--no-sandbox` / `--no-watch` are other flags and still run.
+
+## Read-only (2026-12-27)
+
+Before this, a profile kept at Read-only ran anything not blocked: there is no sign-in here for a vendor to hold to reading. A Read-only grant on a Standard profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+5 commands: `check`, `recover`, `cache dir`, `cache size`, `config describe`.
+
+Read in the 0.26.1 wheel (SHA-256 checked) and run on 2026-12-27 on Linux under `strace`, with notebooks that write a file when run. None of the five ran a notebook's code, started another program or changed a notebook. `check` parses files; it does not import them. marimo's own state is still written, in the profile's folders: its log, and its settings file with the defaults the first time.
+
+Blocked at Read-only:
+
+- `--fix` and `--unsafe-fixes` under `check`. `check --fix` rewrote the notebook. `--unsafe-fixes` alone changed nothing, and widens what `--fix` does. Shorter spellings (`--fi`) are errors to the program.
+
+Left out:
+
+- **`convert`.** It prints to the terminal unless given `-o`, and does not run the notebook, but it also fetches any address it is given and prints what it finds, which could be a page only this machine can reach.
+- **`export`.** `html`, `ipynb` with outputs, `session` and `thumbnail` run the notebook, and all of them can write a file.
+- **`env`.** It starts the Chrome, Node and uv it finds on the machine to ask their versions.
+- **`config show`.** It prints the member's own settings, `~/.marimo.toml` included. The API key put there as a test came out hidden; the other settings do not.
+- **`cache clean` and `cache prune`** delete. **`shell-completion`** only says how to turn completion on.
+
+Still open: `check` and `recover` read files wherever the machine's user can, and print the lines they complain about. A notebook whose header lists its packages, with the WebAssembly checks turned on, makes `check` go to the network: it asks `pypi.org` about each by name.

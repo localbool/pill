@@ -599,12 +599,15 @@ keeps the defaults.
   (`local_permission`) that offers `read_only` needs this list, or its
   tool's own switch in `tier_runtime`: it can do all the member can, so
   nothing else holds Read-only. So does one that signs in to nothing
-  (`none`) and can change something of the member's: Docker, Helm, WP-CLI
-  and NotesMD list their reads. A tool with too little that only reads
-  offers no `read_only` at all (OpenTofu, vdirsyncer). Run each listed
-  command before listing it: a flag may still write a file, start a program
-  or print a secret on it, and is then kept from Read-only in
-  `blocked_flags` with `"tier": "read_only"`.
+  (`none`) and can change something of the member's: Docker, Helm, WP-CLI,
+  NotesMD and marimo list their reads. So does one whose key may be a full
+  one, as Pill cannot tell (Alibaba Cloud, Resend), unless the manifest
+  says so in `auth.permissions.read_only`. A tool with too little that only
+  reads offers no `read_only` at all (Agent Browser, Baku, OpenTofu,
+  Playwright, vdirsyncer). Run each listed command before listing it: a
+  flag may still write a file, start a program or print a secret on it, and
+  is then kept from Read-only in `blocked_flags` with
+  `"tier": "read_only"`.
 - `allow_read_only_stdin` (a `cli` only): a call held to `read_only` may
   pipe its own standard input (`integration_exec`'s `stdin`). Left out
   (`false`), a read-only call given any `stdin`, an empty one included, is

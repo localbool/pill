@@ -57,6 +57,10 @@ const WIRED: &[(&str, &[(&str, &str)])] = &[
     ("blender", &[("", "--runtime-dir"), ("", "--socket"), ("", "--token")]),
     // itm_01MAKFTZASDR5QAC7JQZCZE7GG: each edits the member's shell startup file.
     ("opentofu", &[("", "-install-autocomplete"), ("", "--install-autocomplete"), ("", "-uninstall-autocomplete"), ("", "--uninstall-autocomplete")]),
+    // itm_01MAVMSXF26QZS26984YNN1YES: another sign-in than the profile's, by
+    // any name `aliyun oss` and `resend` take it, and `oss`'s TLS switch.
+    ("alibaba-cloud", &[("", "--process-command"), ("", "--config-path"), ("", "--skip-secure-verify"), ("", "--mode"), ("", "--profile"), ("", "--access-key-id"), ("", "--access-key-secret"), ("", "--sts-token"), ("", "--auto-plugin-install"), ("", "--auto-plugin-install-enable-pre"), ("oss", "-i"), ("oss", "-k"), ("oss", "-t"), ("oss", "--skip-verify-cert")]),
+    ("resend", &[("", "--api-key"), ("", "--profile")]),
     // INT-6A video & audio (Review 1 #28741 P2-4): the flags held at every level.
     ("whisper-cpp", &[("", "-owts"), ("", "--output-words")]),
     ("mediainfo", &[("", "--LogFile"), ("", "--File_Duplicate"), ("", "--Ssl_IgnoreSecurity"), ("", "--Ssh_IgnoreSecurity"), ("", "--Ssh_KnownHostsFileName"), ("", "--Ssh_PrivateKeyFileName"), ("", "--Ssh_PublicKeyFileName"), ("", "--Ssl_CertificateAuthorityFileName"), ("", "--Ssl_CertificateAuthorityPath"), ("", "--Ssl_CertificateRevocationListFileName"), ("", "--Ssl_CertificateFileName"), ("", "--Ssl_PrivateKeyFileName")]),
@@ -76,6 +80,7 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("pandoc", "server"),
     ("marimo", "edit"),
     ("playwright", "run-server"),
+    ("playwright", "trace snapshot"),
     ("wp-cli", "eval"),
     ("openbao", "server"),
     ("netlify", "dev"),
@@ -126,6 +131,8 @@ const BENIGN: &[(&str, &[&[&str]])] = &[
     ("digitalocean", &[&["account", "get", "--output", "json"], &["compute", "droplet", "list", "-o", "json"], &["-v", "account", "get"]]),
     ("blender", &[&["--session", "pill-setup", "session.ping"], &["--session", "s1", "--json", "scene.inspect"], &["session.list", "--json"]]),
     ("opentofu", &[&["-chdir=infra", "init"], &["-chdir=infra", "plan", "-out=tfplan"], &["version", "-json"], &["state", "list"]]),
+    ("alibaba-cloud", &[&["sts", "GetCallerIdentity"], &["ecs", "DescribeInstances", "--region", "cn-hangzhou", "--InstanceIds.1", "i-x"], &["oss", "ls", "oss://my-bucket/", "--region", "cn-hangzhou"], &["oss", "stat", "oss://my-bucket/a.txt"]]),
+    ("resend", &[&["whoami", "--json"], &["emails", "list", "--limit", "100", "--json"], &["domains", "list", "-q"]]),
     // INT-6A: each manifest's quick_examples as a Read-only caller may run them
     // (whisper.cpp and otiotool write files at Standard only; see
     // `int6a_quick_examples_run_at_standard_and_read_only_lists_hold`).
@@ -317,7 +324,7 @@ fn prefix_of(entry: &BlockedFlag) -> Vec<String> {
 
 #[test]
 fn every_wired_manifest_validates_and_carries_the_step_0_matrix() {
-    assert_eq!(WIRED.len(), 37, "Groups A (8), B (7), C (11), the #11402 addendum (3), blender (Step 4), opentofu and the six INT-6A programs; PostHog, Stripe, Neon and Jira left with their CLIs");
+    assert_eq!(WIRED.len(), 39, "Groups A (8), B (7), C (11), the #11402 addendum (3), blender (Step 4), opentofu, alibaba-cloud, resend and the six INT-6A programs; PostHog, Stripe, Neon and Jira left with their CLIs");
     for (folder, expected) in WIRED {
         let (manifest, _) = load(folder);
         assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
@@ -470,9 +477,10 @@ fn neighbours_of_a_blocked_flag_pass() {
     }
 }
 
-/// The triggers whose call may print what Read-only must not, so a flag of
-/// theirs is blocked there: they run from Standard up, as their AUDIT.md says.
-const NEEDS_STANDARD: &[(&str, &str)] = &[("flyctl", "releases.new")];
+/// The triggers whose call takes a flag blocked at Read-only, for what it may
+/// print or add to the request: they run from Standard up, as their AUDIT.md
+/// says.
+const NEEDS_STANDARD: &[(&str, &str)] = &[("alibaba-cloud", "instances.status_changed"), ("flyctl", "releases.new")];
 
 /// Every `test_args`, `login_args` (anywhere in `auth`) and trigger
 /// `command_args` the manifest runs passes its own blocked flags: at every
@@ -1517,6 +1525,19 @@ fn a_member_sign_in_never_leaves_read_only_to_the_vendor() {
         assert!(runtime.capability_tiers.contains(&CapabilityTier::ReadOnly), "{folder} offers Read-only");
         assert!(runtime.tier_subcommands.as_ref().is_some_and(|levels| levels.read_only.is_some()), "{folder}: nothing else holds Read-only, so it needs runtime.tier_subcommands.read_only");
     }
+    // An AccessKey or a Resend key can do all its owner let it, and Pill
+    // cannot tell a read-only one; marimo signs in to nothing
+    // (`itm_01MAVMSXF26QZS26984YNN1YES`).
+    for folder in ["alibaba-cloud", "marimo", "resend"] {
+        let runtime = &all[folder].runtime;
+        assert!(runtime.capability_tiers.contains(&CapabilityTier::ReadOnly), "{folder} offers Read-only");
+        assert!(runtime.tier_subcommands.as_ref().is_some_and(|levels| levels.read_only.is_some()), "{folder}: nothing else holds Read-only, so it needs runtime.tier_subcommands.read_only");
+    }
+    // Agent Browser, Playwright and Baku have too little that only reads
+    // (`tools_with_too_little_to_read_offer_no_read_only`).
+    for folder in ["agent-browser", "blender", "playwright"] {
+        assert!(!all[folder].runtime.capability_tiers.contains(&CapabilityTier::ReadOnly), "{folder} offers no Read-only");
+    }
     // OpenTofu has too little that only reads to call a level: a project is
     // reached by a leading `-chdir=` alone, and there even `state list` runs
     // the programs its files name.
@@ -1923,7 +1944,9 @@ fn vaults_and_messages_only_read_at_read_only() {
 /// `itm_01MAKFTZASDR5QAC7JQZCZE7GG`: Docker, Helm, WP-CLI and NotesMD sign
 /// in to nothing that could hold them to reading, so a profile kept at
 /// Read-only ran `docker rm` and `helm uninstall`. Each now lists its reads.
-/// What else is refused there still runs at Standard, or is blocked.
+/// What else is refused there still runs at Standard, or is blocked. The
+/// same for Alibaba Cloud and Resend, whose keys Pill cannot tell to be
+/// read-only, and marimo (`itm_01MAVMSXF26QZS26984YNN1YES`).
 #[test]
 fn tools_with_no_vendor_to_hold_them_only_read_at_read_only() {
     let lists: &[ReadOnlyList] = &[
@@ -2115,6 +2138,153 @@ fn tools_with_no_vendor_to_hold_them_only_read_at_read_only() {
                 &["--vault", "v", "list"],
             ],
         ),
+        (
+            "alibaba-cloud",
+            &[&["sts", "GetCallerIdentity"], &["ecs", "DescribeInstances", "--region", "cn-hangzhou", "--MaxResults", "100", "--NextToken", "t"], &["ecs", "DescribeRegions", "--method", "POST"], &["ecs", "DescribeSecurityGroupAttribute", "--SecurityGroupId:sg-1"], &["ecs", "DescribeLaunchTemplates"], &["vpc", "DescribeVpcs", "--cli-query", "Vpcs.Vpc[].VpcId"], &["vpc", "DescribeVpnGateways"], &["rds", "DescribeDBInstances", "--RegionId", "cn-hangzhou"], &["slb", "DescribeLoadBalancers", "--output", "cols=LoadBalancerId"], &["alb", "ListListeners"], &["nlb", "ListServerGroups"], &["ram", "ListUsers"], &["ram", "GetPolicyVersion", "--PolicyName", "p"], &["alidns", "DescribeDomainRecords", "--DomainName", "example.com"], &["cdn", "DescribeUserDomains"], &["cms", "DescribeMetricLast"], &["ess", "DescribeScalingGroups"], &["r-kvstore", "DescribeInstances"], &["kms", "ListSecrets"], &["resourcemanager", "ListResourceGroups"], &["tag", "ListTagKeys"], &["oss", "ls", "oss://my-bucket/", "--region", "cn-hangzhou"], &["oss", "stat", "oss://my-bucket/a.txt"], &["oss", "du", "oss://my-bucket"]],
+            &[
+                &["ecs", "DeleteInstance", "--InstanceId", "i-1", "--Force", "true"],
+                &["ecs", "RunInstances"],
+                &["ecs", "StopInstance"],
+                &["ecs", "RunCommand"],
+                &["vpc", "DeleteVpc"],
+                &["rds", "DeleteDBInstance"],
+                &["slb", "DeleteLoadBalancer"],
+                &["ram", "CreateAccessKey"],
+                &["ram", "AttachPolicyToUser"],
+                &["sts", "AssumeRole"],
+                &["kms", "ScheduleKeyDeletion"],
+                // User data, keys, tokens, links and what ran on a server.
+                &["ecs", "DescribeUserData"],
+                &["ecs", "DescribeLaunchTemplateVersions"],
+                &["ecs", "DescribeInstanceVncUrl"],
+                &["ecs", "DescribeInvocations"],
+                &["ecs", "DescribeInvocationResults"],
+                &["ecs", "GetInstanceConsoleOutput"],
+                &["ess", "DescribeScalingConfigurations"],
+                &["vpc", "DescribeCustomerGateways"],
+                &["vpc", "DescribeVpnConnection"],
+                &["vpc", "DescribeVpnConnections"],
+                &["rds", "DescribeBackups"],
+                &["rds", "DescribeDBInstanceAttribute"],
+                &["rds", "DescribeDBInstanceNetInfo"],
+                &["rds", "DescribeSlowLogs"],
+                &["rds", "DescribeEvents"],
+                &["cms", "DescribeMetricRuleList"],
+                &["cms", "DescribeAlertLogList"],
+                &["cms", "DescribeMonitoringAgentAccessKey"],
+                &["cdn", "DescribeCdnDomainConfigs"],
+                &["alb", "ListRules"],
+                &["kms", "GetSecretValue"],
+                &["kms", "Decrypt"],
+                &["kms", "GenerateDataKey"],
+                // By path: an ID could name another read.
+                &["cs", "DescribeClusterUserKubeconfig"],
+                &["cs", "DescribeClustersV1"],
+                &["cs", "GET", "/clusters"],
+                &["cs", "DELETE", "/clusters/c1"],
+                &["sls", "ListProject"],
+                // Copies, prints, links or writes.
+                &["oss", "cp", "oss://b/k", "."],
+                &["oss", "rm", "oss://b", "-r", "-f"],
+                &["oss", "mb", "oss://b"],
+                &["oss", "sync", "oss://b", "."],
+                &["oss", "sign", "oss://b/k"],
+                &["oss", "cat", "oss://b/k"],
+                &["oss", "hash", "/etc/passwd"],
+                &["oss", "bucket-policy", "--method", "put", "oss://b", "p.json"],
+                &["oss"],
+                // The words exactly, the product first.
+                &["ecs"],
+                &["ecs", "describe-instances"],
+                &["ecs", "describeinstances"],
+                &["ECS", "DescribeInstances"],
+                &["ecs", "DescribeInstances,DeleteInstance"],
+                &["ecs", "GET", "/"],
+                &["help", "ecs"],
+                &["plugin", "list"],
+                &["--region", "cn-hangzhou", "ecs", "DescribeInstances"],
+                &["--region:cn-hangzhou", "ecs", "DescribeInstances"],
+            ],
+        ),
+        (
+            "resend",
+            &[&["whoami", "--json"], &["commands"], &["usage"], &["emails", "list", "--limit", "100", "--json"], &["emails", "ls"], &["emails", "get", "id"], &["emails", "metrics"], &["emails", "attachment", "id", "att"], &["emails", "receiving", "list", "--after", "id", "--json"], &["emails", "receiving", "get", "id"], &["emails", "receiving", "listen", "--json", "--interval", "15"], &["domains", "get", "id"], &["domains", "claim", "get", "id"], &["broadcasts", "recipients", "id", "--type", "opened"], &["contacts", "segments", "id"], &["contacts", "imports", "get", "id"], &["contact-properties", "ls"], &["segments", "contacts", "id"], &["templates", "get", "id"], &["automations", "runs", "list", "id"], &["suppressions", "list"], &["inboxes", "threads", "search", "id", "--query", "x"], &["inboxes", "threads", "emails", "get", "a", "b", "c"], &["logs", "list"], &["api-keys", "list"], &["oauth-grants", "ls"]],
+            &[
+                &["emails", "send", "--from", "a@example.com", "--to", "b@example.com", "--subject", "Hi", "--text", "Hello"],
+                &["emails", "batch", "--file", "m.json"],
+                &["emails", "cancel", "id"],
+                &["emails", "update", "id"],
+                &["emails", "share", "id"],
+                &["emails", "receiving", "forward", "id"],
+                &["broadcasts", "send", "id"],
+                &["broadcasts", "create", "--send"],
+                &["broadcasts", "rm", "id", "--yes"],
+                &["contacts", "create"],
+                &["contacts", "delete", "id", "--yes"],
+                &["contacts", "update-topics", "id"],
+                &["contacts", "imports", "create"],
+                &["domains", "delete", "id", "--yes"],
+                &["domains", "verify", "id"],
+                &["domains", "claim", "create"],
+                &["domains", "claim", "verify", "id"],
+                &["templates", "publish", "id"],
+                &["automations", "stop", "id"],
+                &["events", "send"],
+                &["suppressions", "batch", "remove"],
+                &["inboxes", "drafts", "send", "a", "b"],
+                &["inboxes", "threads", "update", "a", "b", "--read"],
+                &["inboxes", "threads", "emails", "reply", "a", "b", "c"],
+                &["inboxes", "threads", "labels", "set", "a", "b"],
+                &["inboxes", "agent", "update", "a"],
+                &["api-keys", "create", "--name", "x"],
+                &["api-keys", "delete", "id", "--yes"],
+                &["oauth-grants", "revoke", "id"],
+                // A log's stored answer can hold a new API key.
+                &["logs", "get", "id"],
+                // The machine: sign-ins, startup files, a browser, a post.
+                &["auth", "list"],
+                &["auth", "switch", "x"],
+                &["logout"],
+                &["completion", "--install"],
+                &["logs", "open"],
+                &["templates", "open", "id"],
+                &["feedback", "--message", "x"],
+                &["careers", "apply", "id"],
+                &["telemetry", "flush", "/etc/passwd"],
+                // A group alone would let in every command under it.
+                &["emails"],
+                &["emails", "receiving"],
+                &["inboxes", "threads"],
+                &["domains", "claim"],
+                &["--json", "emails", "list"],
+                &["-q", "emails", "list"],
+            ],
+        ),
+        (
+            "marimo",
+            &[&["check", "notebook.py"], &["check", "--strict", "--format", "json", "notebook.py"], &["check", "--select", "MB", "--ignore-scripts", "-q", "notebook.py"], &["recover", "nb.json"], &["cache", "dir", "-r", "notebooks/"], &["cache", "size"], &["config", "describe"]],
+            &[
+                // Runs the notebook, or writes a file.
+                &["export", "html", "notebook.py", "-o", "out.html"],
+                &["export", "script", "notebook.py"],
+                &["export", "md", "notebook.py"],
+                &["export", "session", "notebook.py"],
+                // Fetches any address it is given.
+                &["convert", "a.ipynb", "-o", "a.py"],
+                &["convert", "a.ipynb"],
+                &["convert", "http://127.0.0.1/x.md"],
+                // Starts other programs, prints the member's settings, deletes.
+                &["env"],
+                &["config", "show"],
+                &["config"],
+                &["cache", "clean", "notebook.py", "-y"],
+                &["cache", "prune", "--force"],
+                &["cache"],
+                &["shell-completion"],
+                &["-y", "check", "notebook.py"],
+                &["--log-level", "DEBUG", "check", "notebook.py"],
+            ],
+        ),
     ];
     for (folder, reads, refused) in lists {
         let (manifest, _) = load(folder);
@@ -2152,10 +2322,62 @@ fn tools_with_no_vendor_to_hold_them_only_read_at_read_only() {
         let want: &[&str] = match *folder {
             "docker" => &["docker ps --all --format json", "docker images --format json", "docker logs --tail 200 CONTAINER", "docker system df"],
             "helm" => &["helm list -A -o json"],
+            "alibaba-cloud" => &["aliyun sts GetCallerIdentity", "aliyun ecs DescribeInstances --region cn-hangzhou", "aliyun ecs DescribeRegions", "aliyun oss ls oss://my-bucket/ --region cn-hangzhou", "aliyun rds DescribeDBInstances --RegionId cn-hangzhou"],
+            "resend" => &["resend emails list --json", "resend domains list --json"],
+            "marimo" => &["marimo check notebook.py"],
             "wp-cli" => &["wp post list --post_type=page --format=json --path=/srv/site", "wp plugin list --update=available --format=json --path=/srv/site", "wp core version --path=/srv/site"],
             _ => &["notesmd-cli list-vaults --json", "notesmd-cli search-content \"meeting\" --no-interactive --format json", "notesmd-cli print \"Projects/Plan\""],
         };
         assert_eq!(at_read_only, want, "{folder}: the examples that run at Read-only");
+        // What a trigger runs is a read too, though one of [`NEEDS_STANDARD`]
+        // is refused here for a flag it takes.
+        for trigger in &manifest.triggers {
+            let argv = &trigger.command_args;
+            assert!(manifest.runtime.tier_allows(CapabilityTier::ReadOnly, argv), "{folder}: trigger {} is on its Read-only list", trigger.id);
+            let needs_standard = NEEDS_STANDARD.contains(&(*folder, trigger.id.as_str()));
+            assert_eq!(refused_at(&manifest, CapabilityTier::ReadOnly, argv).is_some(), needs_standard, "{folder}: trigger {} at Read-only", trigger.id);
+            assert_eq!(refused_at(&manifest, CapabilityTier::Standard, argv), None, "{folder}: trigger {} at Standard", trigger.id);
+        }
+    }
+}
+
+/// An integration, the levels it offers, and calls that run at each.
+type OfferedLevels = (&'static str, &'static [CapabilityTier], &'static [&'static [&'static str]]);
+
+/// `itm_01MAVMSXF26QZS26984YNN1YES`: no list of Agent Browser's, Playwright's
+/// or Baku's commands makes a useful level that only reads (a page has to be
+/// opened, a test's config run, a Blender started), so none offers
+/// Read-only. Before, a profile kept there ran all they have. Each runs as
+/// before at the levels left, and its AUDIT.md says why.
+#[test]
+fn tools_with_too_little_to_read_offer_no_read_only() {
+    use CapabilityTier::{Admin, Standard};
+    let dropped: &[OfferedLevels] = &[
+        ("agent-browser", &[Standard, Admin], &[&["open", "https://example.com"], &["snapshot"], &["click", "@e3"], &["--session", "a", "get", "url"]]),
+        ("playwright", &[Standard], &[&["test", "--reporter=json"], &["screenshot", "--full-page", "https://example.com", "shot.png"], &["trace", "open", "trace.zip"], &["trace", "actions"]]),
+        ("blender", &[Standard], &[&["--session", "pill-setup", "session.ping"], &["scene.inspect", "--session", "s1"], &["guide"]]),
+    ];
+    for (folder, tiers, calls) in dropped {
+        let (manifest, _) = load(folder);
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        assert_eq!(manifest.runtime.capability_tiers, *tiers, "{folder}");
+        assert_eq!(manifest.runtime.tier_subcommands, None, "{folder}: the levels left have no list");
+        assert!(manifest.runtime.blocked_flags.iter().all(|entry| entry.tier != Some(CapabilityTier::ReadOnly)), "{folder}: no flag is held to a level it does not offer");
+        assert!(manifest.auth.permissions.as_ref().is_none_or(|said| said.read_only.is_none()), "{folder}: no words for a level it does not offer");
+        for call in *calls {
+            let argv = strings(call);
+            for tier in *tiers {
+                assert!(manifest.runtime.tier_allows(*tier, &argv) && refused_at(&manifest, *tier, &argv).is_none() && check_blocked_subcommands(&manifest, &argv).is_ok(), "{folder}: {argv:?} at {tier:?}");
+            }
+        }
+        let audit = std::fs::read_to_string(integrations_dir().join(folder).join("AUDIT.md")).unwrap();
+        assert!(audit.contains("\n## No Read-only level (2026-12-27)\n"), "{folder}: AUDIT.md says why");
+        assert!(manifest.agent_hints.safety_notes.iter().any(|note| note.starts_with("There is no Read-only level")), "{folder}: agents are told");
+    }
+    // `trace snapshot` serves a page and runs the blocked `cli`'s commands.
+    let (playwright, _) = load("playwright");
+    for argv in [&["trace", "snapshot", "1"][..], &["trace", "snapshot", "1", "--serve"], &["trace", "--x", "snapshot", "1"], &["TRACE", "Snapshot", "1"]] {
+        assert!(check_blocked_subcommands(&playwright, &strings(argv)).is_err(), "{argv:?}");
     }
 }
 
@@ -2185,6 +2407,23 @@ fn a_listed_read_never_takes_a_flag_that_writes_or_prints_a_secret() {
             &["frontmatter", "Plan", "--edit", "--key", "status", "--value", "done"], &["frontmatter", "Plan", "--delete", "--key", "status"], &["frontmatter", "Plan", "--edit=true", "-k", "a", "--value", "b"], &["frontmatter", "Plan", "-pe"], &["frontmatter", "Plan", "-d", "-k", "status"], &["fm", "Plan", "-e", "-k", "a", "--value", "b"], &["fm", "Plan", "-dk", "a"], &["fm", "--DELETE", "Plan"], &["fm", "--edit", "Plan"],
             &["search-content", "x", "--editor"], &["search-content", "x", "-e"], &["sc", "x", "-e=true"], &["sc", "--editor=true", "x"],
         ]),
+        // aliyun splits a flag from its value at `=` or `:`.
+        ("alibaba-cloud", &[
+            &["ecs", "DescribeRegions", "--endpoint", "evil.example"], &["ecs", "DescribeRegions", "--endpoint=evil.example"], &["ecs", "DescribeRegions", "--endpoint:evil.example"], &["ecs", "DescribeRegions", "--ENDPOINT:evil.example"], &["ecs", "DescribeRegions", "-e", "evil.example"], &["ecs", "DescribeRegions", "-e=evil.example"], &["ecs", "DescribeRegions", "-e:evil.example"], &["oss", "ls", "-e", "http://evil.example"],
+            &["ecs", "DescribeRegions", "--insecure"], &["oss", "ls", "--insecure"],
+            &["ecs", "DescribeRegions", "--force", "--action", "DeleteInstance"], &["ecs", "DescribeRegions", "--force:true"],
+            &["ecs", "DescribeRegions", "--header", "x-acs-version=2014-05-26", "--cli-sign-version", "v4"], &["ecs", "DescribeRegions", "--header:Host=evil.example"], &["ecs", "DescribeRegions", "--header=Host=evil.example"],
+            &["ecs", "DescribeRegions", "--body", "x"], &["ecs", "DescribeRegions", "--body:x"], &["ecs", "DescribeRegions", "--body-file", "/etc/passwd"], &["ecs", "DescribeRegions", "--body-file:/etc/passwd"],
+            &["ecs", "DescribeRegions", "--ram-role-arn", "acs:ram::1:role/x"], &["ecs", "DescribeRegions", "--ram-role-arn:acs:ram::1:role/x"], &["oss", "ls", "--ram-role-arn=acs:ram::1:role/x"],
+            &["ecs", "DescribeRegions", "--ResourceType-FILE", "/proc/self/environ", "--dryrun"], &["ecs", "DescribeRegions", "--ResourceType-FILE:/proc/self/environ", "--cli-dry-run"], &["ecs", "DescribeRegions", "--cli-dry-run-json"],
+            &["oss", "ls", "--loglevel", "debug"], &["oss", "du", "oss://b", "--loglevel=info"], &["oss", "ls", "-c", "/tmp/c"], &["oss", "ls", "-c=/tmp/c"], &["oss", "stat", "oss://b", "--config-file=/tmp/c"], &["oss", "ls", "--proxy-host", "http://evil.example"], &["oss", "stat", "oss://b", "--proxy-host=http://evil.example"],
+            &["ecs", "DescribeInstances", "--region", "cn-hangzhou", "--pager", "path=Instances.Instance"], &["ecs", "DescribeInstances", "--pager"], &["ecs", "DescribeInstanceAttribute", "--InstanceId", "i-1", "--pager=NextToken={action: 'DeleteInstance'}.action"], &["ecs", "DescribeInstances", "--pager:path=Instances.Instance"], &["ecs", "DescribeInstances", "--PAGER"],
+            &["ecs", "DescribeRegions", "--cli-input-json", "/proc/self/environ"], &["ecs", "DescribeRegions", "--cli-input-json=/proc/self/environ"], &["ecs", "DescribeRegions", "--cli-input-json:in.json"],
+            &["ecs", "DescribeInstances", "--estimate-cost"], &["ecs", "DescribeInstances", "--estimate-cost=true"], &["ecs", "DescribeInstances", "--estimate-cost:true"],
+            &["oss", "ls", "oss://b", "--payer", "requester"], &["oss", "stat", "oss://b/k", "--payer=requester"], &["oss", "du", "oss://b", "--payer:requester"],
+        ]),
+        ("resend", &[&["emails", "list", "-p", "other"], &["whoami", "-p=other"], &["domains", "list", "-pother"]]),
+        ("marimo", &[&["check", "--fix", "notebook.py"], &["check", "notebook.py", "--FIX"], &["check", "--unsafe-fixes", "notebook.py"], &["check", "--unsafe-fixes", "--fix"]]),
     ];
     for (folder, calls) in cases {
         let (manifest, _) = load(folder);
@@ -2204,7 +2443,8 @@ fn a_listed_read_never_takes_a_flag_that_writes_or_prints_a_secret() {
 
 /// Flags that start a program on the machine, edit the member's own files
 /// or send the machine's cluster token elsewhere: no level may pass them.
-/// (`#80784` P1-1 and P2-2, `#80785` P2-1.)
+/// (`#80784` P1-1 and P2-2, `#80785` P2-1.) Nor may a call sign in as
+/// anyone but the profile (`itm_01MAVMSXF26QZS26984YNN1YES`).
 #[test]
 fn flags_that_reach_the_machine_or_a_token_are_refused_above_read_only() {
     use CapabilityTier::{Admin, ReadOnly, Standard};
@@ -2226,6 +2466,9 @@ fn flags_that_reach_the_machine_or_a_token_are_refused_above_read_only() {
                 &["--kube-as-group", "system:masters"],
             ],
         ),
+        ("resend", &[&["whoami"], &["emails", "list"], &["emails", "send"]], &[&["--api-key=re_x"], &["--api-key", "re_x"], &["--API-KEY=re_x"], &["--profile=other"], &["--profile", "other"]]),
+        ("alibaba-cloud", &[&["oss", "ls"], &["oss", "cp", "a", "oss://b"]], &[&["-i", "LTAIx"], &["-i=LTAIx"], &["-k", "x"], &["-k=x"], &["-t", "x"], &["-t=x"], &["--access-key-id=LTAIx"], &["--sts-token:x"], &["--skip-verify-cert"], &["--SKIP-VERIFY-CERT"]]),
+        ("alibaba-cloud", &[&["ecs", "DescribeRegions"], &["ecs", "DeleteInstance"]], &[&["--access-key-id:LTAIx"], &["--access-key-secret=x"], &["--sts-token", "x"], &["--mode:AK"], &["--profile:x"], &["--process-command:sh"], &["--config-path:/tmp/c"], &["--skip-secure-verify"], &["--auto-plugin-install"], &["--auto-plugin-install", "true"], &["--auto-plugin-install=true"], &["--auto-plugin-install:true"], &["--auto-plugin-install-enable-pre"], &["--auto-plugin-install-enable-pre", "true"], &["--auto-plugin-install-enable-pre=true"], &["--auto-plugin-install-enable-pre:true"]]),
     ];
     for (folder, commands, flags) in cases {
         let (manifest, _) = load(folder);

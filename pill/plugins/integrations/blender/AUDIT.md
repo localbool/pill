@@ -68,3 +68,16 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `--token` (global)
 
 Verified against baku `ba` 0.6.0 (`crates/ba-cli/src/args.rs`, `main.rs`): global flags are exact `--name v` or `--name=v`, case-sensitive, with no short forms. `--runtime-dir` overrides the profile's `BAKU_RUNTIME_DIR` (and `ba mcp` re-exports it, `main.rs`), `--socket` points at any daemon and skips the protocol check and auto-start, and `--token` would put the daemon's token in argv: all three are blocked. `--session` and `--json` are untouched, so `test_args` (`--session pill-setup session.ping`) runs.
+
+## No Read-only level (2026-12-27)
+
+`runtime.capability_tiers` is Standard alone; Read-only is gone. Before this, a profile kept at Read-only ran `script.run`, which reads and writes files anywhere the machine's user can. Every command the pinned 0.6.0 lists was looked at in its source (`crates/ba-cli/src/args.rs`, `main.rs`, `session.rs`, `crates/ba-spec/src/specs`), and most of those below were run (Linux x86_64, SHA-256 checked). That machine lacks what Blender needs, so its daemon was started and ended at once, and no scene was looked at:
+
+- **Looking at a scene starts Blender.** Every command that reads a session (`session.ping`, `session.info`, `scene.inspect`, `config.get`, `schema.search`) starts its daemon where there is none (`Start::for_command`), and keeps it running. `--no-start` stops that, but a caller has to pass it, and then there is a scene only if someone at Standard left one open.
+- **Baku's own "not mutating" mark is about the scene, not the disk.** `asset.export` and `image.save` carry it and write files.
+- **The setup check needs a session.** `auth.test_args` is `session.ping`. `--session` may stand after the command as well as before it, so its place is not what rules this out.
+- **What neither starts Blender nor writes is too little to call a level**: the manual (`guide`, `describe`, `commands`, `search`, `version`), the names and state of sessions (`session.list`, `daemon list`, `daemon status`), and the progress of renders someone else started (`job.list`, `job.status`, `job.wait`).
+
+`ba mcp` offers the same commands over stdio and opens no port. It takes `--session` and `--no-output-schema`; `--runtime-dir`, `--socket` and `--token` are blocked there as everywhere.
+
+A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page. A project granted Read-only needs its access set to Standard.

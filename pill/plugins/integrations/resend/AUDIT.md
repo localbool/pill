@@ -77,3 +77,34 @@ Neither is a webhook. The commands were run on the pinned program against a loca
 ## Sign-in sheet (2026-12-14)
 
 The key keeps its keystore name, variable and page. It gains the sheet's own words from the sign-in catalog where it has them: the vendor's name for the key, the step title and where to look on the page (`create_label`, `create_note`), and the vendor's own permission names per level (`permissions`).
+
+## Blocked flags (`runtime.blocked_flags`)
+
+The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case.
+
+- `--api-key`, `--profile` (global)
+- `-p` (Read-only alone)
+
+Run on the pinned 2.31.0: `--api-key` replaces the profile's key for the call (`emails list --api-key re_other` signed in with `re_other`), so another account's key would travel in a call's words. `--profile` and its short name `-p` pick a sign-in saved by the CLI itself; while `RESEND_API_KEY` is set, as it always is here, they change nothing. `-p` is held to Read-only because it is refused inside any one-dash word, and an email's text can start with a dash. `--api` and `--api-key:x` are errors to the program.
+
+## Read-only (2026-12-27)
+
+Before this, a profile kept at Read-only ran anything its key allowed. Resend makes Full access and Sending access keys, and no read-only one, so a Full access key at Read-only sent email and deleted domains. A Read-only grant on a Standard or Admin profile ran nothing at all. Both now run the list, and only the list. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+79 commands: `whoami`, `commands`, `usage`, `emails list`, `emails ls`, `emails get`, `emails metrics`, `emails attachments`, `emails attachment`, `emails receiving list`, `emails receiving ls`, `emails receiving get`, `emails receiving attachments`, `emails receiving attachment`, `emails receiving listen`, `domains list`, `domains ls`, `domains get`, `domains claim get`, `broadcasts list`, `broadcasts ls`, `broadcasts get`, `broadcasts recipients`, `broadcasts clicked-links`, `contacts list`, `contacts ls`, `contacts get`, `contacts segments`, `contacts topics`, `contacts imports list`, `contacts imports ls`, `contacts imports get`, `contact-properties list`, `contact-properties ls`, `contact-properties get`, `segments list`, `segments ls`, `segments get`, `segments contacts`, `topics list`, `topics ls`, `topics get`, `templates list`, `templates ls`, `templates get`, `automations list`, `automations ls`, `automations get`, `automations runs list`, `automations runs ls`, `automations runs get`, `events list`, `events ls`, `events get`, `suppressions list`, `suppressions ls`, `suppressions get`, `inboxes list`, `inboxes ls`, `inboxes get`, `inboxes agent get`, `inboxes drafts list`, `inboxes drafts ls`, `inboxes drafts get`, `inboxes labels list`, `inboxes labels ls`, `inboxes threads list`, `inboxes threads ls`, `inboxes threads search`, `inboxes threads get`, `inboxes threads emails list`, `inboxes threads emails ls`, `inboxes threads emails get`, `logs list`, `logs ls`, `api-keys list`, `api-keys ls`, `oauth-grants list`, `oauth-grants ls`.
+
+Read in the source at tag `v2.31.0` and run on 2026-12-27 with the pinned linux-x64 program (SHA-256 checked) against a local stand-in for the API. Every listed command sent only `GET`s and wrote no file; `whoami` and `commands` sent nothing. `whoami` shows the first three and last four characters of the key. No run used a real account.
+
+Left out:
+
+- **What sends or publishes.** `emails send`, `batch`, `forward`; `broadcasts send`; `inboxes threads emails reply` and `forward`; `inboxes drafts send`; `events send`; `feedback`; `careers apply`. `emails share` makes a public link to an email.
+- **What changes something.** Every `create`, `update`, `delete` (`rm`), `cancel`, `duplicate`, `verify`, `publish`, `stop`, `add`, `remove`, `set`, `enable`, `revoke` and `imports create`.
+- **`logs get`.** It prints an API call's stored request and answer, and the answer to making an API key is the key. `logs list` has neither.
+- **What is about this machine.** `auth` and `logout` change the CLI's own saved sign-ins, `completion --install` edits the shell's startup file, and the hidden `telemetry flush` posts a file. The `open` commands start a browser.
+- `careers`, which lists jobs at Resend.
+
+A group's bare name (`emails`, `domains`) runs its `list`, but a list entry of one word would let in the whole group, so `list` has to be written.
+
+An ID goes into the request's path. For `events`, `suppressions` and `inboxes` the program encodes its slashes (`inboxes get a/b` sent `GET /inboxes/a%2Fb`). For the others it sends a slash as written (`domains get a/b` sent `GET /domains/a/b`) but refuses an ID with `.` or `..` as a part (`domains get ../webhooks/x`: "Path parameters cannot be `.` or `..`"). So an ID can only lengthen the path of the read it is given to, always with `GET`: a read cannot be turned into a webhook's signing secret, which is under another path. A percent-encoded one (`%2e%2e%2fwebhooks`) was sent as written; what Resend makes of it was not checked.
+
+What stays and is worth knowing: an email's own text can hold a one-time code or a reset link. `emails attachment` and `attachments`, and `emails receiving get`, give links to a file that work for about an hour, and the program downloads nothing itself. `automations get` prints an automation's steps as written.
