@@ -907,7 +907,7 @@ for how in --dry-run "--dry-run --build --allow-dirty" "--dry-run --dist $dist" 
   # shellcheck disable=SC2086 # the flags split on purpose
   exits "brand icons: ... and every other run (${how%% /*})" 1 env FAKE_ICONS_RC=1 R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
     HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HOME_RUST="$bin/home-rust" FAKE_BOX="$tmp/box" \
-    PILL_TELEGRAM_API_ID=1 PILL_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef \
+    PILL_TELEGRAM_API_ID=12345 PILL_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef \
     bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" $how
   says "  ... at the gate" "$tmp/err" "brand icons: this checkout does not pass"
   check "  ... nothing built or signed" sh -c "! grep -Eq '^(home-rust|pill-release sign)' '$log'"
