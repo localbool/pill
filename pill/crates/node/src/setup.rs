@@ -934,10 +934,16 @@ pub async fn install(node: &Arc<Node>, order: &HarnessOrder, setup: &HarnessSetu
     tracing::info!(harness = %order.harness, version = %version, path = %path.display(), "a harness is installed");
     // What the engine and setup see now.
     node.tell_carries().await;
-    let mut again = last_look().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default();
-    again.id = order.id.clone();
-    node.link.send(NodeFrame::Found(look_around(node, &again).await));
+    tell_found(node, &order.id).await;
     Ok(())
+}
+
+/// What setup finds now that the install `order` is done, told the hub: with
+/// the folders and forges last asked about.
+pub(crate) async fn tell_found(node: &Arc<Node>, order: &str) {
+    let mut again = last_look().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default();
+    again.id = order.to_owned();
+    node.link.send(NodeFrame::Found(look_around(node, &again).await));
 }
 
 /// The name the engine knows a harness's command by: its file's, without its

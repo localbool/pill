@@ -179,7 +179,9 @@ fn runnable(path: &Path) -> bool {
     }
 }
 
-pub(crate) fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+/// The one of `candidates` a launch runs: the newest by the version it says,
+/// the first of equals and of ones that say none. One alone is not asked.
+pub fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     let candidates: Vec<_> = candidates
         .into_iter()
@@ -911,6 +913,9 @@ pub struct ManagedWrapper {
     /// The harness's own file.
     pub target: PathBuf,
     /// The `node` it is run with, and that one's arguments before the target.
+    /// A `#!/bin/sh` wrapper from before [`MANAGED_WRAPPER_NODE`] was written
+    /// says it in its command alone, and is read from there
+    /// ([`node_of_command`]); a `.cmd` with no such line names none.
     pub node: Option<(PathBuf, Vec<String>)>,
 }
 
@@ -961,7 +966,51 @@ pub fn managed_wrapper_in(text: &str) -> Option<ManagedWrapper> {
     let one = |key: &str| text.lines().find_map(|line| said(line, key)).map(PathBuf::from);
     let target = one(MANAGED_WRAPPER_TARGET)?;
     let args = text.lines().filter_map(|line| said(line, MANAGED_WRAPPER_NODE_ARG)).collect();
-    Some(ManagedWrapper { target, node: one(MANAGED_WRAPPER_NODE).map(|node| (node, args)) })
+    let node = one(MANAGED_WRAPPER_NODE)
+        .map(|node| (node, args))
+        .or_else(|| {
+            let command = text.lines().last().filter(|_| comment == "# ")?;
+            node_of_command(command, &target)
+        });
+    Some(ManagedWrapper { target, node })
+}
+
+/// The `node` and its arguments in a `#!/bin/sh` wrapper's command,
+/// `exec '<node>' '<argument>'… '<target>' "$@"`. None where the command runs
+/// the target itself, or is no such line.
+fn node_of_command(line: &str, target: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let mut rest = line.strip_prefix("exec ")?.strip_suffix(" \"$@\"")?;
+    let mut words = Vec::new();
+    loop {
+        // One word in single quotes, a quote within it as `'\''`.
+        let mut word = String::new();
+        rest = rest.strip_prefix('\'')?;
+        loop {
+            let (part, after) = rest.split_once('\'')?;
+            word.push_str(part);
+            match after.strip_prefix("\\''") {
+                Some(more) => {
+                    word.push('\'');
+                    rest = more;
+                }
+                None => {
+                    rest = after;
+                    break;
+                }
+            }
+        }
+        words.push(word);
+        match rest.strip_prefix(' ') {
+            Some(more) => rest = more,
+            None if rest.is_empty() => break,
+            None => return None,
+        }
+    }
+    if words.pop().is_none_or(|last| Path::new(&last) != target) || words.is_empty() {
+        return None;
+    }
+    let node = PathBuf::from(words.remove(0));
+    node.is_absolute().then_some((node, words))
 }
 
 pub(crate) fn find_on_paths_with(
@@ -1826,6 +1875,27 @@ mod tests {
         );
         let native = "@echo off\r\nREM pill-harness-target: C:\\d\\claude.exe\r\n\"%~dp0..\\claude.exe\" %*\r\n";
         assert_eq!(managed_wrapper_target_in(native), Some(r"C:\d\claude.exe".into()));
+        // From before the `node` had a line of its own: said by the command.
+        let older = |command: &str| managed_wrapper_in(&format!("#!/bin/sh\n# pill-harness: pi 1 sha512-x\n# pill-harness-target: /d/it's/cli.js\n{command}\n")).unwrap().node;
+        if cfg!(unix) {
+            assert_eq!(older(r#"exec '/n o/it'\''s/node' '--no-warnings' '/d/it'\''s/cli.js' "$@""#), Some(("/n o/it's/node".into(), vec!["--no-warnings".into()])));
+            assert_eq!(older(r#"exec '/n/node' '/d/it'\''s/cli.js' "$@""#), Some(("/n/node".into(), vec![])));
+        }
+        for none in [
+            r#"exec '/d/it'\''s/cli.js' "$@""#,
+            r#"exec '/n/node' '/d/another.js' "$@""#,
+            r#"exec 'node' '/d/it'\''s/cli.js' "$@""#,
+            r#"exec /n/node '/d/it'\''s/cli.js' "$@""#,
+            r#"exec '/n/node''/d/it'\''s/cli.js' "$@""#,
+            r#"exec '/n/node "$@""#,
+            r#"exec "$@""#,
+            "exec",
+        ] {
+            assert_eq!(older(none), None, "{none}");
+        }
+        // Only a `#!/bin/sh` wrapper's: that line in a batch file is no command.
+        let batch = managed_wrapper_in("@echo off\r\nREM pill-harness-target: /d/cli.js\r\nexec '/n/node' '/d/cli.js' \"$@\"\r\n").unwrap();
+        assert_eq!(batch, ManagedWrapper { target: "/d/cli.js".into(), node: None });
         // One shell's words in the other's file, or nobody's: not ours.
         for other in [
             "#!/bin/sh\nREM pill-harness-target: /d/x\n",
