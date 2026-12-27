@@ -3666,8 +3666,10 @@ struct About {
 /// counts them.
 const BEHIND_BY_KEY_MOST: u64 = 64;
 
-/// The most overlaps and sources, counted together, one item may name and
-/// be read by its key on the fast readers ([`point_rows`]): each is looked
+/// The most overlaps and sources, and for a thread the threads that had it
+/// ([`past_claim_threads`]), counted together, one item may name and be
+/// read by its key on the fast readers ([`point_rows`]; the few other
+/// threads it names, [`ITEM_THREADS_AT`], are not counted): each is looked
 /// up by its own key, and each thread among them has its parents walked.
 /// Past it, the shared readers tell the item ([`listed`]). As many threads
 /// told of a job's end, too ([`job_for_thread`]).
@@ -5133,14 +5135,16 @@ impl<'a> Seer<'a> {
                 _ => false,
             },
             // An item, told only how many of the items it sees wait
-            // behind it ([`Seer::behind_of`]), and the revision of its own
-            // last write ([`own_rev_told`]).
+            // behind it ([`Seer::behind_of`]), the revision of its own
+            // last write ([`own_rev_told`]), and of the threads it names
+            // only those the caller sees ([`scrub_item_threads`]).
             C::Items => {
                 let seen = row["id"].as_str().is_some_and(|i| self.item(i));
                 if seen {
                     own_rev_told(&mut row, true);
                     self.scrub_overlaps(&mut row);
                     self.scrub_sources(&mut row);
+                    scrub_item_threads(&mut row, |thread| self.thread(thread));
                 }
                 if seen && behind_raw(&row) > 0 {
                     let id = row["id"].as_str().unwrap_or_default().to_owned();
@@ -6088,6 +6092,43 @@ fn drop_unseen_id(row: &mut Value, key: &str, seen: impl Fn(&str) -> bool) {
     }
 }
 
+/// Where an item's row names a thread: what holds the id (a JSON pointer
+/// into the row, `""` the row itself), and the key it is under. Each entry
+/// of its `past_claims` names one too ([`item_thread_ids`]). Its `sources`
+/// are weighed whole ([`Seer::scrub_sources`]), and its `placed_by` is told
+/// to no one. A test holds each key of `Item` to naming a thread here or
+/// naming none (`every_key_of_an_item_is_classified_by_the_threads_it_names`).
+const ITEM_THREADS_AT: [(&str, &str); 6] = [("", "thread"), ("", "placing"), ("/claim", "thread"), ("/fenced", "thread"), ("/stuck/by", "thread"), ("/proof/by", "thread")];
+
+/// The threads an item's row names ([`ITEM_THREADS_AT`]), those of its past
+/// claims included.
+fn item_thread_ids(row: &Value) -> impl Iterator<Item = &str> {
+    ITEM_THREADS_AT.iter().filter_map(|(at, key)| row.pointer(at)?.get(key)?.as_str()).chain(past_claim_threads(row))
+}
+
+/// The threads an item's row says had it and let it go, as often as each did.
+fn past_claim_threads(row: &Value) -> impl Iterator<Item = &str> {
+    row["past_claims"].as_array().into_iter().flatten().filter_map(|claim| claim["thread"].as_str())
+}
+
+/// An item's row as a thread is told it, on every read of items
+/// (`record.rows`, open; `items.closed`): each thread it names, only where
+/// `seen` lets the caller see it, so none across a sealed wall, held from it
+/// or gone. Only the id goes. What is said beside it stays: a claim's lease
+/// and epoch, how and when a past one ended, that a thread closed it or
+/// said it stuck. Words (its body, notes, a handoff's data) are not
+/// scrubbed.
+fn scrub_item_threads(row: &mut Value, seen: impl Fn(&str) -> bool) {
+    for (at, key) in ITEM_THREADS_AT {
+        if let Some(holder) = row.pointer_mut(at) {
+            drop_unseen_id(holder, key, &seen);
+        }
+    }
+    for claim in row.get_mut("past_claims").and_then(Value::as_array_mut).into_iter().flatten() {
+        drop_unseen_id(claim, "thread", &seen);
+    }
+}
+
 /// `value` with every string `hidden` says to drop taken out, however deep:
 /// an object's key holding one goes, as does an array's entry that is one.
 fn drop_ids(value: &mut Value, hidden: &impl Fn(&str) -> bool) {
@@ -6868,7 +6909,10 @@ fn point_rows(store: &SqliteStore, member: bool, collection: RowCollection, id: 
     let rows = point_row(store, collection, id)?;
     let about = if collection == RowCollection::Items {
         let named = |row: &Value| ["overlaps", "sources"].iter().filter_map(|key| row[*key].as_array()).map(Vec::len).sum::<usize>();
-        if rows.iter().any(|row| named(row) > NAMED_BY_KEY_MOST) {
+        // The threads that had it are looked up for a thread's sight alone
+        // ([`item_for_thread`]), each once however often it had it.
+        let had = |row: &Value| if member { 0 } else { past_claim_threads(row).collect::<HashSet<_>>().len() };
+        if rows.iter().any(|row| named(row) + had(row) > NAMED_BY_KEY_MOST) {
             return Ok(None);
         }
         About::beside_items(store, member, &rows)?
@@ -6911,7 +6955,8 @@ enum RowFound {
 
 /// One item for the thread `caller`, seen through its sight of only the
 /// threads that decide it ([`sight_among_bounded`]): those owing the items
-/// read beside it, a page's a note names, and those its `sources` name. An
+/// read beside it, a page's a note names, those its `sources` name, and
+/// those it names itself ([`item_thread_ids`]), told only where seen. An
 /// item a routine's run reported is left to its whole sight (a partial one
 /// decides no routine).
 fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
@@ -6920,7 +6965,7 @@ fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<Row
         return Ok(RowFound::BySight);
     }
     let sources = read.rows.iter().filter_map(|row| row["sources"].as_array()).flatten().filter_map(|source| source["from"]["thread"].as_str());
-    let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).filter_map(|id| ThreadId::parse(id).ok()).collect();
+    let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).chain(read.rows.iter().flat_map(item_thread_ids)).filter_map(|id| ThreadId::parse(id).ok()).collect();
     let sight = sight_among_bounded(store, caller, named)?;
     Ok(RowFound::Told(Box::new(sight), Box::new(read)))
 }
@@ -8001,7 +8046,7 @@ async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) ->
     if !paged {
         return Ok(json!({ "rev": rev, "project": project, "items": items }));
     }
-    closed_page(rev, &project, items, &asked, agent, cursor)
+    closed_page(rev, &project, items, &asked, sight, cursor)
 }
 
 /// Items read whole for a thread, each told only the overlaps naming an
@@ -8055,10 +8100,12 @@ fn sources_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::Ite
 }
 
 /// One page of closed items, as [`items_closed`] pages them for a thread
-/// (`agent`) or a member who named how.
-fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::Item>, asked: &ItemsClosedArgs, agent: bool, cursor: crate::projection::RowsCursor) -> Result<Value, String> {
+/// (told only the threads it sees, [`scrub_item_threads`]) or a member who
+/// named how.
+fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::Item>, asked: &ItemsClosedArgs, sight: &Sight, cursor: crate::projection::RowsCursor) -> Result<Value, String> {
     use crate::projection::{self, EntryKeys, NOTE_RESERVE};
     use pill_proto::reads::ReadView;
+    let agent = sight.thread.is_some();
     let fields = projection::has_fields(&asked.fields);
     let list = asked.id.is_none();
     if let Some(id) = asked.id.as_deref().map(str::trim) {
@@ -8078,7 +8125,11 @@ fn closed_page(rev: Revision, project: &ProjectId, mut items: Vec<pill_proto::It
     let keys: Vec<(u64, String)> = taken.iter().map(|item| (item.rev.0, item.id.to_string())).collect();
     let mut page: Vec<Value> = taken.into_iter().map(|item| serde_json::to_value(item).unwrap_or(Value::Null)).collect();
     if agent {
-        page.iter_mut().for_each(strip_nulls);
+        let seen = |thread: &str| ThreadId::parse(thread).is_ok_and(|id| sight.sees_thread_id(&id));
+        for row in &mut page {
+            strip_nulls(row);
+            scrub_item_threads(row, seen);
+        }
     }
     let view = projection::effective_view(asked.view, agent, fields, !list);
     let mut entry_keys = fields.then(|| EntryKeys {
@@ -9993,6 +10044,26 @@ mod tests {
         assert!(!open, "UI preferences hold no key beyond their type's");
         let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
         classified_alone("MemberUiPrefs", &keys, &[("told", TOLD)]);
+    }
+
+    /// Each key of `Item` names a thread, weighed where it is told
+    /// ([`scrub_item_threads`], [`Seer::scrub_sources`]), or names none: so
+    /// a field added later fails until someone decides whether it does, as
+    /// `placing` once came to be told across a wall.
+    #[test]
+    fn every_key_of_an_item_is_classified_by_the_threads_it_names() {
+        let scrubbed: Vec<&str> = ITEM_THREADS_AT.iter().map(|(at, key)| at.split('/').nth(1).unwrap_or(key)).chain(["past_claims"]).collect();
+        const BY_SOURCE: &[&str] = &["sources"];
+        // Of these, what may hold a thread's id is words: what someone wrote
+        // or handed on, or an event's name.
+        const NAMES_NONE: &[&str] = &[
+            "id", "project", "outcome", "title", "body", "rank", "holder", "closes_on", "waits_on", "state", "wake_due", "round", "max_runs", "helper_runs", "limit_ask", "loops", "gate", "lifted", "repo", "overlaps", "drop_note",
+            "behind", "place", "paths", "lanes", "touches", "target", "auto_dispatch", "auto_dispatches", "held_note", "from_routine", "local_key", "handoff", "past_count", "retention_sources", "rev", "created_rev",
+        ];
+        let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::Item>();
+        assert!(!open, "an item holds no key beyond its type's");
+        let keys: std::collections::BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        classified_alone("Item", &keys, &[("scrubbed", &scrubbed), ("weighed by its source", BY_SOURCE), ("names no thread", NAMES_NONE)]);
     }
 
     /// Each of `keys` in exactly one of `lists`, and no list naming a key
@@ -12397,10 +12468,17 @@ mod closed_items_paging {
         serde_json::from_value(value).unwrap()
     }
 
+    /// The member's sight, or (`agent`) a thread's that sees no other.
+    fn looking(agent: bool) -> Sight {
+        let mut sight = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+        sight.thread = agent.then(|| serde_json::from_value(json!({ "id": "thr_01JD0000000000000000000002", "title": "Reader", "state": "warm", "origin": { "kind": "member", "member": "mem_01JD0000000000000000000001" }, "rev": 1, "created_rev": 1 })).unwrap());
+        sight
+    }
+
     fn page(items: Vec<pill_proto::Item>, asked: Value, agent: bool) -> Value {
         let asked = args(asked);
         let cursor = parse_rows_cursor(asked.cursor.as_deref()).unwrap();
-        closed_page(Revision(99), &project(), items, &asked, agent, cursor).unwrap()
+        closed_page(Revision(99), &project(), items, &asked, &looking(agent), cursor).unwrap()
     }
 
     fn ids(answer: &Value) -> Vec<String> {
@@ -12526,7 +12604,7 @@ mod closed_items_paging {
         let brief = page(many(5), json!({ "fields": ["id", "closed_at"], "view": "brief" }), true);
         assert_eq!(brief["items"][0], json!({ "id": id(5), "closed_at": 1_005 }));
         let asked = args(json!({ "fields": ["nothing_here"] }));
-        assert!(closed_page(Revision(1), &project(), many(2), &asked, true, parse_rows_cursor(None).unwrap()).is_err());
+        assert!(closed_page(Revision(1), &project(), many(2), &asked, &looking(true), parse_rows_cursor(None).unwrap()).is_err());
     }
 
     /// `fields` picks from whole items: a body past 2,000 characters a
@@ -13609,6 +13687,144 @@ mod tp2_record_rows_walls {
         w.finish();
     }
 
+    /// The threads an item's row names are told to a thread only where it
+    /// sees them, by one rule on every read of items (`record.rows` by id
+    /// and listed, whole, brief and by fields; `items.closed` alike): never
+    /// one across a sealed wall, one moved behind it since it had the item,
+    /// one of the assistant's conversations held from the reader, or one
+    /// that is gone. What is said beside each stays, one it sees is named,
+    /// and the member is told every one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_item_names_only_the_threads_its_reader_sees() {
+        let mut w = World::start("rows-item-threads");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let secret = w.member("project.create", json!({ "name": "The merger" })).await;
+        let vault = w.member("compartment.create", json!({ "name": "Vault", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": secret, "compartment": vault })).await;
+        let ours = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let peer = w.member("thread.create", json!({ "project": launch, "title": "Proofs" })).await;
+        let moved = w.member("thread.create", json!({ "project": launch, "title": "Numbers" })).await;
+        let sealed = w.member("thread.create", json!({ "project": secret, "title": "Term sheet" })).await;
+        let his = w.assistant().await;
+        let gone = "thr_01JD0000000000000000000099".to_owned();
+
+        // One that had an item, let it go, and was moved behind the wall:
+        // the record's own words, none written for the test.
+        let handed = w.member("item.file", json!({ "project": launch, "title": "Add it up", "auto_dispatch": false })).await;
+        w.as_actor(thread_actor(&moved), "item.claim", json!({ "item": handed, "lease": 3_600_000 })).await;
+        w.as_actor(thread_actor(&moved), "item.release", json!({ "item": handed })).await;
+        let reader = thread_actor(&ours);
+        let by_id = |id: &str, view: &str| json!({ "collection": "items", "id": id, "view": view });
+        let before = w.rows(&reader, by_id(&handed, "full")).await["rows"][0]["past_claims"].clone();
+        assert_eq!((before.as_array().map(Vec::len), &before[0]["thread"]), (Some(1), &json!(moved)), "the premise: it had it, and is seen");
+        w.member("thread.move", json!({ "thread": moved, "project": secret })).await;
+        let after = w.rows(&reader, by_id(&handed, "full")).await["rows"][0]["past_claims"].clone();
+        let mut less = before.clone();
+        less[0].as_object_mut().unwrap().remove("thread");
+        assert_eq!(after, less, "moved behind the wall, it is named no more, and what it did stays");
+
+        // An open item and a closed one, each naming `thread` wherever a row
+        // may.
+        let open = w.member("item.file", json!({ "project": launch, "title": "Print the posters", "auto_dispatch": false })).await;
+        let closed = w.member("item.file", json!({ "project": launch, "title": "Order paper", "auto_dispatch": false })).await;
+        w.member("item.close", json!({ "item": closed, "proof": { "kind": "manual", "note": "ordered" } })).await;
+        let at = 1_800_000_000_000i64;
+        let past = |thread: &str, how: &str, round: u32| json!({ "thread": thread, "role": "workhorse", "ended_how": how, "ended_at": at, "round": round });
+        let name = |w: &World, thread: &str| {
+            let by = json!({ "kind": "thread", "thread": thread });
+            for item in [&open, &closed] {
+                w.write_item(item, "placing", &json!(thread));
+                w.write_item(item, "claim", &json!({ "thread": thread, "lease_until": at, "epoch": 7 }));
+                w.write_item(item, "fenced", &json!({ "thread": thread, "epoch": 5, "why": "handed on" }));
+                w.write_item(item, "stuck", &json!({ "reason": "no paper", "by": by, "at": at }));
+                w.write_item(item, "proof", &json!({ "what": { "kind": "manual", "note": "ordered" }, "at": at, "by": by }));
+                w.write_item(item, "past_claims", &json!([past(thread, "timed_out", 0), past(&peer, "handed_back", 1)]));
+                w.write_item(item, "past_count", &json!(2));
+            }
+        };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        // Every read of the two, each with the row it tells.
+        let fields = json!(["id", "thread", "placing", "claim", "fenced", "stuck", "proof", "past_claims", "past_count"]);
+        let reads = |id: &str, name: &'static str| -> Vec<(&'static str, Value)> {
+            let list = if name == "record.rows" { json!({ "collection": "items", "limit": 1000 }) } else { json!({ "project": launch, "limit": 100 }) };
+            let mut every = Vec::new();
+            for more in [json!({ "view": "full" }), json!({ "view": "brief" }), json!({ "fields": fields }), json!({ "fields": ["id", "claim"], "view": "brief" })] {
+                for one in [json!({}), json!({ "id": id })] {
+                    let mut args = list.clone();
+                    args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone().into_iter().chain(one.as_object().unwrap().clone()));
+                    every.push((name, args));
+                }
+            }
+            every
+        };
+        let mut told = 0;
+        for (what, thread, seen) in [("a peer", &peer, true), ("itself", &ours, true), ("across the wall", &sealed, false), ("moved behind it", &moved, false), ("the assistant's", &his, false), ("gone", &gone, false)] {
+            name(&w, thread);
+            for (item, read_name) in [(&open, "record.rows"), (&closed, "items.closed")] {
+                for (name, args) in reads(item, read_name) {
+                    for who in [&w.me, &reader] {
+                        let answer = read(&w.record, &with, who, name, args.clone()).await.unwrap_or_else(|why| panic!("{what}, {name} {args}: {why}"));
+                        let rows = answer["rows"].as_array().or(answer["items"].as_array()).unwrap();
+                        let row = rows.iter().find(|row| row["id"] == item.as_str()).unwrap_or_else(|| panic!("{what}, {name} {args}: {answer}"));
+                        let case = format!("{what}, {who:?}, {name} {args}: {row}");
+                        let named = who == &w.me || seen;
+                        if !named {
+                            assert!(!answer.to_string().contains(thread.as_str()), "{case}");
+                        }
+                        // Brief or whole, the claim is there, with its thread
+                        // only where it is told.
+                        assert_eq!(row["claim"]["lease_until"], at, "{case}");
+                        assert_eq!(row["claim"].get("thread"), named.then(|| json!(thread)).as_ref(), "{case}");
+                        if args["view"] == "brief" {
+                            continue;
+                        }
+                        told += 1;
+                        let kept = |mut value: Value, at: &str| {
+                            if !named {
+                                value.pointer_mut(at).unwrap().as_object_mut().unwrap().remove("thread");
+                            }
+                            value
+                        };
+                        let by = json!({ "kind": "thread", "thread": thread });
+                        assert_eq!(row.get("placing"), named.then(|| json!(thread)).as_ref(), "{case}");
+                        assert_eq!(row["claim"], kept(json!({ "thread": thread, "lease_until": at, "epoch": 7 }), ""), "{case}");
+                        assert_eq!(row["fenced"], kept(json!({ "thread": thread, "epoch": 5, "why": "handed on" }), ""), "{case}");
+                        assert_eq!(row["stuck"], kept(json!({ "reason": "no paper", "by": by, "at": at }), "/by"), "{case}");
+                        assert_eq!(row["proof"]["by"], kept(by.clone(), ""), "{case}");
+                        assert_eq!(row["past_claims"], json!([kept(past(thread, "timed_out", 0), ""), past(&peer, "handed_back", 1)]), "{case}");
+                        assert_eq!(row["past_count"], 2, "{case}");
+                    }
+                }
+            }
+            // By its key, by the page and by every row: one answer.
+            let sight = sight(&w.record, &reader).await.unwrap();
+            let args = by_id(&open, "full");
+            let whole = record_rows_by(&w.record, sight.clone(), asked(args.clone()), with.now, false, None).await.unwrap();
+            assert_eq!(w.rows(&reader, args).await["rows"], whole["rows"], "{what}");
+        }
+        assert_eq!(told, 6 * 2 * 2 * 4, "every whole read of each");
+
+        // What is owed by a thread that is gone is its project's, and the
+        // thread is not named.
+        for (item, read_name) in [(&open, "record.rows"), (&closed, "items.closed")] {
+            w.owe(item, &gone);
+            for (name, args) in reads(item, read_name) {
+                let answer = read(&w.record, &with, &reader, name, args.clone()).await.unwrap();
+                let rows = answer["rows"].as_array().or(answer["items"].as_array()).unwrap();
+                let row = rows.iter().find(|row| row["id"] == item.as_str()).unwrap_or_else(|| panic!("{name} {args}: {answer}"));
+                assert!(row.get("thread").is_none() && !answer.to_string().contains(&gone), "{name} {args}: {row}");
+                let member = read(&w.record, &with, &w.me, name, args.clone()).await.unwrap();
+                assert!(member.to_string().contains(&gone), "the member is told it: {name} {args}");
+            }
+        }
+
+        // An id that is no text fails closed.
+        let mut odd = json!({ "placing": 42, "thread": [peer], "claim": { "thread": { "id": peer }, "epoch": 7 }, "past_claims": [{ "thread": 7, "round": 1 }] });
+        scrub_item_threads(&mut odd, |_| true);
+        assert_eq!(odd, json!({ "claim": { "epoch": 7 }, "past_claims": [{ "round": 1 }] }));
+        w.finish();
+    }
+
     /// An item naming more overlaps and sources than a fast reader looks up
     /// is told by the shared readers, as reading every item tells it; and an
     /// item its keys do not tell is looked up by them once, not again before
@@ -13632,6 +13848,20 @@ mod tp2_record_rows_walls {
             w.write_item(&item, "sources", &sources(from));
             named.push((item, over + from));
         }
+        // So do the threads that had it, each counted once however often it
+        // did; for the member, who is told every one, they are not looked
+        // up. The one thread it is reserved for (`placing`, as an item filed
+        // ready is for its project's Hive) never counts: "Fill the vases"
+        // names as many as are looked up beside it.
+        let past = |thread: String| json!({ "thread": thread, "role": "workhorse", "ended_how": "handed_back", "ended_at": at, "round": 0 });
+        let many = file(&mut w, &launch, "Press the napkins").await;
+        w.write_item(&many, "past_claims", &Value::Array((0..=NAMED_BY_KEY_MOST).map(|n| past(format!("thr_01JD00000000000000000001{n:02}"))).collect()));
+        named.push((many, NAMED_BY_KEY_MOST + 1));
+        let again = file(&mut w, &launch, "Polish the glasses").await;
+        w.write_item(&again, "past_claims", &Value::Array((0..=NAMED_BY_KEY_MOST).map(|_| past(ours.clone())).collect()));
+        named.push((again, 1));
+        let vases = named[3].0.clone();
+        assert!(w.record.read(move |store| Ok(store.find::<pill_proto::Item>(&vases)?.unwrap().placing.is_some())).await.unwrap(), "the premise: it is reserved");
         let releasing = file(&mut w, &launch, "Sign the lease").await;
         let parked = file(&mut w, &launch, "Paint the walls").await;
         w.member("hold.set", json!({ "reason": "No keys yet", "releases": { "kind": "item", "item": releasing }, "items": [parked] })).await;
@@ -13642,7 +13872,7 @@ mod tp2_record_rows_walls {
         let whole_sight = whole_sight.unwrap();
         let mut asked_for = vec![(plain.clone(), true), (releasing, false)];
         asked_for.extend(named.iter().map(|(item, names)| (item.clone(), *names <= NAMED_BY_KEY_MOST)));
-        assert_eq!(asked_for.iter().filter(|(_, fast)| *fast).count(), 2, "the premise: one names as many as are looked up, and no more");
+        assert_eq!(asked_for.iter().filter(|(_, fast)| *fast).count(), 3, "the premise: one names as many as are looked up, and no more");
         for (id, fast) in &asked_for {
             for who in [&w.me, &reader] {
                 let args = json!({ "collection": "items", "id": id });
@@ -13651,15 +13881,17 @@ mod tp2_record_rows_walls {
                 assert_eq!(answer.unwrap()["rows"], whole["rows"], "{who:?}: {id}");
             }
             let (reads, answer) = w.reads_of(read(&w.record, &with, &reader, "record.rows", json!({ "collection": "items", "id": id }))).await;
-            assert_eq!(answer.unwrap()["total"], 1, "{id}");
+            let answer = answer.unwrap();
+            assert_eq!(answer["total"], 1, "{id}");
+            let title = &answer["rows"][0]["title"];
             // Else: that look, the caller's whole sight, and the one read
             // that tells it.
-            assert_eq!(reads, if *fast { 1 } else { 1 + to_see + 1 }, "{id}");
+            assert_eq!(reads, if *fast { 1 } else { 1 + to_see + 1 }, "{title}");
             // As a sidebar page reads with a sight of its own: the look by
             // its key, and, where that does not tell it, one read more.
             let (reads, answer) = w.reads_of(read_seen(&w.record, &with, whole_sight.clone(), &reader, "record.rows", json!({ "collection": "items", "id": id }))).await;
             assert_eq!(answer.unwrap()["total"], 1, "{id}");
-            assert_eq!(reads, if *fast { 1 } else { 2 }, "{id}");
+            assert_eq!(reads, if *fast { 1 } else { 2 }, "{title}");
         }
         w.finish();
     }
