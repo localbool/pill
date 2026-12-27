@@ -1,3 +1,18 @@
+// Android's keyboard resizes the page (`interactive-widget=resizes-content`, which src/shell/viewport.ts reads it by).
+// Asked for here, before there is a body to lay out, and on Android alone, never in index.html: Safari 27.3 reads the key
+// too, and with it grows a home-screen app's page past the screen as a field takes the focus.
+(function () {
+  try {
+    if (typeof navigator === "undefined" || !/\bAndroid\b/i.test(navigator.userAgent || "")) return;
+    var meta = document.querySelector('meta[name="viewport"]');
+    var content = meta && meta.getAttribute("content");
+    if (!content || /\binteractive-widget\b/i.test(content)) return;
+    meta.setAttribute("content", content + ", interactive-widget=resizes-content");
+  } catch (e) {
+    /* the page as index.html has it: the keyboard is still read off the visual viewport */
+  }
+})();
+
 // The page's look before anything is painted (wiki design/appearance-and-theming): the mode this device keeps, and the
 // Appearance choices as the app last drew them (`pill.appearance.boot`, written by src/appearance/apply.ts), so a
 // reload or a window popped out opens in the member's own palette, size and typeface, never in Pill Default first. Here,

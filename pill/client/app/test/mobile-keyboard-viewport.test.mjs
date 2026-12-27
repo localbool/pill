@@ -28,6 +28,9 @@
 //   turned, resized): the shell is clamped to what can be seen by `--app-h` alone, taken off once the page catches up;
 //   told from the keyboard both ways; a stale pan put back once; never clamped to the keys' height iOS still reports, nor
 //   on a phone whose page fills its screen.
+// - waves/active #80069: Safari 27.3 grows a home-screen app's window, page and visual viewport past the screen as a field
+//   takes the focus with a hardware keyboard: never the height at rest, never read as the keys, the shell on the screen;
+//   a window that can truly be taller than the screen said (a desktop's, a page zoomed out, one beside it) is left alone.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -2458,4 +2461,182 @@ test("#59804: a desktop: focus and blur still read no layout, and a window's res
   p.frame();
   assert.equal(p.root.layoutReads - l, 0, "no layout read for a field");
   assert.equal(p.root.writes - w, 0, "nothing written");
+});
+
+/** An iPad held on its side (its home-screen app the whole 1376x1032 screen), and what Safari 27.3 adds to its height. */
+const onItsSide = (more = {}) => ipad({ screen: [1032, 1376, "landscape-primary"], ...more });
+const GROWN = 442;
+/** The window, the page and the visual viewport said `by` taller than they are (`vv`: the visual viewport with them). */
+function grow(p, by, { vv = true, at = 1032 } = {}) {
+  p.win.innerHeight = at + by;
+  p.vv.height = vv ? at + by : at;
+  p.pageH(at + by);
+}
+
+test("#80069: Safari 27.3 grows it all past the screen under a focused field: the shell on the screen, no keys read, nothing slid", async () => {
+  for (const [what, opts, screenH] of [
+    ["on its side", {}, 1032],
+    ["upright", { innerWidth: 1032, innerHeight: 1376, page: 1376, screen: [1032, 1376, "portrait-primary"] }, 1376],
+    ["the native app", { native: true }, 1032],
+    ["a phone", { innerWidth: 390, innerHeight: 844, page: 844, screen: [390, 844, "portrait-primary"] }, 844],
+  ]) {
+    // The visual viewport grown with the rest, or the one height still right.
+    for (const vv of [true, false]) {
+      const say = `${what}, visual viewport ${vv ? "grown" : "right"}`;
+      const p = await onItsSide({ foot: [1], ...opts });
+      clampedTo(p, "", `${say}: at rest`);
+      p.focus(p.field());
+      grow(p, GROWN, { vv, at: screenH });
+      p.resize();
+      p.fire("resize");
+      p.frame();
+      clampedTo(p, `${screenH}px`, `${say}: focused`);
+      // Let go of, the heights still grown: past every check, and the stale one.
+      p.blur();
+      p.frame();
+      await sleep(480);
+      p.frame();
+      clampedTo(p, `${screenH}px`, `${say}: let go`);
+      p.focus(p.field());
+      p.frame();
+      clampedTo(p, `${screenH}px`, `${say}: focused again`);
+      // Right again, the field focused: the height at rest was never the grown one, so what went is no keyboard.
+      grow(p, 0, { at: screenH });
+      p.resize();
+      p.fire("resize");
+      p.frame();
+      clampedTo(p, "", `${say}: right again`);
+      assert.equal(p.feet[0].anims.length, 0, `${say}: nothing slid`);
+    }
+  }
+});
+
+test("#80069: grown with no resize said, the focus alone finds it; with the heights right it still reads no layout", async () => {
+  const p = await onItsSide();
+  const l = p.root.layoutReads;
+  p.focus(p.field());
+  p.frame();
+  assert.equal(p.root.layoutReads - l, 0, "a focus reads no layout");
+  grow(p, GROWN);
+  await sleep(140);
+  p.frame();
+  clampedTo(p, "1032px", "found as the focus settles");
+});
+
+test("#80069: grown as the app starts, or as it is turned: the screen's height, and the window's own once it is said", async () => {
+  const p = await onItsSide({ innerHeight: 1032 + GROWN, page: 1032 + GROWN });
+  clampedTo(p, "1032px", "as it starts");
+  p.focus(p.field());
+  grow(p, 0);
+  p.fire("resize");
+  p.frame();
+  clampedTo(p, "", "right again under a field: no keys");
+  // Turned upright, never seen so before: grown there too.
+  p.doc.activeElement = p.doc.body;
+  p.win.innerWidth = 1032;
+  globalThis.screen.orientation.type = "portrait-primary";
+  grow(p, GROWN, { at: 1376 });
+  p.fire("orientationchange");
+  p.frame();
+  clampedTo(p, "1376px", "turned");
+});
+
+test("#80069: under a status bar the shell is the window's height as last seen at rest, not the whole screen's", async () => {
+  const p = await onItsSide({ innerHeight: 1000, page: 1000 });
+  p.focus(p.field());
+  grow(p, GROWN, { at: 1000 });
+  p.resize();
+  p.frame();
+  clampedTo(p, "1000px", "grown");
+});
+
+test("#80069: the keys, and the Shortcuts Bar, are still told over a page grown past the screen", async () => {
+  const p = await onItsSide();
+  p.focus(p.field());
+  grow(p, GROWN);
+  p.vv.height = 1032 - 55;
+  p.resize();
+  p.frame();
+  assert.ok(!p.kb() && p.root.hasAttribute("data-u-kb-bar"), "55px is a bar, never the keyboard");
+  assert.equal(p.prop("--app-h"), "977px");
+  assert.equal(p.prop("--kb"), `${GROWN + 55}px`, "from the grown page's foot, where what is fixed stands");
+  p.vv.height = 600;
+  p.resize();
+  p.frame();
+  assert.ok(p.kb(), "the keys");
+  assert.equal(p.prop("--app-h"), "600px");
+  // The native app's, over a web view grown under them.
+  const n = await onItsSide({ native: true });
+  n.focus(n.field());
+  grow(n, GROWN);
+  n.inset(400);
+  n.frame();
+  assert.equal(n.root.dataset.uKb, "native");
+  assert.equal(n.prop("--app-h"), "632px");
+});
+
+test("#80069: a grown page panned to its foot under the field is put back at its top, once; a pan with the keys up is not", async () => {
+  const p = await onItsSide();
+  p.focus(p.field());
+  grow(p, GROWN, { vv: false });
+  p.vv.offsetTop = GROWN;
+  const n = p.win.scrolled;
+  p.panned();
+  p.frame();
+  clampedTo(p, "1032px", "panned");
+  for (let i = 0; i < 4; i++) {
+    p.panned();
+    p.frame();
+  }
+  assert.equal(p.win.scrolled - n, 1, "once, never in a loop");
+  p.vv.height = 600;
+  p.resize();
+  p.frame();
+  assert.equal(p.win.scrolled - n, 1, "the keys' own pan is followed");
+  assert.equal(p.prop("--vv-top"), `${GROWN}px`);
+});
+
+test("#80069: a window that can truly be taller than the screen said is never cut: a desktop's, a page zoomed out, one on a display beside it", async () => {
+  for (const [what, opts] of [
+    ["a desktop's second, upright display", { innerWidth: 1440, innerHeight: 2560, page: 2560, touch: false, screen: [1440, 900, "landscape-primary"] }],
+    ["an iPad's tab at 75%", { innerWidth: 1835, innerHeight: 1240, page: 1240 }],
+    // 1032 at 75% is 1376, the screen's other side.
+    ["an iPad's tab at 75%, upright", { innerWidth: 1376, innerHeight: 1700, page: 1700, screen: [1032, 1376, "portrait-primary"] }],
+    ["an iPad's window on a display beside it", { innerWidth: 1000, innerHeight: 1300, page: 1300 }],
+  ]) {
+    const p = await onItsSide(opts);
+    const w = p.root.writes;
+    for (const said of ["resize", "focus", "pageshow"]) {
+      p.fire(said);
+      p.frame();
+    }
+    p.focus(p.field());
+    p.frame();
+    p.blur();
+    p.frame();
+    await sleep(480);
+    p.frame();
+    clampedTo(p, "", what);
+    assert.equal(p.root.writes - w, 0, `${what}: nothing written`);
+  }
+});
+
+test("#80069: an iPad's window shorter or narrower than its screen (Stage Manager, Split View) keeps its own height", async () => {
+  for (const [innerWidth, innerHeight] of [
+    [1376, 780],
+    [688, 1032],
+    [900, 700],
+  ]) {
+    const p = await onItsSide({ innerWidth, innerHeight, page: innerHeight });
+    p.focus(p.field());
+    p.fire("resize");
+    p.frame();
+    clampedTo(p, "", `${innerWidth}x${innerHeight}: focused`);
+    p.vv.height = innerHeight - 400;
+    p.resize();
+    p.frame();
+    assert.ok(p.kb());
+    assert.equal(p.prop("--app-h"), `${innerHeight - 400}px`, `${innerWidth}x${innerHeight}: the keys`);
+    assert.equal(p.prop("--kb"), "400px");
+  }
 });

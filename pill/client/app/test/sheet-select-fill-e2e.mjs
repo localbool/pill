@@ -351,9 +351,9 @@ async function sheetRun({ browser, engine, port, hub, project, cell, mode, theme
     const after = await k.scrolled();
     check("the page never scrolled (a finger's drag stays the fill's)", after.doc === before.doc && after.docX === before.docX, { before, after });
     check("no menu opened by a press or a drag", !after.menu, after);
-    // WebKit warns of the page's `interactive-widget` viewport key (a Chromium one), which it ignores: not an error. Nor
-    // is WebKit's ResizeObserver loop notice (the observers' late callbacks run on the next frame; nothing is lost).
-    const errors = said.filter((s) => !/\[network\]|Failed to load resource|Viewport argument key "interactive-widget"|ResizeObserver loop completed with undelivered notifications/.test(s));
+    // WebKit's ResizeObserver loop notice is no error (the observers' late callbacks run on the next frame; nothing is
+    // lost). Its warning of an `interactive-widget` viewport key is one: only Android is given it (boot-guard.js).
+    const errors = said.filter((s) => !/\[network\]|Failed to load resource|ResizeObserver loop completed with undelivered notifications/.test(s));
     check("no errors on the console", errors.length === 0, errors.slice(0, 5));
   } catch (e) {
     wrong(`threw: ${String(e?.stack ?? e).slice(0, 1500)}`);
