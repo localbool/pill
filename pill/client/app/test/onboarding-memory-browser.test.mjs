@@ -538,7 +538,7 @@ for (const n of [3, 4, 5])
       await at(app, "harnesses");
       await app.until(`document.querySelectorAll('.ofl-st').length === ${n}`, 10_000);
       for (const width of [1440, 1000, 999, 834, 700, 699, 390, 360]) {
-        await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 0, mobile: false });
         for (const [i, step] of LABELS[n].entries()) {
           await goTo(app, { Name: "assistant", Connect: "harnesses", Memory: "memory", Permissions: "permissions", Phone: "devices" }[step]);
           await app.until(`document.querySelector('.ofl-st[aria-current=step] > span')?.textContent.trim() === ${J(step)}`, 5_000);
@@ -677,7 +677,7 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
     await on(app);
     // On the narrowest phones the logo's ground, wider than its words, is still whole on the first screen.
     for (const width of [379, 360]) {
-      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 700, deviceScaleFactor: 1, mobile: false });
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 700, deviceScaleFactor: 0, mobile: false });
       await goTo(app, "welcome");
       await at(app, "welcome");
       await wait(400);
@@ -686,7 +686,7 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
       const logo = await app.run(`(() => { const r = ${button("Pill setup, back to the start")}.getBoundingClientRect(); return [r.left, r.right]; })()`);
       assert.ok(logo[0] >= 0 && logo[1] <= width, `${width}: ${J(logo)}`);
     }
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
     await goTo(app, "memory");
     await on(app);
     // by a pointer it is as it was
