@@ -251,6 +251,14 @@ fn an_approval_for_another_amount_refreshes_the_part_and_keeps_it_open() {
     // Another currency, the same digits: still no yes.
     w.hub(status_for(&ask, "approved", None, 500_000, "eur")).unwrap();
     assert_eq!(w.ask(&ask).state, AskState::Open);
+    // Words for a currency are refused whole: never written to the part,
+    // never a yes.
+    for words in ["EUR-already_approved", "dollars", "EUR now"] {
+        assert!(w.hub(status_for(&ask, "approved", None, 500_000, words)).is_err(), "{words}");
+    }
+    let row = w.ask(&ask);
+    assert_eq!(row.state, AskState::Open);
+    assert!(matches!(&row.parts[0].spec, PartSpec::Spend { currency, .. } if currency == "EUR"));
     // Approved for what the part now says: a yes.
     w.hub(status_for(&ask, "approved", None, 500_000, "EUR")).unwrap();
     let row = w.ask(&ask);
