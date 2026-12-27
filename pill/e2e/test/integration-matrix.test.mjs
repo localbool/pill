@@ -153,6 +153,11 @@ test("root causes", () => {
   assert.equal(installRootCause("the download answered HTTP 404"), "asset_404");
   assert.equal(installRootCause("its SHA-256 does not match the manifest's"), "sha_mismatch");
   assert.equal(installRootCause("`uv` is not on this node's PATH"), "toolchain_missing");
+  // The node's words for a script whose interpreter is not there, on macOS and on Linux.
+  assert.equal(installRootCause("wp-cli needs PHP installed on this machine: install it (with Homebrew: `brew install php`), then try again"), "system_binary_absent");
+  assert.equal(installRootCause("wp-cli needs PHP installed on this machine: install it with your system package manager (such as apt or dnf) or Homebrew (`brew install php`), then try again"), "system_binary_absent");
+  assert.equal(installRootCause("ex needs lua installed on this machine: install lua, then try again"), "system_binary_absent");
+  assert.equal(installRootCause("the install failed: it needs more room"), "other");
   assert.equal(execRootCause("cannot execute binary file: Exec format error", 126), "wrong_arch");
   assert.equal(execRootCause("/lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found", 1), "glibc_too_old");
   assert.equal(execRootCause("Error: Cannot find module 'x'", 1), "module_not_found");
@@ -176,6 +181,11 @@ test("phantom Connected: a passing check with a fake key, or a failed one left o
 test("install, hang and env causes", () => {
   assert.equal(verdict(keyless, { steps: { install: { ok: false, error: "npm ERR! code ETARGET" } } }).status, "fail");
   assert.equal(verdict(keyless, { steps: { install: { ok: false, error: "`npm` is not on this node's PATH" } } }).status, "env_missing");
+  // A clean machine with no PHP is the environment's: a P2, never a gate breach.
+  const php = verdict(keyless, { steps: { install: { ok: false, error: "wp-cli needs PHP installed on this machine: install it (with Homebrew: `brew install php`), then try again" } } }, { os: "macos" });
+  assert.equal(php.status, "env_missing");
+  assert.deepEqual(php.findings.map((f) => [f.severity, f.kind]), [["P2", "env_system_binary_absent"]]);
+  assert.deepEqual(gateBreaches([{ id: "wp-cli", findings: php.findings }]), []);
   assert.equal(verdict(keyless, { steps: { install: { ok: true }, test: { ok: false, timedOut: true, ms: 120000 } } }).status, "timeout");
   const arch = verdict(keyless, { steps: { install: { ok: true }, version: { found: true, cause: "wrong_arch", args: ["--version"] } } });
   assert.ok(arch.findings.some((f) => f.kind === "exec_wrong_arch"));

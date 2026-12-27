@@ -4759,7 +4759,7 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
     let none = parse(capped("custom", false, None, None));
     assert!(!none.install.as_ref().unwrap().installs_with());
     assert!(serde_json::to_value(none.install.as_ref().unwrap()).unwrap().get("with").is_none());
-    // CiteURL and Telegram are the built-ins that set it today.
+    // CiteURL, ScanCode and Telegram are the built-ins that set it today.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
     let mut setting = Vec::new();
     for entry in std::fs::read_dir(&root).unwrap().flatten() {
@@ -4770,7 +4770,7 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
         }
     }
     setting.sort();
-    assert_eq!(setting, ["citeurl", "telegram"]);
+    assert_eq!(setting, ["citeurl", "scancode-toolkit", "telegram"]);
 }
 
 /// `permissions.network_cidrs` (public address ranges, for a protocol that
@@ -10589,8 +10589,9 @@ fn read_only_stdin_is_a_clis_own_word_at_a_level_it_offers() {
 /// (`job_01MABBGMADX2RV1K3X7G8W673W`): `wacli --json auth status` (v0.28.0)
 /// exits 0 either way, so its JSON is held to the sign-in's own flag, read
 /// from its local store; `uber auth status --json` (0.1.0) exits 0 either
-/// way too, but its `signedIn` asks Uber live and is `false` in an outage,
-/// so it is held to its exit code alone (Review 1 P1-1); `bw status` (2026.11.2) exits 0 saying
+/// way too, and is held to its `signedIn`, which asks Uber live: `false` in
+/// an outage too, so the hub's background check never reads it as signed out
+/// (`health.rs`, `asks_the_service`); `bw status` (2026.11.2) exits 0 saying
 /// `"unauthenticated"`, so Bitwarden tests with `bw login --check` (exit 1
 /// signed out, 0 locked or unlocked).
 #[test]
@@ -10601,7 +10602,7 @@ fn a_status_test_that_exits_zero_signed_out_is_held_to_its_json() {
     assert_eq!(wacli["auth"]["login_args"], json!(["auth", "--qr-format", "text", "--idle-exit", "5s"]), "the QR as text; done 5s after the first history burst");
     let uber = raw_manifest("uber");
     assert_eq!(uber["auth"]["test_args"], json!(["auth", "status", "--json"]));
-    assert!(uber["auth"].get("test_json_match").is_none(), "a live status: never read as signed out in an outage");
+    assert_eq!(uber["auth"]["test_json_match"], json!({ "result.signedIn": true }), "never Connected with no sign-in");
     let bitwarden = raw_manifest("bitwarden");
     assert_eq!(bitwarden["auth"]["test_args"], json!(["login", "--check"]));
     assert!(bitwarden["auth"].get("test_json_match").is_none());

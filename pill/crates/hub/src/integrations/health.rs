@@ -514,12 +514,15 @@ fn last_part(path: &str) -> String {
 }
 
 /// Whether a way's test asks its service whether the sign-in holds: its
-/// `test_json_match` names a flag of [`TOKEN_VALID_KEYS`]. Such a test may
-/// say it is not signed in only because it reached nothing: Cloudflare's
-/// `cf auth whoami` says `authenticated: false` where an account sign-in's
-/// token ran out and could not be renewed, its sign-in still on disk.
-fn asks_the_service(expect: &BTreeMap<String, Value>) -> bool {
-    expect.keys().any(|path| TOKEN_VALID_KEYS.contains(&last_part(path).as_str()))
+/// `test_json_match` names a flag of [`TOKEN_VALID_KEYS`], or it signs in
+/// with a browser's session, which only the site itself can say still
+/// holds. Such a test may say it is not signed in only because it reached
+/// nothing: Cloudflare's `cf auth whoami` says `authenticated: false` where
+/// an account sign-in's token ran out and could not be renewed, its sign-in
+/// still on disk; `uber auth status` says `signedIn: false` where none of
+/// Uber's surfaces answered, its session still saved.
+fn asks_the_service(flow: AuthFlow, expect: &BTreeMap<String, Value>) -> bool {
+    flow == AuthFlow::BrowserSession || expect.keys().any(|path| TOKEN_VALID_KEYS.contains(&last_part(path).as_str()))
 }
 
 /// Whether a check failed on its manifest's `test_json_match` holding a
@@ -575,7 +578,7 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
     // passing outage, in the background as in the member's own test. Not in
     // the background where the test asks its service as it runs: it says the
     // same with no network (the member's own test still ends below).
-    if json_says_signed_out(&said, !way.is_some_and(|way| asks_the_service(way.test_json_match))) {
+    if json_says_signed_out(&said, !way.is_some_and(|way| asks_the_service(way.flow, way.test_json_match))) {
         return (ProfileAuthState::Expired, false);
     }
     if (said.contains("keychain") && has(KEYCHAIN_REFUSED)) || said.contains("errsecauthfailed") || said.contains("errsecitemnotfound") {
@@ -1723,23 +1726,36 @@ mod tests {
 
     /// `itm_01MA7KBN3MNKNZXSTJW38FBPSA` (Review 1 P1-1): `uber auth status
     /// --json` (0.1.0) asks Uber's live surfaces and says `signedIn: false`
-    /// when none answered (a network blip, a timeout, a 5xx), session saved
-    /// or not. So Uber's test is never held to that flag: in an outage the
-    /// background check of a signed-in profile passes as it did, never read
-    /// as signed out (no incident, no sign-in again). Only flags read from a
-    /// local store (wacli's `data.authenticated`, link-cli's
-    /// `0.authenticated`) are.
+    /// when none answered (a network blip, a timeout, a 5xx), and exits 0
+    /// saying the same with no session saved at all. So its test is held to
+    /// that flag, or a profile never signed in reads Connected
+    /// (`itm_01MAREKCGJRKN5HHXN12PFJNND`), but the background never reads it
+    /// as signed out (no sign-in again): a passing outage, as Cloudflare's.
+    /// The member's own test fails on it, as any other. Only flags read from
+    /// a local store (wacli's `data.authenticated`, link-cli's
+    /// `0.authenticated`) sign a profile out in the background.
     #[test]
-    fn ubers_outage_answer_never_signs_a_profile_out() {
+    fn ubers_test_fails_signed_out_and_its_outage_never_signs_a_profile_out() {
         let uber = entry("uber");
         let way = uber.manifest.way(None).expect("uber's way in");
-        assert!(way.test_json_match.is_empty(), "uber's live status is not held to its JSON: {:?}", way.test_json_match);
+        assert_eq!(way.flow, AuthFlow::BrowserSession);
+        let says = |stdout: &str| pill_proto::integrations_exec::expect_json_matches(stdout, way.test_json_match);
+        // As 0.1.0 prints each: never signed in, an outage, one surface up.
+        let never = r#"{"ok":true,"result":{"signedIn":false,"profile":"personal","account":null,"keyStoredIn":null,"savedAt":null,"surfaces":[]},"next":[{"command":"uber login","description":"Sign in"}]}"#;
         let outage = r#"{"ok":true,"result":{"signedIn":false,"savedAt":1797800000000,"surfaces":[{"ok":false},{"ok":false},{"ok":false}]}}"#;
-        assert_eq!(pill_proto::integrations_exec::expect_json_matches(outage, way.test_json_match), Ok(()), "the probe passes on its exit code");
+        assert_eq!(says(r#"{"ok":true,"result":{"signedIn":true,"savedAt":1797800000000,"surfaces":[{"ok":true},{"ok":false},{"ok":false}]}}"#), Ok(()));
+        for stdout in [never, outage] {
+            let why = says(stdout).unwrap_err();
+            assert_eq!(classify_reason(&uber, None, &why, true), (ProfileAuthState::Unreachable, true), "{why}");
+            assert_eq!(classify_reason(&uber, None, &why, false), (ProfileAuthState::Expired, false), "{why}");
+        }
         // The JSON fast path stays where the flag is local: of the built-ins
-        // held to a sign-in's own flag, Cloudflare's test alone asks its service.
-        for (id, provider, asks) in [("wacli", None, false), ("stripe-link", Some("payments"), false), ("cloudflare", Some("oauth"), true), ("cloudflare", Some("api_token"), true)] {
-            assert_eq!(asks_the_service(entry(id).manifest.way(provider).unwrap().test_json_match), asks, "{id}");
+        // held to a sign-in's own flag, Cloudflare's and Uber's tests ask
+        // their service.
+        for (id, provider, asks) in [("uber", None, true), ("wacli", None, false), ("stripe-link", Some("payments"), false), ("cloudflare", Some("oauth"), true), ("cloudflare", Some("api_token"), true)] {
+            let entry = entry(id);
+            let way = entry.manifest.way(provider).unwrap();
+            assert_eq!(asks_the_service(way.flow, way.test_json_match), asks, "{id}");
         }
         assert_eq!(entry("wacli").manifest.way(None).unwrap().test_json_match.get("data.authenticated"), Some(&serde_json::json!(true)));
         assert_eq!(entry("stripe-link").manifest.way(Some("payments")).unwrap().test_json_match.get("0.authenticated"), Some(&serde_json::json!(true)));

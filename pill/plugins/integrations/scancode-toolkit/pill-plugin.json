@@ -37,6 +37,9 @@
     "strategy": "uv",
     "version": "33.0.0",
     "package_spec": "scancode-toolkit",
+    "with": [
+      "pylibmagic==0.5.0"
+    ],
     "no_auto_update": true
   },
   "runtime": {

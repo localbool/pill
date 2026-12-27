@@ -131,6 +131,7 @@ mod run_folder;
 mod short_dirs;
 mod telegram_auth;
 mod uber_guard;
+mod uv_libmagic;
 pub(crate) mod vault_lease;
 pub(crate) mod wacli;
 #[cfg(unix)]
@@ -1539,6 +1540,9 @@ impl Runner {
                     if cfg!(unix) && npm_pkg.is_some() && bin_dir.is_some() {
                         self.relink_checked(program, &checked)?;
                     }
+                    if uv_package.is_some() {
+                        uv_libmagic::point_at_it(&dir)?;
+                    }
                     self.gc_installs(&order.plugin_id, version).await;
                     return Ok((true, Some(expected_version.clone()), None));
                 }
@@ -1619,6 +1623,9 @@ impl Runner {
                         return Ok((false, None, Some(why)));
                     }
                     return Ok((true, Some(version), None));
+                }
+                if uv_package.is_some() {
+                    uv_libmagic::point_at_it(&dir)?;
                 }
                 // Checked where it landed, then linked: a version that is
                 // not the one pinned is never the one runs find.

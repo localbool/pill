@@ -1767,6 +1767,12 @@ The tool's text blocks, joined, are read as one JSON value, and held to
 the check only once the call is neither a JSON-RPC error nor an
 `isError` answer.
 
+A `browser_session` way in's test asks the site itself, and may say it is
+not signed in only because the site did not answer (`uber auth status`
+prints `"signedIn": false` in an outage too). So its flag fails the
+member's own `Test connection`, and in the background counts as not
+reached, never as signed out.
+
 It fails closed: output cut short, not one JSON object or list, a path
 missing or any other value (`"true"`, `1` and null are not `true`) fails
 the check. The cleanup runs whatever it found. What the reason says
