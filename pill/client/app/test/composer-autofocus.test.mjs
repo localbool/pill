@@ -216,8 +216,8 @@ test("a reload by itself and What's New never wait on a composer that took the f
   assert.ok(fn, "typingIn in shell/typing.ts");
   assert.match(fn, /if \(el\.closest\?\.\("\[data-autofocused\]"\)\) return false;/);
   assert.match(read("../shell/Update.tsx"), /editing: focus && isTypingActive\(document\),/);
-  assert.match(read("../shell/WhatsNew.tsx"), /if \(isTypingActive\(document\) \|\| document\.documentElement\.hasAttribute\("data-u-kb"\)\) return "typing";/);
-  for (const f of ["../shell/Update.tsx", "../shell/WhatsNew.tsx", "../shell/SidebarResize.tsx", "../kit/Toast.tsx", "../deliverables/adapters/PdfAdapter.tsx", "../deliverables/pdf/pdfEditController.ts"]) {
+  assert.match(read("../shell/whatsNewState.ts"), /if \(isTypingActive\(document\) \|\| document\.documentElement\.hasAttribute\("data-u-kb"\)\) return "typing";/);
+  for (const f of ["../shell/Update.tsx", "../shell/WhatsNew.tsx", "../shell/whatsNewState.ts", "../shell/SidebarResize.tsx", "../kit/Toast.tsx", "../deliverables/adapters/PdfAdapter.tsx", "../deliverables/pdf/pdfEditController.ts"]) {
     assert.doesNotMatch(read(f), /function typing(?:In)?\(|const typingIn = |const TYPED = /, `${f} keeps no copy of its own`);
   }
   // The picture's, the player's and the sheet's keys ask it for any field (waves/active #61502), each as often as it did.
