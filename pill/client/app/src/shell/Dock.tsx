@@ -12,7 +12,7 @@
 import { For, Show, createEffect, createRoot, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { go, drawer, phone, place } from "../route";
-import { setSearching } from "../search/Search";
+import { setSearching } from "../search/state";
 import { Ic } from "../ui";
 import { hapticTick } from "../platform/haptics";
 import { BEAT, arrive, beat } from "../kit/motion";

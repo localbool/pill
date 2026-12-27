@@ -5,8 +5,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 import { APP, SRC, load } from "./appearance-lib.mjs";
 
@@ -63,6 +64,24 @@ test("a package's sheet is left as it is, one under a src/ of its own too", () =
   const from = (path) => postcss([pillAppearance()]).process(css, { from: path }).css;
   assert.equal(from(join(APP, "node_modules/textglide/src/styles.css")), css);
   assert.notEqual(from(join(SRC, "design/styles.css")), css);
+});
+
+test("a sheet joined from several is read part by part, each as the file it came from: what never scales still does not", async () => {
+  const { CASCADE } = await import("../chunks.ts");
+  const pathOf = (s) => (existsSync(join(SRC, s)) ? join(SRC, s) : fileURLToPath(import.meta.resolve(s)));
+  const bare = (css) => postcss.parse(css).nodes.map((n) => n.toString());
+  let fixed = 0;
+  for (const { name, sheets } of [...CASCADE.filter((r) => r.sheets !== "BASE"), { name: "every fixed sheet", sheets: [...new Set(FIXED.map(([f]) => f))] }]) {
+    const files = sheets.map(pathOf);
+    // As the build's own `@import` leaves it: one root under the joined file's name, each rule still saying its source.
+    const root = postcss.parse("", { from: join(SRC, `${name}.cascade.css`) });
+    for (const f of files) root.append(postcss.parse(readFileSync(f, "utf8"), { from: f }).nodes);
+    const joined = postcss([pillAppearance()]).process(root, { from: join(SRC, `${name}.cascade.css`) }).root;
+    const alone = files.flatMap((f) => bare(postcss([pillAppearance()]).process(readFileSync(f, "utf8"), { from: f }).css));
+    assert.deepEqual(joined.nodes.map((n) => n.toString()), alone, name);
+    fixed += sheets.filter((s) => FIXED.some(([f]) => f === s)).length;
+  }
+  assert.ok(fixed > FIXED.length / 2, "the sheets that hold fixed type are among them");
 });
 
 test("no sheet is left with a size of type that does not scale, but the ones listed with why", () => {

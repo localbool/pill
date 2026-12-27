@@ -254,9 +254,9 @@ test("a reload by itself and What's New never wait on a composer that took the f
   const change = /onChange=\{\(words\) => \{[\s\S]*?\n            \}\}/.exec(composer)?.[0];
   assert.ok(change, "the editor's onChange in Composer.tsx");
   assert.match(change, /^onChange=\{\(words\) => \{\s*(?:\/\/[^\n]*\n\s*)*unmark\?\.\(\);/);
-  // One selector for a window over the page, shared with the reload's own check (shell/WhatsNew.tsx, shell/Update.tsx).
-  assert.match(composer, /import \{ MODAL \} from "\.\.\/shell\/WhatsNew";/);
-  assert.match(read("../shell/Update.tsx"), /import \{ MODAL, stampReload \} from "\.\/WhatsNew";/);
+  // One selector for a window over the page, shared with the reload's own check (shell/whatsNewState.ts).
+  assert.match(composer, /import \{ MODAL \} from "\.\.\/shell\/whatsNewState";/);
+  assert.match(read("../shell/Update.tsx"), /import \{ MODAL, stampReload \} from "\.\/whatsNewState";/);
   assert.doesNotMatch(read("../shell/Update.tsx"), /const MODAL =/);
 });
 

@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { appSheetImports } from "./app-sheets.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -99,9 +100,9 @@ const STUBS = {
     ),
 };
 
-/** Every stylesheet the app loads, in its own order (`src/main.tsx`), then those of the ask's page and the part. */
+/** Every stylesheet the app loads, in its own order (`app-sheets.mjs`), then those of the ask's page and the part. */
 function appCss() {
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = appSheetImports();
   const sheets = [...main.matchAll(/^import\s+"(\.\/[^"]+\.css)";/gm)].map((m) => resolve(SRC, m[1]));
   const late = ["design/thread-unified.css", "asks/ask-view.css", "asks/ask-origin.css", "design/asks-focus.css", "design/connect-part.css"].map((p) => resolve(SRC, p));
   const last = sheets.filter((p) => p.endsWith("no-focus-outline.css"));

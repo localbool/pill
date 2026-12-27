@@ -373,7 +373,7 @@ function distState() {
   const index = join(APP, "dist", "index.html");
   if (!existsSync(index)) return { fresh: false, why: "client/app/dist has no index.html" };
   const built = statSync(index).mtimeMs;
-  const inputs = [join(APP, "src"), join(APP, "public"), join(APP, "index.html"), join(APP, "vite.config.ts"), join(APP, "vite.config.mjs"), join(APP, "../sync/src")];
+  const inputs = [join(APP, "src"), join(APP, "public"), join(APP, "index.html"), join(APP, "vite.config.ts"), join(APP, "chunks.ts"), join(APP, "vite.config.mjs"), join(APP, "../sync/src")];
   const src = Math.max(...inputs.map((p) => (!existsSync(p) ? 0 : statSync(p).isDirectory() ? newest(p) : statSync(p).mtimeMs)));
   return src > built ? { fresh: false, why: `client/app/dist (built ${new Date(built).toISOString()}) is older than its sources (changed ${new Date(src).toISOString()})` } : { fresh: true };
 }

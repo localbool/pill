@@ -490,7 +490,7 @@ test("the person trusts the hub's new key here: the engine is told, the key it t
 /** Devices' `connectionOf` and `waysInUse`, compiled alone (as Places' row "Connection" reads them), with `str` from ui.ts. */
 async function waysLogic() {
   const ts = (await import("typescript")).default;
-  const src = readFileSync(resolve(here, "../src/settings/Devices.tsx"), "utf8");
+  const src = ["deviceState.ts", "Devices.tsx"].map((f) => readFileSync(resolve(here, "../src/settings", f), "utf8")).join("\n");
   const cut = (head) => {
     const at = src.indexOf(head);
     assert.ok(at >= 0, head);

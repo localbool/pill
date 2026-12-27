@@ -678,7 +678,7 @@ test("a secret ask's row says Secret and has no tick; a sweep never sends one", 
 // ---- Guards on the source: where a value goes, and where it never does ----
 
 test("a secret is sent in one ask.answer of its own: no note, never in a batch, never drawn ahead", () => {
-  const part = src("asks/SecretPart.tsx");
+  const part = `${src("asks/secretFill.ts")}\n${src("asks/SecretPart.tsx")}`;
   // One `ask.answer` of its own, felt as it goes (`answerFelt`, #51394 n4): the value alone, with the revision read.
   assert.match(part, /answerFelt\(askId\(\), pid\(\), v, expectRev\(askId\(\), pid\(\)\)\)/);
   const felt = src("asks/answerFelt.ts");

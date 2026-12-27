@@ -317,7 +317,7 @@ test("wired: the chat draws a card message; Project settings and the Assistant's
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ""), /\.iac-chip\b/, "never the composer's attached files' class (in-app.css): its 40px chip took a card's 22");
   assert.doesNotMatch(css, /#(?:f97316|fb923c|ff7a00|ff8c00|ffa500|f59e0b|ea580c)\b/i, "no orange");
   assert.doesNotMatch(css, /status-dot|\.dot\b/, "no status dots");
-  assert.match(source("main.tsx"), /import "\.\/design\/cards\.css";/);
+  assert.match(source("design/late.ts"), /import "\.\/cards\.css";/, "with every later screen (`kit/later.tsx`)");
 });
 
 test("the ledger's counts are the hub's, whatever its list's limit cut; an older hub's list is counted as it came (R1 P2-3)", async () => {

@@ -434,7 +434,7 @@ async function pressing(app) {
     for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
   };
   const button = (word) => `[...document.querySelectorAll('.main.akv .capr .nip-acts .u-btn')].find((b) => b.textContent.trim() === ${J(word)})`;
-  const terms = (...asks) => app.run(`(__pill.inApp.cards(${J({ cards: [], approvals: Object.fromEntries(asks.map((a) => [a, approvalTerms()])) })}), true)`);
+  const terms = (...asks) => app.run(`__pill.inApp.cards(${J({ cards: [], approvals: Object.fromEntries(asks.map((a) => [a, approvalTerms()])) })}).then(() => true)`);
   const enter = async () => {
     await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -553,7 +553,7 @@ test("in the live app, on a phone: a press on where another answer stood is not 
     // Drawn with its terms on their way, held until `__come` is called with them (or `__fail` refuses them).
     const open = async (where, opts) => {
       const ask = raise(app, thread, member, { project: false, ...opts });
-      await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes, no) => { window.__come = yes; window.__fail = () => no(new Error('database is locked')); }) } }), true)`);
+      await app.run(`__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes, no) => { window.__come = yes; window.__fail = () => no(new Error('database is locked')); }) } }).then(() => true)`);
       await app.run(`__pill.go(${J(where === "inbox" ? { project: null, screen: { kind: "needs", ask } } : { project: null, screen: { kind: "in-app" } })})`);
       await app.until(`!!document.querySelector('${roots[where]} .capr[data-terms="loading"]')`, 20_000);
       await wait(900);
@@ -653,7 +653,7 @@ test("in the live app, on a phone: a press on where another answer stood is not 
       await answered(ask, how);
       await app.run(`__pill.go({ project: null, screen: { kind: "usage" } })`);
       await app.until(`!document.querySelector('.main.akv')`, 10_000);
-      await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes, no) => { window.__come = yes; window.__fail = () => no(new Error('offline')); }) } }), true)`);
+      await app.run(`__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes, no) => { window.__come = yes; window.__fail = () => no(new Error('offline')); }) } }).then(() => true)`);
       await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask)} } })`);
       await app.until(`!!document.querySelector('.main.akv .capr-done[data-waiting]')`, 20_000);
       await app.run(`(${how}(${J(terms)}), true)`);
@@ -665,7 +665,7 @@ test("in the live app, on a phone: a press on where another answer stood is not 
     const inProject = (await app.run(`__pill.the().send("thread.create", ${J({ title: "Close", harness: "claude-code", project: app.world.projects[0] })}).answer`)).output.row.id;
     for (const [word, said] of [["Keep in-app", "Kept in-app"], ["Always in project", "Always allowed in project"]]) {
       const ask = raise(app, inProject, member, {});
-      await app.run(`(__pill.inApp.cards(${J({ cards: [], approvals: { [ask]: approvalTerms() } })}), true)`);
+      await app.run(`__pill.inApp.cards(${J({ cards: [], approvals: { [ask]: approvalTerms() } })}).then(() => true)`);
       await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask)} } })`);
       await app.until(`[...document.querySelectorAll('.main.akv .capr .u-btn')].some((b) => b.textContent.trim() === ${J(word)} && !b.disabled)`, 20_000);
       await wait(900);
@@ -673,7 +673,7 @@ test("in the live app, on a phone: a press on where another answer stood is not 
       await answered(ask, word);
       await app.run(`__pill.go({ project: null, screen: { kind: "usage" } })`);
       await app.until(`!document.querySelector('.main.akv')`, 10_000);
-      await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: Promise.reject(new Error('offline')) } }), true)`);
+      await app.run(`__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: Promise.reject(new Error('offline')) } }).then(() => true)`);
       await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask)} } })`);
       await app.until(`!!document.querySelector('.main.akv .akv-os') && !document.querySelector('.main.akv .capr-done')`, 20_000);
       assert.equal(await app.run(`document.querySelector('.main.akv .akv-dec .dec b').textContent`), said);

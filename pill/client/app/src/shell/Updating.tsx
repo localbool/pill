@@ -19,7 +19,7 @@ import type { JSX } from "@solidjs/web";
 import { status } from "../sync";
 import { elapsed } from "../fleet/progress";
 import { plainVersion } from "../fleet/words";
-import { stampReload } from "./WhatsNew";
+import { stampReload } from "./whatsNewState";
 import { dockSettled } from "./dockOn";
 import { freshReload } from "./freshReload";
 import { holdNow } from "./Update";

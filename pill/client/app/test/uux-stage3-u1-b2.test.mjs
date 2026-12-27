@@ -226,7 +226,7 @@ test("S10: What's new is the kit's sheet with one action to the page; never over
   assert.match(wn, /releaseHeadline\(view\(\)\.title\) \|\| "Highlights"/);
   // Held while a sheet or confirm is open, or the member types; waited out, then shown.
   assert.match(wn, /export function whatsNewHeld\(\)/);
-  assert.match(wn, /\[aria-modal="true"\], \[role="dialog"\], \[role="alertdialog"\], dialog\[open\]/);
+  assert.match(source("shell/whatsNewState.ts"), /\[aria-modal="true"\], \[role="dialog"\], \[role="alertdialog"\], dialog\[open\]/);
   // The one reading of typing the shell shares (`shell/typing.ts`): the focus through open shadow roots.
   assert.match(wn, /import \{ isTypingActive, typingIn \} from "\.\/typing";/);
   assert.match(wn, /if \(isTypingActive\(document\) \|\| document\.documentElement\.hasAttribute\("data-u-kb"\)\) return "typing";/);
@@ -445,6 +445,7 @@ test("M-1, M-3: the breakdown's swatches keep their own order; the choices last 
 /** `shell/WhatsNew.tsx`, compiled with its page parts stood in for: its waiting, run against a stub document. */
 async function loadWhatsNew() {
   globalThis.__wnLogic = await load("shell/whatsNewLogic");
+  globalThis.__wnState = await load("shell/whatsNewState");
   globalThis.__wnTyping = await load("shell/typing");
   globalThis.__wnWords = await load("fleet/words");
   let text = readFileSync(resolve(SRC, "shell/WhatsNew.tsx"), "utf8");
@@ -460,6 +461,7 @@ async function loadWhatsNew() {
     // from the environment, so naming the key would not drop this file; taking the import's name just keeps it in step.)
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/link";/, (_, names) => `const ${names.trim()} = "pill.hub";`],
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/whatsNewLogic";/, (_, names) => `const {${names}} = globalThis.__wnLogic;`],
+    [/import\s*\{([^}]*)\}\s*from\s*"\.\/whatsNewState";/, (_, names) => `const {${names}} = globalThis.__wnState;`],
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/typing";/, (_, names) => `const {${names}} = globalThis.__wnTyping;`],
     [/import\s*"\.\/sync\.css";/, ""],
   ];

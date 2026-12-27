@@ -2289,7 +2289,7 @@ const [HUB] = await loadMany([`${DIR}/api`], {
   "../../sync": `const hasFeature = () => true; const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = async () => ({});
 const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
   "./sync": "const status = () => null;",
-  "../areaPage": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
+  "../shared": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
   "@pill/sync": "const keptOffDevice = () => true;",
 });
 /** What a hub's catalog says of a shipped integration (`catalog_entry`, hub/src/integrations.rs): its manifest's own `profiles` among it, with nothing the roster works out. */

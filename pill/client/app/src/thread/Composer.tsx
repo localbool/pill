@@ -40,7 +40,7 @@ import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { plainNoticeChips } from "../attach/noticeRef";
 import { briefHead, dropKeptTail, keepBriefTail, mayCarryBrief, stripBriefContext, withBrief, withKeptTail } from "./brief";
-import { keptRows, peek } from "./threadRows";
+import { keptRows, peek } from "./keptRows";
 import { queuedParts, resigned } from "./spoken";
 import { BriefHeader } from "./BriefHeader";
 import { dictatedOf, draftMoves, draftOf, draftedThreads, keepDictated, keepDraft, newDraftKey, onDraftFlush } from "../drafts";
@@ -88,15 +88,15 @@ import type { EditorApi } from "./RichEditor";
 import { carried as carriedBy, refChip, vaultChip, vaultsAsLinks, withoutVaultChips } from "./composerModel";
 import { holdComposer, registerComposer } from "./composerHold";
 import type { HeldComposer } from "./composerHold";
-import { VaultPicker } from "./slash/VaultPicker";
-import { openVaultAdd } from "../settings/VaultAdd";
+import { openVaultAdd } from "../settings/vaultAddState";
+import { later, nothing } from "../kit/later";
 import { hubUpdating } from "../shell/Updating";
 import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
-import { MODAL } from "../shell/WhatsNew";
+import { MODAL } from "../shell/whatsNewState";
 import { holdReload } from "../shell/unsaved";
 import { focusLost, openedByKey, raisesKeyboard } from "../shell/focusBack";
 import { isApplePlatform } from "../shell/newShortcut";
-import { openSystem } from "../settings/Settings";
+import { openSystem } from "../settings/state";
 import { useAuthOf } from "../settings/Auth";
 import { useHubSetup } from "../shell/hub";
 import {
@@ -131,7 +131,7 @@ import type { Pending, SteerAnswer } from "./pending";
 import { shouldQueueOnEnter, shouldSubmitOnEnter, useTouchOnlyPointer } from "./composerKeys";
 import { isStopping, requestStop } from "./stopping";
 import { SecretComposerGuard, calmSecretGuard, guardSecretWords } from "./SecretComposerGuard";
-import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } from "../asks/SecretPart";
+import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } from "../asks/secretFill";
 import { looksSecret } from "../asks/secretGuard";
 import { openAsk } from "../asks/openAsk";
 import { Kbd } from "../kit/Button";
@@ -168,6 +168,9 @@ const slashFilter = (item: { label?: string; keywords?: readonly string[] }, que
 /** A `/` row as the menu holds it (its data, filtered by the menu before anything is drawn). */
 type SlashItem = { value: string; label: string; keywords: string[] };
 type SlashData = { type: "group"; label: string; items: SlashItem[] }[];
+
+/** The `/vault` list: fetched after the first screen (`App.tsx`), its marks and the vault's with it. */
+export const VaultPicker = later(() => import("./slash/VaultPicker"), "VaultPicker", nothing);
 
 // A deliverable's notes that did not go to the thread Start made: they stay on the file, as drafts and queued replies.
 const NOTES_NOT_SENT = "Notes not sent. They're still on the file.";
@@ -3815,24 +3818,26 @@ export function Composer(props: {
         onClose={dismissPaste}
         returnTo={pasteBack}
       />
-      <VaultPicker
-        open={vaultOpen()}
-        anchor={() => box}
-        onPick={(e) => {
-          setVaultOpen(false);
-          field?.insertChip(vaultChip(e.name, e.label, e.kind));
-          requestAnimationFrame(() => field?.focus(true));
-        }}
-        onAdd={() => {
-          const hold = holdComposer(held);
-          setVaultOpen(false);
-          openVaultAdd(hold);
-        }}
-        onClose={(back) => {
-          setVaultOpen(false);
-          if (back) requestAnimationFrame(() => field?.focus(true));
-        }}
-      />
+      <Show when={vaultOpen()}>
+        <VaultPicker
+          open={vaultOpen()}
+          anchor={() => box}
+          onPick={(e) => {
+            setVaultOpen(false);
+            field?.insertChip(vaultChip(e.name, e.label, e.kind));
+            requestAnimationFrame(() => field?.focus(true));
+          }}
+          onAdd={() => {
+            const hold = holdComposer(held);
+            setVaultOpen(false);
+            openVaultAdd(hold);
+          }}
+          onClose={(back) => {
+            setVaultOpen(false);
+            if (back) requestAnimationFrame(() => field?.focus(true));
+          }}
+        />
+      </Show>
       <SnippetModal
         open={snippetsOpen() !== null}
         scope={snippetsScope()}

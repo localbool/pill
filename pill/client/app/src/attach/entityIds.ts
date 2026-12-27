@@ -5,7 +5,7 @@
 // the hub is passed in (`entities.ts` wires the app's).
 
 import { ULID_BODY } from "../ids";
-import { bareToolId } from "../thread/actionLanguage";
+import { bareToolId } from "../thread/toolId";
 
 /** What an id's prefix names, as the wire contract spells the kind. */
 export const PREFIX_KIND = {

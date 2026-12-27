@@ -26,7 +26,8 @@ import type { Row } from "@pill/sync";
 import { hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
 import { hasFeature } from "../../features";
 import { onHubSwitch } from "../../shell/hubSwitch";
-import { shared } from "../areaPage";
+import { shared } from "../shared";
+import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
 import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged } from "./catalog";
@@ -724,32 +725,7 @@ export const reloadCatalog = (): void => catalogState().reload();
 
 // ------------------------------------------------------------------ rows
 
-const rowsOf = <T,>(rows: Row[]): T[] => rows as unknown as T[];
-
-/** The member's integration rows, each list kept current. A kind the hub does not serve yet is empty. */
-export const integrationRows = shared(() => {
-  const k = useRowsLoaded("integration_connection", () => ({ kind: "integration_connection" }));
-  const p = useRowsLoaded("integration_profile", () => ({ kind: "integration_profile", order: [{ field: "name" }] }));
-  const a = useRowsLoaded("integration_access", () => ({ kind: "integration_access" }));
-  const g = useRows("integration_thread_grant", () => ({ kind: "integration_thread_grant" }));
-  const r = useRows("integration_access_request", () => ({ kind: "integration_access_request", order: [{ field: "created_at", desc: true }] }));
-  const legacy = useRowsLoaded("connection", () => ({ kind: "connection", order: [{ field: "name" }] }));
-  return {
-    connections: () => rowsOf<ConnectionRow>(k.rows()),
-    loaded: k.loaded,
-    profiles: () => rowsOf<ProfileRow>(p.rows()),
-    /** Both the connections and the profiles have come: what a screen reads of them once is then true. */
-    profilesLoaded: () => k.loaded() && p.loaded(),
-    policies: () => rowsOf<AccessPolicyRow>(a.rows()),
-    /** The access policies have come: a place's access read before then may only look empty. */
-    policiesLoaded: a.loaded,
-    grants: () => rowsOf<ThreadGrantRow>(g()),
-    requests: () => rowsOf<AccessRequestRow>(r()),
-    /** The custom connections made before Wave B (CLI, MCP, a reader): kept on the Connected table and their pages. */
-    legacy: legacy.rows,
-    legacyLoaded: legacy.loaded,
-  };
-});
+export { integrationRows };
 
 export const connectionOf = (rows: readonly ConnectionRow[], integration: string): ConnectionRow | undefined => rows.find((c) => c.integration_id === integration);
 export const profilesOf = (rows: readonly ProfileRow[], integration: string): ProfileRow[] => rows.filter((p) => p.integration_id === integration);

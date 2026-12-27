@@ -15,6 +15,7 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { appSheetImports } from "./app-sheets.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -376,11 +377,11 @@ test("consult.rs's PAUSE_* words, read from the hub's own source: each known, ea
 // ------------------------------------------------------------------------------------------------ the page
 
 /**
- * The app's own stylesheets, in main.tsx's order, then the thread's own (Thread.tsx loads the cards' stylesheet and the
+ * The app's own stylesheets, in their order (`app-sheets.mjs`), then the thread's own (Thread.tsx loads the cards' stylesheet and the
  * unified thread's itself), so the cards meet the cascade they do in the app.
  */
 function stylesheets() {
-  const main = readFileSync(join(APP, "src/main.tsx"), "utf8");
+  const main = appSheetImports();
   const css = [...main.matchAll(/^import "\.\/([^"]+\.css)";$/gm)].map((m) => m[1]);
   assert.ok(css.length > 20 && css.includes("design/board9a.css"), "main.tsx's stylesheets read");
   assert.ok(!css.includes("design/peer-consult.css"), "the cards' stylesheet is never wired into main.tsx");

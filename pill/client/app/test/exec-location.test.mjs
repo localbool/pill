@@ -23,7 +23,7 @@ const targetsJs = ts
   .outputText.replace(/^export /gm, "")
   .replace(/^import .*$/gm, "");
 const X = await load("thread/execLocation", { "@pill/sync": targetsJs });
-const F = await load("settings/find");
+const F = await load("settings/findSettings");
 
 const J = JSON.stringify;
 const N1 = "nod_01JD0000000000000000000001";

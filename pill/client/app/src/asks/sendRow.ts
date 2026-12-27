@@ -10,7 +10,7 @@
 
 import type { Row } from "@pill/sync";
 import { send, the } from "../sync";
-import { answered, joinNotes } from "./AskCard";
+import { answered, joinNotes } from "./answerSend";
 import { noteGoing } from "./noteWords";
 import { outsideOrDeleting } from "./quick";
 import { sendDraft } from "./Draft";

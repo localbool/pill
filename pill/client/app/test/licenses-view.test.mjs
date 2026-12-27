@@ -20,7 +20,7 @@ globalThis.__PILL_LICENSES__ = licenseIndex(LICENSES);
 const C = await load("settings/licenses/catalog");
 const S = await load("settings/licenses/textShape");
 const T = await load("settings/licenses/texts");
-const F = await load("settings/find");
+const F = { ...(await load("settings/find")), ...(await load("settings/findSettings")) };
 
 test("the list is the folder: every file in public/licenses has one entry", () => {
   assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /__PILL_LICENSES__: JSON\.stringify\(licenseIndex\(fileURLToPath\(new URL\("public\/licenses", import\.meta\.url\)\)\)\)/);

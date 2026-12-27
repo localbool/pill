@@ -35,15 +35,16 @@ import { Select } from "../Select";
 import { Making } from "../kit/Making";
 import { getPlatform, isConnectOnly } from "../platform";
 import { offersSignOutHere } from "../shell/link";
-import { selfDevice, signOutThisDevice } from "../shell/leave";
+import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
+import { connectionOf, defaultVia, selfDevice } from "./deviceState";
+import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
 
-export type Via = "relay" | "tailscale" | "custom" | "local";
-
-export { selfDevice };
+export { connectionOf, defaultVia, selfDevice };
+export type { Via };
 
 /** The button's words: what it does, for this device alone. */
 export const SIGN_OUT_HERE = "Disconnect & sign out this device";
@@ -93,38 +94,6 @@ export function SignOutHere(props: { us?: boolean }): JSX.Element {
       </Show>
     </Show>
   );
-}
-
-/** How screens reach the hub, as the record keeps it (`workspace.connection`). */
-export function connectionOf(ws: Row | undefined) {
-  const c = ((ws?.connection ?? {}) as Row) || {};
-  const ts = (c.tailscale ?? {}) as Row;
-  const lan = c.lan && typeof c.lan === "object" ? (c.lan as Row) : null;
-  const relay = (c.relay ?? {}) as Row;
-  return {
-    local: str(c.local),
-    /** The hub says how it stands on the local network: an earlier hub says nothing. */
-    lanKnown: !!lan,
-    /** The hub's address on the local network, while it listens beyond its own machine. */
-    lanFound: str(lan?.found),
-    lanOn: lan?.on !== false,
-    /** The hub listens on its own machine alone: the setting that opens it to the network. */
-    lanSetup: str(lan?.setup),
-    tsFound: str(ts.found),
-    tsOn: ts.on !== false,
-    /** Tailscale runs and serves nothing to the hub: the line that makes it. */
-    tsSetup: str(ts.setup),
-    preferTailnet: c.prefer_tailnet !== false,
-    custom: str(c.custom),
-    relayOn: relay.on === true,
-    relayAvailable: relay.available === true,
-    /** The owner's own relay, when set; else pill.link's. */
-    relayUrl: str(relay.url),
-    /** The hub said its relay key: the relay can be turned on. */
-    relayKeyed: relay.available === true && !!str(relay.hub_id) && !!str(relay.hub_key),
-    /** On and keyed: a pairing link can go through it. */
-    relayReady: relay.on === true && relay.available === true && !!str(relay.hub_id) && !!str(relay.hub_key),
-  };
 }
 
 /** The screens waiting for a member's approval now. */
@@ -600,20 +569,6 @@ export function RelayControl(): JSX.Element {
 // ------------------------------------------------------------ pairing
 
 const VIA_NAME: Record<Via, string> = { relay: "pill.link", tailscale: "Tailscale", custom: "Address", local: "Local" };
-
-/**
- * The way a new link goes when none is picked (section 1.5, R13; the owner's ruling, 12 Dec 2026: pill.link is the
- * default everywhere): the relay when it is ready (on, with the hub's relay key), then the tailnet and the owner's address
- * in the order `prefer_tailnet` gives, and the local address last.
- */
-export function defaultVia(c: ReturnType<typeof connectionOf>): Via {
-  if (c.relayReady) return "relay";
-  const ts = c.tsOn && !!c.tsFound;
-  if (ts && c.custom) return c.preferTailnet ? "tailscale" : "custom";
-  if (ts) return "tailscale";
-  if (c.custom) return "custom";
-  return "local";
-}
 
 /** Pair a device: the way the link goes (each says if it is not ready, and what makes it), then the link. */
 function PairSection(): JSX.Element {

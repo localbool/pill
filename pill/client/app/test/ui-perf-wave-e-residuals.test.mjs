@@ -384,7 +384,7 @@ test("Step 4 Composer: a kept brief's rest is added where words are sent now, an
   assert.match(up, /const key = into && !item\.brief \? into : item\.key;/);
   assert.doesNotMatch(up, /keptLead/, "Edit's target is where it was pressed, never its thread's state (#36910 P2-1)");
   const ui = source("thread/UploadSend.tsx");
-  assert.match(ui, /<Foot item=\{item\(\)\} into=\{props\.thread\} \/>/, "the thread's bubbles say their thread");
+  assert.match(source("thread/UploadBubbles.tsx"), /<Foot item=\{item\(\)\} into=\{props\.thread\} \/>/, "the thread's bubbles say their thread");
   assert.match(ui, /<Foot item=\{item\(\)\} tag=\{[^}]+\} \/>/, "New's strip says none");
   assert.match(ui, /if \(into && went && went !== into\) go\(\{ project: item\.brief\?\.project \?\? null, screen: \{ kind: "new" \} \}\);/);
 });

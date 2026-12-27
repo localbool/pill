@@ -1,0 +1,34 @@
+// The integration rows the device holds, read off the sync store in one place. No catalog and no page here: the sidebar's
+// Inbox count and the phone's widgets read these as the app starts, and the bundled roster (`api.ts`) is not for them.
+
+import type { Row } from "@pill/sync";
+import { useRows, useRowsLoaded } from "../../sync";
+import { shared } from "../shared";
+import type { AccessPolicyRow, AccessRequestRow, ConnectionRow, ProfileRow, ThreadGrantRow } from "./types";
+
+const rowsOf = <T,>(rows: Row[]): T[] => rows as unknown as T[];
+
+/** The member's integration rows, each list kept current. A kind the hub does not serve yet is empty. */
+export const integrationRows = shared(() => {
+  const k = useRowsLoaded("integration_connection", () => ({ kind: "integration_connection" }));
+  const p = useRowsLoaded("integration_profile", () => ({ kind: "integration_profile", order: [{ field: "name" }] }));
+  const a = useRowsLoaded("integration_access", () => ({ kind: "integration_access" }));
+  const g = useRows("integration_thread_grant", () => ({ kind: "integration_thread_grant" }));
+  const r = useRows("integration_access_request", () => ({ kind: "integration_access_request", order: [{ field: "created_at", desc: true }] }));
+  const legacy = useRowsLoaded("connection", () => ({ kind: "connection", order: [{ field: "name" }] }));
+  return {
+    connections: () => rowsOf<ConnectionRow>(k.rows()),
+    loaded: k.loaded,
+    profiles: () => rowsOf<ProfileRow>(p.rows()),
+    /** Both the connections and the profiles have come: what a screen reads of them once is then true. */
+    profilesLoaded: () => k.loaded() && p.loaded(),
+    policies: () => rowsOf<AccessPolicyRow>(a.rows()),
+    /** The access policies have come: a place's access read before then may only look empty. */
+    policiesLoaded: a.loaded,
+    grants: () => rowsOf<ThreadGrantRow>(g()),
+    requests: () => rowsOf<AccessRequestRow>(r()),
+    /** The custom connections made before Wave B (CLI, MCP, a reader): kept on the Connected table and their pages. */
+    legacy: legacy.rows,
+    legacyLoaded: legacy.loaded,
+  };
+});

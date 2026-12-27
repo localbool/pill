@@ -18,7 +18,7 @@ const api = await load("settings/integrations/api", {
   ...FEATURES_STUB,
   "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__osHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
   "@pill/sync": "const keptOffDevice = () => true;",
-  "../areaPage": "const shared = (f) => f;",
+  "../shared": "const shared = (f) => f;",
   "./roster.gen": "const BUNDLED_MANIFESTS = [];",
   "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
   "./types": "const LEVELS = [];",
@@ -204,7 +204,7 @@ test("a code is never sent where this device would keep it: neither way, whichev
     const unsafe = await load("settings/integrations/api", {
       "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__osHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
       "@pill/sync": `const keptOffDevice = (name) => name !== ${JSON.stringify(kept)};`,
-      "../areaPage": "const shared = (f) => f;",
+      "../shared": "const shared = (f) => f;",
       "./roster.gen": "const BUNDLED_MANIFESTS = [];",
       "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
       "./types": "const LEVELS = [];",

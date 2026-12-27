@@ -279,9 +279,6 @@
 :is(.phn,.phw) .rlp .rla>.btn.rl-edit.rl-edit{min-width:56px}
 :is(.phn,.phw) .rlp .rla>.ib{box-sizing:border-box;height:44px;border:4px solid transparent;background-clip:padding-box}
 
-/* The sidebar's Roles row while a role is starved: the layers mark in ink, beside the turns waiting. */
-:is(.col,.srl) li>.row>.mk.lyr{color:var(--text)}
-
 /* ---------- the sheet: Add a role, Edit a role (kit/Sheet; a portal, outside the page) ---------- */
 .rl-sh .rl-shf{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;padding-block:4px}
 .rl-sh .rl-shr{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:8px;min-width:0}

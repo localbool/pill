@@ -10,6 +10,7 @@ import { defineConfig, searchForWorkspaceRoot } from "vite";
 import type { Plugin } from "vite";
 import { licenseIndex } from "./tools/license-index.mjs";
 import { pillAppearance } from "./tools/postcss-appearance.mjs";
+import { cascade, cascadeInDev, codeSplitting, quietSync } from "./chunks.ts";
 
 /** What a build says it was built from: a full commit, and whether `pill/client` or `pill/docs` differed from it. */
 export type Stamp = { commit: string | null; dirty: boolean | null };
@@ -269,7 +270,7 @@ function frozenPrototype(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
+  plugins: [cascade(), cascadeInDev(), quietSync(), solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
   // `__PILL_LICENSES__`: every text in public/licenses, for Open Source Licenses (src/settings/licenses/catalog.ts).
   define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION), __PILL_LICENSES__: JSON.stringify(licenseIndex(fileURLToPath(new URL("public/licenses", import.meta.url)))) },
   resolve: { alias: SYNC_ALIAS },
@@ -278,7 +279,8 @@ export default defineConfig({
   // The app's sheets follow the member's text size and motion (wiki design/appearance-and-theming): said once, there.
   css: { postcss: { plugins: [pillAppearance()] } },
   // A capsule's pictures (craft/art) are fetched when one is drawn, never carried by everyone in the script.
-  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined) },
+  // Its files, scripts and stylesheets both, are chunks.ts's to say.
+  build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined), rolldownOptions: { output: { codeSplitting } } },
   // The dev server may read the sync package and the docs it serves as downloads (the sandbox plugin spec, `?raw`).
   server: { host: "127.0.0.1", fs: { allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL("../sync", import.meta.url)), fileURLToPath(new URL("../../docs", import.meta.url))] } },
 });

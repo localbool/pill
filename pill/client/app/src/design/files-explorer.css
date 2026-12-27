@@ -951,10 +951,6 @@ html[data-u-at="phone"] .fx-where-sheet .fx-full {
   display: flex;
   margin-bottom: 12px;
 }
-/* a phone: Files is a row of Home's column in the drawer, not a stop on the rail that runs sideways along its top */
-.app.phn .rail .fxr {
-  display: none;
-}
 
 /* a finger, or a screen with nothing that hovers: nothing is hover-only (3.4). "Show in folder" stays in view, a 44px
    target under a finger. The rows and controls above take their height from the kit's `--u-row` and `--u-tap`, which

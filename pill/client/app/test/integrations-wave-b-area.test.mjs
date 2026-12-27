@@ -43,10 +43,11 @@ async function loadTsx(rel, real = {}) {
   return import(pathToFileURL(out).href);
 }
 
+const TABS = await load("settings/tabs");
 const C = await load("settings/integrations/catalog");
 const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
 const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
-const F = await load("settings/find");
+const F = await load("settings/findSettings");
 const str = (v) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
 const area = source("settings/integrations/Area.tsx");
@@ -434,6 +435,7 @@ const I = await loadTsx("settings/Integrations", {
     profileBySlug: (rows, integration, slug) => rows.find((p) => p.integration_id === integration && (p.slug === slug || p.id === slug)),
   },
   "./areaPage": { shared: (make) => () => make(), titleOf: (rows, loaded, id, loading, name) => rows.find((r) => r.id === id) ? name(rows.find((r) => r.id === id)) : loaded ? "Not found" : loading },
+  "./tabs": TABS,
   "./Git": { gitTitle: (p) => (p.length ? "Git account" : "Integrations"), gitWide: () => false },
   "../sync": { useRowsLoaded: () => ({ rows: () => [{ id: "con_1", name: "Deploy tool" }], loaded: () => true }) },
 });

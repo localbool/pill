@@ -1023,7 +1023,7 @@ test("a sheet dragged past its threshold and back taps twice; its drag otherwise
 });
 
 test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks on the Dock, the picker and the tabs", () => {
-  const card = source("asks/AskCard.tsx");
+  const card = source("asks/answerSend.ts");
   // Felt on the tap that sends it (the hub's round trip never waited on), and again only if refused: `answered` is
   // `answerStart`'s settle, so both share the one feel.
   assert.match(card, /export function answered\([^)]*opts\?: \{ quiet\?: boolean \}\): Promise<string \| null> \{\s*\/\/[^\n]*\n\s*return answerStart\(ask, part, value, note, opts\)\.settle;\s*\}/);
@@ -1093,7 +1093,8 @@ const untilSent = async (from, what = "a send", turns = 200) => {
  * what answering a part reads (its held words, the edit sent first, the wire).
  */
 async function loadAskCard() {
-  const text = source("asks/AskCard.tsx");
+  // The card, and what sends its answer (`answerSend.ts`): each import of either has its stand-in, by every name they ask it for.
+  const sources = [source("asks/AskCard.tsx"), source("asks/answerSend.ts")];
   const own = {
     "../sync": { send: "(...a) => globalThis.__askSend(...a)" },
     "./ShownOnce": { withOnce: "(x) => x" },
@@ -1115,20 +1116,25 @@ async function loadAskCard() {
     "./askReviewNotes": { LEFT_NOTES: '"Left notes"' },
   };
   const stubs = { "./index": "const getPlatform = () => ({ haptics: null });" };
-  const seen = new Set();
-  for (const m of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)";/g)) {
-    const spec = m[2];
-    // The haptics are the real ones; an import named twice keeps its first stand-in, the second compiles as it is.
-    if (spec === "../platform/haptics" || seen.has(spec)) continue;
-    seen.add(spec);
-    const names = m[1]
-      .split(",")
-      .map((x) => x.trim())
-      .filter((x) => x && !x.startsWith("type "))
-      .map((x) => {
-        const [name, local = name] = x.split(/\s+as\s+/);
-        return `${local} = ${own[spec]?.[name] ?? "globalThis.__stubAny"}`;
-      });
+  const asked = new Map();
+  for (const text of sources) {
+    const seen = new Set();
+    for (const m of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)";/g)) {
+      const spec = m[2];
+      // The haptics are the real ones, and so is the send; an import named twice in one file keeps its first stand-in, the
+      // second compiles as it is.
+      if (spec === "../platform/haptics" || spec === "./answerSend" || seen.has(spec)) continue;
+      seen.add(spec);
+      const names = asked.get(spec) ?? new Set();
+      asked.set(spec, names);
+      for (const x of m[1].split(",").map((x) => x.trim())) if (x && !x.startsWith("type ")) names.add(x);
+    }
+  }
+  for (const [spec, all] of asked) {
+    const names = [...all].map((x) => {
+      const [name, local = name] = x.split(/\s+as\s+/);
+      return `${local} = ${own[spec]?.[name] ?? "globalThis.__stubAny"}`;
+    });
     stubs[spec] = names.length ? `const ${names.join(", ")};` : "";
   }
   globalThis.__stubAny = () => undefined;
@@ -1220,7 +1226,7 @@ test("a row's answers and a batch sent at once: success on the tap, never twice;
   const [HM, , S] = await loadMany(["platform/haptics", "asks/held", "asks/sendRow"], {
     "./index": "const getPlatform = () => ({ haptics: null });",
     "../sync": copyStub,
-    "./AskCard": "const answered = async () => null; const joinNotes = (_a, _p, value) => ({ value });",
+    "./answerSend": "const answered = async () => null; const joinNotes = (_a, _p, value) => ({ value });",
     "./Draft": "const sendDraft = async (_a, _p, opts) => { (globalThis.__draftOpts ??= []).push(opts); opts?.sent?.(); if (globalThis.__draftThrows) throw new Error('connection'); return true; };",
     "./askEditSend": "const confirms = () => false, flushEdits = async () => { if (globalThis.__flushRejects) throw new Error('connection'); return null; };",
     "./askNotes": "const clearAskNotes = () => {};",

@@ -554,7 +554,7 @@ test("the sign-out row is offered, and found by Settings' search, only where it 
   assert.equal(offersSignOutHere(false, "https://hub.tail", { __TAURI_INTERNALS__: {} }), false);
   assert.equal(offersSignOutHere(false, "https://hub.tail"), true, "the web and the PWA");
   assert.equal(offersSignOutHere(true, "capacitor://localhost"), true, "the phone");
-  const F = await load("settings/find");
+  const F = await load("settings/findSettings");
   const names = (o) => F.generalFinds([], o).map((f) => f.name);
   assert.ok(names().includes("Disconnect & sign out this device"));
   assert.ok(names({ signOutHere: true }).includes("Disconnect & sign out this device"));

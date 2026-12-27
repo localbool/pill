@@ -241,7 +241,7 @@ async function api() {
     ...FEATURES_STUB,
     "../../sync": `const send = (n, a) => { globalThis.__ihApi.sent.push([n, a]); const r = globalThis.__ihApi.answers[n]; return { answer: Promise.resolve(typeof r === "function" ? r(a) : (r ?? { ok: true, output: { ok: true } })) }; };
 const read = () => Promise.reject(new Error("no hub")); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });`,
-    "../areaPage": "const shared = (f) => { let v; return () => (v ??= f()); };",
+    "../shared": "const shared = (f) => { let v; return () => (v ??= f()); };",
     "../../files/stream": 'const directOrigin = () => "";',
     "@pill/sync": "const keptOffDevice = () => true;",
   };

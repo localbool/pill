@@ -223,7 +223,7 @@ test("when: a model reads as its name, Use default as `default`; parity with @pi
 // ── Every way an answer goes out sends the edit first ─────────────────────────────────────────────────────────
 
 test("the member's edit goes before the yes: one answer, a batch, a row's tick", () => {
-  const card = source("asks/AskCard.tsx");
+  const card = source("asks/answerSend.ts");
   const at = (s, a, b) => {
     const i = s.indexOf(a);
     const j = s.indexOf(b, i);
@@ -630,7 +630,7 @@ test("every surface that says yes arms the push before it sends, and lands once 
   assert.match(view, /if \(!push \|\| \(await push\.land\(\)\) \|\| !onThisAsk\(\)\) return;[\s\S]{0,200}rqAdvanced = false;\s*(?:\/\/[^\n]*\s*)?rqMoveOn\(null, undefined, "answered"\);/);
   assert.equal((view.match(/\bafter\([\s\S]{0,260}?rqSessionId,? ?\n? *push,?\s*\)/g) ?? []).length, 6, "every way the answer goes waits here for it");
   // Every answer to another ask, in words, by option or by file, goes out by here.
-  assert.match(card, /export function answerStart\([\s\S]{0,700}?\n  otherAnswer\(ask\);[\s\S]{0,300}?if \(noteGoing\(heldNow\(ask, part\)\)\) \{/);
+  assert.match(source("asks/answerSend.ts"), /export function answerStart\([\s\S]{0,700}?\n  otherAnswer\(ask\);[\s\S]{0,300}?if \(noteGoing\(heldNow\(ask, part\)\)\) \{/);
   const list = source("asks/answerRows.ts");
   assert.match(list, /const only = plans\.length === 1/);
   assert.match(list, /if \(!only\) otherAnswer\(\);/, "several rows never move the list");

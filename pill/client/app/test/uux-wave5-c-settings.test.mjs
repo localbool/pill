@@ -33,8 +33,8 @@ const stub = new Proxy(function () {}, {
  * Imports `src/<rel>.tsx` with no page: its JSX made calls to a function that draws nothing, every import stood in for
  * by `stub` but those named in `real` (`{ "../ui": { str } }`). Only what the module does at its top runs.
  */
-async function loadTsx(rel, real = {}) {
-  const js = ts.transpileModule(source(`${rel}.tsx`), {
+async function loadTsx(rel, real = {}, ext = "tsx") {
+  const js = ts.transpileModule(source(`${rel}.${ext}`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__u5c_${Math.random().toString(36).slice(2)}`;
@@ -68,12 +68,13 @@ const places = await loadTsx("settings/Places", PLACES_REAL);
 const intCatalog = await load("settings/integrations/catalog");
 // The real Area's pure parts: its Git accounts' states (`gitState`) and those no profile took over (`gitLeft`).
 const intArea = await loadTsx("settings/integrations/Area", { "../../ui": { str }, "./catalog": intCatalog });
-const integrations = await loadTsx("settings/Integrations", { "../ui": { str }, "./connections": { connHealth: (c) => c.health }, "./integrations/catalog": intCatalog, "./integrations/Area": intArea });
+const tabs = await loadTsx("settings/tabs", {}, "ts");
+const integrations = await loadTsx("settings/Integrations", { "./tabs": tabs, "../ui": { str }, "./connections": { connHealth: (c) => c.health }, "./integrations/catalog": intCatalog, "./integrations/Area": intArea });
 const updates = await loadTsx("settings/Updates", { "../ui": { str } });
 
 // ------------------------------------------------------------------ the area's addresses (7.12, The place)
 
-const area = await loadTsx("settings/areaPage");
+const area = await loadTsx("settings/areaPage", { "./shared": await loadTsx("settings/shared", {}, "ts") });
 
 test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws the page's name, Back and Not found", () => {
   for (const p of [["places", "nod_1", "computer-use"], ["skills", "deploy", "scripts/run.sh"]]) assert.deepEqual(area.parts(p.map(encodeURIComponent).join("/")), p);
@@ -217,8 +218,8 @@ test("Settings 9: a volume of files.volumes as the row reads it, and a machine's
 });
 
 test("P1-1 (Review 2): no title stands on a book an area wrote while open; each reads rows the shell keeps", () => {
-  const a = source("settings/areaPage.tsx");
-  assert.doesNotMatch(a, /nameBook/);
+  const a = source("settings/shared.ts");
+  assert.doesNotMatch(source("settings/areaPage.tsx"), /nameBook/);
   // Detached from whatever asks first (Re-check P1-1): a root made inside a computation would die with its next run.
   assert.match(a, /return \(\) => \(made \?\?= \{ value: runWithOwner\(null, \(\) => createRoot\(\(\) => make\(\)\)\) \}\)\.value;/);
   assert.doesNotMatch(a, /value: createRoot\(/, "never a bare root");
@@ -237,7 +238,7 @@ test("Re-check P1-1: shared() rows stay live after the computation that first as
   // Under Node, bare `solid-js` is the server build, which has no owners to lose: the browser build is the app's.
   const sol = await import(import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js"));
   assert.equal(typeof sol.runWithOwner, "function", "the browser build");
-  const ap = await loadTsx("settings/areaPage", { "solid-js": sol });
+  const ap = await loadTsx("settings/shared", { "solid-js": sol }, "ts");
   const [rows, setRows] = sol.createSignal(["con_a"]);
   const book = ap.shared(() => sol.createMemo(() => rows().join(",")));
   let title;

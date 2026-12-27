@@ -188,7 +188,7 @@ test("an access request from elsewhere, where its owner turned other machines of
     "@pill/sync": "const keptOffDevice = () => true;",
     ...FEATURES_STUB,
     "../../sync": "const read = async () => ({}); const send = (n, a) => (globalThis.__ipdSent.push([n, a]), { answer: Promise.resolve({ ok: true, output: {} }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });",
-    "../areaPage": "const shared = (f) => f;",
+    "../shared": "const shared = (f) => f;",
   });
   await API.resolveAccessRequest("irq_1", "grant_to_project", { enable_proxy: true });
   await API.resolveAccessRequest("irq_2", "allow_once", { enable_proxy: true });

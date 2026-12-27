@@ -170,7 +170,7 @@ test("a channel stops replying only where it does reply", async () => {
 });
 
 test("Settings' search finds Connected to only where General draws it", async () => {
-  const { generalFinds } = await load("settings/find");
+  const { generalFinds } = await load("settings/findSettings");
   const row = { name: "Connected to", words: "connect another device computer change switch reset start over choose again sign out disconnect log out", path: [] };
   const names = (opts) => generalFinds([], opts).map((f) => f.name);
   assert.ok(names({ connected: row, signOutHere: false }).includes("Connected to"));

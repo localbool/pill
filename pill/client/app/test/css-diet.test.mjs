@@ -356,14 +356,21 @@ test("the screens off the first screen's path are chunks of their own, preloaded
   for (const name of Object.keys(LAZY)) assert.match(app.match(/const LATER = \[([^\]]*)\]/)[1], new RegExp(`\\b${name}\\b`), `${name} preloaded`);
   // No boundary round the main pane: nothing async between a screen and its rows, a loaded screen drawn at once and
   // the empty pane standing in only while its chunk comes.
-  assert.doesNotMatch(app, /<Loading\b|\blazy\(/);
-  const later = app.slice(app.indexOf("function later<"), app.indexOf("function preloadScreens()"));
-  assert.match(later, /<Show when=\{ready\(\)\} fallback=\{<div class="main" \/>\}>/);
-  assert.match(later, /if \(!got\) void preload\(\)\.catch\(\(\) => undefined\);/);
+  const later = readFileSync(join(SRC, "kit/later.tsx"), "utf8");
+  for (const src of [app, later]) assert.doesNotMatch(src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ""), /<Loading\b|\blazy\(/);
+  assert.match(later, /wait: \(\) => JSX\.Element = \(\) => <div class="main" \/>/);
+  assert.match(later, /<Show when=\{ready\(\)\} fallback=\{wait\(\)\}>/);
+  // Loaded, it is drawn there and then: no `<Show>` round it, whose step later let the page beside it ask the hub first.
+  assert.match(later, /if \(got\) return draw\(props\);\s*if \(asks\) void preload\(\)\.catch\(\(\) => undefined\);\s*return \(\s*<Show/);
+  // What the frame mounts as it is first drawn asks for nothing by being mounted: it comes once that is painted.
+  assert.match(later, /export const host = [^\n]*=> later\(load, name, nothing, false\);/);
+  for (const [, name] of app.matchAll(/^          <(\w+(?:Host|Modal|Dialog)|Search|GoTo) \/>$/gm)) if (new RegExp(`const ${name} = `).test(app)) assert.match(app, new RegExp(`const ${name} = host\\(`), name);
   assert.match(later, /loading = undefined;\s*throw e;/, "a chunk that failed is asked for again");
-  // Under the tests the chunks are asked for as the app starts, so a module's test hooks are there with it.
-  assert.match(app, /if \(\(globalThis as \{ __PILL_TEST__\?: boolean \}\)\.__PILL_TEST__\) loadScreens\(\);/);
-  assert.match(app, /onSettled\(\(\) => \{\s*if \(frame\) watchPane\(frame\);\s*preloadScreens\(\);/);
+  // Fetched after the first screen (`shell/ahead.ts`, ahead.test.mjs), started once by the app as it settles; never as
+  // the app's module runs, which held the first screen back (170 ms of every measured launch).
+  assert.match(app, /const rest = ahead\(\{\s*soon: SOON,/);
+  assert.match(app, /onSettled\(\(\) => \{\s*if \(frame\) watchPane\(frame\);\s*rest\.start\(\);/);
+  assert.equal(app.match(/\brest\.start\(\)/g).length, 1);
   // A chunk that fails while preloading is met as any other: no listener of its own swallows main.tsx's
   // `vite:preloadError` (it would hide a failure the person's own screen met meanwhile).
   assert.doesNotMatch(app, /addEventListener\(\s*["'`]vite:preloadError/);

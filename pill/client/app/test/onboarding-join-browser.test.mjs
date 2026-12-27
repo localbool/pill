@@ -133,6 +133,8 @@ test("the desktop app: connected to another device, disconnected, and back, with
   try {
     const before = { devices: own.devices().map((d) => d.id).sort(), threads: own.rows("thread").map((r) => r.id) };
     await page.until(`!!document.querySelector('.ofl-have')`, 40_000);
+    // The rest of the app is in, its own asks made (What's New's feed), before what is sent is counted.
+    await page.until(`__pill?.whole === true`, 40_000);
     assert.equal(await page.run(`document.querySelector('.ofl-have').getAttribute('aria-label')`), "Already have Pill on another device? Connect to it");
     // Something of this computer's own, kept at its own address.
     await page.run(`(localStorage.setItem('probe', 'mine'), document.querySelector('.ofl-have').click(), true)`);
@@ -276,9 +278,9 @@ test("the desktop app: connected to another device, disconnected, and back, with
       assert.equal(await page.run(`localStorage.getItem('pill.hub')`), null);
       assert.deepEqual(await page.run(`[...document.querySelectorAll('.ofl-acts button')].map((b) => b.textContent.trim())`).then((b) => [/^Use this (Mac|PC|computer)$/.test(b[0]), b[1]]), [true, "Connect to another device"]);
       assert.equal(await page.run(`!!document.querySelector('.ofl-later, .ofl-have')`), false);
-      // Loaded again, as when Pill was quit here: the same.
-      await page.run(`(location.reload(), true)`);
-      await page.until(`document.querySelector('[data-choosing]')?.dataset.choosing === 'welcome'`, 30_000);
+      // Loaded again, as when Pill was quit here: the same, on the page that comes, not on the one that goes.
+      await page.run(`(window.__gone = true, location.reload(), true)`);
+      await page.until(`!window.__gone && document.querySelector('[data-choosing]')?.dataset.choosing === 'welcome'`, 30_000);
     });
 
     await t.test("choosing: another device again, from there; and signed out by it, choosing once more", async () => {

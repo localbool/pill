@@ -13,7 +13,7 @@ import { load, loadMany } from "./ts.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
 const proto = (path) => readFileSync(resolve(HERE, "../../../crates/proto/src", path), "utf8");
-const [A, F] = await loadMany(["settings/advancedWords", "settings/find"]);
+const [A, F] = await loadMany(["settings/advancedWords", "settings/findSettings"]);
 const C = await load("thread/promptCache", { "../kit/Toast": "const toast = () => 'said';", "../shell/sendSaid": "const sendSaid = (...a) => (globalThis.__sent = a);" });
 const names = (presets, saved) => A.presetOptions(presets, saved).map((o) => o.name);
 

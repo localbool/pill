@@ -22,7 +22,7 @@ const STUBS = {
 const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
   // The app's own table of what a hub offers (`features.ts`), on the same line.
   "./sync": "const status = () => globalThis.__tgGate.status;",
-  "../areaPage": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
+  "../shared": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
   "@pill/sync": "const keptOffDevice = () => true;",
 };
 globalThis.__tgGate = { status: null, catalog: {} };
@@ -256,7 +256,7 @@ async function heldCatalog(features = [OFFERED]) {
 const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
     "./sync": "const { status } = globalThis.__tgHeld;",
     "solid-js": `import { createEffect, createMemo, createSignal } from ${JSON.stringify(SOLID_AT)};`,
-    "../areaPage": `import { createRoot } from ${JSON.stringify(SOLID_AT)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
+    "../shared": `import { createRoot } from ${JSON.stringify(SOLID_AT)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
   });
   const catalog = api.useCatalog();
   await settle();

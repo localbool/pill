@@ -76,7 +76,7 @@ test("five more are offered only where the hub says so: the same ones as the hub
   assert.deepEqual([C.unlistedOf(kept), C.unlistedOf(kept, CAT), C.unlistedOf([{ id: "k", integration_id: "railway", tier: "custom" }], off)], [[], [], []]);
   assert.deepEqual(C.unlistedOf([{ id: "k", integration_id: "quickbooks" }], CAT).map((x) => x.e.id), ["quickbooks"], "one held back everywhere is, whatever the catalog");
   // Settings' own search is one list for every hub: it names none of them.
-  assert.match(readFileSync(resolve(here, "../src/settings/find.ts"), "utf8"), /withoutStaged\(buildCatalog\(BUNDLED_MANIFESTS\)\)/);
+  assert.match(readFileSync(resolve(here, "../src/settings/findSettings.ts"), "utf8"), /withoutStaged\(buildCatalog\(BUNDLED_MANIFESTS\)\)/);
 });
 
 test("each still ships, and none is in the catalog, by either id, bundled or as a hub answers it", () => {

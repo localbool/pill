@@ -254,16 +254,37 @@ function motionChoice(root) {
 
 // ------------------------------------------------------------------------------------------------------ the plugin
 
-/** The build's plugin (`vite.config.ts`, `css.postcss.plugins`). Only the app's own sheets, under `src/`. */
+/**
+ * The build's plugin (`vite.config.ts`, `css.postcss.plugins`). Only the app's own sheets, under `src/`. A sheet the build
+ * joined from several (`chunks.ts`, each brought in by `@import`) is read a part at a time, each under the file it came
+ * from: FIXED and what is read are said by file, and a package's part is left alone wherever it is joined.
+ */
 export function pillAppearance() {
   return {
     postcssPlugin: "pill-appearance",
     Once(root, helpers) {
-      const file = under(root.source?.input.file ?? root.source?.input.from);
-      if (file === null) return;
-      typeScale(root, helpers);
-      scaleType(root, file);
-      motionChoice(root);
+      const whole = root.source?.input.file ?? root.source?.input.from;
+      const parts = [];
+      for (const node of root.nodes) {
+        const from = node.source?.input.file ?? node.source?.input.from ?? whole;
+        if (parts.at(-1)?.from !== from) parts.push({ from, nodes: [] });
+        parts.at(-1).nodes.push(node);
+      }
+      const read = (part, from) => {
+        const file = under(from);
+        if (file === null) return;
+        typeScale(part, helpers);
+        scaleType(part, file);
+        motionChoice(part);
+      };
+      if (parts.length < 2) return read(root, parts[0]?.from ?? whole);
+      root.removeAll();
+      for (const { from, nodes } of parts) {
+        const part = helpers.root({ nodes: [] });
+        part.append(nodes);
+        read(part, from);
+        root.append(part.nodes);
+      }
     },
   };
 }

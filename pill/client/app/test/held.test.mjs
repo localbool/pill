@@ -371,7 +371,7 @@ test("dismissed (or Show changes) before any draw marked the rewrite: the part c
 test("a row's send on a part rewritten unseen goes nowhere and marks the rewrite; looked at, it goes as it is", async () => {
   const [H, S] = await loadMany(["asks/held", "asks/sendRow"], {
     "../sync": copyStub(" const send = (cmd, body) => { globalThis.__sent.push([cmd, body]); return Promise.resolve({ ok: true, output: {} }); };"),
-    "./AskCard": "const answered = async () => null; const joinNotes = (_a, _p, value) => ({ value });",
+    "./answerSend": "const answered = async () => null; const joinNotes = (_a, _p, value) => ({ value });",
     "./Draft": "const sendDraft = async () => true;",
     "./askNotes": "const clearAskNotes = () => {};",
     "./ShownOnce": "const withOnce = (x) => x;",

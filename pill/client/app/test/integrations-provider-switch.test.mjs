@@ -17,7 +17,7 @@ const [A, C, R, W] = await loadMany(["settings/integrations/api", "settings/inte
   "../../sync": `const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = async () => ({});
 const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => () => true;`,
   "./sync": "const status = () => null;",
-  "../areaPage": "const shared = (f) => f;",
+  "../shared": "const shared = (f) => f;",
   "@pill/sync": "const keptOffDevice = () => true;",
 });
 const CAT = C.buildCatalog(R.BUNDLED_MANIFESTS);

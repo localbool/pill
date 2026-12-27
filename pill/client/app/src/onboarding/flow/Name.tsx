@@ -6,7 +6,7 @@ import type { JSX } from "@solidjs/web";
 import { ASSISTANT_NAME } from "../../ui";
 import { AssistantAvatar } from "../../assistant/AssistantAvatar";
 import { useAssistantPictureEdit } from "../../assistant/AssistantAvatar";
-import { useSettings } from "../../settings/Settings";
+import { useSettings } from "../../settings/state";
 import { generalDrawn } from "../../settings/find";
 import { hapticTick } from "../../platform/haptics";
 import { setProgress } from "../live";

@@ -52,6 +52,7 @@ import { ago } from "../kit/say";
 import { Select } from "../Select";
 import { ScriptCard, usePlaces } from "../asks/ReviewBlocks";
 import { programsOf } from "../asks/sweepApprove";
+import { failing, runsOf } from "./model";
 import {
   CHECK_HINT,
   INTERPRETERS,
@@ -75,7 +76,7 @@ import {
   turnOf,
 } from "./target";
 import type { Draft, ProgDraft, Refusal, Slot, Target, TargetKind } from "./target";
-import { ACTORS, EVENTS, LEDGER_PAGE, eventWords, failingRuns, hubText, lastRun, noWake, outcome, pageSections, where } from "./words";
+import { ACTORS, EVENTS, LEDGER_PAGE, eventWords, hubText, lastRun, noWake, outcome, pageSections, where } from "./words";
 import type { Names, PageNames } from "./words";
 import { KeyedFacts, PickRow, Section, Steps, asideId, hintId, invalid } from "./RoutineParts";
 import { ActSheets, actLines, changeable, useActs } from "./RoutineActs";
@@ -212,15 +213,7 @@ function useRunThreads(routine: () => string | null, n: () => number): { rows: (
   };
 }
 
-/** A routine's runs, newest first. */
-export function runsOf(runs: Row[], routine: string): Row[] {
-  return runs.filter((x) => x.routine === routine).sort((a, b) => Number(b.started) - Number(a.started));
-}
-
-/** How many of its last runs failed, one after another, and since when; a run its machine failed is passed over. */
-export function failing(runs: Row[]): { n: number; since: number; error: string } | null {
-  return failingRuns(runs);
-}
+export { failing, runsOf };
 
 /** A time today by its clock, another day with its date. */
 function stamp(at: number): string {

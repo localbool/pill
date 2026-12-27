@@ -16,7 +16,7 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Popover, PopoverContent, PopoverTrigger, createPopoverController } from "@ui-sdk/solid/popover";
 import { PICTURE_ACCEPT, detectPictureMediaType, prepareIconUpload, seedPicture } from "../pictures";
-import { useSettings } from "../settings/Settings";
+import { useSettings } from "../settings/state";
 import { send } from "../sync";
 import { sendSaid } from "./sendSaid";
 import { CAPSULES, capsuleIcon, capsuleLabel, capsuleOf, shownIcon } from "../craft/capsules";

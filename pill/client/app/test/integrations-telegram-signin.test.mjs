@@ -15,7 +15,7 @@ const api = await load("settings/integrations/api", {
   ...FEATURES_STUB,
   "../../sync": "const send = (name, args) => ({ answer: Promise.resolve(globalThis.__tgHub(name, args)) }); const read = async () => ({}); const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
   "@pill/sync": "const keptOffDevice = () => globalThis.__tgKeptOff !== false;",
-  "../areaPage": "const shared = (f) => f;",
+  "../shared": "const shared = (f) => f;",
   "./roster.gen": "const BUNDLED_MANIFESTS = [];",
   "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
   "./types": "const LEVELS = [];",

@@ -36,7 +36,7 @@ const settle = async (ok, ms = 30_000) => {
 };
 
 const C = await load("settings/connections");
-const F = await load("settings/find");
+const F = await load("settings/findSettings");
 
 const NOD = "nod_01JQ7Z9X8Y6W5V4T3S2R1Q0P9N";
 const THR = "thr_01JQ7Z9X8Y6W5V4T3S2R1Q0P9N";

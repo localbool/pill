@@ -1350,7 +1350,7 @@ test("routine.create's shape: RoutineGate { script, mode }, settings that end, n
     "@pill/sync": "const keptOffDevice = () => true;",
     ...FEATURES_STUB,
     "../../sync": "const read = async () => ({}); const send = (n, a) => ({ answer: Promise.resolve({ ok: false, reason: `unknown variant \\`${n}\\`, expected one of …` }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });",
-    "../areaPage": "const shared = (f) => f;",
+    "../shared": "const shared = (f) => f;",
   });
   const a = API.routineArgs({ integration: "github", trigger: "pr_opened", name: "PRs", project: "prj_a", text: "Look", script: "#!/usr/bin/env python3\nprint(1)", goesAhead: "exit_code" });
   assert.deepEqual(a, {
@@ -1382,7 +1382,7 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
     "@pill/sync": "const keptOffDevice = () => true;",
     ...FEATURES_STUB,
     "../../sync": `const read = async () => ({}); const send = (n, a) => ({ answer: Promise.resolve({ ok: true, output: ${JSON.stringify(checked)} }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });`,
-    "../areaPage": "const shared = (f) => f;",
+    "../shared": "const shared = (f) => f;",
   });
   // A machine's offline word, and a tool's; a hub from before says neither: its one word holds for both.
   const w0 = API.readCatalogAnswer({
@@ -1462,7 +1462,7 @@ test("M1: Add is pinned to the hash its check answered", async () => {
     "@pill/sync": "const keptOffDevice = () => true;",
     ...FEATURES_STUB,
     "../../sync": "const read = async () => ({}); const send = (n, a) => (globalThis.__pinSent.push([n, a]), { answer: Promise.resolve({ ok: true, output: { id: 'x.y' } }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });",
-    "../areaPage": "const shared = (f) => f;",
+    "../shared": "const shared = (f) => f;",
   });
   await API.pluginAdd("~/a/pill-plugin.json", "nod_a", "sha256:ab");
   await API.pluginAdd("~/a/pill-plugin.json", "nod_a");

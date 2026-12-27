@@ -716,7 +716,7 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   // `article.me[data-bub]`: the two that draw a `.me-b`; the one sent while its files upload draws none and says none.
   assert.equal((thread.match(/data-bub=""/g) ?? []).length, 2);
   assert.equal((thread.match(/<article class=(?:\{[^{}]*?)?"me[ "]/g) ?? []).length, 2, "every message's article in the thread says it");
-  const up = src("thread/UploadSend.tsx");
+  const up = src("thread/UploadBubbles.tsx");
   assert.ok(up.includes('"me-up": true') && !/me-b\b|data-bub/.test(up));
   // `.desk[data-jump]`: Jump to latest is drawn in the band, while the reader is away.
   const desk = src("thread/Desk.tsx");

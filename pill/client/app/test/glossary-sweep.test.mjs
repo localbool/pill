@@ -69,7 +69,7 @@ const RETIRED = {
     'away: "Machine" }',
   ],
   "settings/Sandboxes.tsx": ['"Nodes"'],
-  "settings/find.ts": ['"Nodes"'],
+  "settings/findSettings.ts": ['"Nodes"'],
   "fleet/words.ts": ["Too many nodes failed"],
   "asks/PageReview.tsx": ['"A page"', "Full view", "whole page", "Expanded\n"],
   "asks/AskAttached.tsx": ['"A page"'],
@@ -120,7 +120,7 @@ test("the new words are where the old ones were", () => {
   ])
     assert.ok(places.includes(w), w);
   assert.ok(code("settings/Sandboxes.tsx").includes('<LSection name="Machines">'));
-  assert.match(code("settings/find.ts"), /Places: \["Hub", "Machines",/);
+  assert.match(code("settings/findSettings.ts"), /Places: \["Hub", "Machines",/);
   // Expand is the action beside Add notes: an action's verb, Full view retired.
   assert.match(code("asks/PageReview.tsx"), /^\s+Expand$/m);
   assert.ok(code("asks/ReviewBlocks.tsx").includes('{sinkOf(props.at) ? "Add notes" : "Expand"}'));

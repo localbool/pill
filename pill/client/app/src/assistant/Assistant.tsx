@@ -31,7 +31,8 @@ import { ApprovedDetail, ApprovedList, approvedFirst, nameOf as contactShown } f
 import { LinesCatalog, LinesDetail, LinesList, linesFirst } from "./Lines";
 import { ChannelSetup } from "./setup/ChannelSetup";
 import { PreapproveDialog, openPreapprove } from "./Preapprove";
-import { AssistantModelPicker, useSettings } from "../settings/Settings";
+import { AssistantModelPicker } from "../settings/Settings";
+import { useSettings } from "../settings/state";
 import { addChannel } from "../settings/Channels";
 import { linesTarget } from "../settings/channelPlugins";
 import { useRows } from "../sync";

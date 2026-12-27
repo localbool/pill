@@ -14,7 +14,7 @@
 import { For, Show, createEffect, createSignal, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { go } from "../route";
-import { openSystem } from "../settings/Settings";
+import { openSystem } from "../settings/state";
 import { Sheet } from "../kit/Sheet";
 import { Ic } from "../ui";
 import { morePlaces, moreRowSignal } from "./dock";

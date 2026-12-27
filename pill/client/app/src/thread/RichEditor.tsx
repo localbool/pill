@@ -10,7 +10,8 @@
 // caret stood (`insertQuote`): a press on it shows the whole passage and its
 // comment, to change or take off.
 
-import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { lateSheets } from "../kit/lateSheets";
+import { Show, createEffect, createMemo, createSignal, getOwner, onCleanup, onSettled, runWithOwner, untrack } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { TokenInput, TokenInputEditor, TokenInputToken, TokenInputTokenRemove, createTokenInputController } from "@ui-sdk/solid/token-input";
@@ -26,7 +27,7 @@ import type { PasteKind } from "./smartPaste";
 import type { PendingRef } from "../attach/format";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
 import { codeSpans, kindOfId } from "../attach/entityIds";
-import { KIND_ICON, useVaultKind } from "../settings/vaultParts";
+import { KIND_ICON } from "../asks/kindIcon";
 import type { SecretKind } from "@pill/sync";
 import { entityIcon, entityOf, openEntity, rememberTitle, resolveIds, titleNow } from "../attach/entities";
 import { CHIP_CHAR, KIND_WORDS, afterComposing, attChip, quoteChip, quoteOffset, shortQuote, refChip, changedSpan, flat, inOpenFence, isChip, makeCodec, pastedIds, pasteReplacement, serialize, spacedAt } from "./composerModel";
@@ -319,6 +320,29 @@ const PASTE_ICON: Record<PasteKind, string> = { Log: "i-term", JSON: "i-code", C
 const onRemove = (e: Event) => e.target instanceof Element && !!e.target.closest(".icx");
 
 /**
+ * A vault entry's kind by its name, read from the vault (`useVaultKind`): null until it is, as it always was. The vault's
+ * reader comes only when a chip asks, so an empty draft brings none of it.
+ */
+function useKeptKind(name: () => string | null): () => SecretKind | null {
+  const owner = getOwner();
+  const [read, setRead] = createSignal<(() => SecretKind | null) | null>(null, { ownedWrite: true });
+  let asked = false;
+  let gone = false;
+  onCleanup(() => (gone = true));
+  createEffect(name, (n) => {
+    if (!n || asked) return;
+    asked = true;
+    void Promise.all([import("../settings/vaultParts"), lateSheets()]).then(
+      ([m]) => {
+        if (!gone) setRead(() => runWithOwner(owner, () => m.useVaultKind(name)));
+      },
+      () => (asked = false),
+    );
+  });
+  return () => read()?.() ?? null;
+}
+
+/**
  * A chip in the field. A press on it opens what it stands for (`onOpen`); its ×, apart, takes it off. The press never
  * takes the caret from the field, so the draft stands as it was once what opened is closed.
  */
@@ -354,7 +378,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
     return { label, kind: label.slice(0, at), count: label.slice(at + 1), icon: PASTE_ICON[detectPasteKind(p.text)], title: `${pasteMetrics(p.text)}\n${pastePreview(p.text, 80)}` };
   });
   // A vault entry's chip: its kind's mark, from the chip as it was put in, else (a draft given back) from the vault.
-  const vaultKind = useVaultKind(() => (t().type === "vault" ? t().value : null));
+  const vaultKind = useKeptKind(() => (t().type === "vault" ? t().value : null));
   const vaultIcon = () => KIND_ICON[(t().data?.kind as SecretKind | undefined) ?? vaultKind() ?? "generic"] ?? "i-lock";
   const name = () => paste()?.label ?? t().label;
   const icon = () => (t().type === "vault" ? vaultIcon() : t().type === "paste" ? (paste()?.icon ?? PASTE_ICON.Text) : t().type === "ref" ? entityIcon(kind()) : image() ? "i-image" : t().type === "att" ? fileIcon(t().label, mime()) : fileIcon(String(t().data?.path ?? t().label)));

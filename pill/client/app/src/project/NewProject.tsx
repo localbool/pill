@@ -48,10 +48,13 @@ import { IconGrid } from "../shell/IconPicker";
 import { usePickerData } from "../thread/pickerData";
 import { useStartModel } from "../thread/startModel";
 import { takes } from "../settings/projectPage";
-import { useSettings } from "../settings/Settings";
+import { useSettings } from "../settings/state";
 import type { PickerData } from "../thread/pickerData";
+import { isOpen, onNewProject, openNewProject, setArriving, setOpen } from "./newProjectState";
 import "../design/new-project.css";
 import { lessMotion } from "../appearance/motion";
+
+export { arrived, arriving, openNewProject } from "./newProjectState";
 
 type RoleKey = "hive" | "workhorse";
 
@@ -70,7 +73,6 @@ const PAL = HALO_FROM;
 const palSize = (harness: string | null | undefined) => (harnessMark(harness) ? PAL : Math.round((PAL * 1.58) / 2.02));
 
 // ── The draft: what the sheet holds, made new each time it opens ────────────────────────────────────────────────────
-const [isOpen, setOpen] = createSignal(false, { ownedWrite: true });
 const [draftId, setDraftId] = createSignal("", { ownedWrite: true });
 const [name, setName] = createSignal("", { ownedWrite: true });
 const [icon, setIcon] = createSignal<Row | null>(null, { ownedWrite: true });
@@ -106,9 +108,8 @@ const hiveClip = (): PalClip => {
   return h && h.draft === draftId() ? h.clip : "spawn";
 };
 
-/** Opens New project over wherever the member is. */
-export function openNewProject(): void {
-  if (untrack(isOpen)) return;
+/** Each opening is a new draft: said as it opens, and at once when it was opened before this came (`newProjectState.ts`). */
+onNewProject(() => {
   setDraftId(rowId("prj_"));
   setSetupId(rowId("thr_"));
   setName("");
@@ -117,8 +118,7 @@ export function openNewProject(): void {
   setPicked(false);
   setModels({});
   setLimits(startLimits());
-  setOpen(true);
-}
+});
 
 // ── What outlives the sheet ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -145,14 +145,6 @@ export function useLimitsOnArrival(): void {
       }
     },
   );
-}
-
-/** A project just made here, until the rail has brought its button into view. */
-const [arriving, setArriving] = createSignal<string | null>(null, { ownedWrite: true });
-export { arriving };
-/** The rail has brought `project`'s button into view. */
-export function arrived(project: string): void {
-  if (untrack(arriving) === project) setArriving(null);
 }
 
 // ── Its parts ───────────────────────────────────────────────────────────────────────────────────────────────────────

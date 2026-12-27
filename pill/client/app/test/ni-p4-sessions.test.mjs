@@ -13,12 +13,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const PILL = resolve(HERE, "../../..");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+/** The live session's store and its preview, read as one: what a check says of it holds in both. */
+const liveSource = () => `${source("thread/sessionStore.ts")}\n${source("thread/LiveSessionPreview.tsx")}`;
 const sync = (path) => readFileSync(resolve(PILL, "client/sync", path), "utf8");
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
 const L = await load("thread/liveSession");
 
-const UI = ["shell/SessionChromePill.tsx", "shell/session-chrome-pill.css", "thread/LiveSessionPreview.tsx", "thread/SessionScreenshotStrip.tsx", "thread/session-strip.css", "thread/liveSession.ts", "demo/sessionFixtures.ts"];
+const UI = ["shell/SessionChromePill.tsx", "shell/session-chrome-pill.css", "thread/LiveSessionPreview.tsx", "thread/sessionStore.ts", "thread/SessionScreenshotStrip.tsx", "thread/session-strip.css", "thread/liveSession.ts", "demo/sessionFixtures.ts"];
 const MIN = 60_000;
 const NOW = 1_797_700_000_000;
 const s = (id, kind, more = {}) => ({ id, kind, state: "active", started_at: NOW - 6 * MIN, ...more });
@@ -225,7 +227,7 @@ test("only an https:// live view is linked; a frame draws only a PNG, JPEG or We
   assert.equal(L.frameSrc({ mime_type: "image/png", data_base64: "a\"><script>" }), null);
   const f = L.shownFrame({ session_id: "ise_1", kind: "browser_use_cloud", seq: 3, timestamp_ms: NOW, mime_type: "image/webp", width: 1280, height: 800, data_base64: "UklGRg==", last_action_label: "Clicked \"Pricing\"", url: "http://insecure.example" });
   assert.equal(f.url, "", "a frame's page is kept only when https://");
-  const tsx = code(source("thread/LiveSessionPreview.tsx"));
+  const tsx = code(liveSource());
   // The one frame: a provider's own viewer (`liveEmbedUrl`: Browser Use's, Run Cloud's), never anything else.
   for (const f of tsx.match(/<iframe[\s\S]*?\/>/g) ?? []) assert.match(f, /class="lsp-frame" src=\{src\}/, f);
   assert.match(tsx, /return liveEmbedUrl\(whole, opts\);/);
@@ -278,7 +280,7 @@ test("a dragged Tile is held inside its pane with 8px on every side, and Dock pu
   assert.match(cua, /onDblClick=\{\(\) => drag\.dock\(\)\}/);
   assert.match(cua, /aria-label="Dock preview"/);
   assert.match(cua, /"inset-inline-end": `\$\{tileEnd\(gutter\(\) \?\? 0\)\}px`, \.\.\.drag\.style\(\)/);
-  const live = source("thread/LiveSessionPreview.tsx");
+  const live = liveSource();
   assert.match(live, /import \{ useTileDrag \} from "\.\/CuaPreview";/);
   assert.match(live, /onDblClick=\{\(\) => drag\.dock\(\)\}/);
 });
@@ -286,7 +288,7 @@ test("a dragged Tile is held inside its pane with 8px on every side, and Dock pu
 // ── The live preview: computer use's grammar ─────────────────────────────────────────────────────────────────────────
 
 test("the live preview draws computer use's forms, its enlarged view, Screenshots (N), Open live view and Stop", () => {
-  const t = source("thread/LiveSessionPreview.tsx");
+  const t = liveSource();
   for (const cls of ['class="cua cua-pv lsp"', 'class="cua cua-bar lsp"', 'class="cua cua-fold lsp"', 'class="cua-big lsp-big"']) assert.ok(t.includes(cls), cls);
   assert.match(t, /formFor\(\{ pane: props\.pane, coarse: props\.coarse, phone: props\.phone, gutter: gutter\(\) \}\)/);
   assert.match(t, /role="dialog"\s+aria-modal="false"/);
@@ -345,7 +347,7 @@ test("an enlarged view's head keeps to the thread's 768 column; its picture keep
 });
 
 test("a device is framed in its own shape, its picture and its stream in the one box; the stream is never hidden", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /const known = !!f && f\.width > 0 && f\.height > 0;/, "off its newest picture");
   assert.match(t, /return \(up === "portrait" && r > 1\) \|\| \(up === "landscape" && r < 1\) \? 1 \/ r : r;/, "turned the way its viewer says");
   assert.match(t, /"--lsp-ar": r\.toFixed\(4\)/);
@@ -439,7 +441,7 @@ test("the strip reads the frames once, follows the newest, and moves by keyboard
   assert.match(t, />\s*Expand\s*</);
   assert.match(t, /aria-label="Screenshots"/);
   assert.match(t, /style=\{mode\(\) === "sheet" \? undefined : \{ width: `\$\{PANEL_WIDTH\}px` \}\}/, "320px beside");
-  const store = source("thread/LiveSessionPreview.tsx");
+  const store = liveSource();
   assert.match(store, /readIntegrationSession\(session, limit\)/, "the frames and, while it runs, the whole live view, in one read");
   assert.match(store, /\.slice\(-STRIP_MOST\)/, "in memory, the newest 40 alone");
   assert.doesNotMatch(code(store), /localStorage|indexedDB|sessionStorage/, "never on the device's disk");
@@ -462,7 +464,7 @@ test("P1-1: a failed stop stays shown, says Failed, and its Stop or Lock can be 
   assert.deepEqual([rows[0].failed, rows[0].error, rows[0].action], [true, "stop_simulator answered 502", "Stop"], "the reason for a title, never the face");
   const pill = readFileSync(resolve(SRC, "shell/SessionChromePill.tsx"), "utf8");
   assert.match(pill, /<span class="scp-f" title=\{r\(\)\.error \|\| undefined\}>/);
-  const live = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const live = liveSource();
   assert.match(live, /class="cua-pill lsp-failed" role="status" title=\{current\(\)\?\.error \|\| undefined\}/);
   assert.doesNotMatch(code(readFileSync(resolve(SRC, "shell/session-chrome-pill.css"), "utf8")), /\.scp-f\{[^}]*(orange|#f|warn|border-radius:50%)/);
 });
@@ -472,7 +474,7 @@ test("P1-1: a press holds only while its row stays in the state it was pressed i
   assert.deepEqual([...L.pendingIds(rows, new Map([["a", "active"], ["b", "active"]]))], ["a"], "b moved on (to a failed stop): its press is over");
   assert.deepEqual([...L.pendingIds(rows, new Map([["b", "teardown_failed"]]))], ["b"], "pressed again from failed: on its way");
   assert.equal(L.isPending(s("c", "run_cloud_ios", { state: "stopping" }), new Set()), true, "the hub stopping it");
-  const store = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const store = liveSource();
   assert.match(store, /if \(state === "stopping" \|\| untrack\(pressed\)\.get\(id\) === state\) return;/);
   assert.match(store, /\.catch\(\(\) => \{\s*done\(\);\s*couldNot\(kind\);\s*\}\)/, "a dropped line is said, as a refusal is");
 });
@@ -480,7 +482,7 @@ test("P1-1: a press holds only while its row stays in the state it was pressed i
 test("P2-3 + M1: Open live view is the provider's own live view, never the agent's page or a browser's control line", () => {
   for (const bad of ["https://ab12.cdp1.browser-use.com/session", "https://cdp.example.com/x", "https://live.example.com/devtools/page/1", "https://connect.browser-use.com/x", "https://devtools.example.com"]) assert.equal(L.safeLiveUrl(bad), null, bad);
   assert.equal(L.safeLiveUrl("https://live.browser-use.com/7d1e"), "https://live.browser-use.com/7d1e");
-  const live = code(readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8"));
+  const live = code(liveSource());
   assert.match(live, /const liveUrl = \(\) => openableLiveUrl\(safeLiveUrl\(current\(\)\?\.live_url\)\);/);
   assert.doesNotMatch(live, /frame\(\)\?\.url/);
   assert.doesNotMatch(readFileSync(resolve(SRC, "demo/sessionFixtures.ts"), "utf8").match(/const ios = \(thread[\s\S]*?\};/)[0], /live_url/, "Run Cloud has no live view");
@@ -490,7 +492,7 @@ test("P1-2 + P2-2: frames are read as a view comes up (1 for the preview, 40 for
   const strip = readFileSync(resolve(SRC, "thread/SessionScreenshotStrip.tsx"), "utf8");
   assert.match(strip, /const id = createMemo\(\(\) => props\.session\.id\);/, "a heartbeat never reads the history again");
   assert.match(strip, /createEffect\(id, \(s\) => void hydrateFrames\(s, STRIP_MOST, true\)\);/);
-  const store = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const store = liveSource();
   assert.match(store, /createEffect\(sessionId, \(id\) => void \(id && hydrateFrames\(id, 1, true\)\)\);/, "the preview reads the newest alone, fresh at each view");
   assert.match(store, /const plan = readPlan\(read\.get\(session\) \?\? 0, going\?\.limit \?\? null, limit, fresh\);/);
   assert.match(store, /if \(plan === "join"\) return going!\.run;/, "one read on its way at a time");
@@ -504,7 +506,7 @@ test("P1-2 + P2-2: frames are read as a view comes up (1 for the preview, 40 for
 });
 
 test("P2-1: each pill keeps its own clock wake; M4: only the count shuts the list", () => {
-  const store = code(readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8"));
+  const store = code(liveSource());
   const clock = store.slice(store.indexOf("export function useClock("), store.indexOf("const [pressed"));
   assert.match(clock, /const \[clock, setClock\] = createSignal/, "a clock of its own");
   assert.match(clock, /let ticking/, "a wake of its own");
@@ -529,7 +531,7 @@ test("P2-5 + P2-6 + M2 + M8: the Tile re-clamps as the pane moves; computer use 
   assert.match(cua, /onCleanup\(\(\) => ending\?\.\(\)\);/, "no listener outlives the preview");
   assert.match(cua, /if \(m\.pointerId !== pointer\) return;/);
   assert.match(cua, /if \(!on\(\)\) return up\(\);/);
-  const live = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const live = liveSource();
   assert.match(live, /const asBar = \(\) => !!props\.underCua \|\| \(form\(\) !== "fold" && \(minimized\(\) \|\| !room\(\)\)\);/);
   assert.match(live, /when=\{form\(\) !== "fold" \|\| props\.underCua\}/, "never two folds");
   assert.match(live, /tabindex=\{s\(\)\.id === sessionId\(\) \? 0 : -1\}/);
@@ -547,7 +549,7 @@ test("N1: Screenshots (N) says the hub's count, not the one frame the preview ho
   assert.equal(L.screenshotCount(0, undefined), 0);
   assert.equal(L.screenshotCount(0, null), 0);
   assert.equal(L.screenshotCount(0, -5), 0);
-  assert.match(readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8"), /const count = \(\) => screenshotCount\(all\(\)\.length, current\(\)\?\.frame_count, readFull\(\)\);/);
+  assert.match(liveSource(), /const count = \(\) => screenshotCount\(all\(\)\.length, current\(\)\?\.frame_count, readFull\(\)\);/);
 });
 
 test("N2: frames go only once the rows have loaded, so a second view coming up never takes another's frames", () => {
@@ -555,7 +557,7 @@ test("N2: frames go only once the rows have loaded, so a second view coming up n
   assert.deepEqual(L.goneIds(before, [], false), [], "a view's first (empty, unloaded) snapshot forgets nothing");
   assert.deepEqual(L.goneIds(before, ["ise_a"], true), ["ise_b"], "loaded: the one let go goes");
   assert.deepEqual(L.goneIds(before, ["ise_a", "ise_b", "ise_c"], true), []);
-  const store = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const store = liveSource();
   assert.match(store, /const \{ rows, loaded \} = useRowsLoaded\("integration_session"/);
   assert.match(store, /function forgetGone\(ids: readonly string\[\], loaded: boolean\): void \{\s*if \(!loaded\) return;/);
 });
@@ -650,7 +652,7 @@ test("#44096 N2: another session shown, one more started or an Open live view ne
 });
 
 test("N4: the fold draws, says and mounts by one word (`foldShown`), and another thread starts it closed", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /const foldShown = \(\) => foldOpen\(\) && !foldSuppressed\(\);/);
   assert.match(t, /const tapFold = \(\) => \{\s*const show = !foldShown\(\);\s*foldRoom = props\.room;\s*setFoldOpen\(show\);\s*setFoldSuppressed\(false\);\s*\};/);
   assert.match(t, /\(\) => \(\{ open: foldOpen\(\), fits: room\(\), room: props\.room \}\),\s*\(now\) => \{\s*const next = foldStep\(\{ suppressed: untrack\(foldSuppressed\), room: foldRoom \}, now\);\s*foldRoom = next\.room;\s*setFoldSuppressed\(next\.suppressed\);/);
@@ -697,7 +699,7 @@ test("the contact sheet holds the page to no error, a failed stop's re-press and
 });
 
 test("every rule an effect or a memo reads at once is declared before it (no use before initialization)", () => {
-  const live = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const live = liveSource();
   const at = (needle) => {
     const i = live.indexOf(needle);
     assert.ok(i >= 0, needle);
@@ -722,7 +724,7 @@ test("P2: each view reads fresh (frames taken while away) and joins a read alrea
   assert.equal(L.readPlan(1, 1, 40, true), "after", "a smaller read on its way: read after it");
   assert.equal(L.readPlan(40, null, 40, false), "skip");
   assert.equal(L.readPlan(40, null, 40, true), "read");
-  const store = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const store = liveSource();
   assert.match(store, /export function hydrateFrames\(session: string, limit = STRIP_MOST, fresh = false, hole = false\): Promise<void>/);
   assert.match(store, /if \(plan === "after"\) return going!\.run\.then\(\(\) => hydrateFrames\(session, limit, fresh, hole\)\);/);
   assert.match(store, /if \(reading\.get\(session\) === entry\) reading\.delete\(session\);/, "a later read is never dropped by an earlier one ending");
@@ -732,7 +734,7 @@ test("N1 residual: once the strip has read the hub's own frames, Screenshots (N)
   assert.equal(L.screenshotCount(12, 40, true), 12, "after a restart or the byte cap, the hub kept fewer than it counted");
   assert.equal(L.screenshotCount(12, 40, false), 40);
   assert.equal(L.screenshotCount(1, 40), 40, "not read in full yet: the hub's count");
-  const store = readFileSync(resolve(SRC, "thread/LiveSessionPreview.tsx"), "utf8");
+  const store = liveSource();
   assert.match(store, /if \(limit >= STRIP_MOST\) full\.add\(session\);/);
   assert.match(store, /moved = full\.delete\(id\) \|\| moved;/, "let go with the session");
 });
@@ -752,9 +754,9 @@ test("an open strip reads its frames again only after the page was away 5s or mo
 
 test("an open strip reads its 40 frames fresh at each catch-up after the first and on return, joined with a read on its way", () => {
   const strip = code(source("thread/SessionScreenshotStrip.tsx"));
-  assert.match(strip, /import \{ hydrateFrames, useFramesOnWake, useSessionFrames \} from "\.\/LiveSessionPreview";/);
+  assert.match(strip, /import \{ hydrateFrames, useFramesOnWake, useSessionFrames \} from "\.\/sessionStore";/);
   assert.match(strip, /useFramesOnWake\(id\);/, "wired while the strip is open, unwired as it closes (its owner's cleanup)");
-  const store = code(source("thread/LiveSessionPreview.tsx"));
+  const store = code(liveSource());
   assert.match(store, /import \{ caughtUps,[^}]*\} from "\.\.\/sync";/);
   assert.match(store, /export function useFramesOnWake\(session: Accessor<string \| null>, limit = STRIP_MOST\): void \{/, "the strip's 40, not the preview's 1");
   assert.match(store, /hearFrames\(\);\s*void hydrateFrames\(id, limit, true\);/, "fresh, through readPlan's join; the live frames heard again first");
@@ -858,7 +860,7 @@ async function wakeWorld(t, { kind = "web", hidden = false, open = true, session
   Date.now = () => w.now;
   globalThis.document = doc;
   globalThis.window = win;
-  const [Store] = await loadMany(["thread/LiveSessionPreview"], {
+  const [Store] = await loadMany(["thread/sessionStore"], {
     "solid-js": `import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from ${JSON.stringify(SOLID)};`,
     "../sync": `import { createSignal as __signal } from ${JSON.stringify(SOLID)};
       const __w = globalThis.__wake;
@@ -1371,7 +1373,7 @@ test("liveEmbedUrl keeps what connects Browser Use's v4 viewer in its fragment, 
   assert.equal(L.liveEmbedUrl("https://ios-prod-20.run.cloud/?token=t#wss=a", { interactive: false }), "https://ios-prod-20.run.cloud/?token=t&embed=1");
   // A new browser's differs by its fragment alone: another address, so a frame loaded anew.
   assert.notEqual(L.liveEmbedUrl(raw, { interactive: false }), L.liveEmbedUrl(`${raw}2`, { interactive: false }));
-  assert.equal(source("thread/LiveSessionPreview.tsx").match(/<Show when=\{(watchSrc|bigSrc)\(\)\} keyed>/g)?.length, 2);
+  assert.equal(liveSource().match(/<Show when=\{(watchSrc|bigSrc)\(\)\} keyed>/g)?.length, 2);
 });
 
 test("liveEmbedUrl frames Browser Use's viewer alone, its query kept, its fragment dropped, its switches set", () => {
@@ -1555,7 +1557,7 @@ test("#51867 m1: an expired viewer whose refresh brings no new address is let go
 });
 
 test("the Run Cloud viewer is heard from its own frame and origin alone; its sound goes to that origin, never *", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /if \(!el\?\.isConnected \|\| e\.source !== el\.contentWindow \|\| !untrack\(device\)\) return;/, "its own frame");
   assert.match(t, /if \(!origin \|\| e\.origin !== origin\) return;/, "its own origin");
   assert.match(t, /window\.addEventListener\("message", onViewer\);\s*onCleanup\(\(\) => window\.removeEventListener\("message", onViewer\)\);/);
@@ -1618,13 +1620,13 @@ test("Open live view never opens Browser Use's bare viewer, which connects to no
   assert.equal(L.openableLiveUrl("https://cloud.browser-use.com/live/7d1e"), "https://cloud.browser-use.com/live/7d1e");
   assert.equal(L.openableLiveUrl("https://live.run.cloud/v/x"), "https://live.run.cloud/v/x");
   assert.equal(L.openableLiveUrl(null), null);
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /const liveUrl = \(\) => openableLiveUrl\(safeLiveUrl\(current\(\)\?\.live_url\)\);/);
   assert.match(t, /\(openUrl\(\) \|\| embeddable\(\) \? 52 : 24\) \+ \(screens\(\)\.length > 1 \? switchH\(/, "the fold counts the row it draws (Open live view or Expand), then the switch");
 });
 
 test("the whole live view is held in memory alone: heard, read, let go with the session; never the disk or the outbox", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /const liveUrls = new Map<string, \{ seq: number; url: string \}>\(\);/);
   assert.match(t, /onIntegrationLiveUrl\(\(f\) => keepLiveUrl\(f\.session_id, f\.seq, f\.live_url\)\)/);
   assert.match(t, /if \(answer\.live_url\) keepLiveUrl\(session, answer\.live_url_seq, answer\.live_url, true\);/, "a read replaces whatever number it has");
@@ -1643,7 +1645,7 @@ test("the whole live view is held in memory alone: heard, read, let go with the 
 });
 
 test("watched, the live view is inert and passes the pointer through; the fold closed mounts none; an opened fold can Expand", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /const LIVE_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups";/);
   assert.doesNotMatch(t, /allow-top-navigation/, "never this page's navigation");
   const frames = t.match(/<iframe[\s\S]*?\/>/g) ?? [];
@@ -1669,7 +1671,7 @@ test("watched, the live view is inert and passes the pointer through; the fold c
 });
 
 test("Take over is the enlarged view's toggle: pressed, focused, and off again on close, a switch or a stop", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /<button type="button" class="btn lsp-takeover" aria-pressed=\{takeover\(\) \? "true" : "false"\} onClick=\{\(\) => setTakeover\(!takeover\(\)\)\}>\s*Take over\s*<\/button>/, "one label, its state in aria-pressed alone");
   assert.doesNotMatch(t, /"Watch"/);
   const css = source("thread/cua-preview.css");
@@ -1689,7 +1691,7 @@ test("Take over is the enlarged view's toggle: pressed, focused, and off again o
 });
 
 test("the stand-in's live views are the demo's own pages on this origin, framed by the harness alone, never by liveEmbedUrl", () => {
-  const t = code(source("thread/LiveSessionPreview.tsx"));
+  const t = code(liveSource());
   assert.match(t, /const HARNESS_EMBED_PATH = "\/__demo\/live-browser";/);
   assert.match(t, /const HARNESS_DEVICE_PATH = "\/__demo\/live-device";/);
   assert.match(t, /if \(u\.origin !== location\.origin\) return null;\s*if \(u\.pathname === HARNESS_EMBED_PATH\) return embedParams\(u, opts\);\s*if \(u\.pathname === HARNESS_DEVICE_PATH\) return runCloudEmbedParams\(u\);\s*return null;/);
@@ -1716,7 +1718,7 @@ test("the live view's CSS keeps to tokens, a finger's 44px, no bare 32px, no mid
   assert.doesNotMatch(live, /\b32px\b/);
   assert.doesNotMatch(live, /[·•]/);
   assert.match(css, /@media \(pointer:coarse\)\{[^\n]*\.lsp \.btn,\.lsp-big \.btn\{height:auto;min-height:var\(--u-tap,44px\)\}/, "Take over and Expand take a finger's 44px");
-  const t = source("thread/LiveSessionPreview.tsx");
+  const t = liveSource();
   assert.doesNotMatch(t, /[·•]/);
 });
 
@@ -2280,7 +2282,7 @@ test("the tile of a session its strip read in full: never a gap's hole; a return
 });
 
 test("the preview wires its tile's wake while its strip is closed, the strip's own while open; only the strip reads holes", () => {
-  const store = code(source("thread/LiveSessionPreview.tsx"));
+  const store = code(liveSource());
   assert.match(store, /const tileWake = createMemo\(\(\) => \(props\.shotsOpen === sessionId\(\) \? null : sessionId\(\)\)\);\s*useFramesOnWake\(tileWake, 1\);/);
   assert.match(store, /const strip = limit >= STRIP_MOST;/);
   assert.match(store, /if \(!strip \|\| !id \|\| !gap \|\| reading\.has\(id\) \|\| !lineCaughtUp\(\)\) return;/, "a tile never reads a hole, nor moves the pace");

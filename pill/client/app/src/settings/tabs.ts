@@ -12,3 +12,11 @@ export const RENAMED: Readonly<Record<string, SystemTab>> = { Accounts: "Harness
 
 /** The tab a name opens: its own, the one an older name moved to, else System. */
 export const tabOf = (part: string): SystemTab => ((SYSTEM_TABS as readonly string[]).includes(part) ? (part as SystemTab) : (RENAMED[part] ?? "System"));
+
+/** An item a legacy way in named (`openSystem("Integrations", "git:<id>" | "con:<id>")`), as the address it has now. */
+export function legacyItem(key: string | null | undefined): string[] | null {
+  const k = key ?? "";
+  if (k.startsWith("git:") && k.length > 4) return ["integrations", "git", k.slice(4)];
+  if (k.startsWith("con:") && k.length > 4) return ["integrations", k.slice(4)];
+  return null;
+}

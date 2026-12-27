@@ -2,6 +2,8 @@
 // component's stylesheet imported above would land ahead of the base layers it refines. The boards are wrapped in
 // `@scope (.bd)`, so between them order decides: 9a is the older board and 9c's fixes come after it. Unscoped files
 // never beat a board rule of the same weight (scope proximity), so a fix to a board rule raises its specificity.
+// Sheets the first screen is drawn by. One no first screen needs is in `design/late.ts`; where it stands among these is
+// `chunks.ts`'s to say (`CASCADE`).
 import "./design/fonts.css";
 import "./design/selection.css";
 import "./design/board9a.css";
@@ -29,7 +31,6 @@ import "./shell/sidebar-reorder.css";
 import "./shell/health.css";
 import "./design/memory.css";
 import "./design/accounts.css";
-import "./design/places2.css";
 import "./design/settings2.css";
 import "./design/settings-fix.css";
 import "./design/r5a-pal.css";
@@ -49,13 +50,7 @@ import "./design/mobile-composer-fixes.css";
 import "./design/queued-reorder.css";
 import "./design/thread-tools.css";
 import "./design/picker-fixes.css";
-import "./design/asks-fixes.css";
-import "./design/asks-pages.css";
-import "./design/asks-blocks.css";
 import "./design/slot-wait.css";
-import "./design/roles.css";
-import "./design/roles-ux.css";
-import "./design/stepper.css";
 import "./design/copy-id.css";
 import "./design/exec-location.css";
 import "./design/sidebar-ux.css";
@@ -66,16 +61,11 @@ import "./design/whats-new.css";
 import "./design/entity-hover.css";
 import "./design/asks-dismiss.css";
 import "./design/secret.css";
-import "./design/vault.css";
-import "./design/vault-password.css";
-import "./design/card-share.css";
-import "./design/integrations.css";
 // Views and pinned Deliverables (Sidebar Pages S4): after the base and component sheets it refines.
 import "./design/views.css";
 import "./design/connections.css";
 // The In-app chat (`#/in-app`), Home's row for it, Open on and the new thread's project switcher.
 import "./design/in-app.css";
-import "./design/cards.css";
 // Native context menus and the held finger's preview (kit/ContextMenu.tsx): before the coarse-pointer sheet.
 import "./design/context-menu.css";
 // After every component sheet: the desktop frame under a finger (a primary coarse pointer, as on an iPad; a touch
@@ -129,23 +119,24 @@ import { installTextKeys } from "./appearance/keys";
 import { appearanceListed, appearanceOffered, changeAppearance, changeDevice, connectAppearance, device, startAppearance, synced } from "./appearance/store";
 import { joinAppearance } from "./appearance/hub";
 import { render } from "@solidjs/web";
-import { App } from "./App";
+import { App, firstScreen, frameReady, screensReady } from "./App";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
 import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
-import { openSystem } from "./settings/Settings";
+import { lateSheets } from "./kit/lateSheets";
+import { openSystem } from "./settings/state";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
 import { freshReload } from "./shell/freshReload";
 import { isChunkLoadError } from "./shell/chunkLoadError";
 import { showUpdating } from "./shell/Updating";
-import { assumeRunning, autoWhatsNew, closeWhatsNew, openWhatsNew, seenNow, seenSent } from "./shell/WhatsNew";
+import { assumeRunning } from "./shell/whatsNewState";
 import { unsaved } from "./shell/unsaved";
 import { reads as fleetReads, sent as fleetSent } from "./fleet/data";
 import { sent } from "./assistant/data";
-import { Pairing, SignIn, appOnly, ask, linkIn, refusesPlain } from "./home/SignIn";
+import { appOnly, ask, refusesPlain } from "./home/pair";
 import { isSecretPage, takeOpenedLink, takeSecretLink } from "./home/relayLink";
 import type { Config, Fault, Link } from "./home/SignIn";
 import sprite from "./design/sprite.svg?raw";
@@ -157,8 +148,7 @@ import { startScrollPassThrough } from "./shell/scrollPassThrough";
 import { HUB_KEY, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
-import { onboardingDebug } from "./onboarding/Onboarding";
-import { connectionOf, defaultVia } from "./settings/Devices";
+import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, shouldProbeOwnOrigin } from "./platform";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
@@ -224,6 +214,9 @@ function openedLink(): Link | null {
   return takeOpenedLink(location, (url) => replaceAddress(url));
 }
 
+/** The sign-in page and the pairing screen: fetched only by a screen that is not signed in. */
+const signInPage = () => import("./home/SignIn");
+
 /**
  * Which hub and which device: kept on the device once known, so a start never waits for it. Opened from a pairing
  * link (`#k=…&t=…`, or a pill.link relay link `/pair/<hub>#k=…&t=…`) with no hub yet: the link, which the pairing
@@ -243,6 +236,8 @@ async function config(): Promise<Config | Fault | { link: Link }> {
   const held = keptConfig(await openHub(getPlatform()));
   // A kept config that does not parse (cut short, written corrupt) is read as none: the sign-in page or the link.
   if (held) return held as unknown as Config;
+  // This screen signs in: its page, a chunk of its own, asked for while the address below answers.
+  void signInPage().catch(() => undefined);
   if (link) return { link };
   // Bundled mobile shells (capacitor://localhost on iOS, https://localhost on Android) never host a hub at their own origin.
   if (!shouldProbeOwnOrigin()) return "missing";
@@ -258,7 +253,7 @@ async function main() {
   if (isSecretPage(location)) {
     const parts = takeSecretLink(location, (url) => history.replaceState(null, "", url));
     document.body.insertAdjacentHTML("afterbegin", sprite);
-    const { SecretForm } = await import("./secret-form/SecretForm");
+    const [{ SecretForm }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets()]);
     render(() => <SecretForm parts={parts} mode={themeMode()} phone={window.matchMedia("(max-width: 600px)").matches} />, mount());
     return;
   }
@@ -288,12 +283,13 @@ async function main() {
     void wipePending().catch(() => {});
     // No config is read here, so what is kept of the other device is taken note of: choosing again lets go of that.
     if (shell.fault) noteKeptHub();
-    const { Choosing } = await import("./onboarding/flow/Choosing");
+    const [{ Choosing }] = await Promise.all([import("./onboarding/flow/Choosing"), lateSheets()]);
     render(() => <Choosing shell={shell} />, mount());
     return;
   }
   const c = await config();
   if (typeof c === "string" || "link" in c) {
+    const { Pairing, SignIn, linkIn } = await signInPage();
     // The address it was opened from gives it no hub: the sign-in page, until one does; from a pairing link, the
     // pairing screen first. A phone's page as the window is now, and again whenever it crosses the width.
     const narrow = window.matchMedia("(max-width: 600px)");
@@ -447,9 +443,14 @@ function upgraded(c: Config): HubConfig {
 }
 
 async function begin(c: Config, mode: "ink" | "paper") {
+  // The screen this page was opened at, where it is a chunk of its own: asked for beside the line, and waited for with it.
+  const first = firstScreen(place().screen);
   await start(upgraded(c), place().project);
   // The member's Appearance choices, followed and sent on this line from here on.
   joinAppearance();
+  await first;
+  // What came is read as here by the draw below, never a frame later.
+  flush();
   // Markdown's renderer, its own chunk: asked for now, so the first message needs no wait.
   loadWords();
   // The desktop app's Menu Bar popover (`#/tray`, a window of its own) is drawn alone, with no app around it; the main
@@ -542,12 +543,29 @@ async function begin(c: Config, mode: "ink" | "paper") {
       note: async (now: import("./settings/Sandboxes").JobsNow) => (await import("./settings/Sandboxes")).capNote(now),
     };
     // What's New: opened by hand (a stand-in feed or the hub's), closed, and the decision on load for a stand-in feed.
-    const whatsNew = { auto: autoWhatsNew, seen: seenNow, sent: () => seenSent, running: assumeRunning };
+    // Its sheet and the setup guide are chunks of their own: at once when they are in, else as they come.
+    const wn = whenIn(() => import("./shell/WhatsNew"));
+    const guide = whenIn(() => import("./onboarding/Onboarding"));
+    const whatsNew = {
+      auto: (...a: Parameters<typeof import("./shell/WhatsNew").autoWhatsNew>) => wn((m) => m.autoWhatsNew(...a)),
+      seen: () => wn((m) => m.seenNow()),
+      sent: () => wn((m) => m.seenSent),
+      running: assumeRunning,
+    };
+    const openWhatsNew = (...a: Parameters<typeof import("./shell/WhatsNew").openWhatsNew>) => wn((m) => m.openWhatsNew(...a));
+    const closeWhatsNew = (...a: Parameters<typeof import("./shell/WhatsNew").closeWhatsNew>) => wn((m) => m.closeWhatsNew(...a));
     // A sync state put up by hand (`shell/InitialSync.tsx`): the first sync's screen, the rest behind the app, the
     // health mark's words. Null takes it down.
     const showSync = async (p: unknown) => (await import("./shell/InitialSync")).showSyncState(p as never);
     // The setup guide: opened, closed and read by the tests and the layout lint; and the way a pairing link goes by default.
-    const onboarding = { ...onboardingDebug, defaultVia: (connection: unknown) => defaultVia(connectionOf({ connection } as never)) };
+    type Guide = typeof import("./onboarding/Onboarding").onboardingDebug;
+    const onboarding = {
+      open: (...a: Parameters<Guide["open"]>) => guide((m) => m.onboardingDebug.open(...a)),
+      close: () => guide((m) => m.onboardingDebug.close()),
+      isOpen: () => guide((m) => m.onboardingDebug.isOpen()),
+      reset: () => guide((m) => m.onboardingDebug.reset()),
+      defaultVia: (connection: unknown) => defaultVia(connectionOf({ connection } as never)),
+    };
     // A toast put up by hand (`kit/Toast.tsx`): the tests raise one over an open modal.
     const toast = async (...a: unknown[]) => (await import("./kit/Toast")).toast(...(a as [string]));
     // Every toast taken down (an answer's undo, say), for screenshots of what sits under them.
@@ -587,7 +605,11 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // and the copy said caught up on it (`sayCaughtUp`), what follows a reconnect's catch-up; and the hub said switched
     // under the page (`shell/hubSwitch.ts`), what an engine started on another hub says.
     const line = { open: () => the().sayLineOpen(), caughtUp: () => the().sayCaughtUp(), hubSwitched: async () => (await import("./shell/hubSwitch")).hubSwitched() };
-    (window as unknown as { __pill: unknown }).__pill = { go, nav, marks, warm, the, openSystem, showUpdate, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line };
+    // `whole`: every later screen is in, and what its module gives the tests with it (`__pillAskView`…). The harness waits
+    // for it (test/browser.mjs); a measured launch does not.
+    const hooks = { whole: false };
+    void screensReady.then(() => (hooks.whole = true));
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, marks, warm, the, openSystem, showUpdate, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
 }
 
@@ -649,6 +671,17 @@ function mount(): HTMLElement {
   const root = document.getElementById("root")!;
   root.replaceChildren();
   return root;
+}
+
+/**
+ * What a chunk gives the tests' hooks: in this same call once it is in and its host drawn, else as they are. Never asked
+ * for ahead of the first screen, which a measured launch (its hooks on) would then wait on.
+ */
+function whenIn<M>(load: () => Promise<M>): <T>(use: (m: M) => T) => T | Promise<Awaited<T>> {
+  let got: M | undefined;
+  const coming = frameReady.then(load).then((m) => (got = m));
+  coming.catch(() => undefined);
+  return <T,>(use: (m: M) => T) => (got ? use(got) : (coming.then(use) as Promise<Awaited<T>>));
 }
 
 function debugHooks(): boolean {

@@ -70,7 +70,7 @@ const link = () => globalThis.__wire.link?.() ?? 0; const hubTakesSignInCodes = 
 const useRows = (kind) => listOf(kind).rows; const useRowsLoaded = (kind) => listOf(kind);`,
   // The app's own table of what a hub offers (`features.ts`), on the same line.
   "./sync": "const status = () => globalThis.__wire.status?.() ?? null;",
-  "../areaPage": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
+  "../shared": "const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = f()))); };",
   "@pill/sync": "const keptOffDevice = (name, args) => globalThis.__wire.offDevice(name, args);",
 };
 const A = await load("settings/integrations/api", STUBS);
@@ -665,7 +665,7 @@ async function liveCatalog() {
   const F = await load("settings/integrations/api", {
     ...STUBS,
     "solid-js": `import { createEffect, createMemo, createSignal } from ${JSON.stringify(SOLID)};`,
-    "../areaPage": `import { createRoot } from ${JSON.stringify(SOLID)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
+    "../shared": `import { createRoot } from ${JSON.stringify(SOLID)}; const shared = (f) => { let v; let made = false; return () => (made ? v : ((made = true), (v = createRoot(() => f())))); };`,
   });
   const settle = async () => {
     for (let i = 0; i < 10; i++) {

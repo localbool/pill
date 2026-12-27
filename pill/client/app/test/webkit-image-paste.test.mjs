@@ -419,6 +419,8 @@ test("a queued message being edited takes no pasted screenshot", async (t) => {
     await app.until(`[...document.querySelectorAll('.th .qs .qt')].some((m) => m.textContent.includes('Queued words'))`, 15_000).catch(async (e) => {
       throw new Error(`${e.message}: ${J(await app.run(`(() => { const r = __pill.the().row('thread', ${J(thread)}); const a = __pill.the().row('ask', ${J(ask)}); return { state: r?.state, queued: (r?.queued ?? []).map((m) => String(m.text ?? '')), ask: a && { state: a.state, blocking: a.blocking, thread: a.thread }, sent: (window.__sent ?? []).map(([n]) => n), pending: [...document.querySelectorAll('.th .me-snt')].map((m) => m.textContent.slice(0, 80)), qs: !!document.querySelector('.th .qs'), err: document.querySelector('#msg-err')?.textContent ?? '', msg: document.querySelector('#msg')?.value ?? null }; })()`))}`);
     });
+    // Its words show at once, from this device; what can be done with it comes once the hub has it.
+    await app.until(`!!document.querySelector('.th .qs button[aria-label="Edit in the composer"]')`, 15_000);
     await app.run(`document.querySelector('.th .qs button[aria-label="Edit in the composer"]').click()`);
     await app.until(`document.querySelector('#msg').value === 'Queued words'`);
     await app.run(`(document.querySelector('#msg').focus(), window.__sent.length = 0, true)`);

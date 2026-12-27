@@ -5,7 +5,7 @@
 // settings names it, and an action "with an agent" or "with Hive" opens a brief in a new discussion that is not sent
 // until Start.
 
-import { Errored, For, Show, createEffect, createMemo, createRoot, createSignal, onCleanup, onSettled, runWithOwner, untrack } from "solid-js";
+import { Errored, For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { MemberUiPrefs, MemberUiPrefsPatch, Row } from "@pill/sync";
@@ -13,7 +13,7 @@ import { resolveMemberUiPrefs } from "@pill/sync";
 import { useModel } from "../model";
 import { placesArea } from "./Places";
 import { isolatedVmsArea } from "./IsolatedVms";
-import { integrationsArea, legacyItem } from "./Integrations";
+import { integrationsArea } from "./Integrations";
 import { skillsArea } from "./Skills";
 import { appearanceArea } from "./appearance/Appearance";
 import { appearanceListed } from "../appearance/store";
@@ -27,13 +27,12 @@ import { getPlatform, isConnectOnly } from "../platform";
 import { appLockOn, biometricName, promptOwner, setAppLock } from "../platform/bridgeRuntime";
 import { updatesArea } from "./Updates";
 import { MemoryArea, memoryIndex, memorySays, memoryTitle, memoryUp, memoryWaits } from "./Memory";
-import { links, setLinks, readSettingsRecord } from "./Auth";
+import { links, setLinks } from "./Auth";
 import { ModelsArea, modelsIndex, modelsSays, modelsTitle, modelsUp, modelsWaits } from "./Harnesses";
 import { defaults, defaultsSettled, readDefaults } from "./workspaceDefaults";
 import { AUTO_ZONE, hubZoneName, hubZoneOf, systemZone, workspaceZoneOptions, zoneOptions, zoneShown } from "./zoneList";
 import { useDaysBeginIn } from "../usage/UsageSettings";
 import { VoiceArea, onOpenProviders, voiceIndex, voiceSays, voiceTitle } from "./Dictation";
-import { onDictationSetup } from "../dictation/VoiceButton";
 import { LChoice, LCount, LLongChoice, LSwitch, LText } from "./Form";
 import type { Wrote } from "./Form";
 import { LActs, LDanger, LLink, LPage, LRow, LRows, LSection } from "./DetailParts";
@@ -46,10 +45,10 @@ import { Empty, Skeleton } from "../kit/States";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
-import { openNewProject } from "../project/NewProject";
+import { openNewProject } from "../project/newProjectState";
 import { Confirm } from "./Overlay";
 import { reveal } from "./reveal";
-import { SETTINGS_AREAS as ROUTE_AREAS, beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt, settingsOfTab } from "../route";
+import { beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { nameSettingsPages } from "../shell/settingsPageNames";
@@ -57,7 +56,7 @@ import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBac
 import { closeDetail } from "./detail";
 import { signInLinkStays } from "./harnessAuth";
 import { hearCapture, heardLink, lineOpened } from "./accountCapture";
-import type { Place, Screen, SettingsArea as RouteArea } from "../route";
+import type { Place, Screen } from "../route";
 import { ProjectPage } from "./ProjectParts";
 import { lineDown, link, send, status, the, useListLoaded, useRow, useRows, useRowsOf } from "../sync";
 import { Picker } from "../thread/Picker";
@@ -71,8 +70,9 @@ import type { SnoozePresetSpec } from "../shell/settle";
 import { THEMES, setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
 import type { Theme } from "../theme";
-import { tabOf } from "./tabs";
-import { generalDrawn, generalFinds, projectFinds, wordsFound } from "./find";
+import { coreIn, listed, openSettings, routeArea, useSettings } from "./state";
+import { generalDrawn, wordsFound } from "./find";
+import { generalFinds, projectFinds } from "./findSettings";
 import type { PageFind } from "./find";
 import { Advanced, openAdvanced, useSent } from "./Advanced";
 import { GENERAL_ADVANCED, IDLE_LEAD, IDLE_LEAD_DEFAULT, IDLE_LEAST, IDLE_LEAST_DEFAULT, IDLE_MODES, idleCompactOf, presetOptions } from "./advancedWords";
@@ -92,84 +92,14 @@ import "../design/settings-ends.css";
 import "../design/settings-surfaces.css";
 import "../design/settings-next.css";
 
-// ------------------------------------------------------------ the record's list
-
-const [listed, setListed] = createSignal<Row[] | null>(null, { ownedWrite: true });
-let asking = false;
-/** The next ask after one that failed, waiting out its backoff: dropped when a line opens and it is asked at once. */
-let again: ReturnType<typeof setTimeout> | undefined;
-let watching = false;
-
-/**
- * Asks the hub for the list until it answers: while the line is down the ask fails at once and is asked again after a
- * backoff, or at once when a line opens (`watchLine`), so a cold load never idles on the timer once the line is up.
- */
-function ask(wait = 500): void {
-  if (listed() || asking) return;
-  clearTimeout(again);
-  again = undefined;
-  let p: ReturnType<typeof the>;
-  try {
-    p = the();
-  } catch {
-    again = setTimeout(() => ask(Math.min(wait * 2, 10_000)), wait);
-    return;
-  }
-  asking = true;
-  // A line that opened while this was out: asked again at once on it, never after the timer.
-  const on = untrack(link);
-  p.settings().then(
-    (r) => {
-      asking = false;
-      setListed(() => r.settings);
-      readSettingsRecord(r.settings);
-    },
-    () => {
-      asking = false;
-      if (untrack(link) !== on) ask(wait);
-      else again = setTimeout(() => ask(Math.min(wait * 2, 10_000)), wait);
-    },
-  );
-}
-
-/**
- * Whether the copy holds the hub's core rows (Resources among them), so an empty list of them is empty: the device's
- * copy is read whole and a catch-up came past its first part (`core`). Once so it stays so through a drop and the
- * catch-up after it, whose phase is `core` again over a copy that holds them. Not when the copy was emptied to be sent
- * again (`resent`), until it is past that part anew. Watched for the session from `watchLine`, whatever page is open.
- */
-let coreIn: Accessor<boolean> = () => false;
-const PAST_CORE: ReadonlySet<string | undefined> = new Set(["first", "history", "ready"]);
-
-/** From the first use, once a session: every line that opens asks at once for a list still not read. */
-function watchLine(): void {
-  if (watching) return;
-  watching = true;
-  runWithOwner(null, () =>
-    createRoot(() => {
-      createEffect(link, () => ask());
-      coreIn = createMemo((was?: boolean) => {
-        const s = status();
-        return !!s?.whole && (PAST_CORE.has(s.sync?.phase) || (!!was && !s.resent));
-      });
-    }),
-  );
-}
-
-/** The record's settings, asked of the hub once a session. */
-export function useSettings(): Accessor<Row[] | null> {
-  watchLine();
-  ask();
-  return listed;
-}
-
 const scopeOf = (s: Row) => str(s.scope);
 
+export { openSettings, openSystem, useSettings } from "./state";
 export { PROJECT_TABS, RENAMED, SYSTEM_TABS, tabOf } from "./tabs";
 export type { SystemTab } from "./tabs";
 
-export { findSettings } from "./find";
-export type { Found } from "./find";
+export { findSettings } from "./findSettings";
+export type { Found } from "./findSettings";
 
 // ------------------------------------------------------------ System
 
@@ -1597,33 +1527,6 @@ export function harnessItems(harnesses: Row[]): Array<{ name: string; label: str
 // areas on the desktop (`SettingsSide`), and on the phone `#/settings` is the list itself, a root screen. Every way
 // in opens an address: what still calls `openSystem` by a tab's name opens that tab's area (`settingsOfTab`).
 
-/** The router's word for an area, from a word the shell was given. */
-const routeArea = (area: string): RouteArea | undefined => ((ROUTE_AREAS as readonly string[]).includes(area) ? (area as RouteArea) : undefined);
-
-/** Opens a Settings address: `openSettings("general", ["snooze"])`; no area is `#/settings`. */
-export function openSettings(area = "", path: string[] = [], opts?: { replace?: boolean; taken?: () => void }): void {
-  const a = routeArea(area);
-  go(a ? settingsAt(a, ...path) : settingsAt(), opts);
-}
-
-/**
- * The address a tab of the retired window leads to (7.12, Ways in), with an account's own page where one is named:
- * a sign-in's account opens its page under Models (`#/settings/models/provider/<account>`). Kept by this name for the
- * screens that still ask for a tab (the composer, Usage, Getting started, the update notice): none opens a window.
- */
-export function openSystem(part?: string, account: string | null = null, _straight = false, _title?: string): void {
-  // Asked for no tab (the phone's More, "Settings"): the place itself, the list of areas on the phone.
-  if (!part) return go(settingsAt());
-  const tab = tabOf(part);
-  if (account && (tab === "Harnesses" || part === "Accounts")) return go(settingsAt("models", "provider", account));
-  // A project's Git account or connection (`git:<id>`, `con:<id>`, ProjectParts.tsx): its own page under Integrations.
-  const item = legacyItem(account);
-  if (item) return go(settingsAt("integrations", ...item.slice(1)));
-  go(settingsOfTab(part));
-}
-
-// A mic tapped before dictation is set: Voice's page "Transcription".
-onDictationSetup(() => go(settingsAt("voice", "transcription")));
 // Dictation with no model to clean up with: Models, whose section "Providers" holds the API providers.
 onOpenProviders(() => go(settingsAt("models")));
 

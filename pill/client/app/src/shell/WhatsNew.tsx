@@ -24,32 +24,11 @@ import { read, send, status, useRow } from "../sync";
 import { Ic, str } from "../ui";
 import { HUB_KEY } from "./link";
 import { isTypingActive, typingIn } from "./typing";
-import { FEED_MS, compareVersions, composeWhatsNew, dayLabel, liveFeed, newerVersion, normalizeVersion, readFeed, releaseHeadline, releaseNotes, seenKey, stampUpdatedFrom, subtitle, takeUpdatedFrom, vLabel } from "./whatsNewLogic";
+import { FEED_MS, compareVersions, composeWhatsNew, dayLabel, liveFeed, newerVersion, normalizeVersion, readFeed, releaseHeadline, releaseNotes, seenKey, subtitle, vLabel } from "./whatsNewLogic";
 import type { ComposedSection, ReleaseChannel, WhatsNewFeedResponse, WhatsNewOutcome, WhatsNewRelease, WhatsNewView } from "./whatsNewLogic";
+import { MODAL, assumeRunning, runningNow, updatedFrom } from "./whatsNewState";
 // The sheet's own rules (`.wnx-*`), whoever loads first (M-5).
 import "./sync.css";
-
-/** The app version this bundle was built as (`vite.config.ts`), or empty. */
-declare const __PILL_APP_VERSION__: string;
-const builtAs = typeof __PILL_APP_VERSION__ === "string" ? __PILL_APP_VERSION__ : "";
-
-/** The version this page ran before an update reloaded it: read once, as the app starts, and cleared. */
-const updatedFrom = takeUpdatedFrom();
-
-/** What this page runs: the version it was built as, else the first the hub said it runs. */
-let running: string | null = normalizeVersion(builtAs);
-/** Said just before a reload into a newer app (`Update.tsx`, `Updating.tsx`): the page that comes back knows it updated. */
-export function stampReload(): void {
-  stampUpdatedFrom(running);
-}
-
-/**
- * What this page runs, for the tests: said when neither the build nor the hub has (a demo hub that never looked for
- * a release), so the reload's handoff can be read.
- */
-export function assumeRunning(version: string): void {
-  running ??= normalizeVersion(version);
-}
 
 /**
  * What is on screen: the view (none for a track with no notes yet), its track, whether it opened by itself on load,
@@ -170,8 +149,6 @@ export function changesPage(version: string | null | undefined, offer: Pick<Upda
   return leads ? `${WHATS_NEW_PAGE}/${normalizeVersion(version) ?? version}` : WHATS_NEW_PAGE;
 }
 
-/** A window open over the page: a sheet, a confirm, a dialog (read by `Update.tsx` and `thread/Composer.tsx` too). */
-export const MODAL = '[aria-modal="true"], [role="dialog"], [role="alertdialog"], dialog[open]';
 const shownNow = (el: Element): boolean => (el instanceof HTMLElement ? (el.checkVisibility?.() ?? el.getClientRects().length > 0) : true);
 
 /**
@@ -267,7 +244,7 @@ function present(outcome: WhatsNewOutcome, channel: ReleaseChannel, auto: boolea
 /** The track the workspace follows, as the host last read it. */
 let track: () => ReleaseChannel = () => "stable";
 /** The version the hub runs now, as the host last read it (the workspace row's), else this page's. */
-let hubRunning: () => string | null = () => running;
+let hubRunning: () => string | null = runningNow;
 
 /**
  * Opens What's New from Settings: the newest release of the hub's feed (or the app's own copy of the track's notes),
@@ -454,7 +431,7 @@ export function WhatsNewHost(): JSX.Element {
   );
   const channel = createMemo<ReleaseChannel>(() => (str(m.workspace()?.release_channel) === "redpill" ? "redpill" : "stable"));
   track = channel;
-  hubRunning = () => normalizeVersion(str(m.workspace()?.hub_version)) ?? running;
+  hubRunning = () => normalizeVersion(str(m.workspace()?.hub_version)) ?? runningNow();
   // Dismissed on another device or tab while the update shown on load is open (or waits) here: it closes here too.
   createEffect(synced, (now) => {
     const s = shown() ?? waiting;
@@ -464,9 +441,7 @@ export function WhatsNewHost(): JSX.Element {
   // What runs, if the build did not say: the first version the hub says it runs, kept for the reload's handoff.
   createEffect(
     () => str(m.workspace()?.hub_version),
-    (v) => {
-      if (!running && v) running = normalizeVersion(v);
-    },
+    (v) => assumeRunning(v),
   );
   // Once per load: the hub reached, the copy caught up, the member's row in.
   let decided = false;

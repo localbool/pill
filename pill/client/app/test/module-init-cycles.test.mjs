@@ -2,7 +2,7 @@
 // In a cycle the bundle may run the reader first, while the import's module has not run yet: its `const` is not set,
 // and the production bundle stops as it boots (`TypeError: <minified> is not a function`, the app never drawn). That
 // is what `dictation/VoiceButton.tsx` importing `appLocked` from `shell/BridgeRuntime.tsx` did: the runtime's graph
-// reaches `settings/Settings.tsx`, which calls `onDictationSetup` (VoiceButton's) as it loads. Read from the sources
+// reaches `settings/state.ts`, which calls `onDictationSetup` (VoiceButton's) as it loads. Read from the sources
 // with the TypeScript parser: every static import (dynamic `import()` runs later), every import read by code that runs
 // as its module loads (the top level, an IIFE's body, a class's `extends`, decorators, computed names, `static` fields
 // and blocks, an object literal's computed method names; not a function's body, unless it is a local function called

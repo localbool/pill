@@ -206,7 +206,7 @@ test("platformOf: a Mac, Windows, else Linux", () => {
 });
 
 test("Settings search finds the companion's rows only where General draws them", async () => {
-  const F = await load("settings/find");
+  const F = await load("settings/findSettings");
   const names = (o) => F.generalFinds([], o).map((f) => f.name);
   assert.equal(names({}).includes("Menu bar"), false, "not on the web, a PWA or a phone");
   for (const n of ["Menu bar", "Close to menu bar", "Global shortcut", "Quick capture"]) assert.ok(names({ companion: true }).includes(n), n);

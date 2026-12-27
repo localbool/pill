@@ -33,7 +33,7 @@ const fn = (src, name) => {
   return end < 0 ? src.slice(at) : src.slice(at, end + 2);
 };
 
-const F = await load("settings/find");
+const F = await load("settings/findSettings");
 
 test("Settings 3: a typed word is found where a word starts, every word typed must be found", () => {
   assert.equal(F.wordsFound("Brand voice", "voice"), true);
@@ -81,9 +81,10 @@ test("Settings 3: the search box passes each area's finds and a find opens its p
 });
 
 test("the place: Settings 1 mounts the addresses; what still asks for a tab opens its address, never a window", () => {
-  assert.match(settings, /export function openSettings\(area = "", path: string\[\] = \[\], opts\?: \{ replace\?: boolean; taken\?: \(\) => void \}\): void \{/);
-  assert.match(settings, /export function openSystem\(part\?: string, account: string \| null = null, _straight = false, _title\?: string\): void \{/);
-  assert.match(fn(settings, "openSystem"), /go\(settingsOfTab\(part\)\);/);
+  const state = read("settings/state.ts");
+  assert.match(state, /export function openSettings\(area = "", path: string\[\] = \[\], opts\?: \{ replace\?: boolean; taken\?: \(\) => void \}\): void \{/);
+  assert.match(state, /export function openSystem\(part\?: string, account: string \| null = null, _straight = false, _title\?: string\): void \{/);
+  assert.match(fn(state, "openSystem"), /go\(settingsOfTab\(part\)\);/);
   assert.ok(!/<Dialog\b|DialogContent|systemOpen|setAreaPath/.test(settings), "the window, its tab column and its path in memory are gone");
   for (const a of ["models", "voice", "devices"]) assert.match(settings, new RegExp(`\\n  ${a}: \\{`), a);
   // Stage 3 lockstep: U5-C's areas fill their own slots.
@@ -486,8 +487,8 @@ test("P2-2: with the hub's own record, Settings' search offers General's rows by
   assert.ok(find("machines").some((f) => f.tab === "Places"));
   assert.ok(!find("isolated vm").some((f) => f.tab === "Places"), "Isolated VMs is an area of its own");
   assert.ok(find("connections").some((f) => f.tab === "Integrations"));
-  // No stale System or Memory word list is left in find.ts.
-  const src = read("settings/find.ts");
+  // No stale System or Memory word list is left in findSettings.ts.
+  const src = read("settings/findSettings.ts");
   assert.ok(!/\n  System: \[/.test(src) && !/\n  Memory: \[/.test(src));
   assert.match(settings, /index: \(\) => generalIndex\(settings\(\)\)/);
 });

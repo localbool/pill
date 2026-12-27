@@ -30,7 +30,7 @@ const AT = /^sha256:[0-9a-f]{64}$/;
 // Read: the search, and what each surface draws with none set
 // ---------------------------------------------------------------------------
 
-const F = await load("settings/find");
+const F = await load("settings/findSettings");
 
 test("Settings' search finds Assistant picture on General by picture, photo, avatar and profile; the hub's own row is not offered twice", () => {
   const record = [["Assistant's name", "Assistant"], ["Assistant's picture", "Assistant"], ["Your name", "System"]].map(([name, tab]) => ({ name, tab, scope: "system" }));

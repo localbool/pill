@@ -160,7 +160,9 @@ test("craft: 44px targets under a finger for every control N12 adds", () => {
 
 test("wiring: the frame keeps its one pane a direct child; the second pane's title has its own id; More and the CUA preview detach", () => {
   const app = read("App.tsx");
-  assert.match(app, /<ThreadPane id=\{id\} split=\{splitShown\(\) \? primarySplit : undefined\} \/>/);
+  assert.match(app, /const ThreadPane = later\(\(\) => import\("\.\/shell\/SplitWorkspace"\), "PrimaryThreadPane"\);/);
+  assert.match(app, /<ThreadPane id=\{id\} \/>/);
+  assert.match(read("shell/SplitWorkspace.tsx"), /<ThreadPane id=\{props\.id\} split=\{splitShown\(\) \? primarySplit : undefined\} \/>/);
   assert.match(app, /<SplitWorkspace primary=\{/);
   assert.match(app, /<MiniActivityPill \/>/);
   assert.match(app, /"sp-on": splitShown\(\)/);

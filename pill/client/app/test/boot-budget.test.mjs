@@ -1,0 +1,228 @@
+// What the page fetches before its first screen, held to a budget (engineering/web-perf-findings): a launch waits on every
+// file of it. Between two releases it went from 86 files to 148 and from 5.2 MB to 8.8 with nothing failing, each time a
+// small helper was imported from a large screen's file. Here the source says at once which file brought what, and a
+// build is measured whole.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import postcss from "postcss";
+import { bootGraph, staticImports } from "../tools/boot-graph.mjs";
+import { AFTER, CASCADE, cascade, quietSync, rankOf } from "../chunks.ts";
+
+const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = join(APP, "src");
+const SYNC = resolve(APP, "../sync/src");
+/**
+ * Raw bytes of scripts and stylesheets together: 4.0 MB (it stood at 3.92 when this was set). Over it, find what came
+ * along; a sheet only later screens are drawn by goes in `src/design/late.ts`.
+ */
+const BUDGET = 4_000_000;
+
+/** The modules a source file imports when it is loaded: no type, no `import()`. */
+function importsOf(file) {
+  if (!/\.tsx?$/.test(file)) return [];
+  const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const out = [];
+  for (const m of code.matchAll(/^[ \t]*(import|export)\b(\s+type\b)?((?:\s+[\w$*]+(?:\s+as\s+\w+)?\s*,?)?\s*(?:\{([^{}]*)\})?\s*from)?\s*["']([^"'\n]+)["']/gm)) {
+    if (m[2] || (m[1] === "export" && !m[3])) continue;
+    const names = m[4]?.split(",").map((n) => n.trim()).filter(Boolean);
+    if (names?.length && names.every((n) => n.startsWith("type "))) continue;
+    out.push(m[5].split("?")[0]);
+  }
+  return out;
+}
+function resolved(from, spec) {
+  if (spec === "@pill/sync") return join(SYNC, "index.ts");
+  if (spec.startsWith("@pill/sync/")) return join(SYNC, `${spec.slice(11)}.ts`);
+  if (!spec.startsWith(".")) return null;
+  const at = resolve(dirname(from), spec);
+  return [at, `${at}.ts`, `${at}.tsx`, join(at, "index.ts"), join(at, "index.tsx"), at.replace(/\.js$/, ".ts")].find((p) => existsSync(p) && /\.\w+$/.test(p)) ?? null;
+}
+/** Every source file the first screen loads, each with the one that brought it. */
+function firstScreen() {
+  const by = new Map([[join(SRC, "main.tsx"), null]]);
+  for (const file of by.keys()) for (const spec of importsOf(file)) {
+    const to = resolved(file, spec);
+    if (to && !by.has(to)) by.set(to, file);
+  }
+  return by;
+}
+const boot = firstScreen();
+const trail = (file) => {
+  const out = [];
+  for (let f = file; f; f = boot.get(f)) out.push(relative(SRC, f));
+  return out.join(" <- ");
+};
+
+/** Screens, sheets and data the first screen never draws: a helper one of them holds belongs in a module of its own. */
+const LATER = [
+  "asks/AskCard.tsx", "asks/DismissAsk.tsx", "asks/NoticeView.tsx", "attach/EntityHover.tsx", "attach/Sent.tsx", "craft/LaunchLayer.tsx", "craft/ReviewBar.tsx",
+  "craft/ShipLayer.tsx", "deliverables/DeliverableOverlay.tsx", "deliverables/DeliverablePage.tsx", "deliverables/DeliverableView.tsx", "deliverables/adapters/index.ts",
+  "deliverables/boot.ts", "deliverables/sharedSurface.tsx", "files/GoTo.tsx", "home/GettingStartedCard.tsx", "home/SignIn.tsx", "kit/ContextMenuHost.tsx", "onboarding/Onboarding.tsx",
+  "onboarding/live.ts", "project/NewProject.tsx", "review/Review.tsx", "roles/RolesScreen.tsx", "runs/Runs.tsx", "runs/words.ts", "search/Search.tsx", "settings/Devices.tsx",
+  "settings/Integrations.tsx", "settings/Places.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
+  "settings/integrations/roster.gen.ts", "shell/MiniActivityPill.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
+  "runs/target.ts", "thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx", "thread/actionLanguage.ts", "thread/blocks.ts", "wiki/words.ts", "wiki/HiveReviewModal.tsx", "wiki/Wiki.tsx", "wiki/WikiMove.tsx",
+];
+
+test("nothing the first screen imports brings a later screen with it", () => {
+  assert.ok(boot.size > 300 && boot.has(join(SRC, "App.tsx")) && boot.has(join(SRC, "thread/Composer.tsx")), `the walk reads the imports: ${boot.size} files`);
+  for (const file of LATER) {
+    assert.ok(existsSync(join(SRC, file)), `${file} is gone: name what took its place`);
+    assert.ok(!boot.has(join(SRC, file)), `on the first screen's path: ${trail(join(SRC, file))}`);
+  }
+});
+
+test("every lazy part of the app is asked for ahead: none draws an empty place the first time it is opened", () => {
+  // Each `later()` keeps its own word on whether it is here: one nobody asks for is a step late even with its chunk in.
+  const app = readFileSync(join(SRC, "App.tsx"), "utf8");
+  const ahead = new Set([...app.matchAll(/^const (?:SOON|LATER) = \[([^\]]*)\]/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim())));
+  // A new workspace's first steps come only where there is nothing yet; the review bar is a review build's own.
+  const OWN = new Set(["GettingStartedCard", "ReviewBar"]);
+  const lazy = readdirSync(SRC, { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && f !== join("kit", "later.tsx")).flatMap((f) => [...readFileSync(join(SRC, f), "utf8").matchAll(/^(?:export )?const (\w+) = (?:later|host)\(\(\) => import\(/gm)].map((m) => [m[1], f]));
+  assert.ok(lazy.length > 40, `${lazy.length} read`);
+  assert.deepEqual(lazy.filter(([name]) => !ahead.has(name) && !OWN.has(name)), []);
+});
+
+test("a module of the sync library does nothing as it is read, as the build is told (`quietSync`)", () => {
+  const says = quietSync().transform;
+  assert.ok(says.filter.id.test(join(SYNC, "vault.ts")) && !says.filter.id.test(join(SYNC, "worker.ts")) && !says.filter.id.test(join(SRC, "sync.ts")));
+  const files = readdirSync(SYNC, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && f !== "worker.ts");
+  assert.ok(files.length > 25);
+  // What stands at the left edge and is no declaration, nor the end of one, is run on import. Filling the module's own table is nothing to anyone else.
+  const OWN = new Set(["for (const c of COLLECTIONS) for (const k of KINDS[c]) COLLECTION_OF.set(k, c);"]);
+  const runs = files.flatMap((f) => readFileSync(join(SYNC, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => /^[\w$([`!+-]/.test(l) && !/^(import|export|const|let|var|type|interface|function|async function|class|abstract class|declare|enum)\b/.test(l) && !OWN.has(l)).map((l) => `${f}: ${l}`));
+  assert.deepEqual(runs, []);
+});
+
+test("Settings stays off the thread pane's path too: a page opened at a thread waits for that pane alone", () => {
+  const seen = new Set([join(SRC, "shell/SplitWorkspace.tsx")]);
+  for (const file of seen) for (const spec of importsOf(file)) {
+    const to = resolved(file, spec);
+    if (to) seen.add(to);
+  }
+  assert.ok(seen.has(join(SRC, "thread/Thread.tsx")));
+  for (const file of ["settings/Settings.tsx", "settings/Places.tsx", "settings/areaPage.tsx"]) assert.ok(!seen.has(join(SRC, file)), file);
+});
+
+test("the sheets' order: each named once and there, ranked by its file's name, unnamed ones after them all", () => {
+  const named = CASCADE.flatMap((r) => (r.sheets === "BASE" ? [] : r.sheets));
+  assert.equal(new Set(named).size, named.length, "a sheet stands in one place");
+  for (const s of named) assert.ok(existsSync(join(SRC, s)) || existsSync(fileURLToPath(import.meta.resolve(s))), `${s} is gone: take its line out of chunks.ts`);
+  // Every sheet the app's source brings in has a place said for it: main.tsx's own in its order, any other in a run or
+  // among those after them all. One left out would come last of all and win every tie, as Markdown's `overflow-wrap` did.
+  // xterm's comes with the Terminal alone, ahead of that screen's own.
+  const brought = readdirSync(SRC, { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f)).flatMap((f) =>
+    [...readFileSync(join(SRC, f), "utf8").matchAll(/^\s*import "([^"]+\.css)";/gm)].map(([, s]) => ({ from: f, sheet: s.startsWith(".") ? relative(SRC, resolve(SRC, dirname(f), s)) : s })));
+  const own = new Set(brought.filter((b) => b.from === "main.tsx").map((b) => b.sheet));
+  assert.ok(own.size > 70 && brought.some((b) => !b.sheet.includes("design/") && b.sheet.startsWith("@")), `${own.size} of main.tsx's, a package's among the rest`);
+  assert.deepEqual([...new Set(brought.map((b) => b.sheet))].filter((s) => !own.has(s) && !named.includes(s) && !AFTER.includes(s) && s !== "@xterm/xterm/css/xterm.css"), [], "a line in chunks.ts for each: in CASCADE where it must stand, or in AFTER");
+  assert.deepEqual(AFTER.filter((s) => named.includes(s) || own.has(s) || !brought.some((b) => b.sheet === s)), [], "in one place alone, and still there");
+  // main.tsx's sheets are parted where one left the first load, and stand on both sides of it in main.tsx's own order.
+  const main = brought.filter((b) => b.from === "main.tsx").map((b) => b.sheet);
+  const rank = (s) => CASCADE.findIndex((r) => (r.sheets === "BASE" ? !named.includes(s) : r.sheets.includes(s)));
+  const base = CASCADE.findIndex((r) => r.sheets === "BASE");
+  assert.deepEqual(main.filter((s) => rank(s) >= base).map(rank).filter((r, i, all) => i && r < all[i - 1]), []);
+  assert.equal(CASCADE.filter((r) => r.sheets === "BASE").length, 1);
+  assert.equal(rankOf("/assets/s01-kit-AbCd1234.css"), 1);
+  assert.equal(rankOf("https://x.test/app/assets/s11-base-Ab-d_234.css"), 11);
+  assert.equal(rankOf("/assets/NeedsYou-AbCd1234.css"), 100);
+});
+
+test("a sheet kept off the first load draws nothing on the first screen: each rule asks for a class nothing there names", () => {
+  const late = [...readFileSync(join(SRC, "design/late.ts"), "utf8").matchAll(/^import "\.\/([^"]+\.css)";/gm)].map((m) => `design/${m[1]}`);
+  assert.ok(late.length > 8, late.join());
+  assert.deepEqual(late.filter((s) => !CASCADE.some((r) => r.sheets !== "BASE" && r.sheets.includes(s))), [], "each has its place in the order");
+  // Every word the first screen's modules say, and what a name put together there starts with (`rl-${kind}`). Not the
+  // sign-in panel's own: its script comes with the accounts' helpers, and only Settings and the setup guide draw it.
+  const undrawn = join(SRC, "settings/CaptureStatus.tsx");
+  const said = [...boot.keys()].filter((f) => /\.tsx?$/.test(f) && f !== undrawn).map((f) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, " ")).join("\n");
+  const words = new Set(said.match(/[A-Za-z_][\w-]*/g));
+  const starts = [...new Set([...said.matchAll(/([A-Za-z_][\w-]*-)\$\{/g)].map((m) => m[1]))];
+  const known = (c) => words.has(c) || starts.some((p) => c.startsWith(p));
+  const page = readFileSync(join(APP, "index.html"), "utf8");
+  const parts = (sel) => {
+    const out = [""];
+    let depth = 0;
+    for (const ch of sel) {
+      if (ch === "(" || ch === "[") depth++;
+      if (ch === ")" || ch === "]") depth--;
+      if (ch === "," && !depth) out.push("");
+      else out[out.length - 1] += ch;
+    }
+    return out;
+  };
+  const could = (sel) => {
+    let flat = "";
+    for (let i = 0; i < sel.length; ) {
+      const m = /^:(is|where|not|has)\(/.exec(sel.slice(i));
+      if (!m) {
+        flat += sel[i++];
+        continue;
+      }
+      let end = i + m[0].length;
+      for (let depth = 1; depth; end++) depth += sel[end] === "(" ? 1 : sel[end] === ")" ? -1 : 0;
+      if (m[1] !== "not" && !parts(sel.slice(i + m[0].length, end - 1)).some(could)) return false;
+      i = end;
+    }
+    // A `data-` name nothing there says, nor sets as `dataset.its…`, is on nothing it draws.
+    if ([...flat.matchAll(/\[(data-[\w-]+)/g)].some(([, name]) => !known(name) && !words.has(name.slice(5).replace(/-(\w)/g, (_, ch) => ch.toUpperCase())) && !page.includes(name))) return false;
+    return (flat.replace(/\[[^\]]*\]/g, "").match(/\.[A-Za-z_][\w-]*/g) ?? []).every((c) => known(c.slice(1)));
+  };
+  // Said there, and drawn by a later screen alone: the page's own tokens for what a late sheet draws; an area's heading;
+  // and names the first screen only looks for (what its motion leaves alone, a word of the assistant's).
+  const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]/;
+  // The sign-in panel's too, where `settings/Auth.tsx` names them.
+  const PANEL = /\.oac\b/;
+  const met = [];
+  for (const sheet of late)
+    postcss.parse(readFileSync(join(SRC, sheet), "utf8")).walkRules((r) => {
+      if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
+      const sel = r.selector.replace(/\s+/g, " ");
+      if (!FINE.test(sel) && parts(sel).some((one) => !PANEL.test(one) && could(one))) met.push(`${sheet}: ${sel}`);
+    });
+  assert.deepEqual(met, [], "drawn on the first screen: its rule belongs in a sheet of main.tsx's");
+});
+
+test("a sheet that comes late is put in at its rank, by the code the page runs", () => {
+  const { handler } = cascade().transform;
+  const fail = { error: (m) => { throw new Error(m); } };
+  assert.equal(handler.call(fail, "x", "/src/a.ts"), null, "that helper alone");
+  assert.throws(() => handler.call(fail, "document.body.append(link)", "\0vite/preload-helper.js"), /would lose its place/, "a Vite that puts sheets in another way fails the build");
+  const { code } = handler.call(fail, "document.head.appendChild(link);", "\0vite/preload-helper.js");
+  const head = [];
+  const link = (href, rel = "stylesheet") => ({ href, rel, before(l) { head.splice(head.indexOf(this), 0, l); } });
+  const document = { head: { appendChild: (l) => head.push(l) }, querySelectorAll: () => head.filter((l) => l.rel === "stylesheet") };
+  const put = (l) => new Function("link", "document", code)(l, document);
+  head.push(link("/assets/s01-kit-aaaaaaaa.css"), link("/assets/s11-base-aaaaaaaa.css"), link("/assets/s17-last-aaaaaaaa.css"));
+  for (const h of ["/assets/Board-aaaaaaaa.css", "/assets/s16-thread-aaaaaaaa.css", "/assets/s04-settings-aaaaaaaa.css", "/assets/NeedsYou-aaaaaaaa.css"]) put(link(h));
+  put(link("/assets/boot-aaaaaaaa.js", "modulepreload"));
+  assert.deepEqual(head.map((l) => /assets\/(\w+)/.exec(l.href)[1]), ["s01", "s04", "s11", "s16", "s17", "Board", "NeedsYou", "boot"]);
+});
+
+test("index.html links the sheets by rank, whatever order the scripts name them in", () => {
+  const tag = (n) => `<link rel="stylesheet" crossorigin href="/assets/${n}-aaaaaaaa.css">`;
+  const out = cascade().transformIndexHtml.handler(`<head>${tag("s11-base")}${tag("index")}<style>x</style>${tag("s01-kit")}</head>`);
+  assert.equal(out, `<head>${tag("s01-kit")}${tag("s11-base")}<style>x</style>${tag("index")}</head>`);
+});
+
+test("a built script's static imports, never its dynamic ones", () => {
+  assert.deepEqual(staticImports('import{a as b}from"./vendor-x.js";import"./side-y.js";import c,{d}from"./boot-z.js";export{e}from"./re-w.js";const l=()=>import("./later-v.js");'), ["./vendor-x.js", "./side-y.js", "./boot-z.js", "./re-w.js"]);
+});
+
+test("built: the first screen's files and bytes are within budget, its sheets in order", (t) => {
+  const dist = join(APP, "dist");
+  if (!existsSync(join(dist, "index.html"))) return t.skip("no dist");
+  const got = bootGraph(dist);
+  const said = `${got.files} files, js ${Math.round(got.jsRaw / 1000)} KB, css ${Math.round(got.cssRaw / 1000)} KB (node tools/boot-graph.mjs --modules says what is in them)`;
+  assert.ok(got.files <= 40, said);
+  assert.ok(got.jsRaw + got.cssRaw <= BUDGET, said);
+  const ranks = got.css.map((f) => rankOf(`/${f.file}`));
+  assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b), got.css.map((f) => f.file).join(", "));
+  // Every sheet of a run is in it, whichever screen it comes with: one file a run.
+  const runs = readdirSync(join(dist, "assets")).filter((f) => /^s\d\d-.*\.css$/.test(f));
+  assert.equal(runs.length, CASCADE.length, runs.join(", "));
+});

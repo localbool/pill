@@ -38,6 +38,21 @@ async function tap(app, expression) {
   await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 }
 
+/**
+ * Waits until something stands still: a page just opened may take a row in above it once the hub answers (Places' "Where
+ * new runs start"), and a finger or a pointer sent to where it stood would land on what took its place.
+ */
+async function steady(app, expression) {
+  let was = "";
+  let since = Date.now();
+  for (const end = Date.now() + 10_000; Date.now() < end; await sleep(50)) {
+    const now = J(await app.run(`(() => { const r = (${expression})?.getBoundingClientRect(); return r ? [r.x, r.y] : null; })()`));
+    if (now !== was || now === "null") [was, since] = [now, Date.now()];
+    else if (Date.now() - since >= 500) return;
+  }
+  throw new Error(`never still: ${expression}`);
+}
+
 /** Types into the focused field as keys do. */
 async function type(app, text) {
   await app.send("Input.insertText", { text });
@@ -214,6 +229,7 @@ test("forms: one focus ring, fields fill their row, info tips by touch and keybo
     const tip = `document.querySelector('.us-page .inf[aria-label="Machines help"]')`;
     await app.until(`!!${tip}`, 15_000);
     await app.run(`${tip}.scrollIntoView({ block: 'center' })`);
+    await steady(app, tip);
     await tap(app, tip);
     await app.until(`${tip}.getAttribute('aria-expanded') === 'true'`);
     const said = await app.until(`(() => { const id = ${tip}.getAttribute('aria-controls'); const p = id && document.getElementById(id); return p && p.getClientRects().length ? p.textContent : ''; })()`);
@@ -240,6 +256,7 @@ test("forms: one focus ring, fields fill their row, info tips by touch and keybo
     await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "places" } })`);
     await app.until(`!!${tip}`, 15_000);
     await app.run(`${tip}.scrollIntoView({ block: 'center' })`);
+    await steady(app, tip);
     await sleep(300);
     await app.run(`document.activeElement?.blur()`);
     const mark = await app.run(`(() => { const r = ${tip}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);

@@ -3,8 +3,8 @@
 // screen. Only a test harness loads it (`__pill.sessions.fixture`, `App.tsx`), never a shipped build. Nothing here goes
 // on the wire: the stand-in answers the stops itself and keeps them for the test to read (`sent`).
 
-import { setSessionFixture, sessionFixture } from "../thread/LiveSessionPreview";
-import type { SessionFixture } from "../thread/LiveSessionPreview";
+import { setSessionFixture, sessionFixture } from "../thread/sessionStore";
+import type { SessionFixture } from "../thread/sessionStore";
 import type { SessionRow, ShownFrame } from "../thread/liveSession";
 
 // `two_ios`: two iOS Sims (2 iOS Sims); `two`: an iOS and an Android Sim (2 Devices); `multi`: an iOS Sim, an Android

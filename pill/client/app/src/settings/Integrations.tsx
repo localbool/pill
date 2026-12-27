@@ -24,6 +24,7 @@ import { StopsDialog } from "../shell/Stops";
 import { AccessSection, LDanger, LPage, LRow, LRows, LSection, SaveBar } from "./DetailParts";
 import { GitArea, gitRows, gitTitle, gitWide } from "./Git";
 import { HostedSettings, shared, titleOf } from "./areaPage";
+import { legacyItem } from "./tabs";
 import type { AreaDef, AreaProps } from "./areaPage";
 import { closeDetail, detail } from "./detail";
 import { placesArea } from "./Places";
@@ -492,13 +493,7 @@ export const integrationsArea: AreaDef = {
   up: (path) => (path[0] === "plugins" || path[0] === "all" || (path[0] === "git" && (path.length <= 2 || path[1] === "add")) ? [] : path.length === 2 && unifiedParentOf(path[0]) ? [unifiedParentOf(path[0])!] : path.slice(0, -1)),
 };
 
-/** An item a legacy way in named (`openSystem("Integrations", "git:<id>" | "con:<id>")`), as the address it has now. */
-export function legacyItem(key: string | null | undefined): string[] | null {
-  const k = str(key);
-  if (k.startsWith("git:") && k.length > 4) return ["integrations", "git", k.slice(4)];
-  if (k.startsWith("con:") && k.length > 4) return ["integrations", k.slice(4)];
-  return null;
-}
+export { legacyItem };
 
 /** The areas the window's tabs host until Settings 1: read when drawn, so no module waits on another's. */
 export const hostedAreas = (): Record<string, AreaDef> => ({ places: placesArea, integrations: integrationsArea, updates: updatesArea, skills: skillsArea });

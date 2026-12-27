@@ -280,7 +280,8 @@ test("in the app: Back, Light's raised controls, a 150-item list, a file's first
     assert.equal(ink.mode, "ink");
     assert.equal(ink.control.toUpperCase(), "#2A2B27", JSON.stringify(ink));
     await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=paper#/` });
-    await app.until(`document.querySelector('.scr')?.dataset.mode === 'paper'`, 20_000);
+    // The code page's hook comes with its own part, after the first screen.
+    await app.until(`document.querySelector('.scr')?.dataset.mode === 'paper' && typeof __pillCode !== 'undefined'`, 20_000);
     const paper = await app.run(tokens);
     assert.notEqual(paper.control.toUpperCase(), paper.ground.toUpperCase(), `Light's control is not the ground: ${JSON.stringify(paper)}`);
     assert.equal(paper.control.toUpperCase(), "#DEDED9");

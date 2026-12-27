@@ -18,7 +18,7 @@ import { FormRow, Help, SelectIn, TextIn, Why, uid, useAct } from "./Form";
 import { AccessSection, LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection, SaveBar } from "./DetailParts";
 import { Confirm } from "./Overlay";
 import { LOST_TARGET } from "../thread/lostTarget";
-import { shared, titleOf } from "./areaPage";
+import { shared, titleOf } from "./shared";
 import type { GoTo } from "./areaPage";
 import { STATUS_WORD } from "./integrations/types";
 import "../design/memory.css";

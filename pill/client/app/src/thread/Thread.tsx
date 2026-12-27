@@ -59,7 +59,7 @@ import { PlayAloud } from "../voice/PlayAloud";
 import { Changes } from "./Changes";
 import { CompactionRow } from "./CompactionRow";
 import { Composer, TagMark } from "./Composer";
-import { UploadBubbles } from "./UploadSend";
+import { UploadBubbles } from "./UploadBubbles";
 import { outgoingBubbles } from "./uploadSend";
 import { SlotWait, useSlotWait } from "./SlotWait";
 import { LeaseWait } from "./LeaseWait";
