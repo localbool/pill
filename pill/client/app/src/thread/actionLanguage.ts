@@ -182,6 +182,8 @@ export interface ActionFacts {
   text: string;
   category?: ActionCategory;
   toolId?: string;
+  /** No action of its own: it stands for this many more, said as a count and of no kind (a script's steps past those kept). */
+  more?: number;
 }
 
 /**
@@ -263,19 +265,24 @@ export const PHRASES_MOST = 3;
 /**
  * What a run of actions did, in a line: each kind once, in the order it first came, in the past tense, joined by
  * commas ("Read 4 files, edited 2 files, ran tests"), the actions past the first `PHRASES_MOST` kinds counted
- * (", and 3 more"). Never says a failure, never a mid-dot. "" for no actions.
+ * (", and 3 more"), with those a line only counts (`more`). Never says a failure, never a mid-dot. "" for no actions.
  */
 export function summarizeActions(actions: readonly ActionFacts[]): string {
   const order: ActionCategory[] = [];
   const by = new Map<ActionCategory, string[]>();
+  let past = 0;
   for (const a of actions) {
+    if (a.more !== undefined) {
+      past += a.more;
+      continue;
+    }
     const c = effectiveCategory(a);
     if (!by.has(c)) (order.push(c), by.set(c, []));
     by.get(c)!.push(a.text);
   }
   if (!order.length) return "";
   const named = order.slice(0, PHRASES_MOST).map((c) => phrase(c, by.get(c)!.length, by.get(c)!));
-  const rest = order.slice(PHRASES_MOST).reduce((sum, c) => sum + by.get(c)!.length, 0);
+  const rest = order.slice(PHRASES_MOST).reduce((sum, c) => sum + by.get(c)!.length, past);
   const line = named.join(", ") + (rest > 0 ? `, and ${rest} more` : "");
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
@@ -303,7 +310,8 @@ export function summarizeWork<T extends WorkPiece>(items: readonly T[]): { line:
   for (const i of items) (isInternalAction(i) ? internal : visible).push(i);
   const actions = visible.filter((i) => i.kind === "action");
   const failed = items.filter((i) => i.kind === "action" && i.state === "failed").length;
-  let line = summarizeActions(actions);
+  // A counted line beside plumbing alone names no kind: the run says that line's own words.
+  let line = summarizeActions(actions) || (actions[0]?.text ?? "");
   if (!line && visible.some((i) => i.kind === "thought")) line = "Thought";
   if (!line && internal.length) line = internalStepsWords(internal.length);
   return { line, failed, visible, internal };

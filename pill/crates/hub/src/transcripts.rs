@@ -6734,13 +6734,15 @@ impl Writer {
             }
             let mut changed = false;
             for (seq, _, body) in pieces {
-                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, mut inner_tools, inner_calls, created_entities }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
+                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, mut inner_tools, inner_calls, created_entities, inner_past, images }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
                 let retitled = tool_id.iter_mut().chain(&mut inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
                 // A Code Mode call's steps say what its script touched (their
-                // labels and files): redacted with it. Which tools it called,
-                // and what it made, stay, as its own tool's name does.
-                if label != REDACTED_ACTION_LABEL || output.is_some() || !inner_calls.is_empty() || retitled {
-                    let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, inner_tools, inner_calls: Vec::new(), created_entities });
+                // labels and files), and its pictures are what it returned:
+                // redacted with it, and the count of its further steps too.
+                // Which tools it called, and what it made, stay, as its own
+                // tool's name does.
+                if label != REDACTED_ACTION_LABEL || output.is_some() || !inner_calls.is_empty() || inner_past != 0 || !images.is_empty() || retitled {
+                    let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, inner_tools, inner_calls: Vec::new(), created_entities, inner_past: 0, images: Vec::new() });
                     let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                     self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
                     done.pieces += 1;
@@ -6887,7 +6889,8 @@ impl Writer {
     /// was and loses its words ([`scrub_action`]): its piece's label said
     /// again from what it is ([`scrubbed_label`]), its output, its
     /// subagent's task and latest call, its Code Mode steps' labels and
-    /// files ([`scrub_step`]), and what is kept beside it.
+    /// files ([`scrub_step`]), the pictures its script and they returned
+    /// (how many steps it took stays), and what is kept beside it.
     /// Memory's entry of one whose label changed goes. An action of the
     /// integration's own, redacted whole already (its detail deleted), is
     /// left as it is. Running it again changes nothing: how many actions it
@@ -6918,7 +6921,7 @@ impl Writer {
         let mut changed_actions: HashSet<(i64, String)> = HashSet::new();
         for (t, seq, block, body) in rows {
             let Ok(Body { mut entry, turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
-            let Some(EntryBody::Action { label, output, subagent, tool_id, category, inner_tools, inner_calls, .. }) = entry.as_mut() else { continue };
+            let Some(EntryBody::Action { label, output, subagent, tool_id, category, inner_tools, inner_calls, images, .. }) = entry.as_mut() else { continue };
             // What it was given is read by the tool it was called by.
             let called = tool_id.clone().unwrap_or_default();
             // A tool's id that is a title's words says `unknown`: first, as
@@ -6928,7 +6931,7 @@ impl Writer {
             // One redacted before its steps were still has them: they are
             // scrubbed, and it still says it was redacted.
             let whole = label.as_str() == REDACTED_ACTION_LABEL && output.is_none();
-            if whole && inner_calls.is_empty() && !retitled {
+            if whole && inner_calls.is_empty() && images.is_empty() && !retitled {
                 continue;
             }
             let key = if block != 0 { format!("x{block}") } else { format!("xs{seq}") };
@@ -6949,7 +6952,9 @@ impl Writer {
             for step in inner_calls.iter_mut() {
                 piece_changed |= scrub_tool_id(&mut step.tool_id);
                 piece_changed |= scrub_step(&mut step.label, &mut step.path, step.category, &step.tool_id);
+                piece_changed |= !std::mem::take(&mut step.images).is_empty();
             }
+            piece_changed |= !std::mem::take(images).is_empty();
             if piece_changed {
                 let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                 self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
@@ -11338,7 +11343,7 @@ mod tests {
         let thread: ThreadId = ids.id(1);
         let (store, _out, _marks) = store(&dir, &node);
         let action = |seq: u64, block: u64, state: ActionState, detail: ActionDetail| EntryFrame {
-            entry: Some(EntryBody::Action { label: "cargo test".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "cargo test".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail: Some(detail),
             ..text(&thread, seq, block, state == ActionState::Running, "")
         };
@@ -11378,7 +11383,7 @@ mod tests {
         let thread: ThreadId = ids.id(1);
         let (store, _out, _marks) = store(&dir, &node);
         let spawn = |seq: u64, detail: Option<ActionDetail>| EntryFrame {
-            entry: Some(EntryBody::Action { label: "Agent: Scan".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Agent: Scan".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail,
             ..text(&thread, seq, 2, true, "")
         };
@@ -11448,7 +11453,7 @@ mod tests {
             integration: None,
         };
         let piece = |seq: u64, block: u64, label: &str, state: ActionState, detail: Option<ActionDetail>| EntryFrame {
-            entry: Some(EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail,
             ..text(&thread, seq, block, state == ActionState::Running, "")
         };
@@ -11611,7 +11616,7 @@ mod tests {
             integration: None,
         };
         let piece = |seq: u64, block: u64, state: ActionState, detail: ActionDetail| EntryFrame {
-            entry: Some(EntryBody::Action { label: "a call".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "a call".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail: Some(detail),
             ..text(&thread, seq, block, state == ActionState::Running, "")
         };
@@ -11681,7 +11686,7 @@ mod tests {
         assert_eq!(store.view(&thread).unwrap().last_line, "and the second, which goes on.");
         // An action carries what it was given beside it.
         let action = EntryFrame {
-            entry: Some(EntryBody::Action { label: "Read the contract".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Read the contract".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             detail: Some(ActionDetail { tool: "read".into(), input: Some(serde_json::json!({"path": "contract"})), ..ActionDetail::default() }),
             ..text(&thread, 6, 3, false, "")
         };
@@ -11755,7 +11760,7 @@ mod tests {
             text(thread, 3, 3, true, "The release notes:\n"),
             text(thread, 4, 3, false, "- forks ship"),
             EntryFrame {
-                entry: Some(EntryBody::Action { label: "Read the changelog".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: "Read the changelog".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "read".into(), input: Some(serde_json::json!({"path": "CHANGELOG"})), ..ActionDetail::default() }),
                 ..text(thread, 5, 5, false, "")
             },
@@ -12002,7 +12007,7 @@ mod tests {
         let (store, _out, _marks) = store(&dir, &node);
         let run = SubagentRun { task: "Scan the repo".into(), steps: 3, children: vec![SubagentRun { task: "Read the docs".into(), state: Some(ActionState::Running), ..SubagentRun::default() }], ..SubagentRun::default() };
         let action = |seq: u64, block: u64, state: ActionState, subagent: Option<SubagentRun>| EntryFrame {
-            entry: Some(EntryBody::Action { label: "Agent: Scan the repo".into(), state, output: None, job: None, subagent, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Agent: Scan the repo".into(), state, output: None, job: None, subagent, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             ..text(&source, seq, block, false, "")
         };
         let consult = |seq: u64, state: ConsultState| EntryFrame {
@@ -12129,7 +12134,7 @@ mod tests {
                 },
                 mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None }),
                 text(&thread, 3, 2, false, "Looked at the ledger.\n"),
-                EntryFrame { entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }), ..text(&thread, 4, 3, false, "") },
+                EntryFrame { entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }), ..text(&thread, 4, 3, false, "") },
                 thinking(5, true, "hmm"),
                 thinking(6, false, ""),
                 text(&thread, 7, 5, true, "PARTIAL-TRUNC"),
@@ -14109,7 +14114,7 @@ mod tests {
             message(thread, 2, 2_000, member, &format!("{words}: what the member said")),
             text(thread, 3, 3, false, &format!("{words}: what the agent said")),
             EntryFrame {
-                entry: Some(EntryBody::Action { label: "cargo test".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: "cargo test".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "exec".into(), input: Some(serde_json::json!({ "kind": "exec", "command": "cargo test" })), ..ActionDetail::default() }),
                 ..text(thread, 4, 4, false, "")
             },
@@ -14975,7 +14980,7 @@ mod tests {
         let (thread, unmarked): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
         let action = |seq: u64, block: u64| EntryFrame {
-            entry: Some(EntryBody::Action { label: "Ran".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+            entry: Some(EntryBody::Action { label: "Ran".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
             ..text(&thread, seq, block, false, "")
         };
         hand(
@@ -16082,7 +16087,7 @@ mod tests {
             };
             let note = EntryFrame { entry: Some(EntryBody::Note { text: "A new session: the kestrel thread goes on.".into(), divider: None }), ..text(&thread, 4, 4, false, "") };
             let action = EntryFrame {
-                entry: Some(EntryBody::Action { label: "grep kestrel src/".into(), state: ActionState::Done, output: Some("kestrel kestrel kestrel".into()), job: None, subagent: None, category: None, tool_id: Some("exec".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: "grep kestrel src/".into(), state: ActionState::Done, output: Some("kestrel kestrel kestrel".into()), job: None, subagent: None, category: None, tool_id: Some("exec".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "exec".into(), input: Some(serde_json::json!({ "command": "grep kestrel src/" })), ..ActionDetail::default() }),
                 ..text(&thread, 6, 6, false, "")
             };
@@ -16110,7 +16115,7 @@ mod tests {
         /// An action, its block and its tool, with what it was given.
         fn called(thread: &ThreadId, seq: u64, tool_id: &str, label: &str, input: serde_json::Value, output: &str) -> EntryFrame {
             EntryFrame {
-                entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: Some(output.into()), job: None, subagent: None, category: None, tool_id: Some(tool_id.into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: Some(output.into()), job: None, subagent: None, category: None, tool_id: Some(tool_id.into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                 detail: Some(ActionDetail { tool: "mcp".into(), input: Some(input), output: Some(output.into()), ..ActionDetail::default() }),
                 ..text(thread, seq, seq, false, "")
             }
@@ -17096,6 +17101,7 @@ mod tests {
                 integration: None,
                 created_entities: vec!["itm_made".into()],
                 started_at: Some(2_001),
+                images: vec!["/n/uploads/zephyrine-step.png".into()],
             };
             let steps = vec![step("s1", "read", Some(ActionCategory::Read), Some("zephyrine.md")), step("s2", "integration_exec", None, None)];
             let whole_step = |summary: &CodeModeStepSummary, input: serde_json::Value, output: Option<&str>, error: Option<&str>| CodeModeCallDetail {
@@ -17117,8 +17123,8 @@ mod tests {
             ];
             let with_steps = |seq: u64, label: &str, detail: Option<Vec<CodeModeCallDetail>>| {
                 let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "codemode", label, serde_json::json!({ "kind": "unknown", "name": "codemode", "input": { "code": "zephyrine()" } }), "zephyrine") };
-                if let Some(EntryBody::Action { output, inner_calls, .. }) = frame.entry.as_mut() {
-                    (*output, *inner_calls) = (None, steps.clone());
+                if let Some(EntryBody::Action { output, inner_calls, inner_past, images, .. }) = frame.entry.as_mut() {
+                    (*output, *inner_calls, *inner_past, *images) = (None, steps.clone(), 3, vec!["/n/uploads/zephyrine-own.png".into()]);
                 }
                 frame.detail = detail.map(|calls| ActionDetail { code_mode_calls: calls, ..frame.detail.take().unwrap_or_default() });
                 frame
@@ -17133,9 +17139,10 @@ mod tests {
             let detail = store.action_detail(&thread, 1).unwrap().unwrap();
             assert!(!serde_json::to_string(&detail).unwrap().contains("zephyrine"), "{detail:?}");
             for (entry, said) in entries().iter().zip(["codemode", REDACTED_ACTION_LABEL]) {
-                let EntryBody::Action { label, inner_calls, .. } = entry else { panic!("{entry:?}") };
+                let EntryBody::Action { label, inner_calls, inner_past, images, .. } = entry else { panic!("{entry:?}") };
                 assert_eq!(label, said);
-                let kept: Vec<CodeModeStepSummary> = steps.iter().zip(["Read a file", "integration_exec"]).map(|(step, label)| CodeModeStepSummary { label: label.into(), path: None, ..step.clone() }).collect();
+                assert_eq!((*inner_past, images.len()), (3, 0), "how many more steps stays, no picture does");
+                let kept: Vec<CodeModeStepSummary> = steps.iter().zip(["Read a file", "integration_exec"]).map(|(step, label)| CodeModeStepSummary { label: label.into(), path: None, images: Vec::new(), ..step.clone() }).collect();
                 assert_eq!(inner_calls, &kept, "each step keeps what it was");
             }
             let r = REDACTED_RECORD_TEXT;
@@ -17151,6 +17158,8 @@ mod tests {
             assert_eq!(done.blocks, 1, "a step of it is still another's: {done:?}");
             assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL; 2]);
             assert!(store.action_detail(&thread, 1).unwrap().is_none());
+            let first = entries().remove(0);
+            assert!(matches!(&first, EntryBody::Action { inner_calls, inner_past: 0, images, .. } if inner_calls.is_empty() && images.is_empty()), "redacted whole, it says no step, nor how many more: {first:?}");
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -17410,7 +17419,7 @@ mod tests {
                 // the harness gave it, on the first piece alone.
                 let input = open.then(|| serde_json::json!({ "kind": "unknown", "name": "codemode", "input": { "code": "await tools.pill.integration_exec({})" } }));
                 EntryFrame {
-                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 8, images: vec!["/n/uploads/a.png".into()] }),
                     detail: Some(ActionDetail { tool: "unknown".into(), input, code_mode_calls: steps, ..ActionDetail::default() }),
                     ..text(&thread, seq, block, open, "")
                 }
@@ -17450,6 +17459,14 @@ mod tests {
             assert_eq!(label(2), REDACTED_ACTION_LABEL, "a step ran it, through Pill's own server");
             assert_eq!(label(6), REDACTED_ACTION_LABEL, "a step ran it, named bare");
             assert_eq!(label(4), "codemode", "its steps ran another's and read a file: not redacted whole, its words go, its tool says it");
+            // How many more steps it took, and what it showed, are gone with
+            // it, on every piece.
+            let shown = |seq: u64| match &read.iter().find(|p| p.seq == seq).unwrap().entry {
+                Some(EntryBody::Action { inner_past, images, .. }) => (*inner_past, images.len()),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!([2, 5, 6].map(shown), [(0, 0); 3]);
+            assert_eq!(shown(4), (8, 0), "not redacted whole: its pictures go with its words, its count says none");
             store.flush().await;
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -18146,7 +18163,7 @@ mod tests {
                 let steps = if open { Vec::new() } else { vec![pill_proto::wire::CodeModeCallDetail { id: "s1".into(), tool_id: "mcp__gws-long-a4f09c__search".into(), label: "A step".into(), ok: Some(true), ..Default::default() }] };
                 EntryFrame {
                     at,
-                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                    entry: Some(EntryBody::Action { label: "Ran code".into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("codemode".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                     detail: Some(ActionDetail { tool: "unknown".into(), input, code_mode_calls: steps, ..ActionDetail::default() }),
                     ..text(&thread, seq, block, open, "")
                 }
@@ -18777,7 +18794,7 @@ mod tests {
                 let at = 10_000 + (n / 2) as i64;
                 let entry = match n % 10 {
                     // Not Memory's: never found.
-                    9 => Some(EntryBody::Action { label: format!("web.run call {n}"), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }),
+                    9 => Some(EntryBody::Action { label: format!("web.run call {n}"), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
                     8 => Some(EntryBody::Text { text: format!("the agent ran web.run again {n}") }),
                     _ => spoken(format!("checked the web.run result {n}")),
                 };

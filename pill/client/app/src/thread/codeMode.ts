@@ -53,6 +53,8 @@ export interface CodeModeStep {
   createdEntities?: string[];
   /** When it started (ms), when the node said so. */
   startedAt?: number;
+  /** The pictures it returned (a screenshot): each a file its machine keeps. */
+  images?: string[];
 }
 
 /** An integration's id as an entry or a trace step says it: one plain word of at most 128 characters, else none. */
@@ -81,8 +83,10 @@ export const unsettledError = (error: string | undefined): boolean => {
   return !e || e === CODE_MODE_UNSETTLED;
 };
 
-/** The most steps a trace draws: the node keeps at most 32 on the entry. */
+/** The most steps a trace draws: the node keeps the first 32 on the entry, and counts the rest (`inner_past`). */
 export const STEPS_MOST = 32;
+/** The most pictures one script's entry names (`CODE_MODE_IMAGES_KEPT` in pill-proto). */
+export const IMAGES_MOST = 12;
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const rec = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -134,8 +138,40 @@ function readStep(v: unknown, i: number): CodeModeStep | null {
   if (made.length) step.createdEntities = made;
   const startedAt = num(o.startedAt ?? o.started_at);
   if (startedAt !== undefined) step.startedAt = startedAt;
+  const images = readImages(o.images);
+  if (images.length) step.images = images;
   return step;
 }
+
+/** A picture's file as a node names its own copy: an absolute path to a raster picture, never another host's. */
+const PICTURE_PATH = /^(?:\/(?![\\/])|[a-z]:[\\/]).*\.(?:png|jpe?g|gif|webp)$/i;
+
+/** Whether a path climbs out of a folder it names (`..`, between either slash): the engine never names its copy so. */
+const climbs = (path: string): boolean => path.split(/[\\/]/).includes("..");
+
+/** The pictures an entry or a step says it returned (`images`): each once, in order, at most IMAGES_MOST. */
+export function readImages(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const x of v) {
+    if (out.length >= IMAGES_MOST) break;
+    if (typeof x === "string" && x.length <= 1024 && PICTURE_PATH.test(x) && !climbs(x) && !out.includes(x)) out.push(x);
+  }
+  return out;
+}
+
+/**
+ * A picture's file as a source `LocalImage` reads: escaped, so a space or a `%` in its folder is read as written. A
+ * Windows machine's `C:\…` is said with forward slashes, which it reads alike: a drive is told by the `/` after it.
+ */
+export const pictureSrc = (path: string): string =>
+  encodeURIComponent(/^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, "/") : path).replace(/%2F/gi, "/").replace(/^([a-z])%3A/i, "$1:");
+
+/** What each picture of a line is called: the line's words when it is the only one, else its place among them. */
+export const pictureName = (words: string, at: number, of: number): string => (of > 1 ? `Picture ${at + 1} of ${of}` : words);
+
+/** How many steps the script took past those its entry says (`inner_past`): a whole number, else 0. */
+export const readInnerPast = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0);
 
 /** The trace as the entry says it (`inner_calls`): each readable step, at most STEPS_MOST. */
 export function readInnerCalls(v: unknown): CodeModeStep[] {

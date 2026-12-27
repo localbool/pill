@@ -46,6 +46,7 @@ import { useSync } from "../shell/hub";
 import { announce } from "../shell/Announcer";
 import { arriveSent } from "../kit/motion";
 import { lessMotion } from "../appearance/motion";
+import { LocalImage } from "../md/LocalImage";
 import { Reply } from "../md/Reply";
 import { mayCarryAttached, mayCarryDictated, mayCarryInline, readAttached } from "../attach/format";
 import { SentAttached, SentFiles, SentText, inlineIds } from "../attach/Sent";
@@ -154,6 +155,7 @@ import {
   findRun,
   givenOf,
   stepDetailOf,
+  stepReadOn,
   headWord,
   lastActive,
   liveEnd,
@@ -180,7 +182,7 @@ import {
   isLegacyChannelThread,
 } from "./blocks";
 import type { BgJob, TrayItem } from "./blocks";
-import { isCodeModeCall, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
+import { isCodeModeCall, pictureName, pictureSrc, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
 import { MindCard } from "./MindCard";
 import { ThreadSuggestCard } from "../settings/integrations/ThreadSuggestCard";
 import { AccessRequestCard, isOpen as requestOpen, placeRequests } from "../settings/integrations/AccessRequestCard";
@@ -530,12 +532,12 @@ function useDetail(thread: () => string, item: () => WorkItem, open: () => boole
     if (d !== undefined) return Promise.resolve(d);
     return pending ?? read();
   };
-  // What it is read again on: its state, and for a call a Code Mode script made also the script's piece (`seq`): the
-  // script's detail holds its calls only once the script closes, after the call itself settled (Review 2 P2-1). A
-  // memo, so a piece that changes neither never reads it again (engineering/solid-2-ui-hazards §1).
+  // What it is read again on: its state, and for a line of a Code Mode script's (a call it made, the pictures it showed)
+  // also the script's close (`stepReadOn`): the script's detail is whole only from then, after the line itself settled
+  // (Review 2 P2-1). A memo, so a piece that changes neither never reads it again (engineering/solid-2-ui-hazards §1).
   const readOn = createMemo(() => {
     const it = item();
-    return it.codeModeStepId ? `${it.state ?? ""}|${it.seq ?? ""}` : (it.state ?? "");
+    return `${it.state ?? ""}|${stepReadOn(it)}`;
   });
   createEffect(
     readOn,
@@ -825,8 +827,9 @@ function Made(props: { thread: string; item: WorkItem }): JSX.Element {
   const [ids, setIds] = createSignal<FoundId[]>([]);
   // Keyed by plain words, held in a memo: each streamed piece brings a new item object, and an effect never compares
   // (engineering/solid-2-ui-hazards §1), so a bare getter would read the detail again from the hub for every piece.
-  // A call a script made (`codeModeStepId`) reads the script's detail and its own call in it (`stepDetailOf`).
-  const readKey = createMemo(() => `${tool() ?? ""}|${props.item.state ?? ""}|${props.item.seq ?? ""}|${script() ? "s" : ""}|${saidKey() ? "said" : ""}|${props.item.codeModeStepId ?? ""}`);
+  // A call a script made (`codeModeStepId`) reads the script's detail and its own call in it (`stepDetailOf`), once
+  // the script closed (`stepReadOn`): never again for each piece it streams.
+  const readKey = createMemo(() => `${tool() ?? ""}|${props.item.state ?? ""}|${props.item.codeModeStepId ? stepReadOn(props.item) : (props.item.seq ?? "")}|${script() ? "s" : ""}|${saidKey() ? "said" : ""}|${props.item.codeModeStepId ?? ""}`);
   createEffect(
     readKey,
     (key) => {
@@ -858,6 +861,47 @@ function Made(props: { thread: string; item: WorkItem }): JSX.Element {
         <For each={shown()}>{(f) => <EntityChip kind={f.kind} id={f.id} />}</For>
       </span>
     </Show>
+  );
+}
+
+/**
+ * The pictures a Code Mode script's call returned, or the script showed itself, under its line: each read where the
+ * thread runs and opened whole on a tap, as a reply's picture is (`LocalImage`). It is called by its line's words, or
+ * by its place where the line has several ("Picture 1 of 2"), on screen and off, never by the file's own name (a hash).
+ */
+function LinePictures(props: { item: WorkItem; thread: string; messageable?: boolean }): JSX.Element {
+  const called = (at: number) => pictureName(shownLabel(props.item), at, props.item.images?.length ?? 0);
+  return (
+    <Show when={props.item.images?.length}>
+      {(n) => (
+        <span class="al-pics" data-many={n() > 1 ? "" : undefined}>
+          {/* Keyed by its file: a piece streamed in with the same pictures never draws one again. */}
+          <For each={props.item.images} keyed={(path) => path}>
+            {(path, at) => <LocalImage thread={props.thread} src={pictureSrc(path())} alt={called(at())} title={called(at())} messageable={props.messageable} />}
+          </For>
+        </span>
+      )}
+    </Show>
+  );
+}
+
+/** A script's steps past those its entry keeps, counted on a line of their own: nothing of them is kept to open. */
+function MoreSteps(props: { item: WorkItem }): JSX.Element {
+  return (
+    <li class="al al-more" data-state={props.item.state}>
+      <span class="alh">
+        <span class="alc" aria-hidden="true">
+          <Show when={props.item.state === "running"}>
+            <span class="run mv">
+              <i />
+            </span>
+          </Show>
+        </span>
+        <span class="ax">
+          <span class="alt one num">{props.item.text}</span>
+        </span>
+      </span>
+    </li>
   );
 }
 
@@ -1058,6 +1102,11 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
           {(s) => <CuaStepBody item={props.item as CuaItem} id={id} step={s()} />}
         </Show>
       </Show>
+      {/* Under what the line opens, never between the two: a press on the line shows its detail right there, not past a
+          picture (off a phone's screen). */}
+      <Show when={isAction() && !props.agent && !step()}>
+        <LinePictures thread={props.thread} item={props.item} messageable={props.messageable} />
+      </Show>
     </li>
   );
 }
@@ -1118,7 +1167,11 @@ function Work(props: { block: Extract<Block, { kind: "work" }>; thread: string; 
             {/* Keyed by the action's block (a thought by its own): the items are read afresh with every piece that
                 streams in, an action's piece is replaced as it returns, and a line opened must stay open. */}
             <For each={listed()} keyed={(x) => x.key}>
-              {(x) => <WorkLine item={x()} thread={props.thread} messageable={props.messageable} onOpen={(o) => single() && setCarry(o)} />}
+              {(x) => (
+                <Show when={!x().more} fallback={<MoreSteps item={x()} />}>
+                  <WorkLine item={x()} thread={props.thread} messageable={props.messageable} onOpen={(o) => single() && setCarry(o)} />
+                </Show>
+              )}
             </For>
             {/* The harness's own plumbing, tucked at the foot of the run, folded until asked for. */}
             <Show when={!single() && !onlyInternal() && internal().length > 0}>

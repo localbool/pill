@@ -410,7 +410,7 @@ test("P2-2: a script's requests hold its cards in the order made, and its first 
 test("P2-3: Made keys its detail read on a memo, so a settled call never reads its detail again as pieces stream", () => {
   const T = source("thread/Thread.tsx");
   const made = T.slice(T.indexOf("function Made("), T.indexOf("/** How far a subagent has got"));
-  assert.match(made, /const readKey = createMemo\(\(\) => `\$\{tool\(\) \?\? ""\}\|\$\{props\.item\.state \?\? ""\}\|\$\{props\.item\.seq \?\? ""\}\|/);
+  assert.match(made, /const readKey = createMemo\(\(\) => `\$\{tool\(\) \?\? ""\}\|\$\{props\.item\.state \?\? ""\}\|\$\{props\.item\.codeModeStepId \? stepReadOn\(props\.item\) : \(props\.item\.seq \?\? ""\)\}\|/);
   assert.match(made, /createEffect\(\s*readKey,\s*\(key\) => \{/);
   assert.doesNotMatch(made, /createEffect\(\s*\(\) =>/, "no effect keyed on a bare getter");
 });
@@ -721,7 +721,7 @@ test("P2-1: a call opened while its script runs reads again when the script clos
   // So a call's line reads its detail again on its script's piece, not on its state alone.
   const T = source("thread/Thread.tsx");
   const use = T.slice(T.indexOf("function useDetail("), T.indexOf("/** A field of what an action was given"));
-  assert.match(use, /const readOn = createMemo\(\(\) => \{\s*const it = item\(\);\s*return it\.codeModeStepId \? `\$\{it\.state \?\? ""\}\|\$\{it\.seq \?\? ""\}` : \(it\.state \?\? ""\);\s*\}\);/);
+  assert.match(use, /const readOn = createMemo\(\(\) => \{\s*const it = item\(\);\s*return `\$\{it\.state \?\? ""\}\|\$\{stepReadOn\(it\)\}`;\s*\}\);/);
   assert.match(use, /createEffect\(\s*readOn,\s*\(state, was\) => \{\s*if \(was === undefined \|\| state === was\) return;\s*\/\/[^\n]*\n\s*if \(open\(\)\) load\(true\);/);
 });
 
@@ -736,11 +736,12 @@ test("P2-2: a call its script never said the end of shows the script's own error
       { id: "d", tool_id: "bash", label: "Ran build", ok: false, error: "exit 2: build failed" },
     ],
   };
-  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "b" }).output, "Error: timed out after 30s");
-  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "c" }).output, "Error: timed out after 30s", "no word of its own");
-  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "d" }).output, "exit 2: build failed", "its own reason stands");
-  assert.equal(B.stepDetailOf({ ...detail, output: "" }, { codeModeStepId: "b" }).output, "Stopped before it returned", "no script error: plain words, never the node's marker");
-  assert.equal(B.failReason(B.stepDetailOf(detail, { codeModeStepId: "b" })), "Error: timed out after 30s");
+  const scriptState = "failed";
+  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "b", scriptState }).output, "Error: timed out after 30s");
+  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "c", scriptState }).output, "Error: timed out after 30s", "no word of its own");
+  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "d", scriptState }).output, "exit 2: build failed", "its own reason stands");
+  assert.equal(B.stepDetailOf({ ...detail, output: "" }, { codeModeStepId: "b", scriptState }).output, "Stopped before it returned", "no script error: plain words, never the node's marker");
+  assert.equal(B.failReason(B.stepDetailOf(detail, { codeModeStepId: "b", scriptState })), "Error: timed out after 30s");
   assert.equal(C.unsettledError(" Its script ended before this step said how it went. "), true);
   assert.equal(C.unsettledError("exit 1"), false);
   // A timeout mid-call: its last call failed, so it says it there (no second line).
@@ -759,4 +760,149 @@ test("P2-2: a call that failed and was caught, then later calls and a throw: the
   assert.equal(items[2].seq, 2);
   // A script that ended well after a call it caught failing: no such line.
   assert.deepEqual(stepsIn(B.read([start(1), traced(2, calls, {}, "done"), end(3)])).map((i) => i.key), ["b2~s~a", "b2~s~b"]);
+});
+
+// ---- follow-up polish (itm_01MAF2HH8FHSPW30ABPJ9WQ3HG) --------------------------------------------------------------
+
+const reads = (n) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, toolId: "read", label: `Read f${i}.ts`, category: "read", ok: true }));
+const SHOT = "/Users/me/Library/Application Support/pill/uploads/tool-0a-image.png";
+const SHOT2 = "/Users/me/Library/Application Support/pill/uploads/tool-0b-image.jpg";
+
+test("a script past 32 steps counts the rest on one line, live and settled, and its run counts them too", () => {
+  const live = B.read([start(1), traced(2, reads(32), { inner_past: 8 }, "running")]);
+  const more = stepsIn(live).at(-1);
+  assert.deepEqual({ ...more }, { kind: "action", text: "+8 more steps", state: "running", key: "b2~more", at: 2, end: 2, category: "other", more: 8 });
+  // The newest steps are among them: the line is the live end, and grows in place.
+  assert.deepEqual(B.liveEnd(ag(live)), { block: "w2", item: "b2~more" });
+  assert.equal(L.shownLabel(more), "+8 more steps", "its words are drawn as they are");
+  const done = B.read([start(1), traced(2, reads(32), { inner_past: 9 }), end(3)]);
+  assert.equal(stepsIn(done).length, 33);
+  assert.deepEqual([stepsIn(done).at(-1).text, stepsIn(done).at(-1).state], ["+9 more steps", "done"]);
+  assert.equal(B.summary(ag(done).blocks[0].items).line, "Read 32 files, and 9 more");
+  assert.equal(B.moreStepsWords(1), "+1 more step");
+  // None past, or a word that is no count: no such line.
+  for (const inner_past of [undefined, 0, -3, 1.5, "8", null]) assert.equal(stepsIn(B.read([start(1), traced(2, reads(32), { inner_past }), end(3)])).length, 32, String(inner_past));
+});
+
+test("a script past 32 steps that failed still says so, whatever its last kept call came to", () => {
+  const calls = [...reads(31), { id: "z", toolId: "bash", label: "Ran lint", ok: false }];
+  const items = stepsIn(B.read([start(1), traced(2, calls, { inner_past: 3 }, "failed"), end(3)]));
+  assert.deepEqual(items.slice(-3).map((i) => [i.key, i.state]), [["b2~s~z", "failed"], ["b2~more", "done"], ["b2~err", "failed"]]);
+});
+
+test("a picture a call returned is that call's; one the script showed itself has a line of its own", () => {
+  const calls = [{ id: "a", toolId: "screenshot", label: "Took a screenshot", category: "browser", ok: true, images: [SHOT] }, ...reads(1)];
+  const items = stepsIn(B.read([start(1), traced(2, calls, { images: [SHOT2] }), end(3)]));
+  assert.deepEqual(items.map((i) => [i.key, i.text, i.images ?? null]), [
+    ["b2~s~a", "Took a screenshot", [SHOT]],
+    ["b2~s~s0", "Read f0.ts", null],
+    ["b2~pics", "Showed a picture", [SHOT2]],
+  ]);
+  assert.equal(items[2].toolId, "codemode", "opened, it shows the script");
+  assert.equal(B.summary(items).line, "Used the browser, read a file", "the pictures' line is no action to count");
+  assert.equal(stepsIn(B.read([start(1), traced(2, calls, { images: [SHOT, SHOT2] }), end(3)])).at(-1).text, "Showed 2 pictures");
+  // Its last call failed, and it showed a picture: the failure is still said once.
+  const failed = stepsIn(B.read([start(1), traced(2, [{ id: "a", toolId: "bash", label: "Ran lint", ok: false }], { images: [SHOT] }, "failed"), end(3)]));
+  assert.deepEqual(failed.map((i) => i.key), ["b2~s~a", "b2~pics"]);
+  // A script that only showed a picture, or whose calls are all plumbing.
+  assert.deepEqual(stepsIn(B.read([start(1), script(2, { images: [SHOT] }), end(3)])).map((i) => [i.key, i.images]), [["b2", [SHOT]]]);
+  const plumbing = stepsIn(B.read([start(1), traced(2, [{ id: "a", toolId: "tool_search", label: "Looked up tools", visibility: "internal", ok: true }], { images: [SHOT] }), end(3)]));
+  assert.equal(B.summary(plumbing).line, "Showed a picture");
+  // Said again without them: gone.
+  assert.equal("images" in stepsIn(B.read([start(1), script(2, { images: [SHOT] }, "running", 2), script(3, {}, "done", 2), end(4)]))[0], false);
+});
+
+test("readImages takes only a raster picture at an absolute path, each once; its source reads back as written", async () => {
+  const ref = await load("md/imageRef");
+  assert.deepEqual(C.readImages([SHOT, SHOT, "C:\\pill\\a.webp", "shot.png", "//host/a.png", "/\\host/a.png", "https://x.test/a.png", "file:///a.png", "/a.svg", "/etc/passwd", "", 4, null]), [SHOT, "C:\\pill\\a.webp"]);
+  assert.equal(C.readImages("x").length, 0);
+  assert.equal(C.readImages(Array.from({ length: 40 }, (_, i) => `/u/${i}.png`)).length, C.IMAGES_MOST);
+  for (const path of [SHOT, "/data/100%25 done/a b#1?.png", "/data/\u0635\u0648\u0631/a.png", "C:/pill data/a.png", "C:\\pill data\\a.png", "d:\\Users\\Ana\\AppData\\100% done\\tool-0a-image.png"]) {
+    const got = ref.imageRef(C.pictureSrc(path));
+    // A Windows path is said with forward slashes: the same file to the machine that reads it.
+    const same = /^[a-z]:/i.test(path) ? path.replaceAll("\\", "/") : path;
+    assert.deepEqual([got?.kind, got?.path, got?.picture], ["file", same, true], path);
+  }
+  // One that climbs out of a folder it names is never taken, with either slash; dots in a name are only a name.
+  assert.deepEqual(C.readImages(["/u/../etc/a.png", "/../a.png", "C:\\u\\..\\a.png", "C:/u/..\\a.png", "/u/a..b/..c.png"]), ["/u/a..b/..c.png"]);
+});
+
+test("pictures are drawn under their line, keyed by file and called by the line's words; counted steps open nothing", () => {
+  const T = source("thread/Thread.tsx");
+  const pics = T.slice(T.indexOf("function LinePictures("), T.indexOf("/** A script's steps past those"));
+  assert.match(pics, /<For each=\{props\.item\.images\} keyed=\{\(path\) => path\}>/);
+  assert.match(pics, /<LocalImage thread=\{props\.thread\} src=\{pictureSrc\(path\(\)\)\} alt=\{called\(at\(\)\)\} title=\{called\(at\(\)\)\}/);
+  assert.match(pics, /pictureName\(shownLabel\(props\.item\), at, props\.item\.images\?\.length \?\? 0\)/);
+  // Its class is its own: `.alp` is the assistant's list panel, whose padding and ground it would take.
+  assert.match(pics, /class="al-pics"/);
+  assert.doesNotMatch(source("design/assistant.css"), /\.al-pics\b/);
+  // Under what its line opens, so a press shows the detail right there and never past a picture.
+  const line = T.slice(T.indexOf("function WorkLine("), T.indexOf("function Work("));
+  assert.ok(line.indexOf("<ActionBody ") > 0 && line.indexOf("<LinePictures ") > line.indexOf("<ActionBody "), "its pictures come after its detail");
+  // Flat in every state (a picture, one being read, one that cannot be shown), and the pointer's step is told from the page.
+  const css = source("design/thread-tools.css");
+  assert.match(css, /\.al-pics :is\(\.limg-b,\.limg-w,\.limg-err\)\{border:0;/);
+  assert.doesNotMatch(css, /\.al-pics[^{}]*:hover\{[^}]*(?:background|--mat):var\(--u-control\)/, "Light's control step is the page itself");
+  const more = T.slice(T.indexOf("function MoreSteps("), T.indexOf("/** How far a subagent has got"));
+  assert.doesNotMatch(more, /<button|onClick/);
+  assert.match(T, /<Show when=\{!x\(\)\.more\} fallback=\{<MoreSteps item=\{x\(\)\} \/>\}>/);
+});
+
+test("N1, N2: a call's own words come before its script's, and a script that ended well is never a failure's reason", () => {
+  const detail = {
+    output: "Script completed\nOutput:\nall good",
+    code_mode_calls: [
+      { id: "a", tool_id: "bash", label: "Ran lint", ok: false, error: C.CODE_MODE_UNSETTLED },
+      { id: "b", tool_id: "bash", label: "Ran lint", ok: false, output: "2 problems" },
+      { id: "c", tool_id: "bash", label: "Ran lint", ok: false },
+    ],
+  };
+  // A call the script never waited for.
+  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "a" }).output, "Stopped before it returned");
+  assert.equal(B.stepDetailOf(detail, { codeModeStepId: "c" }).output, null);
+  for (const scriptState of [undefined, "failed"]) assert.equal(B.stepDetailOf(detail, { codeModeStepId: "b", scriptState }).output, "2 problems");
+  const [failed] = stepsIn(B.read([start(1), traced(2, [{ id: "a", toolId: "bash", label: "Ran lint", ok: false }], {}, "failed"), end(3)]));
+  assert.equal(failed.scriptState, "failed");
+});
+
+test("N3, M3: a call's detail is read again once its script closes, never for each piece the script streams", () => {
+  const call = { id: "a", toolId: "item_file", label: "Filed a task", ok: true };
+  const at = (...pieces) => stepsIn(B.read([start(1), ...pieces]))[0];
+  const first = at(traced(2, [call], {}, "running", 2));
+  const later = at(traced(2, [call], {}, "running", 2), traced(3, [call], {}, "running", 2));
+  const closed = at(traced(2, [call], {}, "running", 2), traced(4, [call], {}, "done", 2));
+  assert.deepEqual([first.seq, later.seq, closed.seq], [2, 3, 4]);
+  assert.deepEqual([first, later, closed].map(B.stepReadOn), ["", "", "4"]);
+  assert.equal(B.stepReadOn({ seq: 4 }), "", "any other action goes by its state alone");
+  const T = source("thread/Thread.tsx");
+  const made = T.slice(T.indexOf("function Made("), T.indexOf("/** How far a subagent has got"));
+  assert.match(made, /\$\{props\.item\.codeModeStepId \? stepReadOn\(props\.item\) : \(props\.item\.seq \?\? ""\)\}/);
+});
+
+// ---- Step 4 (Review 1 #54036, audit #54023) ------------------------------------------------------------------------
+
+test("M1: a running script whose later step returned a picture still counts its steps live, after the pictures", () => {
+  const live = B.read([start(1), traced(2, reads(32), { inner_past: 4, images: [SHOT] }, "running")]);
+  assert.deepEqual(stepsIn(live).slice(-2).map((i) => [i.key, i.state]), [["b2~pics", "done"], ["b2~more", "running"]]);
+  assert.deepEqual(B.liveEnd(ag(live)), { block: "w2", item: "b2~more" });
+  // Settled, and failed: the same order, the failure last.
+  const failed = stepsIn(B.read([start(1), traced(2, reads(32), { inner_past: 4, images: [SHOT] }, "failed"), end(3)]));
+  assert.deepEqual(failed.slice(-3).map((i) => i.key), ["b2~pics", "b2~more", "b2~err"]);
+});
+
+test("M2: the pictures' line, opened while its script runs, reads its detail again once the script closes", () => {
+  const pics = (...pieces) => stepsIn(B.read([start(1), ...pieces])).find((i) => i.key === "b2~pics");
+  const shown = { inner_past: 1, images: [SHOT] };
+  const first = pics(traced(2, reads(32), shown, "running", 2));
+  const later = pics(traced(2, reads(32), shown, "running", 2), traced(3, reads(32), shown, "running", 2));
+  const closed = pics(traced(2, reads(32), shown, "running", 2), traced(4, reads(32), shown, "done", 2));
+  // Its own state never moves, so the script's close is what tells it: never a piece that only streamed in.
+  assert.deepEqual([first, later, closed].map((i) => i.state), ["done", "done", "done"]);
+  assert.deepEqual([first, later, closed].map(B.stepReadOn), ["", "", "4"]);
+  assert.equal(B.stepReadOn(pics(traced(2, reads(32), shown, "failed", 2))), "2");
+});
+
+test("M4: pictures side by side are told apart by their place; one alone is called by its line's words", () => {
+  assert.equal(C.pictureName("Took a screenshot", 0, 1), "Took a screenshot");
+  assert.deepEqual([0, 1].map((at) => C.pictureName("Showed 2 pictures", at, 2)), ["Picture 1 of 2", "Picture 2 of 2"]);
 });

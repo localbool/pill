@@ -15,7 +15,7 @@ import type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultB
 import { took } from "../times";
 import { PASCAL_LEAD, bareToolId, humanizeJobCommand, isBoilerplate, isInternalAction, jobTitleIsCode, readCategory, readToolId, readVisibility, settleProgressiveLabel, summarizeWork } from "./actionLanguage";
 import type { ActionCategory, ActionVisibility } from "./actionLanguage";
-import { codeModeSource, isCodeModeCall, readCodeModeCalls, readCreatedEntities, readInnerCalls, readInnerTools, readIntegration, stripScriptWrapper, unsettledError } from "./codeMode";
+import { codeModeSource, isCodeModeCall, readCodeModeCalls, readCreatedEntities, readImages, readInnerCalls, readInnerPast, readInnerTools, readIntegration, stripScriptWrapper, unsettledError } from "./codeMode";
 import { creatingTool, kindOfId, madeKinds } from "../attach/entityIds";
 import type { CodeModeCall, CodeModeStep } from "./codeMode";
 
@@ -63,20 +63,31 @@ export interface WorkItem {
   innerTools?: string[];
   innerCalls?: CodeModeStep[];
   createdEntities?: string[];
+  /** How many steps the script took past those `innerCalls` holds. */
+  innerPast?: number;
+  /** The pictures it returned, each a file its machine keeps: drawn under its line. */
+  images?: string[];
   /**
    * One call a Code Mode script made, drawn as an action of its own (`expandCodeModeWork`): its step's id in the
    * script's trace (its detail is the script's, `seq`, projected to the step: `stepDetailOf`), and its file.
    */
   codeModeStepId?: string;
   stepPath?: string;
+  /** How the script of that call, or of the pictures' line, stands, while it is not simply done: its detail holds its calls only once it closed. */
+  scriptState?: "running" | "failed";
+  /**
+   * A line that is no action of its own but stands for this many more: a script's steps past those its entry keeps
+   * ("+8 more steps", nothing to open), or 0 for the pictures it showed.
+   */
+  more?: number;
 }
 
 export { readIntegration };
 
 /** What an action's entry may say of it besides its words and state: each kept only where the entry says it. */
-type ActionMeta = Pick<WorkItem, "category" | "toolId" | "visibility" | "integration" | "innerTools" | "innerCalls" | "createdEntities">;
+type ActionMeta = Pick<WorkItem, "category" | "toolId" | "visibility" | "integration" | "innerTools" | "innerCalls" | "createdEntities" | "innerPast" | "images">;
 /** Those facts by name: an action said again drops each before it takes what the node says of it now. */
-const ACTION_FACTS = ["category", "toolId", "visibility", "integration", "innerTools", "innerCalls", "createdEntities"] as const;
+const ACTION_FACTS = ["category", "toolId", "visibility", "integration", "innerTools", "innerCalls", "createdEntities", "innerPast", "images"] as const;
 
 /** An action's kind, tool, visibility and integration, and a Code Mode script's inner calls, as its entry says them: only those it says. */
 export function actionMeta(e: Row): ActionMeta {
@@ -95,6 +106,10 @@ export function actionMeta(e: Row): ActionMeta {
   if (innerCalls.length) out.innerCalls = innerCalls;
   const createdEntities = readCreatedEntities(e.created_entities);
   if (createdEntities.length) out.createdEntities = createdEntities;
+  const innerPast = readInnerPast(e.inner_past);
+  if (innerPast) out.innerPast = innerPast;
+  const images = readImages(e.images);
+  if (images.length) out.images = images;
   return out;
 }
 
@@ -1012,8 +1027,10 @@ export function read(pieces: Piece[], threadId?: string, opts?: ReadOpts): Turn[
  * Each Code Mode script that traced its calls, drawn as those calls: one action each, as the person would have seen
  * them called one by one (its kind, its tool, its integration's icon, what it made), never one "Ran a script" line.
  * Run once all is read, so a turn already settled settles its script's calls with it. A script with no trace (none
- * said, or kept back) stays one line, its source behind it. A script that failed with no call of its own failing ends
- * with one failed line of its own ("Ran code", tagged Failed), so an error outside its calls is never hidden.
+ * said, or kept back) stays one line, its source behind it. Steps past those its entry keeps are one counted line
+ * ("+8 more steps"), and the pictures it showed itself one line that draws them. A script that failed with no call of
+ * its own failing ends with one failed line of its own ("Ran code", tagged Failed), so an error outside its calls is
+ * never hidden.
  */
 export function expandCodeModeWork(turns: readonly Turn[]): void {
   for (const t of turns) {
@@ -1047,6 +1064,8 @@ function scriptSteps(item: WorkItem): WorkItem[] {
       codeModeStepId: st.id,
     };
     if (item.seq !== undefined) step.seq = item.seq;
+    if (running || failed) step.scriptState = running ? "running" : "failed";
+    if (st.images?.length) step.images = [...st.images];
     if (st.toolId) step.toolId = st.toolId;
     if (st.category) step.category = st.category;
     if (st.visibility) step.visibility = st.visibility;
@@ -1056,15 +1075,38 @@ function scriptSteps(item: WorkItem): WorkItem[] {
     if (ids?.length) step.createdEntities = [...ids];
     return step;
   });
-  // Unless its last line failed already: a call it caught failing, then later calls and a throw, still say the script's.
-  if (failed && out.at(-1)?.state !== "failed") {
-    const err: WorkItem = { kind: "action", text: "Ran code", state: "failed", key: `${item.key}~err`, at: item.at, end: item.end, category: "run" };
-    if (item.seq !== undefined) err.seq = item.seq;
-    if (item.toolId) err.toolId = item.toolId;
-    out.push(err);
+  // A line of the script's own, not a call's: opened, it shows the script.
+  const own = (key: string, text: string, state: string, category: ActionCategory): WorkItem => {
+    const line: WorkItem = { kind: "action", text, state, key: `${item.key}~${key}`, at: item.at, end: item.end, category };
+    if (item.seq !== undefined) line.seq = item.seq;
+    if (item.toolId) line.toolId = item.toolId;
+    return line;
+  };
+  // Unless its last call failed already: a call it caught failing, then later calls and a throw, still say the script's.
+  const saidFailed = !item.innerPast && out.at(-1)?.state === "failed";
+  // Its pictures, as they stand while it runs: before the counted line, which is the live end then.
+  if (item.images?.length) {
+    const pics: WorkItem = { ...own("pics", item.images.length === 1 ? "Showed a picture" : `Showed ${item.images.length} pictures`, "done", "media"), images: [...item.images], more: 0 };
+    if (running || failed) pics.scriptState = running ? "running" : "failed";
+    out.push(pics);
   }
+  // Counted, never dropped in silence. It runs while the script does: the newest steps are among these.
+  if (item.innerPast) out.push({ kind: "action", text: moreStepsWords(item.innerPast), state: running ? "running" : "done", key: `${item.key}~more`, at: item.at, end: item.end, category: "other", more: item.innerPast });
+  if (failed && !saidFailed) out.push(own("err", "Ran code", "failed", "run"));
   return out;
 }
+
+/** A script's steps past those its entry keeps, as their one line says them. */
+export const moreStepsWords = (n: number): string => (n === 1 ? "+1 more step" : `+${n} more steps`);
+
+/**
+ * What a call of a script's, or the line of the pictures it showed, reads its detail again on besides its own state:
+ * the script's piece (`seq`), and only once the script closed. While it runs its detail holds none of its calls and
+ * nothing it returned, so a piece that streams in is never a reason to read it (Review 2c N3, M3). "" for any other
+ * action.
+ */
+export const stepReadOn = (item: Pick<WorkItem, "codeModeStepId" | "more" | "scriptState" | "seq">): string =>
+  (item.codeModeStepId || item.more !== undefined) && item.scriptState !== "running" ? String(item.seq ?? "") : "";
 
 /**
  * What each call made, where the steps do not say it themselves (a transcript from before they did): the script's
@@ -1095,14 +1137,15 @@ function madeBySteps(calls: readonly CodeModeStep[], ids: readonly string[] | un
  * and what it returned or why it failed, so its opened line reads as any action's. Undefined while the script's is
  * unread; a call the trace no longer holds keeps only its file.
  */
-export function stepDetailOf(detail: ActionDetail | null | undefined, step: Pick<WorkItem, "codeModeStepId" | "stepPath" | "toolId">): ActionDetail | null | undefined {
+export function stepDetailOf(detail: ActionDetail | null | undefined, step: Pick<WorkItem, "codeModeStepId" | "stepPath" | "toolId" | "scriptState">): ActionDetail | null | undefined {
   if (!detail || !step.codeModeStepId) return detail;
   const call = readCodeModeCalls(detail.code_mode_calls).find((c) => c.id === step.codeModeStepId);
   // A call that failed with no word of its own, or only that its script ended first (a timeout, a throw mid-call): the
-  // script's own error, so why it ended is never hidden (Review 2 P2-2).
-  const scriptError = () => stripScriptWrapper(s(detail.output)).trim() || null;
-  const failedQuietly = !!call && call.ok === false && unsettledError(call.error);
-  const out: ActionDetail = { output: call ? (failedQuietly ? (scriptError() ?? (call.error ? "Stopped before it returned" : null)) : (call.error ?? call.output ?? null)) : null };
+  // script's own error, so why it ended is never hidden (Review 2 P2-2). Only where the script failed: what one that
+  // ended well returned is no reason (a call it never waited for). What the call itself kept comes first.
+  const scriptError = () => (step.scriptState === "failed" && stripScriptWrapper(s(detail.output)).trim()) || null;
+  const failedQuietly = !!call && call.ok === false && !call.output && unsettledError(call.error);
+  const out: ActionDetail = { output: call ? (failedQuietly ? (scriptError() ?? (call.error ? "Stopped before it returned" : null)) : ((unsettledError(call.error) ? undefined : call.error) ?? call.output ?? null)) : null };
   const tool = call?.toolId || step.toolId || detail.tool;
   if (tool) out.tool = tool;
   const input = call?.input ?? (step.stepPath ? { path: step.stepPath } : undefined);

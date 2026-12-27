@@ -395,7 +395,7 @@ fn closed(entry: EntryBody, tool: Option<String>, state: ActionState) -> (EntryB
                 settle(run, state);
             }
             let detail = ActionDetail { tool: tool.unwrap_or_else(|| "stand_in".into()), closed_by_node: true, ..ActionDetail::default() };
-            (EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new() }, Some(detail))
+            (EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }, Some(detail))
         }
         entry => (entry, None),
     }

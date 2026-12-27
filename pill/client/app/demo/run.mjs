@@ -680,7 +680,7 @@ if (!rows("account").some((a) => a.provider === "google-antigravity")) {
 // Every turn the hub starts is told entry by entry. Two discussions are
 // told slowly and asked again a little after each turn ends, so the
 // project always has work running while someone looks.
-const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
+const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, codeModeWork, CODE_MODE_ASK, codeModeLive, CODE_MODE_LIVE_ASK, CODE_MODE_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
 const { TOUR, TOUR_HELPERS, tourWork } = await import("./discussionTour.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
@@ -795,6 +795,15 @@ async function tell(t, roles) {
     }
     if (t.origin?.kind !== "channel" && asked.includes(INTEGRATION_ICONS_ASK)) {
       await ask("play", { thread: t.id, steps: integrationIconsWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    // A turn of Code Mode scripts, and a long one held open at work (code-mode shots).
+    if (t.origin?.kind !== "channel" && asked.includes(CODE_MODE_ASK)) {
+      await ask("play", { thread: t.id, steps: codeModeWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    if (t.origin?.kind !== "channel" && asked.includes(CODE_MODE_LIVE_ASK)) {
+      await ask("play", { thread: t.id, steps: codeModeLive(turn.text, OWNER), hold_ms: CODE_MODE_HOLD_MS });
       return;
     }
     // A turn of file actions whose files are real, on the thread's machine (action-file-open shots).

@@ -467,8 +467,9 @@ const PictureMark = (): JSX.Element => <Ic i="i-img" class="limg-err-i" />;
  * - `noteTo`: where notes made on it once it is opened go, when the words it is in say (an ask's answer, a page's
  *   notes, a Markdown deliverable's own notes, a thread's draft; null: only shown). Left out, a thread's reply's
  *   picture takes notes on the thread's draft where it takes messages, as it always has.
+ * - `title`: what it is called where it opens, for a file whose own name says nothing (a picture an action returned).
  */
-export function LocalImage(props: { thread: string; src: string; alt: string; messageable?: boolean; linked?: boolean; node?: string | null; wiki?: string; caption?: string; noteTo?: PictureNotesTo }): JSX.Element {
+export function LocalImage(props: { thread: string; src: string; alt: string; title?: string; messageable?: boolean; linked?: boolean; node?: string | null; wiki?: string; caption?: string; noteTo?: PictureNotesTo }): JSX.Element {
   const [state, setState] = createSignal<State>({ s: "wait" }, { ownedWrite: true });
   // Each Retry reads the picture again (`fresh`), the tile kept in place, busy, until the read settles.
   const [tries, setTries] = createSignal(0, { ownedWrite: true });
@@ -634,7 +635,7 @@ export function LocalImage(props: { thread: string; src: string; alt: string; me
   /** Its subject as notes name it: the file's path or the kept picture's address, and what it is called on screen. */
   const subjectOf = (r: ImageRef) =>
     r.kind === "file"
-      ? { name: r.path, title: r.name }
+      ? { name: r.path, title: props.title || r.name }
       : r.kind === "wikiAsset"
         ? { name: `${WIKI_ASSET_SCHEME}${r.asset}`, title: caption() || label() }
         : { name: `pill-att://${r.id}`, title: label() };

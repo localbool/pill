@@ -917,7 +917,7 @@ impl Store {
                 integration: None,
                 inner_tools: Vec::new(),
                 inner_calls: Vec::new(),
-                created_entities: Vec::new(),
+                created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
             }),
             detail: Some(detail),
             turn: None,

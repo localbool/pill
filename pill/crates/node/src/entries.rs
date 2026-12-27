@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
-use pill_proto::transcript::{ActionCategory, ActionState, ActionVisibility, CODE_MODE_STEPS_KEPT, CodeModeStepSummary, EntryBody, MessageFrom, Progress, SubagentRun};
+use pill_proto::transcript::{ActionCategory, ActionState, ActionVisibility, CODE_MODE_IMAGES_KEPT, CODE_MODE_STEPS_KEPT, CodeModeStepSummary, EntryBody, MessageFrom, Progress, SubagentRun};
 use pill_proto::wire::{ActionDetail, AskAnswer, AskDetail, AskKind, AskQuestion, AskState, CodeModeCallDetail, EntryFrame, SubagentTraceItem, SubagentTraceKind, TurnEnd, TurnMark, TurnOutcome};
 use pill_proto::{AskId, Millis, ThreadId};
 use zeron_proto::QuestionOrigin;
@@ -601,14 +601,37 @@ pub struct CodeModeRun {
     pub tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<String>,
-    /// Steps past those kept: counted, never shown.
+    /// Steps past those kept: counted, each once, and said as a count
+    /// ([`EntryBody::Action::inner_past`]).
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub past: usize,
+    /// The pictures its script returned itself, and those of steps past the
+    /// ones kept ([`EntryBody::Action::images`]). A kept step's are its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 impl CodeModeRun {
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty() && self.calls.is_empty() && self.tools.is_empty() && self.made.is_empty() && self.past == 0
+        self.steps.is_empty() && self.calls.is_empty() && self.tools.is_empty() && self.made.is_empty() && self.past == 0 && self.images.is_empty()
+    }
+
+    /// Of the pictures `said`, those to keep: each once for the call (the
+    /// engine names a chat's picture by its bytes, so one a step returned
+    /// and its script showed is one path), at most
+    /// [`CODE_MODE_IMAGES_KEPT`] for the call, its steps' counted.
+    fn new_images(&self, said: Vec<String>) -> Vec<String> {
+        let held: Vec<&String> = self.steps.iter().flat_map(|step| &step.summary.images).chain(&self.images).collect();
+        let mut new: Vec<String> = Vec::new();
+        for path in said {
+            if held.len() + new.len() >= CODE_MODE_IMAGES_KEPT {
+                break;
+            }
+            if !held.contains(&&path) && !new.contains(&path) {
+                new.push(path);
+            }
+        }
+        new
     }
 
     /// Every step still running, said to have failed: its script ended
@@ -692,6 +715,12 @@ impl CodeModeRun {
             .map(|step| action_label::ObservedStep { active: step.active.clone(), done: step.summary.label.clone(), category: step.summary.category.unwrap_or(ActionCategory::Other), internal: step.internal, integration: step.summary.integration.clone() })
             .collect()
     }
+}
+
+/// The pictures a `toolResult` carried, as the engine kept them (its
+/// `previewPaths`: only ever the engine's own copies).
+fn result_images(result: &Value) -> Vec<String> {
+    result.get("previewPaths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|path| !path.is_empty()).map(str::to_owned).collect()
 }
 
 /// What a Code Mode step still running when its script ended is said to
@@ -814,13 +843,17 @@ fn note_labeled(labeled: &mut VecDeque<(String, String)>, key: &str, done: Optio
 }
 
 impl OpenAction {
-    /// What came back of it, without a secret it was given to keep
-    /// (`pill_proto::sealed_args::seal_return`): by its own call, seen as it
+    /// Whether it keeps a secret in the vault: by its own call, seen as it
     /// was made, or by a step of its script.
+    fn keeps(&self) -> bool {
+        self.keeps_secret || self.code_mode.steps.iter().any(|step| step.keeps_secret)
+    }
+
+    /// What came back of it, without a secret it was given to keep
+    /// (`pill_proto::sealed_args::seal_return`).
     fn seal_output(&self, failed: bool, output: &mut Option<String>) {
         if let Some(output) = output {
-            let keeps = self.keeps_secret || self.code_mode.steps.iter().any(|step| step.keeps_secret);
-            pill_proto::sealed_args::seal_return(&self.tool, keeps, failed, output);
+            pill_proto::sealed_args::seal_return(&self.tool, self.keeps(), failed, output);
         }
     }
 
@@ -840,8 +873,11 @@ impl OpenAction {
     }
 
     /// Its entry as it stands (`state`): the running words while it runs,
-    /// the settled ones once it returned.
+    /// the settled ones once it returned. One that keeps a secret says no
+    /// picture, its script's or any step's: no value can be taken out of
+    /// one, and a step before the one that kept it may have shown it.
     fn entry(&self, state: ActionState, subagent: Option<SubagentRun>) -> EntryBody {
+        let shown = |images: &Vec<String>| if self.keeps() { Vec::new() } else { images.clone() };
         let label = if state == ActionState::Running { self.label.clone() } else { self.settled_label() };
         EntryBody::Action {
             label,
@@ -860,12 +896,14 @@ impl OpenAction {
                 .code_mode
                 .steps
                 .iter()
-                .map(|step| match step.summary.ok {
-                    None if !step.active.is_empty() => CodeModeStepSummary { label: step.active.clone(), ..step.summary.clone() },
-                    _ => step.summary.clone(),
+                .map(|step| {
+                    let label = if step.summary.ok.is_none() && !step.active.is_empty() { &step.active } else { &step.summary.label };
+                    CodeModeStepSummary { label: label.clone(), images: shown(&step.summary.images), ..step.summary.clone() }
                 })
                 .collect(),
             created_entities: self.code_mode.made.clone(),
+            inner_past: u32::try_from(self.code_mode.past).unwrap_or(u32::MAX),
+            images: shown(&self.code_mode.images),
         }
     }
 
@@ -2098,7 +2136,7 @@ impl Merge {
             "toolResult" => {
                 let failed = event.get("isError").and_then(Value::as_bool).unwrap_or(false);
                 let exit_code = event.get("exitCode").and_then(Value::as_i64).map(|code| code as i32);
-                self.action_ended(text_of("id").unwrap_or_default(), failed, text_of("output"), exit_code, now);
+                self.action_ended(text_of("id").unwrap_or_default(), failed, text_of("output"), exit_code, result_images(event), now);
             }
             // What a subagent of the harness's own does, under the call
             // that started it: shown on that call as it happens.
@@ -2763,7 +2801,7 @@ impl Merge {
         self.push(now, block, true, Some(entry), Some(detail), None);
     }
 
-    fn action_ended(&mut self, id: String, failed: bool, mut output: Option<String>, exit_code: Option<i32>, now: Millis) {
+    fn action_ended(&mut self, id: String, failed: bool, mut output: Option<String>, exit_code: Option<i32>, images: Vec<String>, now: Millis) {
         let mut action = match self.st.actions.remove(&id) {
             Some(action) => action,
             // A return with no call before it: the call was made before the
@@ -2781,6 +2819,11 @@ impl Merge {
             action.code_mode.made_from_answer(answer, self.thread.as_str());
         }
         action.seal_output(failed || exit_code.is_some_and(|code| code != 0), &mut output);
+        // The pictures its script showed (Pi's `image()`).
+        if action.runs_code {
+            let new = action.code_mode.new_images(images);
+            action.code_mode.images.extend(new);
+        }
         if action.subagent.is_some() {
             // Its subagent may work on after its call returned (a background
             // agent): what it does is still said on this call.
@@ -3210,8 +3253,8 @@ impl Merge {
     /// A tool a Code Mode call's script called (`toolCall`), or what it
     /// returned (`toolResult`), under the open call `parent`: kept as one of
     /// its steps, said again by id in place. Its first
-    /// [`CODE_MODE_STEPS_KEPT`] are kept whole; past them each is counted and
-    /// its tool named, never shown. What a step that went well returned
+    /// [`CODE_MODE_STEPS_KEPT`] are kept whole; past them each is counted
+    /// once and its tool named, and a picture it returned is the call's. What a step that went well returned
     /// names what it made ([`made_ids`]). The call is said by its steps from
     /// then on ([`action_label::code_mode_observed`]), and said again, in
     /// place, with the next cut.
@@ -3254,13 +3297,15 @@ impl Merge {
                     integration: narrated.integration.clone(),
                     created_entities: Vec::new(),
                     started_at: Some(now),
+                    images: Vec::new(),
                 };
                 match run.steps.iter().position(|step| step.summary.id == id) {
                     // Said again: its newest words stand, how it went kept.
                     Some(at) => {
                         let step = &mut run.steps[at];
                         let kept = std::mem::take(&mut step.summary.created_entities);
-                        step.summary = CodeModeStepSummary { ok: step.summary.ok, duration_ms: step.summary.duration_ms, started_at: step.summary.started_at.or(summary.started_at), created_entities: kept, ..summary };
+                        let images = std::mem::take(&mut step.summary.images);
+                        step.summary = CodeModeStepSummary { ok: step.summary.ok, duration_ms: step.summary.duration_ms, started_at: step.summary.started_at.or(summary.started_at), created_entities: kept, images, ..summary };
                         step.active = narrated.active;
                         step.internal = internal;
                         step.keeps_secret |= keeps;
@@ -3287,7 +3332,10 @@ impl Merge {
                         run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false, keeps_secret: *keeps });
                     }
                     None => {
-                        run.past += 1;
+                        // Counted the first time it is said.
+                        if note_seen(&mut action.seen, id) {
+                            run.past += 1;
+                        }
                         // Its script still gives back what it was given.
                         action.keeps_secret |= *keeps;
                     }
@@ -3298,8 +3346,14 @@ impl Merge {
                 let output = inner.get("output").and_then(Value::as_str).filter(|text| !text.trim().is_empty());
                 // A result is a kept step's, by its id, or nothing of the
                 // call's: one past those kept, or of a step never said, is
-                // counted already and makes no chip.
+                // counted already and makes no chip. Its pictures are the
+                // call's own: a script's last screenshot is never lost to
+                // how many steps came before it.
+                let images = run.new_images(result_images(inner));
                 let Some(at) = run.steps.iter().position(|step| step.summary.id == id) else {
+                    if action.seen.contains(&id) {
+                        run.images.extend(images);
+                    }
                     return action_moved(action, &mut self.progress_at, now);
                 };
                 // What a creating step that went well made, as the same call
@@ -3320,6 +3374,7 @@ impl Merge {
                 step.summary.ok = Some(!failed);
                 step.summary.duration_ms = took;
                 let (tool_id, keeps) = (step.summary.tool_id.clone(), step.keeps_secret);
+                step.summary.images.extend(images);
                 if let Some(call) = run.calls.iter_mut().find(|call| call.id == id) {
                     call.ok = Some(!failed);
                     call.duration_ms = took;
@@ -5898,8 +5953,129 @@ mod tests {
         assert_eq!(calls.len(), CODE_MODE_STEPS_KEPT, "the first kept");
         assert_eq!(tools, ["read_file", "glob"], "a tool past what is kept is still named");
         assert_eq!(last.detail.as_ref().unwrap().code_mode_calls.len(), CODE_MODE_STEPS_KEPT);
+        assert_eq!(pictures_of(&last).0, 8, "those past the ones kept are counted");
         let Some(EntryBody::Action { label, category, .. }) = &last.entry else { unreachable!() };
         assert_eq!((label.as_str(), *category), (format!("Read {CODE_MODE_STEPS_KEPT} files").as_str(), Some(ActionCategory::Read)));
+    }
+
+    /// How many steps past those kept, and the pictures of each step and of
+    /// the call's own.
+    fn pictures_of(piece: &EntryFrame) -> (u32, Vec<Vec<String>>, Vec<String>) {
+        match &piece.entry {
+            Some(EntryBody::Action { inner_calls, inner_past, images, .. }) => (*inner_past, inner_calls.iter().map(|step| step.images.clone()).collect(), images.clone()),
+            other => panic!("not an action: {other:?}"),
+        }
+    }
+
+    /// A step past those kept is counted once however often it is said, on
+    /// every piece while the script runs, and a restart keeps the count.
+    #[test]
+    fn steps_past_those_kept_are_counted_once_each() {
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("execute", "for (const f of files) await read(f)") }), 1, &who);
+        let mut seq = 2;
+        for n in 0..CODE_MODE_STEPS_KEPT + 3 {
+            for _ in 0..2 {
+                merge.journal(seq, &nested("cm", json!({ "type": "toolCall", "id": format!("s{n}"), "call": { "kind": "readFile", "path": format!("f{n}.rs") } })), seq as Millis, &who);
+                seq += 1;
+            }
+        }
+        merge.flush_text();
+        let live = merge.take().unwrap();
+        assert_eq!(pictures_of(live.pieces.last().unwrap()).0, 3, "said twice, counted once, while it runs");
+        let kept: OpenAction = serde_json::from_value(serde_json::to_value(&merge.st.actions["cm"]).unwrap()).unwrap();
+        assert_eq!((kept.code_mode.past, kept.seen.len()), (3, 3), "a restart counts on from here");
+        merge.journal(seq, &json!({ "type": "toolResult", "id": "cm", "isError": false }), 200, &who);
+        assert_eq!(pictures_of(merge.take().unwrap().pieces.last().unwrap()).0, 3);
+    }
+
+    /// A picture a step returned is that step's, and one the script showed
+    /// itself is the call's; the same picture is said once; a step past
+    /// those kept hands its picture to the call; a direct call says none.
+    #[test]
+    fn a_scripts_pictures_are_said_on_the_step_or_the_call_that_returned_them() {
+        let shot = |n: usize| format!("/n/uploads/tool-{n}-image.png");
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "image(await tools.shot())") }), 1, &who);
+        let call = json!({ "kind": "mcp", "server": "browser", "tool": "screenshot", "input": {} });
+        merge.journal(2, &nested("cm", json!({ "type": "toolCall", "id": "s1", "call": call })), 2, &who);
+        merge.journal(3, &nested("cm", json!({ "type": "toolResult", "id": "s1", "isError": false, "previewPaths": [shot(1)] })), 3, &who);
+        // Said again after its result: its picture stays.
+        merge.journal(4, &nested("cm", json!({ "type": "toolCall", "id": "s1", "call": call })), 4, &who);
+        // Of a step never said: nothing of the call's.
+        merge.journal(5, &nested("cm", json!({ "type": "toolResult", "id": "ghost", "isError": false, "previewPaths": [shot(9)] })), 5, &who);
+        merge.flush_text();
+        assert_eq!(pictures_of(merge.take().unwrap().pieces.last().unwrap()), (0, vec![vec![shot(1)]], vec![]), "shown while the script runs");
+        merge.journal(6, &json!({ "type": "toolResult", "id": "cm", "isError": false, "previewPaths": [shot(1), shot(2), shot(2), ""] }), 6, &who);
+        assert_eq!(pictures_of(merge.take().unwrap().pieces.last().unwrap()), (0, vec![vec![shot(1)]], vec![shot(2)]));
+
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "for (;;) await tools.shot()") }), 1, &who);
+        for n in 0..=CODE_MODE_STEPS_KEPT {
+            let seq = 2 + 2 * n as u64;
+            merge.journal(seq, &nested("cm", json!({ "type": "toolCall", "id": format!("s{n}"), "call": call })), seq as Millis, &who);
+            let shown = if n == CODE_MODE_STEPS_KEPT { vec![shot(7)] } else { vec![] };
+            merge.journal(seq + 1, &nested("cm", json!({ "type": "toolResult", "id": format!("s{n}"), "isError": false, "previewPaths": shown })), seq as Millis, &who);
+        }
+        merge.journal(200, &json!({ "type": "toolResult", "id": "cm", "isError": false, "previewPaths": (20..60).map(shot).collect::<Vec<_>>() }), 200, &who);
+        let (past, _, own) = pictures_of(merge.take().unwrap().pieces.last().unwrap());
+        assert_eq!((past, own.len(), own[0].clone()), (1, CODE_MODE_IMAGES_KEPT, shot(7)), "the call's, and no more than it keeps");
+
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "toolCall", "id": "d", "call": call }), 1, &who);
+        merge.journal(2, &json!({ "type": "toolResult", "id": "d", "isError": false, "previewPaths": [shot(1)] }), 2, &who);
+        assert_eq!(pictures_of(merge.take().unwrap().pieces.last().unwrap()), (0, vec![], vec![]), "a direct call reads as it did");
+    }
+
+    /// A script that keeps a secret, by a step kept, by one past those kept
+    /// or by its own words, says no picture from then on: not its own, nor
+    /// one a step took before, nor after a restart. What it showed until
+    /// then was said, on a piece the next one stands for.
+    #[test]
+    fn a_script_that_keeps_a_secret_says_no_picture() {
+        let shot = |n: usize| format!("/n/uploads/tool-{n}-image.png");
+        let look = json!({ "kind": "mcp", "server": "browser", "tool": "screenshot", "input": {} });
+        let store = json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": { "name": "acme", "kind": "api_key", "value": "sk-live-Zq81kfPw03" } });
+        let none = |piece: &EntryFrame, why: &str| {
+            let (_, steps, own) = pictures_of(piece);
+            assert!(own.is_empty() && steps.iter().all(Vec::is_empty), "{why}: {steps:?} {own:?}");
+        };
+        // The step that keeps it: the second, the last kept, and the first
+        // and second past those kept.
+        for at in [1, CODE_MODE_STEPS_KEPT - 1, CODE_MODE_STEPS_KEPT, CODE_MODE_STEPS_KEPT + 1] {
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "image(await tools.shot())") }), 1, &who);
+            let mut seq = 1;
+            let mut step = |merge: &mut Merge, n: usize, call: &Value, shown: Vec<String>| {
+                seq += 2;
+                merge.journal(seq, &nested("cm", json!({ "type": "toolCall", "id": format!("s{n}"), "call": call })), seq as Millis, &who);
+                merge.journal(seq + 1, &nested("cm", json!({ "type": "toolResult", "id": format!("s{n}"), "isError": false, "previewPaths": shown })), seq as Millis, &who);
+            };
+            for n in 0..at {
+                // The first, and one past those kept where there is one.
+                step(&mut merge, n, &look, if n == 0 || n == CODE_MODE_STEPS_KEPT { vec![shot(n)] } else { vec![] });
+            }
+            merge.flush_text();
+            let (_, steps, own) = pictures_of(merge.take().unwrap().pieces.last().unwrap());
+            assert_eq!((steps[0].clone(), own.len()), (vec![shot(0)], usize::from(at > CODE_MODE_STEPS_KEPT)), "the premise: shown until then");
+
+            step(&mut merge, at, &store, vec![]);
+            step(&mut merge, at + 1, &look, vec![shot(98)]);
+            merge.flush_text();
+            none(merge.take().unwrap().pieces.last().unwrap(), &format!("{at}, running"));
+            let kept: OpenAction = serde_json::from_value(serde_json::to_value(&merge.st.actions["cm"]).unwrap()).unwrap();
+            assert_eq!(kept.entry(ActionState::Running, None), merge.st.actions["cm"].entry(ActionState::Running, None), "{at}: the same after a restart");
+            merge.journal(200, &json!({ "type": "toolResult", "id": "cm", "isError": false, "output": "done", "previewPaths": [shot(0), shot(99)] }), 200, &who);
+            let last = merge.take().unwrap().pieces.pop().unwrap();
+            none(&last, &format!("{at}, ended"));
+            assert_eq!(last.detail.unwrap().output.as_deref(), Some("[sealed]"), "{at}: as its words are");
+        }
+
+        // By its own words, with no step said.
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "await tools.pill.secret_store({ name: 'acme', value: key }); image(shot)") }), 1, &who);
+        merge.journal(2, &json!({ "type": "toolResult", "id": "cm", "isError": false, "previewPaths": [shot(1)] }), 2, &who);
+        none(merge.take().unwrap().pieces.last().unwrap(), "by its words");
     }
 
     /// A script that only looks at what tools there are is plumbing, while
