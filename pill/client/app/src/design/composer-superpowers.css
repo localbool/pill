@@ -146,6 +146,14 @@ html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,
   color:var(--u-text-2);font:var(--u-t-small);line-height:20px;white-space:nowrap}
 .snp-will>code{display:flex;min-width:0;padding:0;background:none;color:var(--u-text);font-family:var(--u-mono);font-size:12px}
 .snp-wb{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* A slug another has: said beside its label, on the label's line, so nothing moves and the slug it gets instead keeps the
+   line's end, cut sooner. */
+.snp-slugf .u-field[data-state="error"]{grid-template-columns:auto minmax(0,1fr);column-gap:8px}
+.snp-slugf .u-field[data-state="error"]>label{grid-area:1/1}
+.snp-slugf .u-field[data-state="error"]>.u-input{grid-area:2/1/auto/-1}
+.snp-slugf .u-field[data-state="error"]>.u-field-h{grid-area:1/2;color:var(--u-fault);line-height:20px;white-space:nowrap}
+.snp-slugf .u-field[data-state="error"]>.u-field-h>.u-ic{display:none}
+.snp-slugf:has(.u-field[data-state="error"]) .snp-will{max-width:calc(100% - 77px)}
 /* The snippet's words: one borderless container on the control step, its actions inside it, its words on the fields' own
    column. */
 .snp-comp{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 8px 8px;border-radius:var(--u-r-window);background:var(--u-control)}
@@ -192,6 +200,9 @@ html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,
 html[data-u-kb] .snp-sheet .snp-b{min-height:clamp(72px,calc(var(--app-h,100dvh) - 336px),168px);max-height:clamp(72px,calc(var(--app-h,100dvh) - 336px),320px)}
 html[data-u-at="phone"][data-u-kb] .snp-sheet .snp-form{grid-template-columns:minmax(0,1fr) minmax(0,148px)}
 html[data-u-kb] .snp-sheet .snp-form{row-gap:12px}
+/* That column holds one of the two: the slug it gets instead says the other. */
+html[data-u-at="phone"][data-u-kb] .snp-slugf:has(.snp-will code) .u-field-h{display:none}
+html[data-u-at="phone"][data-u-kb] .snp-slugf .snp-will{max-width:calc(100% - 40px)}
 /* A tablet on its side leaves the form less than its three lines and Save: it takes the room the window keeps round it. */
 @media (min-height:501px){html[data-u-at="desk"][data-u-kb] .snp-sheet.u-sheet-in:has(.snp-form){max-height:min(660px,calc(var(--app-h,100dvh) - 16px))}}
 html[data-u-at="desk"][data-u-kb] .snp-sheet .u-sheet-b:has(>.snp-form){padding-bottom:12px}

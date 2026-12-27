@@ -157,13 +157,45 @@ test("typed on one device, in the other's composer; sent there, gone from both",
     await other.until(`[...document.querySelectorAll('[data-slot=trigger-menu-content] [role=option]:not([hidden]) .sli-s')].some((s) => s.textContent === '/friday')`, 10_000);
     await other.close();
 
-    step("a snippet refused once the modal shows another place's: said in a toast, never back in its form there");
+    step("a snippet refused at once: back in its form, said by its slug alone; then, once the modal shows another place's: said in a toast, never back in its form there");
     const project = madeId(cmd(app.hub, "project.create", { name: "Storefront" }));
     const C = madeId(cmd(app.hub, "thread.create", { title: "In a project", project, harness: "claude-code", model: "Opus 5.5" }));
     cmd(app.hub, "thread.send", { thread: C, text: "Hello" });
     // The hub's answer to it is this test's to give.
     await app.run(`(() => { const p = __pill.the(); const o = p.send.bind(p); p.send = (n, a, x) => (n === 'snippet.save' ? { id: 'held', answer: new Promise((r) => (window.__answer = r)) } : o(n, a, x)); return true; })()`);
     const fill = (sel, value) => app.run(`(() => { const i = document.querySelector(${J(sel)}); i.focus(); i.value = ${J(value)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    const taken = `(window.__answer({ ok: false, reason: 'another snippet here answers to \`/taken\` already', rejected: { why: 'conflict' } }), (window.__answer = null), true)`;
+    // The cards alone: what a screen reader was told last stays in the host, unseen, and an earlier card may be up yet.
+    const toasts = `[...document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving])')].map((t) => t.textContent.trim()).join(' | ')`;
+    await app.run(`(document.querySelector('.snp-sheet .snp-new').click(), true)`);
+    await app.until(`!!document.querySelector('.snp-sheet .snp-b')`, 5_000);
+    await fill(".snp-sheet .snp-b", "Refused at once");
+    await fill(".snp-sheet .snp-slugf input", "taken");
+    await app.run(`(document.querySelector('.snp-sheet .snp-save').click(), true)`);
+    await app.until(`typeof window.__answer === 'function'`, 5_000);
+    await app.run(taken);
+    await app.until(`document.querySelector('.snp-sheet .snp-slugf [role=alert]')?.textContent === 'Taken'`, 5_000);
+    await sleep(400);
+    const form = await app.run(`(() => { const q = (s) => document.querySelector('.snp-sheet ' + s); return { toasts: ${toasts}, at: document.activeElement === q('.snp-slugf input'), slug: q('.snp-slugf input').getAttribute('aria-invalid'), says: document.getElementById(q('.snp-slugf input').getAttribute('aria-describedby'))?.textContent, prompt: q('.snp-b').getAttribute('aria-invalid'), state: q('.snp-comp').dataset.state ?? null, foot: q('.snp-why')?.textContent ?? null }; })()`);
+    assert.ok(!form.toasts.includes("/taken"), `never said saved over why it is not: ${form.toasts}`);
+    assert.deepEqual({ ...form, toasts: "" }, { toasts: "", at: true, slug: "true", says: "Taken", prompt: null, state: null, foot: null });
+    // Said until the slug is changed, whatever else is.
+    await fill(".snp-sheet .snp-title input", "Refused");
+    assert.equal(await app.run(`document.querySelector('.snp-sheet .snp-slugf [role=alert]')?.textContent`), "Taken");
+    await fill(".snp-sheet .snp-slugf input", "free");
+    await app.until(`!document.querySelector('.snp-sheet .snp-slugf [role=alert]')`, 5_000);
+    // Refused for what is wrong with nothing in the form: said at its foot, Save pressed again from where the focus is.
+    await app.run(`(document.querySelector('.snp-sheet .snp-save').click(), true)`);
+    await app.until(`typeof window.__answer === 'function'`, 5_000);
+    await app.run(`(window.__answer({ ok: false, reason: 'at most 500 snippets are kept in one place: remove one first', rejected: { why: 'invalid' } }), (window.__answer = null), true)`);
+    await app.until(`document.querySelector('.snp-sheet .snp-why')?.textContent === 'Snippet limit reached'`, 5_000);
+    await app.until(`document.activeElement === document.querySelector('.snp-sheet .snp-save')`, 2_000);
+    assert.deepEqual(await app.run(`[document.querySelector('.snp-sheet .snp-b').getAttribute('aria-invalid'), document.querySelector('.snp-sheet .snp-comp').dataset.state ?? null]`), [null, null]);
+    await app.run(`(document.querySelector('.snp-sheet .snp-cancel').click(), true)`);
+    await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 2`, 5_000);
+    await app.run(`([...document.querySelectorAll('.snp-sheet .snp-row')].find((r) => r.querySelector('.snp-t').textContent === 'Refused').querySelector('.snp-rm').click(), true)`);
+    await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 1`, 5_000);
+
     await app.run(`(document.querySelector('.snp-sheet .snp-new').click(), true)`);
     await app.until(`!!document.querySelector('.snp-sheet .snp-b')`, 5_000);
     await fill(".snp-sheet .snp-b", "Kept at Home");
@@ -172,9 +204,11 @@ test("typed on one device, in the other's composer; sent there, gone from both",
     await app.until(`typeof window.__answer === 'function' && document.querySelectorAll('.snp-sheet .snp-row').length === 2`, 5_000);
     await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(C)} } }), true)`);
     await app.until(at("In a project"), 20_000);
-    await app.run(`(window.__answer({ ok: false, reason: 'another snippet here answers to \`/taken\` already', rejected: { why: 'conflict' } }), true)`);
-    await app.until(`document.querySelector('.u-toasts')?.textContent.includes('Snippet not saved')`, 5_000);
-    await sleep(500);
+    await app.run(taken);
+    await app.until(`${toasts}.includes('Snippet not synced')`, 5_000);
+    assert.ok(!(await app.run(toasts)).includes("/taken"), "in the place of the word that it was saved");
+    await sleep(4_000);
+    assert.ok((await app.run(toasts)).includes("Slug taken · Kept at Home"), "why first, and long enough to be read");
     assert.equal(await app.run(`!!document.querySelector('.snp-sheet .snp-b')`), false);
     assert.equal(await app.run(`localStorage.getItem(${J(`pill:snippets:${project}`)})`), null, "nothing of it in the project");
   } finally {

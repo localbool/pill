@@ -5,12 +5,12 @@
 
 import type { Row, Status } from "@pill/sync";
 import { onDraftsWiped } from "./drafts";
-import { draftRowChanged, draftSaid, draftsCameOn, draftsCaughtUp, syncDraftsWith } from "./draftSync";
+import { draftRowChanged, draftSaid, draftsCameOn, draftsCaughtUp, draftsLineOpened, syncDraftsWith } from "./draftSync";
 import type { DraftAnswer, DraftRow } from "./draftSync";
 import { hasFeatureIn } from "./features";
 import type { ProductFeatureId } from "./features";
 import { the } from "./sync";
-import { snippetRowsChanged, snippetsCaughtUp, syncSnippetsWith } from "./thread/slash/snippets";
+import { snippetRowsChanged, snippetsCameOn, snippetsCaughtUp, snippetsLeft, snippetsLineOpened, syncSnippetsWith } from "./thread/slash/snippets";
 import type { SnippetAnswer, SnippetRow } from "./thread/slash/snippets";
 
 /** What this needs of the engine (`Pill`). */
@@ -20,21 +20,21 @@ export interface ComposerHub {
   watchList(spec: { kind: string }, fn: (keys: string[]) => void): () => void;
   watchRow(kind: string, key: string, fn: (row: Row | null) => void): () => void;
   onStatus(fn: (s: Status) => void): () => void;
+  /** Each time the line opens, as it does (`Pill.onLineOpen`), before the copy catches up on it. */
+  onLineOpen(fn: () => void): () => void;
   onCaughtUp(fn: () => void): () => void;
+  /** Told the copy's revision once every row of it up to there is told (`Pill.onRows`). */
+  onRows(fn: (rev: number) => void): () => void;
   send(name: string, args: never): { answer: Promise<unknown> };
   onSent(fn: (name: string, args: unknown, answer: Promise<unknown>) => void): () => void;
 }
-
-/** What a status says of the copy's revision is told a moment before the rows it counts. */
-const ROWS_MS = 50;
 
 /** Every row of a kind the copy holds, each kept current. `told`: the keys whose row came, changed or went. `listed`: once,
  *  as the copy first says which there are. */
 function follow(hub: ComposerHub, kind: string, told: (keys: string[]) => void, listed = () => {}) {
   const rows = new Map<string, { row: Row | null; stop: () => void }>();
-  let top = 0;
   let keys: string[] | undefined;
-  hub.watchList({ kind }, (now) => {
+  const stop = hub.watchList({ kind }, (now) => {
     const first = keys === undefined;
     keys = now;
     const here = new Set(now);
@@ -46,9 +46,7 @@ function follow(hub: ComposerHub, kind: string, told: (keys: string[]) => void, 
       rows.set(k, held);
       held.stop = hub.watchRow(kind, k, (row) => {
         held.row = row;
-        if (!row) return;
-        top = Math.max(top, Number(row.rev) || 0);
-        told([k]);
+        if (row) told([k]);
       });
     }
     told(went);
@@ -56,12 +54,14 @@ function follow(hub: ComposerHub, kind: string, told: (keys: string[]) => void, 
   });
   return {
     keys: () => keys,
-    /** The latest revision of any row of it told: the copy has come to that, whatever the status last said. */
-    top: () => top,
-    /** The copy went back (its rows are sent again): what was seen in it is no word of it now. */
-    back: () => void (top = 0),
     /** One row: null for none, undefined while the copy has not said. */
     row: (key: string): Row | null | undefined => (keys === undefined ? undefined : rows.has(key) ? (rows.get(key)!.row ?? undefined) : null),
+    stop: () => {
+      stop();
+      for (const held of rows.values()) held.stop();
+      rows.clear();
+      keys = undefined;
+    },
   };
 }
 
@@ -85,16 +85,14 @@ export function startComposerSync(hub: ComposerHub = the() as unknown as Compose
   const ready = () => hub.status.line === "open" && hub.status.caughtUp && !hub.status.signedOut;
   const send = async <T>(name: string, args: Record<string, unknown>) => (await hub.send(name, args as never).answer) as T;
   const member = () => hub.status.member;
-  /** The copy's revision as its rows here are known to show it: what a status says, once those have come. */
+  /** The copy's revision as its rows here show it: never one whose rows are still on their way, as a status's may be. */
   let rev = 0;
 
-  const cameOn = once(draftsCameOn);
   const drafts = follow(hub, "composer_draft", (keys) => {
     for (const key of keys) {
       const target = targetIn(key, member());
       if (target) draftRowChanged(target);
     }
-    cameOn();
   }, draftsCaughtUp);
   syncDraftsWith({
     on: () => on("synced_drafts"),
@@ -102,13 +100,11 @@ export function startComposerSync(hub: ComposerHub = the() as unknown as Compose
     whose: () => (hub.status.hubKey && member() ? `${hub.status.hubKey}|${member()}` : null),
     row: (target) => drafts.row(`${member()}:${target}`) as DraftRow | null | undefined,
     targets: () => (drafts.keys() ?? []).flatMap((key) => targetIn(key, member()) ?? []),
-    rev: () => Math.max(rev, drafts.top()),
+    rev: () => rev,
     send: (name, args) => send<DraftAnswer>(name, args),
   });
-  hub.onSent((_name, args, answer) => draftSaid(args, answer));
 
-  const look = once(snippetRowsChanged);
-  const snippets = follow(hub, "snippet", look);
+  const snippets = follow(hub, "snippet", once(snippetRowsChanged));
   syncSnippetsWith({
     on: () => on("synced_snippets"),
     ready,
@@ -118,39 +114,36 @@ export function startComposerSync(hub: ComposerHub = the() as unknown as Compose
       const rows = snippets.keys()?.map((key) => snippets.row(key));
       return rows && rows.every(Boolean) ? (rows as unknown as SnippetRow[]) : null;
     },
-    rev: () => Math.max(rev, snippets.top()),
+    rev: () => rev,
     send: (name, args) => send<SnippetAnswer>(name, args),
   });
-  // Signed out, here or in another tab: the hub's are never put back on this device.
-  onDraftsWiped(() => syncSnippetsWith(null));
 
   // Caught up, its rows were told before it says so.
   const caughtUp = () => ((rev = hub.status.rev), draftsCaughtUp(), snippetsCaughtUp());
-  hub.onCaughtUp(caughtUp);
   // This tab the one that writes from now on (another closed): what that one left unsent is this one's to send.
   let writer = hub.status.writer;
-  let coming = false;
-  const comes = () => {
-    const now = hub.status.rev;
-    if (now < rev) {
+  const stops = [
+    drafts.stop,
+    snippets.stop,
+    hub.onSent((_name, args, answer) => draftSaid(args, answer)),
+    hub.onLineOpen(() => (draftsLineOpened(), snippetsLineOpened())),
+    hub.onCaughtUp(caughtUp),
+    hub.onRows((now) => {
+      if (now === rev) return;
       rev = now;
-      drafts.back();
-      snippets.back();
-    }
-    if (now === rev || coming) return;
-    coming = true;
-    setTimeout(() => {
-      coming = false;
-      if (hub.status.rev >= now) rev = Math.max(rev, now);
       draftsCameOn();
-      look();
-      comes();
-    }, ROWS_MS);
-  };
-  hub.onStatus((s) => {
-    comes();
-    if (s.writer && !writer) snippetsCaughtUp();
-    writer = s.writer;
+      snippetsCameOn();
+    }),
+    hub.onStatus((s) => {
+      if (s.writer && !writer) snippetsLeft();
+      writer = s.writer;
+    }),
+  ];
+  // Signed out, here or in another tab: the hub's are never put back on this device, and nothing of them is kept here.
+  onDraftsWiped(() => {
+    for (const stop of stops.splice(0)) stop();
+    rev = 0;
+    syncSnippetsWith(null);
   });
   caughtUp();
 }

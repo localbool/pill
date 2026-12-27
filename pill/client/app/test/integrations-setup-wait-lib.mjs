@@ -97,12 +97,12 @@ export const SHORT = `(() => {
 /** `__beat()`: every machine's heartbeat comes, as the hub sends it (a new health row, `beat_at` moved). False: no row to send yet. */
 export const BEAT = `(() => {
   const subs = new Set();
-  let from, last;
+  let from, last, rev = 0;
   const note = (sub, what) => what?.row?.kind === "health" && subs.add(sub);
   globalThis.__beat = () => {
     if (!last?.value?.places?.length) return false;
     last = { ...last, value: { ...last.value, places: last.value.places.map((p) => ({ ...p, beat_at: Date.now() })) } };
-    from.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: [...subs].map((sub) => ({ ...last, sub })) } }));
+    from.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: [...subs].map((sub) => ({ ...last, sub })), rev } }));
     return true;
   };
   const Real = globalThis.Worker;
@@ -111,6 +111,7 @@ export const BEAT = `(() => {
       super(...args);
       this.addEventListener("message", ({ data, isTrusted }) => {
         if (!isTrusted || data?.op !== "values") return;
+        rev = data.rev;
         for (const v of data.values) if (subs.has(v.sub) && v.value) [from, last] = [this, v];
       });
     }

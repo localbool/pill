@@ -225,8 +225,8 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
     // both, and `record_rows` of `snippets` (`WayIn::offers_feature`).
-    hidden("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
-    hidden("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
+    redpill("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
+    redpill("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
     stable("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
     // The hub reads a sent paste's marks whatever is said here
     // ([`crate::attach::sent_pastes`]); one from before shows them in a
@@ -557,6 +557,23 @@ mod tests {
             assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
             assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
             assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
+        }
+    }
+
+    /// The two are lived with on Redpill first: a public build keeps neither
+    /// for the member's other devices unless told to, and each is told apart
+    /// from the other.
+    #[test]
+    fn synced_snippets_and_drafts_are_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        for (id, other) in [("synced_snippets", "synced_drafts"), ("synced_drafts", "synced_snippets")] {
+            assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
+            let without = format!("-{id}");
+            assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&without), id) && offers("1.0.1-redpill.1", Some(&without), other), "{id}");
+            for public in ["1.0.1", "1.0.0", "0.1.0-0123456789ab"] {
+                assert!(!offers(public, None, id) && !offers(public, Some(other), id), "{id} on {public}");
+                assert!(offers(public, Some(id), id) && offers(public, Some("redpill"), id), "{id} on {public}, told to");
+            }
         }
     }
 

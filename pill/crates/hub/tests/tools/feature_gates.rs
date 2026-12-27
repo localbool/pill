@@ -112,6 +112,9 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
         // Lived with on Redpill alone until real accounts have used it.
         assert!(welcome.features.iter().any(|f| f == "feat:outward_email_cal_drafts"), "{name}");
         assert!(welcome.features.iter().any(|f| f == "feat:terminal"), "{name}");
+        for synced in ["feat:synced_snippets", "feat:synced_drafts"] {
+            assert!(welcome.features.iter().any(|f| f == synced), "{name}: {synced} is lived with on Redpill");
+        }
         for unfinished in at(&[FeatureStage::Hidden]) {
             assert!(!welcome.features.contains(&unfinished), "{name} offers {unfinished}");
         }
@@ -120,9 +123,9 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_told_by_name_offers_unfinished_parts_and_logs_a_name_it_does_not_know() {
-    let env = [("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_FEATURES", "none,inbox_history,feat:synced_drafts,no_such_part")];
+    let env = [("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_FEATURES", "none,inbox_history,feat:web_deploy_release,no_such_part")];
     let (welcome, log) = welcomed("gates-told", &env, &[]).await;
-    assert_eq!(welcome.features, ["feat:inbox_history", "feat:synced_drafts"]);
+    assert_eq!(welcome.features, ["feat:inbox_history", "feat:web_deploy_release"]);
     let warned: Vec<&str> = log.lines().filter(|line| line.contains("PILL_FEATURES")).collect();
     assert_eq!(warned.len(), 1, "said once: {log}");
     assert!(warned[0].contains("no_such_part") && !warned[0].contains("inbox_history"), "{}", warned[0]);

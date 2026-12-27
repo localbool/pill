@@ -126,6 +126,7 @@ if (typeof window !== "undefined") {
       return;
     }
     if (!e.key.startsWith(PREFIX)) return;
+    ackedBeside(e.oldValue, e.newValue);
     held.delete(e.key);
     bump(e.key);
   });
@@ -298,8 +299,14 @@ const given = new Map<string, { rev: number; seen: Set<string> }>();
 const gaveHere = new Set<string>();
 /** Being removed on the hub, and removed: its copy here may yet have to say so. */
 const removing = new Set<string>();
-/** The revision the hub answered with last of each, by its id there: the copy is behind on it until it has come to that. */
+/** The revision the hub last answered this page, or another tab of this browser's, with of each, by its id there, since the
+ *  line last opened (`snippetsLineOpened`): the copy is behind on it until it has come to that, and it is kept no longer. */
 const acked = new Map<string, number>();
+/** Those kept here at a revision the hub, caught up with, has not come to, and that no page here heard it say: the hub is
+ *  back at an older copy of its own (a backup put back), and has none of what it took since. */
+const undone = new Set<string>();
+/** Something the last look found waits for the copy to come on. */
+let awaits = false;
 /** Who waits to hear whether the hub took a snippet as it was saved (`saves`): told why not, or nothing. */
 const waiting = new Map<string, Array<{ save: number; done: (why: string) => void }>>();
 let pageMark: Mark | null = null;
@@ -336,8 +343,21 @@ const asSnippet = (row: SnippetRow, id = row.id): Snippet => {
   const s = { id, title: row.title, slug: row.slug ?? "", body: row.body, createdAt: row.created_at, updatedAt: row.updated_at };
   return { ...s, hub: { id: row.id, is: says(s), rev: row.rev } };
 };
+/** The latest revision of a snippet this browser knows the hub took. */
+const knownRev = (hub: { id: string; rev?: number }) => Math.max(acked.get(hub.id) ?? 0, hub.rev ?? 0);
 /** Whether the copy has yet to come to what the hub last took of a snippet from this browser. */
-const isBehind = (hub: { id: string; rev?: number }) => Math.max(acked.get(hub.id) ?? 0, hub.rev ?? 0) > port!.rev();
+function isBehind(hub: { id: string; rev?: number }): boolean {
+  const behind = knownRev(hub) > port!.rev();
+  awaits ||= behind;
+  return behind;
+}
+/** Another tab wrote a place's snippets: the revisions new in them are the hub's word to it, which this page's copy may
+ *  not have come to. */
+function ackedBeside(was: string | null, now: string | null): void {
+  if (!port) return;
+  const had = new Map(parse(was).map((s) => [s.hub?.id, s.hub?.rev ?? 0]));
+  for (const { hub } of parse(now)) if (hub && hub.rev > (had.get(hub.id) ?? 0)) acked.set(hub.id, knownRev(hub));
+}
 const scopesHere = (): string[] => {
   const names = new Set([...held.keys()]);
   const l = local();
@@ -387,13 +407,16 @@ function heard(id: string, why: string, save?: number): void {
  *  another, or shows another place's by now (in its form there, it would be saved as a new one of that place). */
 export const backInForm = (saved: { scope: string }, now: { open: boolean; writing: boolean; scope: string }): boolean => now.open && !now.writing && now.scope === saved.scope;
 
+/** Why, where the hub gave no reason to act on, or did not answer: kept on this device alone. */
+export const NOT_SYNCED = "Not synced";
+
 /** Why the hub did not take one, in a few words. */
 function whyNot(a: SnippetAnswer): string {
   const reason = a.ok ? "" : (a.reason ?? "");
   if (/answers to|own commands/.test(reason)) return "Slug taken";
   if (/at most \d+ snippets/.test(reason)) return "Snippet limit reached";
   if (/archived/.test(reason)) return "Project archived";
-  return "Not saved";
+  return NOT_SYNCED;
 }
 
 /** The same snippet, given by another device: the same words under the same title or slug. */
@@ -412,28 +435,33 @@ function merged(here: Snippet[], theirs: SnippetRow[]): Snippet[] {
     out.push(s);
   };
   // Those the hub is known to have first, so none of them is matched with another.
+  const own: Snippet[] = [];
   for (const s of here) {
     if (!s.hub) continue;
     const row = by.get(s.hub.id);
+    const lost = undone.has(s.hub.id);
     // Not in the copy yet: the hub took it after what the copy has come to. Else deleted elsewhere; what was changed here
-    // since is a new one.
+    // since is a new one, as is one the hub no longer knows it took.
     if (!row) {
-      if (isBehind(s.hub)) put(s);
-      else if (changedHere(s)) {
-        const { hub: _gone, ...own } = s;
-        put(own);
+      if (!lost && isBehind(s.hub)) put(s);
+      else if (lost || changedHere(s)) {
+        const { hub: _gone, ...now } = s;
+        // Another device may have given the hub back the one it lost.
+        if (lost) own.push(now);
+        else put(now);
       }
       continue;
     }
-    if (row.rev < Math.max(acked.get(row.id) ?? 0, s.hub.rev)) put(s);
+    // Come to it, the copy shows what the hub has. An older revision: it is back at a copy of its own from before it took
+    // this one, as where it has not come to it (`undone`).
+    if (!lost && row.rev < knownRev(s.hub) && isBehind(s.hub)) put(s);
     else {
       const now = asSnippet(row, s.id);
-      const later = changedHere(s) && (now.hub!.is === s.hub.is || row.updated_at <= s.updatedAt);
+      const later = (lost || row.rev < s.hub.rev || changedHere(s)) && (now.hub!.is === s.hub.is || row.updated_at <= s.updatedAt);
       put(later ? { ...s, hub: now.hub! } : now);
     }
   }
-  for (const s of here) {
-    if (s.hub) continue;
+  for (const s of [...own, ...here.filter((x) => !x.hub)]) {
     // The hub has it already (given to it by another device, or by a page that closed before it heard): the same words
     // under the same title or slug. One made here just now is the same only whole: a second one of those words may be meant.
     const fresh = mine.has(s.id) || sending.has(s.id);
@@ -476,7 +504,8 @@ function settle(left = false): void {
   owed ||= left;
   if (!rows || !hub) return;
   const all = owed;
-  owed = false;
+  owed = awaits = false;
+  for (const [id, rev] of [...acked]) if (rev <= port!.rev()) acked.delete(id);
   if (mark().of !== hub) {
     // Another hub than the one these were alike with, or the first: they are all this device's own, given to it once.
     for (const scope of scopesHere()) {
@@ -495,6 +524,7 @@ function settle(left = false): void {
     const next = merged(here, by.get(scope) ?? []);
     if (JSON.stringify(next) !== JSON.stringify(here)) write(scope, next);
   }
+  undone.clear();
   // Out of the copy too: nothing is left to say of it.
   const there = new Set(rows.map((r) => r.id));
   for (const id of [...removing]) if (!there.has(id) && !isBehind({ id }) && !mark().gone.includes(id)) removing.delete(id);
@@ -534,6 +564,26 @@ function remove(id: string): void {
   );
 }
 
+/**
+ * Whether what has the slug of `s` on the hub is not to let it go: changed here to what the hub does not take (too long,
+ * refused), or waiting itself, by way of others or not, for the slug `s` has there (two that changed slugs). What is not
+ * here is deleted here, or on its way.
+ */
+function slugStays(scope: string, s: Snippet): boolean {
+  const seen = new Set<string>();
+  for (let at = s; !seen.has(at.id); ) {
+    seen.add(at.id);
+    const { slug, hub } = at;
+    const row = slug ? port!.rows()?.find((r) => r.slug === slug && r.id !== hub?.id && snippetScope(r.project) === scope) : undefined;
+    const by = row && ofScope(scope).find((x) => x.hub?.id === row.id);
+    if (!by) return false;
+    if (snippetTooLong(by.body) || refused.get(by.id)?.is === says(by)) return true;
+    if (!clashed.has(by.id)) return false;
+    at = by;
+  }
+  return true;
+}
+
 /** Sends one snippet, new to the hub or changed. */
 function save(scope: string, s: Snippet): void {
   if (sending.has(s.id)) return;
@@ -545,11 +595,13 @@ function save(scope: string, s: Snippet): void {
   // From before the hub kept any, longer than it does: this device's alone.
   if (snippetTooLong(s.body)) return drop("Prompt over 16 KB");
   let now = s;
-  if (!s.hub || clashed.has(s.id)) {
+  const clash = clashed.get(s.id);
+  // One the member just saved has its slug from the form, and the member waits to hear of it.
+  if (!s.hub || clash || !mine.has(s.id)) {
     // Its slug one of its own among the hub's, a snippet deleted here that it still has apart.
-    const slug = uniqueSlug(s.slug, ofScope(scope).filter((x) => x.id !== s.id).map((x) => x.slug));
+    const others = ofScope(scope).filter((x) => x.id !== s.id).map((x) => x.slug);
+    const slug = uniqueSlug(s.slug, clash && slugStays(scope, s) ? [...others, s.slug] : others);
     // The one that has it there is not in the copy yet: it may be this very one, given by another device.
-    const clash = clashed.get(s.id);
     if (clash?.slug === slug && port!.rev() <= clash.rev) return;
     if (slug !== s.slug) {
       now = { ...s, slug };
@@ -605,8 +657,28 @@ function save(scope: string, s: Snippet): void {
 /** The hub's snippets changed in this device's copy. */
 export const snippetRowsChanged = (): void => settle();
 
+/** The line opened: the catch-up that follows is of the hub as it is now, which has all it ever took before, unless it is
+ *  back at an older copy of its own (`undone`). What it answered until now is no longer waited for. */
+export function snippetsLineOpened(): void {
+  acked.clear();
+}
+
+/** The copy came on, its rows told (`SnippetPort.rev`): looked at again only where something waits for that. */
+export function snippetsCameOn(): void {
+  if (awaits || clashed.size || given.size) settle();
+}
+
 /** The copy caught up: it says all there is now, and what was left unsent goes. */
 export function snippetsCaughtUp(): void {
+  if (!live()) return;
+  undone.clear();
+  const rev = port!.rev();
+  for (const scope of scopesHere()) for (const { hub } of ofScope(scope)) if (hub && hub.rev > rev && !((acked.get(hub.id) ?? 0) > rev)) undone.add(hub.id);
+  snippetsLeft();
+}
+
+/** What was left unsent goes: the copy caught up, or the tab that was to send it closed. */
+export function snippetsLeft(): void {
   if (!live()) return;
   // Whichever had a slug was let go of meanwhile where it is not in the copy now: nothing is left to wait for.
   clashed.clear();
@@ -618,7 +690,8 @@ export function syncSnippetsWith(to: SnippetPort | null): void {
   port = to;
   if (to) return;
   for (const id of [...waiting.keys()]) heard(id, "");
-  for (const held of [mine, saves, sending, refused, clashed, given, gaveHere, removing, acked]) held.clear();
+  for (const held of [mine, saves, sending, refused, clashed, given, gaveHere, removing, acked, undone]) held.clear();
+  owed = awaits = false;
   if (leftTimer) clearTimeout(leftTimer);
   leftTimer = null;
 }

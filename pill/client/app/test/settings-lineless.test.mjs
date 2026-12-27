@@ -430,7 +430,7 @@ const RACE = (stage) => `(() => {
   const got = (window.__race = { answered: [], emptied: 0, frames: 0, rows: 0, bars: 0, released: false });
   const lists = new Set(), members = new Set();
   const asks = new Map(), kept = new Map();
-  let status = null, hear = null, open = false, member = false, counting = false;
+  let rev = 0, status = null, hear = null, open = false, member = false, counting = false;
   const inCore = (s) => ({ ...s, caughtUp: false, first: false, sync: { ...s.sync, phase: 'core' } });
   const down = (s) => ({ ...s, line: 'dialling', caughtUp: false, first: false, sync: { ...s.sync, phase: 'reconnecting' } });
   const cut = (s) => (${J(stage)} === 'workspace' ? s : ${J(stage)} === 'disk' ? { ...s, whole: false } : ${J(stage)} === 'drop' && counting ? down(s) : inCore(s));
@@ -441,7 +441,7 @@ const RACE = (stage) => `(() => {
     if (document.querySelector('.main .us-page .us-gen-wait')) got.bars++;
     if (got.frames < 12) return void requestAnimationFrame(count);
     open = got.released = true;
-    give({ op: 'values', values: [...kept.values()] });
+    give({ op: 'values', values: [...kept.values()], rev });
     give({ op: 'status', status });
   };
   const ready = () => {
@@ -455,6 +455,7 @@ const RACE = (stage) => `(() => {
     if (open) return give(m);
     if (m.op === 'status') (status = m.status), give({ op: 'status', status: cut(m.status) });
     else if (m.op === 'values') {
+      rev = m.rev;
       const out = m.values.map((v) => (lists.has(v.sub) ? (kept.set(v.sub, v), got.emptied++, { ...v, value: [] }) : v));
       give({ ...m, values: out });
       if (out.some((v) => members.has(v.sub) && v.value)) member = true;
@@ -587,7 +588,7 @@ test("General opened again (Back from Snooze intervals, a resource on the hub): 
 const LINE = `(() => {
   const line = (window.__line = {});
   const lists = new Set(), kept = new Map();
-  let status = null, hear = null, as = null, empty = false;
+  let rev = 0, status = null, hear = null, as = null, empty = false;
   const give = (data) => hear(new MessageEvent('message', { data }));
   const say = () => give({ op: 'status', status: as ? as(status) : status });
   const at = (line, phase, resent) => (s) => ({ ...s, line, caughtUp: false, first: false, ...(resent ? { resent: true } : {}), sync: { ...s.sync, phase } });
@@ -597,11 +598,11 @@ const LINE = `(() => {
     as = at('open', 'core', resent);
     say();
     empty = resent;
-    if (resent) give({ op: 'values', values: [...kept.values()].map((v) => ({ ...v, value: [] })) });
+    if (resent) give({ op: 'values', values: [...kept.values()].map((v) => ({ ...v, value: [] })), rev });
     return __pill.the().status.sync.phase;
   };
   line.back = () => {
-    if (empty) give({ op: 'values', values: [...kept.values()] });
+    if (empty) give({ op: 'values', values: [...kept.values()], rev });
     as = null;
     empty = false;
     say();
@@ -609,6 +610,7 @@ const LINE = `(() => {
   const take = (m) => {
     if (m.op === 'status') return (status = m.status), say();
     if (m.op !== 'values') return give(m);
+    rev = m.rev;
     for (const v of m.values) if (lists.has(v.sub)) kept.set(v.sub, v);
     give(empty ? { ...m, values: m.values.map((v) => (lists.has(v.sub) ? { ...v, value: [] } : v)) } : m);
   };

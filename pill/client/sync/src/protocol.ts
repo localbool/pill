@@ -439,7 +439,11 @@ export type Answer =
   | { id: string; ok: false; reason: string; rejected: Rejected };
 
 export type ToPage =
-  | { op: "values"; values: Value[] }
+  /**
+   * What changed of what the page watches. `rev`: the copy's revision these bring the page to: every row up to it that
+   * the page watches is in this message or came before. With no values, a revision a status said that changed none.
+   */
+  | { op: "values"; values: Value[]; rev: number }
   | { op: "answer"; answer: Answer }
   | { op: "status"; status: Status }
   /** The copy caught up again after the line moved to another way, `Status.caughtUp` true all along: told as any catch-up's end. */

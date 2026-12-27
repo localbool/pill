@@ -38,7 +38,7 @@ pub const SNIPPETS_PER_SCOPE_MOST: i64 = 500;
 pub const SNIPPETS_MOST: i64 = 2_000;
 /// The slugs the composer's own `/` commands answer to (`RESERVED_SLUGS` in
 /// the app's `thread/slash/registry.ts`): no snippet takes one.
-pub const SNIPPET_SLUGS_RESERVED: &[&str] = &["model", "handoff", "brief", "pin", "settle", "snippet"];
+pub const SNIPPET_SLUGS_RESERVED: &[&str] = &["model", "handoff", "brief", "vault", "pin", "settle", "snippet"];
 
 /// A prompt snippet, Home's or a project's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -461,6 +461,8 @@ mod tests {
         for reserved in SNIPPET_SLUGS_RESERVED {
             assert!(snippet_slug(reserved).is_err() && snippet_slug(&reserved.to_uppercase()).is_err(), "{reserved}");
         }
+        assert!(snippet_slug("vault").is_err(), "the app's `/vault`");
+        assert_eq!(snippet_slug("vault-2").unwrap(), "vault-2");
 
         assert_eq!(snippet_body("  Hello\n\n{{cursor}} ").unwrap(), "  Hello\n\n{{cursor}} ", "kept as written");
         assert!(snippet_body(" \n\t").is_err());
