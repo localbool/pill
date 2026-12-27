@@ -38,14 +38,21 @@ fn dimension(n: u16) -> std::num::NonZeroU16 {
 }
 
 impl Terminal {
-    pub fn open(mut command: Command, look: &Look, size: (u16, u16)) -> Terminal {
+    pub fn open(command: Command, look: &Look, size: (u16, u16)) -> Terminal {
+        Terminal::open_after(command, look, size, "")
+    }
+
+    /// One in which `typed` was typed before the program began: it waits
+    /// there, as while an installer downloads.
+    pub fn open_after(mut command: Command, look: &Look, size: (u16, u16), typed: &str) -> Terminal {
         let (mut master, mut slave) = (0, 0);
         let mut window = libc::winsize { ws_col: size.0, ws_row: size.1, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: two descriptors to fill, no name wanted, a valid size.
         let opened = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut window) };
         assert_eq!(opened, 0, "a pseudo-terminal");
         // SAFETY: both were just opened and are ours alone.
-        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        let (mut master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        master.write_all(typed.as_bytes()).expect("typed");
         // SAFETY: sets a flag on a descriptor of ours.
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         command.envs(look.env.iter().copied()).stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);

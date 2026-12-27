@@ -85,6 +85,33 @@ fn a_device_is_let_in_from_the_code_and_so_is_the_next_with_nothing_to_type() {
     });
 }
 
+/// An Enter too many as `install.sh` downloads waits in the terminal for
+/// `pill setup`: it sets nothing up, nor does one pressed as the terminal is
+/// asked its colours. What Welcome says is read first.
+#[test]
+fn an_enter_typed_before_welcome_is_seen_starts_nothing() {
+    // Alone, with no `pill-hub` beside it, a start says so and ends there.
+    let scratch = Scratch::new("early");
+    let pill = scratch.0.join("pill");
+    std::fs::copy(PILL, &pill).unwrap();
+    let slow = Look { answers: Some(Duration::from_millis(150)), ..DARK };
+    for (look, before, during) in [(&DARK, "\r", ""), (&DARK, "\r\r\r", ""), (&slow, "\r", "\r"), (&slow, "", "\r\r")] {
+        let mut terminal = Terminal::open_after(scratch.command(&pill, &["setup", "--from-installer"]), look, (80, 24), before);
+        terminal.types(during);
+        terminal.shows("Start Pill  Enter");
+        // Long past the half second, and any work that had begun.
+        std::thread::sleep(Duration::from_millis(1500));
+        let text = terminal.text();
+        assert!(text.contains("Start Pill  Enter") && text.contains("Reach it through pill.link, encrypted"), "{before:?} {during:?} was taken for a yes:\n{text}");
+        assert!(!scratch.home().join(".local/share/pill-hub").exists() && !scratch.home().join(".config").exists());
+        // Pressed now, it is one.
+        terminal.types("\r");
+        terminal.shows("pill-hub isn't beside pill");
+        terminal.types("q");
+        terminal.ends();
+    }
+}
+
 #[test]
 fn a_terminals_late_answer_opens_nothing() {
     on_hub_stacks(|| async {

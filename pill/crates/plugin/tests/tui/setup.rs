@@ -425,12 +425,13 @@ fn setup_disabled_and_enabled_again_is_the_same_hub() {
     terminal.shows("Start Pill  Enter");
     terminal.types("a");
     terminal.sets("Data folder", &folder);
-    terminal.shows(&format!("Listen address  127.0.0.1:{port}"));
-    terminal.goes_to("Connection");
-    terminal.types("\x1b[C\x1b[C\x1b[C");
-    terminal.shows("No code to scan.");
+    // It has a hub, whose ways are its owner's: none is asked about, or
+    // turned on.
+    let text = terminal.shows(&format!("Listen address  127.0.0.1:{port}"));
+    assert!(!text.contains("Connection "), "{text}");
     terminal.types("s");
-    terminal.shows(OPEN_HERE);
+    let text = terminal.until("Home", |text| text.contains("Pair a device  p") || text.contains(" !  "));
+    assert!(text.contains("This machine") && !text.contains("pill.link"), "{text}");
     terminal.types("q");
     assert!(terminal.ends().success());
     let again = unit(&scratch, "pill-hub.service");

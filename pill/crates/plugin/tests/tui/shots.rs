@@ -43,6 +43,9 @@ const EXTRAS: [Look; 5] = [
     Look { name: "unknown", back: (255, 255, 255), text: (0, 0, 0), answers: None, ..DARK },
 ];
 
+/// The two of them with 16 colours.
+const SIXTEEN: [Look; 2] = [Look { name: "16-colours", env: &[("TERM", "xterm")], ..DARK }, Look { name: "light-16-colours", env: &[("TERM", "xterm")], ..LIGHT }];
+
 /// The eyes of the capsule, open: it blinks, and is not to be caught at it.
 const EYES: vt100::Color = vt100::Color::Rgb(0x1a, 0x16, 0x13);
 
@@ -238,9 +241,13 @@ fn shots_welcome_and_advanced() {
         }
         terminal.types("a");
         terminal.shows("Advanced settings");
-        terminal.types("\x1b[C");
-        terminal.shows("You can add the node later.");
+        terminal.shows("The node runs agents on this machine.");
         camera.take(&terminal, &called(8, "advanced"));
+        if !more && size == SMALL {
+            terminal.types("\x1b[C");
+            terminal.shows("You can add the node later.");
+            camera.take(&terminal, &extra("advanced-hub-only", &look, size));
+        }
         terminal.types("q");
         terminal.ends();
     }
@@ -258,6 +265,16 @@ impl Drop for Fresh {
         drop(Services(&self.scratch));
     }
 }
+
+/// Presses `Start Pill`, once Enter counts.
+fn starts(terminal: &mut Terminal) {
+    terminal.shows("Start Pill  Enter");
+    std::thread::sleep(Duration::from_millis(700));
+    terminal.types("\r");
+}
+
+/// The hub's usual port, which the pictures show: one test at a time has it.
+const PORT: u16 = 7420;
 
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tui/bin/pill-node");
 
@@ -278,7 +295,7 @@ impl Fresh {
         let machine = node.then(|| tokio::spawn(async move { Machines(vec![own_node(&data).await]) }));
         tokio::task::block_in_place(|| {
             let mut terminal = Terminal::open(fresh.pill(if node { &["setup"] } else { &["setup", "--hub-only"] }), &DARK, SMALL);
-            terminal.sets("Listen address", &format!("127.0.0.1:{}", free_port()));
+            terminal.shows(&format!("Listen address  127.0.0.1:{PORT}"));
             terminal.types("s");
             terminal.until("Home", |text| text.contains("Pair a device  p") || text.contains(" !  "));
             terminal.shows("Pair a device  p");
@@ -395,31 +412,32 @@ fn shots_starting_and_offline() {
 
 /// Setting up where another program has the hub's port, and with none in the
 /// way: Welcome, one Enter, and the next thing is the code. Its phone is let
-/// in, so this is the whole first run, by pill.link itself.
+/// in, so this is the whole first run, by pill.link itself. The last of it
+/// with 16 colours too, for the polish round.
 #[test]
 #[ignore = "takes pictures: scripts/tui-screenshots.sh"]
 fn shots_first_run_failed_and_paired() {
     on_hub_stacks(|| async {
         let camera = Camera::from_env();
-        for look in [DARK, LIGHT] {
-            let held = std::net::TcpListener::bind("127.0.0.1:7420").expect("the hub's usual port is free here");
-            let fresh = Fresh::new("sh-paired", true);
-            let mut terminal = Terminal::open(fresh.pill(&[]), &look, SMALL);
-            terminal.shows("Start Pill  Enter");
-            terminal.types("\r");
-            let text = terminal.shows("Port 7420 is already in use");
-            assert!(text.contains("Try again  Enter"), "{text}");
-            camera.take(&terminal, &name(10, "failed", &look, SMALL));
-            terminal.types("q");
-            terminal.ends();
-            drop((held, fresh));
+        for (look, more) in [DARK, LIGHT].map(|look| (look, false)).into_iter().chain(SIXTEEN.map(|look| (look, true))) {
+            if !more {
+                let held = std::net::TcpListener::bind(("127.0.0.1", PORT)).expect("the hub's usual port is free here");
+                let fresh = Fresh::new("sh-paired", true);
+                let mut terminal = Terminal::open(fresh.pill(&[]), &look, SMALL);
+                starts(&mut terminal);
+                let text = terminal.shows("Port 7420 is already in use");
+                assert!(text.contains("Try again  Enter") && text.contains("under Listen address.") && !text.contains("Full log"), "{text}");
+                camera.take(&terminal, &name(10, "failed", &look, SMALL));
+                terminal.types("q");
+                terminal.ends();
+                drop((held, fresh));
+            }
 
             let fresh = Fresh::new("sh-paired", true);
             let data = fresh.data();
             let node = tokio::spawn(async move { Machines(vec![own_node(&data).await]) });
             let mut terminal = Terminal::open(fresh.pill(&[]), &look, SMALL);
-            terminal.shows("Start Pill  Enter");
-            terminal.types("\r");
+            starts(&mut terminal);
             let text = tokio::task::block_in_place(|| terminal.until("the code", |text| text.contains("Waiting for your device") || text.contains(" !  ")));
             assert!(text.contains("Connection  pill.link"), "one key, and nothing else asked:\n{text}");
             let _node = node.await.expect("its node");
@@ -433,11 +451,46 @@ fn shots_first_run_failed_and_paired() {
             phone.let_in().await.expect("it is let in");
             terminal.shows("iPhone is paired");
             terminal.shows("Type pill on this machine to come back here");
-            camera.take_awake(&terminal, &name(11, "paired", &look, SMALL));
+            if more {
+                camera.take(&terminal, &extra("paired", &look, SMALL));
+            } else {
+                camera.take_awake(&terminal, &name(11, "paired", &look, SMALL));
+            }
             terminal.types("q");
             terminal.ends();
         }
     });
+}
+
+/// The hub itself finds its port taken, and says so in its log: it is to
+/// answer on every address of this machine, and another program has the port
+/// on one that is not asked before it starts. Each try adds a line to it.
+#[test]
+#[ignore = "takes pictures: scripts/tui-screenshots.sh"]
+fn shots_failed_with_its_log() {
+    let camera = Camera::from_env();
+    let _held = std::net::TcpListener::bind(("127.0.0.2", PORT)).expect("the hub's usual port is free here");
+    for look in [DARK, LIGHT] {
+        let fresh = Fresh::new("sh-log", false);
+        let mut pill = fresh.pill(&["setup", "--hub-only"]);
+        pill.env("PILL_HUB_HEALTH_TIMEOUT", "2");
+        let mut terminal = Terminal::open(pill, &look, SMALL);
+        terminal.shows("Advanced settings");
+        terminal.sets("Listen address", &format!("0.0.0.0:{PORT}"));
+        terminal.types("s");
+        terminal.shows("Port 7420 is already in use");
+        for _ in 0..3 {
+            terminal.types("\r");
+            terminal.shows("Always on        Starting");
+            terminal.shows("Port 7420 is already in use");
+        }
+        let text = terminal.shows("l  Full log");
+        let under = text.lines().skip_while(|row| !row.contains("under Listen address.")).skip(2).take_while(|row| !row.trim().is_empty()).count();
+        assert_eq!(under, 4, "four lines of its log:\n{text}");
+        camera.take(&terminal, &extra("failed-with-log", &look, SMALL));
+        terminal.types("q");
+        terminal.ends();
+    }
 }
 
 #[test]

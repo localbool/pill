@@ -32,7 +32,7 @@ font PILL_SCREENSHOT_BOLD "JetBrains Mono:style=Bold" JetBrainsMono
 font PILL_SCREENSHOT_FALLBACK "DejaVu Sans" DejaVuSans
 # The hub that is set up for them; `cargo test` builds neither.
 cargo build --locked -p pill-hub -p pill-watchdog --bins
-# One at a time: two of them have the hub's usual port.
+# One at a time: most of them have the hub's usual port.
 PILL_SCREENSHOTS="$out" cargo test --locked -p pill-plugin --test tui -- --ignored --test-threads=1 shots_
 
 count="$(find "$out" -maxdepth 1 -name '[01][0-9]-*.png' | wc -l | tr -d ' ')"
