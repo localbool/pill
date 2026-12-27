@@ -127,6 +127,8 @@ pub(crate) use short_dirs::KEPT as TEMPORARY;
 /// Every folder outside the node's data the profiles' short temporary ones
 /// may be in, there yet or not: Pill's own data as much as that is.
 pub(crate) use short_dirs::parents as short_parents;
+/// Every name one of those may ever have, whatever is there now.
+pub(crate) use short_dirs::names as short_names;
 /// The `TMPDIR` of this machine's own runs of `integration`, on a node whose
 /// data is `data`, made: for the tests of the walls around it.
 #[cfg(all(test, unix))]
@@ -343,8 +345,9 @@ const REFUSED: &[&str] = &[
 /// At the node's start, before any install or run: what integration runs
 /// and release installs a crash left behind is swept
 /// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
-/// no hub came back for too ([`sweep_orphaned_outputs`]), and a new host
-/// proof made ([`renew_host_proof`]). Never fatal: each is logged, never its
+/// no hub came back for too ([`sweep_orphaned_outputs`]), the short temporary
+/// folders whose profile is gone ([`short_dirs::sweep`]), and a new host proof
+/// made ([`renew_host_proof`]). Never fatal: each is logged, never its
 /// proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
@@ -358,6 +361,10 @@ pub fn start(data: &Path) {
     let swept = sweep_orphaned_outputs(data);
     if swept > 0 {
         tracing::info!(swept, "outputs of integration runs left behind were removed");
+    }
+    let swept = short_dirs::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "temporary folders of integrations' removed profiles were removed");
     }
     let swept = local_signin::sweep(data);
     if swept > 0 {

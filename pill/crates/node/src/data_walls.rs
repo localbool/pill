@@ -79,7 +79,8 @@ fn is_own(name: &OsStr) -> bool {
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub struct DataWalls {
-    /// The folders and files kept, each as named and as it really is.
+    /// The folders and files kept, each as named and as it really is; the
+    /// names of integrations' short temporary folders as named alone.
     kept: Vec<PathBuf>,
     /// The folders in them programs are installed in, read and run from:
     /// never one that holds anything kept.
@@ -104,7 +105,7 @@ impl DataWalls {
     /// `key_file`, for the person whose home is `home`; `path` is the `PATH`
     /// programs are found on.
     pub fn of(data: &Path, key_file: Option<&Path>, home: &Path, path: &OsStr) -> DataWalls {
-        let kept = named_both_ways(crate::files::pill_places(data, key_file, home));
+        let mut kept = named_both_ways(crate::files::pill_places(data, key_file, home));
         // Programs Pill installed, and any `PATH` folder inside its data.
         let own = [
             data.join(crate::integrations::DIR).join(crate::integrations::BIN),
@@ -117,6 +118,15 @@ impl DataWalls {
             .into_iter()
             .filter(|dir| dir.is_dir() && kept.iter().any(|kept| dir.starts_with(kept)) && !kept.iter().any(|kept| kept.starts_with(dir)))
             .collect();
+        // These walls are made once, at the node's start, so a name another
+        // user's link is at now is kept too: the link may go and Pill's own
+        // folder be made there while they hold. The name alone, never where
+        // the link leads, which is no data of Pill's.
+        for name in crate::integrations::short_names() {
+            if !kept.contains(&name) {
+                kept.push(name);
+            }
+        }
         DataWalls { kept, programs, threads: named_both_ways([data.join("threads")]) }
     }
 
