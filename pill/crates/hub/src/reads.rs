@@ -1614,7 +1614,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         // caller sees of each ask, notice and request.
         pill_proto::reads::INBOX_HISTORY_READ => built_on_heap(|| answer_inbox_history(record, sight, actor, name, args)),
         "channel.in_app_feed" => built_on_heap(|| answer_channel_in_app_feed(record, with, sight, name, args)),
-        "channel.sent" => built_on_heap(|| answer_channel_sent(record, sight, name, args)),
+        "channel.sent" => built_on_heap(|| answer_channel_sent(record, sight, actor, name, args)),
         "project.since_seen" => built_on_heap(|| answer_project_since_seen(record, with, sight, name, args)),
         "project.check_in_state" => built_on_heap(|| answer_project_check_in_state(record, with, sight, actor, name, args)),
         "lifecycle.preflight" => built_on_heap(|| answer_lifecycle_preflight(record, sight, actor, name, args)),
@@ -2159,10 +2159,95 @@ async fn answer_channel_in_app_feed(record: &Record, with: &ReadWith<'_>, sight:
 }
 
 /// `channel.sent`, for [`read_seen_here`].
-async fn answer_channel_sent(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+async fn answer_channel_sent(record: &Record, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: ChannelSentArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let by_id = asked.message_id.as_deref().is_some_and(|id| !id.trim().is_empty());
     let seer = sight.clone();
-    record.read(move |store| Ok(channel_sent(store, &seer, asked))).await.map_err(store_err)?
+    let mut answer = record.read(move |store| Ok(channel_sent(store, &seer, asked))).await.map_err(store_err)??;
+    if matches!(actor, Actor::Thread { .. }) {
+        sent_for_a_thread(&mut answer, by_id);
+    }
+    Ok(answer)
+}
+
+/// What a thread's cut list of sends says.
+const SENT_CUT_NOTE: &str = "Cut to stay under 4 KB, newest kept: narrow with `channel`, or read one send by `message_id`.";
+/// What one send too long for a read says, and any read by `message_id`:
+/// never to read it by its id, which gives no more.
+const SENT_LONG_NOTE: &str = "Longer than one read gives: the first words that fit are kept, and `text_bytes` is their whole length.";
+/// What a lone send's words leave free: `text_truncated`, `text_bytes` and
+/// the list's own marks.
+const LONE_SEND_RESERVE: usize = 80;
+
+/// `channel.sent` as a thread reads it (Hill-Climb Wave 23B): held to
+/// [`crate::projection::AGENT_READ_BYTE_CAP`], its note counted. One that
+/// fits is left as it is. A lone send keeps as many of its words as fit; of
+/// several, each keeps [`crate::projection::ENTRY_TEXT_BYTES`] of them and
+/// the newest that fit are kept, in the order they were in: the last of one
+/// thread's sends (oldest first, with its `thread` beside them), the first
+/// of those found across threads (newest first). `by_id`: read by its
+/// `message_id`, which the note then never sends it back to.
+fn sent_for_a_thread(answer: &mut Value, by_id: bool) {
+    use crate::projection::{self, json_bytes, Keep, AGENT_READ_BYTE_CAP, ENTRY_TEXT_BYTES};
+    if json_bytes(answer) <= AGENT_READ_BYTE_CAP {
+        return;
+    }
+    let keep = if answer.get("thread").is_some() { Keep::Last } else { Keep::First };
+    let Some(sent) = answer.get_mut("sent").and_then(Value::as_array_mut) else { return };
+    let lone = sent.len() == 1;
+    for entry in sent.iter_mut() {
+        let send = send_in(entry);
+        projection::bound_names(send, "attachments");
+        projection::bound_names(send, "message_ids");
+        if !lone {
+            bound_words(send, ENTRY_TEXT_BYTES);
+        }
+    }
+    // Said before the list is held, so the note is counted. Every send
+    // listed but some in short is a cut too: `remaining` is 0 then.
+    let note = if lone || by_id { SENT_LONG_NOTE } else { SENT_CUT_NOTE };
+    projection::say_cut(answer, 0, note);
+    if lone {
+        let whole = json_bytes(answer);
+        let send = send_in(&mut answer["sent"][0]);
+        let beside = whole - send.get("messages").map_or(0, json_bytes) + LONE_SEND_RESERVE;
+        bound_words(send, AGENT_READ_BYTE_CAP.saturating_sub(beside));
+        return;
+    }
+    projection::hold_list(answer, "sent", keep, 0, note);
+}
+
+/// The send an entry of `channel.sent` is, or, found across threads, names.
+fn send_in(entry: &mut Value) -> &mut Value {
+    if entry.get("send").is_some() {
+        &mut entry["send"]
+    } else {
+        entry
+    }
+}
+
+/// A send's words, all its `messages` together, held to `most` bytes as
+/// sent: the first ones, the last of them cut with `…`, and how long they
+/// were (`text_truncated`, `text_bytes`).
+fn bound_words(send: &mut Value, most: usize) {
+    use crate::projection::{json_bytes, truncate_json_bytes};
+    let Some(Value::Array(messages)) = send.get_mut("messages") else { return };
+    let bytes: usize = messages.iter().filter_map(Value::as_str).map(str::len).sum();
+    let (mut left, mut cut) = (most, None);
+    for (at, message) in messages.iter_mut().enumerate() {
+        let (said, short) = truncate_json_bytes(message.as_str().unwrap_or_default(), left);
+        *message = json!(said);
+        if short {
+            cut = Some(at + 1);
+            break;
+        }
+        left = left.saturating_sub(json_bytes(message) + 1);
+    }
+    if let Some(kept) = cut {
+        messages.truncate(kept);
+        send["text_truncated"] = json!(true);
+        send["text_bytes"] = json!(bytes);
+    }
 }
 
 /// `project.since_seen`, for [`read_seen_here`].
@@ -9563,6 +9648,192 @@ mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wave 23B: a member's `channel.sent` is byte for byte what the record
+    /// says; a thread's is that too when it fits, else its newest sends
+    /// under the cap, each held short, one of 600 KB as well.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_sends_are_held_to_the_cap_and_a_members_are_whole() {
+        use crate::projection::ENTRY_TEXT_BYTES;
+        let dir = std::env::temp_dir().join(format!("pill-hub-sent-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock.clone(), tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner.clone() };
+        let apply = |id: String, actor: &Actor, name: &'static str, args: Value| {
+            clock.advance(1_000);
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+            let (record, actor) = (record.clone(), actor.clone());
+            async move { record.apply(pill_proto::Envelope::new(id, actor, command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}")).output }
+        };
+        let made = |output: pill_proto::Output| match output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let phone = json!({ "kind": "phone", "address": "+15550100" });
+        let offers = json!({ "audience": "groups", "addresses": ["phone"], "voices": false, "direct_features": [], "group_features": [], "send_parts": ["text"] });
+        apply("plugin".into(), &Actor::Hub, "hub.plugin_built_in", json!({ "id": "dev.pill.sendblue", "name": "iMessage", "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:1", "source": { "kind": "built_in" }, "package": "/hub/plugins/dev.pill.sendblue", "offers": offers })).await;
+        apply("line".into(), &me, "channel.add", json!({ "name": "iMessage", "plugin": "dev.pill.sendblue", "assistant": true, "member_address": phone })).await;
+        let project = made(apply("project".into(), &me, "project.create", json!({ "name": "Spring launch" })).await);
+        let [small, busy, giant] = ["small", "busy", "giant"];
+        let mut threads: HashMap<&str, String> = HashMap::new();
+        for name in [small, busy, giant] {
+            threads.insert(name, made(apply(name.into(), &me, "thread.create", json!({ "project": project, "title": name })).await));
+        }
+        let send = |of: &'static str, n: usize, messages: Vec<String>| {
+            let (thread, command) = (threads[of].clone(), format!("{of}-send-{n}"));
+            let said = messages[0].chars().take(40).collect::<String>();
+            let sent = apply(command.clone(), &Actor::Thread { thread: thread.parse().unwrap() }, "channel.send", json!({ "channel": "iMessage", "to": "member", "messages": messages }));
+            let out = apply(format!("{command}-out"), &Actor::Hub, "hub.channel_delivered", json!({ "channel": "iMessage", "thread": thread, "send": command, "sent": 1, "to": phone, "ids": [format!("{of}-{n}")], "previews": [said] }));
+            async move {
+                sent.await;
+                out.await;
+            }
+        };
+        send(small, 0, vec!["The build is \"green\"".into(), "And shipped".into()]).await;
+        for n in 0..30 {
+            send(busy, n, vec![format!("Update {n}: {}", "the deploy went on ".repeat(8))]).await;
+        }
+        send(giant, 0, vec!["é\n".repeat(200_000), "after it".into()]).await;
+
+        let with = ReadWith { now: 1_800_000_100_000, transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let uncut = |answer: &Value| ["truncated", "remaining", "note"].iter().all(|key| answer.get(key).is_none());
+        let agent = |of: &str| Actor::Thread { thread: threads[of].parse().unwrap() };
+
+        // The member's, golden: every send whole, however long.
+        for asked in [json!({ "thread": threads[small] }), json!({ "thread": threads[busy] }), json!({ "thread": threads[giant] }), json!({ "across": true }), json!({ "message_id": "giant-0" })] {
+            let whole = read(&record, &with, &me, "channel.sent", asked.clone()).await.unwrap();
+            let (sight, args) = (Sight::of_member(owner.clone()), serde_json::from_value::<ChannelSentArgs>(asked.clone()).unwrap());
+            let golden = record.read(move |store| Ok(channel_sent(store, &sight, args))).await.unwrap().unwrap();
+            assert_eq!(whole.to_string(), golden.to_string());
+            assert!(uncut(&whole), "{asked}");
+        }
+        let whole = read(&record, &with, &me, "channel.sent", json!({ "thread": threads[giant] })).await.unwrap();
+        assert!(json_bytes(&whole) > 600_000 && whole["sent"][0]["messages"] == json!(["é\n".repeat(200_000).trim(), "after it"]));
+
+        // A thread's that fits is the member's, to the byte.
+        let own = read(&record, &with, &agent(small), "channel.sent", json!({})).await.unwrap();
+        let theirs = read(&record, &with, &me, "channel.sent", json!({ "thread": threads[small] })).await.unwrap();
+        assert_eq!(own.to_string(), theirs.to_string());
+        assert!(uncut(&own), "{own}");
+
+        // Its own, oldest first: the newest kept, in that order.
+        let cut = read(&record, &with, &agent(busy), "channel.sent", json!({})).await.unwrap();
+        let kept: Vec<&str> = cut["sent"].as_array().unwrap().iter().map(|send| send["message_ids"][0].as_str().unwrap()).collect();
+        assert!(json_bytes(&cut) <= AGENT_READ_BYTE_CAP && kept.len() > 5, "{} B: {kept:?}", json_bytes(&cut));
+        assert_eq!(kept, (30 - kept.len()..30).map(|n| format!("busy-{n}")).collect::<Vec<_>>());
+        assert_eq!((cut["truncated"].clone(), cut["remaining"].clone(), cut["note"].clone()), (json!(true), json!(30 - kept.len()), json!(SENT_CUT_NOTE)));
+        assert!(cut["sent"][0].get("text_truncated").is_none(), "a short one is as it was: {cut}");
+
+        // Across, newest first: the newest kept, the giant bounded.
+        let across = read(&record, &with, &agent(busy), "channel.sent", json!({ "across": true })).await.unwrap();
+        let kept: Vec<&str> = across["sent"].as_array().unwrap().iter().map(|one| one["message_id"].as_str().unwrap()).collect();
+        assert!(json_bytes(&across) <= AGENT_READ_BYTE_CAP && kept.len() > 2, "{} B: {kept:?}", json_bytes(&across));
+        assert_eq!((kept[0], kept[1], across["remaining"].clone()), ("giant-0", "busy-29", json!(32 - kept.len())));
+
+        // The 600 KB one alone, listed or read by its id: as many of its
+        // words as fit, said to be cut, and never sent back to `message_id`.
+        for (asked, at) in [(json!({}), "/sent/0"), (json!({ "message_id": "giant-0" }), "/sent/0/send")] {
+            let one = read(&record, &with, &agent(giant), "channel.sent", asked.clone()).await.unwrap();
+            assert!((AGENT_READ_BYTE_CAP - 100..=AGENT_READ_BYTE_CAP).contains(&json_bytes(&one)), "{asked}: {} B", json_bytes(&one));
+            assert_eq!((one["truncated"].clone(), one["remaining"].clone(), one["note"].clone()), (json!(true), json!(0), json!(SENT_LONG_NOTE)), "{one}");
+            let send = one.pointer(at).unwrap();
+            let said = send["messages"].as_array().unwrap();
+            assert!(said.len() == 1 && said[0].as_str().unwrap().ends_with('…') && json_bytes(&said[0]) > 5 * ENTRY_TEXT_BYTES, "{send}");
+            assert_eq!((send["text_truncated"].clone(), send["text_bytes"].clone(), send["message_ids"].clone()), (json!(true), json!(599_999 + 8), json!(["giant-0"])));
+        }
+        drop((record, transcripts));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wave 23B: a send of many messages, files and ids is held short as a
+    /// whole: its first words, then how much more there was.
+    #[test]
+    fn a_send_of_many_parts_is_held_short_as_a_whole() {
+        let many = |what: &str| (0..500).map(|n| format!("{what} {n:03}")).collect::<Vec<_>>();
+        let send = json!({ "seq": 1, "at": 1, "channel": "iMessage", "messages": many("part"), "attachments": many("file"), "message_ids": many("id") });
+        let mut answer = json!({ "rev": 1, "thread": "thr_1", "sent": [send] });
+        sent_for_a_thread(&mut answer, false);
+        assert!((AGENT_READ_BYTE_CAP - 100..=AGENT_READ_BYTE_CAP).contains(&json_bytes(&answer)), "{} B", json_bytes(&answer));
+        let send = &answer["sent"][0];
+        assert_eq!((send["messages"][0].clone(), send["text_bytes"].clone()), (json!("part 000"), json!(500 * 8)));
+        assert!(send["messages"].as_array().unwrap().last().unwrap().as_str().unwrap().ends_with('…'), "{send}");
+        for (key, omitted) in [("attachments", "attachments_omitted"), ("message_ids", "message_ids_omitted")] {
+            assert_eq!(send[key].as_array().unwrap().len() as u64 + send[omitted].as_u64().unwrap(), 500, "{send}");
+        }
+        let mut other = json!({ "rev": 1, "sent": [] });
+        sent_for_a_thread(&mut other, false);
+        assert_eq!(other, json!({ "rev": 1, "sent": [] }));
+    }
+
+    /// One thread's sends, of these many bytes each, oldest first.
+    fn sends_of_bytes(sizes: &[usize]) -> Value {
+        let sent: Vec<Value> = sizes.iter().enumerate().map(|(n, size)| json!({ "seq": n, "at": 1_800_000_000_000_u64, "channel": "iMessage", "contact": null, "member": true, "messages": ["x".repeat(*size)], "attachments": [], "message_ids": [format!("id-{n}")] })).collect();
+        json!({ "rev": 11_849_083, "thread": "thr_01JD0000000000000000000099", "sent": sent })
+    }
+
+    /// Wave 23B, Review 1: a cut answer's note is counted in the cap, where
+    /// shortening the long ones is all it takes to fit without it too.
+    #[test]
+    fn a_cut_list_of_sends_is_under_the_cap_with_its_note() {
+        let mut at_edge = 0;
+        let sweep = (2..=16).flat_map(|n| (0..=600).step_by(5).map(move |size| [vec![1_500], vec![size; n - 1]].concat()));
+        for sizes in std::iter::once(vec![1_500, 485, 485, 485, 485, 485]).chain(sweep) {
+            let whole = sends_of_bytes(&sizes);
+            let mut answer = whole.clone();
+            sent_for_a_thread(&mut answer, false);
+            assert!(json_bytes(&answer) <= AGENT_READ_BYTE_CAP, "{sizes:?}: {} B", json_bytes(&answer));
+            if json_bytes(&whole) <= AGENT_READ_BYTE_CAP {
+                assert_eq!(answer, whole, "{sizes:?}");
+                continue;
+            }
+            let kept = answer["sent"].as_array().unwrap().len();
+            assert_eq!((answer["truncated"].clone(), answer["remaining"].clone(), answer["note"].clone()), (json!(true), json!(sizes.len() - kept), json!(SENT_CUT_NOTE)), "{sizes:?}");
+            assert_eq!(answer["sent"][kept - 1]["seq"], json!(sizes.len() - 1), "{sizes:?}: the newest kept");
+            // Those the note alone pushes over: one fewer is kept.
+            let mut unsaid = whole.clone();
+            unsaid["sent"].as_array_mut().unwrap().iter_mut().for_each(|send| bound_words(send, crate::projection::ENTRY_TEXT_BYTES));
+            at_edge += usize::from(json_bytes(&unsaid) <= AGENT_READ_BYTE_CAP && kept < sizes.len());
+        }
+        assert!(at_edge > 0, "the premise: some are at that edge");
+    }
+
+    /// Wave 23B, Review 1: following the list's note, a long send read by
+    /// its `message_id` gives more of its words than the list did, and one
+    /// still cut says so without naming `message_id` again, though two
+    /// sends answer to that id.
+    #[test]
+    fn a_send_read_by_its_id_gives_more_and_never_points_back() {
+        let words = |answer: &Value, at: &str| answer.pointer(at).unwrap()["messages"][0].as_str().unwrap().len();
+        let mut list = sends_of_bytes(&[3_900, 900]);
+        sent_for_a_thread(&mut list, false);
+        assert!(list["note"].as_str().unwrap().contains("`message_id`") && words(&list, "/sent/0") <= crate::projection::ENTRY_TEXT_BYTES, "{list}");
+        let found = |send: &Value| json!({ "thread": "thr_01JD0000000000000000000099", "source": "thread \"Builds\", thr_01JD0000000000000000000099", "channel": "iMessage", "message_id": "id-0", "preview": "x".repeat(80), "at": 1_800_000_000_000_u64, "send": send });
+        // One that fits by itself comes whole, though its list cut it.
+        let short = sends_of_bytes(&[3_400])["sent"][0].clone();
+        let mut whole = json!({ "rev": 11_849_083, "sent": [found(&short)] });
+        sent_for_a_thread(&mut whole, true);
+        assert_eq!(whole, json!({ "rev": 11_849_083, "sent": [found(&short)] }));
+        let send = sends_of_bytes(&[3_900])["sent"][0].clone();
+        let mut one = json!({ "rev": 11_849_083, "sent": [found(&send)] });
+        assert!(json_bytes(&one) > AGENT_READ_BYTE_CAP, "the premise: {} B", json_bytes(&one));
+        sent_for_a_thread(&mut one, true);
+        assert!(json_bytes(&one) <= AGENT_READ_BYTE_CAP && words(&one, "/sent/0/send") > 3_000, "{} B: {one}", json_bytes(&one));
+        assert_eq!(one["sent"][0]["send"]["text_bytes"], json!(3_900));
+        let mut two = json!({ "rev": 11_849_083, "sent": [found(&send), found(&send)] });
+        sent_for_a_thread(&mut two, true);
+        assert!(json_bytes(&two) <= AGENT_READ_BYTE_CAP && two["sent"].as_array().unwrap().len() == 2, "{two}");
+        for answer in [&one, &two] {
+            assert_eq!(answer["note"], json!(SENT_LONG_NOTE));
+        }
+        assert!(!SENT_LONG_NOTE.contains("message_id"));
     }
 
     /// #27952: a member's row as a thread reads it keeps of his

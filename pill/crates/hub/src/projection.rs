@@ -255,6 +255,92 @@ pub fn cap_json_array_tail(mut items: Vec<Value>, budget_bytes: usize, overhead_
     (kept, dropped)
 }
 
+/// The most bytes, as sent, one text or list of an entry keeps in a list
+/// cut for a thread: so the one entry a page always keeps fits it too.
+pub const ENTRY_TEXT_BYTES: usize = 512;
+
+/// `s` in at most `most` bytes of JSON (escaped, without its quotes), cut
+/// on a character's boundary with `…` after; and whether it was cut.
+pub fn truncate_json_bytes(s: &str, most: usize) -> (String, bool) {
+    let room = most.saturating_sub('…'.len_utf8());
+    let (mut used, mut keep) = (0, 0);
+    for (at, letter) in s.char_indices() {
+        used += json_bytes(&json!(letter)) - 2;
+        if used > most {
+            return (format!("{}…", &s[..keep]), true);
+        }
+        if used <= room {
+            keep = at + letter.len_utf8();
+        }
+    }
+    (s.to_owned(), false)
+}
+
+/// An entry's text at `key` held to [`ENTRY_TEXT_BYTES`].
+pub fn bound_text(entry: &mut Value, key: &str) {
+    if let Some(Value::String(text)) = entry.get_mut(key) {
+        if let (cut, true) = truncate_json_bytes(text, ENTRY_TEXT_BYTES) {
+            *text = cut;
+        }
+    }
+}
+
+/// An entry's list at `key` held to [`ENTRY_TEXT_BYTES`]: its first ones,
+/// each whole (an id or a path cut short names nothing), and
+/// `<key>_omitted`, how many were left out, only when some were.
+pub fn bound_names(entry: &mut Value, key: &str) {
+    let Some(Value::Array(names)) = entry.get_mut(key) else { return };
+    let mut used = 0;
+    let fit = names
+        .iter()
+        .take_while(|name| {
+            used += json_bytes(name) + 1;
+            used <= ENTRY_TEXT_BYTES
+        })
+        .count();
+    let omitted = names.len() - fit;
+    if omitted > 0 {
+        names.truncate(fit);
+        entry[format!("{key}_omitted")] = json!(omitted);
+    }
+}
+
+/// Which entries of a list cut for a thread are kept, in their own order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Keep {
+    First,
+    Last,
+}
+
+/// `answer`'s list at `key` held under [`AGENT_READ_BYTE_CAP`] bytes, with
+/// `reserve` more for what the caller adds to a cut one. One that fits is
+/// left as it is, with nothing said; else as many entries as fit, at least
+/// one, with `truncated`, `remaining` (how many of these were left off) and
+/// `note`. Gives back how many were left off.
+pub fn hold_list(answer: &mut Value, key: &str, keep: Keep, reserve: usize, note: &str) -> usize {
+    if json_bytes(answer) <= AGENT_READ_BYTE_CAP {
+        return 0;
+    }
+    let Some(Value::Array(items)) = answer.get_mut(key).map(Value::take) else { return 0 };
+    answer[key] = json!([]);
+    say_cut(answer, items.len(), note);
+    let overhead = json_bytes(answer) + reserve;
+    let (kept, dropped) = match keep {
+        Keep::First => cap_json_array(items, AGENT_READ_BYTE_CAP, overhead),
+        Keep::Last => cap_json_array_tail(items, AGENT_READ_BYTE_CAP, overhead),
+    };
+    answer[key] = Value::Array(kept);
+    answer["remaining"] = json!(dropped);
+    dropped
+}
+
+/// Says an answer was cut: `remaining` entries left off, and how to read on.
+pub fn say_cut(answer: &mut Value, remaining: usize, note: &str) {
+    answer["truncated"] = json!(true);
+    answer["remaining"] = json!(remaining);
+    answer["note"] = json!(note);
+}
+
 /// The offset a `cursor` names: `offset:<N>` or `<N>`; none, 0.
 pub fn parse_offset_cursor(cursor: Option<&str>) -> Result<usize, String> {
     let Some(text) = cursor.map(str::trim).filter(|text| !text.is_empty()) else { return Ok(0) };
@@ -1225,6 +1311,64 @@ mod tests {
         let (tail, dropped) = cap_json_array_tail(items, 1_000, 100);
         assert_eq!(tail.last().unwrap()["n"], 49);
         assert_eq!(tail.len() + dropped, 50);
+    }
+
+    /// Wave 23B: a text is held to its bytes as sent, escapes counted, cut
+    /// between characters; one that fits, to the last byte, is left alone.
+    #[test]
+    fn text_is_held_to_its_bytes_as_sent() {
+        let sent = |text: &str| json_bytes(&json!(text)) - 2;
+        assert_eq!(truncate_json_bytes(&"x".repeat(20), 20), ("x".repeat(20), false));
+        assert_eq!(truncate_json_bytes(&"x".repeat(21), 20), (format!("{}…", "x".repeat(17)), true));
+        assert_eq!(truncate_json_bytes("", 0), (String::new(), false));
+        assert_eq!(truncate_json_bytes("x", 0), ("…".into(), true));
+        for letter in ["x", "é", "字", "🚀", "\"", "\n", "\u{1}"] {
+            let (cut, was) = truncate_json_bytes(&letter.repeat(600_000 / letter.len()), ENTRY_TEXT_BYTES);
+            let most = ENTRY_TEXT_BYTES;
+            assert!(was && cut.ends_with('…') && (most - 6..=most).contains(&sent(&cut)), "{letter:?}: {} B", sent(&cut));
+            assert!(cut.trim_end_matches('…').chars().all(|c| c.to_string() == letter), "{letter:?}: {cut}");
+        }
+    }
+
+    /// Wave 23B: names are kept whole or not at all, saying how many were
+    /// left out only when some were.
+    #[test]
+    fn names_are_kept_whole_or_counted() {
+        let mut fits = json!({ "ids": ["a", "b"] });
+        bound_names(&mut fits, "ids");
+        bound_names(&mut fits, "none");
+        assert_eq!(fits, json!({ "ids": ["a", "b"] }));
+        let mut many = json!({ "ids": (0..200).map(|n| format!("id-{n:03}")).collect::<Vec<_>>() });
+        bound_names(&mut many, "ids");
+        let kept = many["ids"].as_array().unwrap().len();
+        assert!(kept > 0 && json_bytes(&many["ids"]) <= ENTRY_TEXT_BYTES + 1, "{many}");
+        assert_eq!((many["ids"][kept - 1].clone(), many["ids_omitted"].clone()), (json!(format!("id-{:03}", kept - 1)), json!(200 - kept)));
+        let mut long = json!({ "ids": ["x".repeat(600), "b"] });
+        bound_names(&mut long, "ids");
+        assert_eq!(long, json!({ "ids": [], "ids_omitted": 2 }));
+    }
+
+    /// Wave 23B: a list that fits, to the last byte, is left as it is; one
+    /// that does not keeps its first or its last entries, in their order,
+    /// at least one, under the cap with what it says of the rest.
+    #[test]
+    fn a_held_list_is_untouched_or_says_what_it_left_off() {
+        let bare = json_bytes(&json!({ "rev": 1, "rows": [""] }));
+        let mut full = json!({ "rev": 1, "rows": ["x".repeat(AGENT_READ_BYTE_CAP - bare)] });
+        let before = full.to_string();
+        assert_eq!((hold_list(&mut full, "rows", Keep::First, 0, "why"), full.to_string()), (0, before));
+        let rows: Vec<Value> = (0..100).map(|n| json!({ "n": n, "text": "x".repeat(90) })).collect();
+        for keep in [Keep::First, Keep::Last] {
+            let mut out = json!({ "rev": 1, "rows": rows });
+            let left = hold_list(&mut out, "rows", keep, 0, "why");
+            let kept = out["rows"].as_array().unwrap().clone();
+            assert!(left > 0 && kept.len() + left == 100, "{out}");
+            assert_eq!((out["truncated"].clone(), out["remaining"].clone(), out["note"].clone()), (json!(true), json!(left), json!("why")));
+            assert_eq!(kept, if keep == Keep::First { rows[..kept.len()].to_vec() } else { rows[left..].to_vec() });
+            assert!((AGENT_READ_BYTE_CAP - 120..=AGENT_READ_BYTE_CAP).contains(&json_bytes(&out)), "{} B", json_bytes(&out));
+        }
+        let mut one = json!({ "rows": ["x".repeat(9_000), "y"] });
+        assert_eq!((hold_list(&mut one, "rows", Keep::First, 0, "why"), one["rows"].as_array().unwrap().len()), (1, 1));
     }
 
     #[test]
