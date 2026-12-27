@@ -499,6 +499,16 @@ fn quote(bytes: &[u8]) -> Option<(usize, u8)> {
     bytes.get(escapes).filter(|b| matches!(b, b'"' | b'\'')).map(|mark| (escapes + 1, *mark))
 }
 
+/// How many backslashes escape the quote that opens the value right after
+/// `before`, its colours passed over; None where no quote does.
+fn opened_by(mut before: &[u8]) -> Option<usize> {
+    while ends_in_colour(before) {
+        before = &before[..before.len() - last_colour(before)];
+    }
+    let (b'"' | b'\'', head) = before.split_last()? else { return None };
+    Some(head.iter().rev().take_while(|b| **b == b'\\').count())
+}
+
 /// The length of the spaces, tabs and colour codes `bytes` starts with, and
 /// whether any is a space or a tab.
 fn gap(bytes: &[u8]) -> (usize, bool) {
@@ -700,10 +710,12 @@ const MORE: &str = "xxxxxxxxxxxxxxxxxxxxxxxx";
 
 /// The key that `text` ends inside of, `more` coming next: what a colour
 /// code or an escape it is cut inside of will stand for is not known yet, so
-/// it is left out.
+/// it is left out, however long: where the key ends is said as if it were
+/// there, `more` right after `text`.
 fn reaches(text: &str, more: &str) -> Option<Cut> {
     let whole = text[..text.len() - colour_begun(text.as_bytes())].trim_end_matches('\\');
-    cuts(&format!("{whole}{more}")).into_iter().find(|cut| cut.start < whole.len() && cut.end >= whole.len())
+    let cut = cuts(&format!("{whole}{more}")).into_iter().find(|cut| cut.start < whole.len() && cut.end >= whole.len())?;
+    Some(Cut { end: cut.end + (text.len() - whole.len()), ..cut })
 }
 
 /// Where a key whose value has begun by the end of `text` starts, told by
@@ -754,7 +766,13 @@ impl OpenKey {
         let bytes = text.as_bytes();
         let code = bytes.len() - colour_begun(bytes);
         let escapes = bytes[start.min(code)..code].iter().rev().take_while(|b| **b == b'\\').count();
-        let so_far = format!("{}{MORE}{}", &text[from..start], &text[code - escapes..]);
+        // As many as tell the same, however many came: a quote is told by
+        // what is left of them past whole turns ([`quoted_value`]), and with
+        // none around the value one tells as much as more.
+        let turn = opened_by(&bytes[from..start]).map_or(1, |depth| 2 * depth + 2);
+        let kept = if escapes == 0 { 0 } else { (escapes - 1) % turn + 1 };
+        // Of a colour code, that one has begun: its numbers tell nothing.
+        let so_far = format!("{}{MORE}{}", &text[from..start], &text[code - kept..bytes.len().min(code + 2)]);
         Some(if inside(&so_far).is_some() { OpenKey { so_far } } else { OpenKey::unnamed() })
     }
 
@@ -1088,6 +1106,10 @@ mod tests {
             assert_eq!(redact_unfinished("", text, NONE), said, "{text}");
         }
         assert_eq!(redact_unfinished("https://", "u:pa", NONE), "[redacted]");
+        // However many backslashes, or however long a colour code, end it.
+        for ends in ["\\".repeat(23), "\\".repeat(24), "\\".repeat(500), "\x1b[38;2;255;255;255;48;2;10;10;10".to_owned()] {
+            assert_eq!(redact_unfinished("", &format!("ASCII_TOKEN=\"opa que{ends}"), NONE), "ASCII_TOKEN=\"[redacted]", "{ends:?}");
+        }
         assert_eq!(redact_unfinished("", "x secret ASCII_TOKEN=a", &["secret ASC"]), "x [redacted]II_TOKEN=[redacted]");
     }
 
@@ -1102,6 +1124,7 @@ mod tests {
             ("{\\\"ASCII_TOKEN\\\": \\\"abc", "d\\/e\\\\nf\\\"} x", "\"} x"),
             ("ASCII_TOKEN=abc", "d\x1b[01;31me\x1b[mf x", " x"),
             ("ASCII_TOKEN=abc\x1b[0", "1;31mdef x", " x"),
+            ("ASCII_TOKEN=\"abc\x1b[38;2;255;255;255;48;2;10;10;10", ";1md e\" x", "\" x"),
         ] {
             for size in 1..=rest.len() {
                 let mut key = OpenKey::at_end(begun).expect(begun);
@@ -1126,6 +1149,49 @@ mod tests {
             assert_eq!(&rest[end..], left, "{shown}");
         }
         assert!(OpenKey::after("https://[redacted]").is_none() && OpenKey::after("[redacted] ").is_none());
+    }
+
+    /// A value of backslashes alone, however long, is followed in no more
+    /// room than one of a few, and to the same end.
+    #[test]
+    fn a_key_of_backslashes_is_followed_in_little_room() {
+        for (begun, close) in [("ASCII_TOKEN=\"a", "\""), ("{\\\"ASCII_TOKEN\\\": \\\"a", "\\\""), (r#"\\\"ASCII_TOKEN\\\": \\\"a"#, r#"\\\""#), ("ASCII_TOKEN=\"\x1b[1ma", "\"")] {
+            for many in 0..40 {
+                let value = "\\".repeat(many);
+                let rest = format!("{value}{close} x\" y\n");
+                let whole = cuts(&format!("{begun}{rest}"))[0].end - begun.len();
+                for size in 1..=rest.len() {
+                    let mut key = OpenKey::at_end(begun).expect(begun);
+                    let mut at = 0;
+                    let ended = loop {
+                        let end = (at + size).min(rest.len());
+                        match key.ends_in(&rest[at..end]) {
+                            Some(n) => break at + n,
+                            None => at = end,
+                        }
+                        assert!(at < rest.len(), "{begun}{rest:?} never ended, {size} at a time");
+                    };
+                    // The backslashes before what closes it may go with it.
+                    let left = |end: usize| rest[end..].trim_start_matches('\\');
+                    assert_eq!(left(ended), left(whole), "{begun}{rest:?}, {size} at a time");
+                }
+            }
+            let mut key = OpenKey::at_end(begun).expect(begun);
+            for _ in 0..50 {
+                assert_eq!(key.ends_in(&"\\".repeat(1001)), None);
+                assert!(key.so_far.len() < 100, "{} kept", key.so_far.len());
+            }
+        }
+        // Nor does a colour code that never ends take more.
+        let mut key = OpenKey::at_end("ASCII_TOKEN=\"a\x1b[").unwrap();
+        assert_eq!(key.ends_in(&"1;".repeat(5000)), None);
+        assert!(key.so_far.len() < 100, "{} kept", key.so_far.len());
+        assert_eq!((key.ends_in("1mb"), key.ends_in("\" x")), (None, Some(0)));
+        // With no quote around it, what a backslash escapes tells its end.
+        let mut key = OpenKey::at_end("ASCII_TOKEN=a").unwrap();
+        assert_eq!(key.ends_in(&"\\".repeat(5000)), None);
+        assert!(key.so_far.len() < 100, "{} kept", key.so_far.len());
+        assert_eq!((key.ends_in("/b"), key.ends_in(" x")), (None, Some(0)));
     }
 
     /// Where it is only named, or given what stands for a value, nothing is
