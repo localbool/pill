@@ -942,6 +942,9 @@ describe("A15: one ask and finished work in one turn", () => {
       "Do you want to add steps or cut any?",
       "Want a helmet check added, or anything taken out?",
       "Want me to add a photo or reword a step?",
+      "Want a QR code added or the wording changed?",
+      "Want me to add a QR code or change the phone number?",
+      "Should I add a safety warning or change the colours?",
       "Is there anything you'd like me to add or change?",
       "The other job is done too. Want anything added or changed?",
     ], [
