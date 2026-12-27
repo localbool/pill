@@ -145,6 +145,13 @@ pub(crate) const NO_PROXY_ENV: [&str; 2] = ["NO_PROXY", "no_proxy"];
 /// cleared from a proxied run's environment, in any case, and only
 /// [`telegram_proxy_env`] sets any.
 pub(crate) const TELEGRAM_PROXY_ENV_PREFIX: &str = "TELEGRAM_PROXY_";
+/// Where Shopify CLI is told its proxy: its own HTTP agent reads these and
+/// none of [`PROXY_ENV`], which reach it only through a Node.js that knows
+/// [`NODE_PROXY_ENV`] (22.21 or later; the CLI takes 22.12). Set beside
+/// [`PROXY_ENV`], and cleared in any case.
+pub(crate) const SHOPIFY_PROXY_ENV: [&str; 2] = ["SHOPIFY_HTTP_PROXY", "SHOPIFY_HTTPS_PROXY"];
+/// That agent's [`NO_PROXY_ENV`]: cleared in any case and never set.
+pub(crate) const SHOPIFY_NO_PROXY_ENV: &str = "SHOPIFY_NO_PROXY";
 /// Node's switch for its built-in `fetch` (undici) to read [`PROXY_ENV`]:
 /// on for a run with a proxy, never set for one without.
 pub(crate) const NODE_PROXY_ENV: (&str, &str) = ("NODE_USE_ENV_PROXY", "1");
@@ -467,7 +474,10 @@ pub(crate) fn set_proxy_env(env: &mut std::collections::BTreeMap<String, String>
     for name in PROXY_ENV.iter().chain(&NO_PROXY_ENV).chain([&NODE_PROXY_ENV.0]) {
         env.remove(*name);
     }
-    env.retain(|name, _| !name.to_ascii_uppercase().starts_with(TELEGRAM_PROXY_ENV_PREFIX));
+    env.retain(|name, _| {
+        let name = name.to_ascii_uppercase();
+        !name.starts_with(TELEGRAM_PROXY_ENV_PREFIX) && !SHOPIFY_PROXY_ENV.contains(&name.as_str()) && name != SHOPIFY_NO_PROXY_ENV
+    });
     let telegram = egress.port().map(|port| telegram_proxy_env(integration_id, program, port, egress.proxy_credentials())).unwrap_or_default();
     for (name, value) in egress.env().into_iter().chain(telegram) {
         env.insert(name.to_owned(), value);
@@ -615,7 +625,7 @@ impl Egress {
         // The broker tells runs apart by a credential each.
         #[cfg(windows)]
         let url = self.proxied.as_ref().map_or(url, |proxied| proxied.url(port));
-        PROXY_ENV.iter().map(|name| (*name, url.clone())).chain([(NODE_PROXY_ENV.0, NODE_PROXY_ENV.1.to_owned())]).collect()
+        PROXY_ENV.iter().chain(&SHOPIFY_PROXY_ENV).map(|name| (*name, url.clone())).chain([(NODE_PROXY_ENV.0, NODE_PROXY_ENV.1.to_owned())]).collect()
     }
 
     /// The child's end of a new socket its own listening socket comes back
