@@ -29,10 +29,10 @@ const go = (project, screen) => `(__pill.go(${J({ project, screen })}), true)`;
  * The app with a long discussion to search, once its history is told, on what the other High Contrast scenes read.
  * `accents`: on a hub that offers Appearance, so an accent can be chosen.
  */
-export async function openFollowup({ accents = false, ...options }) {
+export async function openFollowup({ accents = false, signal = null, ...options }) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   if (accents) process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: "appearance_customization" });
-  const app = await openApp({ plugins: true, long: 1, entries: 1200, ...options }).finally(() => {
+  const app = await openApp({ plugins: true, long: 1, entries: 1200, ...options, signal }).finally(() => {
     if (!accents) return;
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -191,7 +191,7 @@ async function main() {
   mkdirSync(out, { recursive: true });
   const { dist, swap } = process.argv[3] ? beside(resolve(process.argv[3])) : { dist: "", swap: null };
   if (swap) console.log(`older sheets: ${J(swap)}`);
-  const failed = [], facts = {};
+  const failed = [];
   let taken = 0, same = 0;
   await Promise.all(VIEWS.filter((v) => (process.env.VIEWS ?? v.view).split(",").includes(v.view)).map(async (v) => {
     const app = await openFollowup({ width: v.width, height: v.height, hover: !v.finger, dist });
@@ -251,7 +251,7 @@ async function main() {
   }));
   console.log(`high contrast follow-up shots: ${taken} in ${out}, ${same} normal ones the same byte for byte, ${failed.length} failed`);
   for (const m of failed) console.log(`FAIL ${m}`);
-  writeFileSync(join(out, "result.json"), J({ taken, same, failed, facts }));
+  writeFileSync(join(out, "result.json"), J({ taken, same, failed }));
   process.exit(failed.length ? 1 : 0);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
