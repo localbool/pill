@@ -31,7 +31,7 @@
       "url": "https://marketplace.zoom.us/develop/create"
     },
     {
-      "text": "Add this address to the OAuth allow list and as the PKCE OAuth Redirect URL: http://127.0.0.1:51138/callback",
+      "text": "Add this address to the OAuth allow list and as the PKCE OAuth Redirect URL:",
       "copy": "{redirect_uri}"
     },
     {
@@ -105,7 +105,7 @@
         "pattern": "^[A-Za-z0-9_-]{8,128}$",
         "create_url": "https://marketplace.zoom.us/develop/create",
         "create_label": "Create a General App in Zoom",
-        "create_note": "Under App Credentials, turn on Use Public Client OAuth. Add http://127.0.0.1:51138/callback as its redirect URL and to the OAuth allow list. Under Scopes, add the ones in step 2.",
+        "create_note": "Under App Credentials, turn on Use Public Client OAuth. Add the address Pill shows as its redirect URL and to the OAuth allow list. Under Scopes, add the ones in step 3.",
         "permissions": {
           "read_only": [
             "meeting:read:search",
@@ -129,7 +129,7 @@
     "remote_mcp_oauth": {
       "registration": "byo_client",
       "client_id": "{client_id}",
-      "redirect_uri": "http://127.0.0.1:51138/callback",
+      "fallback_redirect_uri": "http://127.0.0.1:51138/callback",
       "token_endpoint_auth_method": "none",
       "scopes": {
         "read_only": [

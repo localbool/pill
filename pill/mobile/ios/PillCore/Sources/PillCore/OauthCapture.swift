@@ -106,6 +106,12 @@ public enum OauthLink {
     public static let scheme = "pill"
     private static let callback = "pill://oauth-callback"
     private static let done = "pill://oauth-done"
+    /// The app's own page a sign-in may come back to, whose link this app takes (`applinks:`, `webcredentials:`), in its
+    /// two parts: a host in any case, a path in this one alone.
+    public static let appHost = "app.pill.link"
+    public static let appPath = "/oauth/callback"
+    /// It whole, as the page asks for it and a provider is given it.
+    public static let appCallback = "https://\(appHost)\(appPath)"
     private static let longest = 16 * 1024
 
     /// A provider's sign-in page, when it is one: https, with a host and no user or password.
@@ -122,15 +128,44 @@ public enum OauthLink {
         return state
     }
 
-    /// The query of `pill://oauth-callback?…` when it is that sign-in's return, as it came; nil for anything else.
+    /// The query of `pill://oauth-callback?…` or `https://app.pill.link/oauth/callback?…` when it is that sign-in's return,
+    /// as it came; nil for anything else.
     public static func returned(_ link: String, state: String) -> String? {
-        guard link.utf8.count <= longest, isPrintable(link), let query = split(link, callback), OauthQuery.isReturn(query, state: state) else { return nil }
+        guard link.utf8.count <= longest, isPrintable(link), let query = split(link, callback) ?? appQuery(link), OauthQuery.isReturn(query, state: state) else { return nil }
         return query
     }
 
-    /// A sign-in's return, for this native side alone: never handed to the page as a link.
+    /// A sign-in's return, for this native side alone: never handed to the page as a link. One to the app's own page is that
+    /// very address, the only one the system brings here: no other host, port or path.
     public static func isReturn(_ link: String) -> Bool {
-        split(link, callback) != nil || split(link, done) != nil
+        split(link, callback) != nil || split(link, done) != nil || isAppPage(link.prefix(while: { $0 != "?" && $0 != "#" }))
+    }
+
+    /// Whether `address`, its query and fragment aside, is the app's own page: the host in any case, the path in this one alone.
+    private static func isAppPage(_ address: Substring) -> Bool {
+        address.hasSuffix(appPath) && DeepLink.asciiLower(String(address.dropLast(appPath.count))) == "https://\(appHost)"
+    }
+
+    /// A return to the app's own page that no sign-in here waits for: one begun in this device's browser, whose tab hears
+    /// it from that page. The link to open there, as it came; nil for any other.
+    public static func browsers(_ link: String) -> String? {
+        guard link.utf8.count <= longest, isPrintable(link), let query = appQuery(link), !query.isEmpty else { return nil }
+        return link
+    }
+
+    /// Whether the system's sign-in session was closed by the person, by the error it ended with. iOS says the same code
+    /// (`cancelled`) of a page it never showed, as when it does not hold this app to be `appHost`'s, but then says why
+    /// (`NSLocalizedFailureReason`): that is a failure, which another way back may mend.
+    public static func isClosed(_ error: NSError?, domain: String, cancelled: Int) -> Bool {
+        guard let error, error.domain == domain, error.code == cancelled else { return false }
+        return (error.userInfo[NSLocalizedFailureReasonErrorKey] as? String ?? "").isEmpty
+    }
+
+    /// The query of a link to the app's own page, and to it exactly.
+    private static func appQuery(_ link: String) -> String? {
+        let whole = link.prefix(while: { $0 != "#" })
+        guard let cut = whole.firstIndex(of: "?"), isAppPage(whole[..<cut]) else { return nil }
+        return String(whole[whole.index(after: cut)...])
     }
 
     /// The query after `head`, a slash and the fragment aside; nil when the link is not `head`.
@@ -263,8 +298,11 @@ enum OauthHTTP {
     /// How a sign-in the page can't finish reads, whatever was wrong.
     private static let failed = (title: "Sign-in failed", line: "You can close this tab and try again in Pill.")
 
-    private static func page(_ said: (title: String, line: String)) -> String {
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\(said.title)</title>"
+    /// `said` in the phone's language, by its English: the desktop's page keeps those words too.
+    private static func page(_ english: (title: String, line: String)) -> String {
+        let said = (title: NSLocalizedString(english.title, comment: ""), line: NSLocalizedString(english.line, comment: ""))
+        let lang = NSLocalizedString("html.lang", value: "en", comment: "The language of these words, as HTML names it")
+        return "<!doctype html><html lang=\"\(lang)\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\(said.title)</title>"
             + "<style>\(pageStyle)</style></head><body><main>\(wordmark)<h1>\(said.title)</h1><p>\(said.line)</p></main><script>\(scrubUrlScript)</script></body></html>"
     }
 }

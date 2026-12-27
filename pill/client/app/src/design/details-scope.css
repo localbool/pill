@@ -101,7 +101,7 @@
 .scr :where(.bd :is(input,textarea,progress,meter,video,audio)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *))[hidden]{display:none!important}
 /* (How far off its ring stands, where High Contrast draws one; no-focus-outline.css takes every other away.) */
 .scr :where(.bd :is(input,textarea,progress,meter,video,audio)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)):focus-visible{outline-offset:2px}
-.sr:where(.bd :is(input,textarea)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.sr:where(.bd :is(input,textarea)):where(:is(.s10h,.s10e,.s10g,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *),:not(:is(.sh,.rail,.col,.sft,.main,.sheet,.ask,.s10h,.s10e,.s10g) *)){position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 :where(.bd :is(input,textarea)):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)){font:inherit;letter-spacing:inherit}
 .scr.pd :where(.bd :is(input,textarea)):where(:is(.s10e,.th .ask) *,:not(:is(.th,.s10h,.s10e,.s10g) *)),
 /* (These named: their own sheets come later, weigh as much, and would win the tie the scope won.) */

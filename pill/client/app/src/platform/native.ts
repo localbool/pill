@@ -12,7 +12,7 @@ import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
 import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
 import { VAULT_KEY, otaOff } from "./web";
-import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
+import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OauthLinkEnd, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
 
 /** A listener's handle as Capacitor returns it. */
@@ -269,6 +269,15 @@ export function captureStartedOf(v: unknown): OauthCaptureStarted {
     if (status === "error") return { status, detail: typeof detail === "string" ? detail : "" };
   }
   return { status: "error", detail: "" };
+}
+
+/** The one address a sign-in's return is a link of the app's at (`OauthLink` on each side): `oauthBounce.ts`'s page. */
+const OAUTH_LINK = "https://app.pill.link/oauth/callback";
+
+/** How a sign-in opened by its page's link ended, as native code says it, checked; anything else is an error. */
+export function linkEndOf(v: unknown): OauthLinkEnd {
+  if (isObj(v) && v.status === "caught" && typeof v.query === "string" && v.query && v.query.length <= 8192 && /^[!-"$-~]+$/.test(v.query)) return { status: "caught", query: v.query };
+  return { status: isObj(v) && v.status === "cancelled" ? "cancelled" : "error" };
 }
 
 /** How a catcher ended, checked; null when it is no such event. A caught one with no query (or too long) is an error. */
@@ -812,6 +821,14 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
         if (e) listener(e);
       });
     },
+    ...(typeof plugin?.oauthLinkReady === "function"
+      ? {
+          oauthLink: {
+            ready: async () => (await call("oauthLinkReady"))?.ready === true,
+            open: async (authorize_url: string) => linkEndOf(await call("oauthAuthSessionStart", { authorize_url, callback_url: OAUTH_LINK })),
+          },
+        }
+      : {}),
     onResume(listener) {
       // An app from before it said how is taken as back from the background: the whole wake, as it always was.
       return listen(plugin, "resume", (d) => listener({ fromBackground: Boolean(d?.fromBackground ?? true) }));

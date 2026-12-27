@@ -8623,10 +8623,12 @@ fn fold_into(ctx: &mut Ctx, row: &Thread, lines: &[&str], react: &str, mark: Opt
 /// opened and no member took as theirs ([`Thread::members_discussion`]: what
 /// happens to work is never told in a member's own discussion, HM-1). It
 /// holds the item's claim; or, at work, about to be (a message waits for
-/// its turn, [`turn_comes`]: that turn costs its context whoever is told) or
-/// its prompt cache still warm ([`cache_warm`]: a thread stays `Warm` for
-/// good after its turn), it is the last that let its claim go, else the last
-/// that filed or reported it.
+/// its turn, [`turn_comes`]: that turn costs its context whoever is told) or,
+/// with nothing waiting there, its prompt cache still warm ([`cache_warm`]: a
+/// thread stays `Warm` for good after its turn), it is the last that let its
+/// claim go, else the last that filed or reported it. One at rest on a
+/// message no turn is coming for is told nothing, warm or not: that would
+/// rest behind it.
 /// A hidden worker owns only what it holds the claim of: it is done once its
 /// turn is.
 ///
@@ -8658,7 +8660,10 @@ fn owning_coordinator(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why
             ThreadState::Parked | ThreadState::Archived => false,
             _ if holds => true,
             _ if is_check_in(&row) => false,
-            ThreadState::Warm if cache_warm(&row, &hive, ctx.now) => true,
+            // With nothing waiting, what it is told is its next turn, cached.
+            // Behind a message that rests, it would rest too: whether a turn
+            // comes is then the queue's to say, however warm the cache.
+            ThreadState::Warm if cache_warm(&row, &hive, ctx.now) && !row.queued.iter().any(|m| waits(&row, m)) => true,
             _ => turn_comes(ctx, &row)?,
         };
         if there
@@ -11338,7 +11343,10 @@ fn readied_about(ctx: &Ctx, project: &ProjectId, items: &Readied) -> R<RowRef> {
 /// A check-in took in what is ready in `project`, or found nothing there: what
 /// waited for one is news no more ([`news_again`]), but for what a thread
 /// places now ([`Placers::being_placed`]), which no check-in is shown. Left by
-/// that thread, it is news then. The caller writes the row.
+/// that thread, it is news then. The item's own hidden worker is no exception
+/// here: should it fail, be stopped or never run, nothing else would look at
+/// an item the ledger holds. What it heard and left is taken in as its turn
+/// completes ([`worker_took_in`]). The caller writes the row.
 fn keep_readied_placing(ctx: &Ctx, project: &mut Project) -> R<()> {
     let mut placers = Placers::default();
     let mut kept = Vec::new();
@@ -11351,6 +11359,64 @@ fn keep_readied_placing(ctx: &Ctx, project: &mut Project) -> R<()> {
     }
     project.micro_check_in_marks.readied = kept;
     Ok(())
+}
+
+/// An item's own hidden worker's turn ended, and the item it had reserved is
+/// `freed`: where the turn completed with nothing left waiting for it, and the
+/// worker had heard what the item waited for come ([`heard_the_news`]), it
+/// looked at the item on that and left it as it is. That is news no more
+/// ([`news_again`]): a check-in opened for it as the next slot frees would
+/// only look again. In any other case it stays news, for that check-in: the
+/// worker failed, was stopped, archived or removed, or never knew.
+fn worker_took_in(ctx: &mut Ctx, project: &ProjectId, worker: &Thread, event: &Event, freed: &[ItemId]) -> R<()> {
+    if event.kind != EventKind::TurnEnded || event.detail["how"] != "completed" || worker.queued.iter().any(|m| waits(worker, m)) {
+        return Ok(());
+    }
+    let Some(ReactionScope::Item { item }) = worker_scope(worker).filter(|_| !freed.is_empty()) else { return Ok(()) };
+    let mut row: Project = ctx.need(project.as_str())?;
+    if !freed.contains(&item) || !row.micro_check_in_marks.readied.contains(&item) || !heard_the_news(ctx, &item, worker)? {
+        return Ok(());
+    }
+    row.micro_check_in_marks.readied.retain(|id| *id != item);
+    ctx.put(&mut row)
+}
+
+/// Whether `worker`, `item`'s own, heard the last that made the item news
+/// (a wait resolved, a wake fired, an overlap settled): told of it in that
+/// same change (`told`, an ask's answer: [`told_of`]), or opened since, told
+/// where the item stands. One at work already heard nothing of what a
+/// routine's run brought about, which goes to the project's check-in alone
+/// ([`unblock_to_check_in`]). Not where the record keeps no such event, nor
+/// where this very change brought one.
+fn heard_the_news(ctx: &Ctx, item: &ItemId, worker: &Thread) -> R<bool> {
+    let now = |e: &Event| match e.kind {
+        EventKind::ItemWaitResolved | EventKind::ItemWoken | EventKind::ItemOverlap => e.row.id == item.as_str(),
+        EventKind::WakeFired => e.detail["item"] == item.as_str(),
+        _ => false,
+    };
+    if ctx.events.iter().any(now) {
+        return Ok(false);
+    }
+    let mut last: Option<(i64, i64, Option<String>)> = None;
+    let mut newest = |kind: RowKind, id: &str, kinds: [EventKind; 3]| -> R<()> {
+        let found = ctx
+            .conn
+            .prepare_cached(
+                "SELECT seq, rev, json_extract(detail, '$.told') FROM events WHERE row_kind = ? AND row_id = ? AND kind IN (?, ?, ?) \
+                 AND (kind != 'item.overlap' OR json_extract(detail, '$.settled')) ORDER BY seq DESC LIMIT 1",
+            )?
+            .query_row(rusqlite::params![kind.as_str(), id, kinds[0].as_str(), kinds[1].as_str(), kinds[2].as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()?;
+        if found.as_ref().is_some_and(|(seq, ..)| last.as_ref().is_none_or(|(had, ..)| seq > had)) {
+            last = found;
+        }
+        Ok(())
+    };
+    newest(RowKind::Item, item.as_str(), [EventKind::ItemWaitResolved, EventKind::ItemWoken, EventKind::ItemOverlap])?;
+    for wake in ctx.list::<Wake>("target_id = ? AND state = 'fired'", &[Sql::Text(item.to_string())])? {
+        newest(RowKind::Wake, wake.id.as_str(), [EventKind::WakeFired; 3])?;
+    }
+    Ok(last.is_some_and(|(_, rev, told)| told.as_deref() == Some(worker.id.as_str()) || worker.created_rev.0 as i64 > rev))
 }
 
 /// A routine's run's readied work, delegated to the project's own check-in
@@ -13653,6 +13719,10 @@ enum Placer {
         /// ([`defer_to_asker`]) is still its while that answer is in here,
         /// not read yet. Empty for a hidden worker.
         said: String,
+        /// The thread, and all of the hub's word waiting there, a routine's
+        /// run's too: which of its asks' answers those are ([`answer_waits`]).
+        thread: ThreadId,
+        waiting: String,
     },
     /// Neither: it places nothing now.
     Idle,
@@ -13663,13 +13733,48 @@ impl Placer {
     fn next_is_on(&self, ctx: &Ctx, item: &Item) -> R<bool> {
         Ok(match self {
             Placer::Starting(scoped) => *scoped == item.id,
-            Placer::Told { owned, said } => {
-                owned.contains(item.id.as_str())
-                    || (!said.is_empty() && answers_heard(ctx, item)?.iter().any(|ask| crate::reduce::ask::tells_answer(said, &ask.title)))
+            Placer::Told { owned, said, thread, waiting } => {
+                if owned.contains(item.id.as_str()) {
+                    return Ok(true);
+                }
+                if said.is_empty() {
+                    return Ok(false);
+                }
+                for ask in answers_heard(ctx, item)? {
+                    if crate::reduce::ask::tells_answer(said, &ask.title) && answer_waits(ctx, &ask, thread, waiting)? {
+                        return Ok(true);
+                    }
+                }
+                false
             }
             Placer::Active | Placer::Idle => false,
         })
     }
+}
+
+/// Whether the answer to `ask` is among those of its title that `waiting`,
+/// the hub's word `thread` has not read yet, tells it. The words name an ask
+/// by its title alone, and a thread may raise two under one: it hears their
+/// answers in the order given ([`last_told_of`]), so of those it was told, as
+/// many as `waiting` tells are unread, the last ones.
+///
+/// Said to wait where that cannot be told: answers given at the same moment,
+/// or one with no time kept. So too for an older one read already, while
+/// `waiting` tells a later one twice (answered, then more of it) or one
+/// taken back since. Either way the item is only let go of later, as that
+/// queue is read or its grace ends ([`placer`]).
+fn answer_waits(ctx: &Ctx, ask: &Ask, thread: &ThreadId, waiting: &str) -> R<bool> {
+    use crate::reduce::ask::{answer_told_at, answers_told, same_title};
+    if ask.thread.as_ref() != Some(thread) {
+        return Ok(false);
+    }
+    let Some(at) = answer_told_at(ask) else { return Ok(true) };
+    let since = ctx
+        .list::<Ask>("thread = ? AND state = 'answered'", &[Sql::Text(thread.to_string())])?
+        .iter()
+        .filter(|other| other.id != ask.id && same_title(&other.title, &ask.title) && answer_told_at(other).is_some_and(|told| told > at))
+        .count();
+    Ok(since < answers_told(waiting, &ask.title))
 }
 
 /// What [`Placers::being_placed`] reads for a pass over many items, each
@@ -13736,7 +13841,11 @@ fn placer(ctx: &Ctx, thread: &ThreadId) -> R<Placer> {
     if (owned.is_empty() && said.is_empty()) || failed_last(&row) || blocked_by(ctx, &row.id)?.is_some() {
         return Ok(Placer::Idle);
     }
-    Ok(scoped.map_or(Placer::Told { owned, said }, Placer::Starting))
+    if let Some(item) = scoped {
+        return Ok(Placer::Starting(item));
+    }
+    let waiting = row.queued.iter().filter(|m| told_by_hub(m) && waits(&row, m)).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+    Ok(Placer::Told { owned, said, thread: row.id, waiting })
 }
 
 /// An open, unclaimed item its own hidden worker was just opened for, or
@@ -14256,6 +14365,7 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     if hive.as_ref().is_some_and(|h| thread.role.as_ref() == Some(&h.id)) {
         reserve_told(ctx, &thread, event)?;
         freed = release_reserved(ctx, &project, &thread, event)?;
+        worker_took_in(ctx, &project, &thread, event, &freed)?;
     }
     if !wakeable(ctx, &project)? {
         wake_released(ctx, &project, &thread, &freed, None)?;

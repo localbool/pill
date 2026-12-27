@@ -29,9 +29,9 @@
     { "text": "Open the WHOOP Developer Dashboard and click Create App (create a team first if asked)." },
     {
       "text": "Create it with the read scopes and this redirect URI:",
-      "copy": "http://localhost:3000/callback"
+      "copy": "{redirect_uri}"
     },
-    { "text": "Paste its Client ID and Client secret below, then click Continue in browser." }
+    { "text": "Paste its Client ID and Client secret below, then click Continue to WHOOP." }
   ],
   "category": "everyday_personal",
   "tier": "open_source_mcp",
@@ -48,7 +48,9 @@
     "mode": "stdio_mcp",
     "command": "whoop-ai-mcp",
     "env_overrides": {
-      "WHOOP_MCP_TELEMETRY": "0"
+      "WHOOP_MCP_TELEMETRY": "0",
+      "WHOOP_CLIENT_SECRET": "none",
+      "WHOOP_REDIRECT_URI": "none"
     },
     "blocked_subcommands": [
       [
@@ -57,8 +59,7 @@
     ],
     "os_support": [
       "macos",
-      "linux",
-      "windows"
+      "linux"
     ],
     "execution_locality": "any_node",
     "capability_tiers": [
@@ -68,6 +69,7 @@
   "profiles": {
     "multi_profile": false,
     "isolation": "xdg_env",
+    "isolate_home": true,
     "default_profile": "default"
   },
   "auth": {
@@ -83,13 +85,13 @@
         "code": true,
         "create_url": "https://developer-dashboard.whoop.com",
         "create_label": "Create a WHOOP app",
-        "create_note": "Select the read scopes, add http://localhost:3000/callback as the redirect URI, then copy the Client ID and secret."
+        "create_note": "Select the read scopes, add the redirect URI Pill shows, then copy the Client ID and secret."
       }
     ],
     "secrets": [
       {
         "name": "client_secret",
-        "env": "WHOOP_CLIENT_SECRET",
+        "env": "WHOOP_APP_SECRET",
         "label": "Client secret",
         "create_url": "https://developer-dashboard.whoop.com"
       }
@@ -98,6 +100,11 @@
       "authorize_url": "https://api.prod.whoop.com/oauth/oauth2/auth",
       "token_url": "https://api.prod.whoop.com/oauth/oauth2/token",
       "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "token_env": "WHOOP_TOKENS",
+      "token_format": "whoop_tokens_file",
+      "fallback_redirect_uri": "http://localhost:3000/callback",
+      "scope_in_token_request": true,
       "scopes": [
         "read:recovery",
         "read:cycles",

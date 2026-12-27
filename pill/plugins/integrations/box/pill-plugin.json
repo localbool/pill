@@ -28,16 +28,13 @@
       "text": "Under Additional Configuration, choose + Add Integration Credentials, name it \"Pill\" and save. Then open the new entry."
     },
     {
-      "text": "Add this Redirect URI: http://localhost:51135/callback"
+      "text": "Add this Redirect URI:", "copy": "{redirect_uri}"
     },
     {
       "text": "Under Access Scopes, pick reading and writing files (root_readwrite). Add Box AI (ai.readwrite) if agents may ask it about your files. Save."
     },
     {
-      "text": "Copy the Client ID and Client Secret into Pill."
-    },
-    {
-      "text": "Press Connect, sign in to Box and approve. If the browser then lands on a localhost page that does not load, copy its whole address and paste it into Pill."
+      "text": "Paste the Client ID and Client Secret below, then click Continue to Box."
     }
   ],
   "tips": [
@@ -91,7 +88,7 @@
         "code": true,
         "create_url": "https://app.box.com/master",
         "create_label": "Create credentials as a Box admin",
-        "create_note": "Integrations, Box MCP server, Configure, then Add Integration Credentials. Set the Redirect URI to http://localhost:51135/callback and the Access Scopes to read and write files. Save, then copy both values."
+        "create_note": "Integrations, Box MCP server, Configure, then Add Integration Credentials. Set the Redirect URI to the one Pill shows and the Access Scopes to read and write files. Save, then copy both values."
       }
     ],
     "secrets": [
@@ -108,7 +105,7 @@
       "registration": "byo_client",
       "client_id": "{client_id}",
       "client_secret": "{client_secret}",
-      "redirect_uri": "http://localhost:51135/callback",
+      "fallback_redirect_uri": "http://localhost:51135/callback",
       "token_endpoint_auth_method": "client_secret_post",
       "read_only_enforcement": "tool_annotations"
     }

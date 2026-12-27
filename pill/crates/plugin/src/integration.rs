@@ -141,6 +141,14 @@ pub use pill_proto::integrations_exec::{is_dangerous_env, DANGEROUS_ENV, DANGERO
 /// configuring.
 pub const OPT_OUT_VALUES: &[&str] = &["", "0", "1", "true", "false", "on", "off", "yes", "no", "never", "none", "disabled", "auto"];
 
+/// The `stdio_mcp` built-ins whose `HOME` is the profile's own on macOS too
+/// (`profiles.isolate_home`), each allowed by the owner by name; any other MCP
+/// server keeps the person's own there (`rules` section 3). WHOOP's reads its
+/// sign-in from `~/.whoop-mcp` and nowhere else, needs neither the Keychain nor
+/// `~/Library`, and is handed that sign-in only on a machine that keeps it in
+/// the profile's home ([`OauthTokenFormat::home_file`]).
+pub const ISOLATED_HOME_SERVERS: &[&str] = &["dev.pill.whoop"];
+
 /// Exact `name = value` overrides allowed beyond [`OPT_OUT_VALUES`], each
 /// as written: a switch whose only "off" spelling is a word of its own, or
 /// a limit that keeps a server's answers within what the hub holds.
@@ -2679,6 +2687,14 @@ pub struct IntegrationOauth {
     /// that takes nothing else (Google's Desktop app clients).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<OauthRedirect>,
+    /// `oauth_pkce` only: the loopback address pasted back, where neither
+    /// the hub's own callback nor the app's page can take the return, for a
+    /// vendor held to one of its own ([`check_fallback_redirect_uri`]:
+    /// WHOOP's `http://localhost:3000/callback`). Its host is the name the
+    /// vendor takes this machine by, so the hub's own callback on this
+    /// machine is sent under it too. Left out: `http://127.0.0.1:<port>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_redirect_uri: Option<String>,
     /// A way the hub signs in ([`AuthWay::hub_pkce`]) only: what
     /// `token_env` carries. Left out (`access_token`): the short-lived
     /// access token itself.
@@ -2755,6 +2771,24 @@ pub enum OauthTokenFormat {
     /// token itself. A built-in's alone. A file secret: a private `0600` file made for the run
     /// alone ([`IntegrationManifest::file_secret_envs`]).
     GoogleAuthorizedUserFile,
+    /// The tokens file `whoop-ai-mcp` reads, at a fixed place under the
+    /// profile's own `HOME` ([`Self::home_file`]): the access token and when
+    /// it runs out. Its refresh token is a word of Pill's that renews
+    /// nothing: the vendor ends the old tokens at each renewal, so the hub
+    /// alone renews them. A built-in's alone.
+    WhoopTokensFile,
+}
+
+impl OauthTokenFormat {
+    /// The file under the profile's own `HOME` that `token_env`'s value is
+    /// written to, where the program reads it there and nowhere else; none
+    /// for one it is handed in its environment.
+    pub fn home_file(self) -> Option<&'static str> {
+        match self {
+            Self::AccessToken | Self::GoogleAuthorizedUserFile => None,
+            Self::WhoopTokensFile => Some(".whoop-mcp/tokens.json"),
+        }
+    }
 }
 
 /// Where an `oauth_pkce` sign-in's browser comes back (`auth.oauth.redirect`).
@@ -3008,6 +3042,15 @@ pub struct RemoteMcpOauthSpec {
     /// machine, `http://127.0.0.1:<port>/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+    /// For a client the member makes (`client_id`) and lets send them back to
+    /// any address they register: the loopback address pasted back, where
+    /// neither the hub's own callback nor the app's page can take the return
+    /// ([`check_fallback_redirect_uri`]). Its host is the name the vendor
+    /// takes this machine by (Xero: `localhost`, never `127.0.0.1`), so the
+    /// hub's own callback on this machine is sent under it too. Never beside
+    /// `redirect_uri`, the only address used where it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_redirect_uri: Option<String>,
     /// Left out: agreed with the server (a secret goes in HTTP Basic where
     /// it takes it, else in the form; no secret is `none`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3296,6 +3339,19 @@ pub fn check_cimd_url(field: &str, url: &str) -> Result<(), String> {
         return Err(format!("{field} has a `.`, `..` or empty segment, or an encoded dot, slash, backslash or percent, in its path"));
     }
     Ok(())
+}
+
+/// The loopback address a sign-in's return is pasted back from
+/// (`fallback_redirect_uri`): written out, `http://127.0.0.1` or
+/// `http://localhost` with a port a program may listen on (1024 and up) and
+/// a path, no query and no fragment.
+pub fn check_fallback_redirect_uri(field: &str, uri: &str) -> Result<(), String> {
+    let plain = uri.strip_prefix("http://").and_then(|rest| rest.split_once('/')).and_then(|(authority, _)| authority.split_once(':'));
+    let ours = plain.is_some_and(|(host, port)| matches!(host, "127.0.0.1" | "localhost") && port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0') && port.parse::<u16>().is_ok_and(|port| port >= 1024));
+    if !ours || uri.contains(['{', '}']) {
+        return Err(format!("{field} is a loopback address with a port of 1024 or more and a path: http://localhost:<port>/callback or http://127.0.0.1:<port>/callback"));
+    }
+    check_remote_mcp_redirect_uri(field, uri)
 }
 
 /// Where a remote MCP's authorization server sends the browser back: a
@@ -5706,6 +5762,13 @@ impl IntegrationManifest {
             .collect()
     }
 
+    /// The secrets the hosting machine writes to a file under the profile's
+    /// own `HOME`, by variable ([`OauthTokenFormat::home_file`]): kept out of
+    /// the program's environment, and gone once the secret is.
+    pub fn home_secret_files(&self) -> BTreeMap<String, String> {
+        self.auth.ways().iter().filter_map(|way| way.oauth).filter_map(|oauth| Some((oauth.token_env.clone()?, oauth.token_format?.home_file()?.to_owned()))).collect()
+    }
+
     /// The variables of the secrets a profile's secret config file holds
     /// (`profiles.secret_config_file`), over every way in: the hosting
     /// machine writes them into the run's file and keeps them out of the
@@ -6625,13 +6688,15 @@ impl IntegrationManifest {
 
     /// `profiles.isolate_home`: a `cli`'s runs alone, each held to a node
     /// that knows to move `HOME` (the hub hands a `stdio_mcp` server to its
-    /// machine with no such check, and a remote one runs no program), and
-    /// nothing macOS finds from the person's own `HOME`: no Keychain
+    /// machine with no such check, and a remote one runs no program), but for
+    /// the MCP servers the owner allowed by name ([`ISOLATED_HOME_SERVERS`]);
+    /// and nothing macOS finds from the person's own `HOME`: no Keychain
     /// namespace, no folder shared by a machine's profiles, no macOS-only
     /// integration, no OS permission, the package's or a way in's.
     fn check_isolate_home(&self, profiles: &ProfileSpec, wrong: &mut Vec<String>) {
         let here = "profiles.isolate_home";
-        if self.runtime.mode != RuntimeMode::Cli {
+        let allowed = self.built_in && self.runtime.mode == RuntimeMode::StdioMcp && ISOLATED_HOME_SERVERS.contains(&self.id.as_str());
+        if self.runtime.mode != RuntimeMode::Cli && !allowed {
             wrong.push(format!("{here} is for a cli: no MCP server's machine is checked to know it before it is sent one"));
         }
         if profiles.isolation == ProfileIsolationStrategy::KeychainNamespace {
@@ -7667,8 +7732,8 @@ impl IntegrationManifest {
     /// One profile's remote-MCP OAuth client: `auth.remote_mcp_oauth` with
     /// its `{field}`s filled from the profile's values and its
     /// `{secret}` from the profile's sealed `secrets` (never from a field),
-    /// the redirect address checked ([`check_remote_mcp_redirect_uri`]) and
-    /// left out, `http://127.0.0.1:<port>/`. No error ever repeats a
+    /// the redirect address checked ([`check_remote_mcp_redirect_uri`]) and,
+    /// left out, its `fallback_redirect_uri`, else `http://127.0.0.1:<port>/`. No error ever repeats a
     /// secret's value.
     pub fn resolve_remote_mcp_oauth_client(&self, provider: Option<&str>, fields: &BTreeMap<String, String>, secrets: &BTreeMap<String, String>, port: u16) -> Result<RemoteMcpOauthClient, String> {
         let way = self.way(provider)?;
@@ -7696,6 +7761,7 @@ impl IntegrationManifest {
         let client_id = spec.client_id.as_deref().map(|written| field_value(written, "auth.remote_mcp_oauth.client_id")).transpose()?;
         let redirect_uri = match spec.redirect_uri.as_deref() {
             Some(written) => field_value(written, "auth.remote_mcp_oauth.redirect_uri")?,
+            None if spec.fallback_redirect_uri.is_some() => spec.fallback_redirect_uri.clone().unwrap_or_default(),
             None if port == 0 => return Err("a loopback redirect address needs a port from 1 to 65535".into()),
             None => format!("http://127.0.0.1:{port}/"),
         };
@@ -8173,6 +8239,20 @@ impl IntegrationManifest {
                         wrong.push(why);
                     }
                 }
+            }
+        }
+        if let Some(uri) = &spec.fallback_redirect_uri {
+            if let Err(why) = check_fallback_redirect_uri(&format!("{here}.fallback_redirect_uri"), uri) {
+                wrong.push(why);
+            }
+            if spec.redirect_uri.is_some() {
+                wrong.push(format!("{here}.fallback_redirect_uri stands in for the hub's own callback, and {here}.redirect_uri is the only address used: name one"));
+            }
+            if !self.built_in || self.tier == IntegrationTier::Custom {
+                wrong.push(format!("{here}.fallback_redirect_uri is a built-in's alone: leave it out, and http://127.0.0.1:51180/ stands in"));
+            }
+            if spec.client_id.is_none() {
+                wrong.push(format!("{here}.fallback_redirect_uri is for a client the member registers it with: give client_id too"));
             }
         }
         match spec.token_endpoint_auth_method {
@@ -8902,9 +8982,20 @@ impl IntegrationManifest {
             if oauth.redirect.is_some() && way.flow != AuthFlow::OauthPkce {
                 wrong.push(format!("{at}.oauth.redirect is for flow oauth_pkce"));
             }
+            if let Some(uri) = &oauth.fallback_redirect_uri {
+                if let Err(why) = check_fallback_redirect_uri(&format!("{at}.oauth.fallback_redirect_uri"), uri) {
+                    wrong.push(why);
+                }
+                if !way.hub_pkce() || oauth.broker_url.is_some() || oauth.redirect == Some(OauthRedirect::Loopback) {
+                    wrong.push(format!("{at}.oauth.fallback_redirect_uri is for a way Pill signs in itself with the member's own client: flow oauth_pkce with an authorize_url and a token_env, no login_args, no broker_url and no redirect loopback"));
+                }
+            }
             if let Some(format) = oauth.token_format {
                 if !way.hub_pkce() {
                     wrong.push(format!("{at}.oauth.token_format is for a way Pill signs in itself: flow oauth_pkce with an authorize_url and a token_env, and no login_args"));
+                }
+                if format == OauthTokenFormat::WhoopTokensFile && oauth.client_id.is_none() {
+                    wrong.push(format!("{at}.oauth.token_format whoop_tokens_file needs oauth.client_id"));
                 }
                 if format == OauthTokenFormat::GoogleAuthorizedUserFile {
                     if oauth.client_id.is_none() {
@@ -8969,6 +9060,12 @@ impl IntegrationManifest {
                 // renews the sign-in, and the client's secret, to keep.
                 if oauth.token_format == Some(OauthTokenFormat::GoogleAuthorizedUserFile) {
                     wrong.push(format!("{at}.oauth.token_format google_authorized_user_file is a built-in's alone: a plugin of your own is given the access token alone"));
+                }
+                if oauth.fallback_redirect_uri.is_some() {
+                    wrong.push(format!("{at}.oauth.fallback_redirect_uri is a built-in's alone: leave it out, and http://127.0.0.1:51180/ stands in"));
+                }
+                if oauth.token_format == Some(OauthTokenFormat::WhoopTokensFile) {
+                    wrong.push(format!("{at}.oauth.token_format whoop_tokens_file is a built-in's alone: a plugin of your own is given the access token alone"));
                 }
             }
         }

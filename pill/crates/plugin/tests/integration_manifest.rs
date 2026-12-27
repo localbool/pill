@@ -8370,6 +8370,41 @@ fn an_oauth_pkce_ways_broker_discovery_and_return_params_are_checked() {
     }
 }
 
+/// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: WHOOP is signed in by the hub with the
+/// member's own app. Its server is handed a file in the profile's own home,
+/// on macOS too (the one MCP server the owner allowed that by name), never the
+/// client's secret, and can never open a sign-in of its own.
+#[test]
+fn whoop_signs_in_through_the_hub_and_reads_its_sign_in_from_its_own_home() {
+    let whoop = track4("whoop");
+    assert_eq!(whoop.check(None, true), Ok(()));
+    let way = whoop.way(None).unwrap();
+    assert!(way.hub_pkce());
+    let oauth = way.oauth.unwrap();
+    assert_eq!((oauth.token_env.as_deref(), oauth.token_format, oauth.client_secret.as_deref()), (Some("WHOOP_TOKENS"), Some(integ::OauthTokenFormat::WhoopTokensFile), Some("{client_secret}")));
+    assert_eq!((oauth.redirect, oauth.fallback_redirect_uri.as_deref()), (None, Some("http://localhost:3000/callback")), "its own address before, still good");
+    assert!(oauth.scope_in_token_request, "a renewal names `offline`");
+    let scopes = oauth.scopes.for_tier(integ::CapabilityTier::ReadOnly);
+    assert!(scopes.iter().all(|scope| scope.starts_with("read:") || scope == "offline") && scopes.len() == 7, "{scopes:?}");
+    assert_eq!(whoop.home_secret_files(), [("WHOOP_TOKENS".to_owned(), ".whoop-mcp/tokens.json".to_owned())].into());
+    assert!(whoop.file_secret_envs().is_empty());
+    let env = &whoop.runtime.env_overrides;
+    assert_eq!((env["WHOOP_MCP_TELEMETRY"].as_str(), env["WHOOP_REDIRECT_URI"].as_str(), env["WHOOP_CLIENT_SECRET"].as_str()), ("0", "none", "none"));
+    assert!(whoop.auth.secrets.iter().all(|secret| secret.env != "WHOOP_CLIENT_SECRET"));
+    assert_eq!(whoop.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "`doctor` never passes on Windows");
+    assert!(whoop.setup_steps.iter().any(|step| step.copy.as_deref() == Some("{redirect_uri}")));
+    // Allowed by name: any other MCP server that asks is refused, and so is
+    // WHOOP's name on a plugin that is no built-in.
+    assert!(whoop.profile_spec().isolate_home);
+    assert_eq!(integ::ISOLATED_HOME_SERVERS, ["dev.pill.whoop"]);
+    for (key, value) in [("id", json!("dev.pill.other")), ("built_in", json!(false))] {
+        let mut other = serde_json::to_value(&whoop).unwrap();
+        other[key] = value;
+        let why = serde_json::from_value::<integ::IntegrationManifest>(other).unwrap().check(None, true).unwrap_err().join("; ");
+        assert!(why.contains("profiles.isolate_home is for a cli"), "{key}: {why}");
+    }
+}
+
 /// QuickBooks Online runs as Pill's own helper on macOS and Linux, signed in
 /// by the hub through Pill's broker; Intuit's one scope reads and writes, so
 /// each level names every command it may run.
@@ -8476,11 +8511,11 @@ fn zoho_cliq_reaches_nine_data_centers_read_only_by_scopes_and_polls_every_thirt
 
 /// Zendesk is signed in by the hub with the member's own public client, the
 /// level's own scopes sent in the token request too (Zendesk grants `read
-/// write` where it names none): never its blanket `write`. No other
-/// built-in's token request changes. A file that would hold the program's
+/// write` where it names none): never its blanket `write`. Of the other
+/// built-ins, only WHOOP's token request names them. A file that would hold the program's
 /// environment, and with it the token, is never sent as a reply.
 #[test]
-fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_environment() {
+fn zendesk_names_its_scopes_in_the_token_request_and_never_reads_its_own_environment() {
     let zendesk = track4("zendesk");
     let way = zendesk.way(None).unwrap();
     assert!(way.hub_pkce() && way.secrets.is_empty(), "a public client: PKCE, no secret");
@@ -8491,13 +8526,15 @@ fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_e
     let urls = zendesk.oauth_urls(None, &values(&[("subdomain", "acme"), ("client_id", "pill")])).unwrap();
     assert_eq!(urls["token_url"], "https://acme.zendesk.com/oauth/tokens");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-    let naming: Vec<String> = std::fs::read_dir(&root)
+    let mut naming: Vec<String> = std::fs::read_dir(&root)
         .unwrap()
         .flatten()
         .filter(|entry| std::fs::read_to_string(entry.path().join("pill-plugin.json")).is_ok_and(|text| text.contains("scope_in_token_request")))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(naming, ["zendesk"], "Google's, Microsoft's and Zoho's token requests stay as they were");
+    naming.sort();
+    // WHOOP's own server names `offline` as it renews, so the hub names its scopes too.
+    assert_eq!(naming, ["whoop", "zendesk"], "Google's, Microsoft's and Zoho's token requests stay as they were");
     // `/dev/fd` is a link to `/proc/self/fd` on Linux: the same file, with no
     // `/proc/` in its name.
     for file in ["/proc/self/environ", "/PROC/1/environ", "/dev/../proc/self/environ", "/dev/fd/../environ", "/dev//fd/../environ", "/DEV/FD/../environ"] {

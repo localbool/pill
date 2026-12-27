@@ -96,6 +96,32 @@ class WidgetColors(
 /** The widget's colors: Pill's own Dark and Light, following the phone's (no other style: owner, 21 Dec 2026). */
 fun widgetColors(): WidgetColors = WidgetColors.PILL
 
+/** Every word a widget draws, in the phone's language. Read each time it draws: a widget outlives a change of language. */
+fun widgetWords(context: Context): WidgetWords = WidgetWords(
+    waiting = context.getString(R.string.widget_waiting),
+    running = context.getString(R.string.widget_running),
+    notices = context.getString(R.string.widget_notices),
+    queued = context.getString(R.string.widget_queued),
+    blocking = context.getString(R.string.widget_blocking),
+    nonBlocking = context.getString(R.string.widget_non_blocking),
+    home = context.getString(R.string.widget_home),
+    project = context.getString(R.string.widget_project),
+    assistant = context.getString(R.string.assistant),
+    newThread = context.getString(R.string.widget_new_thread),
+    newDiscussion = context.getString(R.string.widget_new_discussion),
+    untitledThread = context.getString(R.string.widget_untitled_thread),
+    dictate = context.getString(R.string.widget_dictate),
+    type = context.getString(R.string.widget_type),
+    separator = context.getString(R.string.name_separator),
+    now = context.getString(R.string.widget_ago_now),
+    minutes = context.getString(R.string.widget_ago_minutes),
+    hours = context.getString(R.string.widget_ago_hours),
+    days = context.getString(R.string.widget_ago_days),
+    weeks = context.getString(R.string.widget_ago_weeks),
+    months = context.getString(R.string.widget_ago_months),
+    years = context.getString(R.string.widget_ago_years),
+)
+
 /** What a widget draws from: the snapshot, its own settings, and the time it is drawn at. */
 data class WidgetInput(
     val snapshot: WidgetSnapshot?,

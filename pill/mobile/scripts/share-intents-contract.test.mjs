@@ -381,7 +381,7 @@ test("round 2: no SF Symbols, Material icons, borders, mid-dots, capitals for ki
 
 test("round 2: the words: Save draft in, Draft saved in, and a line under each message, on both sides", () => {
   const ios = read("ios/PillCore/Sources/PillCore/ShareInbox.swift") + SHEET_SWIFT.map(read).join("\n");
-  const android = SHEET_KOTLIN.map(read).join("\n");
+  const android = SHEET_KOTLIN.map(read).join("\n") + read("android/app/src/main/res/values/strings.xml");
   for (const [side, src] of [["iOS", ios], ["Android", android]]) {
     noMatch(src, /"Save to |"Saved to |Save to \$|Saved to \$/, `${side}: retired words`);
     for (const words of ["Share to Pill", "Add a note", "Save draft", "Pair Pill first", "Sign in to Pill, then share again.", "Nothing to share", "Pill takes photos, files, audio, links and text.", "Files unavailable", "Share a link or text instead.", "Close", "Where to save", "Skipped"]) {
@@ -389,15 +389,16 @@ test("round 2: the words: Save draft in, Draft saved in, and a line under each m
     }
   }
   assert.ok(ios.includes("Draft saved") && ios.includes("Couldn't save") && ios.includes("Share it again."), "iOS: the Saved pill and a failed save");
-  assert.ok(android.includes("Couldn't save") && android.includes('"Saving"'), "Android: Saving while it copies, and a failed save as a token");
+  assert.ok(android.includes("Couldn\\'t save") && android.includes(">Saving<"), "Android: Saving while it copies, and a failed save as a token");
   // iPhone: Save keeps its look while the sheet slides off (`Saving` is Android's), and the content is one scroll view.
   const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
   noMatch(read("ios/PillShareExtension/ShareSheetView.swift"), /"Saving"/, "iOS: no Saving state");
   noMatch(sheet, /ViewThatFits/, "iOS: one scroll view, never a second note field");
   match(sheet, /\.frame\(maxHeight: contentHeight\)/);
   match(sheet, /DragGesture\(minimumDistance: 8, coordinateSpace: \.global\)/);
-  match(ios, /" in \\\(place\)"/, "iOS: the place half");
-  match(android, /"\$lead in \$place"/, "Android: the place half");
+  match(ios, /Say\.fill\(NSLocalizedString\(" in %@", comment: "[^"]*"\), place\)/, "iOS: the place half");
+  match(android, /<string name="share_save_place">" in %1\$s"<\/string>/, "Android: the place half");
+  match(android, /val whole = lead \+ Say\.fill\(getString\(R\.string\.share_save_place\), place\)/, "Android: the place half after Save draft");
 });
 
 test("round 2: Instrument Sans in the extension, read by the app's preview from the extension (no second copy)", () => {
@@ -468,10 +469,15 @@ test("round 2 (#43189): at most three rows, then All projects; recents are nativ
 test("round 2 (#43189): the All projects cell and the list, with the same words on both", () => {
   const ios = SHEET_SWIFT.map(read).join("\n");
   const android = read(`${KOTLIN}/share/ShareTargetActivity.kt`);
-  for (const [side, src] of [["iOS", ios], ["Android", android]]) {
-    for (const words of ["All projects", "Search projects", "No matches", "Back", "Clear"]) assert.ok(src.includes(`"${words}"`), `${side}: ${words}`);
-    match(src, /Search \\?\(?\$?\{?[a-zA-Z.]*count\)?\}? projects/, `${side}: the field names the real count`);
+  const table = read("android/app/src/main/res/values/strings.xml");
+  for (const words of ["All projects", "Search projects", "No matches", "Back", "Clear"]) {
+    assert.ok(ios.includes(`"${words}"`), `iOS: ${words}`);
+    const name = new RegExp(`<string name="(share_\\w+)">${words}</string>`).exec(table)?.[1];
+    assert.ok(name && android.includes(`R.string.${name}`), `Android: ${words}`);
   }
+  match(ios, /Say\.fill\(NSLocalizedString\("Search %@ projects", comment: ""\), "\\\(model\.projects\.count\)"\)/, "iOS: the field names the real count");
+  match(android, /Say\.fill\(getString\(R\.string\.share_search_count\), "\$count"\)/, "Android: the field names the real count");
+  match(table, /<string name="share_search_count">Search %1\$s projects<\/string>/);
   // iOS: one flag, the items tone on All projects, localized-insensitive matching, the Search key, the list never cancels.
   const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
   match(sheet, /@Published var showingList = false/);

@@ -47,6 +47,7 @@ import {
   bareExit,
   killed,
   catalogWaits,
+  waitsForHubsWay,
   ownerStep,
   ownerStepComplete,
   nodeCapabilities,
@@ -88,7 +89,7 @@ import { KindBody } from "./SetupKinds";
 import { useLocalAdopt } from "./LocalAdoptPanel";
 import { adoptAccount, attemptId } from "./localAdopt";
 import { entryLetsIn } from "./Detail";
-import { finishOthers, sheetEnd, asksForServer, testFailWords, testReachFailure } from "./setupEnd";
+import { saveOthers, sheetEnd, asksForServer, testFailWords, testReachFailure } from "./setupEnd";
 import { AUTH_KINDS } from "./types";
 import { inFlight as creates } from "./inFlight";
 import { madeRows } from "./madeRows";
@@ -594,7 +595,9 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
     const ways = e.setup.providers ?? [];
     const unlisted = (way?: string) => !!way && !(ways.length > 1 && ways.some((w) => w.id === way));
     const way = req.again ? again()?.provider : req.provider;
-    if (req.again && !way) return false;
+    // One this hub may not sign in as the bundled entry says waits for its word, whoever signs in.
+    if (!catalog.loaded() && waitsForHubsWay(e.id)) return true;
+    if (req.again && !way) return rising();
     return rising() || (!catalog.loaded() && (unlisted(way) || (!req.again && catalogWaits(e.id))));
   };
   // Once the frame is drawn it stays, on the entry it was drawn with: a list that reloads as the sign-in makes its rows,
@@ -932,7 +935,7 @@ function Frame(props: FrameProps): JSX.Element {
   let kindCancel: (() => void | Promise<unknown>) | undefined;
   let gen = 0;
   /**
-   * Closed (by any way) and finished (the sign-in answered and the owner's word held): a close or the screen going away
+   * Closed (by any way) and finished (the sign-in answered and every write after it did): a close or the screen going away
    * hands on what it made, else calls it off and takes it back (setupEnd.ts).
    */
   const ends = sheetEnd<Made>({
@@ -1144,6 +1147,8 @@ function Frame(props: FrameProps): JSX.Element {
     gen++;
     stop();
     if (s !== "done") ends.reopen();
+    // A new try, or a stop, lets an earlier one's Try again go: it would finish that one behind this one's failure.
+    if (s === "working" || s === "idle") setProxyRetry(null);
     // Whatever the stage moves to ("Stop waiting", a code run out, a new try), a live sign-in still running on the
     // machine is ended there: never left waiting with nobody watching.
     stopStream();
@@ -1577,7 +1582,7 @@ function Frame(props: FrameProps): JSX.Element {
     const k = m.connection ?? conn()?.id ?? ours.connection;
     // Left as it was, nothing is written (a new connection is open to other machines by default); flipped here, the
     // owner's word: off as `proxy_allowed: false`, or on again over an off kept from before.
-    const w = await finishOthers(ends, { connection: k, offered: offerProxy(), pick: proxyPick(), now: conn()?.proxy_allowed !== false, update: updateConnection }, () => live(my));
+    const w = await saveOthers({ connection: k, offered: offerProxy(), pick: proxyPick(), now: conn()?.proxy_allowed !== false, update: updateConnection });
     // Closed or stopped ("Stop waiting", "Back") while it was on its way: taken back already, so nothing more is written
     // or shown, and no Try again is left to write to a connection that is gone.
     if (!live(my)) return;
@@ -1592,6 +1597,8 @@ function Frame(props: FrameProps): JSX.Element {
     // The account that answered is kept on the profile, a first sign-in's and one signed in again alike (the account
     // behind a refreshed token may be another, or named now where it was not before).
     if (id && m.account && !m.accountKept && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    // Closed or stopped meanwhile: taken back, so its project is never given it.
+    if (!live(my)) return;
     // A raise agreed to here is kept only now that its sign-in has answered. A hosted server's was raised by the hub as it
     // signed in; any other way's is written here. One raised further meanwhile is never lowered.
     if (again && raiseTarget && raiseConfirmed() && rankOf(profiles().find((p) => p.id === again.id)?.capability_tier ?? keptLevel) < rankOf(raiseTarget)) {
@@ -1620,6 +1627,8 @@ function Frame(props: FrameProps): JSX.Element {
       }
     }
     if (!live(my)) return;
+    // Finished only now, its last write answered: closed before this, what it made is taken back, never kept unsaid.
+    ends.finishing();
     if (m.closes || again || !id) {
       const name = again?.name ?? e.name;
       done({ connection: k, profile: id || undefined, account: m.account, name });
@@ -1944,6 +1953,7 @@ function Frame(props: FrameProps): JSX.Element {
     tick();
     setProvider(id);
     setStage("idle");
+    setProxyRetry(null);
     setWhy("");
     say(ways?.find((w) => w.id === id)?.name ?? "");
   };

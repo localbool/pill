@@ -235,6 +235,25 @@ export function linePairsByNode(): boolean {
 }
 
 /**
+ * Whether the hub sends a client the member made back by how the screen is connected (its welcome said
+ * `integration_connected_redirect`). One from before sends the one address its manifest pins, so it is never shown
+ * another (`settings/integrations`). Tracked: a sheet drawn before the hub said so is put right as it does.
+ */
+export function hubConnectsRedirects(): boolean {
+  return status()?.features?.includes("integration_connected_redirect") === true;
+}
+
+/**
+ * Whether what this screen knows of its hub is of now: the line is open and its welcome has come. While it is dialled
+ * again the hub's own address is not known (`Status.directHttpOrigin`), which says nothing of how the screen is connected.
+ * Tracked.
+ */
+export function hubHeard(): boolean {
+  const s = status();
+  return s?.line === "open" && Array.isArray(s.features);
+}
+
+/**
  * The kept config, read afresh: `ours` while it names this screen's device; `gone` when nothing is kept (another tab
  * signed out); `other` when it names another device (another tab signed in again); `unreadable` when the page may not
  * touch its storage (private modes, blocked site data).

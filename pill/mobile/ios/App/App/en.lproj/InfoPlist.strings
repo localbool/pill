@@ -1,0 +1,6 @@
+/* Why the app asks for what it asks for: Info.plist's own reasons, in this language. The name stays Pill. */
+"NSCameraUsageDescription" = "Pill uses the camera to scan pairing codes and attach photos.";
+"NSFaceIDUsageDescription" = "Pill uses Face ID to unlock the app.";
+"NSLocalNetworkUsageDescription" = "Pill uses the local network to connect directly to your Hub on the same Wi-Fi.";
+"NSMicrophoneUsageDescription" = "Pill uses the microphone when you dictate a message to your Hub.";
+"NSPhotoLibraryAddUsageDescription" = "Pill saves images you choose to your photo library.";

@@ -681,6 +681,13 @@ pub fn blocked_flag<'a>(blocked: &'a [BlockedFlag], argv: &[String]) -> Option<&
 /// `runtime.args` ends with. A file named like a flag is passed as
 /// `./-L`, which is never read as one.
 ///
+/// Whitespace around a word hides no flag either: `" --webhook"`,
+/// `"\t-L"` and `"--webhook "` are refused as their trimmed selves are, since
+/// some parsers trim each word first (`urfave/cli` v3); a list item given as
+/// a value (`"\n- fix it"`) is no flag. Subcommands
+/// ([`check_blocked_subcommands`]) and the other caller-word rules read a
+/// word the same way.
+///
 /// Not seen: a CLI's own abbreviations of long flags (`--web` for
 /// `--webhook`), `@file` response files, a flag set through the
 /// environment or a config file, and a flag inside a value a CLI later

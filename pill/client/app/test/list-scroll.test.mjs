@@ -291,6 +291,87 @@ test("dropped while it is on screen, scrolled by hand: at its top, and left ther
   assert.equal(el.scrollTop, 0);
 });
 
+test("dropped to show something under the rows: at its top where that is in view, else down by the least that shows it, and that is the place kept", async () => {
+  for (const when of ["before", "on screen"]) {
+    for (const [rows, at] of [[6, 0], [14, 250]]) {
+      const key = `needs show ${when} ${rows}`;
+      history.at = key;
+      const el = listOf(rows + 6);
+      const kept = L.keepListScroll(key);
+      const clean = globalThis.__cleanups.splice(0);
+      kept(el);
+      // The row meant to be seen by its keyboard never wins over it.
+      globalThis.document.activeElement = el.row(0);
+      let there = el.row(rows);
+      const drop = () => kept.drop(() => there);
+      if (when === "before") drop();
+      await turn();
+      if (when === "on screen") {
+        scrolled(el, 300);
+        drop();
+      }
+      const tag = `${when}, ${rows} rows over it`;
+      assert.equal(el.scrollTop, at, tag);
+      // Another row over it, a beat after: still all of it, and not a pixel more.
+      el.n++;
+      there = el.row(rows + 1);
+      resized();
+      const then = at ? at + 50 : 0;
+      assert.equal(el.scrollTop, then, `${tag}: one more`);
+      // Another width, as what stood beside the list goes: the same.
+      el.clientWidth = 700;
+      resized();
+      assert.equal(el.scrollTop, then, `${tag}: at another width`);
+      // A press elsewhere ends it with no scroll, and Back finds the list there.
+      window.fire("pointerdown");
+      el.isConnected = false;
+      clean.forEach((f) => f());
+      globalThis.document.activeElement = null;
+      const two = listOf(rows + 7);
+      two.clientWidth = 700;
+      const again = await drawn(key, two);
+      assert.deepEqual([again.kept.back(), two.scrollTop], [true, then], `${tag}: come back to`);
+      again.leave();
+    }
+  }
+});
+
+test("dropped as it comes back into sight, before its size is told: what it is to show is in view, and kept", async () => {
+  history.at = "show again";
+  const el = listOf(40);
+  const { kept, leave } = await drawn("needs show again", el);
+  el.clientWidth = 0;
+  resized();
+  el.top = 0;
+  el.clientWidth = 700;
+  const it = el.row(20);
+  kept.drop(() => it);
+  assert.equal(el.scrollTop, 550);
+  resized();
+  assert.equal(el.scrollTop, 550, "told its size");
+  window.fire("pointerdown");
+  leave();
+  const two = listOf(40);
+  two.clientWidth = 700;
+  assert.deepEqual([(await drawn("needs show again", two)).kept.back(), two.scrollTop], [true, 550]);
+});
+
+test("shown what it was dropped for, a list a hand scrolls is the hand's", async () => {
+  history.at = "show then hand";
+  const el = listOf(40);
+  const { kept, leave } = await drawn("needs show hand", el);
+  const it = el.row(20);
+  kept.drop(() => it);
+  assert.equal(el.scrollTop, 550);
+  scrolled(el, 100);
+  el.n++;
+  resized();
+  el.clientWidth = 700;
+  resized();
+  assert.equal(el.scrollTop, 100);
+  leave();
+});
+
 test("a list drawn again by a screen that stayed (a task closed over its outcome) is read afresh by where it is", async () => {
   history.at = "o";
   const one = listOf(60);

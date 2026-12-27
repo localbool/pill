@@ -79,7 +79,7 @@ final class QuickApproveHandler: NSObject, UNUserNotificationCenterDelegate {
                 // Nothing was kept: the person writes it in the chat, never told it was sent. No chat for a reply whose
                 // hub may no longer be the paired one: Pill opens as it is, never on a hub paired before.
                 let followUp = QuickReplyAnswer.followUpUserInfo(replacing: info, link: chat)
-                replace(identifier: request.identifier, title: "Open Pill to reply", userInfo: followUp, center: center, done: completionHandler)
+                replace(identifier: request.identifier, title: NSLocalizedString("Open Pill to reply", comment: ""), userInfo: followUp, center: center, done: completionHandler)
             }
         case UNNotificationDefaultActionIdentifier:
             if let link = info[PushPresentation.InfoKey.deepLink] as? String, DeepLink.isNotificationLink(link) {
@@ -113,9 +113,9 @@ final class QuickApproveHandler: NSObject, UNUserNotificationCenterDelegate {
                 center.removeDeliveredNotifications(withIdentifiers: [identifier])
                 finish()
             case .refused:
-                self.replace(identifier: identifier, title: "Your reply wasn't sent", userInfo: followUp, center: center, done: finish)
+                self.replace(identifier: identifier, title: NSLocalizedString("Your reply wasn't sent", comment: ""), userInfo: followUp, center: center, done: finish)
             case .waiting:
-                self.replace(identifier: identifier, title: "Open Pill to send your reply", userInfo: followUp, center: center, done: finish)
+                self.replace(identifier: identifier, title: NSLocalizedString("Open Pill to send your reply", comment: ""), userInfo: followUp, center: center, done: finish)
             }
         }
         NotificationCenter.default.post(name: QuickReplyRelay.typed, object: nil)
@@ -146,7 +146,7 @@ final class QuickApproveHandler: NSObject, UNUserNotificationCenterDelegate {
             } else {
                 // Same identifier: the new notification takes the old one's place.
                 let content = UNMutableNotificationContent()
-                content.title = "Open Pill to send your answer"
+                content.title = NSLocalizedString("Open Pill to send your answer", comment: "")
                 content.userInfo = [PushPresentation.InfoKey.deepLink: "pill://inbox/\(askId)"]
                 content.sound = nil
                 let replacement = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)

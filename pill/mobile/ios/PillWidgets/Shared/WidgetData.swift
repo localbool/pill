@@ -147,8 +147,8 @@ struct PillWidgetProjectEntity: AppEntity {
     }
 
     static func all(_ snapshot: WidgetSnapshot = WidgetStore.load()) -> [PillWidgetProjectEntity] {
-        [PillWidgetProjectEntity(id: CaptureDestination.assistantId, name: snapshot.capture.assistantName)]
-            + snapshot.capture.projects.map { PillWidgetProjectEntity(id: $0.id, name: $0.name.isEmpty ? "Project" : $0.name) }
+        [PillWidgetProjectEntity(id: CaptureDestination.assistantId, name: Say.assistant(snapshot.capture.assistantName))]
+            + snapshot.capture.projects.map { PillWidgetProjectEntity(id: $0.id, name: $0.name.isEmpty ? NSLocalizedString("Project", comment: "") : $0.name) }
     }
 }
 

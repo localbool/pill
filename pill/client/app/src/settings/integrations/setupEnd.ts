@@ -1,7 +1,10 @@
 // How a setup sheet ends (SetupSheet.tsx), kept apart from the sheet so it is driven in a test with no page: whether
 // closing it (Cancel, ×) or taking it down with its screen hands on what it made (`onDone`) or calls it off and takes
-// back what it made (`callOff`, then `rollBack`), and the owner's "Other machines and sandboxes" off, written as the
-// last step of a sign-in (`finishOthers`).
+// back what it made (`callOff`, then `rollBack`), and the owner's "Other machines and sandboxes" off, the first thing
+// written once a sign-in answers (`saveOthers`).
+//
+// Finished means every write after the sign-in has answered (the off, the account's name, the project's access): closed
+// before the last, it takes back what it made, never leaving a connection behind that nobody was told of (#61423).
 //
 // An off still on its way, or one that did not save, leaves the sheet not finished (P2-B, Review 2 #27571; Review 2b
 // #28351): Cancel, or the screen going away, then takes back the connection and profile it made, never leaving them
@@ -15,7 +18,7 @@ export type Wrote = { ok: true } | { ok: false; reason: string };
 export interface SheetEnd<M> {
   readonly closed: boolean;
   readonly finished: boolean;
-  /** The sign-in answered and the owner's word held (`finishOthers`). Nothing once closed: what was called off stays so. */
+  /** The sign-in answered and its last write did too. Nothing once closed: what was called off stays so. */
   finishing(): void;
   /** The sheet went back to a stage before its last (a stop, a new try): what is made from here on is taken back again. */
   reopen(): void;
@@ -72,17 +75,6 @@ export async function saveOthers(o: {
   if (!o.connection || !o.offered || o.pick === null || o.pick === o.now) return { ok: true };
   const w = await o.update({ connection: o.connection, proxy_allowed: o.pick });
   return w.ok ? { ok: true } : { ok: false, reason: w.reason ?? "" };
-}
-
-/**
- * `finish`'s first step: finished only once the owner's word is saved. A close while it is on its way, or after it did
- * not save, takes it all back; the caller goes no further where its try is over (`live`: the sheet closed, or the try
- * was stopped and its rows taken back), and that try finishes nothing.
- */
-export async function finishOthers<M>(end: SheetEnd<M>, o: Parameters<typeof saveOthers>[0], live: () => boolean): Promise<Wrote> {
-  const w = await saveOthers(o);
-  if (w.ok && live()) end.finishing();
-  return w;
 }
 
 /** Takes back what a sheet made: its profile, then its connection where no other profile is on it. */

@@ -6437,10 +6437,12 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<TurnOver>,
     /// When its wait for a turn was last taken out of the queue
-    /// (`queue.cancel`), while a message queued by then still waits and no
-    /// turn has run since: what is left in `queued` from before it rests
-    /// there until someone acts, so a device draws it as queued rather than
-    /// as about to start.
+    /// (`queue.cancel`), or its turn stopped as it waited there with a
+    /// notice of the hub's to take, which is kept (`thread.interrupt`),
+    /// while a message queued by then still waits and no turn has run since:
+    /// what is left in `queued` from before it rests there until someone
+    /// acts, so a device draws it as queued rather than as about to start,
+    /// and the hub counts no turn of it as coming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_cancelled_at: Option<Millis>,
     /// The turn running now went quiet: when it was nudged, and when it was

@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, is_withheld_built_in, plan_run, Catalog, CATALOG_MOST, DEV_CLIS_SIGN_IN, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::integrations::{before_connected_redirect, before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, is_withheld_built_in, plan_run, Catalog, CATALOG_MOST, DEV_CLIS_SIGN_IN, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS, TOOLS};
 use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
@@ -6726,9 +6726,16 @@ async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole()
     // the machines, and no other key.
     let served = Catalog::load(&w._scratch.dir.join("plugins"));
     let entries: Vec<Value> = served.iter().filter(|e| !withheld_on_stable(&e.id)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
+    // An app that shows a member's own client the address it is sent says so;
+    // one that says nothing is served the address each pins instead.
+    let drawn = w.client.get("read", json!({ "name": "integration.catalog", "args": { "draws": ["connected_redirect"] } }));
+    assert_eq!(drawn.to_string(), json!({ "entries": entries, "plugins": [], "node_capabilities": drawn["node_capabilities"] }).to_string());
+    let older: Vec<Value> = served.iter().filter(|e| !withheld_on_stable(&e.id)).map(|e| catalog_entry(&before_connected_redirect(before_in_app_login(e)))).collect();
     let member = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
-    let golden = json!({ "entries": entries, "plugins": [], "node_capabilities": member["node_capabilities"] });
+    let golden = json!({ "entries": older, "plugins": [], "node_capabilities": member["node_capabilities"] });
     assert_eq!(member.to_string(), golden.to_string());
+    let apart: Vec<&str> = entries.iter().zip(&older).filter(|(now, older)| now != older).filter_map(|(now, _)| now["id"].as_str()).collect();
+    assert_eq!(apart, ["asana", "bamboohr", "box", "front", "hubspot", "pagerduty", "slack", "xero", "zoom"], "no other entry is touched");
     assert!(member["node_capabilities"][&studio]["profiles_v2"] == true && bytes(&member) > 100_000, "{} B", bytes(&member));
     for args in [json!({ "query": "github" }), json!({ "query": "no such thing" }), json!({ "setup": true, "query": "github", "usable_only": true })] {
         assert_eq!(w.client.get("read", json!({ "name": "integration.catalog", "args": args })).to_string(), golden.to_string(), "{args}: nothing of a thread's is a member's");

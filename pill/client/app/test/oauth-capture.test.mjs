@@ -976,7 +976,8 @@ test("a guide's words carry nothing back by hand on a hub that catches returns, 
     const file = resolve(dir, folder, "pill-plugin.json");
     if (existsSync(file)) told += holds(folder, JSON.parse(readFileSync(file, "utf8")));
   }
-  assert.ok(told >= 14, `found where they say it: ${told}`);
+  // Asana, Box and BambooHR say it no more: their address goes by how the screen is connected.
+  assert.ok(told >= 12, `found where they say it: ${told}`);
   assert.equal(C.caughtWords("Click Continue to BambooHR and sign in; if the page you land on shows an error, paste its address anyway.", "BambooHR"), "Click Connect BambooHR and sign in.");
   // A way in's own steps are held to it as the manifest's are, whether or not one writes any yet.
   const ways = (...steps) => ({ name: "Example", auth: { providers: [{ id: "key" }, { id: "google", setup_steps: steps }] } });

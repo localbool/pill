@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{IntegrationRunSpec, McpPollRun, TriggerOrder, TriggerParamKind, TriggerParamSpec};
+use pill_proto::integrations_exec::{EscapeOptions, IntegrationRunSpec, McpPollRun, TriggerOrder, TriggerParamKind, TriggerParamSpec};
 use pill_proto::wire::IntegrationTriggerRun;
 use pill_proto::{NormalizedTriggerEvent, TriggerRunKind};
 use serde_json::{json, Value};
@@ -15,6 +15,18 @@ use serde_json::{json, Value};
 use super::*;
 
 const SECRET: &str = "tok_live_engine_abcdef123456";
+
+/// A cursor kept for a later run is never one a CLI may read as a flag,
+/// whitespace before its dash or not.
+#[test]
+fn a_cursor_that_may_read_as_a_flag_is_never_kept() {
+    for good in ["c1", "2026-12-13T00:00:00Z", " c1", "a-b", "a -b"] {
+        assert!(cursor_ok(good, EscapeOptions::default()), "{good:?}");
+    }
+    for bad in ["", "-x", "--all", " -x", "  --all=1", "\u{a0}--all", "\u{3000}-x", "\t-x"] {
+        assert!(!cursor_ok(bad, EscapeOptions::default()), "{bad:?}");
+    }
+}
 
 fn scratch(name: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);

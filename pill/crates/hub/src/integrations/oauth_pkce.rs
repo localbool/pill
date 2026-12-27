@@ -70,7 +70,7 @@ use self::handed::{by_spot, Handed, Handing, Ledger, Place, Spot};
 use super::oauth_broker::{self, Confidential};
 use super::Entry;
 use crate::remote_mcp::{percent_decode, scrub_text, GrantedScope, HttpRequest, KeptGrant, RemoteMcpTokenStore, RemoteMcpTokens, Transport, TOKEN_PREFIX};
-use crate::remote_mcp_oauth::{callback_redirect, lowered_since, mark_signed_out, mark_unless_kept, CallbackMode, FINISH_WITHIN, FLOW_TTL, LOWERED_MEANWHILE, MAX_FLOWS, NARROWED_REASON, PASTE_PORT};
+use crate::remote_mcp_oauth::{connected_redirect, lowered_since, mark_signed_out, mark_unless_kept, CallbackMode, FINISH_WITHIN, FLOW_TTL, LOWERED_MEANWHILE, MAX_FLOWS, NARROWED_REASON, PASTE_PORT};
 use crate::way_in::WayIn;
 
 mod handed;
@@ -103,6 +103,9 @@ pub const MOVED_REASON: &str = "Moved to another machine, sign in again";
 pub const WAY_CHANGED_REASON: &str = "Way in changed, sign in again";
 /// The longest answer of a token endpoint read.
 const TOKEN_ANSWER_MOST: usize = 64 * 1024;
+/// What stands in for a refresh token where a program asks for one and the hub
+/// alone renews its sign-in: no secret, and no token any server gave.
+const HUB_RENEWS: &str = "renewed-by-pill";
 /// Every unknown, another member's or finished flow, said one way.
 const NO_FLOW: &str = "that sign-in is not waiting any more: start it again";
 
@@ -136,9 +139,10 @@ fn hide(text: &str, hidden: &[String]) -> String {
 }
 
 /// What the machine is handed in `token_env` for a kept sign-in, as the
-/// way's `auth.oauth.token_format` says: the access token, or Google's
-/// `authorized_user` credentials. Fails closed: credentials missing the
-/// client's secret or the refresh token are never handed over.
+/// way's `auth.oauth.token_format` says: the access token, Google's
+/// `authorized_user` credentials, or `whoop-ai-mcp`'s tokens file. Fails
+/// closed: credentials missing the client's secret or the refresh token are
+/// never handed over, nor a tokens file with no end to it.
 pub fn delivered_payload(format: OauthTokenFormat, kept: &RemoteMcpTokens) -> Result<String, String> {
     match format {
         OauthTokenFormat::AccessToken => Ok(kept.access_token.clone()),
@@ -147,6 +151,14 @@ pub fn delivered_payload(format: OauthTokenFormat, kept: &RemoteMcpTokens) -> Re
             let client_secret = given(&kept.client_secret, "client secret")?;
             let refresh_token = given(&kept.refresh_token, "refresh token")?;
             Ok(json!({ "type": "authorized_user", "client_id": kept.client_id, "client_secret": client_secret, "refresh_token": refresh_token }).to_string())
+        }
+        // `whoop-ai-mcp`'s `OAuthTokens`: it takes no file without all three,
+        // `expires_at` in milliseconds. WHOOP ends the tokens before at each
+        // renewal, so only the hub renews: what stands in for the refresh
+        // token renews nothing.
+        OauthTokenFormat::WhoopTokensFile => {
+            let expires_at = kept.expires_at_ms.ok_or("the sign-in does not say when it runs out")?;
+            Ok(json!({ "access_token": kept.access_token, "refresh_token": HUB_RENEWS, "expires_at": expires_at }).to_string())
         }
     }
 }
@@ -829,7 +841,8 @@ pub fn paste_redirect() -> String {
     format!("http://127.0.0.1:{PASTE_PORT}/")
 }
 
-/// Whether the hub's callback at `redirect` (an address [`callback_redirect`]
+/// Whether the hub's callback at `redirect` (an address
+/// [`crate::remote_mcp_oauth::callback_redirect`]
 /// made) is one a vendor takes: on this machine (`http://` loopback), or
 /// `https://` on a name whose top-level label is a public one, never a
 /// single label nor one of [`PRIVATE_TLDS`].
@@ -844,19 +857,16 @@ pub fn public_callback(redirect: &str) -> bool {
 }
 
 /// Where a CLI sign-in's browser comes back, and how ([`CallbackMode`]): the
-/// way's pin (`auth.oauth.redirect`), and the origin the screen is open on
-/// where it gave one. The very address sent to the vendor, which the sheet
-/// shows alone ([`paste_redirect`] or the hub's own callback).
-pub fn redirect_for(pin: pill_plugin::integration::OauthRedirect, origin: Option<&str>) -> Result<(CallbackMode, String), String> {
+/// way's pin (`auth.oauth.redirect`), else the route the screen is connected
+/// by ([`connected_redirect`]: the hub's own callback on `origin`, the app's
+/// page on `bounce`, the loopback address pasted back, `fallback` where the
+/// way names its own). The very address sent to the vendor, which the sheet
+/// shows alone.
+pub fn redirect_for(pin: pill_plugin::integration::OauthRedirect, origin: Option<&str>, bounce: Option<&str>, fallback: Option<&str>) -> (CallbackMode, String) {
     if pin == pill_plugin::integration::OauthRedirect::Loopback {
-        return Ok((CallbackMode::Paste, paste_redirect()));
+        return (CallbackMode::Paste, paste_redirect());
     }
-    // An origin the hub's callback cannot sit on, or one no vendor takes,
-    // falls back to the loopback address pasted back: never a refusal.
-    match origin.map(callback_redirect) {
-        Some(Ok(redirect)) if public_callback(&redirect) => Ok((CallbackMode::Hub, redirect)),
-        _ => Ok((CallbackMode::Paste, paste_redirect())),
-    }
+    connected_redirect(origin, bounce, fallback)
 }
 
 /// The authorization servers whose loopback clients take any port (RFC 8252
@@ -921,6 +931,11 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
     }
     let oauth = auth_way.oauth.ok_or_else(|| Rejected::invalid("auth.oauth is missing"))?;
     let token_env = oauth.token_env.clone().ok_or_else(|| Rejected::invalid("auth.oauth.token_env is missing"))?;
+    // Before any browser is opened: a machine that could not keep the sign-in
+    // where its program reads it.
+    if oauth.token_format.is_some_and(|format| format.home_file().is_some()) {
+        way.files().map_or(Ok(()), |files| files.keeps_home_secret_files(&target.node)).map_err(Rejected::invalid)?;
+    }
     // As a hosted server's: a profile's own level is held down to what is
     // offered now; one asked outright, or below them all, is refused here.
     let offered = entry.offered_tiers();
@@ -977,7 +992,11 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
             if secret_required && client_secret.is_none() {
                 return Err(Rejected::invalid("enter the OAuth client secret"));
             }
-            let (mode, redirect) = redirect_for(oauth.redirect.unwrap_or_default(), origin.as_deref()).map_err(Rejected::invalid)?;
+            let bounce = super::opt_text(args, "bounce_origin")?.filter(|_| way.offers_feature(crate::oauth_capture::FEATURE));
+            // An app from before shows the loopback address Pill pastes back
+            // from, and knows no other: it is sent that, never the way's own.
+            let shows = crate::remote_mcp_oauth::shows_connected_redirect(args);
+            let (mode, redirect) = redirect_for(oauth.redirect.unwrap_or_default(), origin.as_deref(), bounce.as_deref().filter(|_| shows), oauth.fallback_redirect_uri.as_deref().filter(|_| shows));
             let redirect = on_port(mode, redirect, crate::oauth_capture::client_port_arg(args)?, &authorize);
             oauth_broker::Start { client_id, client_secret, state: random(32)?, vendor_redirect: redirect.clone(), returns_to: redirect, mode, kept: None }
         }
@@ -1848,6 +1867,10 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
             Err(why) if scope_refused(&why, brokered) => return Err(needs_sign_in(way, entry, row, (&store, &key, version), &why).await),
             Err(why) => return Err(why),
         }
+    }
+    // Never to a machine that would not keep it where its program reads it.
+    if token_format.home_file().is_some() {
+        way.files().map_or(Ok(()), |files| files.keeps_home_secret_files(node))?;
     }
     let payload = handed_over(&token_env, token_format, &kept)?;
     if !flows.was_delivered(&key, node, &row.slug, &marked(&payload)) {
@@ -2720,6 +2743,13 @@ mod tests {
         // Unchanged by a renewal that rotates nothing: handed over once.
         let renewed = RemoteMcpTokens { access_token: "ya29.a1-0123456789".into(), ..kept.clone() };
         assert_eq!(delivered_payload(OauthTokenFormat::GoogleAuthorizedUserFile, &renewed), delivered_payload(OauthTokenFormat::GoogleAuthorizedUserFile, &kept));
+        // `whoop-ai-mcp`'s: the access token and when it runs out, and a
+        // refresh token that renews nothing, never the hub's or the secret.
+        let whoop = RemoteMcpTokens { expires_at_ms: Some(1_800_000_000_000), ..kept.clone() };
+        let text = delivered_payload(OauthTokenFormat::WhoopTokensFile, &whoop).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({ "access_token": "ya29.a0-0123456789", "refresh_token": "renewed-by-pill", "expires_at": 1_800_000_000_000_i64 }));
+        assert!(!text.contains("r3fresh") && !text.contains("GOCSPX"));
+        assert!(delivered_payload(OauthTokenFormat::WhoopTokensFile, &kept).unwrap_err().contains("runs out"));
         for (missing, what) in [
             (RemoteMcpTokens { client_secret: None, ..kept.clone() }, "client secret"),
             (RemoteMcpTokens { client_secret: Some(String::new()), ..kept.clone() }, "client secret"),
@@ -2835,15 +2865,37 @@ mod tests {
     fn the_redirect_is_the_one_address_the_vendor_takes() {
         use pill_plugin::integration::OauthRedirect::{Auto, Loopback};
         let paste = "http://127.0.0.1:51180/".to_owned();
-        assert_eq!(redirect_for(Loopback, Some("https://hub.example.com")).unwrap(), (CallbackMode::Paste, paste.clone()), "Google's Desktop clients: loopback always");
-        assert_eq!(redirect_for(Auto, Some("https://hub.example.com")).unwrap(), (CallbackMode::Hub, "https://hub.example.com/oauth/remote-mcp/callback".to_owned()));
-        assert_eq!(redirect_for(Auto, Some("https://pill.example.ts.net")).unwrap().0, CallbackMode::Hub, "a public suffix's name");
+        const APP: Option<&str> = Some("https://app.pill.link");
+        let page = || (CallbackMode::Bounce, "https://app.pill.link/oauth/callback".to_owned());
+        assert_eq!(redirect_for(Loopback, Some("https://hub.example.com"), APP, None), (CallbackMode::Paste, paste.clone()), "Google's Desktop clients: loopback always");
+        assert_eq!(redirect_for(Auto, Some("https://hub.example.com"), APP, None), (CallbackMode::Hub, "https://hub.example.com/oauth/remote-mcp/callback".to_owned()));
+        assert_eq!(redirect_for(Auto, Some("https://pill.example.ts.net"), APP, None).0, CallbackMode::Hub, "a public suffix's name");
         for private in ["https://hub.tail", "https://hub.local", "https://box.internal", "https://pill.home.arpa"] {
-            assert_eq!(redirect_for(Auto, Some(private)).unwrap(), (CallbackMode::Paste, paste.clone()), "{private}: no vendor takes it");
+            assert_eq!(redirect_for(Auto, Some(private), None, None), (CallbackMode::Paste, paste.clone()), "{private}: no vendor takes it");
+            assert_eq!(redirect_for(Auto, Some(private), APP, None), page(), "{private}: the app's page, where the screen has its return");
         }
-        assert_eq!(redirect_for(Auto, Some("http://127.0.0.1:8790")).unwrap(), (CallbackMode::Hub, "http://127.0.0.1:8790/oauth/remote-mcp/callback".to_owned()), "on this machine");
-        assert_eq!(redirect_for(Auto, None).unwrap(), (CallbackMode::Paste, paste.clone()));
-        assert_eq!(redirect_for(Auto, Some("http://192.168.1.4:8790")).unwrap(), (CallbackMode::Paste, paste), "a screen the callback cannot sit on: pasted back");
+        assert_eq!(redirect_for(Auto, Some("http://127.0.0.1:8790"), APP, None), (CallbackMode::Hub, "http://127.0.0.1:8790/oauth/remote-mcp/callback".to_owned()), "on this machine");
+        assert_eq!(redirect_for(Auto, None, None, None), (CallbackMode::Paste, paste.clone()));
+        assert_eq!(redirect_for(Auto, None, APP, None), page(), "through a relay, or in a phone's app");
+        assert_eq!(redirect_for(Auto, Some("http://192.168.1.4:8790"), None, None), (CallbackMode::Paste, paste.clone()), "a screen the callback cannot sit on: pasted back");
+        // The page is the app's own alone: any other host would be sent the code.
+        for other in ["https://evil.example.com", "https://app.pill.link.evil.example", "https://app.pill.link:8443", "https://app.pill.link/", "http://app.pill.link", "https://pill.link", "javascript:alert(1)", ""] {
+            assert_eq!(redirect_for(Auto, None, Some(other), None), (CallbackMode::Paste, paste.clone()), "{other}");
+        }
+        // A vendor held to a loopback address of its own, and to the name it
+        // takes this machine by: `localhost`, or `127.0.0.1`.
+        const WHOOP: Option<&str> = Some("http://localhost:3000/callback");
+        assert_eq!(redirect_for(Auto, None, None, WHOOP), (CallbackMode::Paste, "http://localhost:3000/callback".to_owned()));
+        assert_eq!(redirect_for(Auto, Some("https://hub.tail"), APP, WHOOP), page());
+        for (origin, fallback, sent) in [
+            ("http://127.0.0.1:8790", WHOOP, "http://localhost:8790/oauth/remote-mcp/callback"),
+            ("http://localhost:8790", WHOOP, "http://localhost:8790/oauth/remote-mcp/callback"),
+            ("http://localhost:8790", Some("http://127.0.0.1:51138/callback"), "http://127.0.0.1:8790/oauth/remote-mcp/callback"),
+            ("https://hub.example.com", WHOOP, "https://hub.example.com/oauth/remote-mcp/callback"),
+        ] {
+            assert_eq!(redirect_for(Auto, Some(origin), None, fallback), (CallbackMode::Hub, sent.to_owned()), "{origin}");
+        }
+        assert_eq!(redirect_for(Auto, Some("http://[::1]:8790"), None, WHOOP).0, CallbackMode::Paste, "no name of its own there");
     }
 
     // ------------------------------------- a level changed as it signs in

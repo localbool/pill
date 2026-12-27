@@ -21,6 +21,10 @@
 //!   - else (no origin given) the loopback address pasted back
 //!     ([`paste_redirect`]): `paste`.
 //!
+//!   A client the member made is sent only the one address the sheet showed
+//!   them to register, and a vendor takes it by its own rules: the route the
+//!   screen is connected by, in [`connected_redirect`]'s order.
+//!
 //!   A Client ID Metadata Document's sign-in reads and checks the document
 //!   first ([`crate::remote_mcp::fetch_cimd_redirects`]) and holds the
 //!   redirect to what it lists ([`cimd_redirect`]): a pinned address must be
@@ -603,6 +607,67 @@ pub fn bounce_redirect(origin: &str) -> Result<String, String> {
     redirect_on(origin, BOUNCE_CALLBACK_PATH)
 }
 
+/// The origin of the app's own static page, the only one a sign-in through
+/// the member's own client goes back to ([`connected_redirect`]).
+pub const APP_ORIGIN: &str = "https://app.pill.link";
+
+/// Where the browser of a sign-in through a client the member made comes back,
+/// and how: the one address the sheet shows them to register there. In order,
+///
+/// 1. the hub's own callback on `origin`, the hub's address the screen is
+///    connected straight to, where a vendor takes it
+///    ([`crate::integrations::oauth_pkce::public_callback`]: this machine, a
+///    public name, a tailnet's `*.ts.net`; never a private one such as
+///    `https://hub.tail`);
+/// 2. the app's own static page on `bounce`, given where that screen can have
+///    its return: [`APP_ORIGIN`] alone, never another host's, which would be
+///    sent the code;
+/// 3. the loopback address pasted back, or caught on the member's machine:
+///    `fallback` (the manifest's `fallback_redirect_uri`), else
+///    [`paste_redirect`].
+///
+/// `fallback`'s host is also the name the vendor takes this machine by (Xero:
+/// `localhost`, never `127.0.0.1`): the hub's callback on this machine is sent
+/// under it. An origin neither can sit on is passed over, never a refusal.
+pub(crate) fn connected_redirect(origin: Option<&str>, bounce: Option<&str>, fallback: Option<&str>) -> (CallbackMode, String) {
+    if let Some(redirect) = origin.and_then(|origin| callback_redirect(origin).ok()).filter(|redirect| crate::integrations::oauth_pkce::public_callback(redirect)) {
+        if let Some(redirect) = named_as(redirect, fallback) {
+            return (CallbackMode::Hub, redirect);
+        }
+    }
+    if let Some(redirect) = bounce.filter(|bounce| *bounce == APP_ORIGIN).and_then(|bounce| bounce_redirect(bounce).ok()) {
+        return (CallbackMode::Bounce, redirect);
+    }
+    (CallbackMode::Paste, fallback.map_or_else(paste_redirect, str::to_owned))
+}
+
+/// Whether the app that starts a sign-in shows the member the address their
+/// own client is sent, by how its screen is connected
+/// ([`connected_redirect`]): it says so (`connected_redirect: true`), as it
+/// does in `integration.catalog`'s `draws`
+/// ([`crate::integrations::CATALOG_DRAWS_CONNECTED_REDIRECT`]). One from
+/// before says nothing, and is sent what it shows: the address its manifest
+/// pins for it ([`crate::integrations::before_connected_redirect`]).
+pub(crate) fn shows_connected_redirect(args: &Value) -> bool {
+    args.get("connected_redirect").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether a hosted sign-in's address is its manifest's alone, whatever route
+/// the screen is connected by: one it pins, or, for an app from before
+/// ([`shows_connected_redirect`]), the `fallback_redirect_uri` it is served as
+/// pinned.
+fn address_pinned(spec: Option<&pill_plugin::integration::RemoteMcpOauthSpec>, shows: bool) -> bool {
+    spec.is_some_and(|spec| spec.redirect_uri.is_some() || (!shows && spec.fallback_redirect_uri.is_some()))
+}
+
+/// The hub's callback at `redirect` with this machine named as `fallback`
+/// names it; none for one that names it in a way of its own (`[::1]`). As it
+/// is where it is on another host, or there is no `fallback`.
+fn named_as(redirect: String, fallback: Option<&str>) -> Option<String> {
+    let (Some(ours), Some(name)) = (redirect.strip_prefix("http://"), fallback.and_then(|uri| uri.strip_prefix("http://")).and_then(|rest| rest.split([':', '/']).next())) else { return Some(redirect) };
+    ["127.0.0.1", "localhost"].iter().find_map(|host| ours.strip_prefix(host)).filter(|rest| rest.starts_with([':', '/'])).map(|rest| format!("http://{name}{rest}"))
+}
+
 fn redirect_on(origin: &str, path: &str) -> Result<String, String> {
     const NOT: &str = "the screen's address cannot take a sign-in's return: open Pill on its https:// address or on this machine";
     if origin.len() > 255 || origin.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
@@ -916,7 +981,8 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     // Where the browser comes back: an address the manifest pins (the
     // vendor's app was registered with it), pasted; else the hub's own
     // callback on the screen's origin.
-    let pinned = way_in.remote_mcp_oauth.and_then(|spec| spec.redirect_uri.as_ref()).is_some();
+    let shows = shows_connected_redirect(args);
+    let pinned = address_pinned(way_in.remote_mcp_oauth, shows);
     let mut client = entry.manifest.resolve_remote_mcp_oauth_client(provider.as_deref(), &fields, &secrets, 1).map_err(|why| failed(why, &hidden))?;
     if reused.as_ref().is_some_and(|kept| !same_client(kept, client.client_id.as_deref())) {
         return Err(ask_again());
@@ -929,8 +995,18 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     // registered now with it alone: any other is held to an address written
     // down elsewhere.
     let paste = crate::oauth_capture::client_port_arg(args)?.map_or_else(paste_redirect, crate::oauth_capture::client_redirect);
+    // A client the member made takes the one address the sheet showed them:
+    // by the route the screen is connected by. An app from before that shows
+    // none for one with no address in its manifest, and is answered as it was.
+    let own_client = shows && !pinned && client.client_id.is_some();
     let mut mode = if pinned {
         CallbackMode::Paste
+    } else if own_client {
+        let fallback = way_in.remote_mcp_oauth.and_then(|spec| spec.fallback_redirect_uri.as_deref());
+        let bounce = crate::integrations::opt_text(args, "bounce_origin")?.filter(|_| way.offers_feature(crate::oauth_capture::FEATURE));
+        let (mode, redirect) = connected_redirect(crate::integrations::opt_text(args, "callback_origin")?.as_deref(), bounce.as_deref(), fallback);
+        client.redirect_uri = redirect;
+        mode
     } else {
         match crate::integrations::opt_text(args, "callback_origin")? {
             Some(origin) => {
@@ -944,11 +1020,10 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
         }
     };
     // The app's own static page, where the hub's callback has no address to
-    // sit on: for a client registered now, or one whose document lists it. A
-    // client the member made was given the addresses the sheet showed, and a
-    // caller that listens itself needs none.
+    // sit on: for a client registered now, or one whose document lists it (the
+    // member's own is settled above). A caller that listens itself needs none.
     let bounce = match crate::integrations::opt_text(args, "bounce_origin")? {
-        Some(origin) if mode == CallbackMode::Paste && !pinned && args.get("redirect_port").is_none_or(Value::is_null) && way.offers_feature(crate::oauth_capture::FEATURE) => Some(bounce_redirect(&origin).map_err(Rejected::invalid)?),
+        Some(origin) if mode == CallbackMode::Paste && !pinned && !own_client && args.get("redirect_port").is_none_or(Value::is_null) && way.offers_feature(crate::oauth_capture::FEATURE) => Some(bounce_redirect(&origin).map_err(Rejected::invalid)?),
         _ => None,
     };
     let mut redirect = client.redirect_uri.clone();

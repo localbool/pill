@@ -113,6 +113,7 @@ use crate::tasks::{AbortOnDrop, REAP, kill_within};
 mod appdrop;
 mod aws_sso;
 mod browser_use_live;
+mod home_secrets;
 mod oauth_device;
 mod imagemagick_policy;
 mod input_spool;
@@ -1227,6 +1228,12 @@ impl Runner {
             Err(_) => false,
         };
         short_dirs::remove(&self.data, integration, profile)?;
+        // What was noted of the sign-in files in its home, last: a folder that
+        // could not be removed is asked for again, and still known of.
+        match std::fs::remove_file(file.with_extension("json.home")) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(format!("the note of the profile's sign-in files could not be removed: {err}")),
+            _ => {}
+        }
         self.wiped(removed_secrets, removed_profile_dir, aside.as_deref())
     }
 
@@ -1347,6 +1354,7 @@ impl Runner {
         let file = self.secrets_file(integration, profile)?;
         let mut kept = read_secrets(&file)?;
         kept.extend(secrets.0.iter().map(|(name, value)| (name.clone(), value.clone())));
+        home_secrets::drop_left_over(integration, &secrets.0, &mut kept);
         self.write_secrets(&file, &kept)?;
         Ok(IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() })
     }
@@ -1411,6 +1419,9 @@ impl Runner {
         if !cleared.is_empty() {
             self.write_secrets(&file, &kept)?;
         }
+        // And what was written of them to the profile's own home, its secret
+        // kept no more: asked again, one that could not go before goes now.
+        self.drop_home_secrets(integration, profile, |var| !kept.contains_key(var))?;
         Ok(IntegrationResult::SecretsCleared { cleared })
     }
 
@@ -3057,7 +3068,11 @@ impl Runner {
                 return Err(format!("{name} cannot carry a secret"));
             }
             if let Some(value) = kept.get(name) {
-                if run.file_secret_envs.contains(name) {
+                if run.home_secret_files.contains_key(name) {
+                    // Written to the profile's own home below, never in the
+                    // program's environment; its fields scrubbed too.
+                    secrets.extend(pill_proto::integrations_exec::secret_parts(value));
+                } else if run.file_secret_envs.contains(name) {
                     as_files.push((name.clone(), value.clone()));
                 } else if config_secret_envs.contains(&name.as_str()) {
                     // Its own fields and key lines are scrubbed too, and the
@@ -3118,6 +3133,9 @@ impl Runner {
         if proxied && run.block_bare_env_vars && let Some((var, _)) = proxied_empty_env_ref(argv, empty_env_names(&env)) {
             return Err(empty_env_ref_reason(var));
         }
+        // A secret its program reads under `~` alone is written to the
+        // profile's own home (`whoop-ai-mcp`'s `.whoop-mcp/tokens.json`).
+        self.keep_home_secrets(run, isolates_home() || run.isolate_home, &kept)?;
         // A secret kept as a file goes to the program as a path to a file
         // made for this run alone, never the profile's own folder.
         // A file secret's own fields and key lines are scrubbed too: a tool

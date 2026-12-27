@@ -59,6 +59,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "oauthCaptureStart", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "oauthCaptureCancel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "oauthAuthSessionStart", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "oauthLinkReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "widgetsSync", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "widgetsClear", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "otaGetState", returnType: CAPPluginReturnPromise),
@@ -111,6 +112,10 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private var signInGrace = UIBackgroundTaskIdentifier.invalid
     /// The system's own sign-in session (`oauthAuthSessionStart`), held while it is up. Main thread only.
     private var authSession: ASWebAuthenticationSession?
+    /// Takes a link that is that session's return, should iOS hand it to the app rather than to the session. Main thread only.
+    private var authLink: ((String) -> Bool)?
+    /// The return last given back to the browser, so one that comes here again is let go of. Main thread only.
+    private var linkGivenBack: String?
     private var navigationWatch: MainFrameNavigationWatch?
     /// A sheet of this plugin's is up or on its way (a saved file's or a plain share sheet, the QR scanner, a sign-in): main
     /// thread only. Held from just before `present` until that sheet answers, so a second waits its turn as `BUSY`,
@@ -491,7 +496,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func biometricsAuthenticate(_ call: CAPPluginCall) {
-        let reason = call.getString("reason").flatMap { $0.isEmpty ? nil : $0 } ?? "Unlock Pill"
+        let reason = call.getString("reason").flatMap { $0.isEmpty ? nil : $0 } ?? NSLocalizedString("Unlock Pill", comment: "")
         let context = LAContext()
         // Face ID or Touch ID, with the device passcode as the fallback the system offers.
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
@@ -1335,6 +1340,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         closeSignInSheet {}
         if let session = authSession {
             authSession = nil
+            authLink = nil
             presentingSheet = false
             session.cancel()
         }
@@ -1358,12 +1364,21 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         signInGrace = .invalid
     }
 
-    /// The system's sign-in session, for a provider that comes back to `pill://oauth-callback`: Safari's own sign-ins, and
-    /// no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Only a
+    /// Whether a sign-in may come back to the app's own page and be taken by this app. Never yet: iOS first asks
+    /// https://app.pill.link/.well-known/apple-app-site-association whose app this is, which is there only once a stable
+    /// release has put it there. Until then sign-ins stay on the loopback. itm_01MAVNBR8JZCPH9V8K64T8JY6Z turns it on, from
+    /// iOS 17.4 (a session holds an https return since then), with the two entitlements for `app.pill.link`.
+    @objc func oauthLinkReady(_ call: CAPPluginCall) {
+        call.resolve(["ready": false])
+    }
+
+    /// The system's sign-in session, for a provider that comes back to `pill://oauth-callback` (`callback_scheme`) or to the
+    /// app's own page (`callback_url`, `OauthLink.appCallback` alone): Safari's own sign-ins, and no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Only a
     /// return with the one `state` the page was opened with is caught.
     @objc func oauthAuthSessionStart(_ call: CAPPluginCall) {
         let failed = { (detail: String) in call.resolve(["status": "error", "detail": detail]) }
-        guard call.getString("callback_scheme") == OauthLink.scheme else { return failed("not a scheme of this app") }
+        let onPage = call.getString("callback_url") == OauthLink.appCallback
+        guard onPage || call.getString("callback_scheme") == OauthLink.scheme else { return failed("not a scheme of this app") }
         guard let page = call.getString("authorize_url").flatMap(OauthLink.authorizeURL), let state = OauthLink.state(of: page) else {
             return failed("not a sign-in page")
         }
@@ -1371,32 +1386,57 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
             guard let host = self.bridge?.viewController, let window = host.viewIfLoaded?.window,
                   !self.presentingSheet, Self.canPresent(from: host, in: window) else { return failed("another sheet is open") }
             var session: ASWebAuthenticationSession?
-            session = ASWebAuthenticationSession(url: page, callbackURLScheme: OauthLink.scheme) { [weak self] url, error in
+            var isOver = false
+            let ended: ASWebAuthenticationSession.CompletionHandler = { [weak self] url, error in
                 DispatchQueue.main.async {
+                    // Its return came as the app's link, and it was put away for it.
+                    guard !isOver else { return }
+                    isOver = true
                     // Not one a page that left had up: another sheet may hold the latch by now.
                     if let self, let session, self.authSession === session {
                         self.authSession = nil
+                        self.authLink = nil
                         self.presentingSheet = false
                     }
                     session = nil
                     if let url {
                         guard let query = OauthLink.returned(url.absoluteString, state: state) else { return failed("not this sign-in's return") }
                         call.resolve(["status": "caught", "query": query])
-                    } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                    } else if OauthLink.isClosed(error as NSError?, domain: ASWebAuthenticationSessionError.errorDomain, cancelled: ASWebAuthenticationSessionError.Code.canceledLogin.rawValue) {
                         call.resolve(["status": "cancelled"])
                     } else {
                         failed("the sign-in page could not be shown")
                     }
                 }
             }
+            if !onPage {
+                session = ASWebAuthenticationSession(url: page, callbackURLScheme: OauthLink.scheme, completionHandler: ended)
+            } else if #available(iOS 17.4, *) {
+                session = ASWebAuthenticationSession(url: page, callback: .https(host: OauthLink.appHost, path: OauthLink.appPath), completionHandler: ended)
+            } else {
+                return failed("this iOS takes no https return")
+            }
             // Safari's own sign-ins, so one already signed in there is one tap here.
             session?.prefersEphemeralWebBrowserSession = false
             session?.presentationContextProvider = self
             self.authSession = session
+            self.authLink = { [weak self] link in
+                guard !isOver, let query = OauthLink.returned(link, state: state) else { return false }
+                isOver = true
+                self?.authSession = nil
+                self?.authLink = nil
+                self?.presentingSheet = false
+                session?.cancel()
+                session = nil
+                call.resolve(["status": "caught", "query": query])
+                return true
+            }
             self.presentingSheet = true
             // Refused, its handler is not called.
             if session?.start() != true {
+                isOver = true
                 self.authSession = nil
+                self.authLink = nil
                 self.presentingSheet = false
                 session = nil
                 failed("the sign-in page could not be shown")
@@ -1419,8 +1459,17 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         #endif
         let text = url.absoluteString
         // A sign-in's return is for its own session alone, never a link for the page.
-        if OauthLink.isReturn(text) { return }
+        if OauthLink.isReturn(text) { return DispatchQueue.main.async { self.signInLinkCame(text, url) } }
         DispatchQueue.main.async { PillLinks.shared.open(text) }
+    }
+
+    /// Main thread. A sign-in's return that iOS gave the app: the session's up now, or one begun in the browser, whose tab
+    /// is waiting there. That one goes back to it, once: iOS opens an app's own link in the browser when the app asks.
+    private func signInLinkCame(_ text: String, _ url: URL) {
+        if authLink?(text) == true { return }
+        guard OauthLink.browsers(text) != nil, linkGivenBack != text else { return }
+        linkGivenBack = text
+        UIApplication.shared.open(url)
     }
 
     @objc private func didBecomeActive(_ note: Notification) {
@@ -1888,7 +1937,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
         trackRotation()
 
         var style = UIButton.Configuration.filled()
-        style.title = "Cancel"
+        style.title = NSLocalizedString("Cancel", comment: "")
         style.baseForegroundColor = .white
         style.baseBackgroundColor = UIColor.black.withAlphaComponent(0.5)
         style.cornerStyle = .capsule

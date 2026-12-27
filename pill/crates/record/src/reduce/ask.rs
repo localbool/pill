@@ -6451,17 +6451,33 @@ pub(crate) fn tells_answer(text: &str, title: &str) -> bool {
     says_any(text, &[answered_words(WHOLE_ASK, title), answered_words(MORE_OF_ASK, title)])
 }
 
+/// How many times `text`, told to a thread, tells it an answer to an ask
+/// `title` of its own ([`tells_answer`]): two asks may share a title.
+pub(crate) fn answers_told(text: &str, title: &str) -> usize {
+    let text = flat(text);
+    [WHOLE_ASK, MORE_OF_ASK].iter().map(|what| text.matches(&flat(&answered_words(what, title))).count()).sum()
+}
+
+/// Whether two asks' titles are told in the same words ([`says_any`]).
+pub(crate) fn same_title(a: &str, b: &str) -> bool {
+    flat(a) == flat(b)
+}
+
 /// Whether `text`, told to a thread, tells it that an answer to its ask
 /// `title` no longer holds ([`take_back`], [`told_changed`]).
 pub(crate) fn undoes_answer(text: &str, title: &str) -> bool {
     says_any(text, &[taken_back_words(ONE_ANSWER, title), taken_back_words(ANSWERS, title), changed_words(title)])
 }
 
-/// Whether `text` holds any of `words`, read with every gap one space, as a
-/// line carried on from a failed worker is written
-/// (`check_ins::message_lines`).
+/// `text` with every gap one space, as a line carried on from a failed
+/// worker is written (`check_ins::message_lines`).
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` holds any of `words`, read with every gap one space
+/// ([`flat`]).
 fn says_any(text: &str, words: &[String]) -> bool {
-    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = flat(text);
     words.iter().any(|words| text.contains(&flat(words)))
 }

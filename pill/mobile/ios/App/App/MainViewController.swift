@@ -93,11 +93,11 @@ final class MainViewController: CAPBridgeViewController {
         super.buildMenu(with: builder)
         guard builder.system == .context else { return }
         if selectionActions.cite {
-            let cite = UICommand(title: "Cite", action: #selector(handleSelectionCite(_:)))
+            let cite = UICommand(title: NSLocalizedString("Cite", comment: "Quotes the selected words"), action: #selector(handleSelectionCite(_:)))
             builder.insertChild(UIMenu(identifier: Self.citeMenu, options: .displayInline, children: [cite]), atStartOfMenu: .standardEdit)
         }
         if selectionActions.vocab {
-            let vocab = UICommand(title: "Add to vocabulary", action: #selector(handleSelectionVocab(_:)))
+            let vocab = UICommand(title: NSLocalizedString("Add to vocabulary", comment: "Teaches dictation the selected words"), action: #selector(handleSelectionVocab(_:)))
             builder.insertSibling(UIMenu(identifier: Self.vocabMenu, options: .displayInline, children: [vocab]), afterMenu: .standardEdit)
         }
     }

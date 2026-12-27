@@ -826,6 +826,11 @@
       "type": "string",
       "pattern": "^(.*/)?([nN][oO][dD][eE]|[nN][oO][dD][eE][jJ][sS]|[pP][yY][tT][hH][oO][nN]|[pP][yY][pP][yY]|[pP][eE][rR][lL]|[rR][uU][bB][yY]|[iI][rR][bB]|[pP][hH][pP]|[dD][eE][nN][oO]|[bB][uU][nN]|[lL][uU][aA]|[lL][uU][aA][jJ][iI][tT]|[tT][cC][lL][sS][hH]|[wW][iI][sS][hH]|[rR][sS][cC][rR][iI][pP][tT]|[jJ][aA][vV][aA]|[aA][wW][kK]|[gG][aA][wW][kK]|[mM][aA][wW][kK]|[nN][aA][wW][kK]|[jJ][uU][lL][iI][aA]|[eE][lL][iI][xX][iI][rR]|[eE][sS][cC][rR][iI][pP][tT]|[gG][uU][iI][lL][eE]|[rR][aA][cC][kK][eE][tT]|[oO][cC][aA][mM][lL]|[sS][wW][iI][fF][tT]|[gG][rR][oO][oO][vV][yY]|[dD][oO][tT][nN][eE][tT])(-[0-9][0-9.]*|[0-9.]*)(\\.([eE][xX][eE]|[cC][oO][mM]))?$"
     },
+    "fallback_redirect_uri": {
+      "type": "string",
+      "pattern": "^http://(127\\.0\\.0\\.1|localhost):(102[4-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/[^\\s{}#?\\\\]*$",
+      "description": "The loopback address a return is pasted back from (`http://localhost:<port>/callback`, a port of 1024 or more), for the member's own client where neither the hub's own callback nor `https://app.pill.link/oauth/callback` can take it. Its host is the name the vendor takes this machine by, so the hub's callback on this machine is sent under it too."
+    },
     "nonblank": {
       "description": "Text with something in it besides spaces.",
       "type": "string",
@@ -3223,7 +3228,7 @@
         "isolate_home": {
           "type": "boolean",
           "default": false,
-          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli` that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`."
+          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli` that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`. One MCP server is allowed it by name: WHOOP's, whose sign-in is read from `~/.whoop-mcp` alone."
         }
       },
       "required": [
@@ -3664,6 +3669,7 @@
           "broker_url",
           "broker_env",
           "redirect_uri",
+          "fallback_redirect_uri",
           "return_params"
         ]
       },
@@ -3719,13 +3725,17 @@
           "default": "auto",
           "description": "`oauth_pkce` only: where the browser comes back. `auto`: the hub's own callback on the screen's `https://` origin where its name is a public one, else a loopback address (`http://127.0.0.1:51180/`) pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients)."
         },
+        "fallback_redirect_uri": {
+          "$ref": "#/$defs/fallback_redirect_uri"
+        },
         "token_format": {
           "enum": [
             "access_token",
-            "google_authorized_user_file"
+            "google_authorized_user_file",
+            "whoop_tokens_file"
           ],
           "default": "access_token",
-          "description": "A way Pill signs in itself only (`oauth_pkce` with `authorize_url` and `token_env`, no `login_args`): what `token_env` carries. `access_token`: the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials. It needs `client_id`, and a `client_secret` naming a `required` text secret."
+          "description": "A way Pill signs in itself only (`oauth_pkce` with `authorize_url` and `token_env`, no `login_args`): what `token_env` carries. `access_token`: the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials. It needs `client_id`, and a `client_secret` naming a `required` text secret. `whoop_tokens_file`, a built-in's alone: the tokens file `whoop-ai-mcp` reads, written `0600` to `.whoop-mcp/tokens.json` in the profile's own `HOME` with no refresh token that works, since the hub alone renews the sign-in. It needs `client_id`, and a node that says `integration_home_secret_files`."
         },
         "scope_delimiter": {
           "enum": [
@@ -3850,6 +3860,7 @@
           "client_id",
           "client_secret",
           "redirect_uri",
+          "fallback_redirect_uri",
           "token_endpoint_auth_method",
           "scopes",
           "read_only_enforcement",
@@ -3888,6 +3899,9 @@
           "type": "string",
           "pattern": "^(\\{[a-z][a-z0-9_]*\\}|https://[^\\s{}#\\\\]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]{1,5})?(/[^\\s{}#?\\\\]*)?)$",
           "description": "Where the browser comes back: a loopback address on this machine (`http://127.0.0.1[:port][/path]`, `localhost`, `[::1]`) or a public `https://` address, or one non-secret field of this way whole. Left out: `http://127.0.0.1:<port>/`."
+        },
+        "fallback_redirect_uri": {
+          "$ref": "#/$defs/fallback_redirect_uri"
         },
         "token_endpoint_auth_method": {
           "enum": [
@@ -3971,6 +3985,27 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "fallback_redirect_uri": true
+            },
+            "required": [
+              "fallback_redirect_uri"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "client_id": true,
+              "redirect_uri": false
+            },
+            "required": [
+              "client_id"
+            ]
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -7832,9 +7867,14 @@
                       "broker_url": false,
                       "broker_env": false,
                       "use_pkce": { "const": true },
-                      "token_format": { "not": { "const": "google_authorized_user_file" } }
+                      "fallback_redirect_uri": false,
+                      "token_format": { "not": { "enum": ["google_authorized_user_file", "whoop_tokens_file"] } }
                     },
                     "description": "What moves a sign-in off the addresses its manifest writes out, which its owner is shown, is a built-in's alone, and so are one with no PKCE and one that hands the program what renews it."
+                  },
+                  "remote_mcp_oauth": {
+                    "type": "object",
+                    "properties": { "fallback_redirect_uri": false }
                   },
                   "providers": {
                     "type": "array",
@@ -7848,8 +7888,13 @@
                             "broker_url": false,
                             "broker_env": false,
                             "use_pkce": { "const": true },
-                            "token_format": { "not": { "const": "google_authorized_user_file" } }
+                            "fallback_redirect_uri": false,
+                            "token_format": { "not": { "enum": ["google_authorized_user_file", "whoop_tokens_file"] } }
                           }
+                        },
+                        "remote_mcp_oauth": {
+                          "type": "object",
+                          "properties": { "fallback_redirect_uri": false }
                         }
                       }
                     }
@@ -8487,11 +8532,40 @@
               "profiles": {
                 "type": "object",
                 "properties": {
-                  "secret_config_file": false,
-                  "isolate_home": {
-                    "const": false
-                  }
+                  "secret_config_file": false
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": { "mode": { "not": { "const": "cli" } } },
+                "required": ["mode"]
+              }
+            },
+            "required": ["runtime"],
+            "not": {
+              "type": "object",
+              "description": "The MCP servers the owner allowed by name (`ISOLATED_HOME_SERVERS`).",
+              "properties": {
+                "id": { "enum": ["dev.pill.whoop"] },
+                "built_in": { "const": true },
+                "runtime": { "type": "object", "properties": { "mode": { "const": "stdio_mcp" } } }
+              },
+              "required": ["id", "built_in"]
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "properties": { "isolate_home": { "const": false } }
               }
             }
           }

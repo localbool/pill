@@ -960,7 +960,7 @@ test("an app the member makes says what to tick by level, a step of its own righ
   assert.deepEqual([field.permissions.read_only.length, field.permissions.standard.length], [4, 8]);
   const picks = ({ read_only, standard }) => ({ label: "Give it these permissions", more: [], read_only, standard });
   assert.deepEqual(drawn(zoom), ["step", picks(field.permissions), "step"], "the app's page and its field, then its scopes as step 2");
-  assert.match(field.create_note, /http:\/\/127\.0\.0\.1:51138\/callback as its redirect URL .* the ones in step 2\.$/, "the address to add, whole, and where the scopes are");
+  assert.match(field.create_note, /the address Pill shows as its redirect URL .* the ones in step 3\.$/, "which address to add, and where the scopes are");
   // Under the guide, whose first step opens that page: no step of the fields' own, the scopes still listed.
   // The same where its app is made already, and the guide is not drawn.
   const bare = { ...zoom, fields: [{ ...field, create_url: undefined }] };
@@ -1188,7 +1188,7 @@ test("Ruling 36: the switch is offered from a remote thread only where the machi
   assert.match(SHEET, /const \[proxyPick, setProxyPick\] = createSignal<boolean \| null>\(null, \{ ownedWrite: true \}\);/);
   assert.match(SHEET, /const proxyOn = \(\) => proxyPick\(\) \?\? conn\(\)\?\.proxy_allowed !== false;/, "on by default");
   // Turned off: proxy_allowed false; left on: nothing written (setupEnd.ts `saveOthers`, driven in integrations-proxy-default.test.mjs).
-  assert.match(SHEET, /const w = await finishOthers\(ends, \{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}, \(\) => live\(my\)\);/);
+  assert.match(SHEET, /const w = await saveOthers\(\{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}\);/);
   assert.doesNotMatch(SHEET, /proxy_allowed: true \}\)/, "never a write of on that was not a flip");
   // #19691 N1: written, and said, only where the machine still holds calls from elsewhere in its own sandbox: a word
   // that turned to no while the sheet was open never lets others in.
@@ -1792,7 +1792,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
   const { failureCopy } = await load(`${DIR}/failureCopy`);
   const { couldNotFinish } = await load(`${DIR}/remoteWords`);
   const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F, "./remoteWords": { couldNotFinish } }, { tail: "export { OauthKind };" });
-  for (const [id, who, way] of [["whoop", "WHOOP", shipped("whoop").setup], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
+  for (const [id, who, way] of [["gcp", "Google Cloud", { flow: "oauth_pkce", login_args: ["login"] }], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
     let parts;
     let run;
     SOLID.createRoot((dispose) => {
@@ -1806,7 +1806,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
     // As the sheet reads each failure (`run`, then `words`): the program ended (its exit code or signal alone is left
     // out first), refused, crashed.
     const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
-    for (const reason of ["whoop-ai-mcp ended with exit code 1", "whoop-ai-mcp was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
+    for (const reason of ["gcloud ended with exit code 1", "gcloud was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
     for (const reason of ["", '{"error":"access_denied"}', "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)"]) assert.doesNotMatch(said(reason), /closed|approv/i, reason);
     assert.equal(said(""), unfinished);
     assert.equal(said("`login` failed: os error 111"), unfinished);
@@ -3477,6 +3477,101 @@ test("a token that did not work, then the browser instead: a new profile takes t
       assert.deepEqual([...s.kept], [["ipf_2", { provider: "browser", name: "Personal" }]], entry);
     });
   }
+});
+
+// ------------------------------------------------------------------ after the sign-in answers: its writes (#61423)
+
+/** Fly.io's token from a remote thread, "Other machines" turned off: `over` answers the hub's calls a test is about. */
+async function tokenSignIn(over, fn) {
+  const ok = { ok: true, output: {} };
+  const ended = [];
+  let n = 0;
+  const hub = {
+    ...Object.fromEntries(["install", "updateConnection", "disconnect", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest"].map((name) => [name, () => ok])),
+    connect: () => ({ ok: true, output: { id: "icn_1" } }),
+    profileAdd: () => ({ ok: true, output: { id: `ipf_${++n}` } }),
+    ...over,
+  };
+  await onFrame(
+    async (r) => {
+      r.toggle.onChange(false);
+      await r.settle();
+      const token = (account) => r.sheet.run({ secrets: () => ({ TOKEN: "made-up" }), clear: () => {}, account: () => account, fail: () => "It did not sign in." });
+      /** The foot's Try again, where it offers one. */
+      const again = () => {
+        r.seen.length = 0;
+        r.sheet.foot();
+        return r.seen.find((x) => x.kids[0] === "Try again")?.p;
+      };
+      await fn({ r, token, again, ended });
+    },
+    { entry: "flyctl", hub, request: { provider: "api_token", onDone: (m) => ended.push(["onDone", m.account]), onCancel: () => ended.push(["onCancel"]) } },
+  );
+}
+const BUSY = { ok: false, reason: "The hub is busy." };
+
+test("#61423: an Off refused, then another try that fails first: the first one's Try again is gone", async () => {
+  let good = true;
+  await tokenSignIn({ updateConnection: () => BUSY, profileTest: () => (good ? { ok: true, output: {} } : { ok: false, reason: "That token was not accepted." }) }, async ({ r, token, again }) => {
+    await token("first@northfield.example");
+    await r.settle();
+    assert.equal(r.sheet.stage(), "failed");
+    assert.ok(again(), "offered while the refused Off is what failed");
+    good = false;
+    await token("second@northfield.example");
+    await r.settle();
+    assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", "That token was not accepted"]);
+    assert.equal(again(), undefined, "never the first account's, behind the second's failure");
+    assert.equal(callsOf("updateConnection").length, 1);
+  });
+});
+
+test("#61423: an Off refused, then another way chosen, or stopped: a failure there offers no Try again of the first", async () => {
+  for (const next of [(r) => r.sheet.choose("browser"), (r) => r.sheet.to("idle")])
+    await tokenSignIn({ updateConnection: () => BUSY }, async ({ r, token, again }) => {
+      await token("first@northfield.example");
+      await r.settle();
+      assert.ok(again());
+      next(r);
+      await r.settle();
+      // A tool that did not install fails the sheet with no try begun (LocalKind's own install).
+      r.sheet.to("failed", "It did not install.");
+      await r.settle();
+      assert.equal(again(), undefined);
+    });
+});
+
+test("#61423: Try again itself still finishes the sign-in, and is offered again where the Off is refused again", async () => {
+  const answers = [BUSY, BUSY, { ok: true, output: {} }];
+  await tokenSignIn({ updateConnection: () => answers.shift() }, async ({ r, token, again, ended }) => {
+    await token("first@northfield.example");
+    for (const stage of ["failed", "done"]) {
+      await r.settle();
+      again().onClick();
+      await r.settle();
+      assert.equal(r.sheet.stage(), stage);
+    }
+    assert.equal(callsOf("profileAdd").length, 1, "nothing signed in twice");
+    r.sheet.close();
+    assert.deepEqual(ended, [["onDone", "first@northfield.example"]]);
+  });
+});
+
+test("#61423: Cancel while the account's name is saved takes back what the sheet made, and says it was cancelled", async () => {
+  let named;
+  await tokenSignIn({ profileUpdate: (a) => (a.account_label ? new Promise((done) => (named = done)) : { ok: true, output: {} }) }, async ({ r, token, ended }) => {
+    const run = token("first@northfield.example");
+    for (let i = 0; i < 20 && !named; i++) await r.settle();
+    assert.ok(named, "the name is on its way");
+    assert.equal(r.sheet.stage(), "working");
+    r.sheet.close();
+    named({ ok: true, output: {} });
+    await run;
+    await r.settle();
+    assert.deepEqual(ended, [["onCancel"]], "never kept with nobody told");
+    assert.deepEqual(callsOf("removeProfile").map(([, p]) => p.id), ["ipf_1"]);
+    assert.deepEqual(callsOf("disconnect"), [["icn_1"]]);
+  });
 });
 
 // ------------------------------------------------------------------ a way in recommends another integration (#57499)

@@ -1686,6 +1686,9 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
     }
     run.seed_files = manifest.render_seed_files(if unchosen { None } else { provider }, if unchosen { &empty } else { fields }, &run.profile).map_err(|why| format!("{name}'s manifest: {why}"))?;
     run.file_secret_envs = manifest.file_secret_envs().into_iter().filter(|var| run.secret_envs.contains(var)).collect();
+    // Those written to a file in the profile's own home: its sign-in alone.
+    run.home_secret_files = manifest.home_secret_files().into_iter().filter(|(var, _)| run.secret_envs.contains(var)).collect();
+    pill_proto::integrations_exec::home_secret_files_check(&run).map_err(|why| format!("{name}'s manifest: {why}"))?;
     // The secrets its way in requires: the node refuses a run, check or
     // stream without them rather than run as nobody (or as the host's own
     // `~/.netrc`).
@@ -6933,6 +6936,11 @@ pub const CATALOG_READ: &str = "integration.catalog";
 /// nothing: it cannot draw that way in, so it is served the one it knows
 /// ([`before_in_app_login`]), whatever this hub offers.
 pub const CATALOG_DRAWS_TELEGRAM_AUTH: &str = "telegram_auth";
+/// What a screen that shows the redirect address of a client the member made by
+/// how it is connected names in the read's `draws`. One from before says
+/// nothing, and is served the one address it can show
+/// ([`before_connected_redirect`]).
+pub const CATALOG_DRAWS_CONNECTED_REDIRECT: &str = "connected_redirect";
 
 /// Whether `args` name `what` among what their screen `draws`.
 fn draws(args: &Value, what: &str) -> bool {
@@ -7129,6 +7137,41 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
     Cow::Owned(Entry { raw: now.into(), ..entry.clone() })
 }
 
+/// An entry whose member's own client comes back by how the screen is connected
+/// (`auth.remote_mcp_oauth.fallback_redirect_uri`), as it was before that, for
+/// an app that cannot show it ([`CATALOG_DRAWS_CONNECTED_REDIRECT`]): its
+/// fallback is the address it pins, written into its steps and into a page
+/// that makes the app with it (Slack's link). The sign-in such an app starts
+/// is sent that very address
+/// ([`crate::remote_mcp_oauth::shows_connected_redirect`]). Any other entry is
+/// left as it is.
+pub fn before_connected_redirect(entry: std::borrow::Cow<'_, Entry>) -> std::borrow::Cow<'_, Entry> {
+    use std::borrow::Cow;
+    const PUT: &str = "{redirect_uri}";
+    const PUT_IN_A_LINK: &str = "%7Bredirect_uri%7D";
+    fn filled(value: &mut Value, uri: &str, in_a_link: &str) {
+        match value {
+            Value::String(text) if text.contains(PUT) || text.contains(PUT_IN_A_LINK) => *text = text.replace(PUT_IN_A_LINK, in_a_link).replace(PUT, uri),
+            Value::Array(all) => all.iter_mut().for_each(|one| filled(one, uri, in_a_link)),
+            Value::Object(all) => all.values_mut().for_each(|one| filled(one, uri, in_a_link)),
+            _ => {}
+        }
+    }
+    let Some(uri) = entry.manifest.auth.remote_mcp_oauth.as_ref().and_then(|spec| spec.fallback_redirect_uri.clone()) else { return entry };
+    let in_a_link = crate::file_downloads::percent_encode(&uri);
+    let mut now = entry.raw.read();
+    for part in ["auth", "setup_steps", "setup_note", "setup_url"] {
+        if let Some(value) = now.get_mut(part) {
+            filled(value, &uri, &in_a_link);
+        }
+    }
+    if let Some(spec) = now.pointer_mut("/auth/remote_mcp_oauth").and_then(Value::as_object_mut) {
+        spec.remove("fallback_redirect_uri");
+        spec.insert("redirect_uri".into(), json!(uri));
+    }
+    Cow::Owned(Entry { raw: now.into(), ..entry.into_owned() })
+}
+
 /// The member read `integration.catalog` ([`CATALOG_READ`]): `entries`,
 /// sorted by id ([`catalog_entry`]), the built-ins alone; `plugins`, always
 /// said (`[]` for none): for the owner every plugin the hub keeps, in test,
@@ -7147,7 +7190,8 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
 /// answered in full, as a hub from before answers it.
 ///
 /// `draws` names what the screen can draw that an older one cannot
-/// ([`CATALOG_DRAWS_TELEGRAM_AUTH`]); a hub from before reads nothing of it.
+/// ([`CATALOG_DRAWS_TELEGRAM_AUTH`], [`CATALOG_DRAWS_CONNECTED_REDIRECT`]); a
+/// hub from before reads nothing of it.
 /// A thread is given what the hub offers whether or not it says so.
 pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
     let capabilities = node_capabilities(way, actor).await?;
@@ -7157,7 +7201,16 @@ pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<
     // A thread draws nothing: it starts the sign-in with its own tools
     // (`integration_owner_step_start`), and learns its way's id here.
     let in_app_login = way.offers_feature(IN_APP_LOGIN) && (matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_TELEGRAM_AUTH));
-    let entries: Vec<Value> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature))).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
+    let connected = matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_CONNECTED_REDIRECT);
+    let entries: Vec<Value> = catalog()
+        .iter()
+        .filter(|e| !is_withheld_built_in(&e.id, |feature| way.offers_feature(feature)))
+        .map(|entry| if in_app_login { std::borrow::Cow::Borrowed(entry) } else { before_in_app_login(entry) })
+        .map(|entry| {
+            let entry = if connected { entry } else { before_connected_redirect(entry) };
+            catalog_entry(&entry)
+        })
+        .collect();
     // The owner reads every plugin kept, and where each file is; anyone else
     // the approved ones alone.
     let who = actor.clone();

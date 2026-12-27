@@ -254,7 +254,7 @@ test("the setup sheet's switch is on by default; turned off, the owner's word is
   assert.match(sheet, /const proxyOn = \(\) => proxyPick\(\) \?\? conn\(\)\?\.proxy_allowed !== false;/);
   assert.match(sheet, /const offerProxy = \(\) => !!req\.remote && e\.tier !== "remote" && !again;/);
   // Turned off: proxy_allowed false; left on: nothing written (setupEnd.ts `saveOthers`, driven in integrations-proxy-default.test.mjs).
-  assert.match(sheet, /const w = await finishOthers\(ends, \{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}, \(\) => live\(my\)\);/);
+  assert.match(sheet, /const w = await saveOthers\(\{ connection: k, offered: offerProxy\(\), pick: proxyPick\(\), now: conn\(\)\?\.proxy_allowed !== false, update: updateConnection \}\);/);
   assert.match(sheet, /label="Other machines and sandboxes"/);
 });
 
@@ -315,19 +315,17 @@ async function sheetWith(E, answers) {
         disconnect: async (k) => sent.push(["disconnect", k]),
       }),
   });
-  const finish = () => {
+  const finish = async () => {
     const my = gen;
-    return E.finishOthers(
-      ends,
-      {
-        connection: made.connection,
-        offered: true,
-        pick: false,
-        now: true,
-        update: async (a) => (sent.push(["update", a.connection, a.proxy_allowed]), answers.shift() ?? { ok: true }),
-      },
-      () => !ends.closed && my === gen,
-    );
+    const w = await E.saveOthers({
+      connection: made.connection,
+      offered: true,
+      pick: false,
+      now: true,
+      update: async (a) => (sent.push(["update", a.connection, a.proxy_allowed]), answers.shift() ?? { ok: true }),
+    });
+    if (w.ok && !ends.closed && my === gen) ends.finishing();
+    return w;
   };
   /** "Stop waiting": the sheet stays open on an earlier stage (`to("idle")`). */
   const stop = () => (gen++, ends.reopen());
@@ -386,7 +384,7 @@ for (const [way, end] of [["Cancel", "close"], ["the screen going away", "cleanu
 
 test("Review 2b: closed while the Off is on its way, the sheet writes and shows nothing more", () => {
   const sheet = source("settings/integrations/SetupSheet.tsx");
-  const from = sheet.indexOf("const w = await finishOthers(");
+  const from = sheet.indexOf("const w = await saveOthers(");
   assert.ok(from > 0);
   const rest = sheet.slice(from).split("\n").slice(1).map((l) => l.trim()).filter((l) => l && !l.startsWith("//"));
   assert.equal(rest[0], "if (!live(my)) return;", "before Try again, the account's name and the project's access");
@@ -429,9 +427,10 @@ test("#54904: a sheet that went back a stage after it finished is not finished: 
 
 /**
  * SetupSheet.tsx's own `finish` and `live`, cut from its source and run with stand-ins for what they reach: `to` moves
- * the stage as the sheet's does, `update` and `label` are the hub's answers to the Off and to the account's name.
+ * the stage as the sheet's does, `update`, `label` and `access` are the hub's answers to the Off, to the account's name and to the access of
+ * the thread's `project`, where it has one.
  */
-async function realFinish({ update, label = async () => ({ ok: true }) }) {
+async function realFinish({ update, label = async () => ({ ok: true }), access = async () => ({ ok: true }), project }) {
   const E = await load("settings/integrations/setupEnd");
   const sheet = source("settings/integrations/SetupSheet.tsx");
   const from = sheet.indexOf("const finish = async (m: Made)");
@@ -443,7 +442,7 @@ async function realFinish({ update, label = async () => ({ ok: true }) }) {
   const ends = E.sheetEnd({ onDone: () => log.push("onDone"), callOff: () => log.push("callOff") });
   const deps = {
     ends,
-    finishOthers: E.finishOthers,
+    saveOthers: E.saveOthers,
     log,
     updateConnection: async (a) => (log.push(`update ${a.connection} ${a.proxy_allowed}`), update()),
     profileUpdate: async (a) => (log.push(`label ${a.account_label}`), label()),
@@ -453,7 +452,17 @@ async function realFinish({ update, label = async () => ({ ok: true }) }) {
     proxyPick: () => false,
     words: (r, w) => r || w,
     again: undefined,
-    req: {},
+    req: { project },
+    rows: { policies: () => [] },
+    policyFor: () => undefined,
+    profiles: () => [],
+    level: () => "standard",
+    defaultLevel: () => "standard",
+    offeredLevels: () => ["read_only", "standard"],
+    grantsOf: () => [],
+    clampOffered: (_, l) => l,
+    wholeStart: () => "standard",
+    setAccess: async (a) => (log.push(`access ${a.place.project} ${a.profiles.map((p) => p.profile)}`), access()),
     e: { id: "gitlab", name: "GitLab" },
     hostName: () => "Studio",
     toast: () => log.push("toast"),
@@ -506,7 +515,7 @@ test("#54904: Stop waiting while the account's name is written, after the Off he
   const s = await realFinish({ update: async () => ({ ok: true }), label: () => new Promise((r) => (named = r)) });
   const finishing = s.finish(SIGNED_IN);
   await settle();
-  assert.equal(s.ends.finished, true, "the Off held");
+  assert.equal(s.ends.finished, false, "the Off held, but the name is still on its way");
   s.to("idle");
   named({ ok: true });
   await finishing;
@@ -514,6 +523,46 @@ test("#54904: Stop waiting while the account's name is written, after the Off he
   assert.equal(s.ends.finished, false, "a next try's rows are taken back by Cancel");
   assert.deepEqual(s.log, ["update icn_new false", "label sam@northfield.example"]);
 });
+
+test("#61423: a thread's project is given the new profile last, and only then is the sheet finished", async () => {
+  let given;
+  const s = await realFinish({ update: async () => ({ ok: true }), project: "prj_1", access: () => new Promise((r) => (given = r)) });
+  const finishing = s.finish(SIGNED_IN);
+  await settle();
+  const wrote = ["update icn_new false", "label sam@northfield.example", "access prj_1 ipr_new"];
+  assert.deepEqual(s.log, wrote);
+  assert.equal(s.ends.finished, false, "its last write is on its way");
+  given({ ok: true });
+  await finishing;
+  assert.deepEqual([s.ends.finished, s.at().stage], [true, "done"]);
+  s.ends.close(s.at().made);
+  assert.deepEqual(s.log, [...wrote, "Connected as sam@northfield.example", "onDone"]);
+});
+
+for (const [way, end, says] of [["Cancel", (s) => s.ends.close(s.at().made), ["callOff"]], ["the screen going away", (s) => s.ends.cleanup(s.at().made), ["callOff"]], ["Stop waiting", (s) => s.to("idle"), []]]) {
+  test(`#61423: ${way} while the account's name is saved: the project is not given the profile, and nothing is kept unsaid`, async () => {
+    let named;
+    const s = await realFinish({ update: async () => ({ ok: true }), project: "prj_1", label: () => new Promise((r) => (named = r)) });
+    const finishing = s.finish(SIGNED_IN);
+    await settle();
+    end(s);
+    named({ ok: true });
+    await finishing;
+    assert.deepEqual(s.log, ["update icn_new false", "label sam@northfield.example", ...says]);
+    assert.deepEqual([s.ends.finished, s.at().made], [false, null]);
+  });
+  test(`#61423: ${way} while the project's access is saved: called off, never handed on or said as connected`, async () => {
+    let given;
+    const s = await realFinish({ update: async () => ({ ok: true }), project: "prj_1", access: () => new Promise((r) => (given = r)) });
+    const finishing = s.finish(SIGNED_IN);
+    await settle();
+    end(s);
+    given({ ok: true });
+    await finishing;
+    assert.deepEqual(s.log, ["update icn_new false", "label sam@northfield.example", "access prj_1 ipr_new", ...says]);
+    assert.deepEqual([s.ends.finished, s.at().made], [false, null]);
+  });
+}
 
 test("#54904: every stage but the last reopens the sheet's end", () => {
   assert.match(source("settings/integrations/SetupSheet.tsx"), /const to = \(s: Stage, w = ""\) => \{\s*gen\+\+;\s*stop\(\);\s*if \(s !== "done"\) ends\.reopen\(\);/);
@@ -536,16 +585,14 @@ test("P2-B: Try again that holds finishes it: Cancel then hands on what it made 
   assert.deepEqual(b.sent, [["update", "icn_new", false], ["onDone", "icn_new", "ipr_new"]]);
 });
 
-test("P2-B: left on (or never offered), nothing is written and the sheet finishes", async () => {
+test("P2-B: left on (or never offered), nothing is written", async () => {
   const E = await load("settings/integrations/setupEnd");
   const calls = [];
   const update = async (a) => (calls.push(a), { ok: true });
   for (const o of [{ pick: null }, { pick: true }, { pick: false, offered: false }, { pick: false, connection: undefined }]) {
-    const ends = E.sheetEnd({ onDone: () => {}, callOff: () => calls.push("callOff") });
-    assert.deepEqual(await E.finishOthers(ends, { connection: "icn_1", offered: true, now: true, update, ...o }, () => true), { ok: true }, JSON.stringify(o));
-    assert.equal(ends.finished, true);
+    assert.deepEqual(await E.saveOthers({ connection: "icn_1", offered: true, now: true, update, ...o }), { ok: true }, JSON.stringify(o));
   }
-  assert.deepEqual(calls, [], "no write, no call off");
+  assert.deepEqual(calls, [], "no write");
   // An off kept from before, turned on here: written as on.
   assert.deepEqual(await E.saveOthers({ connection: "icn_1", offered: true, pick: true, now: false, update }), { ok: true });
   assert.deepEqual(calls, [{ connection: "icn_1", proxy_allowed: true }]);
@@ -555,7 +602,7 @@ test("P2-B: left on (or never offered), nothing is written and the sheet finishe
   assert.deepEqual(gone, ["p1"]);
   // SetupSheet runs its end through these: finish, close, the cleanup and the take-back (`madeRows.ts`).
   const sheet = source("settings/integrations/SetupSheet.tsx");
-  assert.match(sheet, /import \{ finishOthers, sheetEnd(?:, [A-Za-z]+)* \} from "\.\/setupEnd";/);
+  assert.match(sheet, /import \{ saveOthers, sheetEnd(?:, [A-Za-z]+)* \} from "\.\/setupEnd";/);
   assert.match(sheet, /const close = \(\) => \{\s*if \(!ends\.close\(made\(\)\)\) return;/);
   assert.match(sheet, /if \(ends\.cleanup\(made\(\)\)\) queueMicrotask/);
   assert.match(sheet, /const undo = \(\) => ours\.undo\(\);/);

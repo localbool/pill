@@ -50,6 +50,10 @@
                 <data android:host="pill.link" />
                 <data android:pathPrefix="/pair" />
             </intent-filter>
+
+            <!-- No filter for https://app.pill.link/oauth/callback yet, where a sign-in may come back to this app (OauthLink):
+                 its host has no .well-known/assetlinks.json until a stable release puts one there, and Android 11 and older
+                 verify every host here or none, pill.link with it. itm_01MAVNBR8JZCPH9V8K64T8JY6Z adds it. -->
         </activity>
 
         <!-- "Share to Pill" from other apps (Wave N6): a bottom sheet over the app shared from, never Pill's own task
@@ -126,6 +130,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <!-- Glance draws the widget again in the phone's new language (GlanceAppWidgetReceiver.onReceive). -->
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -137,6 +143,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <!-- Glance draws the widget again in the phone's new language (GlanceAppWidgetReceiver.onReceive). -->
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -148,6 +156,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <!-- Glance draws the widget again in the phone's new language (GlanceAppWidgetReceiver.onReceive). -->
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -197,6 +207,12 @@
     <queries>
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <!-- The browsers: a sign-in's return begun in one is handed back to a browser alone (PillNativePlugin.giveBack). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 

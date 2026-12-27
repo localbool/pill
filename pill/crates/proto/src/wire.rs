@@ -217,6 +217,10 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// ([`crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]). A node
 /// without it is never sent one: an older node would run the tool in its
 /// throwaway folder.
+/// `integration_home_secret_files`: the node writes a profile's kept secret
+/// to a file under the profile's own `HOME` where a run asks for it
+/// ([`crate::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE`]). A
+/// node without it is never handed one.
 /// `integration_oauth_device`: the node signs a profile in, and out, with
 /// OAuth's device grant itself and keeps the token there
 /// ([`crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]). A node
@@ -377,6 +381,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     OAUTH_CALLBACK_ACK_FEATURE,
     crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
     crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE,
+    crate::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
 ];
 

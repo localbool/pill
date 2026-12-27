@@ -1153,6 +1153,15 @@ fn a_fields_permissions_are_listed_by_level() {
 }
 
 #[test]
+fn a_fallback_redirect_address_is_a_built_ins_alone() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let own = |spec: Value| move |m: &mut Value| m["auth"]["remote_mcp_oauth"] = spec.clone();
+    let fallback = "http://localhost:51200/callback";
+    cases.refused("an owner's plugin with a fallback address", remote(), own(json!({ "registration": "byo_client", "client_id": "pill", "fallback_redirect_uri": fallback })), "/auth/remote_mcp_oauth/fallback_redirect_uri", "false");
+}
+
+#[test]
 fn require_granted_scope_is_only_for_read_only_held_by_scopes() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };

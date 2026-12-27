@@ -7,8 +7,11 @@
 //   9-*              the sheets the same drawing reaches: Google Workspace and Slack (their page makes the app ready-made:
 //                    no redirect address), ShipHero, Email's two (no steps: the address stays under the fields)
 //   11-zoom          its scopes for the level picked, under its one field (and -read-only, the level changed; -again)
-//   10-*-again       Xero, Slack and Zoho Cliq, signed in before: no steps and no page to make a second app, and no
-//                    address but Zoho Cliq's, which follows the screen the member is on
+//   10-*-again       Xero, Slack and Zoho Cliq, signed in before: no steps and no page to make a second app, and the
+//                    address, which goes by how the screen is connected, to add to the app made already
+//
+// Drawn with no line straight to the hub, as through a relay: each app's loopback address. Its other addresses:
+// integrations-connected-route-shots.mjs.
 //   10-xero-never-signed-in   a profile added and never signed in: set up as a new one is
 //
 // A sheet taller than its screen is taken twice: its top, and `-end`, scrolled to its last line. Beside each picture
@@ -26,6 +29,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { routeScript } from "./connected-route.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -228,7 +232,7 @@ async function walk(app, tag, mode, finger) {
   await openSheet(app, "personio");
   await at("5-personio", { rows: [], steps: 3, links: ["https://www.personio.com/login/"], must: ["OAuth client ID", "Continue to Personio"], never: ["Redirect URI", "AirPlay"] });
   await openSheet(app, "whoop");
-  await at("6-whoop", { rows: ["http://localhost:3000/callback"], steps: 3, links: ["https://developer-dashboard.whoop.com/"], must: ["Client ID", "Client secret", "Continue in browser"] });
+  await at("6-whoop", { rows: ["http://localhost:3000/callback"], steps: 3, links: ["https://developer-dashboard.whoop.com/"], must: ["Client ID", "Client secret", "Continue to WHOOP"] });
   // Zoho's own address is worked out from the hub's: on this machine's loopback, the hub's callback.
   const mine = await app.run(`(() => { const r = document.querySelector('.u-sheet .um-int-copy-row code'); return r ? r.textContent : ''; })()`);
   await openSheet(app, "zoho-cliq");
@@ -260,10 +264,11 @@ async function walk(app, tag, mode, finger) {
   const xero = { client_id: "91E5715B1199038080D6D0296EBC1648" };
   await again(app, "xero", "10-xero-never-signed-in", tag, finger, { signedIn: false, fields: xero }, { rows: ["http://localhost:51122/"], steps: 3, links: ["https://developer.xero.com/app/manage"], must: ["with this redirect URI:", "for this profile alone"], never: ["Your app in"] });
   // Signed in before: its app is made.
-  const back = { rows: [], steps: 0, never: ["Redirect URI", "Create"] };
-  await again(app, "xero", "10-xero-again", tag, finger, { signedIn: true, fields: xero }, { ...back, must: ["Sign in to Xero again", "Your app in Xero", "Client ID"], links: ["https://developer.xero.com/app/manage"] });
-  await again(app, "slack", "10-slack-again", tag, finger, { signedIn: true, fields: { client_id: "123456789012.1234567890123" } }, { ...back, must: ["Client ID", "Your app in Slack", "Client secret"], never: [...back.never, "Paste it here"], links: ["https://api.slack.com/apps"] });
-  await again(app, "zoom", "11-zoom-again", tag, finger, { signedIn: true, fields: { client_id: "SHOTSCLIENT0123456789" } }, { ...back, must: ["Public client ID", "Give it these permissions", ...ZOOM_READS], never: ["Your app in", "develop/create", "PKCE OAuth Redirect URL", ...ZOOM_WRITES] });
+  const back = (row) => ({ rows: [row], steps: 0, never: ["Create"] });
+  const ADD = "Add it to your app if it is not listed there.";
+  await again(app, "xero", "10-xero-again", tag, finger, { signedIn: true, fields: xero }, { ...back("http://localhost:51122/"), must: ["Sign in to Xero again", "Your app in Xero", "Client ID", ADD], links: ["https://developer.xero.com/app/manage"] });
+  await again(app, "slack", "10-slack-again", tag, finger, { signedIn: true, fields: { client_id: "123456789012.1234567890123" } }, { ...back("http://localhost:51125/callback"), must: ["Client ID", "Your app in Slack", "Client secret", ADD], never: ["Create", "Paste it here"], links: ["https://api.slack.com/apps"] });
+  await again(app, "zoom", "11-zoom-again", tag, finger, { signedIn: true, fields: { client_id: "SHOTSCLIENT0123456789" } }, { ...back("http://127.0.0.1:51138/callback"), must: ["Public client ID", "Give it these permissions", ADD, ...ZOOM_READS], never: ["Your app in", "develop/create", "PKCE OAuth Redirect URL", ...ZOOM_WRITES] });
   // Its address follows the screen: shown each time.
   await again(app, "zoho-cliq", "10-zoho-cliq-again", tag, finger, { signedIn: true, fields: { region: "eu", client_id: "1000.SHOTSCLIENT0123456789ABCD" } }, { rows: [zoho], steps: 0, must: ["Your app in Zoho Cliq", "Redirect URI", "Add it to your app if it is not listed there.", "Client secret"], links: ["https://api-console.zoho.eu/"], never: ["Create a Zoho OAuth client"] });
   await closeSheets(app);
@@ -281,6 +286,7 @@ for (const [view, width, height, finger] of VIEWS) {
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: finger });
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: routeScript(null) });
     for (const mode of MODES) await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode, finger).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

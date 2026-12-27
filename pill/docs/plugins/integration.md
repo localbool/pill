@@ -849,7 +849,8 @@ runs in would not let it write:
 ```
 
 It is for a `cli` alone: a manifest with `stdio_mcp` or `remote_mcp` is
-refused. So is one that also has any of these:
+refused, but for WHOOP's, allowed by name (its server reads its sign-in from
+`~/.whoop-mcp` and nowhere else). So is one that also has any of these:
 
 - `profiles.isolation` `keychain_namespace`
 - `profiles.config_dir_scope` `per_machine`
@@ -1432,7 +1433,11 @@ sheet.
   checks the whole argument list it is about to run (the profile's own
   arguments, `args` and the call's), and refuses it when the entry's words
   appear there in order:
-  - Words are compared without regard to case.
+  - Words are compared without regard to case, or to whitespace around
+    them: some CLIs (urfave/cli v3: OSV-Scanner, OpenTofu, Forgejo's `tea`)
+    trim each word before they read it, so `" listen"` and `"listen\n"` are
+    `listen`. That is any Unicode whitespace, at the word's ends alone:
+    `"listen to this"` is another word.
   - Flags are skipped wherever they are: `-x`, `--flag` and `--flag=value`.
     Any number of the words after a flag, `--flag=value` included, may be
     that flag's values (commander `<x...>`, argparse `nargs`, yargs arrays,
@@ -1445,9 +1450,9 @@ sheet.
     (Go's `flag`: `-- extension -v install`), or, under cobra's
     `TraverseChildren` (docker), take the next word itself
     (`docker -- x login`). All of these are blocked.
-  - An empty word and a lone `-` are skipped, as cobra skips them looking
-    for a subcommand, and close no flag's values: `stripe - listen` and
-    `-f "" F migrate` are blocked.
+  - An empty word, one of whitespace alone and a lone `-` are skipped, as
+    cobra skips an empty word and a `-` looking for a subcommand, and close
+    no flag's values: `stripe - listen` and `-f "" F migrate` are blocked.
 
   So `["listen"]` blocks `stripe listen`, `stripe --live listen` and
   `stripe --api-key sk_x listen`, and `["status"]` blocks
@@ -1473,14 +1478,24 @@ sheet.
     `=`, without regard to case: `--webhook`, `--WEBHOOK=x`, but not
     `--webhook-secret`; and `-rc` is not `--rc`. List both spellings if
     the program takes both.
-  - `--` hides no flag: every word of the call that starts with `-`
-    (other than `-` and `--`) is read as a flag, before or after a `--`.
+  - Whitespace around a word hides no flag: each word is read as written
+    and trimmed, and refused when either is the flag (`" --webhook"`,
+    `"--webhook "`, `"\t-sL"`). Only the whole word's ends are trimmed, and
+    a flag's name must follow its dashes at once, so text given as a value
+    (`"\n- fix the login"`, `" -- a note"`, front matter) still runs.
+  - `--` hides no flag, with whitespace around it or not: every word of
+    the call that starts with `-` (other than `-` and `--`) is read as a
+    flag, before or after a `--`.
     A `--` may be a flag's value (`wacli sync --format -- --webhook`),
     may end only the parent's options of a CLI that parses each
     subcommand's flags itself (`wacli -- sync --webhook x` under Go's
     `flag`), or may follow a flag `args` ends with. So
     `wacli sync -- --webhook` is refused too. A file whose name starts
     with `-` is passed as `./-L`, which is never read as a flag.
+  - Where a flag or a word *allows* something instead (`unless_flag`, a
+    level's list of subcommands, a value of `non_path_flags` or
+    `non_path_positionals`), whitespace around it earns nothing, and an
+    `unless_flag` after a `--`, padded or not, is not read.
 
   Not seen: a program's own abbreviations of long flags (`--web` for
   `--webhook`), `@file` response files, flags set through the environment
@@ -1692,8 +1707,9 @@ These `oauth` keys are for `oauth_pkce` only, each optional:
 | `extra_params` | Up to 8 more query parameters for the authorization address (`"access_type": "offline"`, `"prompt": "consent"`). Keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one reserved for the sign-in itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token` or `access_token`. |
 | `scope_delimiter` | What the scopes are joined with in the authorization address: `" "` (left out, RFC 6749) or `","` (Zoho). |
 | `scope_in_token_request` | `true`: the scopes are sent in each token request too (the code's and a renewal's), for a server that grants its own default where that request names none (Zendesk's `read write`). A sign-in or a renewal granted more than them, or whose answer does not say what it granted, is refused at every level, not Read-only alone. Needs `scopes` at every level offered. Left out: `false`. |
-| `redirect` | Where the browser comes back. `auto` (left out): the hub's own callback on the screen's `https://` origin where that origin's name is a public one, else a loopback address pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients). |
-| `token_format` | What `token_env` carries, for a way Pill signs in itself (`authorize_url` and `token_env`, no `login_args`). `access_token` (left out): the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private `0600` file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials and renews its own access token (Google Analytics, Google Search Console). It needs `client_id`, and a `client_secret` naming one `required` text secret. The refresh token and client secret then reach the machine that keeps the profile, kept with its secrets and scrubbed from output. |
+| `redirect` | Where the browser comes back. `auto` (left out): the hub's own callback on the screen's `https://` origin where that origin's name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return (a tab there, or the phone apps), else a loopback address caught on the member's machine or pasted back. `loopback`: always the loopback address pasted back, for a client that takes nothing else (Google's Desktop app clients). |
+| `fallback_redirect_uri` | A built-in's alone. The loopback address used where neither the hub's callback nor the app's page can take the return, for a vendor held to one of its own: `http://localhost` or `http://127.0.0.1`, a port of 1024 or more and a path. Its host is what the vendor calls this machine, so the hub's own callback on this machine is sent under it too. Left out: `http://127.0.0.1:51180/`. |
+| `token_format` | What `token_env` carries, for a way Pill signs in itself (`authorize_url` and `token_env`, no `login_args`). `access_token` (left out): the short-lived access token. `google_authorized_user_file`, a built-in's alone: the path of a private `0600` file made for the run alone, holding Google `authorized_user` credentials (`client_id`, `client_secret`, `refresh_token`), for a program that reads Application Default Credentials and renews its own access token (Google Analytics, Google Search Console). It needs `client_id`, and a `client_secret` naming one `required` text secret. The refresh token and client secret then reach the machine that keeps the profile, kept with its secrets and scrubbed from output. `whoop_tokens_file`, a built-in's alone: the access token and when it runs out, written `0600` to `.whoop-mcp/tokens.json` in the profile's own `HOME` before each run and removed with the sign-in. The hub alone renews it: the file's refresh token renews nothing, and the client secret never reaches the machine. Needs `client_id`, and a Mac or Linux node that says `integration_home_secret_files`. |
 | `use_pkce` | `false` for a confidential client whose server takes no PKCE (Intuit): no `code_challenge` is sent and no `code_verifier` traded. Needs `client_secret` or `broker_url`, and `false` is a built-in's alone. Left out: `true`. |
 | `discovery_url` | A built-in's alone. The server's OpenID discovery document; a `{select.part}` may name one per environment. Its `authorization_endpoint`, `token_endpoint` and `revocation_endpoint` are used over the addresses written here, each `https://` on a host `permissions.network` names. |
 | `broker_url` | A built-in's alone. The broker that keeps the client's secret, for a vendor that takes confidential clients alone. The hub calls it with small JSON bodies: `GET /client?env=`, `POST /token`, `/refresh` and `/revoke`. Needs `redirect_uri`, and never stands beside `client_id`, `client_secret` or `redirect`. |
@@ -2287,7 +2303,8 @@ its tools are held to these rules, whatever the server says:
 | `cimd_url` | The document's address, which is the client id: a public `https://` address with a path, no query, no fragment. `cimd` takes no secret and no other client id. |
 | `client_id` | Written out, or one field whole (`{client_id}`). `byo_client` needs it. |
 | `client_secret` | One text secret whole (`{client_secret}`), never a secret written out. Needs `client_id`. |
-| `redirect_uri` | A loopback address (`http://127.0.0.1:port/`, `localhost`, `[::1]`) or a public `https://` one, or one field whole. Written here, it is the only one used. Left out: the hub's own callback, or a pasted-back `http://127.0.0.1:51180/`; where the server refuses to register one, the next is tried, `http://localhost:51180/callback` last. |
+| `redirect_uri` | A loopback address (`http://127.0.0.1:port/`, `localhost`, `[::1]`) or a public `https://` one, or one field whole. Written here, it is the only one used. Left out: the hub's own callback, or a pasted-back `http://127.0.0.1:51180/`; where the server refuses to register one, the next is tried, `http://localhost:51180/callback` last. A client the member made (`client_id`) is sent one address: the hub's own callback where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else `fallback_redirect_uri`. |
+| `fallback_redirect_uri` | A built-in's alone, with `client_id` and no `redirect_uri`: as `oauth.fallback_redirect_uri` (Xero: `http://localhost:51122/`, since it takes no `127.0.0.1`). |
 | `token_endpoint_auth_method` | `none`, `client_secret_basic` or `client_secret_post`. Left out: agreed with the server, and refused where it takes none of them. A declared `none` (a public PKCE app) is taken even where the server lists only secret methods, as Xero does: the sign-in still needs PKCE `S256` and never sends a secret. |
 | `scopes` | One list, or a list per level, as `oauth.scopes`. Left out: the server's own. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`), `oauth_scopes` (a sign-in with the `read_only` scopes alone, checked against what was granted) or `both`. `oauth_scopes` and `both` need `read_only` in `runtime.capability_tiers` and a `read_only` list in `scopes`. |

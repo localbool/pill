@@ -63,8 +63,8 @@ public enum ShareDestination: Equatable, Codable {
     /// What the person reads: the Assistant's name, or the project's (`Project` when it has none).
     public func displayName(assistantName: String = ShareTargets.defaultAssistantName) -> String {
         switch self {
-        case .assistant: return assistantName
-        case .project(_, let name): return name ?? "Project"
+        case .assistant: return Say.assistant(assistantName)
+        case .project(_, let name): return name ?? NSLocalizedString("Project", comment: "")
         }
     }
 }

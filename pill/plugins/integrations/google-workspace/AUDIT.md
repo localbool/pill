@@ -285,3 +285,7 @@ that fix is in.
    the member first.
 4. Never create Gmail filters or forwarding (the access is never asked for).
 5. Read-only profiles hold read-only scopes alone and list read tools only: never try to write there.
+
+## Connected-route redirect (2026-12-27)
+
+Left pinned to loopback: the setup guide makes a Desktop client, which has no redirect address to register and takes loopback alone.

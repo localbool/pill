@@ -1193,6 +1193,15 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   overflow-wrap: anywhere;
   user-select: all;
 }
+/* An address's path, whole on the line after its host where the two do not fit on one. */
+.um-int-addr-p {
+  display: inline-block;
+  max-width: 100%;
+}
+/* Which address it is, is not known yet: its room is kept, so nothing moves as it comes. */
+.um-int-copy-row[data-held] > * {
+  visibility: hidden;
+}
 /* A code beside the steps that use it. */
 .um-int-pair {
   display: flex;

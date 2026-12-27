@@ -65,3 +65,9 @@ None yet. `search_conversations` and `read_conversation` are documented with the
 ## Re-audit
 
 Re-check the server's metadata and Front's MCP guide when Front changes them, and switch to a shared sign-in if Front adds dynamic registration or Client ID Metadata Documents. Confirm the tool annotations on a signed-in company whenever Front adds tools.
+
+## Connected-route redirect (2026-12-27)
+
+`remote_mcp_oauth.redirect_uri` is now `fallback_redirect_uri` (`http://localhost:51134/callback`). The hub sends, and the sheet shows, one address by how the screen is connected: the hub's own `https://` callback (`/oauth/remote-mcp/callback`) where its name is a public one, else `https://app.pill.link/oauth/callback` where the screen can have its return, else the loopback address above. Front takes `https://` addresses (its guide gives Claude's; https://dev.frontapp.com/docs/mcp-server). Its any-port rule for `http://localhost/callback` still holds for the fallback. An app registered before keeps renewing its sign-in; signing in again asks for the address shown to be added to it.
+
+Not checked, for want of an account: a sign-in through the `https://` addresses.

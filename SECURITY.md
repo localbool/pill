@@ -319,6 +319,18 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   the company's ID alone. Intuit's own ID of a sign-in request (`intuit_tid`) is written to the
   hub's log. `PILL_QBO_BROKER_URL` names a broker of your own, and `PILL_QBO_CLIENT_ID` with
   `PILL_QBO_CLIENT_SECRET` an Intuit app of your own, called at Intuit directly with no broker.
+- **WHOOP sign-ins.** Only for a WHOOP integration profile, with the WHOOP app you made. Your
+  browser goes to WHOOP at `api.prod.whoop.com/oauth/oauth2/auth`, and the hub calls
+  `api.prod.whoop.com/oauth/oauth2/token` itself: to trade the sign-in's code, then to renew it as
+  it runs out for as long as you are signed in, whether or not WHOOP is used. Your app's client
+  secret and the refresh token stay sealed in the hub's `keys.db`. The machine that keeps the
+  profile is given the short-lived access token alone, in a file only that machine's user can read
+  (`0600`, in a home folder of the profile's own), with the words `renewed-by-pill` where a refresh
+  token would be. The file goes when you sign out or remove the profile.
+- **Sign-ins that come back by `app.pill.link`.** Only where a screen has no address of your hub's
+  that a provider takes, and is at `app.pill.link`. The provider then sends your browser to
+  `app.pill.link/oauth/callback` with the sign-in's one-time answer (see "How a sign-in comes back
+  to Pill"). Pill's phone apps do not use it yet.
 - **PlanetScale sign-ins.** Only for a PlanetScale integration profile that signs in through your
   browser (never one that uses a service token), the node that hosts the profile signs in itself,
   with the PlanetScale CLI's public client id and Pill's own user agent (`pill`). It calls
@@ -695,6 +707,29 @@ Some tools' sign-ins renew themselves with a token that works once. Two programs
 other out, so Pill never offers or copies such a sign-in. That covers Cloudflare's and Vercel's usual
 sign-ins and the one `railway login` gives now: sign in to those the usual way, and your own CLI's stays
 yours alone.
+
+## How a sign-in comes back to Pill
+
+A provider ends a sign-in by sending your browser to an address with a one-time code in it. Whichever
+way it comes back, your hub makes the exchange, and only for a sign-in it started: the code is of no
+use without the PKCE verifier or the client secret your hub keeps, and the `state` must match. For
+QuickBooks the hub has Pill's broker at `oauth.pill.dev` make it, which keeps that secret, unless
+you use an Intuit app of your own.
+
+- **To your hub.** Where a provider takes your hub's own address, the browser goes straight there.
+- **To this machine.** Otherwise it goes to a loopback address (`http://127.0.0.1` or
+  `http://localhost`), and Pill may listen there for that one sign-in: on the device you started it
+  on, or on one of your own machines. It listens on `127.0.0.1` (and `[::1]`, which `localhost` may
+  mean too), never on another address, takes only a request for the exact path with the sign-in's
+  own `state`, compared in constant time, and closes with the first one, or as you cancel, or when
+  the time is up. It makes no request of its own and logs nothing. The page it leaves takes the code
+  off the browser's address bar, runs only that one script (held to its SHA-256 by the page's content
+  security policy), and is sent with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+- **To `app.pill.link/oauth/callback`.** A fixed page with nothing of ours behind it. Its host,
+  Cloudflare, is sent the address your browser asks for, and so the one-time code and `state`. We keep
+  neither, and neither can be redeemed there. The page takes them off the address bar, hands them to
+  Pill's own tabs in that browser and to no other site, and asks for nothing: its policy lets it run
+  that one script and make no connection.
 
 ## The Terminal, and a machine's clipboard
 

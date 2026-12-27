@@ -6,6 +6,7 @@
 //!    hotkey_enabled: false, hotkey_accelerator: null,
 //!    hotkey_action: "quick_capture" }`
 //!
+//! and, once the page has said which language it is in (`i18n`), `locale`;
 //! written whole (a temporary file renamed over it, `0600` on Unix); a file
 //! missing, unreadable or not JSON reads as those defaults.
 //!
@@ -35,6 +36,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::hotkey::{self, Action, Platform, Problem, RegisterError};
+use crate::i18n::{self, t, Choice, DesktopLocale, T};
 use crate::workspace::Page;
 use crate::notify::MAIN;
 
@@ -82,11 +84,14 @@ pub struct Prefs {
     pub hotkey_enabled: bool,
     pub hotkey_accelerator: Option<String>,
     pub hotkey_action: Action,
+    /// The language the page last said it is in (`Choice::name`): none until it has said one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { version: 1, tray_enabled: false, close_to_tray: true, hotkey_enabled: false, hotkey_accelerator: None, hotkey_action: Action::QuickCapture }
+        Prefs { version: 1, tray_enabled: false, close_to_tray: true, hotkey_enabled: false, hotkey_accelerator: None, hotkey_action: Action::QuickCapture, locale: None }
     }
 }
 
@@ -110,7 +115,13 @@ impl Prefs {
         let mut p = read().unwrap_or_default();
         p.version = 1;
         p.hotkey_accelerator = p.hotkey_accelerator.filter(|a| !a.trim().is_empty() && a.len() <= hotkey::MOST);
+        p.locale = p.locale.filter(|name| Choice::parse(Some(name)).is_some());
         p
+    }
+
+    /// The language to open in: English until the page has said one, whatever the system is in (`i18n`).
+    fn opens_in(&self) -> DesktopLocale {
+        self.locale.as_deref().and_then(|name| Choice::parse(Some(name))).map_or(DesktopLocale::En, Choice::locale)
     }
 
     /// Written whole: a fresh temporary file beside it (never one left there, nor a link put in its place), then
@@ -333,6 +344,26 @@ impl Companion {
         *p = next;
         Ok(())
     }
+
+    /// Keeps `choice` for the next launch, then `set`s it for this one, which happens even when it cannot be kept. One
+    /// at a time, so what is kept and what is shown are the same choice.
+    fn keep_locale<A>(&self, choice: Choice, set: impl FnOnce() -> A) -> A {
+        let mut p = lock(&self.prefs);
+        // The page says it at each start: nothing is written for the one kept already.
+        if p.locale.as_deref() != Some(choice.name()) {
+            let next = Prefs { locale: Some(choice.name().to_owned()), ..p.clone() };
+            match next.save(&self.file) {
+                Ok(()) => *p = next,
+                Err(err) => eprintln!("pill-desktop: the language is not kept: {err}"),
+            }
+        }
+        set()
+    }
+}
+
+/// The shell is in `taken` from here on, as `choice` asked: the language it was in.
+pub fn take_locale<R: Runtime>(app: &AppHandle<R>, choice: Choice, taken: DesktopLocale) -> DesktopLocale {
+    app.state::<Companion>().keep_locale(choice, || i18n::set_current(taken))
 }
 
 /// On the main thread, as the app is set up: reads the file, and puts the
@@ -344,6 +375,10 @@ pub fn init<R: Runtime>(app: &AppHandle<R>, data: &Path) {
     app.manage(Companion::new(data));
     let c = app.state::<Companion>();
     c.recover_from_crashed_build();
+    let locale = lock(&c.prefs).opens_in();
+    if i18n::set_current(locale) != locale {
+        i18n::redraw(app);
+    }
     if lock(&c.prefs).tray_enabled {
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -510,7 +545,7 @@ pub fn page_gone<R: Runtime>(app: &AppHandle<R>) {
     *lock(&c.page) = None;
     *lock(&c.pulse) = (0, 0);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(tooltip(0, 0)));
+        let _ = tray.set_tooltip(Some(tooltip(i18n::current(), 0, 0)));
         #[cfg(target_os = "macos")]
         let _ = tray.set_title(badge(0));
     }
@@ -562,7 +597,7 @@ fn check<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, tray_too: bo
 }
 
 /// Runs `f` on the main thread (the tray, windows and Carbon live there) and waits for it without blocking it.
-async fn on_main<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, f: impl FnOnce(&AppHandle<R>) -> T + Send + 'static) -> Result<T, String> {
+pub(crate) async fn on_main<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, f: impl FnOnce(&AppHandle<R>) -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
@@ -582,18 +617,18 @@ fn broadcast<R: Runtime>(app: &AppHandle<R>) -> State {
 // ------------------------------------------------------------------------------------------------ the tray
 
 /// The tray's tooltip: `Pill`, or `Pill — 2 running, 1 waiting` (the counts that are not zero).
-pub fn tooltip(running: u32, waiting: u32) -> String {
+pub fn tooltip(locale: DesktopLocale, running: u32, waiting: u32) -> String {
     let mut parts = Vec::new();
     if running > 0 {
-        parts.push(format!("{running} running"));
+        parts.push(i18n::count(T::Running, locale, running));
     }
     if waiting > 0 {
-        parts.push(format!("{waiting} waiting"));
+        parts.push(i18n::count(T::Waiting, locale, waiting));
     }
     if parts.is_empty() {
         "Pill".into()
     } else {
-        format!("Pill — {}", parts.join(", "))
+        format!("{}{}", T::TooltipLead.of(locale), parts.join(T::TooltipJoin.of(locale)))
     }
 }
 
@@ -654,17 +689,31 @@ const MENU_CAPTURE: &str = "pill-tray-capture";
 const MENU_SETTINGS: &str = "pill-tray-settings";
 const MENU_QUIT: &str = "pill-tray-quit";
 
-fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let menu = Menu::with_items(
+fn tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    Menu::with_items(
         app,
         &[
-            &MenuItem::with_id(app, MENU_OPEN, "Open Pill", true, None::<&str>)?,
-            &MenuItem::with_id(app, MENU_CAPTURE, "Quick Capture", true, None::<&str>)?,
-            &MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, None::<&str>)?,
+            &MenuItem::with_id(app, MENU_OPEN, t(T::OpenPill), true, None::<&str>)?,
+            &MenuItem::with_id(app, MENU_CAPTURE, t(T::QuickCapture), true, None::<&str>)?,
+            &MenuItem::with_id(app, MENU_SETTINGS, t(T::Settings), true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, MENU_QUIT, "Quit Pill", true, None::<&str>)?,
+            &MenuItem::with_id(app, MENU_QUIT, t(T::QuitPill), true, None::<&str>)?,
         ],
-    )?;
+    )
+}
+
+/// The menu and the tooltip of a tray that is up, in the language the shell is in now (`i18n`). On the main thread.
+pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    if let Err(err) = tray_menu(app).and_then(|menu| tray.set_menu(Some(menu))) {
+        eprintln!("pill-desktop: the Menu Bar's menu: {err}");
+    }
+    let (running, waiting) = *lock(&app.state::<Companion>().pulse);
+    let _ = tray.set_tooltip(Some(tooltip(i18n::current(), running, waiting)));
+}
+
+fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let menu = tray_menu(app)?;
     let (running, waiting) = *lock(&app.state::<Companion>().pulse);
     let template = cfg!(target_os = "macos");
     // The menu's clicks are heard once, by the app (`on_menu_event`): a handler given here would be added again each
@@ -673,7 +722,7 @@ fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // A template on macOS (the menu bar tints it for Dark and Light), the drawn mark elsewhere.
     let builder = if template { TrayIconBuilder::with_id(TRAY_ID).icon_templated(image) } else { TrayIconBuilder::with_id(TRAY_ID).icon(image) };
     let tray = builder
-        .tooltip(tooltip(running, waiting))
+        .tooltip(tooltip(i18n::current(), running, waiting))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -1396,7 +1445,7 @@ pub async fn pill_tray_set_status<R: Runtime>(app: AppHandle<R>, window: Webview
     }
     on_main(&app, move |app| {
         if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_tooltip(Some(tooltip(running, waiting)));
+            let _ = tray.set_tooltip(Some(tooltip(i18n::current(), running, waiting)));
             #[cfg(target_os = "macos")]
             let _ = tray.set_title(badge(waiting));
         }
@@ -1486,6 +1535,33 @@ mod tests {
         Prefs::default().save(&f).unwrap();
         assert_eq!(Prefs::load(&f), Prefs::default(), "written over");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_language_is_english_until_the_page_says_one_and_is_kept_from_then_on() {
+        let d = dir("locale");
+        let f = d.join(FILE);
+        // A file from before there was one, and one that is no language of ours: English, whatever the system is in.
+        for (text, kept) in [("{\"tray_enabled\": true}", None), ("{\"tray_enabled\": true, \"locale\": \"fr\"}", None), ("{\"tray_enabled\": true, \"locale\": \"zh-TW\"}", Some("zh-TW"))] {
+            std::fs::write(&f, text).unwrap();
+            let p = Prefs::load(&f);
+            assert!(p.tray_enabled, "{text}: the rest is kept");
+            assert_eq!(p.locale.as_deref(), kept, "{text}");
+            assert_eq!(p.opens_in(), if kept.is_some() { DesktopLocale::ZhTw } else { DesktopLocale::En }, "{text}");
+        }
+        std::fs::remove_file(&f).unwrap();
+        let c = Companion::new(&d);
+        c.keep_locale(Choice::Of(DesktopLocale::ZhCn), || assert!(f.is_file(), "kept before it is shown"));
+        assert_eq!((Prefs::load(&f).opens_in(), Prefs::load(&f).locale.as_deref()), (DesktopLocale::ZhCn, Some("zh-CN")));
+        // Said again, as at each start: not written again.
+        std::fs::remove_file(&f).unwrap();
+        c.keep_locale(Choice::Of(DesktopLocale::ZhCn), || ());
+        assert!(!f.exists());
+        c.keep_locale(Choice::System, || ());
+        assert_eq!(Prefs::load(&f).locale.as_deref(), Some("auto"));
+        // What cannot be kept is still shown.
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(c.keep_locale(Choice::Of(DesktopLocale::ZhTw), || true));
     }
 
     #[cfg(unix)]
@@ -1591,10 +1667,16 @@ mod tests {
 
     #[test]
     fn the_tooltip_and_badge_are_counts() {
-        assert_eq!(tooltip(0, 0), "Pill");
-        assert_eq!(tooltip(2, 1), "Pill — 2 running, 1 waiting");
-        assert_eq!(tooltip(3, 0), "Pill — 3 running");
-        assert_eq!(tooltip(0, 4), "Pill — 4 waiting");
+        use DesktopLocale::{En, ZhCn, ZhTw};
+        for locale in DesktopLocale::ALL {
+            assert_eq!(tooltip(locale, 0, 0), "Pill");
+        }
+        assert_eq!(tooltip(En, 2, 1), "Pill — 2 running, 1 waiting");
+        assert_eq!(tooltip(En, 3, 0), "Pill — 3 running");
+        assert_eq!(tooltip(En, 0, 4), "Pill — 4 waiting");
+        assert_eq!(tooltip(ZhCn, 2, 1), "Pill：2 个工作中，1 个等待中");
+        assert_eq!(tooltip(ZhTw, 2, 1), "Pill：2 個工作中，1 個等待中");
+        assert_eq!(tooltip(ZhTw, 0, 4), "Pill：4 個等待中");
         assert_eq!(badge(0), None);
         assert_eq!(badge(7).as_deref(), Some("7"));
         assert_eq!(badge(120).as_deref(), Some("99+"));

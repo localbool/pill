@@ -245,6 +245,8 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
       [headersFile.replace("/oauth/callback\n  ! Content-Security-Policy\n", "/oauth/callback\n"), /_headers: no \/oauth\/callback rule with `! Content-Security-Policy`/],
       [headersFile.replace(/(\/oauth\/callback\n  ! Content-Security-Policy\n.*script-src )'sha256-[^']+'/, "$1'unsafe-inline'"), /_headers \/oauth\/callback: the CSP is .*'unsafe-inline'/],
       [headersFile.replace(/(\/oauth\/callback\.html\n  ! Content-Security-Policy\n.*\n)  Cache-Control: [^\n]+\n/, "$1"), /_headers: \/oauth\/callback\.html may be stored/],
+      // The files that give that page's link to the phone apps: JSON, or no phone reads them.
+      [headersFile.replace("/.well-known/apple-app-site-association\n  Content-Type: application/json", "/.well-known/apple-app-site-association\n  X-Robots-Tag: noindex"), /_headers \/\.well-known\/apple-app-site-association: content-type is None, not 'application\/json'/],
       [headersFile.replace("\n/sandbox/frame\n", "\n/sandbox/elsewhere\n"), /_headers: no \/sandbox\/frame rule/],
       // A path named twice: Pages keeps only the last rule for it (at the first one's place, nothing merged), so a
       // second /* saying only X-Robots-Tag takes the CSP, HSTS and X-Frame-Options off every page.
@@ -403,6 +405,45 @@ test("the static host (demo/run.mjs --pages) serves _headers as Pages does: a pa
   assert.equal(app(`/*\n  X-A: ${"a".repeat(1980)}${" ".repeat(40)}\n`, "/")["x-a"]?.length, 1980);
   assert.equal(app(`/*\n  X-A: ${"a".repeat(2000)}\n  X-B: b\n`, "/")["x-a"], undefined);
   assert.equal(app(`# ${"x".repeat(3000)}\n/*\n  X-B: b\n`, "/")["x-b"], "b");
+});
+
+test("deploy-app-pages.py publishes the two files that give the sign-in page's link to Pill's own apps, exactly, and no other dotfile", () => {
+  const copy = mkdtempSync(join(tmpdir(), "pill-pages-links-"));
+  const check = () => spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--check"], { encoding: "utf8" });
+  const at = (name) => join(copy, ".well-known", name);
+  try {
+    cpSync(DIST, copy, { recursive: true });
+    assert.equal(check().status, 0, "as built");
+    const [apple, android] = ["apple-app-site-association", "assetlinks.json"].map((name) => readFileSync(at(name), "utf8"));
+    for (const [name, text, said] of [
+      ["apple-app-site-association", apple.replace("/oauth/callback", "/*"), /does not give \/oauth\/callback, and it alone/],
+      ["apple-app-site-association", apple.replaceAll("dev.pill.app", "com.evil.app"), /does not give \/oauth\/callback, and it alone/],
+      ["apple-app-site-association", JSON.stringify({ applinks: JSON.parse(apple).applinks }), /applinks and webcredentials/],
+      ["apple-app-site-association", "<!doctype html>", /can't be read as JSON/],
+      ["assetlinks.json", android.replace("dev.pill.app", "com.evil.app"), /does not name dev\.pill\.app alone/],
+      ["assetlinks.json", android.replace("99:C3", "00:00"), /exactly the certificates it is signed with/],
+      ["assetlinks.json", JSON.stringify([...JSON.parse(android), ...JSON.parse(android)]), /does not name dev\.pill\.app alone/],
+      ["assetlinks.json", "[]", /does not name dev\.pill\.app alone/],
+    ]) {
+      const was = readFileSync(at(name), "utf8");
+      writeFileSync(at(name), text);
+      assert.match(check().stderr, said, `${name}: ${text.slice(0, 60)}`);
+      writeFileSync(at(name), was);
+    }
+    writeFileSync(at("security.txt"), "x");
+    assert.match(check().stderr, /not one of the two files published under \.well-known\//);
+    rmSync(at("security.txt"));
+    writeFileSync(join(copy, ".env"), "x");
+    assert.match(check().stderr, /\.env: a dotfile, refused/);
+    rmSync(join(copy, ".env"));
+    rmSync(at("assetlinks.json"));
+    assert.match(check().stderr, /assetlinks\.json is missing/);
+    writeFileSync(at("assetlinks.json"), android);
+    const sent = spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--dry-run"], { encoding: "utf8" });
+    for (const name of ["apple-app-site-association", "assetlinks.json"]) assert.ok(sent.stdout.includes(`/.well-known/${name}`), `${name} is sent`);
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
 });
 
 test("deploy-app-pages.py and pagesHeaders.mjs build each rule's regex as Pages' generateRuleRegExp does", () => {

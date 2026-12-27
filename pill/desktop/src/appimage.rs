@@ -49,6 +49,7 @@ use pill_release::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow};
 
+use crate::i18n::{self, DesktopLocale, T};
 use crate::notify::MAIN;
 use crate::update::{self, Held, UpdaterService, BUSY};
 
@@ -316,6 +317,17 @@ fn quoted(path: &str) -> String {
     format!("\"{}\"", escaped(&argument))
 }
 
+/// What the menu says of Pill. The desktop picks the line in its own
+/// language, so the Chinese ones are there only when the person has Pill in
+/// Chinese.
+fn comments(locale: DesktopLocale) -> String {
+    let english = format!("Comment={}\n", T::AppComment.of(DesktopLocale::En));
+    if locale == DesktopLocale::En {
+        return english;
+    }
+    format!("{english}Comment[zh_CN]={}\nComment[zh_TW]={}\n", T::AppComment.of(DesktopLocale::ZhCn), T::AppComment.of(DesktopLocale::ZhTw))
+}
+
 /// The menu entry of `version` at `places`, saying none where it is not
 /// known. A path with a line's end or another control character in it can be
 /// in none.
@@ -326,8 +338,9 @@ fn entry_text(places: &Places, version: Option<&str>) -> Result<String, Failure>
         return Err(Failure::new(Code::Other, "the home folder's name cannot be written in a menu entry"));
     };
     let version = version.map(|version| format!("{VERSION_KEY}={version}\n")).unwrap_or_default();
+    let comment = comments(i18n::current());
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Pill\nComment=Self-hosted AI workspace\nExec={} %U\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=pill-desktop\n{version}",
+        "[Desktop Entry]\nType=Application\nName=Pill\n{comment}Exec={} %U\nIcon={}\nTerminal=false\nCategories=Development;\nStartupWMClass=pill-desktop\n{version}",
         quoted(&program),
         escaped(&icon)
     ))

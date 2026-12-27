@@ -23,7 +23,7 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { keptOffDevice } from "@pill/sync";
 import type { Row } from "@pill/sync";
-import { hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
+import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
 import { hasFeature } from "../../features";
 import type { ProductFeatureId } from "../../features";
 import { onHubSwitch } from "../../shell/hubSwitch";
@@ -372,7 +372,9 @@ const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\
  * taken whole: nothing of the roster's flow is that hub's to run. A way's `permissions` (what each level lets agents do, in
  * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the
  * hub's where it says it (it refuses by that very list), else the roster's: a hub from before never says it. `setup_label` names
- * the page `setup_url` opens, so the roster's is kept only where the hub's page is the same one.
+ * the page `setup_url` opens, so the roster's is kept only where the hub's page is the same one. Whether the hub signs a
+ * program in itself (`hub_signin`, and the address it comes back to) is told by the hub's own `oauth` where it says one: a
+ * hub from before WHOOP was signed in so runs the program's own sign-in, which the roster's word never stands in for.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
   const base = new Map(bundled.map((m) => [slugOf(m), m]));
@@ -381,7 +383,8 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     if (!b) return h;
     const { providers: _p, providers_label: _l, legacy_provider: _v, ...oneWay } = b.auth ?? {};
     const apart = !!h.auth?.flow && !!b.auth?.flow && h.auth.flow !== b.auth.flow;
-    const under = apart ? {} : h.auth?.flow && !h.auth.providers?.length ? oneWay : b.auth;
+    const { hub_signin: _h, oauth_redirect: _r, oauth_fallback: _f, ...unsaid } = oneWay;
+    const under = apart ? {} : h.auth?.flow && !h.auth.providers?.length ? (h.auth.oauth ? unsaid : oneWay) : b.auth;
     const auth = h.auth || b.auth ? { ...said(under), ...said(h.auth) } : undefined;
     if (auth && !apart && b.auth?.vault && h.auth?.vault) auth.vault = { ...said(b.auth.vault), ...said(h.auth.vault) };
     const words = new Map((b.auth?.providers ?? []).map((w) => [w.id, w.permissions]));
@@ -423,6 +426,16 @@ export function catalogWaits(id: string): boolean {
 }
 
 /**
+ * Whether the bundled entry of `id` signs in as only a hub that says `integration_connected_redirect` can (WHOOP: signed in
+ * by the hub, back to an address of its own), and this one has not said it: until its catalog says how it signs in there,
+ * a sign-in waits, a profile's signed in again too.
+ */
+export function waitsForHubsWay(id: string): boolean {
+  const m = BUNDLED_MANIFESTS.find((b) => slugOf(b) === id.replace(/^dev\.pill\./, ""));
+  return !!m?.auth?.hub_signin && !!m.auth.oauth_fallback && !hubConnectsRedirects();
+}
+
+/**
  * The catalog of `hub`'s manifests over the bundled ones (none: the bundled alone), as a hub that offers Telegram's
  * sign-in in the app, or does not, is drawn; and one that takes pasted sign-in codes, or does not: there an integration
  * with no other way in is left out (`withoutCodeWays`). `offers`: whether it offers a product feature; a built-in staged
@@ -447,10 +460,12 @@ const nodesUp = (health: Row | null | undefined): Array<[string, boolean]> =>
 /** What `integration.catalog` is asked for, and says it answered, when it answers each machine's word alone. */
 const ONLY_CAPS = "node_capabilities";
 /**
- * What this app draws that one from before does not, said with each whole read (the hub's `CATALOG_DRAWS_TELEGRAM_AUTH`):
- * a hub that offers Telegram's sign-in in the app gives an app that does not say it the one way in it knows.
+ * What this app draws that one from before does not, said with each whole read (the hub's `CATALOG_DRAWS_TELEGRAM_AUTH`,
+ * `CATALOG_DRAWS_CONNECTED_REDIRECT`): a hub that offers Telegram's sign-in in the app gives an app that does not say it
+ * the one way in it knows, and one that sends a client the member made back by how the screen is connected gives it the
+ * one address it shows.
  */
-const DRAWS = ["telegram_auth"];
+const DRAWS = ["telegram_auth", "connected_redirect"];
 
 /**
  * Whether a catalog answer is the whole catalog: the hub says `only` where it answered part of it. A hub from before
@@ -1770,10 +1785,13 @@ const bouncing = new Map<string, string>();
 /**
  * Starts a hosted MCP server's sign-in on the hub: the profile's non-secret values and, for the member's own OAuth
  * client, its secret (read from the sealed field at the press, sent once, never kept here) at the level asked for.
- * `redirectPort`: the loopback port this device listens on itself for the return (`oauthCapture.ts`).
+ * `redirectPort`: the loopback port this device listens on itself for the return (`oauthCapture.ts`). `own`: for a client
+ * the member made, or a program's own sign-in, how this screen is connected, which the hub picks its address by
+ * (`connectedRoute`). That this app shows the member that very address is said with it (`connected_redirect`): one from
+ * before says nothing, and is sent the one its manifest pins.
  */
-export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string; redirectPort?: number }) => {
-  const bounce = a.origin ? undefined : bounceCallbackOrigin();
+export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string; redirectPort?: number; own?: { bounce?: string } }) => {
+  const bounce = a.own ? a.own.bounce : a.origin ? undefined : bounceCallbackOrigin();
   const answer = await call<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", {
     integration_id: a.integration,
     ...(a.profile ? { profile_id: a.profile } : {}),
@@ -1784,6 +1802,7 @@ export const remoteMcpOauthStart = async (a: { integration: string; profile?: st
     ...(a.origin ? { callback_origin: a.origin } : {}),
     ...(a.redirectPort ? { redirect_port: a.redirectPort } : {}),
     ...(bounce ? { bounce_origin: bounce } : {}),
+    ...(a.own ? { connected_redirect: true } : {}),
   });
   const state = answer.ok && answer.output.callback_mode === "bounce" ? oauthStateOf(answer.output.authorize_url) : undefined;
   if (answer.ok && state) bouncing.set(answer.output.flow_id, state);

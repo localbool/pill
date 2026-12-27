@@ -5,7 +5,7 @@ import Foundation
 
 public struct PushPresentation: Equatable {
     /// What a notification shows when its envelope could not be opened or read: never the ciphertext, never a guess.
-    public static let fallbackTitle = "New Pill notification"
+    public static var fallbackTitle: String { NSLocalizedString("New Pill notification", comment: "") }
     /// The category whose Approve / Decline actions answer an ask from the lock screen.
     public static let askCategory = "PILL_ASK_APPROVAL"
     public static let approveAction = "APPROVE"

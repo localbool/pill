@@ -197,7 +197,7 @@ test("toolAnnotationsReadOnly: the hub's own default, and only a hosted sign-in"
 // ------------------------------------------------------------------ what the roster keeps of it
 
 test("the roster says of each hosted sign-in what its manifest does, and never its secret, scopes or audiences", () => {
-  const KEEPS = ["registration", "client_id", "redirect_uri", "read_only_enforcement"];
+  const KEEPS = ["registration", "client_id", "redirect_uri", "fallback_redirect_uri", "read_only_enforcement"];
   let kept = 0;
   for (const folder of readdirSync(PLUGINS).filter((d) => existsSync(join(PLUGINS, d, "pill-plugin.json")))) {
     const { auth } = JSON.parse(readFileSync(join(PLUGINS, folder, "pill-plugin.json"), "utf8"));

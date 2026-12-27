@@ -98,6 +98,14 @@ https://:project.pages.dev/*
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
 
+# The files by which iOS and Android give a sign-in's return (/oauth/callback,
+# below) to Pill's own app: JSON, which the first has no ending to say. What
+# they may hold, and that they are here, deploy-app-pages.py --check says.
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+/.well-known/assetlinks.json
+  Content-Type: application/json
+
 # The sandbox host page (shell/sandboxFrame.ts) an html-view, the diagram
 # frame and a Sidebar View load, then hand the page they draw. Its policy is its own, not the
 # app's: `!` takes off the /* one first, or Pages sends both and a browser

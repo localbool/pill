@@ -47,6 +47,8 @@ use objc2_user_notifications::{
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::oneshot;
 
+use crate::i18n::{t, T};
+
 use super::keys::{AfterAdd, KeyOps};
 use super::presence::{lookup, Source};
 use super::{lock, permission_for_status, presence_change, tap_from_user_info, tapped, typed, Notice, Notifier, Permission, Reply, ReplyInfo, Tap};
@@ -67,8 +69,6 @@ const USER_INFO_REPLY_HUB: &str = "reply_hub";
 /// The category of a notification with a reply field, and its one action.
 const REPLY_CATEGORY: &str = "PILL_IN_APP_ASSISTANT";
 const REPLY_ACTION: &str = "PILL_IN_APP_REPLY";
-/// The send button's title in the reply field.
-const REPLY_SEND: &str = "Send";
 
 /// The center keeps the notifications, by key; kept here is what was last
 /// asked of each key, and the one permission prompt every show shares.
@@ -76,8 +76,8 @@ const REPLY_SEND: &str = "Send";
 pub struct State {
     keys: Mutex<KeyOps>,
     asking: tokio::sync::Mutex<()>,
-    /// The reply action's title and placeholder as last registered.
-    reply_words: Mutex<Option<(String, String)>>,
+    /// The reply action's title, placeholder and send button as last registered.
+    reply_words: Mutex<Option<(String, String, &'static str)>>,
 }
 
 fn state<R: Runtime>(app: &AppHandle<R>) -> &State {
@@ -233,7 +233,13 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     // The center holds its delegate weakly: this one stays for the app's life.
     std::mem::forget(delegate);
-    register_reply(app, &Reply { channel: String::new(), hub_id: String::new(), label: "Reply".into(), placeholder: "Message".into() });
+    redraw(app);
+}
+
+/// The reply field in the shell's own words, in the language it is in now
+/// (`i18n`), until a notification brings the page's.
+pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
+    register_reply(app, &Reply { channel: String::new(), hub_id: String::new(), label: t(T::NotifyReply).into(), placeholder: t(T::NotifyMessage).into() });
 }
 
 /// The reply category, with the action's title and placeholder `reply`
@@ -243,7 +249,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 fn register_reply<R: Runtime>(app: &AppHandle<R>, reply: &Reply) {
     let Some(center) = center() else { return };
     let mut words = lock(&state(app).reply_words);
-    let wanted = (reply.label.clone(), reply.placeholder.clone());
+    let send = t(T::NotifySend);
+    let wanted = (reply.label.clone(), reply.placeholder.clone(), send);
     if words.as_ref() == Some(&wanted) {
         return;
     }
@@ -252,7 +259,7 @@ fn register_reply<R: Runtime>(app: &AppHandle<R>, reply: &Reply) {
         &NSString::from_str(&reply.label),
         // Behind the Mac's lock, the reply waits for it to open, as a phone's does.
         UNNotificationActionOptions::AuthenticationRequired,
-        &NSString::from_str(REPLY_SEND),
+        &NSString::from_str(send),
         &NSString::from_str(&reply.placeholder),
     );
     let action: &UNNotificationAction = &action;
