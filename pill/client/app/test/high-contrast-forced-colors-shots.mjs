@@ -18,6 +18,12 @@ import { ROUTES, opened, seed } from "./input-counter-sizing.mjs";
 
 const J = JSON.stringify;
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** The demo hub's settings `had` (PILL_DEMO_HUB_ENV), with `feature` on too: what else they set, or turn off, stays so. */
+export function offering(had, feature) {
+  const env = JSON.parse(had || "{}");
+  const words = (env.PILL_HUB_FEATURES ?? "").split(",").map((w) => w.trim()).filter((w) => w && w !== feature);
+  return JSON.stringify({ ...env, PILL_HUB_FEATURES: [...words, feature].join(",") });
+}
 export const VIEWS = [
   { view: "desktop", width: 1440, height: 900, finger: false },
   { view: "tablet", width: 834, height: 1194, finger: true },

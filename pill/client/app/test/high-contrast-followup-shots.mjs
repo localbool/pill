@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
-import { MODES, VIEWS, at, atScene, scenes, seedScenes, wait } from "./high-contrast-forced-colors-shots.mjs";
+import { MODES, VIEWS, at, atScene, offering, scenes, seedScenes, wait } from "./high-contrast-forced-colors-shots.mjs";
 import { keyTo, places } from "./high-contrast-keyboard-shots.mjs";
 
 const J = JSON.stringify;
@@ -35,7 +35,7 @@ const go = (project, screen) => `(__pill.go(${J({ project, screen })}), true)`;
  */
 export async function openFollowup({ accents = false, signal = null, ...options }) {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  if (accents) process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: "appearance_customization" });
+  if (accents) process.env.PILL_DEMO_HUB_ENV = offering(had, "appearance_customization");
   const app = await openApp({ plugins: true, long: 1, entries: 1200, ...options, signal }).finally(() => {
     if (!accents) return;
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;

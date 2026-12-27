@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { seedPrDeliverables } from "../demo/pr-deliverables.mjs";
 import { ROUTES } from "./input-counter-sizing.mjs";
-import { COMPOSER, HARNESS, MODES, SETUP, VIEWS, at, atScene, media, openComposer, openSetup, openView, scenes, seedScenes, wait } from "./high-contrast-forced-colors-shots.mjs";
+import { COMPOSER, HARNESS, MODES, SETUP, VIEWS, at, atScene, media, offering, openComposer, openSetup, openView, scenes, seedScenes, wait } from "./high-contrast-forced-colors-shots.mjs";
 
 const J = JSON.stringify;
 const HOME = { hash: "", ready: `!!document.querySelector('.col, .main')` };
@@ -273,7 +273,7 @@ export async function compose(app) {
 /** An app whose hub offers the pull request card, a thread with one in it, and that thread as a scene. */
 export async function openPr(options) {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: "git_forges_pr_card" });
+  process.env.PILL_DEMO_HUB_ENV = offering(had, "git_forges_pr_card");
   try {
     const app = await openApp(options);
     const w = seedPrDeliverables(app.hub);
