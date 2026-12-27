@@ -327,7 +327,7 @@ describe("Compare", () => {
     const c = code("deliverables/pullRequest/PrCompare.tsx");
     assert.match(c, /<section class="fpr-delta" data-kind="pull-request" aria-label="What changed">/);
     assert.match(c, /<ul class="fpr-moves">/);
-    assert.match(c, /<span class="u-sr">\{props\.d\.key === "mergeable" \? merges\(\) : props\.d\[props\.side\]\.join\(", "\)\}<\/span>\s*<span class="fpr-side-g" aria-hidden="true">/, "the drawing's words beside it");
+    assert.match(c, /<span class="u-sr">\{props\.d\.key === "mergeable" \? \[held\(\), merges\(\)\]\.filter\(Boolean\)\.join\(", "\) : props\.d\[props\.side\]\.join\(", "\)\}<\/span>\s*<span class="fpr-side-g" aria-hidden="true">/, "the drawing's words beside it");
     assert.match(c, /prDeltas\(props\.before, props\.after\)\.filter\(\(d\) => d\.changed\)/, "only what moved");
     const a = code("deliverables/pullRequest/PullRequestAdapter.tsx");
     assert.match(a, /prDeltas\(b, a\)\.filter\(\(d\) => d\.changed\)/);

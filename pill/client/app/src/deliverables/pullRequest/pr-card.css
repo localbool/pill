@@ -128,14 +128,15 @@ html[data-mode=paper] .pd[data-mode=ink] :is(.fpr,.fpr-delta){--fpr-go:#3fcf8e;-
 .fpr-two{display:grid;gap:2px;min-width:0}
 .fpr-br{justify-self:start;min-width:0;max-width:100%;overflow:hidden;color:var(--u-text);font:var(--u-t-code);font-size:13px;font-weight:600;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
 .fpr-by{display:flex;align-items:center;gap:8px;min-width:0;color:color-mix(in srgb,var(--u-text) 74%,transparent);font:var(--u-t-small)}
-.fpr-by>.u-ic{width:14px;height:14px;stroke-width:var(--ic-w-s)}
+/* A fork's mark ends the line, past the commit; on a narrow card it stands by the name (below). */
+.fpr-who{display:contents}
+.fpr-by .u-ic{flex:none;order:1;stroke-width:var(--ic-w-s)}
 .fpr-author{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fpr-sha{flex:none;font:var(--u-t-code);font-size:12px;line-height:16px}
 .fpr-word{color:var(--ci);font:var(--u-t-small);font-weight:600}
 
 /* Counts and figures. */
 .fpr-tally{display:inline-flex;align-items:center;gap:4px;color:var(--ci);font:var(--u-t-small);white-space:nowrap}
-.fpr-tally>.u-ic{width:14px;height:14px}
 .fpr-diff,.fpr-score{display:inline-flex;align-items:baseline;gap:8px;font:var(--u-t-title);white-space:nowrap}
 .fpr-diff>[data-hue]{color:var(--ci)}
 .fpr-score{gap:6px}
@@ -233,9 +234,11 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
   .fpr-to{padding-inline:10px 16px}
   .fpr-br{font-size:12px}
   /* A gate's disc keeps clear of its sides. The commit is drawn where it fits beside the whole of its author's name, and
-     drops out of the line where it does not (a reader hears it with the capsule all the same). */
+     drops out of the line where it does not (a reader hears it with the capsule all the same). A fork's mark never does:
+     it and the name are one part of the line, and the name is what is cut short. */
   .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed]) .fpr-disc{--d:22px!important}
   .fpr-by{flex-wrap:wrap;gap:0 6px;height:16px;overflow:hidden}
+  .fpr-who{display:flex;align-items:center;gap:6px;min-width:0}
   .fpr-sha{order:1}
   .fpr-tile{padding:12px}
   .fpr-gauge{gap:10px}
@@ -344,8 +347,14 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
 .fpr-badge{display:inline-flex;flex:none;align-items:center;gap:5px;min-height:24px;padding-inline:8px 10px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--c) 18%,var(--at));color:var(--ci);font:var(--u-t-small);font-weight:600;white-space:nowrap}
 .fpr-commit{display:inline-flex;flex:none;align-items:center;height:22px;padding-inline:8px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--c) 26%,var(--at));color:var(--u-text);font:var(--u-t-code);font-size:12px;font-weight:500;line-height:22px}
 .fpr-gate{color:var(--ci);font:var(--u-t-name);white-space:nowrap}
-.fpr-ribbon{display:flex;gap:3px;box-sizing:border-box;width:calc(var(--fpr-len,1)*100%);height:12px}
-.fpr-rib{flex:0 1 0;min-width:14px;border-radius:var(--u-r-pill);background:var(--c)}
+.fpr-gate-w{display:grid;justify-items:center;gap:2px}
+.fpr-gate[data-forge]{font:var(--u-t-small)}
+.fpr-ribbon{--end:6px;--in:2px;display:flex;gap:3px;box-sizing:border-box;width:calc(var(--fpr-len,1)*100%);min-width:20px;height:12px}
+/* One bar in two halves, round only at its own ends, as the capsule is: a short half is never a status dot, and the
+   shortest bar is still longer than it is high. */
+.fpr-rib{flex:0 1 0;min-width:6px;border-radius:var(--in);background:var(--c)}
+.fpr-rib:first-child{border-start-start-radius:var(--end);border-end-start-radius:var(--end)}
+.fpr-rib:last-child{border-start-end-radius:var(--end);border-end-end-radius:var(--end)}
 .fpr-rib[data-hue=rest]{opacity:.2}
 .fpr-mini{--gap:4px;--in:4px;--end:14px;display:flex;align-items:center;gap:var(--gap)}
 .fpr-mini>i{width:38px;height:28px;background:color-mix(in srgb,var(--c) 30%,var(--at))}

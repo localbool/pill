@@ -20,13 +20,17 @@ export function prTone(s: PullRequestSnapshotV1): PrTone {
   return prClear(s) && checksOut(s.checks) ? "waiting" : "open";
 }
 
-/** What stands at the gate between head and base, in a word; "" where the state's own word already says it. */
+/**
+ * What stands at the gate between head and base, in a word; "" where the state's own word already says it. A held gate
+ * says what holds it: the forge's word where that is a fault, else the check that failed, never a Behind that only waits.
+ */
 export function gateWord(s: PullRequestSnapshotV1): string {
   const tone = prTone(s);
   if (tone === "ready") return "Ready";
-  if (tone !== "waiting" && tone !== "blocked") return "";
+  if (tone === "blocked") return mergeableFault(s) ? mergeableToken(s) : "Checks failed";
+  if (tone !== "waiting") return "";
   if (mergeableNotable(s)) return mergeableToken(s);
-  return tone === "blocked" ? "Checks failed" : checkRollup(s.checks).counts.running ? "Checks running" : "Checks queued";
+  return checkRollup(s.checks).counts.running ? "Checks running" : "Checks queued";
 }
 
 /**
@@ -36,6 +40,12 @@ export function gateWord(s: PullRequestSnapshotV1): string {
 export function mergeWords(before: PullRequestSnapshotV1, after: PullRequestSnapshotV1, forge: { before: string[]; after: string[] }): { before: string; after: string } {
   const [b, a] = [gateWord(before), gateWord(after)];
   return b === a ? { before: forge.before.join(", "), after: forge.after.join(", ") } : { before: b || forge.before.join(", "), after: a || forge.after.join(", ") };
+}
+
+/** The word both sides' gates say where Compare's Merge moved behind them: it says why the gate is as it is, the forge's words what moved. */
+export function mergeHeld(before: PullRequestSnapshotV1, after: PullRequestSnapshotV1): string {
+  const word = gateWord(before);
+  return word === gateWord(after) ? word : "";
 }
 
 /** The capsule's words, for a reader: the drawing said whole. */
@@ -301,6 +311,22 @@ export function peopleHues(names: readonly string[]): ReadonlyMap<string, number
     out.set(name, HUES[at]!);
   }
   return out;
+}
+
+/**
+ * The reviewers of Compare's two sides, in one order. Where either has more than the `most` drawn, whoever changed their
+ * verdict stands first, then whoever came or went, then the rest, so the faces drawn are of those who moved while there
+ * are any (more of them than faces are among the `+N`); else as the forge sent them.
+ */
+export function reviewSides(before: readonly PrReviewSnapshot[], after: readonly PrReviewSnapshot[], most: number): { before: readonly PrReviewSnapshot[]; after: readonly PrReviewSnapshot[] } {
+  if (Math.max(before.length, after.length) <= most) return { before, after };
+  const [was, is] = [before, after].map((l) => new Map(l.map((r) => [r.author, r.verdict])));
+  const names = [...new Set([...after, ...before].map((r) => r.author))];
+  /** 0 a verdict changed, 1 came or went, 2 as they were. */
+  const rank = (name: string) => (was!.get(name) === is!.get(name) ? 2 : was!.has(name) && is!.has(name) ? 0 : 1);
+  const seats = new Map(names.sort((a, b) => rank(a) - rank(b)).map((name, i) => [name, i]));
+  const seated = (l: readonly PrReviewSnapshot[]) => [...l].sort((a, b) => seats.get(a.author)! - seats.get(b.author)!);
+  return { before: seated(before), after: seated(after) };
 }
 
 /** Everyone on a pull request, its author first. */
