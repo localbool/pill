@@ -289,7 +289,7 @@ function dangerousEnv(name) {
 // still an override's to say its tool's own way (`DISABLE_TELEMETRY:
 // "true"`), and a profile's config folder may be one the node isolates
 // itself (Blender's `BAKU_RUNTIME_DIR`).
-const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME']);
+const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'PROGRAMDATA']);
 // What the node sets itself on every run (`HOST_SET_ENV`): the thread a run
 // belongs to, which a manifest must never forge.
 const HOST_SET_ENV = new Set(['PILL_THREAD_ID']);

@@ -5675,9 +5675,14 @@ pub const HOST_SET_ENV: &[&str] = &["PILL_THREAD_ID"];
 
 /// Beyond the manifest's lists, exact names [`env_reserved`] refuses: what
 /// the node keeps as the person's (`USER`, `EDITOR`, ...) or loads code from
-/// (`GEM_*`, `CLASSPATH`). `scripts/audit-integrations.mjs`
+/// (`GEM_*`, `CLASSPATH`), and where Windows and the run's own folders are
+/// there ([`WINDOWS_PASSTHROUGH_ENV`], [`WINDOWS_HOME_ENV`], `TEMP`).
+/// `scripts/audit-integrations.mjs`
 /// (`ENV_RESERVED_EXTRA`) and the schema's `safe_env_name` list them too.
-pub const NODE_RESERVED_ENV: &[&str] = &["GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME"];
+pub const NODE_RESERVED_ENV: &[&str] = &[
+    "GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA",
+];
 
 /// Prefixes [`env_reserved`] refuses, wider than the manifest's: every
 /// `GIT_CONFIG*` (the profile's own Git config is the node's to set) and

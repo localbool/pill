@@ -19130,6 +19130,10 @@ mod every_system_tests {
             env,
             [("USERPROFILE", home.clone()), ("APPDATA", home.join("AppData").join("Roaming")), ("LOCALAPPDATA", home.join("AppData").join("Local")), ("TEMP", tmp.clone()), ("TMP", tmp)]
         );
+        // Never a manifest's, a profile's or a secret's to move.
+        for name in env.iter().map(|(name, _)| *name).chain(WINDOWS_PASSTHROUGH_ENV.iter().copied()) {
+            assert!(env_reserved(name) && env_reserved(&name.to_ascii_lowercase()), "{name}");
+        }
         for (_, sub) in WINDOWS_HOME_ENV.iter().filter(|(_, sub)| !sub.is_empty()) {
             assert_eq!(profile_subdir_check(&format!("{}/{}", ISOLATED_HOME.1, sub.join("/"))), Ok(()));
         }
