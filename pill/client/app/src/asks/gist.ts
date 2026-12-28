@@ -1,12 +1,14 @@
 // What an ask's row says under its title, so it can be decided from the list (Inbox, a project's overview, Home): what
 // the answer it offers does, in the asker's own words. An approve says what it does, a choice what its recommended
-// option means, a draft who it goes to and what it says, a spend how much and to whom; an ask with none of those, its
-// question or the first sentence of its context. One line, plain words, never a repeat of the title. Pure.
+// option means, a draft who it goes to and what it says, a spend how much and to whom (one approved in Link, whose title
+// says that already, what it is for); an ask with none of those, its question or the first sentence of its context. One
+// line, plain words, never a repeat of the title. Pure.
 
 import type { Row } from "@pill/sync";
 import { isCardApprovalPart } from "./cardApprovalKind";
 import { contextOf } from "./lead";
 import { openAsked } from "./quick";
+import { isLinkSpendSpec, linkSpendFor } from "./spendApproval";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
@@ -59,6 +61,9 @@ function effectOf(part: Row, amount?: Amount): string {
     case "draft":
       return text(s.recipient) && text(s.text) ? labelled(t("inbox.gist.to", { who: text(s.recipient) }), text(s.text)) : text(s.recipient) ? t("inbox.gist.to", { who: text(s.recipient) }) : text(s.text);
     case "spend": {
+      // The hub titles a Link spend `Pay 86.00 USD to Lakeside Print` itself: the amount and payee again would say nothing.
+      const what = isLinkSpendSpec(s) ? linkSpendFor(s) : "";
+      if (what) return what;
       const sum = amount ? amount(s.amount, text(s.currency)) : "";
       return [sum, text(s.vendor) && t("inbox.gist.toVendor", { who: text(s.vendor) })].filter(Boolean).join(" ");
     }

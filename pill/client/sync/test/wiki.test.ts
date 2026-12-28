@@ -227,6 +227,18 @@ test("a wiki's picture from an older hub is never held: a put or a gone of one i
   assert.equal(applied.kinds.has("wiki_asset"), false);
 });
 
+test("a closed ask said gone again is told to whoever watches it, and nothing of it is held; any other row not held is let be", () => {
+  const copy = new Copy();
+  copy.beginCatchUp();
+  copy.caughtUp(4);
+  const gone = (kind: string, id: string, rev: number) => copy.applyRows({ t: "rows", from: rev - 1, to: rev, changes: [{ change: "gone", row: { kind, id }, rev }] } as never);
+  const ask = gone("ask", "ask_1", 5);
+  assert.deepEqual([...ask.changed.values()], [undefined]);
+  assert.equal(copy.get("ask", "ask_1"), undefined);
+  assert.equal(copy.dirty.size, 0, "nothing to save");
+  assert.equal(gone("item", "itm_1", 6).changed.size, 0);
+});
+
 test("a picture uploaded to a wiki is read on demand, and no row of it reaches the copy", async () => {
   const hub = await StandIn.start();
   try {

@@ -174,7 +174,12 @@ export class Copy {
 
   private gone(kind: string, key: string, out: Applied) {
     const rows = this.rows.get(kind);
-    if (!rows?.has(key)) return; // a row not held: ignored
+    if (!rows?.has(key)) {
+      // A row not held: ignored, but for an ask. A closed one that moved on (what became of a payment said no to) is told
+      // to whoever watches it, as gone still: its page reads the hub's record again. Nothing held or saved changes.
+      if (kind === "ask") out.changed.set(placeOf(kind, key), undefined);
+      return;
+    }
     rows.delete(key);
     if (kind === "thread" && this.slim.delete(key)) this.slimDirty = true;
     const place = placeOf(kind, key);

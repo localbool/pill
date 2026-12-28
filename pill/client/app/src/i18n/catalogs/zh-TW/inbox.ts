@@ -320,6 +320,7 @@ export const inbox: Translated<typeof en> = {
   "spend.changed": "金額或幣別已變更",
   "spend.heading": "在 Link 中核准這筆支出",
   "spend.heldHeading": "在 Link 中查看這筆支出",
+  "spend.doneHeading": "Link 中的支出",
   "spend.checked": "已檢查",
   "secret.move": "移到機密輸入欄",
   "secret.asWords": "以文字傳送",

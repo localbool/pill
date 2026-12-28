@@ -17,6 +17,18 @@ test("each kind says what its answer does", () => {
   assert.equal(gistOf(ask({ kind: "secret", what: "The staging key" })), "The staging key");
 });
 
+test("a spend approved in Link says what it is for: its title has the amount and the payee already", () => {
+  const sum = (n, c) => `${c} ${n}`;
+  const link = { kind: "spend", integration_id: "stripe-link", spend_request_id: "lsrq_4Tt6Example", amount: 8600, currency: "USD", vendor: "Lakeside Print", item: "Forty badges" };
+  const titled = { title: "Pay 86.00 USD to Lakeside Print" };
+  assert.equal(gistOf(ask(link, titled), sum), "Forty badges");
+  // No words were given: the hub names the request by its id, which nobody reads.
+  assert.equal(gistOf(ask({ ...link, item: "Stripe Link spend request lsrq_4Tt6Example" }, titled), sum), "USD 8600 to Lakeside Print");
+  assert.equal(gistOf(ask({ ...link, item: "" }, titled), sum), "USD 8600 to Lakeside Print");
+  // Any other spend's title is its asker's own: how much and to whom stays.
+  assert.equal(gistOf(ask({ kind: "spend", amount: 8600, currency: "USD", vendor: "Lakeside Print", item: "Forty badges" }, titled), sum), "USD 8600 to Lakeside Print");
+});
+
 test("with nothing of its own to say: the first sentence of its context, else its question; never its title again", () => {
   const plainAsk = { kind: "text", question: "Which day suits you?" };
   assert.equal(gistOf(ask(plainAsk, { brief: { context: "The venue holds **two** dates. Both are free." } })), "The venue holds two dates.");

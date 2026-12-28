@@ -319,6 +319,7 @@ export const inbox = english("inbox", {
   "spend.changed": "Amount or currency changed",
   "spend.heading": "Approve this spend in Link",
   "spend.heldHeading": "Check this spend in Link",
+  "spend.doneHeading": "Spend in Link",
   "spend.checked": "Checked",
   "secret.move": "Move it to the secret field",
   "secret.asWords": "Send as words",

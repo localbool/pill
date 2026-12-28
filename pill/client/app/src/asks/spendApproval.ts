@@ -109,6 +109,13 @@ export function readLinkSpend(spec: unknown): LinkSpend {
   };
 }
 
+/** What a Link spend is for, in the words given with its request. None where none were: the hub then names the request by
+ *  its id (`stripe_link.rs` `raise_ask`), which is Link's own and no words a person reads. */
+export function linkSpendFor(spec: unknown): string {
+  const { item, requestId } = readLinkSpend(spec);
+  return requestId && item.includes(requestId) ? "" : item;
+}
+
 /** The statuses that end a request: nothing more comes of it. */
 export const SETTLED = new Set(["approved", "denied", "expired", "cancelled", "canceled", "completed", "settled", "failed"]);
 
@@ -149,8 +156,11 @@ export const HELD_WORD = (): string => t("inbox.notConfirmed");
 export const SPEND_PART_HEADING = (): string => t("inbox.spend.heading");
 /** The same, once Link approved it and Pill could not take that as a yes. */
 export const HELD_PART_HEADING = (): string => t("inbox.spend.heldHeading");
-/** A Link spend's heading, answered or not: a no to a held one never turns it back into something to approve. */
-export const spendHeading = (part: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING() : SPEND_PART_HEADING());
+/** The same, answered: nothing is left to approve, whichever way it went. */
+export const DONE_PART_HEADING = (): string => t("inbox.spend.doneHeading");
+/** A Link spend's heading: approve it while it waits, check it while Link's yes is held (after a no too, till Link cancels
+ *  it), and only what it is once answered. */
+export const spendHeading = (part: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING() : o(part).answer ? DONE_PART_HEADING() : SPEND_PART_HEADING());
 
 /** What a check says it found, in passing. A step-up or a held yes is only "Checked": the hub's answer says the same status
  *  for both, and the card says which. So is an ending the ask did not take (`settled` false): it still waits. */

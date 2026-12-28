@@ -117,7 +117,8 @@ export function onAnswerTaken(ask: string, told: () => void): () => void {
 const moved = new Map<string, Set<() => void>>();
 
 /** A check asked here (a denied spend looked at again in Link) may have changed what the record says of `ask`, which the copy
- *  does not hold: a screen showing that record reads it again, what it shows staying meanwhile. */
+ *  does not hold: a screen showing that record reads it again, what it shows staying meanwhile. A hub that tells the line a
+ *  closed ask moved on says so itself (below, where the copy says it is gone again); this is for one that does not. */
 export function askMoved(ask: string): void {
   for (const told of [...(moved.get(ask) ?? [])]) told();
 }
@@ -404,12 +405,9 @@ export function useAskRow(id: Accessor<string>): AskRow {
           settle(k);
           return;
         }
-        if (!opening) {
-          const shown = untrack(fetched);
-          // Closed: what was read is how it ended. Open while the copy has it not: never final, so it is read again.
-          if (shown && str(shown.state) !== "open") return;
-          if (shown) return load(k, "fresh", true);
-        }
+        // Said gone again while its record shows (or is read): the ask moved on there, closed or not (what became of a
+        // payment said no to). A read of its own, as one on its way may predate that; what shows stays meanwhile.
+        if (!opening) return load(k, "fresh", !!untrack(fetched));
         readFirst();
       });
       return () => {

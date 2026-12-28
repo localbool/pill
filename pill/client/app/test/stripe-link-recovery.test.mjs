@@ -2,10 +2,13 @@
 // opens it in Link and checks it again, and never takes a second answer. A check that fails says so on the page; one that
 // finds it not cancelled leaves it as it is; one that finds it cancelled is read from the hub's record at once, and the
 // two buttons go. Beside it, the thread's card of a held one: its chips and quiet buttons are told apart from the card.
+// And the page left open while the hub hears what Link did: it says so by itself, with a notice in the Inbox until Link
+// cancels the payment.
 //
-// The hub's demo seat raises a Link ask and says no more of it, and no Link account is ever reached: the first check is
-// the hub's own (no machine keeps the account, so it is refused); what the later two say, and what the record then says of
-// the ask, is stood in on the sync worker's line.
+// No Link account is ever reached. In the first, the first check is the hub's own (no machine keeps the account, so it is
+// refused); what the later two say, and what the record then says of the ask, is stood in on the sync worker's line. In
+// the second nothing is stood in: the hub's demo seat says what became of the payment, and the record, the line and the
+// page do the rest.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -122,3 +125,62 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
     }
   });
 }
+
+test("a denied spend's open page says what Link did as the hub hears it, and the Inbox says one was not cancelled until it is", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  try {
+    const hub = app.hub;
+    const project = app.world.projects[0];
+    const seat = (name, args) => execFileSync(HUB, ["cmd", name, J(args), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    cmd(hub, "thread.create", { project, title: "Print the badges" });
+    const thread = rows(hub, "thread").find((t) => t.title === "Print the badges").id;
+    const request = "lsrq_9LiveExample";
+    const title = "Pay 86.00 USD to Lakeside Print";
+    const spec = { id: "spend", kind: "spend", vendor: "Lakeside Print", item: "Forty badges", amount: 8600, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: "pending_approval" };
+    seat("ask.raise", { thread, title, context: "This thread asked to pay with Stripe Link.", parts: [spec], blocking: false });
+    const ask = rows(hub, "ask").find((a) => a.title === title).id;
+    const became = (approval_status, next_action) => seat("hub.ask_spend_status", { ask, spend_request_id: request, approval_status, ...(next_action ? { next_action } : {}) });
+    const notices = () => rows(hub, "notice").filter((n) => n.key === `spend-not-cancelled:${ask}`);
+    assert.throws(() => became("canceled"), "the seat says nothing of one the member has not denied");
+
+    await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, globalThis.__sameLoad = true)`);
+    const page = `document.querySelector('.main.akv')`;
+    const spa = `${page}?.querySelector('.spa[data-request-id="${request}"]')`;
+    const heading = () => app.run(`${page}.querySelector('.akv-q').textContent.trim()`);
+    await app.until(`!!${spa}`, 30_000);
+    assert.equal(await heading(), "Approve this spend in Link");
+
+    // Denied on another device. Link has not said anything yet.
+    cmd(hub, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+    await app.until(`/Denied/.test(${spa}?.textContent ?? '') && !${spa}.querySelector('button')`, 30_000);
+    assert.equal(await heading(), "Spend in Link");
+    const color = (words) => app.run(`(() => { const chip = [...${spa}.querySelectorAll('.u-chip')].find((c) => c.textContent.trim() === ${J(words)}); const p = document.createElement('i'); p.style.color = 'var(--u-fault)'; chip.append(p); const said = [getComputedStyle(chip).color, getComputedStyle(p).color]; p.remove(); return said; })()`);
+    const [denied, fault] = await color("Denied");
+    assert.equal(denied, fault, "a fault's word is red");
+
+    // Link let it through: the page says so, nothing pressed and nothing loaded again.
+    assert.throws(() => became("approved"), "and never that it was paid for");
+    became("requires_action", { kind: "not_cancelled", display_message: "Check the payment in Link." });
+    await app.until(`/Not cancelled/.test(${spa}?.textContent ?? '')`, 15_000);
+    assert.equal(await heading(), "Check this spend in Link");
+    assert.deepEqual(await app.run(`[...${spa}.querySelectorAll('button')].map((b) => b.textContent.trim())`), ["Open in Link", "Check status"]);
+    assert.deepEqual(notices().map((n) => [n.for_member, n.past ?? false, n.thread]), [[true, false, thread]]);
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+    const row = `document.querySelector('.main.akn [data-notice-id="${notices()[0].id}"]')`;
+    await app.until(`!!${row}`, 30_000);
+    assert.match(await app.run(`${row}.textContent`), /Payment not cancelled in Link.*You denied “Pay 86\.00 USD to Lakeside Print”, but Link let it through\./s);
+
+    // Cancelled there now: both say it is over.
+    await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, true)`);
+    await app.until(`!!${spa}?.querySelector('button')`, 30_000);
+    became("canceled");
+    await app.until(`!!${spa} && !${spa}.querySelector('button') && /Cancelled/.test(${spa}.querySelector('.spa-done')?.textContent ?? '')`, 15_000);
+    assert.equal(await heading(), "Spend in Link");
+    assert.equal(await app.run("globalThis.__sameLoad"), true, "the page never loaded again");
+    assert.deepEqual(notices().map((n) => n.past), [true]);
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+    await app.until(`!!document.querySelector('.main.akn') && !${row}`, 15_000);
+  } finally {
+    await app.close();
+  }
+});

@@ -1438,6 +1438,10 @@ pub struct AskSpendStatus {
 pub const SPEND_PROVIDER_FIELDS: &[&str] =
     &["approval_url", "spend_request_id", "integration_id", "profile", "profile_id", "payment_method", "expires_at", "approval_status", "next_action"];
 
+/// The step a spend part keeps ([`SpendNextAction::kind`]) when the member
+/// said no here and the provider let the payment through all the same.
+pub const SPEND_NOT_CANCELLED: &str = "not_cancelled";
+
 /// What an answer through a payment provider says it came through.
 pub const SPEND_PROVIDER_THROUGH: &str = "payment_provider";
 

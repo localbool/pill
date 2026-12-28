@@ -15,7 +15,8 @@
   gap: 4px;
   min-width: 0;
 }
-.slink-fault {
+/* A chip, always: named with `.u-chip`, whose own colour would else win as the later sheet. */
+.u-chip.slink-fault {
   color: var(--u-fault);
 }
 .slink-default {
@@ -303,9 +304,6 @@
 }
 .spa-step-h > .ic {
   color: var(--u-text-2);
-}
-.spa-step-h > .slink-fault {
-  color: var(--u-fault);
 }
 .spa-step-m {
   margin: 0;

@@ -262,6 +262,10 @@ test("a yes the hub holds is told apart, by the hub's own word for it", () => {
   const part = { id: "p1", required: true, spec: spec("requires_action", kinds[0]) };
   assert.deepEqual([S.spendHeading({ spec: SPEND }), S.spendHeading(part), S.spendHeading({ ...part, answer: { value: { kind: "no" } } })], ["Approve this spend in Link", "Check this spend in Link", "Check this spend in Link"]);
   assert.equal(S.spendHeading({ spec: spec("requires_action", "ssn_verification") }), "Approve this spend in Link");
+  // Answered, whichever way it went, there is nothing left to approve.
+  for (const [kind, status] of [["no", "canceled"], ["no", "pending_approval"], ["no", "expired"], ["yes", "approved"]]) {
+    assert.equal(S.spendHeading({ spec: { ...SPEND, approval_status: status }, answer: { value: { kind } } }), "Spend in Link", `${kind}, ${status}`);
+  }
   assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW() });
   assert.equal(R.LINK_HELD_ROW(), "Check in Link");
   const view = code("asks/SpendApprovalPart.tsx");

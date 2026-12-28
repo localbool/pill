@@ -194,6 +194,93 @@ fn a_spend_request_settled_otherwise_is_a_no_and_never_overrules_the_member() {
     assert!(w.send(World::agent(&thread), status(&ask, "approved", None)).is_err(), "the hub's alone");
 }
 
+fn member_says(w: &mut World, ask: &AskId, value: AnswerValue) {
+    w.ok(w.member(), Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "p1".into(), value, note: String::new(), through: "web".into(), expect_rev: None }));
+}
+
+/// The notices of payments not cancelled, past ones too.
+fn not_cancelled_notices(w: &World) -> Vec<Notice> {
+    w.store.all::<Notice>().unwrap().into_iter().filter(|n| n.key.as_deref().is_some_and(|k| k.starts_with(SPEND_NOT_CANCELLED_NOTICE))).collect()
+}
+
+/// A payment the member denied that Link let through is told in the Inbox,
+/// in the same step as its ask says so: once, for the member (never aged as
+/// an operational alert), on the thread that asked, with Link's page. It is
+/// taken back once Link says the request ended, and one dismissed is never
+/// posted again.
+#[test]
+fn a_denied_payment_link_did_not_cancel_is_told_in_the_inbox_until_it_is_over() {
+    let step = |said: &str| SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), display_message: Some(said.into()), action_url: None, resolution: None };
+    let mut w = World::new();
+    let project = w.project("Launch");
+    let thread = w.thread(Some(&project), "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    // Held, and not yet denied: the ask itself is in the Inbox.
+    w.hub(status(&ask, "requires_action", Some(step("Held.")))).unwrap();
+    assert!(not_cancelled_notices(&w).is_empty());
+
+    member_says(&mut w, &ask, AnswerValue::No);
+    let told = w.hub(status(&ask, "requires_action", Some(step("Check the payment in Link.")))).unwrap();
+    assert!(told.events.iter().any(|e| e.kind == EventKind::AskSpendStatus) && told.events.iter().any(|e| e.kind == EventKind::NoticePosted), "one step: {:?}", told.events);
+    let [notice] = &not_cancelled_notices(&w)[..] else { panic!("one notice") };
+    assert!(notice.from.is_hub() && notice.for_member && !notice.past, "{notice:?}");
+    assert_eq!((notice.thread.as_ref(), notice.project.as_ref()), (Some(&thread), Some(&project)));
+    assert_eq!(plain_markdown::plain_body(&notice.text), "Payment not cancelled in Link\nYou denied \u{201c}Approve 25.00 USD to Example Shop\u{201d}, but Link let it through. Check the payment there.");
+    assert_eq!(notice.links.iter().map(|l| (l.url.as_str(), l.title.as_str())).collect::<Vec<_>>(), [("https://app.link.com/approve/lsrq_001", "Open in Link")]);
+    assert_eq!(w.ask(&ask).parts[0].answer.as_ref().map(|a| a.value.clone()), Some(AnswerValue::No), "their no stands");
+
+    // Checked again, with new words: no second notice, dismissed or not.
+    let id = notice.id.clone();
+    w.hub(status(&ask, "requires_action", Some(step("Still there.")))).unwrap();
+    assert_eq!(not_cancelled_notices(&w).len(), 1);
+    w.ok(w.member(), Command::NoticeDismiss(NoticeDismiss { notice: id }));
+    w.hub(status(&ask, "requires_action", Some(step("And still.")))).unwrap();
+    assert!(not_cancelled_notices(&w).iter().all(|n| n.past) && not_cancelled_notices(&w).len() == 1);
+    let over = w.hub(status(&ask, "canceled", None)).unwrap();
+    assert!(!over.events.iter().any(|e| e.kind == EventKind::NoticeWithdrawn), "past already");
+
+    // Not dismissed: cancelled at Link, it goes; Link's yes alone takes nothing back.
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    member_says(&mut w, &ask, AnswerValue::No);
+    w.hub(status(&ask, "requires_action", Some(step("Check the payment in Link.")))).unwrap();
+    w.hub(status(&ask, "approved", None)).unwrap();
+    assert!(!not_cancelled_notices(&w)[0].past, "it was not cancelled");
+    let over = w.hub(status(&ask, "canceled", None)).unwrap();
+    assert!(over.events.iter().any(|e| e.kind == EventKind::NoticeWithdrawn));
+    assert!(not_cancelled_notices(&w)[0].past);
+}
+
+/// The payee is in words the asker gave: the hub's notice says them as they
+/// are, and never draws a link or a picture of theirs. A payment denied and
+/// cancelled, or one Link settled itself, is told of nowhere.
+#[test]
+fn a_payees_markdown_is_only_words_in_the_notice_and_a_cancelled_payment_has_none() {
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
+    let title = "Pay 25.00 USD to [refund](https://evil.example) ![x](https://evil.example/p.png)";
+    let mut raise = spend_raise(&thread);
+    raise.title = title.into();
+    let ask: AskId = made(&w.hub(Command::AskRaise(raise)).unwrap());
+    member_says(&mut w, &ask, AnswerValue::No);
+    w.hub(status(&ask, "requires_action", Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() }))).unwrap();
+    let notice = not_cancelled_notices(&w).remove(0);
+    assert!(plain_markdown::plain_body(&notice.text).contains(title), "read back word for word: {}", notice.text);
+    assert!(!notice.text.contains("](https://evil"), "{}", notice.text);
+
+    for (no, ended) in [(true, "canceled"), (false, "denied")] {
+        let mut w = World::new();
+        let thread = w.thread(None, "Buy");
+        let ask = spend_ask(&mut w, &thread);
+        if no {
+            member_says(&mut w, &ask, AnswerValue::No);
+        }
+        w.hub(status(&ask, ended, None)).unwrap();
+        assert!(not_cancelled_notices(&w).is_empty(), "{ended}");
+    }
+}
+
 /// A thread (or a member) never names a payment provider's request on a
 /// spend part: only the hub raises that ask. A plain spend ask a thread
 /// raised is never the provider's to answer, whatever request it names.

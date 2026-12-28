@@ -6331,6 +6331,44 @@ async fn a_held_link_yes_waits_and_a_no_to_it_says_what_link_did() {
     }
 }
 
+/// A denied ask leaves the Inbox: a payment Link let through all the same is
+/// told there in a notice, once however often it is checked, with Link's
+/// page. It goes once Link says the request is cancelled. A no Link took at
+/// once is told of nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_payment_that_was_not_cancelled_is_a_notice_until_it_is() {
+    let mut w = link_world("integrations-proxy-link-notice").await;
+    let notices = |w: &mut World| -> Vec<Value> {
+        let rows = w.client.get("rows", json!({ "kind": "notice" }));
+        rows.as_array().unwrap().iter().map(|r| r["row"].clone()).filter(|n| n["key"].as_str().is_some_and(|key| key.starts_with("spend-not-cancelled:"))).collect()
+    };
+    let approved = |id: &str| json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+
+    let ran = link_call(&mut w, "retrieve", "lsrq_480", link_pending("lsrq_480", &json!(2_500), "usd")).await;
+    let (taken, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    link_deny(&mut w, &taken, "lsrq_480", &[json!({ "id": "lsrq_480", "status": "canceled" })]).await;
+    link_denied(&mut w, &taken, &action, None, "cancelled");
+    assert!(notices(&mut w).is_empty(), "cancelled as they said");
+
+    let ran = link_call(&mut w, "retrieve", "lsrq_481", link_pending("lsrq_481", &json!(2_500), "usd")).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    link_deny(&mut w, &ask, "lsrq_481", &[Value::Null, approved("lsrq_481")]).await;
+    link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    let told = notices(&mut w);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0]["key"].as_str(), told[0]["for_member"].as_bool(), told[0]["past"].as_bool()), (Some(format!("spend-not-cancelled:{}", ask.as_str().unwrap()).as_str()), Some(true), Some(false)), "{told:?}");
+    assert!(told[0]["text"].as_str().is_some_and(|text| text.starts_with("Payment not cancelled in Link\n")), "{told:?}");
+    assert_eq!(told[0]["links"][0]["url"], "https://app.link.com/approve/lsrq_481", "{told:?}");
+
+    assert_eq!(link_checked(&mut w, &ask, &[Value::Null, approved("lsrq_481")]).await, ("requires_action".to_owned(), false));
+    assert_eq!(notices(&mut w).len(), 1, "said once");
+    assert_eq!(link_checked(&mut w, &ask, &[json!({ "id": "lsrq_481", "status": "canceled" })]).await, ("canceled".to_owned(), true));
+    link_denied(&mut w, &ask, &action, None, "cancelled");
+    assert!(notices(&mut w).iter().all(|n| n["past"] == true), "over: taken back");
+}
+
 /// Link let a request through and has not settled it (`submitted`,
 /// `settled`): for other terms than the ask's, or for terms that cannot be
 /// read, it is held as an approval is, whoever finds it. The ask keeps its

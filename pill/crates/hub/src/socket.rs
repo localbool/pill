@@ -1524,7 +1524,9 @@ impl Socket {
     /// and an outward draft the member said yes to marked sent
     /// (`hub.answer_used` on that part alone, unused, saying no draft or
     /// spend), so a demo can picture a sent draft without a mail server
-    /// (NI-W5).
+    /// (NI-W5); and what became at the provider of a payment the member said
+    /// no to (`hub.ask_spend_status`, never one that paid), so a demo or a
+    /// test can stage one that was not cancelled, and then was.
     /// Nothing else: every other command is refused, and the way in is never
     /// taken as the hub (it refuses the hub's own doing).
     async fn hub_seat_command(&self, request: &Value) -> Result<Applied, Rejected> {
@@ -1542,6 +1544,16 @@ impl Socket {
                 let approved_draft = ask.as_ref().is_some_and(|ask| approved_unsent_draft(ask, &used.part));
                 if !approved_draft || used.draft.is_some() || used.spend.is_some() || used.unapplied.is_some() || used.last_message.is_some() {
                     return Err(Rejected::not_allowed("the hub's seat marks sent only an outward draft the member said yes to, not yet used"));
+                }
+            }
+            Command::HubAskSpendStatus(said) => {
+                let id = said.ask.clone();
+                let ask = self.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.ok().flatten();
+                let denied = ask.as_ref().filter(|ask| ask.provider_spend()).is_some_and(|ask| {
+                    ask.parts.iter().filter(|part| matches!(part.spec, pill_proto::PartSpec::Spend { .. })).all(|part| part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::No) && given.by.is_some()))
+                });
+                if !denied || pill_proto::spend_settles(&said.approval_status) == Some(true) {
+                    return Err(Rejected::not_allowed("the hub's seat says only what became of a payment the member said no to, never that it was approved"));
                 }
             }
             Command::AskRaise(raise) => {

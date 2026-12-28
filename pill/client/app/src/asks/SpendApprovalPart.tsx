@@ -108,7 +108,7 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     if (!a.ok) return void setWhy(plainWords(a.reason, t("asks.link.notChecked")) || t("asks.link.notChecked"));
     const st = str(a.output.approval_status).toLowerCase();
     if (st) setChecked(st);
-    // Answered, the ask is read from the hub's record, which nothing else says has moved.
+    // Answered, the ask is read from the hub's record, which an older hub never says has moved.
     if (answer()) askMoved(askId());
     toast(answer() ? t("asks.link.checked") : checkedWord(st, a.output.settled !== false));
   };

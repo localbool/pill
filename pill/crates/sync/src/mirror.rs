@@ -803,15 +803,19 @@ impl Mirror {
     }
 
     /// Takes a row out. What comes back is for the clients connected now;
-    /// nothing when the copy never held the row, since none of them can.
+    /// nothing when the copy never held the row, since none of them can,
+    /// but for an ask: a closed one is still read on its own page.
     fn remove(&mut self, key: &RowRef, rev: Revision) -> Option<Arc<str>> {
         let n = collection_of(key.kind)?;
         let Some(old) = self.collections[n].rows.remove(key) else {
             // A row this copy never held came and went between two looks
             // at the record. A client that catches up from the record may
             // have been given it, so it is kept for those.
-            self.bury(n, key, rev);
-            return None;
+            let gone = self.bury(n, key, rev);
+            // A closed ask that moved on is out of the copy still, and a
+            // screen may show the record of it: told, it reads that again.
+            // No other screen holds the row, and each passes over it.
+            return (key.kind == RowKind::Ask).then_some(gone);
         };
         self.collections[n].by_rev.remove(&(old.rev, key.clone()));
         if let Some(fact) = &old.fact {
@@ -2582,6 +2586,24 @@ mod tests {
         assert_eq!(rows.reset, vec![SyncCollection::Threads]);
         assert_eq!(rows.changes, vec![Change::Put { row: seen(&a, &thread(1), 5) }]);
         assert!(rows.to.is_none());
+    }
+
+    /// A closed ask is out of the copy, and may be open on a screen of its
+    /// own all the same: that it moved on is told each time, as gone, and to
+    /// a screen that catches up. No other kind's is (above).
+    #[test]
+    fn a_closed_ask_that_moves_on_is_told_as_gone_each_time() {
+        let a = member(1);
+        let mut mirror = Mirror::new(Packing::default(), 100);
+        mirror.load(vec![ask(2, Some(&a), 3)], Revision(4));
+        let row = ask(2, Some(&a), 3).row_ref();
+        for rev in [5, 6] {
+            let gone = Change::Gone { row: row.clone(), rev: Revision(rev) };
+            let batch = mirror.apply(vec![gone.clone()], Revision(rev));
+            assert_eq!(rows_of(&batch.frame(&anyone(), false)).changes, vec![gone], "at {rev}");
+        }
+        let behind = mirror.delta(collection_of(RowKind::Ask).unwrap(), &anyone(), Revision(5), false);
+        assert_eq!(behind.len(), 1, "{behind:?}");
     }
 
     #[test]

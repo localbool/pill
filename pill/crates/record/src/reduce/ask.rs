@@ -4455,7 +4455,9 @@ fn connect_once(ctx: &Ctx, parts: &[NewPart]) -> R<()> {
 /// denied, expired, cancelled: no), through [`SPEND_PROVIDER_THROUGH`],
 /// once: an ask it answers whole is answered (`AskAnswered`) and its asker
 /// told and woken, as on a member's answer. An answered or withdrawn part
-/// is never answered again.
+/// is never answered again. A payment the member denied that the provider
+/// let through is told in the Inbox in the same step
+/// ([`denied_spend_notice`]).
 pub(crate) fn spend_status(ctx: &mut Ctx, a: &AskSpendStatus) -> R<Output> {
     if !SpendLink::id_ok(&a.spend_request_id) || !SpendLink::id_ok(&a.approval_status) {
         return invalid("`spend_request_id` and `approval_status` are ids: letters, digits, `_` and `-`");
@@ -4572,6 +4574,7 @@ pub(crate) fn spend_status(ctx: &mut Ctx, a: &AskSpendStatus) -> R<Output> {
         ask_ref.clone(),
         json!({ "part": part_id, "spend_request_id": a.spend_request_id, "approval_status": status, "settled": answering.is_some() }),
     );
+    denied_spend_notice(ctx, &ask, index)?;
     if answering.is_none() {
         return Ok(Output::Done);
     }
@@ -5521,6 +5524,42 @@ fn put_notice(
         json!({ "key": notice.key }),
     );
     Ok(notice)
+}
+
+/// The Inbox's word of a payment the member denied that its provider let
+/// through and did not cancel ([`SPEND_NOT_CANCELLED`]): the answered ask
+/// has left the Inbox, so nothing else would tell them. One notice an ask,
+/// posted as its part comes to say so and never again once dismissed; taken
+/// back as stale once the provider says the request ended with no payment
+/// (or it was approved after all, their no taken back).
+fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
+    let part = &ask.parts[index];
+    let PartSpec::Spend { approval_status, next_action, approval_url, .. } = &part.spec else { return Ok(()) };
+    let key = format!("{SPEND_NOT_CANCELLED_NOTICE}{}", ask.id);
+    let denied = part.answer.as_ref().is_some_and(|a| a.value == AnswerValue::No && a.through != SPEND_PROVIDER_THROUGH);
+    if approval_status.as_deref().and_then(spend_settles).is_some_and(|paid| !(paid && denied)) {
+        for mut stale in ctx.list::<Notice>("key = ?", &[Sql::Text(key)])? {
+            if !stale.past && stale.from.is_hub() {
+                stale.past = true;
+                ctx.put(&mut stale)?;
+                ctx.emit(EventKind::NoticeWithdrawn, ctx::row_ref(&stale), json!({ "note": "the payment ended at its provider" }));
+            }
+        }
+        return Ok(());
+    }
+    let through = next_action.as_ref().is_some_and(|next| next.kind == SPEND_NOT_CANCELLED);
+    if !denied || !through || ctx.count(RowKind::Notice, "key = ?", &[Sql::Text(key.clone())])? > 0 {
+        return Ok(());
+    }
+    // The ask's title names the payee, in words the asker gave: said as they
+    // are, never read as markdown in the hub's own notice.
+    let title = pill_proto::plain_markdown::escaped(ask.title.trim());
+    let text = format!("Payment not cancelled in Link\n\nYou denied \u{201c}{title}\u{201d}, but Link let it through. Check the payment there.");
+    // Its page, where the notice can carry it: never a reason to lose the word.
+    let page = approval_url.iter().map(|url| ReviewLink { url: url.clone(), title: "Open in Link".to_owned(), note: String::new() }).collect::<Vec<_>>();
+    let links = notice_links(&page).unwrap_or_default();
+    put_notice(ctx, Actor::Hub, None, &text, Some(key), ask.project.clone(), ask.thread.clone(), links, 0)?;
+    Ok(())
 }
 
 /// The key a `notice.post` caller's notice is kept under. The hub's are

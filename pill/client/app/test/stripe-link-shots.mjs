@@ -12,7 +12,8 @@
 //   5. Inbox and the thread: a spend waiting for approval in Link, one that needs a browser step-up and one an
 //      identity (SSN) step-up (`requires_action`), one Link approved in a currency that could not be read, held, and one
 //      denied here that Link let through all the same, and one Link approved for another amount. The pending, held, changed
-//      and denied ones carry the hub's own title and Why.
+//      and denied ones carry the hub's own title and Why. Then answered ones (denied, cancelled, expired), and the notice
+//      of the denied one Link did not cancel, in the Inbox and open.
 //
 //   CHROME=… node test/stripe-link-shots.mjs <folder>      (SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper)
 //   SHOTS_ONLY=1-detail-wallet-desktop-dark,…  takes those alone; SHOTS_WEBP=85 writes WebP at that quality, small
@@ -21,8 +22,9 @@
 //
 // Needs what every real-hub picture needs (demo/run.mjs): `pill/target/release/pill-hub` and the stand-in node
 // (`npm -C ../sync run stand-in`), and the built app (`npm run build`). What the record holds is seeded through the
-// hub's own commands (the connection, two profiles, a project's access, and six spend asks raised as the
-// hub raises them from an agent's request: its seat, `--as-hub`, under PILL_HUB_DEMO_SEATS=1);
+// hub's own commands (the connection, two profiles, a project's access, and nine spend asks raised as the
+// hub raises them from an agent's request, and what became of those denied here: its seat, `--as-hub`, under
+// PILL_HUB_DEMO_SEATS=1);
 // the wallet, which a real hub reads from `link-cli` on the account's machine, is given to the page in the hub's
 // `integration.wallet_list` answer by a stand-in on the sync worker's line (no Link account is ever reached), as
 // integrations-wave-b-shots.mjs gives the member's own plugin.
@@ -128,7 +130,8 @@ const WALLET_STUB = (wallet) => `(() => {
           const args = reqs.get(d.req);
           reqs.delete(d.req);
           delete d.failed;
-          d.value = args && args.profile_id ? { profiles: wallet.profiles.filter((p) => p.profile_id === args.profile_id) } : wallet;
+          const now = globalThis.__walletFault ? { profiles: wallet.profiles.map((p) => (p.slug === "business" ? { ...p, status: "expired", auth_state: "expired" } : p)) } : wallet;
+          d.value = args && args.profile_id ? { profiles: now.profiles.filter((p) => p.profile_id === args.profile_id) } : now;
         } catch {}
       });
     }
@@ -140,6 +143,14 @@ const WALLET_STUB = (wallet) => `(() => {
     }
   };
 })();`;
+
+/** The spends answered with a no: payee, what for, minor units, request, its picture's name, and how Link says it ended (none:
+ *  nothing more than the no). */
+const ENDED = [
+  ["Meadow Florist", "Table flowers", 9500, "lsrq_7Ww9Example", "5-inbox-spend-answered-denied", ""],
+  ["City Couriers", "Same-day delivery", 3200, "lsrq_8Xx1Example", "5-inbox-spend-answered-cancelled", "canceled"],
+  ["Northside Audio", "Two microphones", 18000, "lsrq_9Yy2Example", "5-inbox-spend-answered-expired", "expired"],
+];
 
 /** The held ask's title: seeded, opened and looked for in the list by it. */
 const HELD_TITLE = "Pay 86.00 USD to Lakeside Print";
@@ -157,7 +168,7 @@ const [WHY, HELD, NOT_CANCELLED, CHANGED] = (() => {
   ];
 })();
 
-/** Seeds the record as a member makes it, and six spend asks as the hub raises them from an agent's call. */
+/** Seeds the record as a member makes it, and nine spend asks as the hub raises them from an agent's call. */
 function seed(app) {
   const hub = app.hub;
   const nodes = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
@@ -232,8 +243,17 @@ function seed(app) {
       thread,
       title: "Pay 140.00 USD to Corner Catering",
       context: WHY,
-      parts: [{ ...base, id: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, approval_url: "https://app.link.com/spend-requests/lsrq_5Uu7Example", spend_request_id: "lsrq_5Uu7Example", approval_status: "requires_action", next_action: NOT_CANCELLED }],
+      parts: [{ ...base, id: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, approval_url: "https://app.link.com/spend-requests/lsrq_5Uu7Example", spend_request_id: "lsrq_5Uu7Example", approval_status: "pending_approval" }],
     }, thread, true);
+    // Answered, whichever way it went.
+    for (const [vendor, item, amount, request] of ENDED) {
+      tryCmd(hub, `ask ${vendor}`, "ask.raise", {
+        thread,
+        title: `Pay ${(amount / 100).toFixed(2)} USD to ${vendor}`,
+        context: WHY,
+        parts: [{ ...base, id: "spend", vendor, item, amount, approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: "pending_approval" }],
+      }, thread, true);
+    }
     tryCmd(hub, "ask changed", "ask.raise", {
       thread,
       title: "Pay 210.00 USD to Quayside Signs",
@@ -248,9 +268,18 @@ function seed(app) {
       if (a.title === "Pay Harbor Hotels $612.40") asks.stepUp = a.id;
       if (a.title === "Pay Northwind Rentals $1,250.00") asks.identity = a.id;
     }
-    // Denied here, and Link did not cancel it. The hub writes those words after the no; its demo seat raises an ask and says
-    // no more of it, so this one is raised with them, and the no leaves them as they are.
-    if (asks.denied) tryCmd(hub, "deny", "ask.answer", { ask: asks.denied, part: "spend", value: { kind: "no" }, through: "the app" });
+    // Denied here, and then what became of each at Link, as the hub writes it after the no.
+    const deny = (ask, request, approval_status, next_action) => {
+      tryCmd(hub, `deny ${request}`, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+      if (approval_status) tryCmd(hub, `${request} ${approval_status}`, "hub.ask_spend_status", { ask, spend_request_id: request, approval_status, ...(next_action ? { next_action } : {}) }, null, true);
+    };
+    if (asks.denied) deny(asks.denied, "lsrq_5Uu7Example", "requires_action", NOT_CANCELLED);
+    asks.ended = ENDED.map(([vendor, , , request, name, status]) => {
+      const id = rows(hub, "ask").find((a) => a.title.endsWith(` to ${vendor}`))?.id;
+      if (id) deny(id, request, status);
+      return [name, id];
+    });
+    asks.notice = rows(hub, "notice").find((n) => n.key === `spend-not-cancelled:${asks.denied}`)?.id;
   }
   return { studio, project, personal, business, thread, threadProject: project ?? null, asks };
 }
@@ -321,6 +350,13 @@ async function walk(app, tag, w) {
   await app.run(`(() => { const r = ${bank}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
   await shot(app, "1-detail-wallet-bank-default", bankShown, tag);
   if (await app.run(`!!document.querySelector('section[data-sec-name="Card routing"], .slink-rt, .slink-pm-routes')`)) missed.push(`1-detail-${tag}: card routing is still drawn`);
+  // Business signed out: its chip is a fault's.
+  await app.run(`(globalThis.__walletFault = true)`);
+  if (await press(app, W, "Refresh wallet")) await shot(app, "1-detail-wallet-fault", `!!document.querySelector('${W} .slink-fault')`, tag);
+  else missed.push(`1-detail-wallet-fault-${tag}: no Refresh wallet`);
+  await app.run(`(globalThis.__walletFault = false, true)`);
+  await press(app, W, "Refresh wallet");
+  await app.until(`!document.querySelector('${W} .slink-fault') && ${wallet}`, 10_000).catch(() => {});
   // Rename open on the first card.
   await into(app, W);
   if (await press(app, W, "Rename Visa •••• 4242")) await shot(app, "1-detail-rename", `!!document.querySelector('.slink-nick-in')`, tag);
@@ -352,7 +388,7 @@ async function walk(app, tag, w) {
   } else missed.push(`4-setup-scope-${tag}: no Add another Link account`);
 
   // 5. Inbox: the spend asks on their own pages, then the thread's cards.
-  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity], ["5-inbox-spend-held", w.asks.held], ["5-inbox-spend-denied", w.asks.denied], ["5-inbox-spend-changed", w.asks.changed]]) {
+  for (const [name, id] of [["5-inbox-spend-pending", w.asks.pending], ["5-inbox-spend-step-up", w.asks.stepUp], ["5-inbox-spend-identity", w.asks.identity], ["5-inbox-spend-held", w.asks.held], ["5-inbox-spend-denied", w.asks.denied], ["5-inbox-spend-changed", w.asks.changed], ...(w.asks.ended ?? [])]) {
     if (!id) {
       missed.push(`${name}-${tag}: the ask was not raised`);
       continue;
@@ -368,6 +404,17 @@ async function walk(app, tag, w) {
   await app.run(`(() => { const b = [...(${list}?.querySelectorAll('button[aria-expanded="false"]') ?? [])].find((b) => b.textContent.trim().startsWith('Non-blocking')); b?.click(); return !!b; })()`);
   const onScreen = (words) => `[...(${list}?.querySelectorAll('*') ?? [])].some((e) => { if (e.children.length || e.textContent.trim() !== ${J(words)}) return false; const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })`;
   await shot(app, "5-inbox-list", [HELD_TITLE, ...(tag.startsWith("desktop") ? [] : ["Check in Link"])].map(onScreen).join(" && "), tag);
+  // The notice of the denied one, in the list (a phone's Notices tab) and open.
+  if (w.asks.notice) {
+    const row = `document.querySelector('.main.akn [data-notice-id="${w.asks.notice}"]')`;
+    if (tag.startsWith("phone")) await app.run(`(() => { const t = [...document.querySelectorAll('.main.akn [role="tab"]')].find((b) => b.textContent.includes('Notices')); t?.click(); return !!t; })()`);
+    await app.until(`!!${row}`, 15_000).catch(() => {});
+    await app.run(`(() => { const r = ${row}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
+    await shot(app, "6-inbox-notice", `(() => { const r = ${row}?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, tag);
+    await app.run(`(${row}?.querySelector('button')?.click(), true)`);
+    await shot(app, "6-notice-open", `[...document.querySelectorAll('.rbk-link')].some((a) => a.getClientRects().length && a.textContent.includes('Open in Link'))`, tag);
+    await closeSheets(app);
+  } else missed.push(`6-inbox-notice-${tag}: no notice was posted`);
   if (w.thread) {
     await go(app, { kind: "thread", id: w.thread }, w.threadProject);
     // Each picture waits for its card to be there and still, in the middle of the view.
