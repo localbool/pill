@@ -744,7 +744,9 @@ const THREAD_REGISTER_FIELDS: &[&str] = &["thread", "title", "short_desc", "focu
 /// `short_desc`, or a `focus` that is a path), or any other (`desc`,
 /// `paths`). Refused, naming each, never read as an update that keeps the
 /// registered words and drops what was sent. One that says its
-/// `short_desc` is read as it always was, whatever is beside it.
+/// `short_desc` is read as it always was, whatever is beside it. The hub's
+/// own `idempotency_key`, still there as this reads (`tools::take_idempotency_key`
+/// strips it later), is never one of them.
 fn words_not_read(fields: &Map<String, Value>) -> Result<(), String> {
     let said = |key: &str| fields.get(key).is_some_and(|value| !value.is_null());
     let blank = fields.get("short_desc").and_then(Value::as_str).is_some_and(|text| text.trim().is_empty());
@@ -755,7 +757,7 @@ fn words_not_read(fields: &Map<String, Value>) -> Result<(), String> {
     let others = SYNONYMS.iter().filter(|(tool, field, _)| *tool == "thread_register" && *field == "short_desc").map(|(_, _, alias)| *alias);
     let mut unread: Vec<&str> = others.filter(|alias| said(alias)).collect();
     for key in fields.keys().map(String::as_str) {
-        if said(key) && !THREAD_REGISTER_FIELDS.contains(&key) && !unread.contains(&key) {
+        if said(key) && key != crate::tools::IDEMPOTENCY_KEY && !THREAD_REGISTER_FIELDS.contains(&key) && !unread.contains(&key) {
             unread.push(key);
         }
     }
@@ -1484,6 +1486,24 @@ mod tests {
         normalized("thread_register", &mut args).unwrap();
         let Ok(Command::ThreadRegister(register)) = command("thread.register", args) else { panic!("an update") };
         assert_eq!((register.title.as_str(), register.short_desc.as_str()), ("", ""));
+    }
+
+    /// Hill-Climb 5B: an update of a registration's paths alone may carry the
+    /// hub's `idempotency_key`, not yet stripped: it is no word left unread,
+    /// and is never named beside one that is.
+    #[test]
+    fn a_registration_may_carry_an_idempotency_key() {
+        for sent in [
+            json!({ "focus_paths": ["pill/crates/hub/src/tool_args.rs"], "idempotency_key": "k-1" }),
+            json!({ "short_desc": "", "focus_paths": [], "idempotency_key": "k-1" }),
+        ] {
+            let mut args = sent.clone();
+            normalized("thread_register", &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!(args, sent, "left as sent, its key for the hub to take");
+        }
+        let mut args = json!({ "paths": ["src/a.rs"], "idempotency_key": "k-1" });
+        let why = normalized("thread_register", &mut args).expect_err("`paths` is not read");
+        assert!(why.contains("`paths` is not read") && !why.contains(crate::tools::IDEMPOTENCY_KEY), "{why}");
     }
 
     /// [`THREAD_REGISTER_FIELDS`] is every field `ThreadRegister` reads: a

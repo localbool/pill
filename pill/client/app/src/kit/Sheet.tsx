@@ -256,7 +256,7 @@ export function Sheet(props: SheetProps): JSX.Element {
             </Show>
             <DialogTitle id={tid}>{props.title}</DialogTitle>
             <Show when={props.canClose?.() ?? true}>
-              <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close">
+              <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close" data-tip-keys="Esc">
                 <Ic i="i-x" class="u-ic" />
               </DialogClose>
             </Show>

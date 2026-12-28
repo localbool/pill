@@ -112,7 +112,7 @@ html[data-u-at="phone"] .tf-opts::-webkit-scrollbar,.phn .tf-opts::-webkit-scrol
      that keep the forced colours. The one stepped onto is the system's mark, so the elements its own words are in
      (highlight.ts) opt out while it is there: their other words, a link's and a line round them in the system's ink, no
      ground of their own, and what else they hold as it was. */
-  [data-tf-current]{forced-color-adjust:none;border-color:CanvasText!important;background:none!important;box-shadow:none!important;color:CanvasText!important}
+  [data-tf-current]{forced-color-adjust:none;border-color:CanvasText!important;background:none!important;box-shadow:none!important;color:CanvasText!important;text-decoration-color:currentColor!important}
   a[data-tf-current]{color:LinkText!important}
   [data-tf-current]>:not([data-tf-current]){forced-color-adjust:auto}
   ::highlight(pill-find){background-color:Highlight;color:HighlightText}

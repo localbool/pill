@@ -174,7 +174,7 @@ function FileRow(props: { file: ChangedFile; notes: DiffNote[]; open: boolean; d
       <div data-diffs-header="default" data-change-type={kind()}>
         <div data-header-content="">
           <Show when={can()}>
-            <button type="button" class="ib cfx" aria-expanded={open() ? "true" : "false"} aria-label={props.file.path} onClick={() => setOpen(!open())}>
+            <button type="button" class="ib cfx" aria-expanded={open() ? "true" : "false"} data-tip={open() ? "Collapse" : "Expand"} aria-label={props.file.path} onClick={() => setOpen(!open())}>
               <Ic i="i-chev" class="ic s" />
             </button>
           </Show>

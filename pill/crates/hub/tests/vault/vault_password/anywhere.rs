@@ -543,6 +543,123 @@ async fn a_locked_login_is_unlocked_for_one_job() {
     r.done().await;
 }
 
+/// The kinds the parts of `ask` were stamped with, in order.
+async fn stamped(h: &Hubbed, ask: &str) -> Vec<Option<SecretKind>> {
+    let id = ask.to_owned();
+    let row = h.hub.record.read(move |store| store.find::<pill_proto::Ask>(&id)).await.unwrap().expect("the ask");
+    let kind_of = |part: &pill_proto::Part| if let pill_proto::PartSpec::VaultUnlock { secret_kind, .. } = &part.spec { *secret_kind } else { panic!("an unlock: {part:?}") };
+    row.parts.iter().map(kind_of).collect()
+}
+
+/// A job's variable may be a login's password or a key: the hub stamps
+/// which on the ask as it is raised, so it is shown as what it is with the
+/// vault shut. Nobody else says it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_is_stamped_with_its_items_kind_by_the_hub_alone() {
+    let h = start_hub("va-kind").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut agent = h.thread(&thread);
+    let mut asks = Vec::new();
+    for (secret, action, kind) in [
+        ("GH_LOGIN", "secret_env", SecretKind::Password),
+        ("DEPLOY_KEY", "secret_env", SecretKind::ApiKey),
+        ("GH_LOGIN", "totp", SecretKind::Password),
+        ("OPS_TOTP", "use", SecretKind::Totp),
+    ] {
+        let ask = raise(&mut agent, unlock_part(secret, action)).unwrap();
+        assert_eq!(stamped(&h, &ask).await, [Some(kind)], "{secret} {action}");
+        asks.push(ask);
+    }
+
+    // Said by its asker, a kind is refused, the right one too: raised,
+    // added or put in another's place, by a thread or the member.
+    let says = |secret: &str, id: &str, kind: &str| over(unlock_part(secret, "secret_env"), json!({ "id": id, "secret_kind": kind }));
+    let hubs_alone = "`secret_kind` is the hub's alone";
+    for kind in ["api_key", "password"] {
+        let refused = raise(&mut agent, says("GH_LOGIN", "u", kind)).unwrap_err();
+        assert!(refused.contains(hubs_alone), "{refused}");
+    }
+    let raised = json!({ "title": "The vault", "context": "A job signs in with it.", "thread": thread, "parts": [says("GH_LOGIN", "u", "api_key")] });
+    let refused = h.refused("ask.raise", raised).await;
+    assert!(refused.contains(hubs_alone), "{refused}");
+    let update = |change: Value| over(json!({ "ask": asks[0], "reason": "The key does it" }), change);
+    for change in [json!({ "add_parts": [says("DEPLOY_KEY", "k", "password")] }), json!({ "replace_parts": [says("DEPLOY_KEY", "u", "password")] })] {
+        let refused = said(agent.cmd("ask.update", update(change)));
+        assert!(refused.contains(hubs_alone), "{refused}");
+    }
+    // Nor is one changed to another item under the kind it was stamped
+    // with: the record takes no change of an unlock, only a new ask.
+    let refused = said(agent.cmd("ask.update", update(json!({ "replace_parts": [unlock_part("DEPLOY_KEY", "secret_env")] }))));
+    assert!(refused.contains("withdraw the ask and raise a new one"), "{refused}");
+    assert_eq!(stamped(&h, &asks[0]).await, [Some(SecretKind::Password)], "as it was");
+    h.hub.stop().await;
+}
+
+/// An unlock asked for again under its id is the same ask, though its item
+/// was saved as another kind meanwhile: the kind is the hub's stamp, no part
+/// of what its caller sent (`Command::as_sent`). Another item under that id
+/// is a reused one still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_asked_again_under_its_id_is_the_same_ask_whatever_kind_its_item_is_now() {
+    let h = start_hub("va-kind-again").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let actor = Actor::Thread { thread: ThreadId::parse(&thread).unwrap() };
+    let id = format!("idem:{thread}:ask.raise:the-deploy-key");
+    let send = |secret: &str| {
+        let args = json!({ "title": "A job needs a key", "context": "The booking needs an item the owner keeps locked in the vault.", "parts": [unlock_part(secret, "secret_env")] });
+        h.hub.way.send(actor.clone(), Some(id.clone()), "ask.raise", args, vec![])
+    };
+    let ask_of = |applied: &Applied| serde_json::to_value(&applied.output).unwrap()["ask"]["id"].as_str().expect("an ask").to_owned();
+    let first = send("DEPLOY_KEY").await.expect("raised");
+    let ask = ask_of(&first);
+    assert!(!first.replayed);
+    assert_eq!(stamped(&h, &ask).await, [Some(SecretKind::ApiKey)]);
+
+    h.send("secret.save", json!({ "name": "DEPLOY_KEY", "kind": "generic", "value": API_KEY, "replace": true, "settings_token": token })).await.expect("another kind");
+    let again = send("DEPLOY_KEY").await.expect("the same ask");
+    assert_eq!((again.replayed, ask_of(&again), again.revision), (true, ask.clone(), first.revision));
+    assert_eq!(h.hub.record.read(|store| store.all::<pill_proto::Ask>()).await.unwrap().len(), 1, "no second ask");
+    let fresh = raise(&mut h.thread(&thread), unlock_part("DEPLOY_KEY", "secret_env")).unwrap();
+    assert_eq!(stamped(&h, &fresh).await, [Some(SecretKind::Generic)], "it is another kind now");
+
+    let reused = send("GH_LOGIN").await.expect_err("another item");
+    assert!(matches!(reused, Rejected::IdReused { .. }), "{reused:?}");
+    h.hub.stop().await;
+}
+
+/// A kind its asker says is refused before anything else is looked at: in
+/// the same words whether the item is there, hidden from its project or not
+/// there at all, and whether a Vault password is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_its_asker_says_is_refused_before_the_vault_is_looked_at() {
+    let h = start_hub("va-kind-first").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.send("secret.save", json!({ "name": "KEPT_LOGIN", "kind": "password", "value": json!({ "username": "me", "password": LOGIN_PASSWORD, "urls": [] }).to_string() })).await.expect("kept");
+    h.send("secret.set_policy", json!({ "secret": "KEPT_LOGIN", "allow_projects_list": false })).await.expect("hidden");
+    let mut agent = h.thread(&thread);
+    let mut refused = |secret: &str, says: Value| raise(&mut agent, over(unlock_part(secret, "secret_env"), says)).expect_err(secret);
+    let named = ["GH_LOGIN", "KEPT_LOGIN", "NO_SUCH"];
+    let hubs_alone = "`secret_kind` is the hub's alone: raise the part without it";
+    // Off, one that says no kind is told that no Vault password is on.
+    for secret in named {
+        assert_eq!(refused(secret, json!({ "secret_kind": "password" })), hubs_alone, "{secret}, off");
+        assert!(refused(secret, json!({})).contains("no Vault password is on"), "{secret}, off");
+    }
+    h.enable().await;
+    for secret in named {
+        assert_eq!(refused(secret, json!({ "secret_kind": "password" })), hubs_alone, "{secret}, on");
+    }
+    for secret in ["KEPT_LOGIN", "NO_SUCH"] {
+        assert!(refused(secret, json!({})).contains("nothing is kept under"), "{secret}, on");
+    }
+    h.hub.stop().await;
+}
+
 /// A login its manager keeps is fetched as the job starts, on a machine:
 /// never asked for, nor fetched, for a thread in an Isolated VM. Whoever
 /// starts the job never waits for the manager, and one stopped meanwhile is

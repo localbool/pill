@@ -154,7 +154,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   const D = await load("thread/pickerData", {
     "solid-js": solidImports,
     // The page's reads, stood in: the rows a screen has, and each harness's sign-in.
-    "../sync": "const useRows = () => () => [];",
+    "../sync": "const featuresReady = () => true, useRows = () => () => [];",
     "./sharedRows": "const SHARED_GRACE_MS = 1, useSharedRows = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true, whole: () => true });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
@@ -198,7 +198,7 @@ test("the shared catalogue is ready once the accounts, the harnesses, the models
   // The shared lists themselves (`./sharedRows`), over a copy that has not caught up: every row in is enough.
   const D = await load("thread/pickerData", {
     "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
-    "../sync": "const useRows = () => () => [], engine = () => 1, status = () => null, useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
+    "../sync": "const featuresReady = () => true, useRows = () => () => [], engine = () => 1, status = () => null, useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: () => null });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -219,6 +219,58 @@ test("the shared catalogue is ready once the accounts, the harnesses, the models
     dispose();
   }
   await new Promise((r) => setTimeout(r, 5));
+  delete globalThis.__pd;
+});
+
+test("a picker opened before the hub's first welcome waits for what it offers only where a harness is on several sources, which are never left out for good", async () => {
+  // `featuresReady` as `sync.ts` has it, over a status the test sets; and the gate on several sources (`routingRead`) as it is.
+  const real = read("sync.ts").match(/export (function featuresReady\([\s\S]*?\n\})/)?.[1];
+  assert.ok(real, "featuresReady in sync.ts");
+  const D = await load("thread/pickerData", {
+    "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
+    "../sync": `const status = () => globalThis.__pd.status(); ${real}\nconst useRows = () => () => [], engine = () => 1, useRowsIn = (kind) => ({ rows: () => globalThis.__pd[kind], loaded: () => true });`,
+    "../features": "const hasFeature = (id) => globalThis.__pd.status()?.features?.includes('feat:' + id) === true;",
+    "../settings/accountsRead": "const useAuthOf = () => ({ authOf: globalThis.__pd.authOf });",
+    "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
+  });
+  const O = await load("kit/openRows", { "solid-js": `import { createEffect, createSignal, untrack } from ${JSON.stringify(solidUrl)};` });
+  const key = (name) => ({ name, kind: "key", state: "ok", api: { preset: "custom", label: name, wire: "openai_compatible", harnesses: [], tested: null }, models: { kimi: "kimi" }, catalog: { models: { kimi: { id: "kimi", source: "discovered", enabled: true } } } });
+  const account = [key("One"), key("Two")];
+  const harnesses = { opencode: { mode: "api", provider: "One" } };
+  const onSeveral = { harnesses, harness_sources: { opencode: { account: false, pill_router: false, providers: ["One", "Two"] } } };
+  const several = ["feat:multi_source_harnesses"];
+  /** A picker open from the start, the line as each of `steps` has it in turn: whether it is ready, and the sources it shows. */
+  const run = async (steps, routing = onSeveral) => {
+    const m = { models: () => [{ name: "kimi", names: { harnesses: [], providers: [] }, accounts: [] }], workspace: () => ({ routing }) };
+    const [status, setStatus] = createSignal(null);
+    globalThis.__pd = { status, account, harness: [{ name: "opencode", state: "on" }], authOf: () => ({ mode: "api", provider: account[0], account: null }) };
+    const { d, shown, dispose } = createRoot((end) => {
+      const d = D.usePickerData(m);
+      return { d, shown: O.openRows(() => true, d.baseRows, d.ready).rows, dispose: end };
+    });
+    const out = [];
+    for (const s of [null, ...steps]) {
+      setStatus(s);
+      flush();
+      out.push([d.ready(), shown().map((r) => r.source ?? null)]);
+    }
+    dispose();
+    await new Promise((r) => setTimeout(r, 5));
+    return out;
+  };
+  const both = ["api:One", "api:Two"];
+  assert.deepEqual(
+    await run([{ line: "dialling" }, { line: "open" }, { line: "open", features: several }, { line: "dialling", features: several }]),
+    [[false, []], [false, []], [false, []], [true, both], [true, both]],
+    "a reload: nothing until the welcome, then a row for each source",
+  );
+  assert.deepEqual((await run([{ line: "dialling" }, { line: "open", features: [] }])).at(-1), [true, [null]], "a hub that offers none: the one way in");
+  assert.deepEqual((await run([{ line: "dialling" }, { line: "offline" }])).at(-1), [true, [null]], "no hub to be reached: the copy this device kept");
+  // None on several sources: nothing the welcome says changes the rows, so no dial, however long, keeps them back.
+  for (const routing of [{ harnesses }, {}, null]) {
+    const got = await run([{ line: "dialling" }, { line: "open" }, { line: "open", features: several }], routing);
+    assert.deepEqual(got.slice(1), [[true, [null]], [true, [null]], [true, [null]]], `the kept rows at once: ${JSON.stringify(routing)}`);
+  }
   delete globalThis.__pd;
 });
 

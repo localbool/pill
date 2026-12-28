@@ -167,6 +167,12 @@ export interface RuntimeDeps {
    */
   onFocus?(focused: boolean): void;
   /**
+   * Whether the app is in front as this starts (`isForeground`, `foreground.ts`, heard since before the first screen):
+   * read once, for an app put away or come back before anything here listened. The desktop's window says its own. Left
+   * out: the page's own word alone.
+   */
+  isForeground?(): boolean;
+  /**
    * Wakes the device's copy now: the app came back to the front, as the device says it (`platform.onResume`), which a
    * phone's web view may say late or not at all with `visibilitychange`. The sync client checks its line at once and
    * keeps a quick reconnect off the screen (`Pill.resumed`). `info` as the device said it: back from under something
@@ -364,16 +370,22 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
   // shade pulled down over it): opened from a notification, or launched cold, the page is in use before any touch.
   const phone = platform.kind === "ios" || platform.kind === "android";
   let blurred = false;
+  // What was said before this listened: put away, or back in front, while the shell was still being drawn.
+  const inFront = deps.isForeground?.();
   // Put away, as the device says it: in use no more, whatever the web view says, until it or the device says it is back.
-  let putAway = false;
-  // Back in front as the device says it, with the web view still hidden (`foreground.ts`): in use all the same, until the
-  // page next says anything or the app is put away; a glance then is a glance.
-  let backHidden = false;
+  let putAway = inFront === false;
   // Whether this app says it is put away: a web view that says hidden already has no word of its own for it, and a screen
   // held in use after would keep the member's pushes off. iOS always does (before 1.0.4, as its grace in the back ends);
-  // an Android app before 1.0.4 never does, and one that does has said so before any return from the back, so there it is
-  // believed over its page only once heard.
+  // an Android app before 1.0.4 never does, so there it is believed over its page only once heard. Nor is it heard where
+  // this started with the app in the back already (the `background` event is not kept for a late listener): the first
+  // return then waits for the page's own word, as before 1.0.4, and each one after a `background` heard is believed.
+  // `inFront` false is no such word: the page alone may have said it (hidden, `pagehide`).
   let saysAway = platform.kind === "ios";
+  // Back in front as the device says it, with the web view still hidden (`foreground.ts`): in use all the same, until the
+  // page next says whether it is shown or the app is put away; a glance then is a glance. A blur does not end it: it is
+  // `blurred`'s alone, as over a page shown, so the focus coming back (the shade up, the App lock's prompt gone) is enough.
+  // So from the start too, where the app came back before this listened and says when it is put away.
+  let backHidden = phone && saysAway && inFront === true && deps.doc?.visibilityState === "hidden";
   const pageFocused = () => {
     if (putAway) return false;
     const d = deps.doc;
@@ -407,7 +419,6 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
       // Focus gone into a frame of the page (an HTML view, a View, an editor) leaves the page in use: only a blur that
       // leaves the page's frames altogether takes it away.
       blurred = !(deps.doc?.hasFocus?.() ?? false);
-      backHidden = false;
       look();
     });
     on(deps.win, "pagehide", () => {
@@ -802,7 +813,10 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
     // Back from under something that lay over the app (Notification Center, the shade) while it stayed in use: no
     // return begins (unless an answer was given there, `glanced`), the focus is as it was said and the registration stands. The line is asked and what was answered or
     // typed on a notification there still goes.
-    const glance = info?.fromBackground === false && (focused || backHidden);
+    // Over a page still hidden it stays in use behind the App lock too (`backHidden`, not `focused`), but not once
+    // blurred: the app may be all that says the shade is up again, so that begins a return and the blur is forgotten, as
+    // over a page shown.
+    const glance = info?.fromBackground === false && (focused || (backHidden && !blurred));
     // An owner prompt's sheet coming down (or one just ended) is not the member coming back: only a real return starts
     // a new one. Only when it ended counts, never whether one is up: the App lock prompts as the app comes back, before this.
     if (!glance && clock.now() - prompts.endedAt >= PROMPT_GRACE_MS) resumes++;

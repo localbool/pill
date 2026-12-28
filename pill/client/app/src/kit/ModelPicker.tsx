@@ -731,6 +731,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
                     class={{ "u-mp-bar": true, "u-mp-lit": i() <= upTo() }}
                     data-c="bar"
                     tabindex={-1}
+                    data-tip={effortWord(e)}
                     aria-label={`${effortFor(rowName(r))}: ${effortWord(e)}`}
                     style={{ "--u-mp-bh": `${barHeight(i(), es.length)}px` }}
                     onPointerEnter={() => setLit(i())}

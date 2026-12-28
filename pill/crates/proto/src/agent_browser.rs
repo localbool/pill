@@ -5,6 +5,15 @@
 //! Its global flags are read anywhere before a lone `--`, after the command
 //! too, and the last one given wins: `open x --session two` is a run of
 //! `two`.
+//!
+//! What a `batch` of it runs is read here too, and held to what the call
+//! itself is ([`blocked_in_batch`]): by the hub before any machine is asked,
+//! and by the node again.
+
+use crate::integrations_exec::{IntegrationRunSpec, blocked_flag, blocked_flag_reason, blocked_prefix, blocked_subcommand_reason, normalized_blocked_flag, runs_subcommand, starts_with_flag};
+
+/// The one integration whose words are read so.
+pub const AGENT_BROWSER: &str = "agent-browser";
 
 /// Its commands: what ends `--restore`'s optional value.
 const COMMANDS: &[&str] = &[
@@ -160,6 +169,75 @@ impl<'a> AgentBrowserCall<'a> {
     }
 }
 
+/// What a `batch` whose piped commands cannot be read is refused with.
+const BATCH_UNREAD: &str = "`batch` reads its commands as a list of lists of words: [[\"open\", \"https://example.com\"], [\"snapshot\"]]";
+
+/// The commands the `batch` in `argv` is given, each as its words: those in
+/// its own words, each a command line, and the ones in `stdin`, a list of
+/// lists of words. Both, whichever of the two it then runs. None where `argv`
+/// is no `batch`, in any case; an error where something is piped that is no
+/// such list, as what it would run cannot then be told.
+pub fn batch_commands(argv: &[String], stdin: Option<&[u8]>) -> Result<Option<Vec<Vec<String>>>, String> {
+    if !AgentBrowserCall::read(argv).command.is_some_and(|command| command.eq_ignore_ascii_case("batch")) {
+        return Ok(None);
+    }
+    let mut commands: Vec<Vec<String>> = AgentBrowserCall::said(argv).into_iter().map(command_words).collect();
+    if let Some(stdin) = stdin.filter(|stdin| !stdin.trim_ascii().is_empty()) {
+        commands.extend(serde_json::from_slice::<Vec<Vec<String>>>(stdin).map_err(|_| BATCH_UNREAD)?);
+    }
+    Ok(Some(commands))
+}
+
+/// Why `words`, one of a `batch`'s own commands, is refused whoever runs it:
+/// another `batch`, whose commands would go unread, or what `run`'s manifest
+/// blocks of the call itself.
+pub fn blocked_batch_command(run: &IntegrationRunSpec, words: &[String]) -> Option<String> {
+    if runs_subcommand(words, &["batch"]) {
+        return Some("`batch` is never one of a batch's own commands".into());
+    }
+    if let Some(prefix) = blocked_prefix(&run.blocked_subcommands, &[], &[], words) {
+        return Some(blocked_subcommand_reason(prefix, "this integration", starts_with_flag(words)));
+    }
+    let normalized = || if run.normalize_blocked_flags { normalized_blocked_flag(&run.blocked_flags, &[], &[], words) } else { None };
+    blocked_flag(&run.blocked_flags, &[], &[], words).or_else(normalized).map(|rule| blocked_flag_reason(rule, "this integration"))
+}
+
+/// Why `run`, a `batch` of Agent Browser's, is refused for one of the commands
+/// it runs ([`blocked_batch_command`]), or for what is piped to it, if it is.
+/// The rules every run is held to read a batch's command as one word and what
+/// is piped not at all, so `connect 9222` in either would attach to the
+/// member's own Chrome.
+pub fn blocked_in_batch(run: &IntegrationRunSpec, stdin: Option<&[u8]>) -> Option<String> {
+    if run.integration_id != AGENT_BROWSER {
+        return None;
+    }
+    match batch_commands(&run.argv, stdin) {
+        Ok(commands) => commands?.iter().find_map(|words| blocked_batch_command(run, words)).map(|why| format!("one of this `batch`'s commands: {why}")),
+        Err(why) => Some(why),
+    }
+}
+
+/// A command line's words, as a shell parts them: by spaces, but for those
+/// quoted or after a backslash.
+pub fn command_words(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None | Some('"'), '\\') => word.get_or_insert_default().extend(chars.next()),
+            (None, _) if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +298,40 @@ mod tests {
         assert_eq!(said(&["batch", "--bail open x", "-i"]), "--bail open x");
         assert_eq!(said(&["batch", "a", "--", "--session", "b"]), "a|--session|b");
         assert_eq!((said(&["open"]), said(&[]), said(&["--json"])), (String::new(), String::new(), String::new()));
+    }
+
+    /// A `batch` is held to what the call itself is, in its words or piped to
+    /// it: nothing its manifest blocks, no other `batch`, and nothing unread.
+    #[test]
+    fn a_batch_runs_nothing_its_manifest_blocks_and_nothing_unread() {
+        use crate::integrations_exec::BlockedFlagRule;
+        let run = |argv: &[&str]| IntegrationRunSpec {
+            integration_id: AGENT_BROWSER.into(),
+            argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+            blocked_subcommands: vec![vec!["connect".into()]],
+            blocked_flags: vec![BlockedFlagRule { subcommand: None, flag: "--auto-connect".into() }, BlockedFlagRule { subcommand: Some(vec!["install".into()]), flag: "-d".into() }],
+            ..IntegrationRunSpec::default()
+        };
+        for (line, said) in [("connect 9222", "`connect`"), ("'con'nect 9222", "`connect`"), ("open x --AUTO-CONNECT", "`--auto-connect`"), ("install -d", "`-d`"), ("batch 'connect 9222'", "`batch`"), ("BATCH x", "`batch`"), ("--json batch x", "`batch`")] {
+            for argv in [&["batch", "get url", line][..], &["BATCH", line], &["--session", "a", "Batch", "--bail", "--", line]] {
+                let why = blocked_in_batch(&run(argv), None).unwrap_or_else(|| panic!("{argv:?} is let through"));
+                assert!(why.starts_with("one of this `batch`'s commands: ") && why.contains(said), "{argv:?}: {why}");
+            }
+            let piped = serde_json::to_vec(&[command_words("get url"), command_words(line)]).unwrap();
+            assert!(blocked_in_batch(&run(&["batch"]), Some(&piped)).is_some_and(|why| why.contains(said)), "{line}");
+        }
+        for unread in ["connect 9222", r#"["connect 9222"]"#, "[[1]]", "{}", "\u{feff}[]"] {
+            assert_eq!(blocked_in_batch(&run(&["batch", "get url"]), Some(unread.as_bytes())).as_deref(), Some(BATCH_UNREAD), "{unread}");
+        }
+        // By another spelling, only where the manifest folds them.
+        let folded = |normalize_blocked_flags: bool| IntegrationRunSpec { normalize_blocked_flags, ..run(&["batch", "open x --autoConnect"]) };
+        assert!(blocked_in_batch(&folded(true), None).is_some_and(|why| why.contains("`--auto-connect`")));
+        assert_eq!(blocked_in_batch(&folded(false), None), None);
+        for (argv, stdin) in [(&["batch", "fill @e1 connect", "find text batch click", "install"][..], None), (&["batch"], Some(r#"[["open","https://example.com"],["fill","@e1","batch"],[]]"#)), (&["batch", "get url"], Some(" \n")), (&["eval", "--stdin"], Some("connect 9222")), (&["fill", "@e1", "batch", "connect 9222"], None)] {
+            assert_eq!(blocked_in_batch(&run(argv), stdin.map(str::as_bytes)), None, "{argv:?} {stdin:?}");
+        }
+        let other = IntegrationRunSpec { integration_id: "example".into(), ..run(&["batch", "connect 9222"]) };
+        assert_eq!(blocked_in_batch(&other, Some(b"x")), None, "Agent Browser's alone");
     }
 
     #[test]

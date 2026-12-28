@@ -312,7 +312,8 @@ pub enum LocalKeyHold {
 }
 
 /// Whether `command` widens what the workspace lets others reach or run: a
-/// card's public links turned on, the folders threads read, what is sent
+/// card's public links turned on, or a contact let share public cards again,
+/// by an undo too; the folders threads read, what is sent
 /// with a project's work, another machine let in or taken over by the hub,
 /// an MCP server's command, address, secrets or audience, or one run on
 /// another machine than the hub's; a View published, whose page runs in the
@@ -333,6 +334,22 @@ pub enum LocalKeyHold {
 fn widens(conn: &Connection, command: &Command) -> R<bool> {
     Ok(match command {
         Command::CardSetPublicLinks(a) => a.allow,
+        // One contact's own switch for them, turned back on.
+        Command::ContactUpdate(a) if a.cards_public_links == Some(true) => ctx::get::<Contact>(conn, a.contact.as_str())?.is_some_and(|row| !row.may_share_public_cards()),
+        Command::AssistantAuditUndo(a) => match ctx::get::<AuditEntry>(conn, a.entry.as_str())?.and_then(|entry| entry.undo) {
+            Some(undo) => {
+                let mut opens = false;
+                for row in undo.rows.iter().filter(|row| row.row.kind == RowKind::Contact) {
+                    let Some(before) = &row.before else { continue };
+                    let now = ctx::get::<Contact>(conn, &row.row.id)?;
+                    // One that cannot be read is taken for one that would.
+                    opens |= serde_json::from_value::<Contact>(before.clone())
+                        .map_or(true, |was| was.may_share_public_cards() && now.as_ref().is_none_or(|now| !now.may_share_public_cards()));
+                }
+                opens
+            }
+            None => false,
+        },
         // Whichever way it is set: cleared, it takes the wider one's, which
         // may be every folder.
         Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_) | Command::ThreadAllowPaths(_) => true,

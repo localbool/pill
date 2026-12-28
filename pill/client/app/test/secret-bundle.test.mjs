@@ -56,9 +56,15 @@ test("the form's modules take the sync package's modules one by one, never the w
   for (const f of readdirSync(dir).filter((f) => /\.tsx?$/.test(f))) {
     const text = readFileSync(join(dir, f), "utf8");
     assert.ok(!/from "@pill\/sync"/.test(text), `${f} imports the whole sync package`);
-    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../kit/ime", "../i18n/standalone", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
+    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../kit/ime", "../kit/tooltip", "../i18n/standalone", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
   }
   // The amount's decimals are the hub's own table, taken from the app's one copy: it brings nothing else with it.
+  // Any way a module takes another: an import, static or not; a re-export, on one line or several; a require.
+  const takes = /\bimport\b|\bexport\b[^;]*?\bfrom\s*["'`]|\brequire\s*\(/;
+  for (const way of ['import "./x";', 'import { a } from "./x";', 'const x = await import("./x");', 'export * from "./x";', 'export { a } from "./x";', 'export {\n  a,\n  b,\n} from "./x";', 'export type {\n  A,\n}\nfrom\n"./x"', 'const x = require("./x");', "const x = require ('./x');"]) assert.match(way, takes);
+  assert.doesNotMatch('export const from = "x";\nexport function f(a: string): string {\n  return a;\n}\n', takes);
   // The input method's keys are told as the app tells them, by one function that needs nothing.
-  for (const f of ["asks/currency.ts", "kit/ime.ts"]) assert.ok(!/^\s*(import|export .* from)\b|\bimport\(/m.test(readFileSync(join(APP, "src", f), "utf8")), `${f} imports nothing`);
+  for (const f of ["asks/currency.ts", "kit/ime.ts"]) assert.doesNotMatch(readFileSync(join(APP, "src", f), "utf8"), takes, `${f} imports nothing`);
+  // The tooltip, and all it is made of: ui-sdk's placing and layers, and nothing of the app's.
+  for (const f of ["tooltip", "tipTiming", "tipTitles", "tipWords"]) for (const m of readFileSync(join(APP, `src/kit/${f}.ts`), "utf8").matchAll(/\bfrom "([^"]+)"/g)) assert.ok(m[1] === "@ui-sdk/core" || /^\.\/tip\w+$/.test(m[1]), `kit/${f}.ts imports ${m[1]}`);
 });

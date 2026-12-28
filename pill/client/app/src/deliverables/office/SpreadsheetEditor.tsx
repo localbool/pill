@@ -5000,7 +5000,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         <span class="dlv-col-rs" aria-hidden="true" title="Drag to resize · double-click to fit" ref={(el: HTMLElement) => nativePress(el, (e) => startResize("col", c, e))} onDblClick={() => autoFit(c)} />
                       </Show>
                       <Show when={filterable(c)}>
-                        <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} aria-label={`Filter column ${colName(c)}`} aria-pressed={filteredCol(c) ? "true" : "false"}>
+                        <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} data-tip="Filter" aria-label={`Filter column ${colName(c)}`} aria-pressed={filteredCol(c) ? "true" : "false"}>
                           <Ic i="i-filter" />
                         </PopoverTrigger>
                       </Show>
@@ -5191,7 +5191,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 <Show when={here().length > 0 && !editingHere()}>{markerButton(here())}</Show>
                                 <Show when={listHere()}>
                                   <Menu open={ruleOpen()} onOpenChange={(o: boolean) => setRuleOpen(o)} onAction={(v: string) => chooseFromList(Number(v))}>
-                                    <MenuTrigger class="dlv-list-btn" tabindex={-1} aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
+                                    <MenuTrigger class="dlv-list-btn" tabindex={-1} data-tip="Choose a value" aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
                                       <Ic i="i-down" />
                                     </MenuTrigger>
                                     {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}

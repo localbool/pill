@@ -420,7 +420,7 @@ export interface ChatScreen {
   locked: boolean;
   /** This screen is in front and focused, as the runtime tells the hub (`BridgeRuntime.onFocus`). */
   focused: boolean;
-  /** The page is visible (`document.visibilityState === "visible"`). */
+  /** The app is in front (`isForeground`): its page shown, or a phone's app back in front while its page still says hidden. */
   visible: boolean;
 }
 
@@ -428,7 +428,7 @@ export interface ChatScreen {
 export const chatOnScreen = (s: ChatScreen): boolean => s.screen === "in-app" && !s.covered && !s.locked;
 
 /**
- * The In-app chat is in use: on screen, and the screen in front, focused and visible. Only then is it read
+ * The In-app chat is in use: on screen, and the app in front and focused. Only then is it read
  * (`member.mark_in_app_read`), which takes its notifications off every device of the member's.
  */
 export const chatInUse = (s: ChatScreen): boolean => chatOnScreen(s) && s.focused && s.visible;

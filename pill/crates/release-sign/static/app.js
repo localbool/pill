@@ -120,6 +120,15 @@ function enroll() {
 
   $("register").addEventListener("click", async () => {
     if (!begun) return;
+    // Asked before the YubiKey is: it is not touched for nothing.
+    const wrong = [$("device"), $("id")].find((field) => !field.checkValidity());
+    if (wrong) {
+      const unnamed = wrong === $("device") ? "Name the YubiKey first" : "Name the key first";
+      fault(new Error(wrong.value.trim() ? "Only letters, digits, dots, hyphens and underscores" : unnamed));
+      return wrong.focus();
+    }
+    const device = $("device").value.trim();
+    const id = $("id").value.trim();
     const { session, challenge, user, known } = begun;
     fault(null);
     $("register").disabled = true;
@@ -130,7 +139,7 @@ function enroll() {
         publicKey: {
           challenge: toBytes(challenge),
           rp: { name: "Pill releases" },
-          user: { id: toBytes(user), name: $("id").value, displayName: $("id").value },
+          user: { id: toBytes(user), name: id, displayName: id },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }],
           excludeCredentials: known.map((id) => ({ type: "public-key", id: toBytes(id) })),
           authenticatorSelection: { authenticatorAttachment: "cross-platform", residentKey: "discouraged", userVerification: "required" },
@@ -147,15 +156,16 @@ function enroll() {
     try {
       trial = await post("/api/enroll/finish", {
         session,
-        id: $("id").value,
+        id,
+        device,
         attestation_object: toText(made.response.attestationObject),
         client_data: toText(made.response.clientDataJSON),
       });
       begun = null;
-      $("id").disabled = true;
+      $("id").disabled = $("device").disabled = true;
       $("test").disabled = false;
       const named = $("new").querySelector(".chip");
-      named.textContent = $("id").value;
+      named.textContent = id;
       named.hidden = false;
       turn(1);
     } catch (error) {
@@ -185,7 +195,7 @@ function enroll() {
       $("done").hidden = $("add").querySelector(".chip").hidden = false;
       turn(2);
     } catch (error) {
-      $("id").disabled = false;
+      $("id").disabled = $("device").disabled = false;
       await again(error);
     } finally {
       busy($("test"), false);

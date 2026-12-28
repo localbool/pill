@@ -678,23 +678,22 @@ pub(crate) fn names_no_call(tool: &str, input: &Value) -> bool {
         Some(envelope) => (envelope.name, envelope.input),
         None => (untitled(tool), Some(input)),
     };
-    let unnamed = |args: Option<&Value>| {
-        let named = args.and_then(|args| args.get("integration")).and_then(Value::as_str).map(str::trim);
+    let unnamed = |args: &Value| {
+        let named = args.get("integration").and_then(Value::as_str).map(str::trim);
         named.is_none_or(|named| named.is_empty() || named == REDACTED_RECORD_TEXT)
     };
     if name == REDACTED_RECORD_TEXT {
         return true;
     }
     if !is_run(name) {
-        return normalized_name(name, &served) == crate::integrations::EXEC_TOOL && unnamed(given);
+        // Its arguments as [`Matcher::given_flat`] reads them.
+        return normalized_name(name, &served) == crate::integrations::EXEC_TOOL && given.is_none_or(|given| unnamed(&exec_args(given)));
     }
     let Some(given) = given else { return true };
-    // A `tool_run`'s name as an older hub scrubbed it, too.
-    if given.get("name").and_then(Value::as_str) == Some(REDACTED_RECORD_TEXT) {
-        return true;
-    }
     let run = unwrap(TOOL_RUN, given, &served);
-    matches!(run.shape, Shape::Refused(_)) || (run.tool == crate::integrations::EXEC_TOOL && unnamed(Some(&run.arguments)))
+    // Or the name it ran, as an older hub scrubbed it, however many
+    // `tool_run`s deep.
+    matches!(run.shape, Shape::Refused(_)) || run.tool == REDACTED_RECORD_TEXT || (run.tool == crate::integrations::EXEC_TOOL && unnamed(&run.arguments))
 }
 
 /// What an `integration_exec` call was given: the run's own arguments,

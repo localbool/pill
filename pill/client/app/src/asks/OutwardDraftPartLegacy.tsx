@@ -63,7 +63,7 @@ function Recipients(props: { id: string; label: string; list: string[]; edit: bo
               <li class="u-chip nip-to-r">
                 <span class="nip-to-n">{r}</span>
                 <Show when={props.edit}>
-                  <button type="button" class="nip-x" aria-label={`Remove ${r}`} disabled={props.held} onClick={() => props.onChange((was) => was.filter((x) => x !== r))}>
+                  <button type="button" class="nip-x" data-tip="Remove" aria-label={`Remove ${r}`} disabled={props.held} onClick={() => props.onChange((was) => was.filter((x) => x !== r))}>
                     <Ic i="i-x" class="u-ic" />
                   </button>
                 </Show>
@@ -361,7 +361,7 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
                     </button>
                   </Show>
                   <Show when={editing()}>
-                    <button type="button" class="nip-x" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
+                    <button type="button" class="nip-x" data-tip="Remove" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
                       <Ic i="i-x" class="u-ic" />
                     </button>
                   </Show>

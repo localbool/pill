@@ -1,7 +1,8 @@
 //! `pill.link` cards and previews (`architecture/pill-link-cards` §3).
 //!
 //! A card is something an agent shares: a quick structured card (`price`,
-//! `stat`, `compare`, `list`, `timeline`, `breakdown`), an interactive HTML
+//! `stat`, `compare`, `list`, `timeline`, `breakdown`, or one composed of
+//! `blocks`), an interactive HTML
 //! mini-app, or a preview of a website, video, picture, report, deliverable
 //! or data. It shows in the app's In-App chat, and when it is a
 //! `public_link`, at `https://pill.link/c/{hub_id}/{token}`, served by the
@@ -59,6 +60,10 @@ pub const CARD_LIST_DEFAULT: u32 = 50;
 pub const CARD_LIST_MOST: u32 = 200;
 /// The random bytes of a card's token: 128 bits, 22 base64url characters.
 pub const CARD_TOKEN_BYTES: usize = 16;
+/// What a `blocks` card may hold and may not: one set of cases, read by the
+/// hub's check (`pill_hub::cards::blocks`) and by the app's own reader
+/// (`client/app/test/cards-v2-parity.test.mjs`), so the two never drift.
+pub const BLOCKS_CASES: &str = include_str!("card_blocks_cases.json");
 /// The longest accent colour (`#rrggbb`).
 pub const CARD_ACCENT_MOST: usize = 7;
 
@@ -87,7 +92,8 @@ pub enum PasswordBy {
     Agent,
 }
 
-/// A structured card's layout, ported from the `qcard` templates.
+/// A structured card's layout: the six ported from the `qcard` templates,
+/// and one an agent composes itself, of blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CardTemplate {
@@ -95,7 +101,8 @@ pub enum CardTemplate {
     /// `decimals`, `range`, `series` (`{"1D": {"points": [[ts, v]...], "prev"}}`), `rows`.
     Price,
     /// One figure with its trend: `value`, `unit`, `currency`, `decimals`,
-    /// `change`, `change_note`, `points`, `stats`, `rows`.
+    /// `change`, `change_note`, `points`, `stats`, `rows`; `good` (which way
+    /// is good news: `up`, `down`, `none`), `goal`, `chart` (`line`, `bars`).
     Stat,
     /// Two to six options side by side: `options[{name, values, note}]`,
     /// `fields`, `best` or `best_by` + `best_dir`, `best_label`, `verdict`.
@@ -107,16 +114,26 @@ pub enum CardTemplate {
     /// A total split up: `items[{label, value, colour}]`, `kind: bar|donut`,
     /// `currency`, `unit`, `total`, `total_label`.
     Breakdown,
+    /// One to twelve blocks, drawn in order: `blocks[{type, ...}]`, each a
+    /// `trend`, `metrics`, `facts`, `options`, `parts`, `steps`, `items`,
+    /// `route`, `choice` or `text`.
+    ///
+    /// What each takes is the hub's to check (`pill_hub::cards::blocks`), by
+    /// the cases the app's own reader is held to (`card_blocks_cases.json`).
+    /// Offered where the hub says `feat:cards_ux_v2`, and kept in Pill: it
+    /// has no `pill.link` page yet.
+    Blocks,
 }
 
 impl CardTemplate {
-    pub const ALL: [CardTemplate; 6] = [
+    pub const ALL: [CardTemplate; 7] = [
         CardTemplate::Price,
         CardTemplate::Stat,
         CardTemplate::Compare,
         CardTemplate::List,
         CardTemplate::Timeline,
         CardTemplate::Breakdown,
+        CardTemplate::Blocks,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -127,6 +144,7 @@ impl CardTemplate {
             CardTemplate::List => "list",
             CardTemplate::Timeline => "timeline",
             CardTemplate::Breakdown => "breakdown",
+            CardTemplate::Blocks => "blocks",
         }
     }
 }
@@ -742,6 +760,25 @@ mod tests {
         for t in CardTemplate::ALL {
             let back: CardTemplate = serde_json::from_value(serde_json::json!(t.as_str())).unwrap();
             assert_eq!(back, t);
+        }
+        // Kept as it was given: a card of blocks is as any other here.
+        let blocks = serde_json::json!({ "kind": "structured", "template": "blocks", "title": "Lunch", "data": { "blocks": [{ "text": "Friday", "type": "text" }] } });
+        let read: CardPayload = serde_json::from_value(blocks.clone()).unwrap();
+        assert_eq!((read.kind(), read.subkind()), ("structured", Some("blocks")));
+        assert_eq!(serde_json::to_value(&read).unwrap(), blocks);
+    }
+
+    /// Approvals bind to a digest of a card's whole payload, so one kept by a
+    /// hub before this one is written again to the very bytes it had: every
+    /// template there was before `blocks`, a page and a preview, with fields
+    /// of a `stat` that meant nothing then.
+    #[test]
+    fn a_card_kept_before_is_written_again_to_the_same_bytes() {
+        let kept: Vec<&str> = include_str!("card_payloads_kept.txt").lines().map(|line| line.splitn(3, ' ').nth(2).unwrap()).collect();
+        assert_eq!(kept.len(), 8);
+        for body in kept {
+            let read: CardPayload = serde_json::from_str(body).unwrap();
+            assert_eq!(serde_json::to_string(&read).unwrap(), body);
         }
     }
 

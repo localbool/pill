@@ -213,6 +213,16 @@ export function hubSaidFeatures(): boolean {
 }
 
 /**
+ * Whether what is drawn by the hub's features may be read as it stands: the hub said them (kept through a drop), or no
+ * line is up, so the copy this device kept is all there is. False while a first line is being dialled, and until its
+ * welcome: a feature not said yet would be read as one the hub lacks (`routingRead`).
+ */
+export function featuresReady(s: Status | null = status()): boolean {
+  if (!s) return false;
+  return Array.isArray(s.features) || s.line === "offline" || s.line === "stopped";
+}
+
+/**
  * Whether a machine's file piece comes as its bytes too (its welcome said `binary_files` beside `binary_bytes`): the
  * hub sends a piece of a file read for a thread or in Files (`Wanted::File`) after its frame, never as base64. A hub
  * from before it sends base64 still, so a piece's size is asked by this, not by `lineTakesBytes`.
@@ -869,15 +879,16 @@ export function useRowsLoaded(kind: string, spec: () => ListSpec | null): { rows
 
 /**
  * Whether the copy holds every row of the kinds every screen reads (the accounts, the models, the harnesses, the
- * workspace: the hub's core rows), so a list of them can be read as all there is. Caught up; or a copy kept from before
- * and whole, drawn as it is with no network (at `rev` 0 a collection of it may have come in part); or one being sent
- * again whose first screen is in, which the core rows come before. Never while a device just paired takes its first
- * copy, while the device's own is still being read, nor while one emptied since it was drawn is sent again (`resent`).
+ * workspace: the hub's core rows), so a list of them can be read as all there is: as the engine says (`Status.core`), be
+ * the tasks and the threads still on their way or not. A status that does not say (a test's stand-in) is read by the
+ * rest of it: caught up; or whole with the first screen in, which the core rows come before; or a whole copy kept from
+ * before (at `rev` 0 a collection of it may have come in part), not emptied since (`resent`).
  */
 export function copyWhole(s: Status | null = status()): boolean {
   if (!s) return false;
+  if (typeof s.core === "boolean") return s.core;
   if (s.caughtUp) return true;
-  return s.whole && !s.resent && !s.sync?.initial && (s.rev > 0 || s.first);
+  return s.whole && (s.first || (!s.resent && !s.sync?.initial && s.rev > 0));
 }
 
 /**

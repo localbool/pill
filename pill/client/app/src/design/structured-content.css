@@ -198,8 +198,8 @@
   overflow-wrap: normal;
   scrollbar-width: thin;
 }
-/* Wrap and Copy: icon buttons the size of a tap (32, 44 under a finger), inside the header's padding, so the block's
-   rounded edge never cuts a focus ring and the two never meet. */
+/* Wrap and Copy: icon buttons the size of a tap (32, 44 under a finger), inside the header's padding, so the two never
+   meet the block's rounded edge. */
 .pz-w[data-markdown="root"] [data-markdown="code-header"] > .u-code-ctl {
   display: inline-flex;
   align-items: center;
@@ -228,9 +228,14 @@
   background-color: var(--step, var(--control));
   color: var(--text);
 }
+/* The keyboard on either: tinted as under the pointer (no rings in the app, no-focus-outline.css). */
 .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: -2px;
+  background-color: var(--step, var(--control));
+  color: var(--text);
+}
+/* The keyboard on Wrap while it is on: a step past the fill it already stands on, or nothing would say so. */
+.pz-w[data-markdown="root"] [data-markdown="code-header"] button.u-wrap[aria-pressed="true"]:focus-visible {
+  background-color: color-mix(in srgb, var(--text) 8%, var(--step, var(--control)));
 }
 .phn .pz-w[data-markdown="root"] [data-markdown="code-header"] {
   min-height: 44px;
@@ -253,6 +258,54 @@
     box-sizing: border-box;
     border: 6px solid transparent;
     background-clip: padding-box;
+  }
+}
+/* Windows' High Contrast draws a clear border in the button's own ink: the 6px one stood as a thick ring. Opted out, it
+   stays clear (tablet-touch.css). At rest there is the icon alone, as everywhere; pointed at or pressed, its disc is told
+   by an edge, and Wrap on is the system's selection. A Wiki doc's and a shell block's too: wiki.css and canvas.css fill
+   and ink them by these tokens. */
+@media (forced-colors: active) {
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy),
+  .cbhd :is(button.u-wrap, button.u-copy) {
+    --step: transparent;
+    --control: transparent;
+    --u-step: transparent;
+    --u-surf: transparent;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    forced-color-adjust: none;
+  }
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):active,
+  .cbhd :is(button.u-wrap, button.u-copy):active {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  @media (any-hover: hover) {
+    .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover,
+    .cbhd :is(button.u-wrap, button.u-copy):hover {
+      box-shadow: inset 0 0 0 1px ButtonBorder;
+    }
+  }
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] button.u-wrap[aria-pressed="true"],
+  .cbhd button.u-wrap[aria-pressed="true"] {
+    --step: Highlight;
+    --control: Highlight;
+    --u-step: Highlight;
+    --u-surf: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    --u-text: HighlightText;
+    --u-text-2: HighlightText;
+    box-shadow: none;
+  }
+}
+/* The keyboard's ring there is the page's ink: clear of the disc under a finger, and with no clear edge to stand in, just
+   outside a chosen one, never on its fill. */
+@media (forced-colors: active) and (pointer: fine) {
+  .pz-w[data-markdown="root"]:not(.phn *, .wk-ph *) [data-markdown="code-header"] button.u-wrap[aria-pressed="true"]:focus-visible,
+  .cbhd:not(.phn *) button.u-wrap[aria-pressed="true"]:focus-visible {
+    outline-offset: 0;
   }
 }
 /* Wrapped: every line read whole in the block's width, nothing to scroll sideways; the line numbers step aside, as a

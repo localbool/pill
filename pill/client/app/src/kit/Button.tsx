@@ -56,8 +56,8 @@ export function Btn(props: ButtonBits & { kind?: BtnKind; icon?: string; wide?: 
   );
 }
 
-/** An icon button: always named, by `label`, which is also its tip (as shipped: `aria-label` and `title`). */
-export function IconBtn(props: Omit<ButtonBits, "title" | "aria-label"> & { icon: string; label: string; pressed?: boolean }): JSX.Element {
+/** An icon button: always named, by `label`, which is also its tip (as shipped: `aria-label` and `title`), or `tip`, where the label says to what (`Remove report.pdf`). */
+export function IconBtn(props: Omit<ButtonBits, "title" | "aria-label"> & { icon: string; label: string; tip?: string; pressed?: boolean }): JSX.Element {
   return (
     <button
       id={props.id}
@@ -66,6 +66,7 @@ export function IconBtn(props: Omit<ButtonBits, "title" | "aria-label"> & { icon
       disabled={props.disabled}
       aria-label={props.label}
       title={props.label}
+      data-tip={props.tip}
       aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
       ref={(el) => props.ref?.(el)}
       onClick={(e) => props.onClick?.(e)}

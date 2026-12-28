@@ -57,8 +57,8 @@ impl Drop for Site {
 fn root_with(key: &SigningKey) -> Root {
     let mut line = test::webauthn_line(key, RP);
     line.push_str(&format!(" {}", b64(CREDENTIAL)));
-    let plain = RootKey { id: "yubikey-primary".into(), key: test::openssh(&test::primary()), require_uv: false };
-    Root { schema: 1, root_version: 1, threshold: 1, keys: vec![plain, RootKey { id: "yubikey-ipad".into(), key: line, require_uv: true }], revoked: vec![], test: false }
+    let plain = RootKey { id: "yubikey-primary".into(), key: test::openssh(&test::primary()), require_uv: false, device: None };
+    Root { schema: 1, root_version: 1, threshold: 1, keys: vec![plain, RootKey { id: "yubikey-ipad".into(), key: line, require_uv: true, device: None }], revoked: vec![], test: false }
 }
 
 fn script(path: &Path, text: &str) {
@@ -394,7 +394,7 @@ async fn begin(site: &Site) -> Value {
 
 fn answer(begun: &Value, id: &str, object: &[u8]) -> Value {
     let client = client_data_for_tests("webauthn.create", begun["challenge"].as_str().unwrap(), RP);
-    json!({ "session": begun["session"], "id": id, "attestation_object": b64(object), "client_data": b64(&client) })
+    json!({ "session": begun["session"], "id": id, "device": "stick-2", "attestation_object": b64(object), "client_data": b64(&client) })
 }
 
 #[tokio::test]
@@ -416,7 +416,7 @@ async fn a_yubikey_is_read_tried_and_shown_and_each_step_is_used_once() {
     let (status, done) = site.post("/api/enroll/selftest-finish", body.clone()).await;
     assert_eq!(status, 200, "{done}");
     let entry: RootKey = serde_json::from_value(done["key"].clone()).unwrap();
-    assert_eq!((entry.id.as_str(), entry.require_uv), ("yubikey-web", true));
+    assert_eq!((entry.id.as_str(), entry.require_uv, entry.signer_device()), ("yubikey-web", true, Some("stick-2")));
     assert_eq!(entry.key, format!("{} {}", test::webauthn_line(&key, RP), b64(b"new-credential")));
     assert_eq!(done["fingerprint"], WebAuthnKey::parse(&entry.key).unwrap().fingerprint());
     assert_eq!(site.post("/api/enroll/selftest-finish", body).await.0, StatusCode::GONE, "tried twice");
@@ -464,6 +464,13 @@ async fn an_enrollment_that_is_not_a_yubikeys_is_refused() {
     assert_eq!(site.post("/api/enroll/finish", crossed).await.0, 400);
     assert_eq!(site.post("/api/enroll/finish", answer(&begin(&site).await, "yubikey-ipad", &object)).await.0, 409);
     assert_eq!(site.post("/api/enroll/finish", answer(&begin(&site).await, "a b", &object)).await.0, 400);
+
+    // Nor one that does not say which YubiKey it is on.
+    for device in [json!(""), json!("a b"), Value::Null] {
+        let mut unsaid = answer(&begin(&site).await, "k", &object);
+        unsaid["device"] = device.clone();
+        assert!(site.post("/api/enroll/finish", unsaid).await.0.is_client_error(), "{device}");
+    }
 
     // A key that is enrolled already, and one whose try is another key's, has
     // no PIN, or signs a release instead.

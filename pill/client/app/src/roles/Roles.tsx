@@ -276,7 +276,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
           Edit
         </button>
         <Menu onAction={more}>
-          <MenuTrigger class="ib" aria-label={`More for ${label()}`}>
+          <MenuTrigger class="ib" data-tip="More" aria-label={`More for ${label()}`}>
             <Ic i="i-more" />
           </MenuTrigger>
           <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>

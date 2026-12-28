@@ -104,6 +104,27 @@ test("what agents keep is drawn, asked for and changed only on a hub that says s
   for (const send of ["restoreSecretVersion", "setSecretOwner"]) assert.match(author, new RegExp(`${send}\\(\\{ send: vaultSend \\}`), send);
 });
 
+test("a login kept to no sites is said to go anywhere only on a hub that lets it", () => {
+  assert.match(code("settings/vaultParts.tsx"), /export const loginAnywhereOn = \(\): boolean => hasFeature\("vault_login_anywhere"\);/);
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" domains placeholder=\{loginAnywhereOn\(\) \? "Anywhere" : "Any of its websites"\}/);
+});
+
+test("Fill only on says what it does behind the info mark, true of the hub it is on, and the mark is beside the label, never in it", () => {
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" [^\n]*help=\{loginAnywhereOn\(\) \? "Leave empty for any website, app or job\. Add websites to allow only those\." : "Leave empty to fill on this login's saved websites\. Add websites to limit it further\."\}/);
+  const form = code("settings/vaultForm.tsx");
+  const field = form.slice(form.indexOf("export function TokenField("), form.indexOf('<div class="vt-tf-f"'));
+  assert.match(field, /help\?: string \}\): JSX\.Element/);
+  // Settings' one info mark, in the row that draws it, after the label's end.
+  assert.match(field, /<div class="us-row-nb">\s*<label class="vt-tf-n" for=\{`\$\{props\.id\}-in`\}>[\s\S]*<\/label>\s*<Show when=\{props\.help\}>\s*<Help id=\{`\$\{props\.id\}-tip`\} label=\{props\.name\} class=\{\["us-help", "us-tip"\]\} side="top">\s*\{props\.help\}\s*<\/Help>\s*<\/Show>\s*<\/div>/);
+  for (const [label] of form.matchAll(/<label\b[\s\S]*?<\/label>/g)) assert.ok(!label.includes("<Help"), "no info mark in a label");
+  // It opens over the mark, off the field right under it; every other tip still opens below.
+  assert.match(code("settings/Tip.tsx"), /side=\{props\.side \?\? "bottom"\} align="start"/);
+  // Quiet at rest, the text's own tone while its tip is open or a mouse is on it.
+  const css = src("design/settings2.css");
+  assert.match(css, /\.us-row-nb > \.inf\.us-help\[data-open\] \{\s*color: var\(--u-text\);/);
+  assert.match(css, /@media \(hover: hover\) \{\s*\.us-row-nb > \.inf\.us-help:hover \{\s*color: var\(--u-text\);/);
+});
+
 test("the design system's rules: pill radii, flat tone steps, no border, no rest shadow, no orange, no dot, no mid-dot", () => {
   const css = src("design/vault.css");
   const bare = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -276,6 +297,8 @@ test("VS-1R2: Reset to source default sends `clear` alone, and no later change c
   assert.ok(!/clear: true/.test(v), "`clear` is the command's word alone");
   // More than the Assistant's grant going with it is asked about first.
   assert.match(v, /more\(\) \? setUnsetting\(true\) : void clear\(\)/);
+  // Its website limits go too: said as limits let go, never as websites it could be used on taken away.
+  assert.match(v, /lead=\{agentWritesOn\(\) \? "Also clears Home access, project access and website limits\." : "Also clears project access and website limits\."\}/);
 });
 
 test("audit #6: on a phone an action that adds nothing is a pill, never a bare line of words", () => {

@@ -364,7 +364,7 @@ export function Pairs(props: { id: string; value: Array<{ name: string; secret_r
               <span class="sr">{props.right}</span>
               <input type="text" value={p().secret_ref} placeholder={props.right} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => put(i, "secret_ref", e.currentTarget.value)} />
             </label>
-            <button type="button" class="ib" aria-label={`Remove ${p().name || props.left}`} onClick={() => props.onChange(props.value.filter((_, j) => j !== i))}>
+            <button type="button" class="ib" data-tip="Remove" aria-label={`Remove ${p().name || props.left}`} onClick={() => props.onChange(props.value.filter((_, j) => j !== i))}>
               <Ic i="i-x" class="ic s" />
             </button>
           </div>
@@ -456,7 +456,7 @@ export function SearchPicks(props: { id: string; what: string; placeholder: stri
           </ComboboxValue>
           <ComboboxInput class="spk-i" aria-labelledby={props.id} placeholder={props.placeholder} autocorrect="off" spellcheck="false" />
         </ComboboxChips>
-        <ComboboxTrigger class="ib spk-t" aria-label={`Show ${props.what}`}>
+        <ComboboxTrigger class="ib spk-t" data-tip="Show" aria-label={`Show ${props.what}`}>
           <Ic i="i-down" class="ic s" />
         </ComboboxTrigger>
       </div>
@@ -631,7 +631,7 @@ export function LText(props: {
               <span class="us-row-v">{iso(shown())}</span>
             </Show>
           </span>
-          <button type="button" class="u-ib us-row-go" aria-label={props.name} aria-haspopup="dialog" disabled={props.disabled} onClick={start}>
+          <button type="button" class="u-ib us-row-go" aria-label={props.name} aria-haspopup="dialog" data-tip="Open" disabled={props.disabled} onClick={start}>
             <Ic i="i-chev" class="ic s" />
           </button>
         </div>

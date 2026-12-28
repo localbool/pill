@@ -406,6 +406,13 @@ export interface Status {
   caughtUp: boolean;
   /** What a first screen draws is whole: caught up, or the catch-up's `first` part came (core, the asks, the threads of the project on screen), and everything the device held is read. */
   first: boolean;
+  /**
+   * The copy holds every row of the hub's `core` collection (the workspace, the accounts, the harnesses, the models, the
+   * projects, the roles and the rest of `KINDS.core`), read from the device or sent by the hub, and every value of them was
+   * sent before it: a list of a core kind is all there is, with no network too. It may be true while the tasks or the
+   * threads are still on their way, and is false from the moment the hub begins to send `core` again until all of it came.
+   */
+  core: boolean;
   /** The copy, or a collection of it, was emptied after it had caught up and is being sent again: lists may be short of what they were until `caughtUp`. */
   resent?: true;
   /** This tab writes the device's database; another tab may, and this one takes over when it goes. */

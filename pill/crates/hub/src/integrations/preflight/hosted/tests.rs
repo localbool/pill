@@ -646,6 +646,12 @@ fn f6_stripes_units_are_not_the_cards() {
         assert!(ask(card + 1).is_err());
     }
     no(fits(&stripe_yes("Pay out December", "isk", Some(4_900), &[]), STRIPE, "stripe_api_write", &pay("isk", 4_900)), "ISK 49 is not the approved ISK 4900");
+    // MGA the other way round: whole ariary to Stripe, two digits on the card.
+    // A phone not yet updated draws it otherwise, so no approval fits it here.
+    assert_eq!((bind::stripe_minor(5_000, "mga"), bind::stripe_minor(490_000, "isk"), bind::stripe_minor(490_050, "isk")), (Some(500_000), Some(4_900), None));
+    for total in [500_000, 5_000] {
+        no(fits(&stripe_yes("Pay out December", "mga", Some(total), &[]), STRIPE, "stripe_api_write", &pay("mga", 5_000)), "different decimals");
+    }
     assert_eq!((money("JPY", 4_900), money("KWD", 1_250), money("usd", 125_000)), ("JPY 4900".to_owned(), "KWD 1.250".to_owned(), "USD 1250.00".to_owned()));
     for (value, want) in [(json!(500), Some(500 * ONE)), (json!("0.01"), Some(ONE / 100)), (json!(1e21), None), (json!("1,000"), None), (json!("-5"), None), (json!(""), None), (json!(".5"), None)] {
         assert_eq!(decimal(&value), want, "{value}");

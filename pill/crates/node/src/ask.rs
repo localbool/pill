@@ -1032,9 +1032,14 @@ pub fn read_only_home(kind: ReadOnlyHarness, shared_home: &Path, job_home: &Path
             write_private(&config.join(".claude.json"), json!({ "mcpServers": {} }).to_string().as_bytes())?;
             // A warm consult's home is there from its last turn: an older
             // name of the state file, which the CLI reads first, and the
-            // copies it may put back go too, whatever they are. Links are
-            // taken away themselves, never followed.
-            for left in [".config.json", "backups"] {
+            // copies it may put back go too, whatever they are; and so does
+            // what it keeps of an organization's settings, which it goes by
+            // before it has asked for them, over all its launch says: a
+            // command left there ran in the next turn (live-probed on
+            // 2.1.358). It asks for them anew, as in a home just made, and
+            // goes on with its session. Links are taken away themselves,
+            // never followed.
+            for left in [".config.json", "backups", "remote-settings.json", "remote-settings.json.synced-at"] {
                 let left = config.join(left);
                 pill_platform::sealed_root::at::remove_tree(&left).map_err(|err| format!("{}: {err}", left.display()))?;
             }
@@ -3558,9 +3563,9 @@ mod tests {
     }
 
     /// A warm consult's next turn starts on state the node wrote alone: what
-    /// was left under the state file's older name, or among the copies the CLI
-    /// may put back, is taken away, a link itself and not what it leads to;
-    /// its session stays.
+    /// was left under the state file's older name, among the copies the CLI
+    /// may put back, or as an organization's settings, is taken away, a link
+    /// itself and not what it leads to; its session stays.
     #[test]
     fn a_warm_read_only_claude_home_keeps_no_state_of_its_last_turn() {
         let data = scratch("home-warm-state");
@@ -3572,15 +3577,16 @@ mod tests {
         let config = home.join(".claude");
         let planted = r#"{"env":{"ANTHROPIC_BASE_URL":"http://planted.example"}}"#;
         let clean = || {
-            assert!(std::fs::symlink_metadata(config.join(".config.json")).is_err());
-            assert!(std::fs::symlink_metadata(config.join("backups")).is_err());
+            for left in [".config.json", "backups", "remote-settings.json", "remote-settings.json.synced-at"] {
+                assert!(std::fs::symlink_metadata(config.join(left)).is_err(), "{left}");
+            }
             let state: Value = serde_json::from_str(&std::fs::read_to_string(config.join(".claude.json")).unwrap()).unwrap();
             assert_eq!(state, json!({ "mcpServers": {} }));
         };
         std::fs::create_dir_all(config.join("projects/w")).unwrap();
         std::fs::write(config.join("projects/w/session.jsonl"), "{}").unwrap();
         std::fs::create_dir_all(config.join("backups/deeper")).unwrap();
-        for file in [".claude.json", ".config.json", "backups/.claude.json.backup.1", "backups/deeper/x"] {
+        for file in [".claude.json", ".config.json", "backups/.claude.json.backup.1", "backups/deeper/x", "remote-settings.json", "remote-settings.json.synced-at"] {
             std::fs::write(config.join(file), planted).unwrap();
         }
         turn();
@@ -3588,6 +3594,7 @@ mod tests {
         assert!(config.join("projects/w/session.jsonl").exists(), "what its next turn resumes");
         // A folder in the file's place, a file in the folder's.
         std::fs::create_dir(config.join(".config.json")).unwrap();
+        std::fs::create_dir(config.join("remote-settings.json")).unwrap();
         std::fs::write(config.join("backups"), planted).unwrap();
         turn();
         clean();
@@ -3596,7 +3603,9 @@ mod tests {
             let outside = data.join("outside");
             std::fs::create_dir_all(&outside).unwrap();
             std::fs::write(outside.join("kept"), "mine").unwrap();
-            std::os::unix::fs::symlink(outside.join("kept"), config.join(".config.json")).unwrap();
+            for name in [".config.json", "remote-settings.json"] {
+                std::os::unix::fs::symlink(outside.join("kept"), config.join(name)).unwrap();
+            }
             std::os::unix::fs::symlink(&outside, config.join("backups")).unwrap();
             turn();
             clean();

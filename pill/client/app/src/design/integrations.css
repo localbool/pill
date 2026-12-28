@@ -2049,6 +2049,11 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
 .um-int-raise-why {
   text-wrap: pretty;
 }
+/* A sheet mid-screen grows both ways: there it keeps the two lines of the hosted sign-in's sentence that takes its place,
+   so agreeing moves nothing. The phone's rises from its top edge alone, what is under the sentence staying where it was. */
+html:not([data-u-at="phone"]) .um-int-raise-why {
+  min-height: 2lh;
+}
 /* Runs on's note sits under its name as Can do's does (a select there keeps the row's own gap). */
 .um-int-f[data-k="on"]:has(> .um-int-v) {
   row-gap: 2px;
@@ -2112,12 +2117,25 @@ html[data-u-at="phone"] .um-int-f[data-k="on"] > :is(.sel, .u-select) {
 .us-row.um-int-segrow > .us-row-e {
   min-width: 0;
 }
+/* None of them taken (`data-none`: a level no longer offered): each in the ink of what can be pressed, as a button here
+   is. All in the quieter ink of one not taken, the choice reads as switched off. */
+.us-row.um-int-segrow[data-none] > .us-row-e > .u-seg > button {
+  color: var(--u-text);
+}
+/* So the kit's hover, that same ink, would show nothing: the one under the mouse takes a tone, well short of a taken one's
+   (settings-next.css). */
+@media (hover: hover) {
+  .us-row.um-int-segrow[data-none] > .us-row-e > .u-seg > button:hover:not(:disabled, [aria-disabled="true"]) {
+    background-color: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
+  }
+}
 html[data-u-at="phone"] .us-row.um-int-segrow {
   flex-wrap: wrap;
   row-gap: 8px;
 }
 html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e {
   flex: 1 1 100%;
+  max-width: none; /* past a row end's share (`--u-row-e-cap`), under which it never wraps */
   justify-content: stretch;
 }
 html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {

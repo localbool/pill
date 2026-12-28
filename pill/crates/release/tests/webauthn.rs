@@ -29,7 +29,7 @@ fn webauthn_root(require_uv: bool) -> Root {
         schema: 1,
         root_version: 1,
         threshold: 1,
-        keys: vec![RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), RP), require_uv }],
+        keys: vec![RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), RP), require_uv, device: None }],
         revoked: vec![],
         test: false,
     }
@@ -516,7 +516,7 @@ fn a_root_names_no_id_and_no_key_twice() {
     // Its credential id makes it no other key.
     root.keys[1].key.push_str(" AQID");
     assert!(root.validate().is_err(), "one key under two ids, once with its credential");
-    root.keys[1] = RootKey { id: again.id, key: test::webauthn_line(&test::webauthn_stranger(), RP), require_uv: true };
+    root.keys[1] = RootKey { id: again.id, key: test::webauthn_line(&test::webauthn_stranger(), RP), require_uv: true, device: None };
     assert!(root.validate().is_err(), "two keys under one id");
     root.keys[1].id = "another".into();
     root.validate().unwrap();
@@ -530,7 +530,7 @@ fn a_root_and_a_whats_new_are_signed_with_it_too_each_under_its_own_name() {
     let root = webauthn_root(true);
     let mut next = root.clone();
     next.root_version = 2;
-    next.keys.push(RootKey { id: "test".into(), key: test::openssh(&test::rotated()), require_uv: false });
+    next.keys.push(RootKey { id: "test".into(), key: test::openssh(&test::rotated()), require_uv: false, device: None });
     let bytes = next.to_json().into_bytes();
     let sign = |namespace: &str| sign_webauthn_for_tests(&test::webauthn_primary(), RP, UP | UV, &bytes, namespace, true).to_armored();
     assert_eq!(root.advance(&bytes, &[sign(ROOT_NAMESPACE)]).unwrap(), next);

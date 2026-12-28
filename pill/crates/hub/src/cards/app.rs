@@ -53,7 +53,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use super::{expiry_of, http, secret, store, Cards};
+use super::{blocks, expiry_of, http, secret, store, Cards};
 use crate::way_in::WayIn;
 
 pub const GET_READ: &str = "cards.get";
@@ -584,6 +584,9 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
         CardStatus::Expired if a.expires_in_days.is_none() && !a.no_expiry => return Err(format!("{}'s link expired: give it a new expiry to share it again", a.card)),
         _ => {}
     }
+    if blocks::stays(&before.payload) {
+        return Err(blocks::STAYS_FOR_MEMBER.into());
+    }
     if let Some(p) = &a.password {
         secret::password_ok(p)?;
     }
@@ -686,7 +689,8 @@ pub fn content(cards: &Cards, card: &Card) -> Result<Value, String> {
             "template": template.as_str(),
             "title": title,
             "subtitle": subtitle,
-            "summary": summary,
+            // An app from before blocks draws their card by this alone.
+            "summary": summary.clone().or_else(|| blocks::stays(&card.payload).then(|| blocks::words(data))),
             "data": data,
             "accent": accent,
         }),

@@ -19,7 +19,7 @@ import { Sheet } from "../kit/Sheet";
 import { Ic } from "../ui";
 import { morePlaces, moreRowSignal } from "./dock";
 import type { MorePlace, MoreSignals } from "./dock";
-import { HealthPanel, openFix } from "./Sidebar";
+import { HealthPanel, faultEnd, openFix } from "./Sidebar";
 import type { HealthSummary } from "./Sidebar";
 
 /**
@@ -48,6 +48,8 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
     document.querySelector<HTMLElement>(showHealth ? ".u-more .u-more-back" : ".u-more .u-more-health")?.focus();
   };
   const said = () => (!well() ? faultText() || "Needs attention" : (note() ?? "All well"));
+  /** A fault's last words, never cut: a long machine name before them is ("Rowan's upstairs… offline"). */
+  const end = () => (!well() ? faultEnd(said()) : "");
   return (
     <Sheet open={props.open} title={healthView() ? "Health" : "More"} onClose={props.onClose} class="u-more" initialFocus=".u-more-b">
       <Show
@@ -84,7 +86,12 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
                 <button type="button" class={!well() ? "u-more-b u-more-health bad" : "u-more-b u-more-health"} aria-label={`Health, ${said()}`} onClick={() => view(true)}>
                   <Ic i="i-pulse" class={!well() ? "u-ic fi" : "u-ic"} />
                   <span>Health</span>
-                  <span class={!well() ? "u-more-v bad" : note() ? "u-more-v num" : "u-more-v"}>{said()}</span>
+                  <span class={!well() ? "u-more-v bad" : note() ? "u-more-v num" : "u-more-v"}>
+                    <Show when={end()} fallback={said()}>
+                      <bdi class="u-more-vn">{said().slice(0, -end().length)}</bdi>
+                      <span class="u-more-ve">{end()}</span>
+                    </Show>
+                  </span>
                   <Ic i="i-chev" class="u-ic u-more-chv" />
                 </button>
               </li>

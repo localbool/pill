@@ -265,6 +265,10 @@ for name in built | rebuilt:
     assert body.count("          PILL_CUA_SIGSTORE: require\n") == 1, f"{name} does not require Cua Driver's provenance"
     assert -1 < body.find(f"\n          bash {at}pill/scripts/ci/setup-cosign.sh\n") < body.index("        run: bash pill/scripts/build-release.sh "), f"{name} has no cosign"
 assert {n for n, j in jobs.items() if "run: bash pill/scripts/build-release.sh " in j.text} == built | rebuilt
+# The roots a release trusts are its commit's own: no step gives a build others,
+# and the pill-release it built is asked.
+assert not re.search(r"^[^#\n]*PILL_(REDPILL_)?(RELEASE|SIGSTORE)_ROOT_JSON", text, flags=re.M)
+assert '\n          "$pr" root as-committed pill/crates/release/keys\n' in jobs["prepare"].text
 # One version for the hub (PILL_BUILD_VERSION+PILL_GIT_SHA) and its web app
 # (PILL_APP_VERSION): a screen offers a reload whenever the two differ.
 prepare = jobs["prepare"].text

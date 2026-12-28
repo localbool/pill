@@ -49,8 +49,13 @@ use crate::signin;
 /// The harnesses whose models the node lists, as the hub takes them.
 pub const HARNESSES: &[&str] = pill_proto::api::NODE_MODEL_DISCOVERY_HARNESSES;
 
-/// How long one look may take, its host's start to its end.
-pub const LOOK_LASTS: Duration = Duration::from_secs(20);
+/// How long one look may take, its host's start to its end. Claude Code's
+/// answers in a second or two, and in about 18 s where its organization's
+/// settings cannot be had, which it asks for anew each time
+/// ([`look_settings`]): so as long as the harness gives its own look at what
+/// it offers. One that takes longer lists nothing new until the next look,
+/// and what the hub has stays.
+pub const LOOK_LASTS: Duration = Duration::from_secs(25);
 
 /// How often a connected node looks again.
 pub const DISCOVER_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -1050,8 +1055,10 @@ impl Drop for LookFolder {
 }
 
 /// What a look's `claude` with `env` and `config` is launched with, over what
-/// its home's state file says ([`zeron_harness::claude::LookSettings`]): of
-/// this process's environment without what is `dropped` of it.
+/// its home's state file says, and in a config folder of its own, so that no
+/// organization's settings planted in `config` are gone by
+/// ([`zeron_harness::claude::LookSettings`]): of this process's environment
+/// without what is `dropped` of it.
 fn look_settings(env: &std::collections::BTreeMap<String, String>, config: &Path, dropped: &[std::ffi::OsString]) -> Result<zeron_harness::claude::LookSettings, String> {
     let mut own = env.clone();
     own.insert("CLAUDE_CONFIG_DIR".to_owned(), config.to_string_lossy().into_owned());
@@ -1080,7 +1087,9 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
         cmd.env(name, value);
     }
     // The folder its sign-in and its refresh lock are in, said outright:
-    // the one the look found it signed in in, and settles on.
+    // the one the look found it signed in in, and settles on. Its settings
+    // say that one of its sign-in alone, and give it a config folder of its
+    // own, where nothing is planted ([`look_settings`]).
     cmd.env("CLAUDE_CONFIG_DIR", config);
     cmd.args(CLAUDE_ARGS);
     // Kept until it has ended, as it may read them until then.
@@ -1811,7 +1820,7 @@ for a in "$@"; do
   prev=$a
 done
 echo "$(pwd -P) $(ls -A | wc -l | tr -d ' ') $(ls -ld . | cut -c1-10)" >> "$here/cwd.log"
-echo "${CLAUDE_CONFIG_DIR:-none} ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-none} ${CLAUDE_CODE_DISABLE_ATTACHMENTS:-none}" >> "$here/env.log"
+echo "${CLAUDE_SECURESTORAGE_CONFIG_DIR:-none} ${CLAUDE_CONFIG_DIR:-none} ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-none} ${CLAUDE_CODE_DISABLE_ATTACHMENTS:-none}" >> "$here/env.log"
 IFS= read -r line
 echo "$line" >> "$here/requests.log"
 if [ -f "$here/hang" ]; then sleep 30; fi
@@ -1821,7 +1830,7 @@ if [ -f "$here/refuse" ]; then
   cat >> "$here/rest.log"
   exit 0
 fi
-if [ -f "$here/renew" ]; then mkdir "$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"; fi
+if [ -f "$here/renew" ]; then mkdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.oauth_refresh.lock"; fi
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"another","response":{"models":[{"value":"not-this"}]}}}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"PROBE","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","supportedEffortLevels":["low","high"]},{"value":"claude-sonnet-5-5"}]}}}'
@@ -1832,7 +1841,7 @@ if [ -f "$here/renew" ]; then
     i=$((i+1))
   done
   sleep 3
-  rmdir "$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
+  rmdir "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.oauth_refresh.lock"
   echo saved >> "$here/renewed.log"
 fi
 cat >> "$here/rest.log"
@@ -1943,13 +1952,15 @@ fi
         let mut said: Value = serde_json::from_str(&claude.log("settings.json").join("\n")).unwrap();
         let pinned = said.as_object_mut().unwrap().remove("env").unwrap();
         assert_eq!(said, Value::Object(zeron_harness::claude::no_commands_of_the_folders()), "no hook or helper");
-        assert_eq!((&pinned["CLAUDE_CONFIG_DIR"], &pinned["ANTHROPIC_API_KEY"], &pinned["CLAUDE_CODE_USE_BEDROCK"]), (&json!(claude.config), &json!(""), &json!("")));
+        let apart = Path::new(&file[0]).with_file_name("config");
+        assert_eq!((&pinned["CLAUDE_SECURESTORAGE_CONFIG_DIR"], &pinned["CLAUDE_CONFIG_DIR"]), (&json!(claude.config), &json!(apart)), "signed in as its home is, in a config folder of its own");
+        assert_eq!((&pinned["ANTHROPIC_API_KEY"], &pinned["CLAUDE_CODE_USE_BEDROCK"]), (&json!(""), &json!("")));
         // In an empty folder of its own, no one else's to write in, gone after.
         let cwd = claude.log("cwd.log");
         let (at, rest) = cwd[0].split_once(' ').unwrap();
         assert_eq!(rest, "0 drwx------", "{cwd:?}");
         assert!(at.contains("pill-claude-look-") && !Path::new(at).exists(), "{cwd:?}");
-        assert_eq!(claude.log("env.log"), [format!("{} 1 1", claude.config.display())], "its config folder said outright, and what every look sets, whatever its home says");
+        assert_eq!(claude.log("env.log"), [format!("{} {} 1 1", claude.config.display(), apart.display())], "where its sign-in is said outright, and what every look sets, whatever its home says");
         // One line in, the `initialize` control request, and nothing else.
         let requests = claude.log("requests.log");
         assert_eq!(requests.len(), 1, "{requests:?}");

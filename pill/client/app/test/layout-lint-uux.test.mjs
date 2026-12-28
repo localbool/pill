@@ -1,5 +1,5 @@
 // The UUX ratchet of layout-lint (UI Quality Gate L1): its baseline's shape, how it holds known debt, fails what is new,
-// says what cleared and writes only one way; the CLI's refusals before any Chrome; each of the six UUX rules on a page
+// says what cleared and writes only one way; the CLI's refusals before any Chrome; each of the seven UUX rules on a page
 // of its own, catching its fault and leaving its exempt controls alone; AUDIT_EXPR and FLOORS_EXPR as the eight
 // suites that read them out of layout-lint.mjs by their text still find them, free of the UUX rules; and the landing
 // every audited view names (auditView's `want`): a view not where it says is a missing view, never measured or shot.
@@ -14,6 +14,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import {
   AUDIT_EXPR,
   COPY_FLOOR,
@@ -61,7 +62,7 @@ test("parseUuxDebt takes a well-formed baseline and an empty one", () => {
   const good = { "uux-legacy-container": { 1440: { "Settings > Places": ["section.sec.s10g.plc", "table.ptb.nds"] } }, "uux-glossary": { 390: { Home: ["node:h3.ls-h"] } } };
   assert.deepEqual(parseUuxDebt(JSON.stringify(good)), good);
   assert.deepEqual(parseUuxDebt("{}"), {});
-  assert.equal(UUX_RULES.length, 6);
+  assert.equal(UUX_RULES.length, 7);
   assert.deepEqual(UUX_WIDTHS, [390, 601, 640, 700, 760, 834, 1024, 1194, 1440]);
 });
 
@@ -196,7 +197,7 @@ test("a partial run never writes the baseline", () => {
 test("the UUX debt is said for every rule on every run", () => {
   const r = applyUuxDebt([uux("uux-legacy-container", 1440, "Settings > Places", "table.ptb.nds")], BASE);
   const lines = uuxSummary(BASE, r.seen);
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 7);
   assert.match(lines[0], /uux debt uux-legacy-container: 2 entries in 1 views, 1 findings this run; by width \(entries\): 1440 2/);
   assert.match(lines[1], /uux debt uux-edge-clearance: 0 entries in 0 views, 0 findings this run$/);
   assert.match(lines[4], /uux debt uux-glossary: 1 entries in 1 views, 0 findings this run/);
@@ -304,6 +305,9 @@ async function page(width = 390, height = 844) {
     },
   };
 }
+// The tooltip's own words, as the app gives them to the lint (`__pill.tips`, main.tsx): kit/tipWords.ts itself, which
+// imports nothing, on a page with no app.
+const TIPS = `(() => { ${ts.transpileModule(readFileSync(join(here, "../src/kit/tipWords.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "")}; window.__pill = { tips: { tipFor, isIconControl } }; return true; })()`;
 const keysOf = (found, rule) => found.filter((f) => f.rule === rule).map((f) => f.key).sort();
 // The tests in a page need a Chrome; without one they skip, and the ratchet's own tests above still run.
 const BROWSER = { skip: !process.env.CHROME && "CHROME is not set: the path to a headless Chrome or chrome-headless-shell" };
@@ -332,7 +336,10 @@ test("the self-test probe: every UUX rule catches its fault and leaves its exemp
   const p = await page();
   try {
     await p.run("(document.body.innerHTML = '', true)");
+    // With no app there is nobody to ask for a tooltip's words, and the probe says that rule saw nothing.
     await p.run(UUX_PROBE);
+    assert.deepEqual(uuxProbeVerdict([...(await p.run(UUX_EXPR)), ...(await p.run(GLOSSARY_FLOOR))]).missing, ["uux-icon-tip button.lint-uux-bad.lint-uux-bare", "uux-icon-tip button.lint-uux-bad.lint-uux-row"]);
+    await p.run(TIPS);
     const found = [...(await p.run(UUX_EXPR)), ...(await p.run(GLOSSARY_FLOOR))];
     const v = uuxProbeVerdict(found);
     assert.deepEqual(v.missing, [], JSON.stringify(found, null, 1));
@@ -346,6 +353,29 @@ test("the self-test probe: every UUX rule catches its fault and leaves its exemp
     // And the verdict notices a rule gone deaf, or an exempt control said.
     assert.ok(uuxProbeVerdict(found.filter((f) => f.rule !== "uux-glossary")).missing.some((m) => m.startsWith("uux-glossary")));
     assert.equal(uuxProbeVerdict([...found, { rule: "uux-legacy-container", key: "span.lint-uux-ok.pls", detail: "" }]).wrong.length, 1);
+  } finally {
+    await p.close();
+  }
+});
+
+test("uux-icon-tip: an icon with no words of its own said; one named, titled, tipped, worded, hidden or with a hover surface of its own not", BROWSER, async () => {
+  const p = await page(1440, 900);
+  try {
+    await p.run(TIPS);
+    const svg = `<svg width="12" height="12"></svg>`;
+    const keys = async (html) => keysOf(await p.measure(html), "uux-icon-tip");
+    assert.deepEqual(await keys(`<button class="a">${svg}</button><a class="b" href="#">${svg}</a><div title="Row"><button class="c">${svg}</button></div><button class="d">${svg}<span class="sr">Close</span></button>`), ["a.b", "button.a", "button.c", "button.d"]);
+    for (const ok of [
+      `<button aria-label="Close">${svg}</button>`,
+      `<button title="Close">${svg}</button>`,
+      `<button data-tip="Close">${svg}</button>`,
+      `<button><span title="Close">${svg}</span></button>`,
+      `<button>${svg} Close</button>`,
+      `<button style="visibility:hidden">${svg}</button>`,
+      `<button class="inf">${svg}</button>`,
+      `<div data-tips="off"><button>${svg}</button></div>`,
+    ])
+      assert.deepEqual(await keys(ok), [], ok);
   } finally {
     await p.close();
   }

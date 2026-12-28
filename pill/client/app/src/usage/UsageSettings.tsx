@@ -154,7 +154,7 @@ function TierRow(props: { tier: TierDraft; split: boolean; bad: string; onChange
           </span>
           <span class="q">tokens</span>
         </label>
-        <button type="button" class="ib" aria-label={`Remove tier ${props.n}`} onClick={props.onRemove}>
+        <button type="button" class="ib" data-tip="Remove" aria-label={`Remove tier ${props.n}`} onClick={props.onRemove}>
           <Ic i="i-x" class="ic s" />
         </button>
       </div>
@@ -185,7 +185,7 @@ function WindowRow(props: { win: WindowDraft; split: boolean; bad: string; onCha
             <input type="text" maxlength={64} placeholder={`Window ${props.n}`} value={w().label} aria-label={`Window ${props.n} name`} onInput={(e) => put({ label: e.currentTarget.value })} />
           </span>
         </label>
-        <button type="button" class="ib" aria-label={`Remove window ${props.n}`} onClick={props.onRemove}>
+        <button type="button" class="ib" data-tip="Remove" aria-label={`Remove window ${props.n}`} onClick={props.onRemove}>
           <Ic i="i-x" class="ic s" />
         </button>
       </div>
@@ -333,7 +333,7 @@ function PriceEditor(props: {
                           Open
                         </Btn>
                       </Show>
-                      <button type="button" class="ib" aria-label={`Remove the price from ${p().from}`} disabled={props.busy} onClick={() => props.onDropAt(p().from)}>
+                      <button type="button" class="ib" data-tip="Remove" aria-label={`Remove the price from ${p().from}`} disabled={props.busy} onClick={() => props.onDropAt(p().from)}>
                         <Ic i="i-x" class="ic s" />
                       </button>
                     </li>

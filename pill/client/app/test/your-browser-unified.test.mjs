@@ -403,7 +403,7 @@ test("a browser closed and another on a machine that is away: both are named, ov
   // When the one away was last seen names it: the other is there.
   const seen = Date.now() - 180_000;
   const gone = C.healthAcross([at(one, () => false), { ...dia, h: C.health(dia.e, dia.k, dia.ps, [{ ...m[0], seen }, LINUX], Date.now()) }]);
-  assert.deepEqual(gone.facts.at(-1), { name: "Last seen", value: "3 minutes ago", line: "Mac Studio" });
+  assert.deepEqual(gone.facts.at(-1), { name: "Last seen", value: "3 min ago", line: "Mac Studio" });
   // A Dia from before profiles is named as well.
   assert.equal(C.healthAcross([at(one, () => false), at({ ...dia, ps: [] })]).facts[0].value, "Chrome and Dia");
 });

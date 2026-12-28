@@ -697,6 +697,62 @@ fn the_local_key_never_makes_anothers_handle_or_line_the_owners() {
     }
 }
 
+/// A contact's own switch for public cards is turned off by the local key,
+/// and back on by a paired device alone: by the address book, or by an undo
+/// of what turned it off. Nor is it by his assistant on the key's word.
+#[test]
+fn the_local_key_turns_a_contacts_public_cards_off_and_never_back_on() {
+    let shares = |w: &World| contact(w, false).may_share_public_cards();
+    let set = |w: &World, on: bool| command("contact.update", json!({ "contact": contact(w, false).id, "cards_public_links": on }));
+    let undo = |w: &World| command("assistant.audit.undo", json!({ "entry": latest_change(w, "contact.update") }));
+    for by_undo in [false, true] {
+        let (mut w, mine, phone) = lines(true);
+        // On already: said again, it opens nothing.
+        let again = set(&w, true);
+        as_him(&mut w, &Shown::LocalKey, again);
+        let off = set(&w, false);
+        as_him(&mut w, &Shown::LocalKey, off);
+        assert!(!shares(&w), "off is the key's to do");
+        let on = if by_undo { undo(&w) } else { set(&w, true) };
+        let what = on.name();
+        for_a_device(try_as_him(&mut w, &Shown::LocalKey, on.clone()), what);
+        told(&mut w, &Shown::LocalKey, &mine, "Turn that back on");
+        let on = if by_undo {
+            assert!(matches!(w.refused(World::agent(&mine), on.clone()), Rejected::NotAllowed { reason } if reason == pill_record::LOCAL_KEY_REFUSED), "{what}: by his assistant");
+            on
+        } else {
+            // A contact's change is asked of him: a yes of the key's to it, or
+            // of his assistant's, turns nothing on either.
+            let raised = w.ok(World::agent(&mine), on);
+            assert!(asked(&raised), "{what}: {:?}", raised.output);
+            let yes = command("ask.answer", yes_to(&raised));
+            assert!(matches!(w.refused(World::agent(&mine), yes.clone()), Rejected::NotAllowed { reason } if reason == pill_record::LOCAL_KEY_REFUSED), "{what}: his assistant's yes");
+            for_a_device(try_as_him(&mut w, &Shown::LocalKey, yes.clone()), "the key's yes");
+            yes
+        };
+        assert!(!shares(&w), "{what}");
+        as_him(&mut w, &phone, on);
+        assert!(shares(&w), "{what}: a device's to do");
+
+        // With no device paired nothing is held.
+        let (mut w, _, _) = lines(false);
+        let off = set(&w, false);
+        as_him(&mut w, &Shown::LocalKey, off);
+        let on = if by_undo { undo(&w) } else { set(&w, true) };
+        as_him(&mut w, &Shown::LocalKey, on);
+        assert!(shares(&w), "{what}: before any device");
+    }
+    // An undo that turns it off again only closes.
+    let (mut w, _, phone) = lines(true);
+    for on in [false, true] {
+        let ask = set(&w, on);
+        as_him(&mut w, &phone, ask);
+    }
+    let off = undo(&w);
+    as_him(&mut w, &Shown::LocalKey, off);
+    assert!(!shares(&w));
+}
+
 /// What gives nobody his voice goes on from the command line.
 #[test]
 fn the_local_key_still_changes_what_gives_nobody_the_owners_voice() {

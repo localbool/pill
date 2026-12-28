@@ -12,6 +12,7 @@ import { Seg } from "../kit/Field";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
 import { SwitchIn } from "./Form";
+import { Help } from "./Tip";
 import type { Wrote } from "./Form";
 
 /** One setting: its name, a quiet line, and the control it ends with. */
@@ -62,7 +63,7 @@ export function SegRow<T extends string>(props: { name: string; value: T; option
  * A change is what to do to the list, never the list as it was drawn: two made close together both stand.
  */
 export type ListEdit = (now: readonly string[]) => string[];
-export function TokenField(props: { id: string; name: string; value: readonly string[]; onChange: (edit: ListEdit) => Promise<Wrote>; placeholder: string; domains?: boolean; check?: (v: string) => string; why?: string; optional?: boolean }): JSX.Element {
+export function TokenField(props: { id: string; name: string; value: readonly string[]; onChange: (edit: ListEdit) => Promise<Wrote>; placeholder: string; domains?: boolean; check?: (v: string) => string; why?: string; optional?: boolean; /** What it does, behind the info mark by its name. */ help?: string }): JSX.Element {
   let field: HTMLInputElement | undefined;
   const [typed, setTyped] = createSignal("");
   const [own, setOwn] = createSignal("");
@@ -96,19 +97,27 @@ export function TokenField(props: { id: string; name: string; value: readonly st
   };
   return (
     <div class="vt-tf" data-chips={props.id}>
-      <label class="vt-tf-n" for={`${props.id}-in`}>
-        {props.name}
-        <Show when={props.optional}>
-          <span class="vf-opt">Optional</span>
+      {/* The mark is beside the label, never in it: a press on it opens the tip and leaves the field be. */}
+      <div class="us-row-nb">
+        <label class="vt-tf-n" for={`${props.id}-in`}>
+          {props.name}
+          <Show when={props.optional}>
+            <span class="vf-opt">Optional</span>
+          </Show>
+        </label>
+        <Show when={props.help}>
+          <Help id={`${props.id}-tip`} label={props.name} class={["us-help", "us-tip"]} side="top">
+            {props.help}
+          </Help>
         </Show>
-      </label>
+      </div>
       {/* The whole field is where it is typed: a press beside the chips puts the caret in it. */}
       <div class="vt-tf-f" data-state={why() ? "error" : undefined} onClick={(e) => e.target === e.currentTarget && field?.focus()}>
         <For each={props.value}>
           {(v) => (
             <span class="vt-tk">
               <span class="vt-tk-t">{v}</span>
-              <button type="button" class="vt-tk-x" aria-label={`Remove ${v}`} onClick={() => drop(v)}>
+              <button type="button" class="vt-tk-x" data-tip="Remove" aria-label={`Remove ${v}`} onClick={() => drop(v)}>
                 <Ic i="i-x" class="u-ic" />
               </button>
             </span>

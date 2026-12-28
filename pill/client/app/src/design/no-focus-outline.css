@@ -113,6 +113,11 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
     /* A model's and a place's chip cut what reaches past them (kit/model-picker.css): theirs is on the pill's own edge. */
     .u-btn:is(.u-mp-chip,.u-mp-place):focus-visible::after{inset:0}
   }
+  /* The message box's Send, Stop, Queue and Steer, and a recording's Done, keep that clear border in a narrow window under a
+     mouse too, and Queue's and Steer's have no sides: theirs is on such a layer wherever they are, so it never meets the
+     box's own line. */
+  .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible,.bd .comp>.comp-t>.vcb>.vcb-done.ib.tn:focus-visible{position:relative;outline:none !important}
+  .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible::after,.bd .comp>.comp-t>.vcb>.vcb-done.ib.tn:focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
   /* Brought into view with its ring's room, so the edge of what scrolls never cuts it. */
   :where(a[href],button,summary,select,input,[role]){scroll-margin:8px}
   /* The face of a hidden input, or the row a control is spread over: the ring is the face's alone. */
@@ -189,8 +194,8 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field):has(:is(textarea,input:not([type="file"]),.rte):focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
   /* A phone's box holds its chips 4px in: its line grows outward, clear of them. */
   .bd .app.r27.phn>.th>.cmp>.comp{outline-offset:0 !important}
-  /* A label over the page (a rail tile's, a help's) is told from the words it covers by its edge. */
-  .bd .rail-tip,
+  /* A label over the page (a tooltip, a help's) is told from the words it covers by its edge. */
+  .u-tip,
   .tip{outline:1px solid CanvasText;outline-offset:-1px}
 
   /* The item of a menu or a list the keyboard is on is the system's selection, whole: its icons and second words too. A

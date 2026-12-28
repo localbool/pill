@@ -6,9 +6,13 @@
 //! sequence, no downgrade). A newer desktop build for this system is offered
 //! ([`Phase::Available`]); taken, it is downloaded, its size and SHA-256
 //! checked, and staged under `shell-update/<version>/`, folders and files this
-//! user's alone, with the signed manifest it came by. Before it is used the
-//! manifest's signature is checked again and the build against it, so what is
-//! applied is what was signed, whatever became of the folder meanwhile. It
+//! user's alone, with the signed manifest it came by. A `stable` build is held
+//! to its provenance before it is downloaded: that this repository's release
+//! workflow built it ([`pill_release::slsa`], no network but the release
+//! server's); what proves it is kept beside the build. Before it is used the
+//! manifest's signature is checked again, the build against it and its
+//! provenance, so what is applied is what was signed, whatever became of the
+//! folder meanwhile. It
 //! replaces the app after the next quit, or at once with "Restart to update"
 //! ([`UpdaterService::ready_to_restart`]), which opens Pill again after:
 //!
@@ -51,6 +55,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use pill_release::manifest::{this_arch, this_os};
+use pill_release::slsa::{self, Verdict};
 use pill_release::trust::{verify_file, write_atomic};
 use pill_release::{Artifact, Check, Manifest, TrustState, Version};
 use serde::Serialize;
@@ -204,7 +209,8 @@ pub enum Fault {
     Offline,
     /// It answered, and the file did not come whole.
     FetchFailed,
-    /// The build's size or SHA-256 is not the manifest's.
+    /// The build's size or SHA-256 is not the manifest's, or its provenance
+    /// is not the release workflow's.
     VerifyFailed,
     NoSpace,
     /// The newest release has no desktop build for this system.
@@ -289,10 +295,10 @@ impl Failure {
         let fault = match err {
             Error::Expired { .. } => Fault::Expired,
             Error::Downgrade { .. } => Fault::Downgrade,
-            Error::HashMismatch { .. } | Error::SizeMismatch { .. } => Fault::VerifyFailed,
+            Error::HashMismatch { .. } | Error::SizeMismatch { .. } | Error::BadProvenance { .. } => Fault::VerifyFailed,
             Error::Io(said) if disk_full(said) => Fault::NoSpace,
             // An older copy of the manifest than one taken already, as a cache may still give: signed all the same.
-            Error::Io(_) | Error::StaleSeq { .. } => Fault::FetchFailed,
+            Error::Io(_) | Error::StaleSeq { .. } | Error::NoProvenance { .. } => Fault::FetchFailed,
             _ => Fault::SignatureInvalid,
         };
         Failure::new(fault, format!("refused: {err} [{}]", err.code()))
@@ -340,6 +346,24 @@ impl Source {
             return format!("{}/channels/{channel}.json", mirror.base);
         }
         channel_url(channel)
+    }
+
+    /// The folder of `version`'s release.
+    fn release_folder(&self, version: &str) -> String {
+        #[cfg(test)]
+        if let Some(mirror) = &self.test {
+            return format!("{}/v{version}", mirror.base);
+        }
+        format!("{RELEASES_BASE}/v{version}")
+    }
+
+    /// What a build whose provenance does not check comes to; a test says.
+    fn mode(&self) -> slsa::Mode {
+        #[cfg(test)]
+        if let Some(mirror) = &self.test {
+            return mirror.mode;
+        }
+        slsa::mode()
     }
 
     fn trust(&self, path: &Path, channel: &str) -> Result<TrustState, pill_release::Error> {
@@ -809,7 +833,7 @@ impl UpdaterService {
             return None;
         }
         match self.source.trust(&folder(&self.data).join("trust.json"), channel) {
-            Ok(state) => staged(&self.data, channel, &self.current, &state, this_os(), this_arch(), takes),
+            Ok(state) => staged(&self.data, channel, &self.current, &state, self.source.mode(), this_os(), this_arch(), takes),
             Err(err) => {
                 self.log(&format!("no staged build is used: {err}"));
                 None
@@ -1074,12 +1098,42 @@ impl UpdaterService {
         }
     }
 
+    /// Holds the build to its provenance ([`slsa::attest`]), had from beside
+    /// it: the bundle that proves it, to be kept with it. A newer Sigstore
+    /// root it came with is trusted from now on. None: there is none to have,
+    /// or it goes on without ([`slsa::Mode::Warn`]), and the log says why.
+    fn provenance(&self, channel: &str, offer: &Offer) -> Result<Option<Vec<u8>>, Failure> {
+        let refused = |err| Failure::refused(&err);
+        let path = folder(&self.data).join("trust.json");
+        let trust = self.source.trust(&path, channel).map_err(refused)?;
+        let manifest = Manifest::parse(&offer.signed.manifest).map_err(refused)?;
+        let folders = slsa::folders([self.source.release_folder(&offer.version)], &offer.artifact);
+        let fetch = |url: &str| self.source.get(url, slsa::MOST).map_err(|failure| failure.said);
+        match slsa::attest_blocking(&trust, &manifest, &offer.artifact, &folders, self.source.mode(), fetch).map_err(refused)? {
+            Verdict::Exempt => Ok(None),
+            Verdict::Unproven(err) => {
+                self.log(&format!("{} is taken on its signature alone: {err} [{}]", offer.version, err.code()));
+                Ok(None)
+            }
+            Verdict::Attested(evidence) => {
+                // Read again with no look under way, which moves it on too.
+                let _one = lock(&self.looking);
+                let mut trust = self.source.trust(&path, channel).map_err(refused)?;
+                if evidence.adopt(&mut trust).map_err(refused)? {
+                    trust.save(&path).map_err(refused)?;
+                }
+                Ok(Some(evidence.bundle))
+            }
+        }
+    }
+
     /// The build, had from where the manifest says (its mirrors after),
     /// checked, and staged. Nothing is staged once its turn has passed.
     fn fetch_part(&self, at: &Path, part: &Path, channel: &str, offer: &Offer, turn: u64, cancel: &AtomicBool) -> Result<(), Failure> {
         let artifact = &offer.artifact;
         private_folder(&self.data)?;
         private(at)?;
+        let bundle = self.provenance(channel, offer)?;
         let file = at.join(&artifact.name);
         if file.exists() {
             self.progress(turn, Phase::Verifying, artifact.size);
@@ -1112,7 +1166,7 @@ impl UpdaterService {
         if part.exists() {
             std::fs::rename(part, &file).map_err(|err| Failure::disk(&file, &err))?;
         }
-        say_staged(at, channel, artifact, &offer.version, &offer.signed).map_err(|err| Failure::refused(&err))
+        say_staged(at, channel, artifact, &offer.version, &offer.signed, bundle.as_deref()).map_err(|err| Failure::refused(&err))
     }
 
     fn fetch_checked(&self, url: &str, part: &Path, artifact: &Artifact, turn: u64, cancel: &AtomicBool) -> Result<(), Failure> {
@@ -1356,9 +1410,12 @@ fn staged_for(at: &Path) -> Option<String> {
 }
 
 /// Says of the build in `at` that it is staged for `channel`, and keeps the
-/// signed manifest it came by: [`READY_FILE`] last, once the rest is there. A
+/// signed manifest it came by, and its provenance: [`READY_FILE`] last, once the rest is there. A
 /// build an earlier shell staged with no manifest gets its own here.
-fn say_staged(at: &Path, channel: &str, artifact: &Artifact, version: &str, signed: &Signed) -> Result<(), pill_release::Error> {
+fn say_staged(at: &Path, channel: &str, artifact: &Artifact, version: &str, signed: &Signed, bundle: Option<&[u8]>) -> Result<(), pill_release::Error> {
+    if let Some(bundle) = bundle {
+        keep_private(&at.join(slsa::BUNDLE), bundle)?;
+    }
     keep_private(&at.join(MANIFEST_FILE), &signed.manifest)?;
     keep_private(&at.join(SIGNATURE_FILE), signed.signature.as_bytes())?;
     let ready = serde_json::json!({ "version": version, "channel": channel, "name": artifact.name, "sha256": artifact.sha256, "size": artifact.size });
@@ -1376,11 +1433,15 @@ struct Staged {
 /// The newest staged build of `channel` past `current`, for this system, that
 /// `takes` says yes to, checked again before it is used: the manifest kept
 /// beside it is signed by the channel's root as `state` holds it now, and the
-/// build is the one that manifest names, byte for byte. What `ready.json` says
+/// build is the one that manifest names, byte for byte, and built by the release
+/// workflow, as what is kept beside it proves (to warn, `mode`, one kept with
+/// nothing to prove it is used all the same: that was said when it was staged).
+/// What `ready.json` says
 /// only finds them. A build staged for another channel (before a switch of
 /// tracks) is never swapped in, nor is one with no manifest (a shell before
 /// this one staged it; downloaded again, it is found whole and gets one).
-fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &str, arch: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
+#[allow(clippy::too_many_arguments)]
+fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, mode: slsa::Mode, os: &str, arch: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
     let own = Version::parse(current).ok();
     let mut found: Vec<(Version, Staged, Artifact)> = std::fs::read_dir(folder(data))
         .ok()?
@@ -1397,6 +1458,9 @@ fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &st
                 return None;
             }
             let artifact = pick(&manifest, os, arch).filter(|artifact| !artifact.name.contains(['/', '\\']))?.clone();
+            if mode == slsa::Mode::Enforce && state.needs_provenance(channel) {
+                state.verify_provenance(&manifest, &artifact, &std::fs::read(at.join(slsa::BUNDLE)).ok()?).ok()?;
+            }
             Some((version, Staged { version: manifest.version, file: at.join(&artifact.name), sha256: artifact.sha256.clone() }, artifact))
         })
         .collect();
@@ -1980,7 +2044,7 @@ pub(crate) mod tests {
             published_at: 1_800_000_000,
             expires_at: 1_800_000_000 + 30 * 86_400,
             root_version: 1,
-            commit: String::new(),
+            commit: "0".repeat(40),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
             min_native_version: None,
@@ -2089,7 +2153,7 @@ pub(crate) mod tests {
         // of the other's.
         let mut state = TrustState::with_root(test::root());
         let mut redpill_root = test::root();
-        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }];
         state.set_channel_root("redpill", redpill_root).unwrap();
         let now = 1_800_000_100;
         let mut red = manifest("0.3.0-redpill.1", 3, all());
@@ -2281,7 +2345,7 @@ pub(crate) mod tests {
         let mut m = manifest(version, 1, vec![build.clone()]);
         m.channel = channel.into();
         let (bytes, sig) = signed(&m, key);
-        say_staged(&at, channel, &build, version, &Signed { manifest: bytes, signature: sig }).unwrap();
+        say_staged(&at, channel, &build, version, &Signed { manifest: bytes, signature: sig }, None).unwrap();
         at.join(name)
     }
 
@@ -2291,9 +2355,9 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let mut state = TrustState::with_root(test::root());
         let mut redpill_root = test::root();
-        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }];
         state.set_channel_root("redpill", redpill_root).unwrap();
-        let on = |channel: &str| staged(&data, channel, current(), &state, "linux", "x86_64", |_| true);
+        let on = |channel: &str| staged(&data, channel, current(), &state, slsa::Mode::Enforce, "linux", "x86_64", |_| true);
         assert_eq!(on("stable"), None, "nothing staged");
 
         let good = put(&data, "99.0.0", "stable", "primary", b"good");
@@ -2317,7 +2381,7 @@ pub(crate) mod tests {
         let best = on("stable").unwrap();
         assert_eq!((best.version.as_str(), &best.file), ("99.0.0", &good));
         assert_eq!(best.sha256, pill_release::trust::sha256_file(&good).unwrap());
-        assert_eq!(staged(&data, "stable", current(), &state, "linux", "aarch64", |_| true), None, "another system's");
+        assert_eq!(staged(&data, "stable", current(), &state, slsa::Mode::Enforce, "linux", "aarch64", |_| true), None, "another system's");
         #[cfg(unix)]
         {
             // A link in a version's place is not looked through.
@@ -2395,10 +2459,11 @@ pub(crate) mod tests {
         pub root: pill_release::Root,
         /// What the new app's signature is held to: nothing, unless a test says.
         pub requirement: Result<String, String>,
+        pub mode: slsa::Mode,
     }
 
     fn mirror(base: String) -> Mirror {
-        Mirror { base, root: test::root(), requirement: Ok(String::new()) }
+        Mirror { base, root: test::root(), requirement: Ok(String::new()), mode: slsa::Mode::Enforce }
     }
 
     /// What the server answers a path with.
@@ -3134,7 +3199,7 @@ pub(crate) mod tests {
         let mut build = artifact("build.tar.gz", this_os(), this_arch(), "desktop");
         (build.sha256, build.size) = (pill_release::trust::sha256_file(&file).unwrap(), std::fs::metadata(&file).unwrap().len());
         let (manifest, signature) = signed(&manifest(version, 1, vec![build.clone()]), "primary");
-        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }).unwrap();
+        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }, None).unwrap();
         at
     }
 
@@ -3194,6 +3259,93 @@ pub(crate) mod tests {
         ready(2);
         assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
         assert_eq!(scratch.version(), "0.2.0");
+    }
+
+    /// A stable build is held to its provenance: before it is downloaded, and
+    /// again before it goes in, by what is kept beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_stable_build_is_held_to_its_provenance() {
+        use pill_release::slsa::test::{require_provenance, signed_root, Provenance, Sigstore, ROTATED, SIGSTORE, STRANGER};
+        let scratch = Scratch::new("provenance");
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build.clone()));
+        let trust_path = folder(&scratch.data()).join("trust.json");
+        private_folder(&scratch.data()).unwrap();
+        let mut trust = TrustState::with_root(test::root());
+        require_provenance(&mut trust);
+        trust.save(&trust_path).unwrap();
+        let published = |file: &str, bytes: Vec<u8>| server.put(&format!("/v0.2.0/{file}"), Answer::Whole(bytes));
+        let attest = |by: Sigstore| {
+            let Some(Answer::Whole(manifest)) = lock(&server.paths).get("/channels/stable.json").cloned() else { panic!("published") };
+            published(slsa::BUNDLE, Provenance::of(&Manifest::parse(&manifest).unwrap(), 1_800_000_000).signed_by(by).bundle());
+        };
+        let service = scratch.service(&source);
+        let tried = |service: &Arc<UpdaterService>| {
+            service.check(None).unwrap();
+            service.download().unwrap();
+            let state = settled(service);
+            (state.phase, state.error_code)
+        };
+        assert_eq!(tried(&service), (Phase::Error, Some("fetch_failed")), "none");
+        attest(STRANGER);
+        assert_eq!(tried(&service), (Phase::Error, Some("verify_failed")), "by another");
+        assert_eq!(server.asked("/build.tar.gz"), 0, "nothing of it was downloaded");
+        attest(SIGSTORE);
+        assert_eq!(tried(&service), (Phase::Ready, None));
+
+        // What proves it gone, or of something else: it does not go in, and
+        // only what proves it is had again.
+        let kept = folder(&scratch.data()).join("0.2.0").join(slsa::BUNDLE);
+        for spoilt in [None, Some(&b"{}"[..])] {
+            match spoilt {
+                None => std::fs::remove_file(&kept).unwrap(),
+                Some(bytes) => std::fs::write(&kept, bytes).unwrap(),
+            }
+            assert!(service.held("stable", |_| true).is_none());
+            let next = scratch.service(&source);
+            next.take_staged();
+            assert_eq!(next.state().phase, Phase::Idle);
+            assert_eq!(tried(&next), (Phase::Ready, None));
+            assert!(service.held("stable", |_| true).is_some());
+        }
+        assert_eq!(server.asked("/build.tar.gz"), 1);
+
+        // Sigstore changed its keys since this app was built.
+        std::fs::remove_file(&kept).unwrap();
+        attest(ROTATED);
+        assert_eq!(tried(&scratch.service(&source)), (Phase::Error, Some("verify_failed")));
+        let next = ROTATED.root(2);
+        published(slsa::ROOT_UPDATE, next.clone().into_bytes());
+        published(&format!("{}.sig", slsa::ROOT_UPDATE), signed_root(&next).into_bytes());
+        let service = scratch.service(&source);
+        assert_eq!(tried(&service), (Phase::Ready, None));
+        assert_eq!(TrustState::load_with(&trust_path, &test::root()).unwrap().sigstore_root().sigstore_version, 2, "kept");
+        assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
+        assert_eq!(scratch.version(), "0.2.0");
+    }
+
+    /// Only to be warned of, a stable build with no provenance goes on, on its
+    /// signature.
+    #[test]
+    fn a_build_nothing_proves_is_taken_where_it_is_only_warned_of() {
+        let scratch = Scratch::new("unproven");
+        let (server, mut source) = Server::start();
+        source.test.as_mut().unwrap().mode = slsa::Mode::Warn;
+        let build = vec![7u8; 1000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build));
+        private_folder(&scratch.data()).unwrap();
+        let mut trust = TrustState::with_root(test::root());
+        pill_release::slsa::test::require_provenance(&mut trust);
+        trust.save(&folder(&scratch.data()).join("trust.json")).unwrap();
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        assert!(service.held("stable", |_| true).is_some());
     }
 
     /// A build a shell before this one staged has no manifest beside it: never
@@ -3534,7 +3686,7 @@ pub(crate) mod tests {
         let mut build = artifact("build.tar.gz", this_os(), this_arch(), "desktop");
         (build.sha256, build.size) = (pill_release::trust::sha256_file(&file).unwrap(), std::fs::metadata(&file).unwrap().len());
         let (manifest, signature) = signed(&manifest(version, 1, vec![build.clone()]), "primary");
-        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }).unwrap();
+        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }, None).unwrap();
         let service = Arc::new(UpdaterService::of(data, "0.1.0", Some(target.to_path_buf()), Server::start().1, None));
         service.take_staged();
         assert_eq!(service.state().phase, Phase::Ready);

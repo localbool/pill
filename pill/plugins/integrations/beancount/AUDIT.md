@@ -128,7 +128,11 @@ One thing these rules do not catch is a link made first (`ln -s /proc/self/envir
 
 `bean-query` takes a file with a prefix saying how to read it: `beancount:/books/main.beancount`, or `csv:/etc/passwd`, which reads any CSV-like file as a table (`CREATE TABLE ... USING 'csv:/x'` opens one too). A call from another machine or a sandbox was already refused a word starting with a host path, but `csv:/etc/passwd` starts with a letter and passed that check, leaving only the sandbox the run is held in. With `"block_coder_paths": true` such a call is refused any prefix aimed at a host path, any `:` or quote before one, and any `scheme://` address. Spaces and control characters before a path, at the start of a word or after a quote, hide nothing: `bean-query` drops them, so `USING ' /x.csv'` is refused as `USING '/x.csv'` is.
 
-Reports still pass, account names and dates included. From elsewhere, a query whose quoted text starts with `/`, `\`, `~` or `..`, after any spaces, is refused as a path would be. A call on the member's own machine is not held to this. The manifest declares no `triggers`.
+Reports still pass, account names and dates included. From elsewhere, a query whose quoted text starts with `/`, `\`, `~`, `../`, `..\` or `..:`, after any spaces, is refused as a path would be; a plain `'..'` passes, and names no file. A pattern that starts with a regex escape, such as `'\d+'`, is refused too, since the rule reads its `\` as a Windows path (an accepted trade-off, as for hledger: the same query runs on the member's own machine, and from elsewhere `'[0-9]+'` says the same). A call on the member's own machine is not held to this. The manifest declares no `triggers`.
+
+## Variables in a path from another machine (`runtime.block_bare_env_vars`)
+
+Beancount expands `~` and `$NAME` in the file it is given (`beancount/loader.py:114`), so `$HOME-old/main.beancount` opens a file in a folder beside the home folder. On a Mac that is the member's own home. `$HOME/x` and `${HOME}` were already refused from another machine or a sandbox, but `$HOME-old/x` and `beancount:$HOME-old/x` passed the word check, leaving only the sandbox the run is held in. With `"block_bare_env_vars": true` such a call is refused any word that starts with a variable, or has one after a `:`, `=` or quote. A `$` that ends a pattern (`'^Assets:Bank$'`) still passes. An unset variable is left as written, never emptied, so none can turn `.$NAME.` into `..`. A call on the member's own machine is not held to this.
 
 ## Encrypted files
 

@@ -10,6 +10,7 @@ import type { Json, Row } from "@pill/sync";
 import { getPlatform, hashFor, setHashOpener } from "../platform";
 import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
 import type { AppLockState, AskLike, BridgeRuntime as Runtime } from "../platform/bridgeRuntime";
+import { isForeground, onForegroundEvent } from "../platform/foreground";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, QuickReply, SharePayload, ShareTargets } from "../platform/types";
 import { replyCommandId, replyReadAt, replyRefusedForGood } from "../platform/quickReply";
 import { appendDraft, cancelPlaceWait, clearDictationStart, clearShareHandoffs, giveSharedWords, placeIntent, placeWhenKnown, queueInAppDraft, queueSharedFiles } from "../platform/shareHandoff";
@@ -419,10 +420,15 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
   let rt: Runtime | null = null;
   // The assistant's chat on screen (a phone's root list up over it is not, nor one behind the App lock): told to the hub
   // with the focus, so its messages are neither shown nor pushed to this device while it shows them itself.
-  // In use too (the screen in front, focused and visible, as the runtime tells the hub): only then is it read
+  // In use too (the app in front, `foreground.ts`, and focused, as the runtime tells the hub): only then is it read
   // (`member.mark_in_app_read`, which clears its notifications everywhere), and again each time it comes back into use.
+  // In front alone is not enough: an Android app before 1.0.4 never says it is put away, and there the focus holds it.
+  // An iOS app before 1.0.4 (1.0.0, 1.0.2, 1.0.3) says it only as its grace in the back ends (`graceSaveAt`, 22 s,
+  // `AppDelegate.swift`), and is believed over a hidden page from the start (`saysAway`, `bridgeRuntime.ts`): back in
+  // front over a page that still says hidden, then left with no `blur`, both hold for those 22 s, and a message that
+  // comes to the open chat meanwhile may be marked read unseen. The app's 1.0.4 ends it, saying so as it is put away.
   const [focused, setFocused] = createSignal(false, { ownedWrite: true });
-  const [visible, setVisible] = createSignal(typeof document === "undefined" || document.visibilityState === "visible", { ownedWrite: true });
+  const [visible, setVisible] = createSignal(isForeground(), { ownedWrite: true });
   const chatScreen = () => ({ screen: place().screen.kind, covered: phone() && drawer(), locked: lockState().locked, focused: focused(), visible: visible() });
   const chatShown = () => chatOnScreen(chatScreen());
   createEffect(chatShown, (on) => rt?.showing(on ? IN_APP_SURFACE : null));
@@ -475,9 +481,10 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     if (isPopoutWindow()) return () => {};
     const p = the();
     lock.start();
+    const offFront = onForegroundEvent((e) => void setVisible(e.kind !== "background"));
+    // Read again now it is heard: the app may have come back, or been put away, since `visible` was first read.
+    setVisible(isForeground());
     // Locked as the app goes to the back; asked again as it comes back.
-    const look = () => void setVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", look);
     const offLock = followAppLock(lock, { doc: document, win: window, platform });
     const runtime = startBridgeRuntime({
       platform,
@@ -518,6 +525,8 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       backgrounded: () => p.backgrounded(),
       // This screen in use or not, as the hub is told: the In-app chat reads only while it is.
       onFocus: setFocused,
+      // As `visible` was just read again: put away or back since setup, the focus starts from the same truth.
+      isForeground,
       doc: document,
       win: window,
     });
@@ -553,7 +562,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       runtime.stop();
       offLock();
       offStatus();
-      document.removeEventListener("visibilitychange", look);
+      offFront();
       for (const off of offRows.splice(0)) off();
     };
   });

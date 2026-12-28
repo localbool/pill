@@ -59,7 +59,7 @@ function Folder(props: { row: FolderRow; onPress: (row: FolderRow) => void; onRe
             <span class="us-row-e">
               <Show when={r().words}>{said()}</Show>
               <Show when={r().remove} fallback={mark()}>
-                <IconBtn icon="i-x" class="nsp-x" label={`Remove ${r().path}`} onClick={(e) => props.onRemove(r(), e.currentTarget as HTMLElement)} />
+                <IconBtn icon="i-x" class="nsp-x" label={`Remove ${r().path}`} tip="Remove" onClick={(e) => props.onRemove(r(), e.currentTarget as HTMLElement)} />
               </Show>
             </span>
           </div>

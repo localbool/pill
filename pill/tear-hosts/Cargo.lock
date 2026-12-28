@@ -733,6 +733,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "p384"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "sha2",
+]
+
+[[package]]
 name = "phf"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -850,9 +862,11 @@ name = "pill-release"
 version = "1.0.2"
 dependencies = [
  "base64",
+ "der",
  "ed25519-dalek",
  "getrandom 0.3.4",
  "p256",
+ "p384",
  "serde",
  "serde_json",
  "sha2",
@@ -1455,7 +1469,7 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 [[package]]
 name = "tear-host"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?rev=5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+source = "git+https://github.com/anomalyco/tear?rev=1e5ab1d4652a0a401b8fd033f3398ed2b4750b11#1e5ab1d4652a0a401b8fd033f3398ed2b4750b11"
 dependencies = [
  "libc",
  "serde",
@@ -1466,7 +1480,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?rev=5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+source = "git+https://github.com/anomalyco/tear?rev=1e5ab1d4652a0a401b8fd033f3398ed2b4750b11#1e5ab1d4652a0a401b8fd033f3398ed2b4750b11"
 dependencies = [
  "serde_json",
  "tear-pbt-core",
@@ -1476,7 +1490,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-core"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?rev=5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+source = "git+https://github.com/anomalyco/tear?rev=1e5ab1d4652a0a401b8fd033f3398ed2b4750b11#1e5ab1d4652a0a401b8fd033f3398ed2b4750b11"
 dependencies = [
  "serde",
  "serde_json",
@@ -1485,7 +1499,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-macros"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?rev=5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+source = "git+https://github.com/anomalyco/tear?rev=1e5ab1d4652a0a401b8fd033f3398ed2b4750b11#1e5ab1d4652a0a401b8fd033f3398ed2b4750b11"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1495,7 +1509,7 @@ dependencies = [
 [[package]]
 name = "tear-protocol"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear?rev=5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434#5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434"
+source = "git+https://github.com/anomalyco/tear?rev=1e5ab1d4652a0a401b8fd033f3398ed2b4750b11#1e5ab1d4652a0a401b8fd033f3398ed2b4750b11"
 dependencies = [
  "serde",
  "serde_json",

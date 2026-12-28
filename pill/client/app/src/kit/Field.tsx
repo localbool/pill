@@ -98,11 +98,12 @@ export interface SegOption<T extends string> {
   icon?: string;
 }
 /** One choice of two to four that fit on one line, one always chosen. */
-export function Seg<T extends string>(props: { label: string; value: T; options: ReadonlyArray<SegOption<T>>; onChange: (v: T) => void; disabled?: boolean; class?: string }): JSX.Element {
+export function Seg<T extends string>(props: { label: string; value: T; options: ReadonlyArray<SegOption<T>>; onChange: (v: T) => void; disabled?: boolean; class?: string; /** The id of the line beside it, said after its name as it is reached. */ describedBy?: string }): JSX.Element {
   return (
     <SegmentedControl
       class={props.class ? `u-seg ${props.class}` : "u-seg"}
       aria-label={props.label}
+      aria-describedby={props.describedBy}
       value={props.value}
       disabled={props.disabled}
       onValueChange={(v: string | null) => v !== null && v !== props.value && props.onChange(v as T)}

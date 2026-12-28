@@ -277,13 +277,13 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
               </Show>
               <Show when={several()}>
                 <span class="drt">
-                  <button type="button" class="ib" aria-label={`Move message ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>
+                  <button type="button" class="ib" data-tip="Move up" aria-label={`Move message ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>
                     <Ic i="i-upc" class="ic s" />
                   </button>
-                  <button type="button" class="ib" aria-label={`Move message ${i + 1} down`} disabled={i === list().length - 1} onClick={() => move(i, 1)}>
+                  <button type="button" class="ib" data-tip="Move down" aria-label={`Move message ${i + 1} down`} disabled={i === list().length - 1} onClick={() => move(i, 1)}>
                     <Ic i="i-down" class="ic s" />
                   </button>
-                  <button type="button" class="ib" aria-label={i === 0 ? "Join messages 1 and 2" : `Merge message ${i + 1} into message ${i}`} onClick={() => merge(i === 0 ? 1 : i)}>
+                  <button type="button" class="ib" data-tip={i === 0 ? "Join messages" : "Merge with previous"} aria-label={i === 0 ? "Join messages 1 and 2" : `Merge message ${i + 1} into message ${i}`} onClick={() => merge(i === 0 ? 1 : i)}>
                     <Ic i="i-minus" class="ic s" />
                   </button>
                 </span>

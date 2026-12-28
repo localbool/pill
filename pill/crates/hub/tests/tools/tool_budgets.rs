@@ -685,6 +685,13 @@ mod budget {
         // never core. Measured 2228 B on boat.dev.
         // Its default template (`default_image`): was 2240 (2228).
         ("sandbox_provider_update", 2368),
+        // Cards v2 V2 (itm_01MARBXCY83PS7WVX8DXQG2KB5, 2026-12-28): `data`'s
+        // `blocks`, what each of the ten kinds is for and takes, and three
+        // worked examples; offered by a hub that says `feat:cards_ux_v2`
+        // alone (`Catalog::without_card_blocks`), never core. Under what
+        // `tool_find` tells whole of a tool looked up by name (`FIND_CAP`).
+        // Was under 2 KB, and is without them.
+        ("card_create", 3648), // 3623
     ];
 }
 
@@ -1469,9 +1476,16 @@ mod ceilings {
     // deferred, never core): worker 228, writer 235. Measured over main `1fcb3d2c`
     // (`job_01MAWWZ9H6QMGFK42KCCAC67GC`): worker 233_055 B, writer 239_904 B,
     // each ceiling to the next 500 B (232_500 -> 233_500, 239_000 -> 240_000).
-    pub const WORKER_BYTES: usize = 233_500;
+    // Cards v2 V2 (itm_01MARBXCY83PS7WVX8DXQG2KB5): `card_create`'s `blocks`
+    // and their guidance, in every tier (no new tool; deferred, never core).
+    // Measured as sent over main `bbde7cc41`
+    // (`job_01MAXNN1B52H56QJJ6EA4WTRC6`): worker 234_530 B, writer
+    // 241_379 B, Hive 552_935 B, home 545_798 B, owner 621_268 B, each
+    // ceiling to the next 500 B: 233_500 -> 235_000, 240_000 -> 241_500,
+    // 551_500 -> 553_000, 544_500 -> 546_000, 620_000 -> 621_500.
+    pub const WORKER_BYTES: usize = 235_000;
     pub const WRITER_TOOLS: usize = 235;
-    pub const WRITER_BYTES: usize = 240_000;
+    pub const WRITER_BYTES: usize = 241_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1536,7 +1550,8 @@ mod ceilings {
     // walls too. Its core list, all it is sent unasked, is not a byte longer
     // (`a_hives_core_is_no_larger_for_what_it_finds`).
     pub const HIVE_TOOLS: usize = 529;
-    pub const HIVE_BYTES: usize = 551_500;
+    // 551_500 -> 553_000 for cards' `blocks` (see the worker's note).
+    pub const HIVE_BYTES: usize = 553_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1714,10 +1729,12 @@ mod ceilings {
     // `member_set_ui_prefs`'s `locale` (+315 B, the Hive's, home's and the
     // owner's, as measured by job_01MAWNX810K2XC968T8BF6TNSB) over those:
     // home to the next 500 B (544_000 -> 544_500), Hive and owner within theirs.
+    // Cards' `blocks` (see the worker's note): home 544_500 -> 546_000, owner
+    // 620_000 -> 621_500.
     pub const HOME_TOOLS: usize = 526;
-    pub const HOME_BYTES: usize = 544_500;
+    pub const HOME_BYTES: usize = 546_000;
     pub const OWNER_TOOLS: usize = 607;
-    pub const OWNER_BYTES: usize = 620_000;
+    pub const OWNER_BYTES: usize = 621_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
@@ -2913,11 +2930,11 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,658 B
-    // (1,726 B left), `job_start` (slim, 1,456 B) the last taken, so growth
-    // past 1,726 B evicts `job_start` and fails here at once; full, 23 in
-    // 16,313 B (71 B left), every one said before among them, but the seven
-    // after `wiki_index` are outside `HIVE_FULL`, so growth past 71 B evicts
+    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,715 B
+    // (1,669 B left), `job_start` (slim, 1,456 B) the last taken, so growth
+    // past 1,669 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,340 B (44 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 44 B evicts
     // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
     // 1,068 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
     // never bump a constant to pass.
@@ -2989,7 +3006,7 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// 483 B are left (15,901 B said). Growth past that in any schema said evicts `item_file`,
+/// 426 B are left (15,958 B said). Growth past that in any schema said evicts `item_file`,
 /// the last taken, and fails here: trim on purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {

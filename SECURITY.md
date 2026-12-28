@@ -62,7 +62,17 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   hash, no instance ID, and no hardware or OS details. The desktop app's
   names only its own release (`pill-desktop/<version>`). When you update, or when auto-update (off by default in
   Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. With **Download updates
+  from the addresses in the manifest, and each file is checked against it. On the `stable` track the
+  hub and the desktop app also fetch the release's build provenance (`slsa-provenance.sigstore.json`,
+  and `sigstore-trusted-root.json` with its signature where there is one) from the same release's
+  folder on the same servers, and check on your machine that this repository's release workflow
+  attested the file, on a run from the commit the manifest names: nothing is sent to Sigstore or to
+  GitHub's API. For now a file whose provenance is missing or wrong is still installed on its
+  release signature, and the log says so; run Pill with `PILL_SLSA_VERIFY=enforce` to have it refused
+  (what the check covers, and what it does not, is in
+  [the Sigstore root](pill/docs/sigstore-root.md)). Your other machines get it from the hub;
+  one whose hub has none (a hub older than it) asks those same servers itself, with the `User-Agent`
+  `pill-node/<version>`. With **Download updates
   automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same
   files, from the same addresses, as soon as it finds a release: its own, and one for each platform
   of your connected machines the release would update. It checks each one, keeps it on its disk, and
@@ -110,7 +120,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   yet, downloads the signed guest image
   for its own release track and processor from `releases.pill.dev` (or `PILL_RELEASE_BASE_URL`,
   else `PILL_RELEASE_URL`): the track's manifest and its signature, then the image the manifest names,
-  checked against the manifest before it is unpacked. Its `User-Agent` header names only the node's
+  checked against the manifest before it is unpacked. On the `stable` track it first fetches that
+  release's build provenance, from beside the image, as **Software updates** above does. Its `User-Agent` header names only the node's
   release (`pill-node/<version>`): no commit hash, no instance ID, and no hardware or OS details. It
   asks once, then again after a minute, 5, 15 and 60 minutes while it fails, then every hour until a
   download succeeds. Once an image this machine can use is installed, it asks again only while its
@@ -157,7 +168,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   sandbox's processor; else it downloads, once per release and processor, the release manifest and
   its signature from `releases.pill.dev` (or `PILL_RELEASE_URL`; the `stable` track falls back to
   GitHub as above) and the Linux `cli` archive for the sandbox's processor from the addresses in
-  that manifest. For a newer release your machines took, it always downloads that release's
+  that manifest (on `stable`, with the release's build provenance, as **Software updates** above).
+  For a newer release your machines took, it always downloads that release's
   manifest, signature and Linux `cli` archive the same way, **even when a Linux `pill-node` sits
   beside the hub** (that one is the hub's older build). If that download fails, or the newer
   `pill-node` does not run in the sandbox, the hub falls back to its own release's `pill-node` and
@@ -1001,8 +1013,9 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     holds it.
   - The check that no word of the caller's names a path outside its folder reads words: host paths,
     and variables expanded into one; where the manifest says so (`runtime.block_coder_paths`:
-    FFmpeg, ImageMagick), schemes and coders aimed at one (`text:/etc/passwd`); and where it says
-    so (`runtime.block_bare_env_vars`: Email), bare variables. A manifest's
+    auto-editor, Beancount, FFmpeg, hledger, ImageMagick, MediaInfo, pandoc, samtools), schemes and
+    coders aimed at one (`text:/etc/passwd`); and where it says so
+    (`runtime.block_bare_env_vars`: Email, Beancount), bare variables. A manifest's
     `runtime.blocked_arg_substrings` (`${` on Email, `:file` on Cloudflare) refuses a word holding
     one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked
     only on a Windows host. The value of a flag the manifest declares no path
@@ -1302,8 +1315,9 @@ these from a caller that shows the local key alone, and takes them only from a s
 - adding or changing an MCP server, or who gets it (`mcp_server.add`, `mcp_server.update`,
   `mcp_server.set_access`, `node.set_mcp_servers`), and trying one on another machine (`mcp_server.test`). A
   secret pasted with a refused change is never kept;
-- opening a card's public link: `card.set_public_links` turned on, and sharing a card or approving a share in
-  the app (`cards.share`, `cards.approve`). Turning public links off is not held;
+- opening a card's public link: `card.set_public_links` turned on, a contact let share public cards again
+  (`contact.update`, or `assistant.audit.undo` of a change that turned it off), and sharing a card or approving a
+  share in the app (`cards.share`, `cards.approve`). Turning public links off is not held;
 - leaving words where you would take them for your own: a `/` snippet (`snippet.save`) or a draft in one of
   your composers (`composer_draft.put`);
 - making or changing a routine whose watcher, gate or script could run on another machine

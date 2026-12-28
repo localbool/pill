@@ -713,8 +713,8 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27:not(.phn)>.rail::-webkit-scrollbar{display:none}
 /* Said here as well as in board9c.css, which a re-pull of the board (tools/boards.py) writes over. */
 .bd .app.r27:not(.phn)>.rail button{flex:none}
-/* A scroller clips what stands past its edge, so Home's and Files' tip is not drawn on the button: the rail's tip
-   (shell/Sidebar.tsx) opens in the top layer beside it, on hover and on keyboard focus. Drawn as board 9c's pill was. */
+/* A scroller clips what stands past its edge, so Home's and Files' tip is not drawn on the button: the app's tooltip
+   (kit/tooltip.ts) opens in the top layer beside it, on hover and on keyboard focus. */
 .bd .app.r27>.rail .hmi::after{content:none}
 /* IM-2: away from Home, Home's button carries a count of the assistant's unread In-app messages (`1`..`99+`), as the
    phone's dock says it on Home: ink on its own pill at the button's top corner, a ring of the rail's ground round it,
@@ -727,9 +727,6 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .app.phn .rail .fxr{display:none}
 /* The Roles row while a role is starved: the layers mark in ink, beside the turns waiting. */
 :is(.col,.srl) li>.row>.mk.lyr{color:var(--text)}
-.bd .rail-tip{position:fixed;inset:auto;z-index:20;width:auto;height:auto;margin:0;padding:6px 10px;border:0;border-radius:12px;overflow:visible;background:var(--control);color:var(--text);font:var(--t-ui);white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
-.bd .rail-tip:not([data-open]){display:none}
-.bd .app.r27:is(.phn,.sb-off)>.rail-tip{display:none}
 
 /* A row taller than its words (a min-height over its padding and its lines) keeps its one track of words on its
    middle, never stretched from its top: what the row ends with (`align-self:start`, on the first line) then stands

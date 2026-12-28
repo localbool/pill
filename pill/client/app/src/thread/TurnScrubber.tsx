@@ -23,7 +23,7 @@ import type { JSX } from "@solidjs/web";
 import { SheetGrab } from "../kit/Sheet";
 import { hapticTick } from "../platform/haptics";
 import { Ic } from "../ui";
-import { KIND_WORD, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubStrayed, scrubTo } from "./turnScrubberModel";
+import { KIND_WORD, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, nearestRow, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubStrayed, scrubTo } from "./turnScrubberModel";
 import type { Landmark, LandmarkKind, OutlineFilter } from "./turnScrubberModel";
 import "./thread-ergonomics.css";
 
@@ -235,8 +235,12 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   // Earlier turns read in come in above: the list is scrolled by the room they took, so the row that was first stays where
   // it was, and the mark stands on its row at once (it has not moved, its number has). Show earlier gone with the last of
   // them, a focus in it goes to that row. Another kind chosen, the rows are others: the mark is on its row at once there
-  // too, never gliding in over rows it was not at, and that row stands in the middle of the list, as when it opened.
-  let first: { id: string; filter: OutlineFilter; y: number } | null = null;
+  // too, never gliding in over rows it was not at, and that row stands in the middle of the list, as when it opened. A kind
+  // the reader's own landmark is not of has no row of theirs: the one nearest it in the thread stands there, unmarked.
+  let first: { id: string; y: number } | null = null;
+  /** The kind listed when the rows were last looked at, kept while the Outline is open: one whose last row went is still
+   * the kind another is chosen after. */
+  let lastFilter: OutlineFilter | null = null;
   let earlierBtn: HTMLButtonElement | undefined;
   let earlierFocus = false;
   const leftEarlier = (e: FocusEvent) => {
@@ -262,26 +266,26 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   const keepFirst = (rows: readonly Landmark[]) => {
     const box = listEl;
     const drawn = box && rows.length ? box.querySelectorAll<HTMLElement>(".te-row") : null;
-    const filter = props.filter();
-    if (!box || !drawn?.[0]) {
+    const filter = box && props.open() ? props.filter() : null;
+    const turned = lastFilter !== null && lastFilter !== filter;
+    lastFilter = filter;
+    if (!box || !filter || !drawn?.[0]) {
       // Closed, or nothing listed.
       endStill(box);
       return void (first = null);
     }
-    const turned = !!first && first.filter !== filter;
-    const row = first?.filter === filter ? drawn[rows.findIndex((l) => l.id === first!.id)] : undefined;
+    const row = first && !turned ? drawn[rows.findIndex((l) => l.id === first!.id)] : undefined;
     const by = row ? row.offsetTop - first!.y : 0;
     if (by || turned) {
       holdStill(box);
       if (by) box.scrollTop += by;
-      // A kind the reader's own landmark is not of has no row of theirs to bring in: the list stays where it is.
-      if (turned) reveal(hereRow(), true);
+      if (turned) reveal(hereRow() ?? drawn[nearestRow(props.landmarks(), rows, props.active())] ?? drawn[0], true);
     }
     if (earlierFocus && !earlierBtn?.isConnected) {
       earlierFocus = false;
       (row ?? drawn[0]).focus({ preventScroll: true });
     }
-    first = { id: rows[0]!.id, filter, y: drawn[0].offsetTop };
+    first = { id: rows[0]!.id, y: drawn[0].offsetTop };
     edges();
   };
   createEffect(

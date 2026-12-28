@@ -405,13 +405,19 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
             turn = row.turn;
         }
     }
-    // A thread raises a draft only if its role drafts outward.
+    // A thread raises a channel draft only if its role drafts outward, and
+    // an outward draft (for the member to approve) unless it only reads.
+    // Nor is an outward draft raised for a thread that only reads: the
+    // thread an ask is for is the one that sends it.
     if let Actor::Thread { thread: asker } = &ctx.actor {
-        if a.parts
-            .iter()
-            .any(|part| matches!(part.spec, PartSpec::Draft { .. } | PartSpec::OutwardDraft { .. }))
-        {
+        if a.parts.iter().any(|part| matches!(part.spec, PartSpec::Draft { .. })) {
             may::draft_outward(ctx, asker)?;
+        }
+        if a.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. })) {
+            may::draft_for_inbox(ctx, asker)?;
+            if let Some(sender) = thread.as_ref().filter(|sender| *sender != asker) {
+                may::draft_for_inbox(ctx, sender)?;
+            }
         }
     }
     if let Some(member) = &a.to {
@@ -1119,7 +1125,7 @@ fn part_said(part: &Part) -> String {
         PartSpec::Draft { recipient, text, .. } => format!("to {}: {}", recipient.trim(), text.trim()),
         PartSpec::SignOff { what, .. } => what.clone(),
         PartSpec::Spend { vendor, item, amount, currency, how_often, .. } => {
-            let cost = amount.map(|minor| format!("{}.{:02} {}", minor / 100, (minor % 100).abs(), currency.trim())).unwrap_or_default();
+            let cost = amount.map(|minor| format!("{} {}", pill_proto::currency::minor_decimal(minor, currency), currency.trim())).unwrap_or_default();
             joined(&[item.as_str(), vendor.as_str(), cost.as_str(), how_often.as_str()])
         }
         PartSpec::Choice { question, options, .. } => {
@@ -1260,6 +1266,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
+    // An outward draft goes out on the owner's own yes alone (`answer_part`).
+    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. }));
     // A pill.link card's share: its yes counts from the member alone, never
     // through his assistant ([`members_own`]), which may send him the
     // one-use form that takes it.
@@ -1278,7 +1286,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         } else if installs {
             "It installs or stops software on a machine"
         } else if members_own {
-            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner, or deletes a View for good"
+            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner or who may share public pill.link cards, or deletes a View for good"
         } else {
             "It is the owner's own to approve"
         };
@@ -3376,6 +3384,13 @@ fn answer_part(
             return not_allowed(UNLOCK_OWNERS_OWN);
         }
     }
+    // An outward draft goes out on the member's own yes: never the owner's
+    // assistant thread's, whoever raised it (itself, its helper, or a
+    // project's thread it may have started), or it would send mail no
+    // person saw. It may decline one or answer in words for him.
+    if matches!((&slot.spec, value), (PartSpec::OutwardDraft { .. }, AnswerValue::Yes)) && assistant.is_some() {
+        return not_allowed("an outward draft is approved by the member alone, in Inbox");
+    }
     // With a Vault password on, a vault item is unlocked, and a spend paid
     // with a vaulted card approved, only with the password: the hub's own
     // answer once it opened the vault (`vault.unlock_for_ask`, an unlock
@@ -4084,9 +4099,9 @@ pub const SKILLS_MCP_MEMBERS_OWN: &str = "a change to the workspace's skills or 
 /// pill-router's, or dictation's key, provider or address, or a sandbox
 /// provider's kept key), a custom sandbox plugin added, the most one Linux
 /// heavy job may ask of a sandbox provider, what may
-/// interrupt him (his notifications, a device's pushes, a project's), or a
-/// View deleted for good.
-pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
+/// interrupt him (his notifications, a device's pushes, a project's), who
+/// may share public pill.link cards, or a View deleted for good.
+pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner or who may share public pill.link cards, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
 
 /// `f` run as `member` (the owner's assistant thread answering for him),
 /// so what his answer does (a setting changed, a standing approval, a

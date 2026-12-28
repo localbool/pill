@@ -9,7 +9,7 @@ import { APPROVABLE, choicesOf, optionLabel, recommendationOf } from "./quick";
 import type { QuickStep } from "./quick";
 import { matchesInboxScope } from "./inboxScope";
 import { activePartIds } from "./when";
-import { isLinkSpendPart } from "./spendApproval";
+import { heldYes, isLinkSpendPart, readLinkSpend } from "./spendApproval";
 import { OUTWARD_ROW } from "./outwardDraft";
 import { preflightRowWords } from "./preflightApproval";
 import { LEASE_ROW } from "./secretLease";
@@ -59,6 +59,8 @@ export const CONNECT_ROW = "Account";
 
 /** What a row with a spend approved in Link prints where its answer would be: no tick, it is approved in Link. */
 export const LINK_SPEND_ROW = "Approve in Link";
+/** The same, once Link approved it and Pill could not take that as a yes: only to look at there. */
+export const LINK_HELD_ROW = "Check in Link";
 
 /** What a row says of a share to approve: never ticked in passing. */
 export const SHARE_ROW = "Public link";
@@ -209,7 +211,7 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     if (pluginAsked(p) === "approve") return PLUGIN_ROW;
     // Rewritten since the member read it, and not looked at since: nothing on it is ticked unseen.
     if (h.changed) return REWRITTEN_ROW;
-    if (k === "spend" && isLinkSpendPart(p)) return LINK_SPEND_ROW;
+    if (k === "spend" && isLinkSpendPart(p)) return heldYes(readLinkSpend(p.spec)) ? LINK_HELD_ROW : LINK_SPEND_ROW;
     if (k === "connect") return CONNECT_ROW;
     if (k === "private") return "No recommendation";
     const st = stagedValue(p, h, all);

@@ -368,6 +368,28 @@ export const DOCS_WORDS = {
  */
 const findPainted = new Map<string, { all: Range[]; on: Range | null }>();
 type HighlightRegistry = { set: (name: string, h: unknown) => void; delete: (name: string) => void };
+/**
+ * On the elements whose own words a match stepped onto runs through, while it is painted, for Windows' High Contrast alone
+ * (`css/document.css`), as the surface's Find marks its own (`findInFile.ts`). Nothing else reads it.
+ */
+const FIND_ON = "data-dlv-docfind-current";
+let findMarked = new Set<Element>();
+function markFindOn(on: readonly Range[]): void {
+  const now = new Set<Element>();
+  for (const r of on) {
+    const root = r.commonAncestorContainer;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    // A match inside one text node has nothing under it to walk.
+    for (let n = (root.nodeType === Node.TEXT_NODE ? root : walker.nextNode()) as Text | null; n; n = walker.nextNode() as Text | null) {
+      const from = n === r.startContainer ? r.startOffset : 0;
+      const to = n === r.endContainer ? r.endOffset : n.length;
+      if (n.parentElement && to > from && r.intersectsNode(n)) now.add(n.parentElement);
+    }
+  }
+  for (const el of findMarked) if (!now.has(el)) el.removeAttribute(FIND_ON);
+  for (const el of now) if (!el.hasAttribute(FIND_ON)) el.setAttribute(FIND_ON, "");
+  findMarked = now;
+}
 function repaintFind(): void {
   const g = globalThis as { CSS?: { highlights?: HighlightRegistry }; Highlight?: new (...r: Range[]) => unknown };
   const reg = g.CSS?.highlights;
@@ -379,6 +401,7 @@ function repaintFind(): void {
   else reg.delete("dlv-docfind");
   if (on.length) reg.set("dlv-docfind-on", new H(...on));
   else reg.delete("dlv-docfind-on");
+  markFindOn(on);
 }
 let findKeys = 0;
 

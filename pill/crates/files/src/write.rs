@@ -250,14 +250,233 @@ impl WriteTarget {
     }
 }
 
+/// The most links followed on the way to a path ([`leads_to`]): no fewer
+/// than any system follows itself (Linux 40, macOS 32), so what a system
+/// would reach is always known here.
+const LINKS_MOST: usize = 40;
+
+/// The most places a path may pass through and leave again by a `..`
+/// ([`leads_to`]): each is held to what may be told of, with looks at the disk,
+/// and links made for it could name tens of thousands.
+const LEFT_MOST: usize = 256;
+
+/// What a place on the way to a path is to it ([`Leads::steps`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Passed through, and left again by a `..`.
+    Left,
+    /// A link followed, by where it lies itself. Not where the path lies: one
+    /// may lead into an allowed folder from outside it (a Mac's `/tmp`, a
+    /// person's shortcut), so it is held only to what is closed to all.
+    Link,
+    /// A link that leads nowhere, or in a circle: that it is one is told by
+    /// why the path could not be resolved.
+    Astray,
+    /// Where the path leads: the last.
+    At,
+}
+
+/// Where a path leads ([`leads_to`]), whether or not anything is there.
+#[derive(Debug)]
+pub struct Leads {
+    at: PathBuf,
+    by: Vec<(Step, PathBuf)>,
+    /// Why it could not be resolved, when it could not.
+    failed: Option<std::io::Error>,
+}
+
+impl Leads {
+    /// Every place to hold to what may be told of or written, before anything
+    /// is said of what is there, in the order the way comes to them. The first
+    /// one refused is then the same whatever is there, and so is what is said.
+    pub fn steps(&self) -> impl Iterator<Item = (Step, &Path)> {
+        self.by.iter().map(|(step, at)| (*step, at.as_path())).chain([(Step::At, self.at.as_path())])
+    }
+
+    /// Where it leads: resolved, or as far as it is there, the rest as named.
+    pub fn at(&self) -> &Path {
+        &self.at
+    }
+
+    /// Where it leads, there and resolved, else what the system said. Only
+    /// once its [`Leads::steps`] are none of them refused.
+    fn found(self) -> std::io::Result<PathBuf> {
+        match self.failed {
+            None => Ok(self.at),
+            Some(err) => Err(err),
+        }
+    }
+}
+
+/// Where `path` (a full path) leads, every link followed: resolved when it is
+/// there, and when it is not (nothing there, a file on the way, a link that
+/// leads nowhere, links that lead in a circle, a folder that may not be
+/// looked into), as far as it is, the rest as named. So a path is held to
+/// where it lies the same way whatever is there, or not, and why it could not
+/// be resolved is said only where that may be known.
+///
+/// Beside it, the places the way there says something of too ([`Step`]): a
+/// folder named and left again by a `..` (`<theirs>/<name>/../../mine` leads to
+/// `mine` only while `<name>` is a folder), and every link followed.
+pub fn leads_to(path: &Path) -> Leads {
+    let as_it_is = |at: PathBuf| std::fs::canonicalize(&at).unwrap_or(at);
+    let (mut at, mut failed) = (PathBuf::new(), None);
+    // Each place once, in the order the way comes to them.
+    let mut by: Vec<(Step, PathBuf)> = Vec::new();
+    let mut left = std::collections::HashSet::new();
+    let mut links = 0usize;
+    // How many names deep `at` is since the path, or the last link, began.
+    let mut named = 0usize;
+    let mut rest = path.to_path_buf();
+    // Given up on, however the system would take it: too much on the way.
+    let mut cut = false;
+    loop {
+        let mut parts = rest.components();
+        let Some(part) = parts.next() else { break };
+        let mut after = parts.as_path().to_path_buf();
+        match part {
+            Component::Prefix(_) | Component::RootDir => at.push(part.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if failed.is_none() && !at.is_dir() {
+                    failed = Some(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+                }
+                if named > 0 {
+                    if left.insert(at.clone()) {
+                        if left.len() > LEFT_MOST {
+                            // (Where it stops is held to as where it leads.)
+                            at = as_it_is(at);
+                            failed.get_or_insert_with(too_many_links);
+                            cut = true;
+                            break;
+                        }
+                        let place = (Step::Left, as_it_is(at.clone()));
+                        if !by.contains(&place) {
+                            by.push(place);
+                        }
+                    }
+                    named -= 1;
+                }
+                at.pop();
+            }
+            Component::Normal(name) => {
+                let next = at.join(name);
+                let link = std::fs::symlink_metadata(&next).and_then(|is| match is.is_symlink() {
+                    true => std::fs::read_link(&next).map(Some),
+                    false => Ok(None),
+                });
+                let err = match link {
+                    Ok(None) => {
+                        // (Past what is not there, a `..` may lead back to
+                        // what is.)
+                        at = if failed.is_some() { as_it_is(next) } else { next };
+                        named += 1;
+                        None
+                    }
+                    Ok(Some(to)) => {
+                        if links < LINKS_MOST {
+                            links += 1;
+                            let link = (Step::Link, as_it_is(at.clone()).join(name));
+                            if !by.contains(&link) {
+                                by.push(link);
+                            }
+                            after = to.join(after);
+                            named = 0;
+                            None
+                        } else {
+                            Some(too_many_links())
+                        }
+                    }
+                    Err(err) => Some(err),
+                };
+                if let Some(err) = err {
+                    if failed.is_none() {
+                        at = as_it_is(at);
+                        failed = Some(err);
+                    }
+                    at.push(name);
+                    named += 1;
+                }
+            }
+        }
+        rest = after;
+    }
+    if !cut {
+        match std::fs::canonicalize(path) {
+            // Resolved by the system when it is there, as its drive spells it.
+            Ok(real) => return Leads { at: real, by, failed: None },
+            // (A system may give up where this does not: a folder shut, or
+            // fewer links followed.)
+            Err(err) => failed = failed.or(Some(err)),
+        }
+    }
+    for (step, place) in &mut by {
+        if *step == Step::Link && std::fs::canonicalize(place).is_err() {
+            *step = Step::Astray;
+        }
+    }
+    Leads { at, by, failed }
+}
+
+/// What the system says of links that lead in a circle.
+fn too_many_links() -> std::io::Error {
+    #[cfg(unix)]
+    {
+        std::io::Error::from_raw_os_error(libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        std::io::Error::other("too many links on the way")
+    }
+}
+
+/// Why the folder `at` (resolved, or as far as it is there), named `shown`,
+/// is not one of `places`: in the words of [`Places::inside`], which says so
+/// only of one that is there.
+fn not_inside(places: &Places, shown: &str, at: &Path) -> Option<String> {
+    match places.in_own(at) {
+        Some(true) => Some(format!("{shown} holds keys or logins, and is never read")),
+        Some(false) => None,
+        None if !places.roots.iter().any(|root| at.starts_with(root)) => Some(format!("{shown} is not inside a place this request may read")),
+        None if denied(at) => Some(format!("{shown} holds keys, logins or Pill's own state, and is never read")),
+        None => None,
+    }
+}
+
 /// `path` as an agent's (or a thread's) write: its folder inside one of
 /// `places`, and neither it nor its folder one that is never read, nor a
-/// file whose name says it holds secrets. It need not be there yet.
+/// file whose name says it holds secrets. It need not be there yet. A folder
+/// outside them is refused in the same words whatever is there, or not; a link
+/// that lies outside them and leads into one is followed ([`Step::Link`]), and
+/// is the caller's to hold.
 pub fn target_in(places: &Places, path: &str) -> Result<WriteTarget, WriteError> {
+    target_held(places, path, true, |folder, err| WriteError::Refused(format!("{folder}: {err}")))
+}
+
+/// As [`target_in`], for a caller not held to `places` alone: that the file's
+/// folder is not there is said as [`target_unrestricted`] says it, and only
+/// where the path leads is held to `places`. What it passes on the way there
+/// ([`Leads::steps`]) is the caller's to hold first.
+pub fn target_in_own(places: &Places, path: &str) -> Result<WriteTarget, WriteError> {
+    target_held(places, path, false, |_, err| io(path, err))
+}
+
+/// [`target_in`]; `whole_way`: what the path passes is held to `places` too,
+/// not only where it leads; `unfound` says why a folder that lies inside
+/// `places` could not be resolved.
+fn target_held(places: &Places, path: &str, whole_way: bool, unfound: impl Fn(&str, std::io::Error) -> WriteError) -> Result<WriteTarget, WriteError> {
     let (folder, name) = split_target(path)?;
-    let parent = places
-        .inside(&folder.to_string_lossy())
-        .map_err(WriteError::Refused)?;
+    let leads = leads_to(&folder);
+    let shown = folder.to_string_lossy();
+    let held = |step: Step| match step {
+        Step::At => true,
+        Step::Left | Step::Astray => whole_way,
+        Step::Link => false,
+    };
+    if let Some(why) = leads.steps().filter(|(step, _)| held(*step)).find_map(|(_, at)| not_inside(places, &shown, at)) {
+        return Err(WriteError::Refused(why));
+    }
+    let parent = leads.found().map_err(|err| unfound(&shown, err))?;
     let refused = |target: &Path| {
         let secret = match places.in_own(target) {
             Some(secret) => secret,
@@ -275,11 +494,19 @@ pub fn target_in(places: &Places, path: &str) -> Result<WriteTarget, WriteError>
 /// but never one that is never read ([`crate::denied`]), as an agent's.
 pub fn target_unrestricted(path: &str) -> Result<WriteTarget, WriteError> {
     let (folder, name) = split_target(path)?;
-    let parent = std::fs::canonicalize(&folder).map_err(|err| io(path, err))?;
-    if denied(&parent) {
-        return Err(never_written(path));
+    finish_target(folder_not_denied(&folder, path)?, &name, path, denied)
+}
+
+/// `folder`, resolved, for the file `shown`: refused where it is never read,
+/// there or not, before anything is said of what is there. (A link on the way
+/// is the caller's to hold: one in a thread's own folder, in Pill's state,
+/// lies where [`denied`] says nothing is read, and is that thread's.)
+fn folder_not_denied(folder: &Path, shown: &str) -> Result<PathBuf, WriteError> {
+    let leads = leads_to(folder);
+    if leads.steps().any(|(step, at)| matches!(step, Step::Left | Step::At) && denied(at)) {
+        return Err(never_written(shown));
     }
-    finish_target(parent, &name, path, denied)
+    leads.found().map_err(|err| io(shown, err))
 }
 
 /// The folder `folder` (resolved) held open, for the file `shown`: refused
@@ -2577,6 +2804,53 @@ fn stage_from(store: &StageStore, token: &str, actor: &str, from: &Path) -> Resu
 
 pub use pill_proto::node_files::EntryKind;
 
+/// What a node refuses of a change ([`make_folder`], [`delete_entry`],
+/// [`move_entry`]), and why. A closure of [`Refusal::place`]'s holds a link on
+/// the way as it holds any place; [`ByPlaceOrLink`] says apart what it does
+/// with one.
+pub trait Refusal {
+    /// Why nothing is changed at `path` (resolved, or as far as it is there):
+    /// `itself`, what is changed; else a folder what is changed lies in, or
+    /// one the way there passes.
+    fn place(&self, path: &Path, itself: bool) -> Option<String>;
+
+    /// Why nothing is changed by way of `link`, one that resolves
+    /// ([`Step::Link`]).
+    fn link(&self, link: &Path) -> Option<String> {
+        self.place(link, false)
+    }
+}
+
+impl<F: Fn(&Path, bool) -> Option<String>> Refusal for F {
+    fn place(&self, path: &Path, itself: bool) -> Option<String> {
+        self(path, itself)
+    }
+}
+
+/// A [`Refusal`] of two closures: of a place, and of a link on the way.
+pub struct ByPlaceOrLink<P, L> {
+    pub place: P,
+    pub link: L,
+}
+
+impl<P: Fn(&Path, bool) -> Option<String>, L: Fn(&Path) -> Option<String>> Refusal for ByPlaceOrLink<P, L> {
+    fn place(&self, path: &Path, itself: bool) -> Option<String> {
+        (self.place)(path, itself)
+    }
+
+    fn link(&self, link: &Path) -> Option<String> {
+        (self.link)(link)
+    }
+}
+
+/// Why nothing is changed below where `leads` leads, by the way there.
+fn refused_on_the_way(leads: &Leads, refused: &dyn Refusal) -> Option<String> {
+    leads.steps().find_map(|(step, at)| match step {
+        Step::Link => refused.link(at),
+        Step::Left | Step::Astray | Step::At => refused.place(at, false),
+    })
+}
+
 /// Whether an agent never writes `target`: what is never read, or a file
 /// whose name says it holds secrets.
 fn agent_refused(target: &Path) -> bool {
@@ -2592,11 +2866,7 @@ fn agent_refused(target: &Path) -> bool {
 /// yet. A full path, or one under `~`.
 pub fn target_agent_unrestricted(path: &str) -> Result<WriteTarget, WriteError> {
     let (folder, name) = split_target(path)?;
-    let parent = std::fs::canonicalize(&folder).map_err(|err| io(path, err))?;
-    if denied(&parent) {
-        return Err(never_written(path));
-    }
-    finish_target(parent, &name, path, agent_refused)
+    finish_target(folder_not_denied(&folder, path)?, &name, path, agent_refused)
 }
 
 /// An exact text replaced in a UTF-8 file ([`edit_file`]).
@@ -2747,8 +3017,11 @@ fn whole(path: &Path) -> bool {
 /// `path` (a full path, or one under `~`), its folder resolved and held to
 /// `refused` with it, and what is there: never a link, never a name that
 /// could be a staged save's, never a whole machine, volume, home or system
-/// folder.
-fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<Entry, WriteError> {
+/// folder. Held to `refused` by where it leads ([`leads_to`]) before anything
+/// is said of what is there: its folder missing, a file, a link that leads
+/// nowhere or in a circle, or one that may not be looked into, is told only
+/// where `refused` lets it be.
+fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Refusal) -> Result<Entry, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
     if bare.is_empty() {
@@ -2780,26 +3053,29 @@ fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool
     let folder = expanded
         .parent()
         .ok_or_else(|| WriteError::Refused(format!("{path} names no folder")))?;
-    let parent = match std::fs::canonicalize(folder) {
-        Ok(parent) => parent,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(WriteError::Refused(format!("{path}: its folder is not there")))
-        }
-        Err(err) => return Err(io(path, err)),
-    };
+    let leads = leads_to(folder);
+    let full = leads.at.join(name);
+    let too_much = || WriteError::Refused(format!("{path} is a whole machine, volume, home or system folder: never moved or deleted"));
+    let never = |why: String| WriteError::Refused(format!("{path} is never changed: {why}"));
+    if whole(&expanded) {
+        return Err(too_much());
+    }
+    // (Before it is said to lead to a whole folder: that a link there does.)
+    if let Some(why) = refused_on_the_way(&leads, refused) {
+        return Err(never(why));
+    }
+    if whole(&full) {
+        return Err(too_much());
+    }
+    if let Some(why) = refused.place(&full, true) {
+        return Err(never(why));
+    }
+    let parent = leads.found().map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => WriteError::Refused(format!("{path}: its folder is not there")),
+        _ => io(path, err),
+    })?;
     if !parent.is_dir() {
         return Err(WriteError::Refused(format!("{path}: its folder is not a folder")));
-    }
-    let full = parent.join(name);
-    if whole(&expanded) || whole(&full) {
-        return Err(WriteError::Refused(format!(
-            "{path} is a whole machine, volume, home or system folder: never moved or deleted"
-        )));
-    }
-    for (at, itself) in [(&parent, false), (&full, true)] {
-        if let Some(why) = refused(at, itself) {
-            return Err(WriteError::Refused(format!("{path} is never changed: {why}")));
-        }
     }
     let mut entry = Entry { path: full, parent, shown: path.to_owned(), kind: None, walls: walls.cloned() };
     entry.kind = entry.look(&open_folder(&entry.parent, path)?, "is a link, never changed through")?;
@@ -2809,7 +3085,7 @@ fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool
         if spelled.parent() != Some(entry.parent.as_path()) {
             return Err(WriteError::Refused(format!("{path}: its name leads elsewhere")));
         }
-        if let Some(why) = refused(&spelled, true) {
+        if let Some(why) = refused.place(&spelled, true) {
             return Err(WriteError::Refused(format!("{path} is never changed: {why}")));
         }
         entry.path = spelled;
@@ -2948,10 +3224,15 @@ pub struct EntryDone {
 /// that is not changed itself (`false`), never through a link, each one
 /// made a plain folder of the node's user, held to `refused` as itself
 /// (`true`) before and again once made (one refused then is taken back).
-/// One there already is no error (`created: false`); a file there is, said
-/// only where `refused` lets it be: what is there in a place refused (a
-/// file, a folder, a link that leads nowhere, or nothing) is not told.
-pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<EntryDone, WriteError> {
+/// One there already is no error (`created: false`); a file there is, and so
+/// is a link that leads nowhere or in a circle, or a folder that may not be
+/// looked into, each said only where `refused` lets it be: the path is held
+/// to it by where it leads, and the way there ([`leads_to`]), first, so in a
+/// place refused it is refused in the same words whatever is there, or
+/// nothing, by its own path or by a link straight at it. A link on the way
+/// that resolves is held to [`Refusal::link`]: where that lets one be, it is
+/// followed.
+pub fn make_folder(path: &str, parents: bool, refused: &dyn Refusal) -> Result<EntryDone, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
     let expanded = expand(bare);
@@ -2983,23 +3264,22 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
                     None => return Err(WriteError::Refused(format!("{path}: no folder of it is there"))),
                 };
             }
-            Err(err) => return Err(io(path, err)),
+            // Not to be looked at (links in a circle, a folder shut): why is
+            // said below, once it is known to lie where that may be.
+            Err(_) => break,
         }
     }
     missing.reverse();
+    let never = |why: String| WriteError::Refused(format!("{path} is never written: {why}"));
     // There already, so never made, moved or deleted here: a folder things
     // lie in, even when it is the one asked for. Each one made below is
     // held to `refused` as itself. Asked before anything is said of what is
-    // there: of a link that leads nowhere, by the folder it is in.
-    let resolved = std::fs::canonicalize(&base);
-    let held_by = match &resolved {
-        Ok(resolved) => Some(resolved.clone()),
-        Err(_) => base.parent().and_then(|folder| std::fs::canonicalize(folder).ok()),
-    };
-    if let Some(why) = held_by.and_then(|at| refused(&at, false)) {
-        return Err(WriteError::Refused(format!("{path} is never written: {why}")));
+    // there, by where it leads.
+    let leads = leads_to(&base);
+    if let Some(why) = refused_on_the_way(&leads, refused) {
+        return Err(never(why));
     }
-    let resolved = resolved.map_err(|err| io(path, err))?;
+    let resolved = leads.found().map_err(|err| io(path, err))?;
     if !resolved.is_dir() {
         return Err(WriteError::Refused(format!("{}: is not a folder", base.display())));
     }
@@ -3007,6 +3287,14 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         return Ok(EntryDone { path: resolved, from: None, kind: EntryKind::Folder, created: false, snapshot_id: None });
     }
     if missing.len() > 1 && !parents {
+        // Refused as one there is: that it is not is said only elsewhere.
+        let mut next = resolved;
+        for name in &missing {
+            next.push(name);
+            if let Some(why) = refused.place(&next, true) {
+                return Err(never(why));
+            }
+        }
         return Err(WriteError::Refused(format!("{path}: its folder is not there; say `parents` to make it too")));
     }
     let mut at = resolved;
@@ -3016,8 +3304,8 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
             return Err(WriteError::Refused(format!("{path} could be a staged save, and is never made")));
         }
         let next = at.join(name);
-        if let Some(why) = refused(&next, true) {
-            return Err(WriteError::Refused(format!("{path} is never written: {why}")));
+        if let Some(why) = refused.place(&next, true) {
+            return Err(never(why));
         }
         match within.make_dir(name) {
             Ok(()) => {}
@@ -3033,9 +3321,9 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         if spelled.parent() != Some(at.as_path()) {
             return Err(WriteError::Refused(format!("{path}: its name leads elsewhere")));
         }
-        if let Some(why) = refused(&spelled, true) {
+        if let Some(why) = refused.place(&spelled, true) {
             let _ = within.remove_dir(name);
-            return Err(WriteError::Refused(format!("{path} is never written: {why}")));
+            return Err(never(why));
         }
         // Refused when it is a link by now.
         within = open_folder(&spelled, path)?;
@@ -3058,7 +3346,7 @@ pub fn delete_entry(
     note: Option<&str>,
     expected_sha256: Option<&str>,
     walls: Option<&Arc<Walls>>,
-    refused: &dyn Fn(&Path, bool) -> Option<String>,
+    refused: &dyn Refusal,
 ) -> Result<EntryDone, WriteError> {
     check_actor(actor)?;
     check_note_of(note)?;
@@ -3103,8 +3391,8 @@ pub fn delete_entry(
 /// (`walls`, [`WriteTarget::walled`]).
 pub struct MoveRules<'a> {
     pub walls: Option<&'a Arc<Walls>>,
-    pub refused: &'a dyn Fn(&Path, bool) -> Option<String>,
-    pub folder_refused: &'a dyn Fn(&Path, bool) -> Option<String>,
+    pub refused: &'a dyn Refusal,
+    pub folder_refused: &'a dyn Refusal,
     pub note_folder: &'a dyn Fn(&Path),
 }
 
@@ -3138,7 +3426,7 @@ pub fn move_entry(
     // A folder, as it resolved: held to the rules of what it takes with it.
     let refused = if kind == EntryKind::Folder { rules.folder_refused } else { rules.refused };
     if kind == EntryKind::Folder {
-        if let Some(why) = refused(&source.path, true) {
+        if let Some(why) = refused.place(&source.path, true) {
             return Err(WriteError::Refused(format!("{from} is never moved: {why}")));
         }
     }
@@ -5029,6 +5317,318 @@ mod tests {
                 let path = text(&work.join("jump").join(name));
                 assert_eq!(format!("{}", make_folder(&path, true, &below_link).unwrap_err()), format!("{path} is never written: outside"));
             }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Everything that can be at a name in `dir`, but a folder shut to all:
+    /// a folder, a file, nothing, a link that leads nowhere, links in a circle
+    /// (of one, and of two), and a name no drive takes. Each is made there,
+    /// and its name given.
+    #[cfg(unix)]
+    fn shapes(dir: &Path) -> Vec<String> {
+        use std::os::unix::fs::symlink;
+        std::fs::create_dir_all(dir.join("dir")).unwrap();
+        std::fs::write(dir.join("file"), b"x").unwrap();
+        symlink(dir.join("gone"), dir.join("dangling")).unwrap();
+        for (from, to) in [("loop", "loop"), ("a", "b"), ("b", "a")] {
+            symlink(dir.join(to), dir.join(from)).unwrap();
+        }
+        let long = "n".repeat(300);
+        ["dir", "file", "missing", "dangling", "loop", "a", &long].map(str::to_owned).to_vec()
+    }
+
+    /// A path leads to one place whether or not it is there, links followed no
+    /// further than a system follows them, a circle of them too.
+    #[cfg(unix)]
+    #[test]
+    fn where_a_path_leads_is_known_there_or_not() {
+        use std::os::unix::fs::symlink;
+        let (root, work, _) = scratch("leads");
+        let other = root.join("other");
+        shapes(&other);
+        symlink(&other, work.join("theirs")).unwrap();
+        symlink(other.join("missing"), work.join("to-missing")).unwrap();
+        symlink("../other/missing", work.join("near")).unwrap();
+        let at = |path: &Path| leads_to(path).at;
+        assert_eq!(at(&work.join("theirs").join("dir")), other.join("dir"));
+        assert!(leads_to(&work.join("theirs").join("dir")).failed.is_none());
+        for (path, leads, kind) in [
+            (work.join("theirs/missing/x"), other.join("missing/x"), std::io::ErrorKind::NotFound),
+            (work.join("theirs/file/x"), other.join("file/x"), std::io::ErrorKind::NotADirectory),
+            (work.join("theirs/dangling/x"), other.join("gone/x"), std::io::ErrorKind::NotFound),
+            (work.join("to-missing/x"), other.join("missing/x"), std::io::ErrorKind::NotFound),
+            (work.join("near"), other.join("missing"), std::io::ErrorKind::NotFound),
+            (work.join("file/../x"), work.join("x"), std::io::ErrorKind::NotFound),
+        ] {
+            let led = leads_to(&path);
+            assert_eq!(led.at, leads, "{}", path.display());
+            assert_eq!(led.failed.map(|err| err.kind()), Some(kind), "{}", path.display());
+        }
+        // A circle ends, wherever it is come at, and names every link of it.
+        symlink(other.join("back"), work.join("round")).unwrap();
+        symlink(work.join("round"), other.join("back")).unwrap();
+        for path in [work.join("round"), other.join("back"), work.join("theirs/back/x")] {
+            let led = leads_to(&path);
+            assert_eq!(led.failed.as_ref().and_then(std::io::Error::raw_os_error), Some(libc::ELOOP), "{}", path.display());
+            assert!([work.join("round"), other.join("back")].iter().all(|link| led.by.contains(&(Step::Astray, link.clone()))), "{}: {:?}", path.display(), led.by);
+        }
+        // As many links as the system follows are followed, and one more is
+        // not: by the system's own word, whatever its most is.
+        for most in [LINKS_MOST, LINKS_MOST + 1] {
+            let link = |n: usize| work.join(format!("step-{most}-{n}"));
+            symlink(other.join("missing"), link(0)).unwrap();
+            for n in 1..most {
+                symlink(link(n - 1), link(n)).unwrap();
+            }
+            assert_eq!(at(&link(most - 1)) == other.join("missing"), most == LINKS_MOST);
+        }
+        // A link that leads nowhere is told from one that only leads to where
+        // something is missing.
+        let theirs = || (Step::Link, work.join("theirs"));
+        symlink(work.join("nowhere"), other.join("astray")).unwrap();
+        let led = leads_to(&work.join("theirs/astray/x"));
+        assert_eq!((led.at.as_path(), led.by.as_slice()), (work.join("nowhere/x").as_path(), [theirs(), (Step::Astray, other.join("astray"))].as_slice()));
+        assert_eq!(leads_to(&work.join("theirs/missing/x")).by, [theirs()]);
+        assert_eq!(leads_to(&work.join("theirs/dir")).by, [theirs()]);
+        // Before what is passed through past it, as the way comes to them.
+        let led = leads_to(&work.join("theirs/astray/../../work/x"));
+        assert_eq!((led.at.as_path(), led.by.as_slice()), (work.join("x").as_path(), [theirs(), (Step::Astray, other.join("astray")), (Step::Left, work.join("nowhere")), (Step::Left, work.clone())].as_slice()));
+        // What is passed through and left again is told of too, there or not.
+        for name in ["dir", "missing", "file"] {
+            let led = leads_to(&other.join(name).join("..").join("..").join("work"));
+            assert_eq!((led.at.as_path(), led.by.as_slice()), (work.as_path(), [(Step::Left, other.join(name)), (Step::Left, other.clone())].as_slice()), "{name}");
+        }
+        // By a link to the folder itself too, which the `..` after it leaves.
+        symlink(".", other.join("dot")).unwrap();
+        assert_eq!(leads_to(&other.join("dot/../work")).by, [(Step::Link, other.join("dot"))]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// However many times links lead through a place and back, it is one place to
+    /// hold; and a way through more than is ever wanted is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_way_through_a_great_many_places_is_bounded() {
+        use std::os::unix::fs::symlink;
+        let (root, work, _) = scratch("leads-many");
+        std::fs::create_dir(work.join("d")).unwrap();
+        std::fs::write(work.join("end"), b"x").unwrap();
+        symlink("end", work.join("l0")).unwrap();
+        for n in 1..38 {
+            symlink(format!("{}l{}", "d/../".repeat(800), n - 1), work.join(format!("l{n}"))).unwrap();
+        }
+        let led = leads_to(&work.join("l37"));
+        assert_eq!((led.at.as_path(), led.failed.is_none()), (work.join("end").as_path(), true));
+        assert_eq!(led.by.len(), 38 + 1, "each link, and `d` once");
+        // As many as are followed, and one more: said as the system says it of
+        // too many links, and held to where it stops.
+        for most in [LEFT_MOST, LEFT_MOST + 1] {
+            let mut path = work.clone();
+            for n in 0..most {
+                let _ = std::fs::create_dir(work.join(format!("p{n}")));
+                path.extend([format!("p{n}"), "..".to_owned()]);
+            }
+            let led = leads_to(&path.join("end"));
+            assert_eq!(led.by.len(), LEFT_MOST);
+            match led.failed {
+                None => assert_eq!((most, led.at), (LEFT_MOST, work.join("end"))),
+                Some(err) => assert_eq!((most, led.at, err.raw_os_error()), (LEFT_MOST + 1, work.join(format!("p{LEFT_MOST}")), Some(libc::ELOOP))),
+            }
+        }
+        // What the system says is kept where the way itself says nothing: a
+        // folder that may not be looked into, but by root.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(work.join("d"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let system = std::fs::canonicalize(work.join("d/../end")).err().and_then(|err| err.raw_os_error());
+        assert_eq!(leads_to(&work.join("d/../end")).failed.and_then(|err| err.raw_os_error()), system);
+        std::fs::set_permissions(work.join("d"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Where a path is refused, each change of it is refused in the same words
+    /// whatever is there: by its own path, by a link to the folder it is in, by
+    /// a link straight at it, or by a link that only passes through it.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_refused_says_nothing_of_what_is_there() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let (root, work, history) = scratch("told-nothing");
+        let other = root.join("other");
+        let mut names = shapes(&other);
+        // (Root looks into it all the same, and is refused the same.)
+        std::fs::create_dir(other.join("shut")).unwrap();
+        std::fs::set_permissions(other.join("shut"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        names.push("shut".into());
+        // One that leads nowhere, but to where that may be told.
+        symlink(work.join("nowhere"), other.join("astray")).unwrap();
+        names.push("astray".into());
+        // And ones that lead there, to the folder they are in, and to all.
+        for (name, to) in [("out", work.join("folder")), ("dot", ".".into()), ("root", "/".into())] {
+            symlink(to, other.join(name)).unwrap();
+            names.push(name.into());
+        }
+        symlink(&other, work.join("theirs")).unwrap();
+        std::fs::write(work.join("mine.txt"), b"mine").unwrap();
+        std::fs::create_dir(work.join("folder")).unwrap();
+        for name in &names {
+            let short = &name[..name.len().min(8)];
+            symlink(other.join(name), work.join(format!("to-{short}"))).unwrap();
+            symlink(other.join(name).join("../../work/folder"), work.join(format!("by-{short}"))).unwrap();
+        }
+        let refused = |path: &Path, _: bool| path.starts_with(&other).then(|| "it is another's".to_owned());
+        let held = MoveRules { walls: None, refused: &refused, folder_refused: &refused, note_folder: &noted };
+        let mine = work.join("mine.txt");
+        let same = |what: &str, path: &Path, folder_made: bool, done: Result<EntryDone, WriteError>| {
+            let why = format!("{} is never {}: it is another's", if folder_made { path.parent().unwrap() } else { path }.display(), what);
+            assert_eq!(done.unwrap_err(), WriteError::Refused(why), "{}", path.display());
+        };
+        let each = |path: &Path| {
+            same("changed", path, false, delete_entry(&text(path), &history, ACTOR, None, None, None, &refused));
+            for create_parents in [false, true] {
+                same("changed", path, false, move_entry(&text(path), &text(&work.join("taken")), true, create_parents, &history, ACTOR, None, &held));
+                for from in [&mine, &work.join("folder")] {
+                    same(if create_parents { "written" } else { "changed" }, path, create_parents, move_entry(&text(from), &text(path), true, create_parents, &history, ACTOR, None, &held));
+                }
+            }
+        };
+        let made = |path: &Path| {
+            for parents in [false, true] {
+                same("written", path, false, make_folder(&text(path), parents, &refused));
+            }
+        };
+        for name in &names {
+            let short = &name[..name.len().min(8)];
+            for folder in [other.clone(), work.join("theirs")] {
+                for path in [folder.join(name), folder.join(name).join("x"), folder.join(name).join("sub").join("x")] {
+                    each(&path);
+                    made(&path);
+                }
+            }
+            for link in [format!("to-{short}"), format!("by-{short}")] {
+                let link = work.join(link);
+                for path in [link.join("x"), link.join("sub").join("x")] {
+                    each(&path);
+                    made(&path);
+                }
+                made(&link);
+                // Itself a link, in a folder that is not refused: said of all.
+                for error in [delete_entry(&text(&link), &history, ACTOR, None, None, None, &refused), move_entry(&text(&mine), &text(&link), true, false, &history, ACTOR, None, &held)] {
+                    assert_eq!(error.unwrap_err(), WriteError::Refused(format!("{} is a link, never changed through", link.display())));
+                }
+            }
+        }
+        assert!(mine.is_file() && work.join("folder").is_dir() && !work.join("taken").exists() && !work.join("nowhere").exists() && !other.join("missing").exists() && !other.join("gone").exists());
+        std::fs::set_permissions(other.join("shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(std::fs::read_dir(other.join("shut")).unwrap().chain(std::fs::read_dir(other.join("dir")).unwrap()).next().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Where a path is not refused, why nothing is done there is said as it
+    /// was: no folder, no folder but a file, or what the system says.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_may_be_made_says_what_is_in_its_way() {
+        let (root, work, history) = scratch("told-why");
+        shapes(&work);
+        let looped = format!("{}", std::io::Error::from_raw_os_error(libc::ELOOP));
+        let not_there = format!("{}", std::io::Error::from_raw_os_error(libc::ENOENT));
+        let no_folder = format!("{}", std::io::Error::from_raw_os_error(libc::ENOTDIR));
+        let refuses = |why: &str| WriteError::Refused(why.to_owned());
+        let says = |why: &str| WriteError::Io(why.to_owned());
+        let deleted = |name: &str| delete_entry(&text(&work.join(name)), &history, ACTOR, None, None, None, &none).unwrap_err();
+        std::fs::write(work.join("mine.txt"), b"mine").unwrap();
+        let moved = |name: &str| move_entry(&text(&work.join("mine.txt")), &text(&work.join(name)), false, false, &history, ACTOR, None, &rules()).unwrap_err();
+        for (name, why) in [
+            ("missing/x", refuses("its folder is not there")),
+            ("dangling/x", refuses("its folder is not there")),
+            ("file/x", refuses("its folder is not a folder")),
+            ("file/sub/x", says(&no_folder)),
+            ("loop/x", says(&looped)),
+            ("a/x", says(&looped)),
+        ] {
+            let path = text(&work.join(name));
+            let why = match why {
+                WriteError::Refused(why) => refuses(&format!("{path}: {why}")),
+                other => says(&format!("{path}: {other}")),
+            };
+            assert_eq!((deleted(name), moved(name)), (why.clone(), why), "{name}");
+        }
+        let making = |name: &str, parents: bool| make_folder(&text(&work.join(name)), parents, &none);
+        for parents in [false, true] {
+            for (name, why) in [("dangling", &not_there), ("dangling/x", &not_there), ("loop", &looped), ("loop/x", &looped), ("b", &looped)] {
+                assert_eq!(making(name, parents).unwrap_err(), says(&format!("{}: {why}", text(&work.join(name)))), "{name}");
+            }
+            for name in ["file", "file/sub", "file/sub/deep"] {
+                assert_eq!(making(name, parents).unwrap_err(), refuses(&format!("{}: is not a folder", text(&work.join("file")))), "{name}");
+            }
+            assert!(!making("dir", parents).unwrap().created);
+        }
+        assert_eq!(making("missing/x", false).unwrap_err(), refuses(&format!("{}: its folder is not there; say `parents` to make it too", text(&work.join("missing/x")))));
+        // Nor is a folder never written said to be missing.
+        let secret = |path: &Path, _: bool| path.components().any(|part| part.as_os_str() == ".ssh").then(|| "it holds keys".to_owned());
+        let asked = |parents: bool| make_folder(&text(&work.join(".ssh/a/b")), parents, &secret).unwrap_err();
+        let absent = (asked(false), asked(true));
+        std::fs::create_dir(work.join(".ssh")).unwrap();
+        assert_eq!((asked(false), asked(true)), absent);
+        assert!(format!("{}", absent.0).contains("it holds keys"));
+
+        // A save's: the system's word, or for one held to places as they say it.
+        let within = places(&work);
+        for (name, why) in [("missing/x", &not_there), ("dangling/x", &not_there), ("loop/x", &looped), ("file/sub/x", &no_folder)] {
+            let path = text(&work.join(name));
+            let io = says(&format!("{path}: {why}"));
+            assert_eq!(target_unrestricted(&path).unwrap_err(), io, "{name}");
+            assert_eq!(target_agent_unrestricted(&path).unwrap_err(), io, "{name}");
+            assert_eq!(target_in_own(&within, &path).unwrap_err(), io, "{name}");
+            assert_eq!(target_in(&within, &path).unwrap_err(), refuses(&format!("{}: {why}", work.join(name).parent().unwrap().display())), "{name}");
+        }
+        assert_eq!(target_in(&within, &text(&work.join("file/x"))).unwrap_err(), refuses(&format!("{}: its folder is not a folder", text(&work.join("file/x")))));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A save outside the places it is held to, or where nothing is ever read,
+    /// is refused in the same words whatever its folder is, as
+    /// [`Places::inside`] refuses one that is there.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_refused_says_nothing_of_what_is_there() {
+        use std::os::unix::fs::symlink;
+        let (root, work, _) = scratch("save-told-nothing");
+        let (other, own) = (root.join("other"), root.join("own"));
+        std::fs::create_dir_all(work.join(".ssh")).unwrap();
+        std::fs::create_dir_all(own.join(".ssh")).unwrap();
+        let names = shapes(&other);
+        for keys in [work.join(".ssh"), own.join(".ssh")] {
+            assert_eq!(shapes(&keys), names);
+        }
+        let within = Places::with_own(&[text(&work)], Some(&own)).unwrap();
+        for (n, name) in names.iter().enumerate() {
+            symlink(other.join(name), work.join(format!("to-{n}"))).unwrap();
+            symlink(work.join(".ssh").join(name), work.join(format!("keys-{n}"))).unwrap();
+            for folder in [other.join(name), work.join(format!("to-{n}")), other.join(name).join("../../work")] {
+                let shown = text(&folder);
+                let why = WriteError::Refused(format!("{shown} is not inside a place this request may read"));
+                assert_eq!(target_in(&within, &format!("{shown}/x")), Err(why.clone()), "{name}");
+                // (What is only passed is its caller's to hold.)
+                if !shown.contains("..") {
+                    assert_eq!(target_in_own(&within, &format!("{shown}/x")), Err(why), "{name}");
+                }
+            }
+            for folder in [work.join(".ssh").join(name), work.join(format!("keys-{n}"))] {
+                let shown = text(&folder);
+                let path = format!("{shown}/x");
+                assert_eq!(target_in(&within, &path), Err(WriteError::Refused(format!("{shown} holds keys, logins or Pill's own state, and is never read"))));
+                assert_eq!((target_unrestricted(&path), target_agent_unrestricted(&path)), (Err(never_written(&path)), Err(never_written(&path))));
+            }
+            let shown = text(&own.join(".ssh").join(name));
+            assert_eq!(target_in(&within, &format!("{shown}/x")), Err(WriteError::Refused(format!("{shown} holds keys or logins, and is never read"))));
+        }
+        // In those words of one there.
+        for folder in [other.join("dir"), work.join(".ssh/dir"), own.join(".ssh/dir")] {
+            let shown = text(&folder);
+            assert_eq!(not_inside(&within, &shown, &folder), within.inside(&shown).err(), "{shown}");
+            assert!(within.inside(&shown).is_err());
         }
         let _ = std::fs::remove_dir_all(&root);
     }

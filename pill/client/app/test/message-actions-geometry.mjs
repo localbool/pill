@@ -2,6 +2,8 @@
 // message's Copy, Edit and Fork (`.me-tl`), measured in the page. Shared by message-actions-geometry.test.mjs (which
 // holds the numbers) and message-actions-shots.mjs (the 4-Layer gate's pictures, with the same numbers beside them).
 
+import { choose, pictureFiles } from "./assistant-picture-lab.mjs";
+
 /** The surfaces the spec names: desktop with a mouse, iPad both ways and the phone with a finger, the phone's layout in a
  * narrow window with a mouse (`narrow`: a desktop's PWA or browser drawn as the phone), and the iPad landscape with its
  * keyboard's trackpad (a coarse first pointer that hovers). */
@@ -343,4 +345,141 @@ export const WORK_ALIGN_EXPR = (at = -1) => `(() => {
     min: n(Math.min(...bs.map((e) => { const q = e.getBoundingClientRect(); return Math.min(q.width, q.height); }))),
     flow: getComputedStyle(row).position,
   };
+})()`;
+
+/** A device with a voice of its own, said before the page loads (headless Chrome has none): a finished turn with words
+ * then draws Read aloud in its header, as a person's device does (voice/PlayAloud.tsx). */
+export const WITH_VOICE = `(() => {
+  window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  speechSynthesis.getVoices = () => [{ name: 'Local voice', lang: 'en-US', localService: true, voiceURI: 'local', default: true }];
+  speechSynthesis.speak = () => {};
+  speechSynthesis.cancel = () => {};
+})()`;
+
+/** A turn of the open thread, by its key (`homeTurns`). */
+export const byKey = (key) => `document.querySelector('.th .msgs > [data-k=${JSON.stringify(key)}]')`;
+
+/**
+ * A thread on a device with a voice, left at work: a reply that ends in words, one that ends in work (WORK_ONLY_ASK), one
+ * that ends in words, and a turn still running (INTEGRATION_ICONS_LIVE_ASK, held open ten minutes: its header has no Read
+ * aloud). `cmd(name, args)` says a command to the hub. Said back: the thread, its project, and each turn's key (`text`,
+ * `work`, `done`, `live`).
+ */
+async function turnsIn(app, cmd, project) {
+  const { INTEGRATION_ICONS_LIVE_ASK, WORK_ONLY_ASK } = await import("../demo/seed.mjs");
+  const thread = cmd("thread.create", { project, title: "Gateway checks", harness: "claude-code" }).result.output.row.id;
+  const keys = { thread, project };
+  const LAST = `[...document.querySelectorAll('.th .msgs > article.ag')].at(-1)`;
+  let before = "";
+  for (const [name, text] of [["text", "Fix the logged client address"], ["work", `${WORK_ONLY_ASK}: the gateway`], ["done", "Now check the request log on dev"], ["live", INTEGRATION_ICONS_LIVE_ASK]]) {
+    cmd("thread.send", { thread, text });
+    if (name === "text") await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(thread)} } })`);
+    const drawn = name === "live" ? `!t.querySelector(':scope > .ag-tl') && !!t.querySelector(':scope > .btw')` : `!!t.querySelector(':scope > .ag-tl')`;
+    await app.until(`(() => { const t = ${LAST}; return !!t && t.dataset.k !== ${JSON.stringify(before)} && ${drawn}; })()`, 120_000);
+    before = keys[name] = await app.run(`${LAST}.dataset.k`);
+  }
+  return keys;
+}
+
+/** `turnsIn` a Home thread of an assistant with a picture: every header wears it. */
+export async function homeTurns(app, cmd) {
+  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WITH_VOICE });
+  await app.run(`(location.hash = '#/settings/general', true)`);
+  await app.until(`!!document.querySelector('.us-rows>li.aavr')`, 30_000);
+  await choose(app, ".aavr", pictureFiles().photo);
+  await app.until(`!!document.querySelector('.us-rows>li.aavr .aav>img')`, 30_000);
+  return turnsIn(app, cmd, null);
+}
+
+/** `turnsIn` a project's thread: every header wears the mark of the harness it ran on (`.hd > .pg`). */
+export async function projectTurns(app, cmd) {
+  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WITH_VOICE });
+  await app.run(`(location.reload(), true)`);
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+  return turnsIn(app, cmd, cmd("project.create", { name: "Harbor gateway" }).result.output.row.id);
+}
+
+/** Scrolls up the open thread till the turn `key` is drawn (a long thread draws only what is near the screen). */
+export async function drawTurn(app, key) {
+  for (let i = 0; i < 40; i++) {
+    if (await app.run(`!!${byKey(key)}`)) return true;
+    await app.run(`(document.querySelector('.th .msgs').scrollTop -= 500, true)`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+/** Everything between two turns taken off the page (a reload puts it back): one reply straight after another, as when a
+ * turn wakes with no message of the member's before it. */
+export const HIDE_BETWEEN = (from, to) => `(() => {
+  const a = ${byKey(from)}, b = ${byKey(to)};
+  if (!a || !b) return false;
+  for (let x = a.nextElementSibling; x && x !== b; x = x.nextElementSibling) x.style.display = 'none';
+  return true;
+})()`;
+
+/** The two looks of a model tagged into the thread (board/RoleBotAvatar.tsx `StaticAvatar`): `guest mark`, the harness's
+ * own mark with no box round it (capsules on, the app's default: `Mark`), and `guest pal`, its 28px pal (`StillPal`, its
+ * drawing here a plain square shorter than its box, to see where in it one stands). */
+const GUESTS = {
+  "guest mark": '<span class="ab-av cft-mark" aria-hidden="true"><svg class="pg" viewBox="0 0 16 16" aria-hidden="true"></svg></span>',
+  "guest pal": '<span class="ab-av" style="width:28px;height:28px"><span class="ab-cap" style="width:19px;height:19px"></span></span>',
+};
+
+/** A turn's header drawn as one on a model tagged into the thread is (Thread.tsx `guest()`: `.hd.hd-g`, its mark or pal in
+ * `.hd-pal`; `look`: one of GUESTS), which the stand-in node cannot say: its turns name no model. */
+export const AS_GUEST = (turn, look) => `(() => {
+  const h = (${turn}).querySelector(':scope > .hd');
+  h.classList.add('hd-g');
+  const pal = document.createElement('span');
+  pal.className = 'hd-pal';
+  pal.setAttribute('aria-hidden', 'true');
+  pal.innerHTML = ${JSON.stringify(GUESTS[look])};
+  h.querySelector(':scope > :is(.aav, .hd-pal, .pg)').replaceWith(pal);
+  return true;
+})()`;
+
+/** Read aloud in a finished turn's header as it is while it listens for an answer (voice/PlayAloud.tsx `.pll`), which takes
+ * dictation set up and a microphone. */
+export const AS_LISTENING = (turn) => `(() => {
+  const l = document.createElement('span');
+  l.className = 'pll';
+  l.innerHTML = '<span class="plt" role="status">Listening</span><span class="q num">0:03</span><button type="button" class="btn pri">Send</button><button type="button" class="ib" aria-label="Cancel"><svg class="ic s" aria-hidden="true"></svg></button>';
+  (${turn}).querySelector(':scope > .hd > .plb').replaceWith(l);
+  return true;
+})()`;
+
+/**
+ * A turn's header (`turn`: an expression), in CSS px from the turn's top: its height, its mark's box (`mark`: the
+ * assistant's `picture`, a harness's `plain` mark, a `guest mark` or a `guest pal`), its name's top, its words' or work's
+ * top, whether Read aloud is in it, and `off`: how far the middles of the mark's drawing, the name, the time and Read aloud
+ * (null without it) stand from the line's own.
+ */
+export const HEAD_EXPR = (turn) => `(() => {
+  const n = (v) => Math.round(v * 10) / 10;
+  const t = ${turn}, h = t.querySelector(':scope > .hd'), m = h.querySelector(':scope > :is(.aav, .hd-pal, .pg)');
+  const top = t.getBoundingClientRect().top, mb = m.getBoundingClientRect(), hb = h.getBoundingClientRect();
+  const g = document.createRange();
+  g.selectNodeContents([...h.childNodes].find((x) => x.nodeType === 3 && x.textContent.trim()));
+  const mid = (b) => n(b.top + b.height / 2 - (hb.top + hb.height / 2));
+  const voice = h.querySelector(':scope > .plb');
+  const mark = m.matches('.aav') ? 'picture' : m.matches('.pg') ? 'plain' : m.querySelector('.cft-mark') ? 'guest mark' : 'guest pal';
+  return { mark, markTop: n(mb.top - top), markBottom: n(mb.bottom - top), name: n(g.getBoundingClientRect().top - top), height: n(hb.height), body: n(h.nextElementSibling.getBoundingClientRect().top - top), voice: !!voice, off: { mark: mid((m.querySelector('.ab-cap') ?? m).getBoundingClientRect()), name: mid(g.getBoundingClientRect()), time: mid(h.querySelector(':scope > .hdt').getBoundingClientRect()), voice: voice && mid(voice.getBoundingClientRect()) } };
+})()`;
+
+/**
+ * An earlier turn's hover row against the next turn's mark (as HEAD_EXPR has it): `clear` (the mark's top less the bottom
+ * of the row, its strip of ground and its buttons), `across` (how far the two share a column), `next` (the next turn's
+ * top) and `voice` (Read aloud in its header).
+ */
+export const MARK_UNDER_EXPR = (turn) => `(() => {
+  const n = (v) => Math.round(v * 10) / 10;
+  const t = ${turn}, row = t.querySelector(':scope > .ag-tl, :scope > .me-tl');
+  const boxes = [row, ...row.querySelectorAll(':scope > .ib')].map((e) => e.getBoundingClientRect());
+  let next = t.nextElementSibling;
+  while (next && (next.matches('.sr') || !next.getBoundingClientRect().height)) next = next.nextElementSibling;
+  const mark = next?.querySelector(':scope > .hd > :is(.aav, .hd-pal, .pg)')?.getBoundingClientRect();
+  if (!mark) return null;
+  const l = Math.min(...boxes.map((b) => b.left)), r = Math.max(...boxes.map((b) => b.right));
+  return { clear: n(mark.top - Math.max(...boxes.map((b) => b.bottom))), across: n(Math.min(r, mark.right) - Math.max(l, mark.left)), next: n(next.getBoundingClientRect().top), voice: !!next.querySelector(':scope > .hd > .plb'), opacity: getComputedStyle(row).opacity };
 })()`;

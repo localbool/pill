@@ -51,8 +51,8 @@ import { cardKind } from "./proposalFacts";
 import type { Placing } from "./proposalFacts";
 import { BundleActs } from "./BundleReview";
 import type { Bulk } from "./BundleReview";
-import { minorWords } from "./currency";
-import { SPEND_PART_HEADING, SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { currencyCode, minorWords } from "./currency";
+import { SpendApprovalPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
 import { readVaultUnlock, unlockHeading } from "./vaultUnlock";
 import { OutwardDraftPart } from "./OutwardDraftPart";
@@ -73,8 +73,8 @@ const kindOf = (p: Row) => str(spec(p).kind);
 /** The kinds a yes or a no answers: their verdicts are the bar's buttons on a one-question ask, rows on several. */
 export const VERDICTS = VERDICT_KINDS;
 
-/** A spend's amount, kept in minor units, in its currency: `$12.50`. */
-export const spendAmount = (amount: unknown, currency: string): string => (typeof amount === "number" ? minorWords(amount, currency) : "");
+/** A spend's amount, kept in minor units, in its currency: `$12.50`; the figure alone where that is no code. */
+export const spendAmount = (amount: unknown, currency: string): string => (typeof amount === "number" ? minorWords(amount, currencyCode(currency)) : "");
 
 /** A question's heading: what it asks, or for a part that shows something to judge, what that is. */
 export function headingOf(p: Row): string {
@@ -89,7 +89,7 @@ export function headingOf(p: Row): string {
     case "sign_off":
       return "Sign this off?";
     case "spend":
-      return isLinkSpendPart(p) ? SPEND_PART_HEADING : "Approve this spend?";
+      return isLinkSpendPart(p) ? spendHeading(p) : "Approve this spend?";
     case "change":
       return isProjectSetup(p) ? "Create this project?" : (changeQuestion(p) ?? "Make this change?");
     case "connect":

@@ -727,7 +727,7 @@ pub(crate) const WIKI_RULE: &str = "Wiki: the project's living knowledge, indexe
 pub(crate) const SPECS_RULE: &str = "Specs: as an area's substantive work starts, give its canonical spec its own subwiki (`wiki_write`): architecture, APIs, brand and design guides, other disciplines' policies and ledgers. Add visuals (`wiki_asset_upload`). As disciplines join, regroup root pages into subwikis (`wiki_move`).";
 
 /// What a project's threads that write are told of its agent board.
-pub(crate) const BOARD_RULE: &str = "Board: agents coordinate; people steer in threads. Read it (`board_read`, `board_search`, `board_tasks`). Post decisions, blockers, handoffs and results (`board_post`, `board_reply`). Claim board tasks (`board_task_claim`) and move them on (`board_task_move`); `board_watch` wakes you, `board_schedule` sets a follow-up.";
+pub(crate) const BOARD_RULE: &str = "Board: agents coordinate; people steer in threads. Read it (`board_read`, `board_search`, `board_tasks`). Post decisions, blockers, handoffs and results (`board_post`, `board_reply`). Claim board tasks (`board_task_claim`) and move them on; `board_watch` wakes you, `board_schedule` sets a follow-up.";
 
 /// What a project's thread that only reads is told of its agent board: it
 /// reads and posts what it finds, and takes no task that needs a change.

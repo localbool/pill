@@ -114,7 +114,7 @@ fn manifest(channel: &str) -> Manifest {
 }
 
 fn root(keys: Vec<(&str, String, bool)>) -> Root {
-    let keys = keys.into_iter().map(|(id, key, require_uv)| RootKey { id: id.into(), key, require_uv }).collect();
+    let keys = keys.into_iter().map(|(id, key, require_uv)| RootKey { id: id.into(), key, require_uv, device: None }).collect();
     Root { schema: 1, root_version: 1, threshold: 1, keys, revoked: vec![], test: true }
 }
 
@@ -181,7 +181,7 @@ fn ed25519_vectors(out: &mut Vec<Vector>) {
 
     // One key's signature, given twice, is one signature.
     let mut two = of("threshold-two-one-key-twice", "bad_signature", &bytes, sign(&bytes).repeat(2));
-    two.root.keys.push(RootKey { id: "redpill-second".into(), key: test::openssh(&test::redpill_backup()), require_uv: false });
+    two.root.keys.push(RootKey { id: "redpill-second".into(), key: test::openssh(&test::redpill_backup()), require_uv: false, device: None });
     two.root.threshold = 2;
     out.push(two.clone());
     two.name = "ed25519-threshold-two-both-keys".into();

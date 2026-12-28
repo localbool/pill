@@ -58,6 +58,7 @@ test("each row says what holds in short parts, a machine by its name", () => {
   assert.equal(F.machineAccessValue(ALL, true, null, ""), "All folders", "drives not read yet");
   assert.equal(F.machineAccessValue(FINE, false, 2, ""), "Offline, Fine-grained", "what holds is told while it is away");
   assert.equal(F.machineAccessValue(ALL, false, null, ""), "Offline, All folders");
+  assert.equal(F.machineAccessValue(ALL, false, null, "", "Updating"), "Updating, All folders", "why it is away, as its State says it");
   assert.deepEqual(F.ACCESS_CHOICES.map((c) => c.name), ["Inherit", "All folders", "Fine-grained"]);
 });
 
@@ -79,7 +80,7 @@ test("every control waits for the hub's word, and none says node", () => {
   assert.match(places, /<Show when=\{hasFeature\("folder_access_policy"\)\}>\s*<WorkspaceFolderAccess \/>\s*<\/Show>/);
   assert.match(places, /const access = \(\) => hasFeature\("folder_access_policy"\);/);
   assert.match(places, /<Show when=\{access\(\)\}>\s*<MachineFolderAccess n=\{props\.n\} name=\{name\(\)\} \/>\s*<\/Show>/);
-  assert.match(places, /if \(!hasFeature\("folder_access_policy"\)\) return online\(n\) \? tally : "Offline";/, "a hub from before: the drives alone, as it was");
+  assert.match(places, /if \(!hasFeature\("folder_access_policy"\)\) return tally;/, "a hub from before: the drives alone, as it was");
   assert.match(parts, /<Show when=\{hasFeature\("folder_access_policy"\)\}>\s*<ProjectFolderAccess project=\{props\.project\} \/>\s*<\/Show>/);
   // The machine's control stands before (outside) what waits for it to be online.
   const page = places.slice(places.indexOf("function FileAccessMachine("));

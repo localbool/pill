@@ -848,6 +848,7 @@ fn for_threads(command: &str, mut input: Value) -> Value {
             shown_as(&mut input, "holder", said_in_words(ITEM_HOLDER_WORDS));
             shown_as(&mut input, "target", json!({ "type": ["string", "null"], "description": ITEM_HOLD_TARGET_SAYS }));
             shown_as(&mut input, "note", json!({ "type": ["string", "null"] }));
+            shown_as(&mut input, "handoff", json!({ "type": ["object", "null"] }));
             shown_as(&mut input, "handoff_post", json!({ "type": ["integer", "null"] }));
         }
         "thread.register" => without_properties(&mut input, THREAD_REGISTER_OMITTED),
@@ -7367,6 +7368,16 @@ impl Catalog {
         self
     }
 
+    /// The tools of a hub that does not offer cards of blocks
+    /// ([`crate::cards::blocks::FEATURE`]): `card_create` says nothing of
+    /// them, and is as it was before there were any. What a call's arguments
+    /// are read against is as it was.
+    pub fn without_card_blocks(mut self) -> Catalog {
+        self.list.iter_mut().for_each(crate::cards::blocks::unsaid);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The catalog of a hub that does not offer pill.link cards
     /// ([`WayIn::cards_enabled`]): no card tool ([`crate::cards::is_agent_tool`])
     /// is in it, so none is listed, found or known by name, and no other
@@ -10148,6 +10159,34 @@ pub(crate) mod tests {
         }
         differ.sort_unstable();
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
+    }
+
+    /// Where cards of blocks are not offered, `card_create` says nothing of
+    /// them and every other tool is as it was, as is what a call's arguments
+    /// are read against; where they are, a thread that looks the tool up is
+    /// told it whole, its worked examples too.
+    #[test]
+    fn card_create_says_blocks_only_where_they_are_offered_and_is_found_whole() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_card_blocks());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
+        assert_eq!(differ, [crate::cards::CREATE]);
+        let said = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == crate::cards::CREATE).cloned().unwrap();
+        let without = serde_json::to_string(&said(&off)).unwrap();
+        for word in ["blocks", "metrics", "examples", "goal"] {
+            assert!(!without.contains(word), "{word}: {without}");
+        }
+        // By name, as the cards rule has it named (`prompt::CARDS_RULE`).
+        let found = find(&on.list, &[], crate::cards::CREATE, None);
+        let hit = &found["matches"][0];
+        assert_eq!(hit["name"], crate::cards::CREATE, "{found}");
+        assert_eq!(hit["input_schema"], said(&on).input, "whole");
+        // By words, with others beside it, it is said how to have it whole.
+        let found = find(&on.list, &[], "make a card with a chart and key facts", None);
+        let hit = found["matches"].as_array().unwrap().iter().find(|hit| hit["name"] == crate::cards::CREATE).unwrap_or_else(|| panic!("{found}"));
+        assert!(hit.to_string().contains("tool_find card_create") || hit["input_schema"] == said(&on).input, "{hit}");
     }
 
     /// Where bundles across projects are not offered, `settings_propose` says

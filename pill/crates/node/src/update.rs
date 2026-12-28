@@ -13,9 +13,10 @@
 //!    (signature by the release root, expiry, sequence, no downgrade), and
 //!    must be of the node's own channel ([`release_channel`], never the
 //!    manifest's say) and take this node (`min_node_version`, its protocol
-//!    range); the tarball is fetched from the relay, bounded by the
-//!    manifest's size, and its SHA-256 and size checked before it is
-//!    unpacked; it is unpacked into `.pill-staging-<version>-<pid>/` beside
+//!    range), and a `stable` release's provenance must say this repository's
+//!    release workflow built the file ([`pill_release::slsa`]); the tarball
+//!    is fetched from the relay, bounded by the manifest's size, and its
+//!    SHA-256 and size checked before it is unpacked; it is unpacked into `.pill-staging-<version>-<pid>/` beside
 //!    the executable (same file system, so the swap is a rename), refusing
 //!    any path outside its top folder and any link; the staged `pill-node
 //!    --version` must say the target version. Any failure here reports
@@ -111,6 +112,7 @@ use std::time::Duration;
 
 use pill_proto::fleet::{CAP_SELF_UPDATE, CAP_SHIM, DEFAULT_CHANNEL, DownloadThrottle, FailureCode, NodeUpdateState, UpdateOrder, UpdateOutcome, UpdateProgress, UpdateReport, UpdateStage};
 use pill_proto::wire::{NodeFrame, OsPermissionAlert, WIRE_MIN_VERSION, WIRE_VERSION};
+use pill_release::slsa::{self, Verdict};
 use pill_release::{Artifact, Check, Manifest, TrustState, Version};
 use serde::{Deserialize, Serialize};
 
@@ -405,6 +407,9 @@ pub struct Ctx {
     /// is that one); none elsewhere, where none is checked unless a test
     /// gives a stand-in.
     pub codesign: Option<PathBuf>,
+    /// What a `stable` release whose provenance does not check comes to
+    /// ([`pill_release::slsa`]).
+    pub slsa: slsa::Mode,
 }
 
 impl Ctx {
@@ -423,6 +428,7 @@ impl Ctx {
             secrets: start.secrets,
             restart: restart_strategy(),
             codesign: cfg!(target_os = "macos").then(|| PathBuf::from(CODESIGN)),
+            slsa: slsa::mode(),
         }
     }
 }
@@ -742,11 +748,11 @@ impl Failure {
         match self.code {
             "busy" => FailureCode::Busy,
             "unsupported" => FailureCode::Unsupported,
-            "fetch" | "unreachable_relay" => FailureCode::FetchFailed,
+            "fetch" | "unreachable_relay" | "no_provenance" => FailureCode::FetchFailed,
             "no_artifact" | "wrong_system" => FailureCode::NoArtifact,
             "downgrade" | "wrong_channel" | "unknown_channel" | "incompatible" => FailureCode::Incompatible,
             "swap" | "unwritable" => FailureCode::SwapFailed,
-            "bad_signature" | "unknown_key" | "revoked_key" | "expired" | "stale_seq" | "needs_newer_root" | "hash_mismatch" | "size_mismatch" | "malformed" | "unsafe_path" | "self_check" | "app_signature" => FailureCode::VerifyFailed,
+            "bad_signature" | "unknown_key" | "revoked_key" | "expired" | "stale_seq" | "needs_newer_root" | "hash_mismatch" | "size_mismatch" | "malformed" | "unsafe_path" | "self_check" | "app_signature" | "bad_provenance" => FailureCode::VerifyFailed,
             _ => FailureCode::Other,
         }
     }
@@ -1066,6 +1072,43 @@ async fn fetch(ctx: &Ctx, order: &UpdateOrder, artifact: &Artifact, dest: &Path,
     }
     say(total);
     file.sync_all().await.map_err(|err| fail("io", err.to_string()))?;
+    Ok(())
+}
+
+/// The folder what proves a file's build is in, beside the file at `url`
+/// ([`UpdateOrder::artifact_url`]): on the hub's relay the version's own,
+/// anywhere else the file's.
+fn provenance_folder(url: &str, version: &str) -> Option<String> {
+    if url.starts_with('/') {
+        return Some(format!("/fleet/artifact/v{}", version.trim_start_matches('v')));
+    }
+    url.rsplit_once('/').map(|(folder, _)| folder.to_owned())
+}
+
+/// Holds the file ordered to its provenance, before it is fetched: that the
+/// release workflow built it ([`slsa::attest`]). Had from the hub, which
+/// keeps it with the file; from where the release is published when the hub
+/// has none (one older than this node). A newer Sigstore root it came with is
+/// taken into `trust`, kept once the update commits.
+async fn provenance(ctx: &Ctx, order: &UpdateOrder, manifest: &Manifest, artifact: &Artifact, trust: &mut TrustState) -> Result<(), Failure> {
+    let folders = slsa::folders(provenance_folder(&order.artifact_url, &manifest.version), artifact);
+    let client = reqwest::Client::builder().user_agent(crate::vm::fetch::USER_AGENT).connect_timeout(CONNECT_WAIT).timeout(crate::vm::fetch::PROVENANCE_WAIT).build().map_err(|err| fail("fetch", err.to_string()))?;
+    let client = &client;
+    let fetch = |url: String| async move {
+        let (url, ours) = artifact_url(&ctx.hub, &url).map_err(|err| err.message)?;
+        let mut request = client.get(&url);
+        if ours {
+            request = request.header(reqwest::header::AUTHORIZATION, format!("Pill-Node {} {}", ctx.node, ctx.key));
+        }
+        crate::vm::fetch::small(request, &url).await
+    };
+    match slsa::attest(trust, manifest, artifact, &folders, ctx.slsa, fetch).await? {
+        Verdict::Exempt => {}
+        Verdict::Attested(evidence) => {
+            evidence.adopt(trust)?;
+        }
+        Verdict::Unproven(err) => tracing::warn!(error = %err, version = %manifest.version, "the release is taken on its signature alone"),
+    }
     Ok(())
 }
 
@@ -1498,7 +1541,7 @@ pub async fn prepare_saying(ctx: &Ctx, order: &UpdateOrder, progress: &Progress<
     // alone: a channel with no root of its own (`beta`) takes nothing, and
     // is never given another channel's.
     let pinned = pill_release::keys::pinned_root_for(&ctx.channel)?;
-    let trust = TrustState::load_channel_with(&trust_path, &ctx.channel, &pinned)?;
+    let mut trust = TrustState::load_channel_with(&trust_path, &ctx.channel, &pinned)?;
     // The channel is the node's own, and a downgrade is never taken from an
     // order: neither is the hub's to say.
     let check = Check { channel: &ctx.channel, now: now_s(), current: Some(&ctx.version), allow_downgrade: false };
@@ -1515,6 +1558,7 @@ pub async fn prepare_saying(ctx: &Ctx, order: &UpdateOrder, progress: &Progress<
     let top = artifact.name.strip_suffix(".tar.gz").ok_or_else(|| fail("malformed", format!("{} is not a .tar.gz", artifact.name)))?.to_owned();
     let exe_name = ctx.exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let app = node_app_of(&ctx.exe);
+    provenance(ctx, order, &manifest, &artifact, &mut trust).await?;
 
     // Beside the executable, or for an app beside the app: never inside it.
     let dir = staging_dir(&ctx.exe, &manifest.version).ok_or_else(|| fail("io", "the executable has no folder"))?;
@@ -3871,7 +3915,7 @@ mod tests {
     /// even started, the node exits with a failure's code.
     #[test]
     fn a_swap_whose_guard_knows_no_label_exits_with_a_failures_code() {
-        let ctx = |restart| Ctx { data: "/d".into(), exe: "/b/pill-node".into(), version: "1.0.0".into(), channel: "stable".into(), hub: "ws://hub".into(), node: "n1".into(), key: String::new(), sandbox: false, argv: Vec::new(), secrets: Vec::new(), restart, codesign: None };
+        let ctx = |restart| Ctx { data: "/d".into(), exe: "/b/pill-node".into(), version: "1.0.0".into(), channel: "stable".into(), hub: "ws://hub".into(), node: "n1".into(), key: String::new(), sandbox: false, argv: Vec::new(), secrets: Vec::new(), restart, codesign: None, slsa: slsa::Mode::Warn };
         let pending = Pending { id: "u1".into(), from: "1.0.0".into(), to: "1.0.1".into(), at: 0, boots: 0, exe: "/b/pill-node".into(), binaries: vec!["pill-node".into()], added: Vec::new(), argv: Vec::new(), placed: BTreeMap::new(), swapping: false, bundle: None };
         let unlabelled = restart_after_swap(&ctx(RestartStrategy::ExitForSupervisor { label: None }), &pending);
         assert!(unlabelled.guard.as_ref().is_some_and(|guard| guard.supervised && guard.label.is_none()));

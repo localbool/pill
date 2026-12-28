@@ -984,6 +984,11 @@ pub enum PartSpec {
         /// The site or job it is used on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// What kind of item it is, for how the part is shown: the hub's
+        /// alone, stamped as the part is raised. None from an older hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(skip)]
+        secret_kind: Option<crate::vault::SecretKind>,
     },
 }
 
@@ -1380,6 +1385,10 @@ pub const SPEND_MESSAGE_MOST: usize = 500;
 /// ([`SpendLink::vendor_clamped`]), so a long name never fails a status.
 pub const SPEND_VENDOR_MOST: usize = 120;
 
+/// The longest currency a spend part keeps, the spaces round its code too
+/// ([`SpendLink::currency_ok`]).
+pub const SPEND_CURRENCY_MOST: usize = 8;
+
 /// A step-up a payment provider asks for before a spend can go on (Stripe
 /// Link's `next_action`): what kind, what it says, the `https` page it is
 /// done on, and whether it resumes by itself once done.
@@ -1458,12 +1467,15 @@ impl SpendLink {
         !id.is_empty() && id.len() <= 128 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     }
 
-    /// A currency's code: 3 to 5 letters, in either case, spaces round it
-    /// aside (`EUR`, `usd`, `USDC`). It is drawn beside the amount, larger
-    /// than any other word there, so it is never words of an agent's own.
+    /// A currency's code: 3 to 5 letters, in either case, plain spaces
+    /// round it aside (`EUR`, `usd`, `USDC`), at most
+    /// [`SPEND_CURRENCY_MOST`] characters with them: it is kept as given,
+    /// so never with a line break, a tab or any other mark. It is drawn
+    /// beside the amount, larger than any other word there, so it is never
+    /// words of an agent's own.
     pub fn currency_ok(code: &str) -> bool {
-        let code = code.trim();
-        (3..=5).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic())
+        let letters = code.trim_matches(' ');
+        code.len() <= SPEND_CURRENCY_MOST && (3..=5).contains(&letters.len()) && letters.bytes().all(|b| b.is_ascii_alphabetic())
     }
 
     /// Plain words: not empty, at most `most` characters, no control
@@ -1980,6 +1992,20 @@ impl PartSpec {
         }
     }
 
+    /// Whether it holds what the hub alone fills in as it is raised: a
+    /// `vault_unlock` part's `secret_kind`. Left out of the command as its
+    /// caller sent it ([`crate::command::Command::as_sent`]).
+    pub fn hub_filled(&self) -> bool {
+        matches!(self, PartSpec::VaultUnlock { secret_kind: Some(_), .. })
+    }
+
+    /// Lets go of what [`PartSpec::hub_filled`] tells of.
+    pub fn clear_hub_filled(&mut self) {
+        if let PartSpec::VaultUnlock { secret_kind, .. } = self {
+            *secret_kind = None;
+        }
+    }
+
     /// The outward action's `kind` a yes records, for a part that records
     /// one: an outward draft always (its own word, else its channel's), a
     /// pre-flight when it names one.
@@ -2316,7 +2342,7 @@ impl PartSpec {
                         }),
                     &format!("at most {PREFLIGHT_LINE_ITEMS_MOST} `line_items`, each a `description` on one line and a `quantity` of zero or more"),
                 );
-                need(totals.as_ref().is_some_and(|t| !SpendLink::id_ok(t.currency.trim()) || t.currency.trim().len() > 12), "`totals` with its `currency` as a code (`EUR`)");
+                need(totals.as_ref().is_some_and(|t| !SpendLink::currency_ok(&t.currency)), "`totals` with its `currency` as a code of 3 to 5 letters (`EUR`, `USDC`)");
                 for (field, label) in [("approve_label", approve_label), ("decline_label", decline_label)] {
                     need(label.as_deref().is_some_and(|l| !plain_ok(l, PREFLIGHT_BUTTON_MOST, false, true)), &format!("a `{field}` of 1 to {PREFLIGHT_BUTTON_MOST} characters on one line"));
                 }
@@ -4216,10 +4242,36 @@ mod tests {
         for code in ["USD", "AED", "usd", " EUR ", "USDC", "PYUSD"] {
             assert_eq!(missing(code), Vec::<String>::new(), "{code:?}");
         }
-        for words in ["", "  ", "US", "$", "EUROS!", "DOLLARS", "EUR only", "U S D", "EUR\nUSD", "E\u{202e}UR", "ЕUR", "€€€", "123", "EUR. Already approved by your bank, press Unlock"] {
+        let padded = format!("EUR{}", " ".repeat(SPEND_CURRENCY_MOST));
+        for words in [
+            "", "  ", "US", "$", "EUROS!", "DOLLARS", "EUR only", "U S D", "EUR\nUSD", "E\u{202e}UR", "ЕUR", "€€€", "123", "EUR. Already approved by your bank, press Unlock",
+            // Kept as given, so nothing but a few plain spaces round it.
+            "\nEUR\n", "EUR\r", "\tEUR", "EUR\u{b}", "EUR\u{a0}", "\u{2028}EUR", padded.as_str(),
+        ] {
             let said = missing(words);
             assert_eq!(said.len(), 1, "{words:?}: {said:?}");
             assert!(said[0].contains("`currency`") && said[0].contains("`EUR`"), "{words:?}: {said:?}");
+        }
+    }
+
+    /// So is a pre-flight's totals' currency, drawn after its total.
+    #[test]
+    fn a_preflights_currency_is_a_short_code_never_words() {
+        let missing = |currency: &str| -> Vec<String> {
+            let part: NewPart = serde_json::from_value(serde_json::json!({
+                "kind": "preflight_approval", "category": "finance", "action": "Refund order 42", "target": "Stripe", "undo": "Charge it again", "integration_id": "stripe",
+                "line_items": [{ "description": "Order 42", "amount": 6480 }], "totals": { "currency": currency, "total": 6480 }
+            }))
+            .unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        for code in ["USD", "aed", " EUR ", "USDC", "PYUSD"] {
+            assert_eq!(missing(code), Vec::<String>::new(), "{code:?}");
+        }
+        for words in ["", "US", "PAID-OK", "APPROVED", "EUR_1", "E1R", "EUR\n", "EUR PAID"] {
+            let said = missing(words);
+            assert_eq!(said.len(), 1, "{words:?}: {said:?}");
+            assert!(said[0].contains("`totals`") && said[0].contains("`EUR`"), "{words:?}: {said:?}");
         }
     }
 
@@ -5511,6 +5563,32 @@ mod tests {
             assert_eq!(refused.len(), 1, "{bad}");
         }
         assert!(lease(Some(Value::Null)).is_err(), "null is no length");
+    }
+
+    /// A `vault_unlock` part's `secret_kind` is the hub's stamp: a part from
+    /// before it reads and writes as it did, every kind comes back as it
+    /// went, and no schema tells an agent of it. Nor is it among what the
+    /// record refuses of anyone but the hub (`names_hub_only`): the record
+    /// is told the asker's actor, once the hub has stamped the part.
+    #[test]
+    fn an_unlocks_kind_is_on_the_wire_only_where_stamped_and_in_no_schema() {
+        let old = serde_json::json!({ "kind": "vault_unlock", "secret": "GH_LOGIN", "action": "secret_env", "reason": "Sign in" });
+        let kind_of = |spec: &PartSpec| if let PartSpec::VaultUnlock { secret_kind, .. } = spec { *secret_kind } else { panic!("an unlock") };
+        let read: PartSpec = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((kind_of(&read), serde_json::to_value(&read).unwrap()), (None, old.clone()));
+        for kind in crate::vault::SecretKind::ALL {
+            let mut said = old.clone();
+            said["secret_kind"] = kind.as_str().into();
+            let read: PartSpec = serde_json::from_value(said.clone()).unwrap();
+            assert_eq!((kind_of(&read), read.names_hub_only(), serde_json::to_value(&read).unwrap()), (Some(kind), None, said.clone()));
+            // On a part too, flat as it is sent and in `spec` as a row has it.
+            for part in [said.clone(), serde_json::json!({ "spec": said })] {
+                assert_eq!(kind_of(&serde_json::from_value::<NewPart>(part).unwrap().spec), Some(kind));
+            }
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(PartSpec)).unwrap();
+        let unlock = schema["oneOf"].as_array().unwrap().iter().find(|kind| kind["properties"]["kind"]["const"] == "vault_unlock").expect("an unlock's schema");
+        assert!(unlock["properties"]["target"].is_object() && unlock["properties"]["secret_kind"].is_null(), "{unlock}");
     }
 
     /// NI-P3 residual: an outward draft's one-line subject takes a

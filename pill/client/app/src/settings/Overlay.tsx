@@ -411,7 +411,7 @@ export function Cmd(props: { lines: string[]; label: string; mark?: string }): J
           )}
         </For>
       </code>
-      <button type="button" class="ib" aria-label={props.label} onClick={copy}>
+      <button type="button" class="ib" data-tip={props.label} aria-label={props.label} onClick={copy}>
         <Ic i={copied() ? "i-check" : "i-copy"} />
       </button>
       <span class="sr" role="status">

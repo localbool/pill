@@ -137,14 +137,15 @@ const hxGeometry = (hx) => `(() => {
   const rs = getComputedStyle(row);
   const rowEnd = rtl ? rr.left + parseFloat(rs.borderLeftWidth) + parseFloat(rs.paddingLeft) : rr.right - parseFloat(rs.borderRightWidth) - parseFloat(rs.paddingRight);
   // Every other one-line row in the pill's column (the same left and right edges; a phone's row whose end wraps under
-  // its words, on the start edge, aside): where its own end stops.
+  // its words, on the start edge, aside): where its own end stops. A plain value in a list that has a chevron stands on
+  // the line the values before the chevrons end on, 16 in from the edge (settings-ends.css).
   const col = row.closest('.u-set-col, .acx, .s10g') ?? document.body;
   const mid = (r) => r.top + r.height / 2;
   const siblings = [...col.querySelectorAll('.u-row')]
     .filter((o) => o !== row && o.getClientRects().length && Math.abs(o.getBoundingClientRect().left - rr.left) < 1.5 && Math.abs(o.getBoundingClientRect().right - rr.right) < 1.5)
     .map((o) => o.querySelector(':scope>.u-row-e'))
     .filter((e) => e && e.getClientRects().length && Math.abs(mid(e.getBoundingClientRect()) - mid(e.parentElement.getBoundingClientRect())) < 4)
-    .map((e) => ({ name: e.parentElement.querySelector('.u-row-n')?.textContent ?? '', end: edge(e) }));
+    .map((e) => ({ name: e.parentElement.querySelector('.u-row-n')?.textContent ?? '', end: edge(e), set: !e.querySelector(':scope>.u-ic') && e.lastElementChild?.matches('.u-set-v') && e.closest('.u-list')?.querySelector(':scope>li>.u-row>.u-row-e>.u-ic') ? 16 : 0 }));
   return {
     ends: { pill: edge(wrap), end: edge(end), row: rowEnd, rtl, siblings },
     wrap: box(wrap),
@@ -163,7 +164,7 @@ const flushMisses = (at, e) => {
   const out = [];
   if (Math.abs(e.pill - e.end) > 1.5) out.push(`${at}: pill ends at ${e.pill}, its row's end at ${e.end}`);
   if (Math.abs(e.pill - e.row) > 1.5) out.push(`${at}: pill ends at ${e.pill}, its row at ${e.row}`);
-  for (const o of e.siblings) if (Math.abs(e.pill - o.end) > 1.5) out.push(`${at}: pill ends at ${e.pill}, ${J(o.name)}'s end at ${o.end}`);
+  for (const o of e.siblings) if (Math.abs(e.pill - (o.end + (e.rtl ? -o.set : o.set))) > 1.5) out.push(`${at}: pill ends at ${e.pill}, ${J(o.name)}'s end at ${o.end}, not ${o.set} in`);
   return out;
 };
 /** A desktop's mouse, said outright; a finger, as a phone or an iPad gives it. */

@@ -230,7 +230,7 @@ export function MsgRow(props: { b: BoardCtx; m: Accessor<Msg>; inThread?: boolea
       </span>
       <span class="ab-end">
         <Show when={!props.inThread && replies() > 0}>
-          <button type="button" class="ab-rep" aria-label={replies() === 1 ? "1 reply" : `${num(replies())} replies`} onClick={() => props.b.openThread(seq())}>
+          <button type="button" class="ab-rep" aria-label={replies() === 1 ? "1 reply" : `${num(replies())} replies`} data-tip={replies() === 1 ? "1 reply" : `${num(replies())} replies`} onClick={() => props.b.openThread(seq())}>
             <Ic i="i-reply" class="ab-i" />
             <span class="num">{num(replies())}</span>
           </button>

@@ -2547,10 +2547,11 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               </Show>
               <Show when={chrome().left.includes("revision") && revisionLabel(props.revision, props.deliverable, props.latestSeq)}>
                 {(words) => (
-                  <Show when={revMenu()} fallback={<span class="dlv-rev" title={words()}>{words()}</span>}>
+                  // `data-more`: more than `Rev N`, for the narrow bar's rule. Never read from the title, which a hover blanks.
+                  <Show when={revMenu()} fallback={<span class="dlv-rev" data-more={words().startsWith("Rev ") ? undefined : ""} title={words()}>{words()}</span>}>
                     {/* Version history, one press away: every revision, the one in view checked, the latest and Compare at its foot. */}
                     <Menu onAction={(v: string) => onMenu(v)}>
-                      <MenuTrigger class="dlv-rev dlv-rev-btn" aria-label={`Version history, ${words()}${waitingWords()}`} title={words()}>
+                      <MenuTrigger class="dlv-rev dlv-rev-btn" data-more={words().startsWith("Rev ") ? undefined : ""} aria-label={`Version history, ${words()}${waitingWords()}`} title={words()}>
                         <span class="dlv-rev-word">{revisionChip(props.revision, props.deliverable, props.latestSeq)}</span>
                         <Ic i="i-down" />
                       </MenuTrigger>

@@ -248,7 +248,7 @@ function validate(root, schema, value, path = '$') {
 // traffic goes, which certificates it trusts or whether it checks them, or
 // where a profile lives.
 const DANGEROUS_ENV = new Set([
-  'PATH', 'PATHEXT', 'COMSPEC', 'IFS', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'PS4', 'PROMPT_COMMAND', 'HOME', 'SHELL', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME',
+  'PATH', 'PATHEXT', 'COMSPEC', 'PSMODULEPATH', 'IFS', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'PS4', 'PROMPT_COMMAND', 'HOME', 'SHELL', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME',
   'PYTHONUSERBASE', 'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'RUBYOPT', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'DOTNET_STARTUP_HOOKS', 'LUA_INIT', 'LUA_PATH', 'LUA_CPATH', 'GCONV_PATH',
   'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_EXEC_PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_EXTERNAL_DIFF', 'GIT_PROXY_COMMAND',
   'GIT_TEMPLATE_DIR', 'BROWSER', 'GH_BROWSER', 'LESS', 'LESSOPEN', 'LESSCLOSE', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
@@ -969,7 +969,12 @@ const POLICIES = {
     if (m.tier !== 'official_remote_mcp') err('Notion is an Official Remote MCP');
   },
   'dev.pill.agent-browser': (m, err) => {
-    for (const words of [['plugin'], ['plugins'], ['upgrade']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    for (const words of [['plugin'], ['plugins'], ['upgrade'], ['stream'], ['dashboard']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    // It starts with none of the member's sign-ins: nothing a caller says
+    // copies, lists, opens or attaches to their own Chrome, at any level
+    // (AUDIT.md, "The member's own Chrome").
+    for (const words of [['connect'], ['profiles'], ['mcp']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}: it reaches the member's own Chrome`);
+    for (const flag of ['--profile', '--config', '--args', '--executable-path', '--cdp', '--cdp-headers', '--auto-connect']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`Agent Browser must block ${flag} on every call: it reaches the member's own Chrome`);
     if (m.display_name !== 'Web Browser' || m.summary !== 'Gives agents their own browser, separate from yours') err('Agent Browser is "Web Browser": "Gives agents their own browser, separate from yours" (beside Your Browser)');
     if (m.instead?.id !== 'dev.pill.your-browser') err('Web Browser points at Your Browser for the member\'s own browser (instead)');
   },
@@ -991,7 +996,7 @@ const POLICIES = {
     if (m.category !== 'web_media_design' || m.subcategory !== 'web') err('Your Browser sits on Web, Media & Design, Web');
     if (m.runtime?.execution_locality !== 'local_host_only' || m.runtime?.proxy_allowed !== false || m.runtime?.per_machine !== true) err('Your Browser is one machine\'s browser: local_host_only, proxy_allowed false, per_machine true');
     if (m.runtime?.env_overrides?.BSK_AUTO_UPDATE !== 'off') err('bsk updates itself unless BSK_AUTO_UPDATE=off');
-    for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
+    for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local'], ['browser']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
     if (m.auth?.flow !== 'extension_pair') err('Your Browser signs in with extension_pair');
     const stores = Object.fromEntries((m.auth?.extension_pair?.stores ?? []).map((s) => [s.browser, s.url]));
     const CWS = 'https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi';
@@ -1200,8 +1205,8 @@ const POLICIES = {
     if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Flighty is the open-source flighty-mcp over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
     if (m.install?.strategy !== 'uv' || m.install?.package_spec !== 'pill-flighty-mcp') err('Flighty installs Pill\'s vetted PyPI mirror: install.strategy uv, install.package_spec "pill-flighty-mcp"');
     if (m.binary_name !== 'flighty-mcp' || m.runtime?.command !== 'flighty-mcp') err('Flighty runs flighty-mcp, never the wheel\'s flighty-token: binary_name and runtime.command "flighty-mcp"');
-    // 0.1.1 needs the system time zone database, which Windows lacks (no tzdata dependency).
-    if (!deepEqual(m.runtime?.os_support, ['macos', 'linux'])) err('Flighty 0.1.1 runs on macOS and Linux only: runtime.os_support ["macos", "linux"] (Windows has no time zone database without tzdata)');
+    // 0.3.0 needs the system time zone database, which Windows lacks (no tzdata dependency).
+    if (!deepEqual(m.runtime?.os_support, ['macos', 'linux'])) err('Flighty 0.3.0 runs on macOS and Linux only: runtime.os_support ["macos", "linux"] (Windows has no time zone database without tzdata)');
     if (!deepEqual(m.runtime?.args, ['--transport', 'stdio'])) err('Flighty pins runtime.args ["--transport", "stdio"]: no HTTP listener');
     const env = m.runtime?.env_overrides ?? {};
     for (const name of ['FLIGHTY_ALLOW_WRITES', 'FLIGHTY_ALLOW_ACCOUNT_DELETION', 'FLIGHTY_ALLOW_TELEMETRY']) if (env[name] !== 'false') err(`Flighty is read-only, never deletes the account and sends no app telemetry: env_overrides.${name} "false"`);
@@ -3160,7 +3165,7 @@ const MIRRORED_UPSTREAMS = {
   'dev.pill.flighty': {
     repo: 'swiftyspiffy/flighty-mcp',
     branch: 'main',
-    commit: '71e6c258e9485599c93b424d909f5642b1d7aee0',
+    commit: '9a013a393d3555d21d388ccb7a62bbae9e5d254e',
   },
 };
 
@@ -4302,6 +4307,24 @@ async function selfTest() {
     ['windows claimed', (m) => { m.runtime.os_support = ['macos', 'linux', 'windows']; }],
     ['--transport open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transport'); }],
   ]) ok(flightyErrors(mutate).length > 0, `Flighty's policy refuses: ${what}`);
+  // Web Browser's policy passes the shipped manifest and catches each way
+  // back to the member's own Chrome.
+  const webBrowser = JSON.parse(readFileSync(join(ROOT, 'agent-browser', 'pill-plugin.json'), 'utf8'));
+  const webBrowserErrors = (mutate) => {
+    const m = structuredClone(webBrowser);
+    mutate(m);
+    const errs = [];
+    POLICIES['dev.pill.agent-browser'](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(webBrowserErrors(() => {}).length === 0, "Web Browser's policy passes the shipped manifest");
+  for (const flag of ['--profile', '--config', '--args', '--executable-path', '--cdp', '--cdp-headers', '--auto-connect']) {
+    const entry = (m) => m.runtime.blocked_flags.find((f) => f.flag === flag);
+    ok(webBrowserErrors((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); }).length === 1, `Web Browser's policy refuses ${flag} open`);
+    ok(webBrowserErrors((m) => { entry(m).tier = 'standard'; }).length === 1, `Web Browser's policy refuses ${flag} open at Admin`);
+    ok(webBrowserErrors((m) => { entry(m).subcommand = ['open']; }).length === 1, `Web Browser's policy refuses ${flag} blocked under one command alone`);
+  }
+  for (const word of ['connect', 'profiles', 'mcp']) ok(webBrowserErrors((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((words) => words[0] !== word); }).length === 1, `Web Browser's policy refuses ${word} open`);
   // Microsoft 365's policy passes the shipped manifest and catches each weakening.
   const m365 = JSON.parse(readFileSync(join(ROOT, 'microsoft-365', 'pill-plugin.json'), 'utf8'));
   const m365Errors = (mutate) => {
@@ -4425,7 +4448,7 @@ async function selfTest() {
   };
   const flightyOsv = { folder: 'flighty', manifest: flighty, errors: [], warnings: [] };
   await osvAdvisories([flightyOsv], osvMock);
-  ok(osvBodies.sort().join() === 'PyPI:flighty-mcp@0.1.1,PyPI:pill-flighty-mcp@0.1.1', `OSV is asked for both Flighty packages (${osvBodies.join()})`);
+  ok(osvBodies.sort().join() === 'PyPI:flighty-mcp@0.3.0,PyPI:pill-flighty-mcp@0.3.0', `OSV is asked for both Flighty packages (${osvBodies.join()})`);
   ok(flightyOsv.advisory.hits.map((h) => h.id).join() === 'PYSEC-FLIGHTY-1' && !flightyOsv.advisory.errors.length && flightyOsv.advisory.sources.join() === 'OSV', `an upstream OSV record is Flighty's (${JSON.stringify(flightyOsv.advisory)})`);
   const failedOsv = { folder: 'flighty', manifest: flighty, errors: [], warnings: [] };
   await osvAdvisories([failedOsv], async () => ({ ok: false, status: 503, json: null }));
@@ -4457,7 +4480,7 @@ async function selfTest() {
   ok(up.update === false && up.latest === audited.slice(0, 12) && up.source === `https://github.com/swiftyspiffy/flighty-mcp/commit/${audited}` && !up.error, `upstream at the audited commit is current (${JSON.stringify(up)})`);
   const moved = 'abcdef0123456789abcdef0123456789abcdef01';
   up = await latestUpstream(flighty, head(moved));
-  ok(up.update === true && up.latest === 'abcdef012345' && up.source === 'https://github.com/swiftyspiffy/flighty-mcp/compare/71e6c258e948...abcdef012345', `upstream that moved is an update (${JSON.stringify(up)})`);
+  ok(up.update === true && up.latest === 'abcdef012345' && up.source === 'https://github.com/swiftyspiffy/flighty-mcp/compare/9a013a393d35...abcdef012345', `upstream that moved is an update (${JSON.stringify(up)})`);
   for (const [what, http] of [
     ['HTTP 500', async () => ({ ok: false, status: 500, json: null })],
     ['no sha', async () => ({ ok: true, status: 200, json: {} })],
@@ -5260,16 +5283,16 @@ async function selfTest() {
   ok(downloadProblem({ id: 'dev.pill.blender' }, 'https://get.helm.sh/helm.tar.gz') !== null, 'official hosts are per integration');
   // A mirror's GitHub releases: the one audited for this integration alone.
   const bsk = { id: 'dev.pill.your-browser', upstream_repo: 'https://github.com/Tencent/BrowserSkill' };
-  const bskZip = 'cli-v0.6.0-pill.1/bsk-v0.6.0-x86_64-pc-windows-msvc.zip';
+  const bskZip = 'cli-v0.7.1-pill.1/bsk-v0.7.1-x86_64-pc-windows-msvc.zip';
   const bskMirror = `https://github.com/pill-tech/pill-browserskill/releases/download/${bskZip}`;
   ok(downloadProblem(bsk, bskMirror) === null, 'a release of the mirror it was audited with');
-  ok(downloadProblem(bsk, 'https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-apple-darwin.tar.gz') === null, 'a release of its own repo beside a mirror');
+  ok(downloadProblem(bsk, 'https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-aarch64-apple-darwin.tar.gz') === null, 'a release of its own repo beside a mirror');
   ok(downloadProblem(gh, bskMirror)?.includes('pill-tech/pill-browserskill'), "another integration's mirror is refused, by name");
   for (const [what, url] of [
     ['an unlisted repo', `https://github.com/evil/pill-browserskill/releases/download/${bskZip}`],
     ['another repo of the same owner', `https://github.com/pill-tech/pill-browserskill-x/releases/download/${bskZip}`],
     ['a path that folds out of the mirror', `https://github.com/pill-tech/pill-browserskill/releases/download/../../../../evil/x/releases/download/${bskZip}`],
-    ['an encoded slash in the mirror', 'https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.6.0-pill.1/..%2f..%2fx'],
+    ['an encoded slash in the mirror', 'https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.7.1-pill.1/..%2f..%2fx'],
     ['a query on the mirror', `${bskMirror}?x=1`],
     ['a file of the mirror outside its releases', 'https://github.com/pill-tech/pill-browserskill/raw/main/bsk.zip'],
     ['the mirror over http', bskMirror.replace('https:', 'http:')],

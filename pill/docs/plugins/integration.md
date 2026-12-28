@@ -752,10 +752,10 @@ names, `config_dir_env`, `profile_env_var`, `vault.session_env`,
 a variable that changes what program runs or loads, where its traffic goes,
 which certificates it trusts, or where a profile lives:
 
-- **Programs and loaders:** `PATH`, `PATHEXT`, `COMSPEC`, `IFS`, `SHELL`,
-  `BASH_ENV`, `ENV`, `ZDOTDIR`, `PS4`, `PROMPT_COMMAND`, `BASH_FUNC_*`,
-  `LD_*`, `DYLD_*`, `GCONV_PATH`, `BROWSER`, `GH_BROWSER`, `LESS`,
-  `LESSOPEN`, `LESSCLOSE`.
+- **Programs and loaders:** `PATH`, `PATHEXT`, `COMSPEC`, `PSMODULEPATH`
+  (where PowerShell loads modules from), `IFS`, `SHELL`, `BASH_ENV`, `ENV`,
+  `ZDOTDIR`, `PS4`, `PROMPT_COMMAND`, `BASH_FUNC_*`, `LD_*`, `DYLD_*`,
+  `GCONV_PATH`, `BROWSER`, `GH_BROWSER`, `LESS`, `LESSOPEN`, `LESSCLOSE`.
 - **Runtimes:** `NODE_OPTIONS`, `NODE_PATH`, `PYTHONSTARTUP`, `PYTHONPATH`,
   `PYTHONHOME`, `PYTHONUSERBASE`, `PERL5OPT`, `PERL5LIB`, `PERLLIB`,
   `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,

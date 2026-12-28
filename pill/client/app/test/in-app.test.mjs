@@ -666,7 +666,7 @@ test("IM-2 read mark: opening the chat sends member.mark_in_app_read once, never
 
 test("IM-2 surfaces: the rail's Home away from Home (never on a phone), the phone's dock Home, both 1..99+ with their names", async () => {
   const side = source("shell/Sidebar.tsx");
-  const rail = side.slice(side.indexOf("export function Rail"), side.indexOf("function railTip"));
+  const rail = side.slice(side.indexOf("export function Rail"), side.indexOf("function SideRow"));
   assert.match(rail, /const homeUnread = \(\) => \(!phone\(\) && !homeHere\(\) && inAppOn\(\) \? badgeText\(inAppUnread\(\)\) : null\);/);
   assert.match(rail, /aria-label=\{homeUnread\(\) \? `Home, \$\{inAppUnread\(\)\} unread \$\{inAppUnread\(\) === 1 \? "message" : "messages"\}` : "Home"\}/);
   assert.match(rail, /<b class="rail-n num" aria-hidden="true">/);

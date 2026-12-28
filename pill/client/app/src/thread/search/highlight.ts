@@ -8,7 +8,7 @@ import { lessMotion } from "../../appearance/motion";
 
 /** What Find never reads: the Find bar itself, what is hidden, and the turn's own chrome (times, buttons, labels). */
 const SKIP =
-  "script,style,iframe,textarea,input,select,[hidden],[aria-hidden=true],.sr,.u-sr,.tf-bar,.tf-panel,.tf-strip,.tf-jump,.th-earlier,.btn,.ib,.lk.more,[data-find-skip],time,svg";
+  "script,style,iframe,textarea,input,select,[hidden],[aria-hidden=true],.sr,.u-sr,.tf-bar,.tf-panel,.tf-strip,.tf-jump,.th-earlier,.btn,.ib,.u-btn,.lk.more,[data-find-skip],time,svg";
 
 /** The words drawn under `root`, as text nodes in reading order, what Find never reads left out. */
 export function textNodes(root: Node): Text[] {

@@ -253,7 +253,7 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
                   <PersonWords entry={r} />
                 </span>
                 {/* The press leaves the caret in the field, so the row stays open under it. */}
-                <button type="button" class="od-round od-x" aria-label={`Remove ${r}`} disabled={props.held} onMouseDown={(e) => e.preventDefault()} onClick={() => off(r)}>
+                <button type="button" class="od-round od-x" data-tip="Remove" aria-label={`Remove ${r}`} disabled={props.held} onMouseDown={(e) => e.preventDefault()} onClick={() => off(r)}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </li>
@@ -645,7 +645,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
                       </button>
                     </Show>
                     <Show when={editing()}>
-                      <button type="button" class="od-round od-x" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
+                      <button type="button" class="od-round od-x" data-tip="Remove" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
                         <Ic i="i-x" class="u-ic" />
                       </button>
                     </Show>

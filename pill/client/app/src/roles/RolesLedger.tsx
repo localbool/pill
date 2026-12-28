@@ -300,7 +300,7 @@ function RoleMenu(props: { role: Row; project: string; duplicate: () => void; re
     <>
       <span class={props.class ? `rxa ${props.class}` : "rxa"}>
         <Menu onAction={more}>
-          <MenuTrigger class="ib" aria-label={`More for ${label()}`}>
+          <MenuTrigger class="ib" data-tip="More" aria-label={`More for ${label()}`}>
             <Ic i="i-more" />
           </MenuTrigger>
           <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>

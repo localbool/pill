@@ -673,7 +673,8 @@ test("a turn's words are asked a :has() only once they are said, and only the la
   assert.match(thread, /<div class="txb" data-b=\{b\(\)\.key\} data-said=\{textOf\(b\(\)\)\.open \? undefined : ""\} data-last-said=\{!props\.turn\.live && b\(\)\.key === lastText\(\) \? "" : undefined\}>/);
   assert.match(thread, /<Show when=\{!textOf\(b\(\)\)\.open\}>\s*<Stamp [^>]*class="txs" \/>/, "said: its time is drawn");
   assert.match(thread, /const lastText = createMemo\(\(\) => props\.turn\.blocks\.filter\(\(b\) => b\.kind === "text"\)\.at\(-1\)\?\.key\);/);
-  assert.match(thread, /<Show when=\{!props\.turn\.live && !failure\(\) && \(words\(\)\.length > 0 \|\| forkHere\(\)\)\}>\s*<ReplyActions/, "the row comes only once the turn has ended");
+  assert.match(thread, /const hasRow = createMemo\(\(\) => !props\.turn\.live && !failure\(\) && \(words\(\)\.length > 0 \|\| forkHere\(\) !== null\)\);/, "the row comes only once the turn has ended");
+  assert.match(thread, /<Show when=\{hasRow\(\)\}>\s*<ReplyActions/);
 });
 
 test("nothing in a turn is styled by the turn's own :hover or :focus-within", () => {
@@ -685,7 +686,7 @@ test("nothing in a turn is styled by the turn's own :hover or :focus-within", ()
       if (compounds(sel.replace(/:where\([^()]*\)/g, "")).slice(0, -1).some((c) => /\.(?:ag|msgs|th)(?![\w-])/.test(c) && /:(?:hover|focus-within)/.test(c))) found.push(`${relative(SRC, file)}:${line}  ${sel}`);
   assert.deepEqual(found, [], "read `.ag[data-over]` (thread/turnOver.ts)");
   const thread = src("thread/Thread.tsx");
-  assert.match(thread, /<article class="ag" data-k=\{props\.turn\.key\} ref=\{\(el: HTMLElement\) => watchOver\(\(turnEl = el\)\)\}>/);
+  assert.match(thread, /<article class="ag" data-k=\{props\.turn\.key\} data-tl=\{hasRow\(\) \? "" : undefined\} ref=\{\(el: HTMLElement\) => watchOver\(\(turnEl = el\)\)\}>/);
   assert.match(thread, /onCleanup\(\(\) => leaveOver\(turnEl\)\);/);
   // One watch for every turn, and no search of the page in it: a long thread is thousands of elements. That it says what
   // `:hover` and `:focus-within` say, whatever moves them, is held in both engines by turn-over-browser.test.mjs.

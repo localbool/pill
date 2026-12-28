@@ -177,7 +177,7 @@ export const ENV_DENIED: ReadonlySet<string> = new Set([
   "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS",
   "GIT_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER",
   "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "CLASSPATH", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
-  "LESSOPEN", "LESSCLOSE", "BROWSER", "GH_BROWSER", "COMSPEC", "PATHEXT", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE",
+  "LESSOPEN", "LESSCLOSE", "BROWSER", "GH_BROWSER", "COMSPEC", "PATHEXT", "PSMODULEPATH", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE",
   "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "OPENSSL_CONF", "OPENSSL_MODULES",
   "OPENSSL_ENGINES", "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO",
 ]);
@@ -528,7 +528,8 @@ function canReadRefusal(text: string): string | null {
     const upper = k.toUpperCase();
     if (upper.startsWith("PILL_")) return `${k}: names starting with PILL_ are set by pill.dev itself`;
     if (ENV_DENIED.has(upper) || ENV_DENIED_PREFIXES.some((p) => upper.startsWith(p))) return `${k} changes what a shell or loader runs, so a program is never given it`;
-    if (names.slice(0, i).includes(k)) return `${k} is named twice`;
+    // In any case, as the hub does: Windows reads `gh_token` as `GH_TOKEN`.
+    if (names.slice(0, i).some((n) => n.toUpperCase() === upper)) return `${k} is named twice`;
   }
   return null;
 }

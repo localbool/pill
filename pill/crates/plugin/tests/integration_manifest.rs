@@ -1634,6 +1634,7 @@ fn overrides_are_opt_out_switches_only() {
     for name in [
         "PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "NODE_OPTIONS", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS",
         "BROWSER", "GH_BROWSER", "HTTPS_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "DOTNET_STARTUP_HOOKS", "GCONV_PATH", "NPM_CONFIG_REGISTRY", "PYTHONPATH", "JAVA_TOOL_OPTIONS", "LESSOPEN", "SHELL",
+        "PSMODULEPATH",
     ] {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "env_overrides"], json!({ name: "1" }));
@@ -5774,9 +5775,11 @@ fn blender_runs_baku_and_your_browser_pairs_its_extension() {
     assert_eq!(browser.auth.flow, Some(integ::AuthFlow::ExtensionPair));
     assert!(browser.runtime.proxy_allowed() && browser.runtime.per_machine(), "one machine's browser, reached through it by default (#26009)");
     assert_eq!(browser.runtime.env_overrides.get("BSK_AUTO_UPDATE").map(String::as_str), Some("off"), "bsk never updates itself");
-    for words in [&["update"][..], &["install-skill"], &["daemon", "start"], &["daemon", "restart"], &["daemon", "trust-local"]] {
+    for words in [&["update"][..], &["install-skill"], &["daemon", "start"], &["daemon", "restart"], &["daemon", "trust-local"], &["browser", "enhance"], &["browser", "status"], &["browser", "restore-normal", "--reason", "x"]] {
         assert!(blocked(browser, words), "{words:?}");
     }
+    // `browser` (0.7) restarts the member's Firefox; `browsers` only lists.
+    assert!(!blocked(browser, &["browsers", "--json"]), "setup and agents still list the browsers");
     let pair = browser.auth.extension_pair.as_ref().unwrap();
     // Pairing is setup's alone: an agent's call to it is refused (its link
     // would land in a transcript), and the manifest's own list, setup-only,
@@ -6837,9 +6840,9 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
     assert!(summary.chars().count() <= 56, "{summary}");
     assert_eq!((flighty.upstream_repo.as_deref(), flighty.binary_name.as_deref(), flighty.license.as_str()), (Some("https://github.com/swiftyspiffy/flighty-mcp"), Some("flighty-mcp"), "MIT"));
     let install = flighty.install.as_ref().unwrap();
-    assert_eq!((install.strategy, install.package_spec.as_deref(), install.version.as_deref()), (InstallStrategy::Uv, Some("pill-flighty-mcp"), Some("0.1.1")));
+    assert_eq!((install.strategy, install.package_spec.as_deref(), install.version.as_deref()), (InstallStrategy::Uv, Some("pill-flighty-mcp"), Some("0.3.0")));
     let InstallPlan::Command { argv, .. } = build_package_install_argv(install, PlatformTarget::DarwinArm64, Path::new(INSTALL_DIR)).unwrap() else { panic!("a command") };
-    assert_eq!(argv, strings(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--no-build", "pill-flighty-mcp==0.1.1"]));
+    assert_eq!(argv, strings(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--no-build", "pill-flighty-mcp==0.3.0"]));
 
     assert_eq!(flighty.runtime.mode, integ::RuntimeMode::StdioMcp);
     assert_eq!((flighty.runtime.command(), flighty.runtime.args.clone()), ("flighty-mcp", strings(&["--transport", "stdio"])));
@@ -6851,7 +6854,7 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
         "read-only, no deletion, no app telemetry, no credential read from a local file, and the node's egress proxy used where a run is held to one"
     );
     assert!(integ::check_env_override("FLIGHTY_TRANSPORT", "stdio").is_err(), "the transport is pinned by args, never by env");
-    assert_eq!(flighty.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "0.1.1 needs a system time zone database, which Windows lacks");
+    assert_eq!(flighty.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "0.3.0 needs a system time zone database, which Windows lacks");
     // No call reaches the HTTP transport, however argparse would spell it:
     // every full option and every prefix argparse (allow_abbrev) takes.
     let spellings = ["--transport", "--transpor", "--transpo", "--transp", "--trans", "--tran", "--tra", "--tr", "--t", "--host", "--hos", "--ho", "--port", "--por", "--po", "--path", "--pat", "--pa", "--p"];
@@ -6899,7 +6902,7 @@ fn flighty_runs_vetted_mirror_over_stdio_read_only() {
     let note = pasted.secrets[0].create_note.as_deref().unwrap();
     assert!(note.contains("never send it to Flighty support") && note.contains("no web sign-in or official API"), "{note}");
     assert!(!flighty.agent_hints.recommend_when.as_deref().unwrap().contains("connections"));
-    assert_eq!(flighty.setup_url.as_deref(), Some("https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token"), "the token guide, pinned to the audited commit");
+    assert_eq!(flighty.setup_url.as_deref(), Some("https://github.com/swiftyspiffy/flighty-mcp/blob/9a013a393d3555d21d388ccb7a62bbae9e5d254e/README.md#1-get-your-flighty-token"), "the token guide, pinned to the audited commit");
     assert_eq!(flighty.setup_label, None, "its page is a repository, which Settings never links: nothing to name");
     let jwt = regex::Regex::new(pasted.secrets[0].pattern.as_deref().unwrap()).unwrap();
     assert!(jwt.is_match("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln-_x"));
@@ -7904,7 +7907,8 @@ fn ffmpeg_and_imagemagick_block_a_proxied_coder_path_and_a_remote_mcp_never_says
     ] {
         let manifest = track4(folder);
         assert_eq!(manifest.runtime.block_coder_paths, Some(true), "{folder}");
-        assert!(manifest.runtime.block_coder_paths() && !manifest.runtime.block_bare_env_vars(), "{folder}");
+        assert!(manifest.runtime.block_coder_paths(), "{folder}");
+        assert_eq!(manifest.runtime.block_bare_env_vars(), folder == "beancount", "{folder}: only Beancount expands `$NAME` in a path");
         assert!(manifest.permissions.network.is_empty(), "{folder}: no `scheme://` address reaches a host from here");
         let audit = std::fs::read_to_string(root.join(folder).join("AUDIT.md")).unwrap();
         assert!(audit.contains("runtime.block_coder_paths"), "{folder}: its audit says why");
@@ -7957,7 +7961,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "beancount",
-            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd"],
+            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd", "$HOME-old/main.beancount", "beancount:$HOME-old/main.beancount"],
             &[
                 ".errors",
                 "-f",
@@ -7968,6 +7972,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
                 "SELECT account, sum(convert(position, 'EUR', date)) AS total WHERE account ~ '^(Income|Expenses)' AND year = 2026 GROUP BY account ORDER BY account",
                 "SELECT account,\n\tsum(position) AS balance\nWHERE account ~ '^(Income|Expenses)'\n\tAND year = 2026\nGROUP BY account\nORDER BY account",
                 "JOURNAL 'Assets:Bank:EUR'",
+                "SELECT account WHERE account ~ '^Assets:Bank$'",
             ],
         ),
         (

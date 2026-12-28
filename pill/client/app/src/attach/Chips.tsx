@@ -91,7 +91,7 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
               </span>
               <span class="acm">{props.note.text}</span>
             </button>
-            <button type="button" class="ib" aria-label={`Remove the comment on ${where()}`} onClick={remove}>
+            <button type="button" class="ib" data-tip="Remove" aria-label={`Remove the comment on ${where()}`} onClick={remove}>
               <Ic i="i-x" class="ic s" />
             </button>
           </>
@@ -132,7 +132,7 @@ function RefChip(props: { draft: string; item: PendingRef }): JSX.Element {
         <RefMark kind={props.item.kind} id={props.item.id} />
         <span class="acw">{title()}</span>
       </button>
-      <button type="button" class="ib" aria-label={`Remove the reference to ${title()}`} onClick={() => dropRef(props.draft, props.item)}>
+      <button type="button" class="ib" data-tip="Remove" aria-label={`Remove the reference to ${title()}`} onClick={() => dropRef(props.draft, props.item)}>
         <Ic i="i-x" class="ic s" />
       </button>
     </li>

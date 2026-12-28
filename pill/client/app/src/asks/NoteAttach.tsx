@@ -288,6 +288,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                   <button
                     type="button"
                     class="ib akfu-x"
+                    data-tip="Remove"
                     aria-label={`Remove ${f().name}`}
                     disabled={props.disabled}
                     onClick={(e) => {
@@ -353,6 +354,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                     <button
                       type="button"
                       class="ib akfu-x"
+                      data-tip={u().state === "failed" ? "Remove" : "Stop upload"}
                       aria-label={u().state === "failed" ? `Remove ${u().name}` : `Stop uploading ${u().name}`}
                       onClick={(e) => {
                         refocus(e.currentTarget);
@@ -386,6 +388,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                   <button
                     type="button"
                     class="ib akfu-x"
+                    data-tip="Remove"
                     aria-label={`Remove ${refTitle(r())}`}
                     disabled={props.disabled}
                     onClick={(e) => {

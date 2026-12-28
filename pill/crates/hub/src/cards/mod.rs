@@ -2,7 +2,8 @@
 //! (`architecture/pill-link-cards` §3, PC-2).
 //!
 //! An agent shares something as a card (`card_create`): a quick structured
-//! card (the six `qcard` templates), an interactive HTML mini-app, or a
+//! card (the six `qcard` templates, or one of blocks, [`blocks`]), an
+//! interactive HTML mini-app, or a
 //! preview of a website, video, picture, report, deliverable or data. It
 //! shows in the app's In-App chat by its id ([`pill_proto::cards::CardRef`]),
 //! and when it is a public link, at `{cards origin}/c/{hub_id}/{token}`,
@@ -62,6 +63,7 @@
 
 pub mod app;
 pub mod approve_link;
+pub mod blocks;
 pub mod channel;
 pub mod http;
 pub mod safe_text;
@@ -145,13 +147,13 @@ fn inputs() -> (Value, Value, Value, Value) {
     let assets = json!({ "type": "array", "items": { "type": "object", "properties": { "path": s(), "attachment": s(), "content_type": s() }, "required": ["path", "attachment"] } });
     let days = json!({ "type": "integer", "minimum": 1, "maximum": CARD_EXPIRY_DAYS_MOST });
     let source = said("object", "By `kind`: attachment {attachment}, deliverable {deliverable}, bundle {index, assets}, inline {data}.");
-    let create = json!({
+    let mut create = json!({
         "type": "object",
         "properties": {
             "title": s(),
             "visibility": visibility,
-            "template": { "type": "string", "enum": CardTemplate::ALL.iter().map(|t| t.as_str()).collect::<Vec<_>>() },
-            "data": said("object", "Template fields (qcard spec keys)."),
+            "template": { "type": "string", "enum": CardTemplate::ALL.iter().filter(|t| **t != CardTemplate::Blocks).map(|t| t.as_str()).collect::<Vec<_>>() },
+            "data": said("object", blocks::DATA_SAYS),
             "subtitle": s(), "summary": s(), "accent": said("string", "#rrggbb"),
             "html": said("string", "Interactive page; files at `assets/<path>`; `pillCard.action(obj)` sends you JSON."),
             "html_attachment": s(), "assets": assets, "caption": s(), "subcaption": s(), "action_schema": { "type": "object" },
@@ -164,6 +166,7 @@ fn inputs() -> (Value, Value, Value, Value) {
         },
         "required": ["title"],
     });
+    blocks::offer(&mut create);
     let update = json!({
         "type": "object",
         "properties": {
@@ -182,7 +185,8 @@ fn inputs() -> (Value, Value, Value, Value) {
     (create, update, revoke, list)
 }
 
-/// The tools' specs.
+/// The tools' specs, as a hub that offers cards of blocks says them
+/// ([`blocks::unsaid`] takes those out).
 pub fn specs() -> Vec<ToolSpec> {
     let (create, update, revoke, list) = inputs();
     vec![
@@ -1142,7 +1146,8 @@ fn html_mime(mime: &str) -> String {
 
 /// What a card's link preview picture and its bubble's words are.
 struct Drawn {
-    og: Vec<u8>,
+    /// None for a card kept in Pill, which has no link to preview.
+    og: Option<Vec<u8>>,
     caption: String,
     subcaption: String,
     summary: Option<String>,
@@ -1150,25 +1155,32 @@ struct Drawn {
 
 async fn draw(payload: &CardPayload, now: Millis) -> Result<Drawn, String> {
     let (svg, caption, subcaption, summary) = faces(payload, now)?;
-    let og = tokio::task::spawn_blocking(move || templates::og_png(&svg)).await.map_err(|err| format!("the preview was not drawn: {err}"))??;
+    let og = match svg {
+        Some(svg) => Some(tokio::task::spawn_blocking(move || templates::og_png(&svg)).await.map_err(|err| format!("the preview was not drawn: {err}"))??),
+        None => None,
+    };
     Ok(Drawn { og, caption, subcaption, summary })
 }
 
-/// A card's faces: its link preview's picture (as SVG, not yet drawn) and
+/// A card's faces: its link preview's picture (as SVG, not yet drawn; none
+/// for a card of blocks, which has no page to preview) and
 /// its bubble's caption, subcaption and summary, as made from its payload.
-fn faces(payload: &CardPayload, now: Millis) -> Result<(String, String, String, Option<String>), String> {
+fn faces(payload: &CardPayload, now: Millis) -> Result<(Option<String>, String, String, Option<String>), String> {
     Ok(match payload {
+        CardPayload::Structured { template: CardTemplate::Blocks, title, subtitle, summary, data, .. } => {
+            (None, title.clone(), subtitle.clone().unwrap_or_default(), summary.clone().or_else(|| Some(blocks::words(data))))
+        }
         CardPayload::Structured { template, title, subtitle, summary, data, accent } => {
             let rendered = templates::render(&templates::Structured { template: *template, title, subtitle: subtitle.as_deref(), summary: summary.as_deref(), data, accent: accent.as_deref(), built_at_ms: now })?;
-            (rendered.og_svg, rendered.meta.caption, rendered.meta.subcaption, summary.clone().or(Some(rendered.meta.description)))
+            (Some(rendered.og_svg), rendered.meta.caption, rendered.meta.subcaption, summary.clone().or(Some(rendered.meta.description)))
         }
         CardPayload::InteractiveHtml { title, caption, subcaption, summary, .. } => {
             let line = subcaption.clone().or_else(|| summary.clone()).unwrap_or_default();
-            (templates::titled_og_svg("Pill card", title, &line), caption.clone().unwrap_or_else(|| title.clone()), subcaption.clone().unwrap_or_default(), summary.clone())
+            (Some(templates::titled_og_svg("Pill card", title, &line)), caption.clone().unwrap_or_else(|| title.clone()), subcaption.clone().unwrap_or_default(), summary.clone())
         }
         CardPayload::Preview { preview, title, description, .. } => {
             let kicker = format!("Preview \u{b7} {}", preview_word(*preview));
-            (templates::titled_og_svg(&kicker, title, description.as_deref().unwrap_or("")), title.clone(), description.clone().unwrap_or_default(), description.clone())
+            (Some(templates::titled_og_svg(&kicker, title, description.as_deref().unwrap_or(""))), title.clone(), description.clone().unwrap_or_default(), description.clone())
         }
     })
 }
@@ -1377,7 +1389,7 @@ fn read_capped(path: &Path, most: u64) -> Result<Vec<u8>, String> {
 fn payload_ok(payload: &CardPayload) -> Result<(), String> {
     title_ok(payload.title())?;
     match payload {
-        CardPayload::Structured { subtitle, summary, data, accent, .. } => {
+        CardPayload::Structured { template, subtitle, summary, data, accent, .. } => {
             text_ok("subtitle", subtitle.as_deref(), CARD_TEXT_MOST)?;
             text_ok("summary", summary.as_deref(), CARD_TEXT_MOST)?;
             text_ok("accent", accent.as_deref(), CARD_ACCENT_MOST)?;
@@ -1386,6 +1398,12 @@ fn payload_ok(payload: &CardPayload) -> Result<(), String> {
             }
             if serde_json::to_vec(data).map(|b| b.len()).unwrap_or(usize::MAX) > CARD_DATA_BYTES_MOST {
                 return Err(format!("`data` is at most {} KiB", CARD_DATA_BYTES_MOST / 1024));
+            }
+            if *template == CardTemplate::Blocks {
+                blocks::check(data)?;
+                if accent.is_some() {
+                    return Err("a `blocks` card takes no `accent`: its colours are its data's".into());
+                }
             }
         }
         CardPayload::InteractiveHtml { caption, subcaption, summary, assets, action_schema, actions, .. } => {
@@ -1411,6 +1429,15 @@ fn payload_ok(payload: &CardPayload) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a `stat` card's newer fields hold ([`blocks::check_stat`]), where the
+/// hub offers them.
+fn stat_ok(payload: &CardPayload) -> Result<(), String> {
+    match payload {
+        CardPayload::Structured { template: CardTemplate::Stat, data, .. } => blocks::check_stat(data),
+        _ => Ok(()),
+    }
 }
 
 /// The payload `card_create` describes, and the files it names.
@@ -2592,9 +2619,12 @@ fn said_no(row: &Ask, ask: &AskId) -> bool {
 }
 
 /// How an agent places a card it made, by its id: in a reply (drawn in the
-/// thread) or in a message on a channel.
-fn show_hint(id: &CardId) -> String {
-    format!("To show it, write [[pill:card:{id}]] on a line of its own in your reply, or name {id} in `channel_send`'s `attachments` on a channel.")
+/// thread) or in a message on a channel, where one can be sent
+/// ([`blocks::stays`]).
+fn show_hint(card: &Card) -> String {
+    let id = &card.id;
+    let send = if blocks::stays(&card.payload) { String::new() } else { format!(", or name {id} in `channel_send`'s `attachments` on a channel") };
+    format!("To show it, write [[pill:card:{id}]] on a line of its own in your reply{send}.")
 }
 
 /// What a tool answers about a card: its view, the reference screens and
@@ -2610,7 +2640,7 @@ fn made_answer(card: &Card, base: Option<&str>, now: Millis, drawn: Option<&Draw
     let bubble = drawn.and_then(|d| card_layout(&CardText { caption: Some(d.caption.clone()), subcaption: Some(d.subcaption.clone()).filter(|s| !s.is_empty()), summary: d.summary.clone(), ..CardText::default() }));
     let mut out = json!({ "card": view, "ref": reference });
     if cards_enabled {
-        out["show"] = json!(show_hint(&card.id));
+        out["show"] = json!(show_hint(card));
     }
     if let Some(bubble) = bubble {
         out["bubble"] = json!({ "caption": bubble.caption, "subcaption": bubble.subcaption, "summary": bubble.summary });
@@ -2645,7 +2675,12 @@ async fn run(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result
     let now = cards.now();
     let base = way.card_base(&cards).await;
     match tool {
-        CREATE => create(way, &cards, &caller, &actor, args_of(args)?, now, base.as_deref()).await,
+        // A template it does not know is answered with those there are: not
+        // with one this hub does not offer.
+        CREATE => {
+            let a = args_of(args).map_err(|why| if way.offers_feature(blocks::FEATURE) { why } else { why.replace(", `blocks`", "") })?;
+            create(way, &cards, &caller, &actor, a, now, base.as_deref()).await
+        }
         UPDATE => update(way, &cards, &caller, args_of(args)?, now, base.as_deref()).await,
         REVOKE => {
             let a: CardRevoke = args_of(args)?;
@@ -2676,8 +2711,16 @@ async fn run(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result
 }
 
 async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: CardCreate, now: Millis, base: Option<&str>) -> Result<String, String> {
+    let offers_blocks = way.offers_feature(blocks::FEATURE);
+    if a.template == Some(CardTemplate::Blocks) && !offers_blocks {
+        return Err(blocks::NOT_OFFERED.into());
+    }
     let (payload, given) = payload_of(&a)?;
-    let payload = cards.blocking(move |_| payload_ok(&payload).map(|()| payload)).await??;
+    // Before anyone is asked, and before an answer given is used up.
+    if a.visibility == CardVisibility::PublicLink && blocks::stays(&payload) {
+        return Err(blocks::STAYS.into());
+    }
+    let payload = cards.blocking(move |_| payload_ok(&payload).and_then(|()| if offers_blocks { stat_ok(&payload) } else { Ok(()) }).map(|()| payload)).await??;
     if let Some(p) = &a.password {
         secret::password_ok(p)?;
     }
@@ -2756,7 +2799,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
         expires_at,
         revoked_at: None,
     };
-    let files = files_for(way, caller, cards, &card.id, &card.payload, &given, Vec::new(), Some(drawn.og.clone())).await?;
+    let files = files_for(way, caller, cards, &card.id, &card.payload, &given, Vec::new(), drawn.og.clone()).await?;
     if matches!(card.payload, CardPayload::InteractiveHtml { .. }) && !files.iter().any(|f| f.name == "index") {
         return Err("an interactive card needs its page: `html` or `html_attachment`".into());
     }
@@ -2834,6 +2877,10 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     // never changed again, only taken in (`in_app_only`) or turned off.
     if caller.contact && !caller.blanket && card.visibility == CardVisibility::PublicLink && a.visibility != Some(CardVisibility::InAppOnly) {
         return Err(CONTACT_PUBLIC_KEPT.into());
+    }
+    // Before anyone is asked, and before an answer given is used up.
+    if a.visibility == Some(CardVisibility::PublicLink) && blocks::stays(&card.payload) {
+        return Err(blocks::STAYS.into());
     }
     if a.html.as_ref().is_some_and(|h| h.len() > CARD_HTML_BYTES_MOST) {
         return Err(format!("`html` is at most {} MiB", CARD_HTML_BYTES_MOST >> 20));
@@ -2918,7 +2965,10 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
             given.og_attachment = a.og_attachment.clone();
         }
     }
-    let mut card = cards.blocking(move |_| payload_ok(&card.payload).map(|()| card)).await??;
+    // Only of data given now: a card from before those fields is changed as
+    // it always was, whatever it holds by their names.
+    let newer = a.data.is_some() && way.offers_feature(blocks::FEATURE);
+    let mut card = cards.blocking(move |_| payload_ok(&card.payload).and_then(|()| if newer { stat_ok(&card.payload) } else { Ok(()) }).map(|()| card)).await??;
     if let Some(p) = &a.password {
         secret::password_ok(p)?;
     }
@@ -3059,7 +3109,7 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     let og_given = matches!(&card.payload, CardPayload::InteractiveHtml { og_attachment: Some(_), .. } | CardPayload::Preview { og_attachment: Some(_), .. });
     let key = card.id.clone();
     let previous = cards.blocking(move |store| store.files(&key)).await??;
-    let files = files_for(way, caller, cards, &card.id, &card.payload, &given, previous, (!og_given).then(|| drawn.og.clone())).await?;
+    let files = files_for(way, caller, cards, &card.id, &card.payload, &given, previous, drawn.og.clone().filter(|_| !og_given)).await?;
     card.version = read.saturating_add(1);
     card.updated_at = now;
     let spent = approval.clone();

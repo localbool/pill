@@ -191,7 +191,8 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     assert.match(await app.run(`${fact("Studio server", "beat")}`), /^\d+ s ago$|^\d+ min ago$/);
     const home = nodes.find((n) => n.name === "Home server");
     if (home) {
-      await app.until(`${fact("Home server", "state")} === 'Offline'`);
+      // Reconnecting for the hub's first 15 s, then Offline.
+      await app.until(`${fact("Home server", "state")} === 'Offline'`, 25_000);
       assert.match(await app.run(`${fact("Home server", "beat")}`), /^$|^Seen /, "the State says Offline; the heartbeat only when it was last seen");
       assert.equal(await app.run(`${nodeRow("Home server")}.querySelectorAll('.pac button').length`), 0, "an offline node offers nothing");
     }

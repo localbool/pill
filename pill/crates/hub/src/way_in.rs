@@ -1468,7 +1468,7 @@ impl WayIn {
         // reaches (VC-1 M6), before the record raises it; so does a vault
         // item's unlock (VP-1).
         if matches!(envelope.command, Command::AskRaise(_) | Command::AskUpdate(_)) {
-            self.spend_cards_checked(&envelope).await?;
+            self.spend_cards_checked(&mut envelope).await?;
         }
         // An owner's integration setup step a thread asked for
         // (`pill_proto::hub_runs_integration_setup`): the member's yes (or

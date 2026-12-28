@@ -9,7 +9,7 @@
     "gates",
     "boarding"
   ],
-  "version": "0.1.1",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -24,7 +24,7 @@
     "airports",
     "boarding"
   ],
-  "setup_url": "https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token",
+  "setup_url": "https://github.com/swiftyspiffy/flighty-mcp/blob/9a013a393d3555d21d388ccb7a62bbae9e5d254e/README.md#1-get-your-flighty-token",
   "setup_note": "Needs Flighty signed in on your Mac, or its account token from your iPhone.",
   "category": "everyday_personal",
   "subcategory": "health_rides",
@@ -34,7 +34,7 @@
   "binary_name": "flighty-mcp",
   "install": {
     "strategy": "uv",
-    "version": "0.1.1",
+    "version": "0.3.0",
     "package_spec": "pill-flighty-mcp",
     "no_auto_update": true
   },

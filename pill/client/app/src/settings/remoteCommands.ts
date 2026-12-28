@@ -5,6 +5,7 @@
 // made (`sealed`) is never one a member keeps or adds here. Pure: no page, no sync.
 
 import type { Row } from "@pill/sync";
+import { saysDate } from "./since";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -113,14 +114,15 @@ export interface RemoteFacts {
   /** The same count in words, for a line with no column name: "2 approvals", "No approvals". */
   approvalWords: string;
   online: boolean;
-  connection: "Online" | "Offline";
+  /** "Online", else why it is away, as its row on Places says it ("Offline", "Updating"). */
+  connection: string;
 }
 
 /** A machine's remote commands, fact by fact, as the list's columns and a machine's page say them. */
-export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number): RemoteFacts {
+export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number, away = "Offline"): RemoteFacts {
   const on = remoteCommandsOn(n);
   const approvals = Math.max(0, ruleCount);
-  return { on, remote: on ? "On" : "Off", approvals, approvalWords: approvals ? plural(approvals, "approval") : "No approvals", online, connection: online ? "Online" : "Offline" };
+  return { on, remote: on ? "On" : "Off", approvals, approvalWords: approvals ? plural(approvals, "approval") : "No approvals", online, connection: online ? "Online" : away };
 }
 
 /** The row "Remote commands" on Places: on how many machines they are on, or Off. */
@@ -137,11 +139,12 @@ export function remotePlaceName(place: string, projects: readonly Row[]): string
 
 /**
  * How much an approval was used, as two facts drawn apart: its runs ("3 runs", or "Unused"), and when it last ran
- * (`ago`, already said: "2 h ago"), null when it never has.
+ * (`ago`, already said: "2 h ago"), null when it never has. A date beside the runs is "last 13 Dec": alone, "3 runs"
+ * and "13 Dec" would read as three runs on that day.
  */
 export function ruleUse(uses: number, ago?: string | null): { runs: string; ago: string | null } {
   if (!(uses > 0)) return { runs: "Unused", ago: null };
-  return { runs: plural(uses, "run"), ago: ago || null };
+  return { runs: plural(uses, "run"), ago: ago ? (saysDate(ago) && !ago.startsWith("last ") ? `last ${ago}` : ago) : null };
 }
 
 /**

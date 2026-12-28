@@ -302,7 +302,7 @@ async fn keep_in_app_only_on_a_loosening_takes_the_link_in() {
 }
 
 /// The card as the hub keeps it.
-fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
+pub(crate) fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
     let cards = pill_hub::cards::Cards::open(&s.hub.config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     cards.store().get(&CardId::parse(card).unwrap()).unwrap().unwrap()
 }
@@ -312,7 +312,7 @@ pub(crate) fn is_public(s: &Started, card: &str) -> bool {
 }
 
 /// Whether the approval was spent.
-async fn spent(s: &Started, ask: &str) -> bool {
+pub(crate) async fn spent(s: &Started, ask: &str) -> bool {
     app_read(s, &Actor::Member { member: s.owner.clone() }, "cards.approval", json!({ "ask": ask })).await.unwrap()["used"] == true
 }
 
@@ -3415,7 +3415,7 @@ async fn an_agent_changes_a_members_password_only_with_a_yes() {
 
 /// The thread's turn made the member's own: a message of the member's, its
 /// turn running on a paired machine (as `agent_parity` starts one).
-async fn members_turn(s: &Started, thread: &ThreadId) {
+pub(crate) async fn members_turn(s: &Started, thread: &ThreadId) {
     let mut member = Client::connect(&s.hub.config.socket, json!({ "kind": "member", "member": s.owner.to_string(), "key": s.hub.keys.local_key() }));
     member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
     member.done("thread.send", json!({ "thread": thread, "text": "Go ahead" }));
@@ -3886,9 +3886,20 @@ async fn a_contacts_public_cards_are_its_own_permission_never_the_blankets() {
     let inside = call(&s, &trusted, "card_create", json!({ "title": "Height", "template": "stat", "data": { "value": 180 } })).await.unwrap();
     assert_eq!(inside["card"]["visibility"], "in_app_only");
     // Back on: public again.
-    apply(&s.hub, me, "contact.update", json!({ "contact": noor, "cards_public_links": true })).await;
+    apply(&s.hub, me.clone(), "contact.update", json!({ "contact": noor, "cards_public_links": true })).await;
     let again = call(&s, &trusted, "card_create", stat("Height")).await.unwrap();
     assert_eq!(again["card"]["visibility"], "public_link", "{again}");
+    // Each turn is in Noor's Changes, and its undo is what the next card goes by.
+    apply(&s.hub, me.clone(), "contact.update", json!({ "contact": noor, "cards_public_links": false })).await;
+    assert_eq!(call(&s, &trusted, "card_create", stat("Height")).await.unwrap_err(), pill_hub::cards::CONTACT_PUBLIC_REFUSED);
+    let about = noor.to_string();
+    let changes = s.hub.record.read(move |store| Ok(store.all::<AuditEntry>()?.into_iter().filter(|e| e.command == "contact.update" && e.subject.id == about).collect::<Vec<_>>())).await.unwrap();
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    let off = changes.into_iter().max_by_key(|e| e.created_rev).unwrap();
+    assert_eq!(off.summary, "Noor: sharing public pill.link cards turned off");
+    apply(&s.hub, me, "assistant.audit.undo", json!({ "entry": off.id })).await;
+    let undone = call(&s, &trusted, "card_create", stat("Height")).await.unwrap();
+    assert_eq!(undone["card"]["visibility"], "public_link", "{undone}");
 }
 
 /// #56268 Minor-1: an approval the member gave a password and then declined,

@@ -9,6 +9,7 @@ import type { Row } from "@pill/sync";
 import { fromChannel } from "../asks/AskOrigin";
 import { answerOf, answerRows, answering, nameAsksWith } from "../asks/answerRows";
 import { askPageIds } from "../asks/askReviewNotes";
+import { currencyCode } from "../asks/currency";
 import { amountWords } from "../asks/spendApproval";
 import { clickStart, groupsOf, moved } from "../asks/focusQueue";
 import { gistOf, titleOf } from "../asks/gist";
@@ -86,7 +87,7 @@ function Behind(props: { n: number }): JSX.Element {
 function AskLine(props: { ask: Row; everywhere: boolean }): JSX.Element {
   const m = useModel();
   const id = () => str(props.ask.id);
-  const gist = createMemo(() => gistOf(props.ask, (amount, currency) => amountWords(typeof amount === "number" ? amount : null, currency)));
+  const gist = createMemo(() => gistOf(props.ask, (amount, currency) => amountWords(typeof amount === "number" ? amount : null, currencyCode(currency))));
   const behind = () => Number(props.ask.behind ?? 0);
   // Its answer in one press only when the Inbox's own tick would send it, and nothing goes outside or is deleted.
   const ready = createMemo(() => oneTapOf(props.ask));

@@ -344,6 +344,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // (`client::VIEW_REF_FEATURE`); one from before refuses the message, so
     // the app offers a View only where both are said.
     redpill("view_references", "A View cited with @, attached, or dragged from the sidebar into a message, and its chip and card"),
+    // The app draws cards in their second design, and agents are offered the
+    // `blocks` template (`cards::CardTemplate::Blocks`), only where this is
+    // said. A `blocks` card made while it was is kept, and read, as any other.
+    hidden("cards_ux_v2", "Cards drawn in their second design, and cards an agent composes of blocks"),
 ];
 
 /// The features a hub says, and what it was told that names none.

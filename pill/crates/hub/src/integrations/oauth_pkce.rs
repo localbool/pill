@@ -569,9 +569,21 @@ impl Finishing<'_> {
 }
 
 impl Drop for Finishing<'_> {
+    /// One that [ended](Finishing::end) left nothing. One cut short (its task
+    /// gone) with sign-ins left to it is said: nobody revokes them now.
     fn drop(&mut self) {
-        self.end();
+        let unseen = self.flows.finishes().remove(&self.id);
+        if let Some(said) = unseen.and_then(|finish| left_unseen(&finish)) {
+            eprintln!("pill-hub: {said}");
+        }
     }
+}
+
+/// What is said of a finish that never saw to what was left to it: whose and
+/// how many, never a token. None where nothing was.
+fn left_unseen(finish: &Finish) -> Option<String> {
+    let left = finish.left.len();
+    (left > 0).then(|| format!("a sign-in of profile {} stopped before it ended, with {left} let go left to it: not revoked at their vendor, which may still list Pill", finish.profile))
 }
 
 fn of_integration(key: &str, integration: &str) -> bool {
@@ -1168,8 +1180,9 @@ async fn see_to_gone(way: &WayIn, flow: &CliFlow, finishing: &Finishing<'_>, mut
     let mut mine: Vec<RemoteMcpTokens> = Vec::new();
     for gone in way.remote_mcp_oauth.cli.leave_to_finish(&flow.profile_id, gone) {
         // Called off or moved, and its level lowered too, a sign-in is let go
-        // by both: revoked once.
-        let again = mine.iter().any(|one| same_tokens(one, &gone));
+        // by both: revoked once. So is one let go as it renewed, with the one
+        // it was before, where its refresh token stayed the same.
+        let again = mine.iter().any(|one| revoked_as_one(one, &gone));
         if !again && !now.as_ref().is_some_and(|now| oauth_broker::same_company(&gone, now)) {
             mine.push(gone);
         }
@@ -1177,11 +1190,24 @@ async fn see_to_gone(way: &WayIn, flow: &CliFlow, finishing: &Finishing<'_>, mut
     oauth_broker::spawn_revokes(way, mine);
 }
 
-/// Sign-ins of `profile` let go under its `turn`, revoked at their vendor:
+/// Whether revoking one of two sign-ins let go is revoking the other: the
+/// very same one ([`same_tokens`]), or two that only one token is sent for,
+/// the same, by the same client to the same place ([`oauth_broker::revoke`]:
+/// its refresh token alone, or its access token where it has none).
+fn revoked_as_one(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
+    let (Some(at), Some(bt)) = (&a.confidential, &b.confidential) else { return same_tokens(a, b) };
+    fn sent(tokens: &RemoteMcpTokens) -> &str {
+        tokens.refresh_token.as_deref().unwrap_or(&tokens.access_token)
+    }
+    (&a.client_id, &at.broker, &at.env, &at.revoke_url) == (&b.client_id, &bt.broker, &bt.env, &bt.revoke_url) && sent(a) == sent(b)
+}
+
+/// Sign-ins of `profile` let go under its `turn`, or as a hosted server's
+/// renewed ([`crate::mcp_proxy`]), revoked at their vendor:
 /// by a sign-in of it being finished, where one is, once what the profile
 /// keeps in the end is known ([`see_to_gone`]). That one may be to the same
 /// company, and waits for this very turn to be kept.
-fn revoke_or_leave(way: &WayIn, profile: &IntegrationProfileId, gone: Vec<RemoteMcpTokens>) {
+pub(crate) fn revoke_or_leave(way: &WayIn, profile: &IntegrationProfileId, gone: Vec<RemoteMcpTokens>) {
     let mine = way.remote_mcp_oauth.cli.leave_to_finish(profile.as_str(), gone);
     oauth_broker::spawn_revokes(way, mine);
 }
@@ -1492,6 +1518,35 @@ fn version_of(store: &RemoteMcpTokenStore, key: &str, mine: &RemoteMcpTokens) ->
 /// tokens, as a renewal may give a new one of either alone.
 pub(crate) fn same_tokens(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
     (&a.access_token, &a.refresh_token) == (&b.access_token, &b.refresh_token)
+}
+
+/// Whether none is kept under `key`, for certain: never where the key store,
+/// or what it keeps there, does not read. Asked in the turn of the profile's
+/// level, where a lowering that may be refused has none out for a moment.
+pub(crate) fn none_kept(keys: &crate::keys::Keys, key: &str) -> bool {
+    matches!(keys.try_secret(key), Ok(None))
+}
+
+/// Whether a sign-in is kept under `key`, asked in a turn of its profile's
+/// level (under its `turn`): never between a lowering's letting it go and
+/// either keeping it again, refused, or noting what its machines owe
+/// ([`crate::remote_mcp_oauth::narrow`]). The turn is over as this answers:
+/// no vendor or machine is ever waited on in it.
+async fn still_kept(way: &WayIn, key: &str) -> bool {
+    let level_turn = way.remote_mcp_oauth.level_turn(key);
+    let _level = level_turn.lock().await;
+    way.keys.secret_set_at(key).is_some()
+}
+
+/// The sign-in kept under `key`, and its version, read in a turn of its
+/// profile's level ([`still_kept`]): what it is read as is what that turn
+/// has, never what the next lowering leaves. The turn is over as this answers.
+async fn load_in_turn(way: &WayIn, store: &RemoteMcpTokenStore, key: &str) -> Option<(RemoteMcpTokens, u64)> {
+    let level_turn = way.remote_mcp_oauth.level_turn(key);
+    let _level = level_turn.lock().await;
+    #[cfg(test)]
+    crate::remote_mcp_oauth::tests::meanwhile(way, &crate::remote_mcp_oauth::tests::OWNER.parse().unwrap(), crate::remote_mcp_oauth::tests::Seam::Again).await;
+    store.load(key)
 }
 
 /// A sign-in no longer wanted once it was kept ([`still_wanted`]): let go
@@ -1902,7 +1957,12 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
             Err(format!("{} needs you to sign in again in Settings, Integrations", entry.name()))
         }
     };
-    let Some((kept, version)) = store.load(&key) else {
+    let found = match store.load(&key) {
+        // Out for a moment, it may be, by a lowering: read again in its turn.
+        None => load_in_turn(way, &store, &key).await,
+        found => found,
+    };
+    let Some((kept, version)) = found else {
         pay_owed(way, &owe(way, &entry.id, row.id.as_str(), &to.places())).await;
         return Err(format!("{} is not signed in: sign in in Settings, Integrations", entry.name()));
     };
@@ -1950,31 +2010,54 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                 kept.access_token = granted.access_token;
                 kept.refresh_token = granted.refresh_token.or(kept.refresh_token.take());
                 kept.expires_at_ms = granted.expires_in.map(|secs| now.saturating_add(secs.saturating_mul(1000)));
-                let mut stands = store.save_if(&key, &kept, version, now)?.is_some();
+                let mut stands = match store.save_if(&key, &kept, version, now) {
+                    Ok(saved) => saved.is_some(),
+                    Err(err) => {
+                        eprintln!("pill-hub: profile {}'s renewed sign-in could not be kept over the one it renewed: {err}; trying once more", row.id);
+                        false
+                    }
+                };
                 if !stands {
                     // Once whatever changes its level is done: the very one
                     // renewed, let go and kept again by a lowering that was
-                    // refused, is spent now, and this takes its place.
+                    // refused, is spent now, and this takes its place. The
+                    // same where the key store failed.
                     let level_turn = way.remote_mcp_oauth.level_turn(&key);
                     let _level = level_turn.lock().await;
-                    let again = match version_of(&store, &key, &spent) {
-                        Some(version) => store.save_if(&key, &kept, version, now)?,
-                        None => None,
-                    };
-                    stands = again.is_some();
-                    // A program's sign-in kept meanwhile is the one handed
-                    // over; a hosted MCP server's kept meanwhile is refused
-                    // as above (never handed over, never let go), and one
-                    // let go meanwhile (a lowered level, a removal) never is.
-                    match store.load(&key) {
-                        _ if stands => {}
-                        Some((newer, _)) => kept = program_only(newer)?,
-                        None => {
-                            // Renewed as it was let go: what was let go is
-                            // the token before this one.
-                            revoke_or_leave(way, &row.id, vec![kept]);
-                            return Err(signed_out_meanwhile(entry));
-                        }
+                    // Read once, and all told from that: a key store that fails
+                    // one read and not the next never has the one spent taken
+                    // for a newer one.
+                    let mut found = store.load(&key);
+                    let again = found.as_ref().filter(|(found, _)| same_tokens(found, &spent)).map(|(_, version)| store.save_if(&key, &kept, *version, now));
+                    // Changed between the two all the same: what it is now.
+                    if matches!(again, Some(Ok(None))) {
+                        found = store.load(&key);
+                    }
+                    match again {
+                        Some(Ok(Some(_))) => stands = true,
+                        // As a hosted server's ([`crate::mcp_proxy`]): the one
+                        // kept is spent, and this one good while it lasts.
+                        Some(Err(err)) => eprintln!("pill-hub: profile {}'s renewed sign-in could not be kept: {err}; used for this call alone, its next renewal may need the owner to sign in again", row.id),
+                        // A program's sign-in kept meanwhile is the one handed
+                        // over (this very one, where it was kept after all); a
+                        // hosted MCP server's kept meanwhile is refused as
+                        // above (never handed over, never let go), and one let
+                        // go meanwhile (a lowered level, a removal) never is.
+                        Some(Ok(None)) | None => match found {
+                            Some((newer, _)) => {
+                                stands = same_tokens(&newer, &kept);
+                                kept = program_only(newer)?;
+                            }
+                            None if none_kept(&way.keys, &key) => {
+                                // Renewed as it was let go: what was let go is
+                                // the token before this one.
+                                revoke_or_leave(way, &row.id, vec![kept]);
+                                return Err(signed_out_meanwhile(entry));
+                            }
+                            // It may be kept still: revoked, this one could
+                            // end it.
+                            None => return Err(format!("{}'s sign-in could not be read as it was renewed: retry", entry.name())),
+                        },
                     }
                 }
                 // Before its machine is handed it: one away says nothing of
@@ -1999,14 +2082,14 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
         // Never a token whose sign-in was let go meanwhile: a lowered level
         // waits for no hand-over, so one under way as it goes is taken back
         // below.
-        if way.keys.secret_set_at(&key).is_none() {
+        if !still_kept(way, &key).await {
             return Err(signed_out_meanwhile(entry));
         }
         let replaced = flows.was_handed_any(&key, node);
         let handed = hand_over(way, &key, &to, &payload).await;
-        // Let go while the machine was handed it (a profile removed): taken
-        // back again at once.
-        if way.keys.secret_set_at(&key).is_none() {
+        // Let go while the machine was handed it (a profile removed, its level
+        // lowered): taken back again at once, unless it was already.
+        if !still_kept(way, &key).await {
             pay_owed(way, &owe_handed(way, &to, handed.is_ok())).await;
             return Err(signed_out_meanwhile(entry));
         }
@@ -2932,6 +3015,46 @@ pub(crate) mod tests {
         let dropped = flows.finishing("f0", "p1");
         drop(dropped);
         assert!(flows.finishes().is_empty());
+
+        // One cut short says what it leaves: whose and how many, no token.
+        let cut_short = flows.finishing("f0", "p1");
+        assert_eq!(flows.finishes().get("f0").and_then(left_unseen), None, "nothing left to it");
+        assert!(flows.leave_to_finish("p1", vec![one("at-hidden").remove(0), one("at-hidden-2").remove(0)]).is_empty());
+        let said = flows.finishes().get("f0").and_then(left_unseen).unwrap();
+        assert!(said.contains("profile p1") && said.contains("with 2 let go") && !said.contains("at-hidden"), "{said}");
+        drop(cut_short);
+        assert!(flows.finishes().is_empty());
+    }
+
+    /// Two sign-ins let go are one to revoke where the same token is sent for
+    /// both, to the same place: a brokered one's refresh token, whatever its
+    /// access token. Any other is one only where it is the very same.
+    #[test]
+    fn a_brokered_sign_in_is_told_by_the_token_it_is_revoked_with() {
+        let of = |access: &str, refresh: Option<&str>, at: Option<(Option<&str>, &str, Option<&str>)>| -> RemoteMcpTokens {
+            let tokens: RemoteMcpTokens = serde_json::from_value(json!({ "access_token": access })).unwrap();
+            let confidential = at.map(|(broker, env, revoke)| Confidential { broker: broker.map(str::to_owned), env: env.into(), revoke_url: revoke.map(str::to_owned), ..Confidential::default() });
+            RemoteMcpTokens { refresh_token: refresh.map(str::to_owned), confidential, ..tokens }
+        };
+        let live = Some((Some("https://broker.example.com"), "production", None));
+        let one = of("at-1", Some("rt-1"), live);
+        for (name, other, same) in [
+            ("renewed, its refresh token kept", of("at-2", Some("rt-1"), live), true),
+            ("rotated", of("at-2", Some("rt-2"), live), false),
+            ("rotated alone", of("at-1", Some("rt-2"), live), false),
+            ("another environment", of("at-2", Some("rt-1"), Some((Some("https://broker.example.com"), "sandbox", None))), false),
+            ("another broker", of("at-2", Some("rt-1"), Some((Some("https://other.example.com"), "production", None))), false),
+            ("a client held here", of("at-2", Some("rt-1"), Some((None, "production", Some("https://idp.example.com/revoke")))), false),
+            ("no broker's", of("at-2", Some("rt-1"), None), false),
+        ] {
+            assert_eq!((revoked_as_one(&one, &other), revoked_as_one(&other, &one)), (same, same), "{name}");
+        }
+        // With no broker, its vendor is asked as its own client.
+        let held = |client: &str| RemoteMcpTokens { client_id: client.into(), ..of("at-1", Some("rt-1"), Some((None, "production", Some("https://idp.example.com/revoke")))) };
+        assert!(revoked_as_one(&held("one"), &held("one")) && !revoked_as_one(&held("one"), &held("other")), "by its own client");
+        assert!(revoked_as_one(&of("at-1", None, live), &of("at-1", None, live)) && !revoked_as_one(&of("at-1", None, live), &of("at-2", None, live)), "by its access token, with no other");
+        assert!(revoked_as_one(&of("at-1", Some("rt-1"), None), &of("at-1", Some("rt-1"), None)));
+        assert!(!revoked_as_one(&of("at-1", Some("rt-1"), None), &of("at-2", Some("rt-1"), None)), "both tokens, where both are sent");
     }
 
     #[test]
@@ -3698,5 +3821,379 @@ pub(crate) mod tests {
         drop(being_lowered);
         renewing.await.unwrap();
         assert_eq!(keeping.row().await.auth_state, ProfileAuthState::Expired);
+    }
+
+    // --------------------- let go, or the key store failing, as it renews
+
+    /// A broker that renews every sign-in to `at-renewed` (its refresh token
+    /// another where it `rotates`), once what `lands` meanwhile is done, and
+    /// takes every revocation.
+    #[derive(Default)]
+    struct Broker {
+        rotates: bool,
+        lands: Mutex<Option<futures_util::future::BoxFuture<'static, ()>>>,
+        revoked: Mutex<Vec<String>>,
+    }
+
+    impl Transport for Broker {
+        async fn send(&self, request: HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let answer = if request.url.ends_with("/revoke") {
+                self.revoked.lock().unwrap().push(serde_json::from_slice::<Value>(&request.body).unwrap()["token"].as_str().unwrap().to_owned());
+                json!({ "revoked": true })
+            } else {
+                assert!(request.url.ends_with("/refresh"), "{}", request.url);
+                let lands = self.lands.lock().unwrap().take();
+                if let Some(lands) = lands {
+                    lands.await;
+                }
+                json!({ "access_token": "at-renewed", "refresh_token": self.rotates.then_some("rt-renewed"), "token_type": "Bearer", "expires_in": 3600 })
+            };
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body: answer.to_string().into_bytes() })
+        }
+    }
+
+    impl Broker {
+        /// What was revoked, once there are `n` or a while passed, and one
+        /// more would have been told.
+        async fn revoked(&self, n: usize) -> Vec<String> {
+            for _ in 0..500 {
+                if self.revoked.lock().unwrap().len() >= n {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut revoked = self.revoked.lock().unwrap().clone();
+            revoked.sort();
+            revoked
+        }
+    }
+
+    type Machine = (Arc<crate::files::Files>, NodeId, tokio::sync::mpsc::Receiver<crate::outbox::Out>);
+
+    /// The next order `machine` is sent within `ms`, if any.
+    async fn order(machine: &mut Machine, ms: u64) -> Option<pill_proto::integrations_exec::IntegrationOrder> {
+        let until = tokio::time::Instant::now() + Duration::from_millis(ms);
+        while let Ok(Some(out)) = tokio::time::timeout_at(until, machine.2.recv()).await {
+            let crate::outbox::Out::Frame(text) = out else { continue };
+            if let Ok(pill_proto::wire::HubFrame::Integration(order)) = serde_json::from_str(&text) {
+                return Some(order);
+            }
+        }
+        None
+    }
+
+    /// `machine` keeps, or gives back, what `order` says.
+    fn done(machine: &Machine, order: pill_proto::integrations_exec::IntegrationOrder) {
+        let result = match order.op {
+            IntegrationOp::ProfileSecretSet { secrets, .. } => IntegrationResult::SecretsSaved { saved: secrets.0.into_keys().collect() },
+            IntegrationOp::ProfileSecretClear { keys, .. } => IntegrationResult::SecretsCleared { cleared: keys },
+            other => panic!("{other:?}"),
+        };
+        machine.0.answered(&machine.1, pill_proto::wire::NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id: order.id, result }));
+    }
+
+    const TOKEN_ENV: &str = "ZOHO_CLIQ_ACCESS_TOKEN";
+
+    impl Keeping {
+        fn store(&self) -> RemoteMcpTokenStore {
+            RemoteMcpTokenStore::new(self.hub.keys.clone())
+        }
+
+        fn brokered(&self, broker: Broker) -> Arc<Broker> {
+            let broker = Arc::new(broker);
+            self.hub.way.remote_mcp_oauth.set_transport(broker.clone());
+            broker
+        }
+
+        /// A brokered sign-in to the company `realm`, due to be renewed or not.
+        fn of_company(&self, access: &str, realm: &str, due: bool) -> RemoteMcpTokens {
+            let company = Confidential { broker: Some("https://oauth.pill.dev/intuit".into()), env: "production".into(), params: BTreeMap::from([("realmId".to_owned(), realm.to_owned())]), ..Confidential::default() };
+            RemoteMcpTokens { confidential: Some(company), expires_at_ms: due.then_some(0), ..self.token(access, &["read"]) }
+        }
+
+        /// Its machine, on its line.
+        fn machine(&self) -> Machine {
+            use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+            let (node, files) = (self.flow.node.clone(), self.hub.nodes.files());
+            let (line, sent) = self.hub.nodes.outbox().line();
+            self.hub.nodes.outbox().put(&node, 1, line);
+            files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_PROFILES_V2_FEATURE.to_owned()], false);
+            (files, node, sent)
+        }
+
+        /// [`ensure_fresh`] in a task of its own.
+        async fn freshening(&self) -> tokio::task::JoinHandle<Result<(), String>> {
+            let (way, row, node) = (self.hub.way.clone(), self.row().await, self.flow.node.clone());
+            let entry = way.custom_plugins.for_owner().get("zoho-cliq").unwrap().clone();
+            tokio::spawn(async move { ensure_fresh(&way, &entry, &row, &node).await })
+        }
+    }
+
+    /// A renewal that keeps its refresh token, its profile lowered
+    /// meanwhile by a sign-in to another company: both what the lowering let
+    /// go and what the renewal gave are that finish's to revoke, by the one
+    /// refresh token they share, once. Nothing is where the company is the
+    /// same; a rotated one is revoked as well.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refresh_token_kept_through_a_renewal_is_revoked_once() {
+        for (name, rotates, company, revoked) in [("another", false, "2", vec!["rt of at-spent"]), ("same", false, "1", vec![]), ("rotated", true, "2", vec!["rt of at-spent", "rt-renewed"])] {
+            let keeping = Keeping::new(&format!("one-refresh-token-{name}"), CapabilityTier::Standard, CapabilityTier::ReadOnly).await;
+            let way = keeping.hub.way.clone();
+            keeping.store().save(&keeping.key, &keeping.of_company("at-spent", "1", true), 1).unwrap();
+            let finishing = way.remote_mcp_oauth.cli.finishing("opk_keep", &keeping.flow.profile_id);
+            let lower = Envelope::new("lower", Actor::Member { member: keeping.flow.member.clone() }, update(&keeping.flow.profile_id, json!({ "capability_tier": "read_only" })));
+            let lands: futures_util::future::BoxFuture<'static, ()> = {
+                let way = way.clone();
+                Box::pin(async move { drop(way.apply(lower).await.unwrap()) })
+            };
+            let vendor = keeping.brokered(Broker { rotates, lands: Mutex::new(Some(lands)), ..Broker::default() });
+            let why = keeping.freshening().await.await.unwrap().unwrap_err();
+            assert!(why.contains("signed out meanwhile"), "{name}: {why}");
+            assert_eq!(way.remote_mcp_oauth.cli.finishes()["opk_keep"].left.len(), 2, "{name}: both left to it");
+
+            keeping.store().save(&keeping.key, &keeping.of_company("at-new", company, false), 1).unwrap();
+            see_to_gone(&way, &keeping.flow, &finishing, Vec::new()).await;
+            assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{name}");
+        }
+    }
+
+    /// Every way a profile's sign-in is let go under its `turn` (its
+    /// secrets cleared, a move settled, its next use or the refresher finding
+    /// it moved) while another of it is being finished leaves it to that one,
+    /// which may be to the same company: revoked only where it is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_let_go_while_another_is_finished_is_left_to_it() {
+        for site in ["cleared", "moved", "used", "swept"] {
+            for (company, revoked) in [("1", vec![]), ("2", vec!["rt of at-old"])] {
+                let keeping = Keeping::new(&format!("left-{site}-{company}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+                let (way, vendor) = (keeping.hub.way.clone(), keeping.brokered(Broker::default()));
+                keeping.store().save(&keeping.key, &keeping.of_company("at-old", "1", false), 1).unwrap();
+                // Handed over under a way in the profile no longer has.
+                let spot = Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: keeping.flow.node.clone() };
+                let before = Handing { spot, envs: v(&[TOKEN_ENV]), profile: keeping.flow.profile_id.clone(), provider: Some("before".into()) };
+                if site != "cleared" {
+                    way.remote_mcp_oauth.cli.ledger.change(&way.keys, 1, |all| before.entries().iter().for_each(|one| handed::note(all, one))).unwrap();
+                }
+                let finishing = way.remote_mcp_oauth.cli.finishing("opk_keep", &keeping.flow.profile_id);
+                match site {
+                    "cleared" => {
+                        let entry = way.custom_plugins.for_owner().get("zoho-cliq").unwrap().clone();
+                        clear(&way, &entry, &keeping.row().await, &keeping.flow.node).await.unwrap();
+                    }
+                    "moved" => {
+                        let applied = Applied { revision: Default::default(), events: Vec::new(), output: Output::Done, replayed: false };
+                        settle_moves(&way, &applied, vec![(keeping.flow.profile_id.parse().unwrap(), true)]).await;
+                    }
+                    "used" => {
+                        keeping.freshening().await.await.unwrap().unwrap_err();
+                    }
+                    _ => settle_gone(&way, &before.entries()[0]).await,
+                }
+                assert_eq!(keeping.access(), None, "{site}: let go");
+                assert_eq!(vendor.revoked(0).await, Vec::<String>::new(), "{site}: not known yet whether it may be");
+
+                keeping.store().save(&keeping.key, &keeping.of_company("at-new", company, false), 1).unwrap();
+                see_to_gone(&way, &keeping.flow, &finishing, Vec::new()).await;
+                assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{site}, then signed in to company {company}");
+            }
+        }
+    }
+
+    /// A sign-in out for a moment, by a lowering that is then refused,
+    /// as it is read, just before its machine is handed it or while it is: the
+    /// use waits for that turn, and never says it was signed out, takes it back
+    /// or hands it over twice. The same where another lowering waits behind it
+    /// (`queued`), to take it out again as soon as it was read: it is read
+    /// again in that very turn, not once it is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_lowering_never_signs_out_a_sign_in_as_it_is_handed_over() {
+        for when in ["read", "queued", "before", "during"] {
+            let keeping = Keeping::new(&format!("out-a-moment-{when}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, store) = (keeping.hub.way.clone(), keeping.store());
+            let mut machine = keeping.machine();
+            keeping.brokered(Broker { rotates: true, ..Broker::default() });
+            store.save(&keeping.key, &keeping.of_company("at-kept", "1", when == "before"), 1).unwrap();
+            // The lowering's turn, the sign-in let go in it.
+            let taken_out = {
+                let (level_turn, store, key) = (way.remote_mcp_oauth.level_turn(&keeping.key), store.clone(), keeping.key.clone());
+                move || {
+                    let turn = level_turn.try_lock_owned().unwrap();
+                    let (kept, _) = store.load(&key).unwrap();
+                    assert!(store.remove(&key).unwrap());
+                    (turn, kept)
+                }
+            };
+            let (told, mut in_turn) = tokio::sync::oneshot::channel();
+            let level_turn = way.remote_mcp_oauth.level_turn(&keeping.key);
+            at(&way, Seam::Again, Meanwhile::Do(Box::new(move |_| {
+                let held = level_turn.try_lock().is_err();
+                told.send(held).unwrap();
+            })));
+            let (using, (turn, kept)) = match when {
+                "read" | "queued" => {
+                    let out = taken_out();
+                    (keeping.freshening().await, out)
+                }
+                "before" => {
+                    let (told, out) = tokio::sync::oneshot::channel();
+                    at(&way, Seam::Renewed, Meanwhile::Do(Box::new(move |_| assert!(told.send(taken_out()).is_ok()))));
+                    let using = keeping.freshening().await;
+                    (using, out.await.unwrap())
+                }
+                _ => {
+                    let using = keeping.freshening().await;
+                    let handed = order(&mut machine, 10_000).await.expect("handed over");
+                    let out = taken_out();
+                    done(&machine, handed);
+                    (using, out)
+                }
+            };
+            assert!(order(&mut machine, 300).await.is_none() && !using.is_finished(), "{when}: its turn has not come");
+            let next = (when == "queued").then(|| {
+                let (level_turn, store, key) = (way.remote_mcp_oauth.level_turn(&keeping.key), store.clone(), keeping.key.clone());
+                tokio::spawn(async move {
+                    let _turn = level_turn.lock().await;
+                    let (kept, _) = store.load(&key).unwrap();
+                    assert!(store.remove(&key).unwrap());
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    store.save(&key, &kept, 1).unwrap();
+                })
+            });
+            // Behind the use by now.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let payload = handed_over(TOKEN_ENV, OauthTokenFormat::AccessToken, &kept).unwrap();
+            store.save(&keeping.key, &kept, 1).unwrap();
+            drop(turn);
+            if let Some(next) = next {
+                next.await.unwrap();
+            }
+            if when != "during" {
+                let handed = order(&mut machine, 10_000).await.expect("handed over");
+                assert_eq!(handed.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload) }, "{when}");
+                done(&machine, handed);
+            }
+            assert_eq!(using.await.unwrap(), Ok(()), "{when}");
+            assert_eq!(in_turn.try_recv().ok(), matches!(when, "read" | "queued").then_some(true), "{when}: read again in the level's turn, where it was out");
+            assert_eq!(keeping.freshening().await.await.unwrap(), Ok(()), "{when}: used again");
+            assert!(order(&mut machine, 200).await.is_none(), "{when}: neither taken back nor handed over again");
+        }
+    }
+
+    /// A sign-in let go by a lowering while its machine is handed it:
+    /// what is owed is noted in the lowering's turn, and asked for once, by
+    /// whichever comes first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lowering_as_a_sign_in_is_handed_over_asks_for_it_once() {
+        let keeping = Keeping::new("asked-once", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let way = keeping.hub.way.clone();
+        // On a machine of its own, which a lowering owes for whether or not it
+        // was noted there.
+        let pair: Command = serde_json::from_value(json!({ "name": "node.pair", "args": { "id": keeping.flow.node, "name": "Studio", "public_key": crate::keys::digest("a-studios-key") } })).unwrap();
+        for (id, command) in [("pair", pair), ("pin", update(&keeping.flow.profile_id, json!({ "node": keeping.flow.node })))] {
+            keeping.hub.record.apply(Envelope::new(id, Actor::Member { member: keeping.flow.member.clone() }, command)).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let mut machine = keeping.machine();
+        keeping.store().save(&keeping.key, &keeping.token("at-kept", &["read", "write"]), 1).unwrap();
+        let using = keeping.freshening().await;
+        let handed = order(&mut machine, 10_000).await.expect("handed over");
+
+        let ((reached, taken_out), (go_on, lowered)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel::<()>());
+        at(
+            &way,
+            Seam::Narrow,
+            Meanwhile::Wait(Box::pin(async move {
+                reached.send(()).unwrap();
+                lowered.await.unwrap();
+            })),
+        );
+        let lowering = keeping.lowering("lower");
+        taken_out.await.unwrap();
+        assert_eq!(keeping.access(), None, "let go, its level not lowered yet");
+        done(&machine, handed);
+        assert!(order(&mut machine, 300).await.is_none() && !using.is_finished(), "never asked for before it is noted as owed");
+        go_on.send(()).unwrap();
+
+        let back = order(&mut machine, 10_000).await.expect("asked for");
+        assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[TOKEN_ENV]) });
+        done(&machine, back);
+        assert!(order(&mut machine, 500).await.is_none(), "once");
+        lowering.await.unwrap().unwrap();
+        let why = using.await.unwrap().unwrap_err();
+        assert!(why.contains("signed out meanwhile"), "{why}");
+        assert!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap().is_empty(), "nothing owed any more");
+    }
+
+    /// A renewed sign-in the key store fails to keep waits for the
+    /// profile's level and is kept once more, over the one it renewed as it is
+    /// kept by then, or found kept after all. One let go meanwhile is revoked;
+    /// never one that may be kept still, where the store does not read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_renewal_the_key_store_fails_to_keep_is_kept_once_more() {
+        for (name, access, revoked) in [("able again", Some("at-renewed"), vec![]), ("put back", Some("at-renewed"), vec![]), ("kept after all", Some("at-renewed"), vec![]), ("let go", None, vec!["rt-renewed"]), ("failing still", Some("at-spent"), vec![]), ("unread", Some("at-spent"), vec![])] {
+            let keeping = Keeping::new(&format!("unkept-{}", name.replace(' ', "-")), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, store, key) = (keeping.hub.way.clone(), keeping.store(), keeping.key.clone());
+            let spent = keeping.of_company("at-spent", "1", true);
+            store.save(&key, &spent, 1).unwrap();
+            for (state, reason) in [(ProfileAuthState::Ok, None), (ProfileAuthState::Expired, Some(SIGNED_OUT_REASON))] {
+                found(&way, &keeping.flow.profile_id, state, reason).await;
+            }
+            // With its versions' table away, every save fails and every read
+            // still reads; with the secrets' own, neither does.
+            let moved = {
+                let path = keeping.hub.config.keys_path();
+                move |from: &str, to: &str| {
+                    let raw = rusqlite::Connection::open(&path).unwrap();
+                    raw.busy_timeout(Duration::from_secs(10)).unwrap();
+                    raw.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}")).unwrap();
+                }
+            };
+            let lands: futures_util::future::BoxFuture<'static, ()> = {
+                let moved = moved.clone();
+                Box::pin(async move { moved("secret_version", "secret_version_away") })
+            };
+            let vendor = keeping.brokered(Broker { rotates: true, lands: Mutex::new(Some(lands)), ..Broker::default() });
+            let level_turn = way.remote_mcp_oauth.level_turn(&key);
+            let level = level_turn.lock().await;
+            let renewing = keeping.freshening().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!renewing.is_finished(), "{name}: not given up on");
+            assert_eq!(keeping.access().as_deref(), Some("at-spent"), "{name}: not kept yet");
+
+            if name == "unread" {
+                moved("secret", "secret_away");
+            } else if name != "failing still" {
+                moved("secret_version_away", "secret_version");
+            }
+            let mut version = None;
+            match name {
+                "put back" => {
+                    assert!(store.remove(&key).unwrap());
+                    store.save(&key, &spent, 1).unwrap();
+                }
+                "kept after all" => {
+                    let renewed = RemoteMcpTokens { access_token: "at-renewed".into(), refresh_token: Some("rt-renewed".into()), expires_at_ms: None, ..spent };
+                    version = Some(store.save(&key, &renewed, 1).unwrap());
+                }
+                "let go" => assert!(store.remove(&key).unwrap()),
+                _ => {}
+            }
+            drop(level);
+            let why = renewing.await.unwrap().unwrap_err();
+            match name {
+                "unread" => moved("secret_away", "secret"),
+                "failing still" => moved("secret_version_away", "secret_version"),
+                _ => {}
+            }
+            assert_eq!((why.contains("signed out meanwhile"), why.contains("could not be read")), (name == "let go", name == "unread"), "{name}: {why}");
+            assert!(!why.contains("at-") && !why.contains("rt-"), "{name}: {why}");
+            assert_eq!(keeping.access().as_deref(), access, "{name}");
+            if version.is_some() {
+                assert_eq!(keeping.hub.keys.secret_version(&key), version, "{name}: not written again");
+            }
+            assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{name}");
+            let good = access == Some("at-renewed");
+            assert_eq!(keeping.row().await.auth_state, if good { ProfileAuthState::Ok } else { ProfileAuthState::Expired }, "{name}");
+        }
     }
 }

@@ -5,6 +5,7 @@
 // are.
 
 import { knownHarnessName } from "../harnessNames";
+import { ago as sayAgo } from "../kit/say";
 import { plainWords } from "../shell/refusals";
 
 // ------------------------------------------------------------ providers.list
@@ -254,13 +255,10 @@ export function testedWords(tested: { at?: number; ok?: boolean; cause?: string 
 
 // ------------------------------------------------------------ time
 
-/** `just now`, `2 min ago`, `3 h ago`, `2 d ago`. */
+/** How long ago as the kit says it, inside a line: `just now`, `2 min ago`, `3 h ago`, `2 d ago`, then the date. "" when not known. */
 export function agoWords(at: number, now: number): string {
-  const m = Math.max(0, Math.floor((now - at) / 60_000));
-  if (m < 1) return "just now";
-  if (m < 60) return `${m} min ago`;
-  if (m < 24 * 60) return `${Math.floor(m / 60)} h ago`;
-  return `${Math.floor(m / (24 * 60))} d ago`;
+  const w = sayAgo(at, now);
+  return w === "Just now" ? "just now" : w;
 }
 
 // ------------------------------------------------------------ the model catalog
@@ -418,7 +416,8 @@ export function refusedWords(m: Pick<CatalogModel, "enabled" | "refused">): stri
 export function discoveryWords(d: Discovery | null | undefined, now: number): { words: string; bad: boolean } | null {
   if (!d) return null;
   if (!d.ok) return { words: plainWords(d.cause, "Couldn't list its models"), bad: true };
-  return { words: `${d.found === 1 ? "1 model" : `${d.found} models`} found ${agoWords(d.at, now)}`, bad: false };
+  const when = agoWords(d.at, now);
+  return { words: `${d.found === 1 ? "1 model" : `${d.found} models`} found${when ? ` ${when}` : ""}`, bad: false };
 }
 
 /** A context window typed as `200K`, `1M` or `200000`; 0 forgets it. Null when it isn't a number. */

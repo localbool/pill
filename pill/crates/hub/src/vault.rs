@@ -1599,16 +1599,18 @@ impl WayIn {
 
     /// The cards an ask's raise or change names in its `spend` parts,
     /// checked ([`WayIn::check_spend_cards`]) on the heap, built here
-    /// rather than in the frame of `WayIn::apply`, which awaits it.
-    pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
+    /// rather than in the frame of `WayIn::apply`, which awaits it; and its
+    /// `vault_unlock` parts, each stamped with its item's kind
+    /// ([`WayIn::check_vault_unlock_parts`]).
+    pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a mut Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
         Box::pin(async move {
-            match &envelope.command {
+            match &mut envelope.command {
                 Command::AskRaise(raise) => {
                     self.check_spend_cards(&envelope.actor, &raise.parts).await?;
-                    self.check_vault_unlock_parts(&envelope.actor, &raise.parts).await
+                    self.check_vault_unlock_parts(&envelope.actor, &mut raise.parts).await
                 }
                 Command::AskUpdate(update) => {
-                    for parts in [&update.add_parts, &update.replace_parts] {
+                    for parts in [&mut update.add_parts, &mut update.replace_parts] {
                         self.check_spend_cards(&envelope.actor, parts).await?;
                         self.check_vault_unlock_parts(&envelope.actor, parts).await?;
                     }

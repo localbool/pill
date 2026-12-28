@@ -327,8 +327,8 @@ export function SnippetModal(props: {
                             <span class="snp-p">{previewOf(s())}</span>
                           </button>
                           <span class="snp-x u-on-float">
-                            <IconBtn class="snp-ed" icon="i-edit" label={`Edit ${s().title}`} onClick={() => startEdit(s())} />
-                            <IconBtn class="snp-rm" icon="i-trash" label={`Delete ${s().title}`} onClick={() => remove(s())} />
+                            <IconBtn class="snp-ed" icon="i-edit" label={`Edit ${s().title}`} tip="Edit" onClick={() => startEdit(s())} />
+                            <IconBtn class="snp-rm" icon="i-trash" label={`Delete ${s().title}`} tip="Delete" onClick={() => remove(s())} />
                           </span>
                         </li>
                       );

@@ -1,17 +1,18 @@
 // Pictures of a contact's switch for public pill.link cards (PC-4b) on the live app and a real hub that says
 // `feat:pill_link_cards`, for the visual audit, the design polish round and the owner's sign-off: a Trusted person and a
 // Trusted group, on (each its note) and off; a Fine-tuned one, the switch among its capabilities, then with Run tools
-// off, the switch gone with it; a Read only one, which has none. Each from its Access heading. At a computer's 1440x900
-// with a mouse, an iPad's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and Paper (light). Each picture is
-// read for what it must show; anything found is in notes.json and the script exits 1. Each device and mode ends as one
-// sheet, its scenes named (`sheet-<device>-<mode>.png`): what the owner signs off on.
+// off, the switch gone with it; a Read only one, which has none. Each from its Access heading. Then the Trusted person's
+// Changes, the switch turned off in them with its Undo, and as undone, who and when on one line under the words of every
+// row. At a computer's 1440x900 with a mouse, an iPad's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and
+// Paper (light). Each picture is read for what it must show; anything found is in notes.json and the script exits 1.
+// Each device and mode ends as one sheet, its scenes named (`sheet-<device>-<mode>.png`): what the owner signs off on.
 // CHROME=… node test/contact-cards-shots.mjs <folder>
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { contactWikis, hiveMinds } from "../demo/seed.mjs";
+import { NOOR, contactWikis, hiveMinds } from "../demo/seed.mjs";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 
 process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "pill_link_cards" });
@@ -22,9 +23,9 @@ const J = JSON.stringify;
 const notes = [];
 const screens = [];
 const DEVICES = [
-  { name: "desktop", width: 1440, height: 900, finger: false, columns: 4, tile: 640 },
-  { name: "tablet", width: 834, height: 1194, finger: true, columns: 4, tile: 480 },
-  { name: "phone", width: 390, height: 844, finger: true, columns: 7, tile: 330 },
+  { name: "desktop", width: 1440, height: 900, finger: false, columns: 3, tile: 640 },
+  { name: "tablet", width: 834, height: 1194, finger: true, columns: 5, tile: 480 },
+  { name: "phone", width: 390, height: 844, finger: true, columns: 9, tile: 330 },
 ];
 const NAMES = {
   "1-person-on": "Trusted person, on",
@@ -34,6 +35,8 @@ const NAMES = {
   "5-fine-tuned": "Fine-tuned, on",
   "6-tools-off": "Fine-tuned, Run tools off",
   "7-read-only": "Read only",
+  "8-changes": "Changes, turned off",
+  "9-changes-undone": "Changes, undone",
 };
 const PERSON = "Without asking you";
 const GROUP = "For anyone in the group, without asking you";
@@ -60,6 +63,18 @@ const READ = `(() => {
   for (const t of li.querySelectorAll('.acn > *')) { const range = document.createRange(); range.selectNodeContents(t); if (new Set([...range.getClientRects()].map((x) => Math.round(x.top))).size > 1) found.push('wraps: ' + t.textContent); }
   return { found, tier, on: s.getAttribute('aria-checked') === 'true', note: li.querySelector('.aq')?.textContent ?? null, card: [Math.round(card.width), Math.round(card.height)] };
 })()`;
+
+/** The newest change: what it says and its button, if any. */
+const NEWEST = `((li) => li && [li.querySelector('.aw').textContent, li.querySelector('.btn')?.textContent.trim() ?? ''])(document.querySelector('.asx .adp .aaud > li'))`;
+
+/** Every change's who and when, as drawn: on one line, and starting where its words do, with a button beside them or not. */
+const META = `[...document.querySelectorAll('.asx .adp .aaud > li')].flatMap((li, i) => {
+  const said = li.querySelector('.aw'), meta = li.querySelector('.am'), spans = [...meta.children].map((x) => x.getBoundingClientRect()), off = [];
+  if (i === 0 && spans.length !== 2) off.push('not who and when: ' + meta.textContent);
+  if (spans.some((r) => Math.abs(r.top - spans[0].top) > 0.5)) off.push('who and when are on two lines: ' + said.textContent);
+  if (Math.abs(meta.getBoundingClientRect().left - said.getBoundingClientRect().left) > 0.5) off.push('who and when start away from the words: ' + said.textContent);
+  return off;
+})`;
 
 for (const d of DEVICES) {
   const app = await openApp({ width: d.width, height: d.height, hover: !d.finger });
@@ -126,6 +141,31 @@ for (const d of DEVICES) {
       await shot("5-fine-tuned", fine, { tier: "custom", on: true, note: PERSON });
       await shot("6-tools-off", fine, { tier: "custom", on: null, toolsOff: true });
       await shot("7-read-only", ids.readOnly, { tier: "read_only", on: null });
+      // Its Changes: the newest turn, read for its words, its Undo and nothing past the edge.
+      const changes = async (scene, want, act) => {
+        let got = { found: [], says: null };
+        try {
+          await app.run(`__pill.go(${J({ project: null, screen: { kind: "assistant", tab: "approved", sel: ids.trusted } })})`);
+          await app.until(`location.hash.endsWith(${J(`/${ids.trusted}`)}) && !!document.querySelector(${J(ROW)})`, 20_000);
+          await app.run(act);
+          await app.until(`${NEWEST}?.join('|') === ${J(want.join("|"))}`, 15_000);
+          await sleep(700);
+          await app.run(`(document.querySelector('.asx .adp .aaud').previousElementSibling.scrollIntoView({ block: 'center' }), document.activeElement?.blur(), true)`);
+          await sleep(400);
+          got = await app.run(`(() => { const found = [], li = document.querySelector('.asx .adp .aaud > li'), r = li.getBoundingClientRect(); if (document.documentElement.scrollWidth > innerWidth + 1) found.push('the page scrolls sideways'); if (r.top < 0 || r.bottom > innerHeight) found.push('the newest change is not in view'); if ([...li.querySelectorAll('*')].some((x) => x.getBoundingClientRect().right > innerWidth)) found.push('past the edge'); found.push(...${META}); return { found, says: ${NEWEST} }; })()`);
+        } catch (e) {
+          got.found.push(String(e?.message ?? e).slice(0, 300));
+        }
+        const file = `${d.name}-${theme}-${scene}.png`;
+        await app.shot(join(out, file));
+        tiles.push({ scene, file });
+        screens.push({ file, ...got });
+        if (got.found.length) notes.push(`${file}: ${got.found.join("; ")}`);
+      };
+      cmd("contact.update", { contact: ids.trusted, cards_public_links: true });
+      const turnedOff = `${NOOR.name}: sharing public pill.link cards turned off`;
+      await changes("8-changes", [turnedOff, "Undo"], `(async () => { const s = () => document.querySelector(${J(`${ROW} [role=switch]`)}); for (let i = 0; i < 50 && s().getAttribute('aria-checked') !== 'true'; i++) await new Promise((r) => setTimeout(r, 100)); s().click(); return true; })()`);
+      await changes("9-changes-undone", [`Undid: ${turnedOff}`, ""], `(document.querySelector('.asx .adp .aaud > li .btn').click(), true)`);
       // As they were, for the next mode's.
       for (const contact of [ids.trusted, ids.trustedGroup]) cmd("contact.update", { contact, cards_public_links: true });
       hiveMinds({ cmd, rows });

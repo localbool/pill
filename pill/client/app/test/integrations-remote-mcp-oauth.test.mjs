@@ -2926,13 +2926,18 @@ test("a legacy Read-only profile signed in again where only Standard is offered:
     assert.deepEqual(s.labels(), ["Cancel", "*Raise to Standard"]);
     assert.equal(
       s.body(),
-      "Read-only is no longer offered. Agents cannot use Work until you raise it. Can do Reads and makes changes Read-only to Standard",
+      "Agents cannot use Work until you raise it. Can do Reads and makes changes Read-only to Standard",
     );
     assert.equal(s.can(), "", "the kinds' own Can do still says nothing");
     assert.deepEqual(s.sent, []);
   });
   // Said in the profile page's own words, but for whose it is: that page has its name at the top.
-  assert.match(PROFILE, /is no longer offered\. Agents cannot use this profile until you raise it\./);
+  assert.match(PROFILE, /`Agents cannot use this profile until you \$\{offered\(\)\.length > 1 \? "choose a level" : "raise it"\}\.`/);
+  // Neither says the level it was kept at is gone: what it goes to is all there is to act on (the owner's word).
+  for (const words of [PROFILE, SHEET]) assert.doesNotMatch(words, /is no longer offered/);
+  // One line where the sentence that takes its place is two: mid-screen it keeps two, so agreeing moves nothing. On the
+  // phone the sheet rises from its top edge, and no empty line is kept.
+  assert.match(source("design/integrations.css"), /html:not\(\[data-u-at="phone"\]\) \.um-int-raise-why \{\s*min-height: 2lh;/);
 });
 
 test("no sign-in already on the machine is offered while the raise is asked, and one is once it is agreed to", async () => {
@@ -3066,7 +3071,7 @@ test("the raise goes to the lowest level offered, and a profile that names no le
   await onRaise({ levels: ["admin"] }, async (s) => {
     assert.equal(s.frame.level(), "standard");
     assert.deepEqual(s.labels(), ["Cancel", "*Raise to Admin"]);
-    assert.match(s.body(), /^Standard is no longer offered\..* Can do Full access Standard to Admin$/);
+    assert.equal(s.body(), "Agents cannot use Work until you raise it. Can do Full access Standard to Admin");
   });
 });
 

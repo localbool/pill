@@ -170,9 +170,9 @@ if (isMain && writeTabletDebt && !BASE_DEBT && !growTabletDebt) {
   process.exit(2);
 }
 // ------------------------------------------------------------------ the UUX ratchet (UI Quality Gate L1)
-// Six structural and craft rules for the Unified UX (UUX_RULES; measured in the page by UUX_EXPR and GLOSSARY_FLOOR):
+// Seven structural and craft rules for the Unified UX (UUX_RULES; measured in the page by UUX_EXPR and GLOSSARY_FLOOR):
 // legacy containers and tables, edge clearance, horizontal strips that overflow downwards, sibling spacing rhythm, the
-// locked glossary, and cross-surface duplication. They are held against a committed baseline of what origin/main
+// locked glossary, cross-surface duplication, and a tooltip on every icon. They are held against a committed baseline of what origin/main
 // already shows (UUX_DEBT), by rule, width, view and a key that names the element, never a pixel count, so the same
 // fault keys the same on every run. One the baseline names is debt, counted and printed on every run, never silent; any
 // other fails the run. An entry no run finds any more is printed as cleared. As TABLET_DEBT's ratchet, it only turns one
@@ -181,7 +181,7 @@ if (isMain && writeTabletDebt && !BASE_DEBT && !growTabletDebt) {
 // Paper both, a project walked in each, the lint's own fresh dist (no --url, no --allow-stale), and no other finding held.
 // AUDIT_EXPR and FLOORS_EXPR stay free of these rules: eight suites read them out of this file and hold them at [] with
 // no baseline (layout-lint-uux.test.mjs names them).
-export const UUX_RULES = Object.freeze(["uux-legacy-container", "uux-edge-clearance", "uux-strip-vertical-overflow", "uux-spacing-rhythm", "uux-glossary", "uux-cross-surface-dedup"]);
+export const UUX_RULES = Object.freeze(["uux-legacy-container", "uux-edge-clearance", "uux-strip-vertical-overflow", "uux-spacing-rhythm", "uux-glossary", "uux-cross-surface-dedup", "uux-icon-tip"]);
 // Every width the lint measures (POINTER_POLICY): the only widths a baseline entry can name.
 export const UUX_WIDTHS = Object.freeze(POINTER_POLICY.flatMap((p) => p.widths).sort((a, b) => a - b));
 // The committed baseline; LAYOUT_LINT_UUX_DEBT names another file (layout-lint-uux.test.mjs reads a malformed one).
@@ -2056,6 +2056,19 @@ export const UUX_EXPR = String.raw`(() => {
     const away = [...th.querySelectorAll('.desk-dn')].some(vis);
     if (live.length && band.length && !away) say('uux-cross-surface-dedup', 'duplicate-live-status', labelOf(th).slice(0, 48) + ': the live status is in the stream ("' + live[0].textContent.trim().replace(/\s+/g, ' ').slice(0, 40) + '") and on Pill Pal\'s band ("' + band[0].textContent.trim().slice(0, 40) + '")');
   }
+
+  // 7. A tooltip on every icon: each control drawn that shows an icon and no words has words of its own for one, as the
+  //    tooltip's host reads them (kit/tooltip.ts, the app's hook __pill.tips), never those of what holds it. Not what
+  //    has a hover surface of its own (Help, the Turn Outline, an entity's chip, [data-tips=off]). The source's own guard
+  //    is icon-tips.test.mjs; with no hook on the page nothing is asked, and the self-test's probe says so.
+  const tips = window.__pill && window.__pill.tips;
+  if (tips) {
+    for (const el of document.querySelectorAll('button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="switch"]')) {
+      if (!vis(el) || !tips.isIconControl(el) || el.closest('.inf, .te-trg, [data-tips="off"], [data-entity][data-kind]')) continue;
+      const tip = tips.tipFor(el.querySelector('svg'));
+      if (!tip || !el.contains(tip.el)) say('uux-icon-tip', keyOf(el), labelOf(el) + ' shows only an icon and has no tooltip');
+    }
+  }
   return out;
 })()`;
 
@@ -2161,6 +2174,11 @@ const UUX_PROBE_HTML = [
   '<span class="lint-uux-ok" style="display:block">Node.js 24, node_modules, node:fs, pill-node, a .node addon</span>',
   '<details class="lint-uux-ok"><summary>More</summary><span class="lint-uux-ok">Nodes</span></details><select class="lint-uux-ok"><option class="lint-uux-ok">Nodes</option></select>',
   '</div>',
+  // 7. Icons: one with no words, and one whose row alone has some (said); one named, and one told to have no tip (not).
+  '<button type="button" class="lint-uux-bad lint-uux-bare" style="position:absolute;left:250px;top:440px;width:20px;height:20px"><svg width="10" height="10"></svg></button>',
+  '<div title="A row" style="position:absolute;left:280px;top:440px"><button type="button" class="lint-uux-bad lint-uux-row" style="width:20px;height:20px"><svg width="10" height="10"></svg></button></div>',
+  '<button type="button" class="lint-uux-ok lint-uux-named" aria-label="Close" style="position:absolute;left:310px;top:440px;width:20px;height:20px"><svg width="10" height="10"></svg></button>',
+  '<button type="button" class="lint-uux-ok lint-uux-off" data-tips="off" style="position:absolute;left:340px;top:440px;width:20px;height:20px"><svg width="10" height="10"></svg></button>',
   // 6. Duplication: Inbox and Search as column rows beside the Dock (said); a thread named Inbox and an outcome named
   //    Files (not). The live status scrolled away with Jump to latest (not: first, so a broken exemption is said under
   //    the shared key before the fault can take it), then in the stream and on the band (said).
@@ -2202,6 +2220,8 @@ export const UUX_PROBE_WANT = Object.freeze([
   ["uux-cross-surface-dedup", "dock-nav:inbox@nav.col.lint-uux-navcol"],
   ["uux-cross-surface-dedup", "dock-nav:search@nav.col.lint-uux-navcol"],
   ["uux-cross-surface-dedup", "duplicate-live-status", "lint-uux-bad"],
+  ["uux-icon-tip", "button.lint-uux-bad.lint-uux-bare"],
+  ["uux-icon-tip", "button.lint-uux-bad.lint-uux-row"],
 ]);
 /** The probe's findings judged: each fault it must catch (`missing` when unseen) and none of what it must leave alone. */
 export function uuxProbeVerdict(found) {

@@ -3,7 +3,8 @@
 // and phone (390x844, a finger), in Ink (dark) and Paper (light), against the branch's own hub and stand-in node:
 //
 //   a-catalog   its row on the Files, Notes & Documents shelf
-//   a2-detail   its own page, before Connect is pressed
+//   a2-detail   its own page, before Connect is pressed, pointing at Dropbox Sign for signatures (`instead`)
+//   a3-sign     where that link goes, pressed: Dropbox Sign's own page
 //   b-connect   its Connect sheet, before anything is pressed
 //   c-paste     Dropbox's page open: the address to paste back (the manifest pins it)
 //
@@ -76,7 +77,11 @@ async function walk(app, tag, mode) {
   await app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "integrations", path: ["dropbox"] } }), true)`);
   await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 20_000);
   await wait(300);
-  await shot(app, "a2-detail", tag, { ready: `!!document.querySelector('.us-page .um-int-about')`, scope: ".us-page", must: ["Files, folders, shared links and file requests.", "brings back earlier versions", "mcp.dropbox.com"] });
+  await shot(app, "a2-detail", tag, { ready: `!!document.querySelector('.us-page .um-int-about')`, scope: ".us-page", must: ["Files, folders, shared links and file requests.", "brings back earlier versions", "To get documents signed, use Dropbox Sign.", "mcp.dropbox.com"] });
+  await app.run(`(document.querySelector('.us-page a[data-k="instead"]')?.click(), true)`);
+  await shot(app, "a3-sign", tag, { ready: `document.querySelector('.us-page #us-t')?.textContent?.trim() === 'Dropbox Sign' && location.hash.endsWith('/settings/integrations/dropbox-sign')`, scope: ".us-page", must: ["Dropbox Sign", "Signature requests, templates and signed PDFs"] });
+  await app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "integrations", path: ["dropbox"] } }), true)`);
+  await app.until(`document.querySelector('.us-page #us-t')?.textContent?.trim() === 'Dropbox'`, 20_000);
   await app.run(`__pill.integrations.openSetup({ integration: "dropbox" })`);
   await shot(app, "b-connect", tag, { ready: `${text(".u-sheet")}.includes('Continue to Dropbox')`, scope: ".u-sheet", must: ["mcp.dropbox.com", "Continue to Dropbox"] });
 

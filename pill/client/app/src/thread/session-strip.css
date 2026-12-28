@@ -22,8 +22,10 @@
 .ssp-at{flex:none}
 .ssp-acts{display:flex;flex-wrap:wrap;gap:8px}
 
-/* The filmstrip: newest last, one row a frame, the selected one on the control's tone. */
-.ssp-film{display:grid;align-content:start;gap:4px;flex:1 1 auto;min-height:0;margin:0;padding:0;overflow-y:auto;list-style:none}
+/* The filmstrip: newest last, one row a frame, the selected one on the control's tone. Each as tall as what it says: with
+   more of them than the strip has room for, `auto` rows gave way to their `min-height`, 8px short of their two lines under
+   a mouse, and the newest, at the strip's end, was cut. */
+.ssp-film{display:grid;grid-auto-rows:max-content;align-content:start;gap:4px;flex:1 1 auto;min-height:0;margin:0;padding:0;overflow-y:auto;list-style:none}
 .ssp-f{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:var(--u-tap,32px);padding:4px 8px 4px 4px;border-radius:8px;cursor:pointer}
 .ssp-f:hover{background:var(--u-control,var(--control))}
 .ssp-f[aria-selected="true"]{background:var(--u-control,var(--control))}

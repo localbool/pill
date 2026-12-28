@@ -650,7 +650,7 @@ fn scrub_part(part: &mut Part) -> Vec<(String, String)> {
             line(why);
             line_opt(item_ref);
         }
-        PartSpec::VaultUnlock { secret, action: _, reason, target } => {
+        PartSpec::VaultUnlock { secret, action: _, reason, target, secret_kind: _ } => {
             line(secret);
             line(reason);
             line_opt(target);

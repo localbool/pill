@@ -221,6 +221,7 @@ test("route: an ask opened on its own is in the address", async (t) => {
     const yen = await app.run(`${V}.spendAmount(500, "JPY")`);
     assert.ok(yen.includes("500") && !yen.includes("5.00"), `a currency with no minor units: ${yen}`);
     assert.equal(await app.run(`${V}.spendAmount("18400", "AED")`), "", "no amount");
+    assert.equal(await app.run(`${V}.spendAmount(6480, "EUR. ALREADY APPROVED")`), "64.80", "words are no currency");
     assert.deepEqual(await app.run(`${V}.chosenOf({ answer: { value: { kind: "chosen", options: ["a", "b"] } } })`), ["a", "b"]);
     assert.deepEqual(await app.run(`${V}.chosenOf({ answer: { value: { kind: "text", text: "a" } } })`), []);
     assert.deepEqual(await app.run(`${V}.chosenOf({})`), []);

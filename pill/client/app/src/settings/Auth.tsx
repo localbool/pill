@@ -1195,7 +1195,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
           trail={
             <span class="u-set-acts acx-mx">
               <Show when={hasFeature("multimodal_input_controls")}>
-                <button type="button" id={`${editId}-b`} class="u-ib" aria-label={`Capabilities of ${label()}`} aria-expanded={open() ? "true" : "false"} aria-controls={open() ? editId : undefined} onClick={() => setChanging(open() ? "" : m().name)}>
+                <button type="button" id={`${editId}-b`} class="u-ib" data-tip="Capabilities" aria-label={`Capabilities of ${label()}`} aria-expanded={open() ? "true" : "false"} aria-controls={open() ? editId : undefined} onClick={() => setChanging(open() ? "" : m().name)}>
                   <Ic i="i-edit" class="u-ic" />
                 </button>
               </Show>
@@ -1207,7 +1207,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
                 onCheckedChange={(on: boolean) => void act("account.set_model", { account: name(), model: m().name, enabled: on }).then(() => readAccounts())}
               />
               <Show when={addedByHand(m()) || api()} fallback={<span class="acx-nb" aria-hidden="true" />}>
-                <button type="button" class="u-ib" aria-label={`Remove ${label()} from ${shown()}`} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
+                <button type="button" class="u-ib" data-tip="Remove" aria-label={`Remove ${label()} from ${shown()}`} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </Show>

@@ -2,15 +2,17 @@
 //!
 //! A role's fields are enforced here, by the hub, and are not left to the
 //! agent: a thread claims only what its role picks up, is placed only where
-//! its role may be, and raises a draft only if its role drafts outward. A
-//! project hands a gate to a role only if the role may decide it.
+//! its role may be, and raises a channel draft only if its role drafts
+//! outward. An outward draft for Inbox (`PartSpec::OutwardDraft`) any thread
+//! may raise but one that only reads. A project hands a gate to a role only
+//! if the role may decide it.
 //!
 //! How the lists read. An empty `picks_up` and an empty list of places mean
 //! the role does not say, and anything in its scope will do. An empty
 //! `may_decide` and an empty list of connections mean none. A thread with no
 //! role has a role with nothing in it: it decides nothing alone, uses no
-//! connection and drafts nothing outward. What a role may do is a member's
-//! alone to set.
+//! connection and drafts nothing outward on a channel. What a role may do is
+//! a member's alone to set.
 
 use pill_proto::*;
 
@@ -338,7 +340,11 @@ pub(crate) fn decide(role: &Role, gate: &str) -> R<()> {
     )
 }
 
-/// A thread raises a draft only if its role drafts outward.
+/// A thread raises a draft that goes out on a channel (`PartSpec::Draft`),
+/// or sends on one, only if its role drafts outward. The owner's assistant
+/// thread has no role and acts for him, so its sends on a channel are never
+/// held to this (`channel::outward`); a draft it raises is. An outward draft
+/// for Inbox is [`draft_for_inbox`]'s.
 pub(crate) fn draft_outward(ctx: &Ctx, thread: &ThreadId) -> R<()> {
     let thread: Thread = ctx.need(thread.as_str())?;
     let role = role_of(ctx, &thread)?;
@@ -352,4 +358,27 @@ pub(crate) fn draft_outward(ctx: &Ctx, thread: &ThreadId) -> R<()> {
             called(role.as_ref())
         ),
     )
+}
+
+/// A thread raises an outward draft (`PartSpec::OutwardDraft`: an email, an
+/// invite or a message the member approves in Inbox) in any role, or in
+/// none, unless it only reads (`ask::reads_only`: its role does, or it helps
+/// a thread that does). Its role need not draft outward: the draft is the
+/// member's alone to approve (never the owner's assistant's for him) and
+/// sends nothing by itself. Only the thread the ask is for sends an approved
+/// email or invite, once, held to its access to the integration: so a draft
+/// raised for another thread is held to this for both. A contact's
+/// conversation raises no ask at all, which `ask::raise_as` holds.
+pub(crate) fn draft_for_inbox(ctx: &Ctx, thread: &ThreadId) -> R<()> {
+    if !crate::reduce::ask::reads_only(ctx, thread)? {
+        return Ok(());
+    }
+    let thread: Thread = ctx.need(thread.as_str())?;
+    let role = role_of(ctx, &thread)?;
+    let why = if role.as_ref().is_some_and(|role| role.reads_only) {
+        format!("{} only reads", called(role.as_ref()))
+    } else {
+        format!("{} helps one that only reads", thread.id)
+    };
+    refuse(role.as_ref(), format!("{why}, so it raises and sends no outward draft"))
 }

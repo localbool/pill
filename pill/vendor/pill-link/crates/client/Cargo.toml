@@ -23,6 +23,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
 serde_json = "1"
+# TCP keepalive on a hub's connection (the version tokio already pulls in).
+socket2 = "0.6"
 thiserror = "2"
 tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
@@ -31,6 +33,10 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 tracing = "0.1"
 webpki-roots = { version = "1", optional = true }
+
+[dev-dependencies]
+# "all": reading the keepalive settings back.
+socket2 = { version = "0.6", features = ["all"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -343,6 +343,10 @@ const CODE_BLOCK = '[data-markdown="code-block"]';
 
 /** A block hiding fewer lines than this is shown whole: a button to reveal four lines is worth less than the lines. */
 const HIDDEN_LEAST = 8;
+/** How much of a cut block's foot fades out (px; design/thread-reading.css, the mask on `[data-cut]>pre`): no line in it is read. */
+const CUT_FADE = 56;
+/** Said by a block as Show less cuts it again: the thread it stands in keeps its top on screen (thread/follow.ts, by this name). */
+const FOLDED = "pill:folded";
 /** Within this of its end a pane no follow holds is at it (as `thread/follow.ts` `NEAR_END`): nobody reads back up in it. */
 const AT_END = 8;
 
@@ -405,7 +409,8 @@ interface Folding {
  * block not laid out (its pane hidden) is left as it is until it is shown.
  *
  * `reading`: what a reader scrolled up has on screen as the words come to their end (`readBlocks`). A block whose lines
- * past the cut are among it stays whole, with Show less: the lines being read are never taken away.
+ * past the cut, or in the fade above it, are among it stays whole, with Show less: the lines being read are never taken
+ * away, nor dimmed.
  */
 export function foldCode(root: HTMLElement, whole: Set<number>, live = false, reading?: ReadonlyMap<number, number>): void {
   const growing: HTMLElement[] = [];
@@ -439,7 +444,7 @@ export function foldCode(root: HTMLElement, whole: Set<number>, live = false, re
     if (b.open) continue;
     const view = b.pre.clientHeight;
     b.hidden = Math.round((b.pre.scrollHeight - view) / (parseFloat(getComputedStyle(b.pre).lineHeight) || 18));
-    if (b.hidden < HIDDEN_LEAST || (reading?.get(b.n) ?? 0) <= view) continue;
+    if (b.hidden < HIDDEN_LEAST || (reading?.get(b.n) ?? 0) <= Math.max(0, view - CUT_FADE)) continue;
     whole.add(b.n);
     b.open = true;
   }
@@ -463,9 +468,11 @@ export function foldCode(root: HTMLElement, whole: Set<number>, live = false, re
       more.addEventListener("click", () => {
         const now = [...root.querySelectorAll<HTMLElement>(CODE_BLOCK)].indexOf(block);
         if (now < 0) return;
-        if (whole.has(now)) whole.delete(now);
-        else whole.add(now);
+        const less = whole.delete(now);
+        if (!less) whole.add(now);
         foldCode(root, whole);
+        // Never for one left whole: its lines no longer reach past the cut (Wrap turned off since it was opened).
+        if (less && block.hasAttribute("data-cut")) block.dispatchEvent(new CustomEvent(FOLDED, { bubbles: true }));
       });
       block.append(more);
     }

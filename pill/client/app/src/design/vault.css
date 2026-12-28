@@ -1068,13 +1068,6 @@ html[data-u-at="phone"] :is(.us-page, .pjp) .vt-add-f .us-rows.vt-set {
   border-radius: 0;
   background: none;
 }
-/* What a row ends with stands on the column's own end edge here, a chevron as a switch and a choice do. */
-html:not([data-u-at="phone"]) .vt-col .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {
-  width: 16px;
-  height: 16px;
-  stroke-width: var(--ic-w, 2);
-  margin-inline: 0;
-}
 /* Who may use it: a name on the start edge, its control filling one track to the end one, and nothing under a name but
    what a card is. */
 .vt-grants .vt-set-l {

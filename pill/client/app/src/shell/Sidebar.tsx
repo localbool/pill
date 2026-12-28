@@ -73,6 +73,7 @@ import { leaveOther } from "./leave";
 import { desktopMode } from "./workspace";
 import { hubIsThisComputer, hubLines, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
 import { getPlatform } from "../platform";
+import { newKeys, searchKeys } from "./keyHints";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
 import type { SyncProgress } from "./link";
 import { SyncChromeStatus, SyncOfflineBar } from "./InitialSync";
@@ -158,7 +159,7 @@ export function Header(): JSX.Element {
   // `:has(>.sh-back)` left of the lockup's `svg` re-ran for every node a streaming reply appended (css-has-perf.test.mjs).
   return (
     <header class="sh" data-sh-back={!phone() && canGoBackHistory() ? "" : undefined}>
-      <a ref={home} class="wmk" href="#/" aria-label="Home" innerHTML={LOCKUP} onClick={(e) => (e.preventDefault(), go({ project: null, screen: { kind: "none" } }))} />
+      <a ref={home} class="wmk" href="#/" aria-label="Home" data-tips="off" innerHTML={LOCKUP} onClick={(e) => (e.preventDefault(), go({ project: null, screen: { kind: "none" } }))} />
       {/* The phone's drawer says the sync across from the lockup; offline, a row of its own under it (#19262). */}
       <SyncChromeStatus at="side" />
       {/* Back through this session's screens, on a desktop and an iPad: drawn only with somewhere to go, and saying where.
@@ -166,10 +167,10 @@ export function Header(): JSX.Element {
       <Show when={!phone() && canGoBackHistory()}>
         <SidebarBack focusTo={focusTo} />
       </Show>
-      <button ref={search} type="button" class="ib tn" aria-label="Search" aria-haspopup="dialog" onClick={() => setSearching(true)}>
+      <button ref={search} type="button" class="ib tn" aria-label="Search" data-tip="Search" data-tip-keys={searchKeys()} aria-haspopup="dialog" onClick={() => setSearching(true)}>
         <Ic i="i-search" />
       </button>
-      <button type="button" class="ib tn" aria-label={place().project ? "New discussion" : "New thread"} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: place().project, screen: { kind: "new" } })}>
+      <button type="button" class="ib tn" aria-label={place().project ? "New discussion" : "New thread"} data-tip={place().project ? "New discussion" : "New thread"} data-tip-keys={newKeys()} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: place().project, screen: { kind: "new" } })}>
         <Ic i="i-compose" />
       </button>
       {/* The metered sessions, a row of their own under the drawer's header on a phone (NI-P4). */}
@@ -312,7 +313,6 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
     void sendSaid("project.rank", { project: id, rank: rankAt(order, id, to, rankOf) }, "Couldn't move the project");
     announce(`${str(open()[at]?.name) || "Project"} moved to ${to + 1} of ${order.length}`);
   };
-  const tip = railTip(() => !phone() && (props.visible?.() ?? true));
   // A project just made here is added at the rail's end, which scrolls: once its button is drawn, it is brought into
   // view (in place under reduced motion), whichever way New project was opened.
   let railEl: HTMLElement | undefined;
@@ -328,215 +328,129 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
     },
   );
   return (
-    <>
-      <nav
-        ref={(el: HTMLElement) => {
-          railEl = el;
-          tip.rail(el);
-          kept(el);
-        }}
-        class="rail"
-        aria-label="Projects and tools"
-        // A phone's rail scrolls sideways on purpose (layout-lint's data-scroll-x); desktop/tablet rails stay unmarked
-        // (vertical only — shell-fits-window.test.mjs guards their scrollWidth <= clientWidth).
-        data-scroll-x={phone() ? "" : undefined}
-        onScroll={tip.hide}
+    <nav
+      ref={(el: HTMLElement) => {
+        railEl = el;
+        kept(el);
+      }}
+      class="rail"
+      aria-label="Projects and tools"
+      // A phone's rail scrolls sideways on purpose (layout-lint's data-scroll-x); desktop/tablet rails stay unmarked
+      // (vertical only — shell-fits-window.test.mjs guards their scrollWidth <= clientWidth).
+      data-scroll-x={phone() ? "" : undefined}
+      // Each button's tip (kit/tooltip.ts): at once, and beside it, over the sidebar.
+      data-tips="now"
+      data-tip-side="end"
+    >
+      <button
+        type="button"
+        ref={pointerTarget("home", null)}
+        class={{ hmi: true, dpo: over() === "home" }}
+        aria-label={homeUnread() ? `Home, ${inAppUnread()} unread ${inAppUnread() === 1 ? "message" : "messages"}` : "Home"}
+        data-tip="Home"
+        aria-current={homeHere() ? "page" : undefined}
+        onClick={() => go({ project: null, screen: { kind: "none" } })}
+        {...target("home", null)}
       >
-        <button
-          type="button"
-          ref={pointerTarget("home", null)}
-          class={{ hmi: true, dpo: over() === "home" }}
-          aria-label={homeUnread() ? `Home, ${inAppUnread()} unread ${inAppUnread() === 1 ? "message" : "messages"}` : "Home"}
-          data-tip="Home"
-          aria-current={homeHere() ? "page" : undefined}
-          onClick={() => (tip.hide(), go({ project: null, screen: { kind: "none" } }))}
-          {...tip.on}
-          {...target("home", null)}
-        >
-          <Ic i="i-home" />
-          <Show when={homeUnread()}>
-            {(n) => (
-              <b class="rail-n num" aria-hidden="true">
-                {n()}
-              </b>
-            )}
-          </Show>
-        </button>
-        {/* Files belong to no project: every paired node's, from anywhere. */}
-        <button type="button" class="hmi fxr" aria-label="Files" data-tip="Files" aria-current={place().screen.kind === "files" ? "page" : undefined} onClick={() => (tip.hide(), go({ project: null, screen: { kind: "files" } }))} {...tip.on}>
-          <Ic i="i-folder" />
-        </button>
-        <For each={open()} keyed={(p) => str(p.id)}>
-          {(p) => {
-            const id = () => str(p().id);
-            const needs = () => inboxCountAt(inbox(), id()) > 0;
-            const drop = target(id(), id());
-            return (
-              <button
-                type="button"
-                ref={(el: HTMLButtonElement) => {
-                  pointerTarget(id(), id())(el);
-                  // iPadOS: a press dragged with no drag of the browser's own puts the project in order along the rail, and
-                  // carries it as a reference off it.
-                  pointerRefDrag(el, { ref: () => ({ kind: "project", id: id(), title: str(p().name) }), reorder: () => railOrder(id()) });
-                }}
-                class={{ dpo: over() === id() && !moving(), drg: moving() === id(), dpb: slot()?.id === id() && !slot()!.after, dpa: slot()?.id === id() && slot()!.after }}
-                draggable="true"
-                onDragStart={(e: DragEvent) => {
-                  if (!e.dataTransfer) return;
-                  e.dataTransfer.effectAllowed = "all";
-                  putRef(e, { kind: "project", id: id(), title: str(p().name) });
-                  e.dataTransfer.setData(PROJECT_DRAG, id());
-                  document.documentElement.dataset.dragging = "ref";
-                  setMoving(id());
-                }}
-                onDragEnd={() => {
-                  delete document.documentElement.dataset.dragging;
-                  clearOwnDrag();
-                  setMoving(null);
-                  setSlot(null);
-                }}
-                onDragOver={(e: DragEvent) => {
-                  // A project of the rail's own being dragged: `moving()`, which only this rail's drag sets, and the drag
-                  // under the event is that project's (`isDragOf`). WebKit may leave `PROJECT_DRAG` out of `types`: read
-                  // from them, the drag would fall through to the reference's drop below and start a discussion in the
-                  // neighbour.
-                  if (isDragOf(e, "project", moving())) {
-                    e.preventDefault();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                    if (moving() === id()) return setSlot(null);
-                    setSlot({ id: id(), after: sideOf((e.currentTarget as HTMLElement).getBoundingClientRect(), e.clientX, e.clientY) });
-                    return;
-                  }
-                  drop.onDragOver(e);
-                }}
-                onDragLeave={() => {
-                  setSlot((s) => (s?.id === id() ? null : s));
-                  drop.onDragLeave();
-                }}
-                onDrop={(e: DragEvent) => {
-                  if (isDragOf(e, "project", moving())) {
-                    e.preventDefault();
-                    const s = slot();
-                    moveTo(id(), s?.id === id() ? s.after : false);
-                    return;
-                  }
-                  drop.onDrop(e);
-                }}
-                aria-label={needs() ? `${str(p().name)}, needs your answer` : str(p().name)}
-                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                data-project={id()}
-                title={str(p().name)}
-                aria-current={place().project === id() ? "page" : undefined}
-                onClick={() => go({ project: id(), screen: { kind: "none" } })}
-                onKeyDown={(e: KeyboardEvent) => {
-                  if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-                  e.preventDefault();
-                  keyMove(id(), e.key === "ArrowUp" ? -1 : 1);
-                }}
-              >
-                <RailPlace project={id()}>
-                  <ProjectIcon name={str(p().name)} icon={p().icon} />
-                </RailPlace>
-              </button>
-            );
-          }}
-        </For>
-        <Show when={canCreate()}>
-          <button type="button" class="npr" aria-label="New project" title="New project" onClick={() => (tip.hide(), openNewProject())}>
-            <Ic i="i-plus" />
-          </button>
+        <Ic i="i-home" />
+        <Show when={homeUnread()}>
+          {(n) => (
+            <b class="rail-n num" aria-hidden="true">
+              {n()}
+            </b>
+          )}
         </Show>
-      </nav>
-      {/* Home's and Files' tip, in the top layer: the rail scrolls, and would clip one drawn beside the button. Said by
-          the button's own label, so hidden from a screen reader. */}
-      <div ref={tip.el} class="rail-tip" popover="manual" aria-hidden="true" />
-    </>
+      </button>
+      {/* Files belong to no project: every paired node's, from anywhere. */}
+      <button type="button" class="hmi fxr" aria-label="Files" data-tip="Files" aria-current={place().screen.kind === "files" ? "page" : undefined} onClick={() => go({ project: null, screen: { kind: "files" } })}>
+        <Ic i="i-folder" />
+      </button>
+      <For each={open()} keyed={(p) => str(p.id)}>
+        {(p) => {
+          const id = () => str(p().id);
+          const needs = () => inboxCountAt(inbox(), id()) > 0;
+          const drop = target(id(), id());
+          return (
+            <button
+              type="button"
+              ref={(el: HTMLButtonElement) => {
+                pointerTarget(id(), id())(el);
+                // iPadOS: a press dragged with no drag of the browser's own puts the project in order along the rail, and
+                // carries it as a reference off it.
+                pointerRefDrag(el, { ref: () => ({ kind: "project", id: id(), title: str(p().name) }), reorder: () => railOrder(id()) });
+              }}
+              class={{ dpo: over() === id() && !moving(), drg: moving() === id(), dpb: slot()?.id === id() && !slot()!.after, dpa: slot()?.id === id() && slot()!.after }}
+              draggable="true"
+              onDragStart={(e: DragEvent) => {
+                if (!e.dataTransfer) return;
+                e.dataTransfer.effectAllowed = "all";
+                putRef(e, { kind: "project", id: id(), title: str(p().name) });
+                e.dataTransfer.setData(PROJECT_DRAG, id());
+                document.documentElement.dataset.dragging = "ref";
+                setMoving(id());
+              }}
+              onDragEnd={() => {
+                delete document.documentElement.dataset.dragging;
+                clearOwnDrag();
+                setMoving(null);
+                setSlot(null);
+              }}
+              onDragOver={(e: DragEvent) => {
+                // A project of the rail's own being dragged: `moving()`, which only this rail's drag sets, and the drag
+                // under the event is that project's (`isDragOf`). WebKit may leave `PROJECT_DRAG` out of `types`: read
+                // from them, the drag would fall through to the reference's drop below and start a discussion in the
+                // neighbour.
+                if (isDragOf(e, "project", moving())) {
+                  e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                  if (moving() === id()) return setSlot(null);
+                  setSlot({ id: id(), after: sideOf((e.currentTarget as HTMLElement).getBoundingClientRect(), e.clientX, e.clientY) });
+                  return;
+                }
+                drop.onDragOver(e);
+              }}
+              onDragLeave={() => {
+                setSlot((s) => (s?.id === id() ? null : s));
+                drop.onDragLeave();
+              }}
+              onDrop={(e: DragEvent) => {
+                if (isDragOf(e, "project", moving())) {
+                  e.preventDefault();
+                  const s = slot();
+                  moveTo(id(), s?.id === id() ? s.after : false);
+                  return;
+                }
+                drop.onDrop(e);
+              }}
+              aria-label={needs() ? `${str(p().name)}, needs your answer` : str(p().name)}
+              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              data-project={id()}
+              title={str(p().name)}
+              data-tip={needs() ? `${str(p().name)} · Needs your answer` : str(p().name)}
+              // A name's own brackets are its own, never a shortcut.
+              data-tip-keys=""
+              aria-current={place().project === id() ? "page" : undefined}
+              onClick={() => go({ project: id(), screen: { kind: "none" } })}
+              onKeyDown={(e: KeyboardEvent) => {
+                if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                e.preventDefault();
+                keyMove(id(), e.key === "ArrowUp" ? -1 : 1);
+              }}
+            >
+              <RailPlace project={id()}>
+                <ProjectIcon name={str(p().name)} icon={p().icon} />
+              </RailPlace>
+            </button>
+          );
+        }}
+      </For>
+      <Show when={canCreate()}>
+        <button type="button" class="npr" aria-label="New project" title="New project" onClick={() => openNewProject()}>
+          <Ic i="i-plus" />
+        </button>
+      </Show>
+    </nav>
   );
-}
-
-/**
- * The rail's tip (Home, Files): shown beside the button under a pointer that hovers or keyboard focus, in the top
- * layer (`popover="manual"`), where neither the rail's scroll nor the frame's clip cuts it. Only while the button's
- * middle is on the rail's visible part, and never on a phone, nor while the rail is inert (a dialog over it). Gone on
- * leaving, blur, a press, the rail scrolling, the window resizing, Escape (WCAG 1.4.13; the key goes on to whoever
- * else wants it), and when `allowed` turns false.
- */
-function railTip(allowed: () => boolean) {
-  let railEl: HTMLElement | undefined;
-  let tipEl: HTMLDivElement | undefined;
-  let shownFor: HTMLElement | null = null;
-  const popover = (t: HTMLElement) => typeof t.showPopover === "function";
-  const hide = () => {
-    shownFor = null;
-    const t = tipEl;
-    if (!t || !("open" in t.dataset)) return;
-    delete t.dataset.open;
-    if (popover(t) && t.matches(":popover-open")) t.hidePopover();
-  };
-  const show = (btn: HTMLElement) => {
-    const t = tipEl;
-    const rail = railEl;
-    const words = btn.dataset.tip;
-    if (!t || !rail || !words || !allowed() || rail.closest("[inert]")) return hide();
-    const r = btn.getBoundingClientRect();
-    const box = rail.getBoundingClientRect();
-    const mid = r.top + r.height / 2;
-    if (r.width === 0 || mid < box.top || mid > box.bottom) return hide();
-    t.textContent = words;
-    t.style.left = `${Math.round(r.right + 8)}px`;
-    t.style.top = `${Math.round(mid)}px`;
-    shownFor = btn;
-    t.dataset.open = "";
-    if (popover(t) && !t.matches(":popover-open")) t.showPopover();
-  };
-  const away = (btn: HTMLElement) => {
-    if (shownFor === btn) hide();
-  };
-  // Escape is heard in the capture phase, before a handler that stops it (a menu, a dialog) can keep it from the tip;
-  // it is never stopped here.
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && shownFor) hide();
-  };
-  // Focus going anywhere else (a dialog a shortcut opened, the next field) takes a hovered tip down with it, rather
-  // than leaving it standing behind a scrim.
-  const onFocusIn = (e: FocusEvent) => {
-    if (shownFor && e.target !== shownFor) hide();
-  };
-  window.addEventListener("keydown", onKey, true);
-  document.addEventListener("focusin", onFocusIn, true);
-  window.addEventListener("resize", hide);
-  onCleanup(() => {
-    window.removeEventListener("keydown", onKey, true);
-    document.removeEventListener("focusin", onFocusIn, true);
-    window.removeEventListener("resize", hide);
-    hide();
-  });
-  createEffect(allowed, (ok) => {
-    if (!ok) hide();
-  });
-  return {
-    rail: (el: HTMLElement) => void (railEl = el),
-    el: (el: HTMLDivElement) => void (tipEl = el),
-    hide,
-    /** What Home and Files carry. */
-    on: {
-      onPointerEnter: (e: PointerEvent) => {
-        if (e.pointerType === "touch" || matchMedia("(any-hover: none)").matches) return;
-        show(e.currentTarget as HTMLElement);
-      },
-      onPointerLeave: (e: PointerEvent) => {
-        const btn = e.currentTarget as HTMLElement;
-        if (!btn.matches(":focus-visible")) away(btn);
-      },
-      onFocus: (e: FocusEvent) => {
-        const btn = e.currentTarget as HTMLElement;
-        if (btn.matches(":focus-visible")) show(btn);
-      },
-      onBlur: (e: FocusEvent) => away(e.currentTarget as HTMLElement),
-      onPointerDown: hide,
-    },
-  };
 }
 
 /** An outline mark before a row's words (a draft's files): its icon, and how many it stands for (drawn past one). */
@@ -544,6 +458,9 @@ interface RowLead {
   icon: string;
   count: number;
 }
+
+/** What a row's mark says on hover, where the row itself has to: the mark makes way for the row's actions. */
+const MARK_TIPS: Partial<Record<NonNullable<Mark>, string>> = { needs: "Needs your answer", stuck: "Stuck", failed: "Failed", queued: "Waiting for a slot", running: "Running" };
 
 /**
  * One row of the column: the name, then a count, then at most one mark. `starved` (the Roles row) names the roles
@@ -559,6 +476,11 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
       aria-current={props.current ? "true" : undefined}
       // Its mark is hidden under the pointer, so the row says what an updating one waits for.
       title={(props.mark === "updating" ? sandboxStatusLine("updating") : props.when || props.tip) || undefined}
+      // The same of any other mark hidden there: its words, then the time. Never in the title, which a screen reader would
+      // say after the row's own ", stuck".
+      data-tip={props.mark && MARK_TIPS[props.mark] ? [MARK_TIPS[props.mark], props.when || props.tip].filter(Boolean).join(" · ") : undefined}
+      // Beside the sidebar: over the row it would hide the one above. The Roles row's stand on its words and its count.
+      data-tip-side={props.starved ? undefined : "end"}
       onClick={(e) => props.onClick?.(e)}
       // A pointer passing over only means to open it once it rests (`warmIntent`); a press and focus warm at once.
       onPointerEnter={() => (props.onIntent ? props.onIntent() : props.onHover?.())}
@@ -2195,7 +2117,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           controls={listId}
           less={all() && canFold() ? () => setAll(false) : null}
           tools={
-            <button type="button" class="add" aria-label={props.project ? "New discussion" : "New thread"} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: props.project, screen: { kind: "new" } })}>
+            <button type="button" class="add" aria-label={props.project ? "New discussion" : "New thread"} data-tip={props.project ? "New discussion" : "New thread"} data-tip-keys={newKeys()} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: props.project, screen: { kind: "new" } })}>
               <Ic i="i-plus" class="ic s" />
             </button>
           }
@@ -2795,7 +2717,7 @@ function ProjectHead(props: { project: Row }): JSX.Element {
         {str(props.project.name)}
       </h2>
       <Menu onAction={act}>
-        <MenuTrigger class="ib" aria-label={`${str(props.project.name)} menu`}>
+        <MenuTrigger class="ib" data-tip="More" aria-label={`${str(props.project.name)} menu`}>
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
@@ -3087,7 +3009,7 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
           <div class="pj">
             <h2 class="pjn">Home</h2>
             <Menu onAction={homeAct}>
-              <MenuTrigger class="ib" aria-label="Home menu">
+              <MenuTrigger class="ib" data-tip="More" aria-label="Home menu">
                 <Ic i="i-more" />
               </MenuTrigger>
               <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
@@ -3203,12 +3125,12 @@ const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2
  * A machine's state from its health row. Restarting into its update, or not back yet just after the hub started, is no
  * fault; an older hub says neither, so a machine that is not up is offline.
  */
-function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
+export function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
   return x.up ? "up" : x.updating ? "updating" : x.reconnecting ? "reconnecting" : "offline";
 }
 
-/** A machine's state in the panel, in a word or two. */
-function placeWords(x: Row): string {
+/** A machine's state in a word or two, as Health and Settings' Places both say it. */
+export function placeWords(x: Row): string {
   const state = placeState(x);
   if (state !== "offline") return { up: "Up", updating: "Updating", reconnecting: "Reconnecting" }[state];
   return x.away_since ? `Offline since ${hhmm(Number(x.away_since))}` : "Offline";
@@ -3227,6 +3149,11 @@ export function fault(h: Row | null | undefined, line: LinkWord = "Connected"): 
   const recall = (h.recall ?? {}) as Row;
   if (str(recall.state) === "error") return recall.answering === false ? "Memory not answering" : `Memory ${lagWords(Number(recall.behind_s ?? 0))} behind`;
   return "";
+}
+
+/** How a fault's words end where they start with a name (" offline", " not working"), else "": where room is short, the name is cut and this is not. */
+export function faultEnd(said: string): string {
+  return / (?:offline|not working)$/.exec(said)?.[0] ?? "";
 }
 
 /** What a Fix opens with: the hub's own diagnostic when it gives one, else one made from the row. */

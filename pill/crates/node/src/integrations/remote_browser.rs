@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use pill_proto::AgentBrowserCall;
+use pill_proto::agent_browser::{AGENT_BROWSER, AgentBrowserCall, batch_commands, blocked_batch_command, blocked_in_batch};
 
 use super::*;
 use crate::integration_egress::{Egress, Net};
@@ -71,9 +71,6 @@ mod relay;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod seatbelt;
-
-/// The one integration, and its program, that is held so.
-const AGENT_BROWSER: &str = "agent-browser";
 
 /// How long a browser nobody drives is kept.
 const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -99,6 +96,15 @@ const WORK: &str = "work";
 /// person's: empty ones, beside its two folders and in neither, so nothing in
 /// there changes them and they are there for as long as its service is.
 const SETTINGS: &str = "agent-browser.json";
+/// What they hold.
+const NO_SETTINGS: &str = "{}\n";
+/// The variable it is told of them by. One that names a file is all it reads
+/// (`cli/src/flags.rs` `load_config`, v0.45.0): neither the person's
+/// `~/.agent-browser/config.json` nor an `agent-browser.json` where it starts.
+const SETTINGS_ENV: &str = "AGENT_BROWSER_CONFIG";
+/// The folder any other run's are in ([`own_settings`]), of its profile's or
+/// of the run's own.
+const SETTINGS_DIR: &str = "settings";
 
 /// What Chrome is started with, one a line, over Agent Browser's own: later
 /// ones win. Its own sandbox off (above); its shared memory in its own
@@ -144,12 +150,13 @@ pub(super) fn check(run: &IntegrationRunSpec, argv: &[String]) -> Result<(), Str
     }
 }
 
-/// [`check`], of what is piped to it: `batch` reads its commands there.
+/// [`check`], of what is piped to it: `batch` reads its commands there. Any
+/// other run of Agent Browser, this machine's own included, may do more than
+/// one from elsewhere, but its batch no more than it could itself
+/// ([`blocked_in_batch`]), as the hub held it before it was sent.
 pub(super) fn check_input(run: &IntegrationRunSpec, stdin: Option<&[u8]>) -> Result<(), String> {
-    match stdin.filter(|_| run.proxied && run.remote_browser).and_then(|stdin| refused_batch(run, &run.argv, Some(stdin))) {
-        Some(why) => Err(why),
-        None => Ok(()),
-    }
+    let why = if run.proxied && run.remote_browser { stdin.and_then(|stdin| refused_batch(run, &run.argv, Some(stdin))) } else { blocked_in_batch(run, stdin) };
+    why.map_or(Ok(()), Err)
 }
 
 /// The flags a call from elsewhere may not give, and what each would do.
@@ -222,47 +229,15 @@ fn refused(argv: &[String]) -> Option<String> {
 /// then runs. Said before anything starts, as [`refused`] is, and no more what
 /// holds it.
 fn refused_batch(run: &IntegrationRunSpec, argv: &[String], stdin: Option<&[u8]>) -> Option<String> {
-    if AgentBrowserCall::read(argv).command != Some("batch") {
-        return None;
-    }
-    let mut commands: Vec<Vec<String>> = AgentBrowserCall::said(argv).into_iter().map(command_words).collect();
-    if let Some(stdin) = stdin.filter(|stdin| !stdin.trim_ascii().is_empty()) {
-        match serde_json::from_slice::<Vec<Vec<String>>>(stdin) {
-            Ok(piped) => commands.extend(piped),
-            Err(_) => return Some("`batch` reads its commands as a list of lists of words: [[\"open\", \"https://example.com\"], [\"snapshot\"]]".into()),
-        }
-    }
+    let commands = match batch_commands(argv, stdin) {
+        Ok(commands) => commands?,
+        Err(why) => return Some(why),
+    };
     let opts = EscapeOptions::of_run(run);
     commands.iter().find_map(|words| {
-        if AgentBrowserCall::read(words).command == Some("batch") {
-            return Some("`batch` is not for a call from another machine or a sandbox: it is one of a batch's own commands".to_owned());
-        }
-        if let Some(prefix) = blocked_prefix(&run.blocked_subcommands, &[], &[], words) {
-            return Some(blocked_subcommand_reason(prefix, "this integration", starts_with_flag(words)));
-        }
-        refused(words).or_else(|| proxied_escaping_word_with(words, opts, &run.non_path_flags, &run.non_path_positionals).map(|word| escape_reason(word)))
+        let blocked = blocked_batch_command(run, words).or_else(|| refused(words));
+        blocked.or_else(|| proxied_escaping_word_with(words, opts, &run.non_path_flags, &run.non_path_positionals).map(|word| escape_reason(word)))
     })
-}
-
-/// A command line's words, as a shell parts them: by spaces, but for those
-/// quoted or after a backslash.
-fn command_words(line: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(open), _) if c == open => quote = None,
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                word.get_or_insert_default();
-            }
-            (None | Some('"'), '\\') => word.get_or_insert_default().extend(chars.next()),
-            (None, _) if c.is_whitespace() => words.extend(word.take()),
-            _ => word.get_or_insert_default().push(c),
-        }
-    }
-    words.extend(word);
-    words
 }
 
 /// What a call from elsewhere that drives no held browser has instead of its
@@ -284,6 +259,27 @@ pub(super) fn keep_apart(run: &IntegrationRunSpec, env: &mut BTreeMap<String, St
     }
     env.insert(GIT_CONFIG_GLOBAL.0.to_owned(), scratch.join("gitconfig").to_string_lossy().into_owned());
     Ok(true)
+}
+
+/// Points any run of Agent Browser that drives no held browser, this
+/// machine's own included, at empty settings of Pill's own in `folder` (its
+/// profile's, or its own where it is kept from that: [`keep_apart`]). On macOS
+/// `HOME` is the person's, whose `~/.agent-browser/config.json` could name
+/// their Chrome's profile, a browser to attach to or a program to run: all that
+/// a caller's own words are refused. Said last, over whatever else says it.
+/// Looked at before each run, as a run of this machine's own may write where it
+/// likes: a link is refused, and anything else in them is written over.
+pub(super) fn own_settings(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, folder: &Path) -> Result<(), String> {
+    if run.integration_id != AGENT_BROWSER {
+        return Ok(());
+    }
+    let file = private_dirs_under(folder, SETTINGS_DIR)?.join(SETTINGS);
+    check_profile_leaf_file(&file, "the browser's settings file")?;
+    if !std::fs::read(&file).is_ok_and(|kept| kept == NO_SETTINGS.as_bytes()) {
+        seed_one(folder, &format!("{SETTINGS_DIR}/{SETTINGS}"), NO_SETTINGS.as_bytes(), true).map_err(|err| format!("the browser's settings could not be written: {err}"))?;
+    }
+    env.insert(SETTINGS_ENV.to_owned(), file.to_string_lossy().into_owned());
+    Ok(())
 }
 
 // ------------------------------------------------------------- its browser
@@ -443,7 +439,7 @@ impl Room {
             for dir in [dirs.tmp.join(HOME), dirs.tmp.join(WORK)] {
                 private_dir(&dir)?;
             }
-            std::fs::write(root.join(SETTINGS), "{}\n").map_err(|err| format!("the browser's settings could not be written: {err}"))?;
+            std::fs::write(root.join(SETTINGS), NO_SETTINGS).map_err(|err| format!("the browser's settings could not be written: {err}"))?;
             #[cfg(target_os = "linux")]
             let (net, listener, namespaces) = {
                 // Free in a network made for it alone.

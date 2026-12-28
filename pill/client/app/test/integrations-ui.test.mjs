@@ -1391,11 +1391,13 @@ const layoutOf = ({ page = ".us-page", col = ".us-page .us-col", facts = "Integr
     summaryInFacts: lis.some((li) => nameOf(li) === 'Summary') || !!sec?.querySelector('.us-lead'),
     summaryW: R(lead)?.width ?? 0,
     // Each fact (State and its quick-fix row apart): its name on the column's start edge, what it ends with on the end
-    // edge, and a value on its name's line, or level with the two where a line stands under the name
-    // (but a row that holds its value to the name's line, us-row-lvl).
+    // edge, or its value 16 in from it where a fact of the list has a chevron (settings2.css, "where a row ends"), and a
+    // value on its name's line, or level with the two where a line stands under the name (but a row that holds its value
+    // to the name's line, us-row-lvl).
     facts: lis.filter((li) => li !== stateLi && !li.classList.contains('us-row-x')).map((li) => {
+      const marked = [...li.closest('.us-rows').querySelectorAll(':scope > li > .us-row > .us-row-go, :scope > li > .us-row > .us-row-e > .ic')].some((c) => R(c).width > 0 && (phone || !c.closest('.us-long')));
       const n = li.querySelector('.us-row-n'), v = li.querySelector('.us-row-v'), e = li.querySelector('.us-row-e');
-      return { k: nameOf(li), start: R(n).left - C.left, end: v ? C.right - R(e).right : null, level: v ? Math.abs(mid(R(v)) - (li.querySelector('.us-row-s') && !li.classList.contains('us-row-lvl') ? mid(R(li.querySelector('.us-row-t'))) : words(n))) : null, top: R(li).top };
+      return { k: nameOf(li), start: R(n).left - C.left, end: v ? C.right - R(marked ? v : e).right : null, set: marked ? 16 : 0, level: v ? Math.abs(mid(R(v)) - (li.querySelector('.us-row-s') && !li.classList.contains('us-row-lvl') ? mid(R(li.querySelector('.us-row-t'))) : words(n))) : null, top: R(li).top };
     }),
     test: btn && { inRow: btn.closest('li') === stateLi && !!btn.closest('.us-row-e'), h: R(btn).height, right: C.right - R(btn).right, left: R(btn).left - C.left, mid: mid(R(btn)) - mid(R(stateLi.querySelector('.us-row-s') ? stateLi.querySelector('.us-row-t') : stateName)), sameLine: R(btn).top < R(stateName).bottom },
     note: { text: note?.textContent ?? '', left: note ? R(note).left - C.left : null, inRow: !!stateLi?.querySelector('.why') },
@@ -1431,12 +1433,12 @@ const savesFlush = (m, at) => {
   assert.ok(m.saves.remove && Math.abs(m.saves.remove.left - m.col.left) <= 1, `${at}: Remove off the column's start edge ${J(m.saves)} ${J(m.col)}`);
   if (m.phone) assert.ok(Math.abs(m.saves.remove.right - m.col.right) <= 1, `${at}: Remove not the column's width on a phone ${J(m.saves)} ${J(m.col)}`);
 };
-/** Each fact row on the ledger's edges: its name on the column's start edge, what it ends with on the end edge, a value on its name's line. */
+/** Each fact row on the ledger's edges: its name on the column's start edge, what it ends with on the end edge (its value on the list's one line of values where a fact has a chevron), a value on its name's line. */
 const factsOnEdges = (m, at) => {
   // A phone's facts stand on their list's panel: 16px in at each side.
   const edge = m.phone ? 16 : 0;
   assert.deepEqual(m.facts.filter((f) => Math.abs(f.start - edge) > 1), [], `${at}: a fact's name off the start edge`);
-  assert.deepEqual(m.facts.filter((f) => f.end !== null && Math.abs(f.end - edge) > 1), [], `${at}: a fact's value off the end edge`);
+  assert.deepEqual(m.facts.filter((f) => f.end !== null && Math.abs(f.end - edge - f.set) > 1), [], `${at}: a fact's value off the end edge, or off its list's line of values`);
   assert.deepEqual(m.facts.filter((f) => f.level !== null && f.level > 3), [], `${at}: a fact's value off its name's line`);
 };
 const FRAMES = [[1440, 900, false], [834, 1194, true], [834, 1194, false], [640, 900, true], [390, 844, true]];

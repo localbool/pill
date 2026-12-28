@@ -246,6 +246,40 @@ test("a Link spend is told apart from a plain one, and read with https alone", (
   assert.equal(S.amountWords(2500, "USD").replace(/\s/g, ""), new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(25).replace(/\s/g, ""));
 });
 
+test("a yes the hub holds is told apart, by the hub's own word for it", () => {
+  const rs = readFileSync(new URL("../../../crates/hub/src/integrations/stripe_link.rs", import.meta.url), "utf8");
+  const kinds = ["CURRENCY_UNREADABLE", "AMOUNT_UNREADABLE", "NOT_CANCELLED", "TERMS_CHANGED"].map((name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(rs)[1]);
+  assert.deepEqual([...S.HELD_KINDS], kinds);
+  const spec = (status, k) => ({ ...SPEND, approval_status: status, next_action: { kind: k, display_message: "x" } });
+  const held = (status, k) => S.heldYes(S.readLinkSpend(spec(status, k)));
+  for (const kind of kinds) assert.ok(held("requires_action", kind) && !held("denied", kind), kind);
+  assert.ok(!held("requires_action", "ssn_verification"));
+  assert.ok(!S.heldYes(S.readLinkSpend(SPEND)));
+  assert.deepEqual(kinds.map(S.actionWord), ["Currency unreadable", "Amount unreadable", "Not cancelled", "Amount or currency changed"]);
+  assert.equal(S.HELD_WORD, "Not confirmed");
+  // Its heading and its row in the Inbox send the member to look, never to approve again; a no leaves them so.
+  const part = { id: "p1", required: true, spec: spec("requires_action", kinds[0]) };
+  assert.deepEqual([S.spendHeading({ spec: SPEND }), S.spendHeading(part), S.spendHeading({ ...part, answer: { value: { kind: "no" } } })], ["Approve this spend in Link", "Check this spend in Link", "Check this spend in Link"]);
+  assert.equal(S.spendHeading({ spec: spec("requires_action", "ssn_verification") }), "Approve this spend in Link");
+  assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW });
+  assert.equal(R.LINK_HELD_ROW, "Check in Link");
+  const view = code("asks/SpendApprovalPart.tsx");
+  assert.ok(view.includes('held() ? "Open in Link" : "Approve in Link"') && view.includes("word: HELD_WORD"), "never asks to approve again what Link approved");
+  assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !held\(\) &&/, "no clock runs hidden on it");
+  assert.match(view, /held = \(\) => !answer\(\) && heldYes\(\{ status: status\(\), next: x\(\)\.next \}\)/, "by what a check just said, before the row itself moves on");
+  assert.match(view, /answer\(\) \? heldYes\(x\(\)\) : !settled\(status\(\)\)/, "why it is held stays after a no");
+});
+
+test("a check says what it found, and never an ending the ask did not take", () => {
+  assert.equal(S.checkedWord("approved", true), "Approved");
+  assert.equal(S.checkedWord("pending_approval", false), "Waiting for approval");
+  // A held yes and a step-up come back alike: the card says which.
+  assert.equal(S.checkedWord("requires_action", false), "Checked");
+  assert.equal(S.checkedWord("approved", false), "Checked", "approved for another amount: the ask waits on");
+  assert.equal(S.checkedWord("", true), "Checked");
+  assert.match(code("asks/SpendApprovalPart.tsx"), /toast\(answer\(\) \? "Checked" : checkedWord\(st, a\.output\.settled !== false\)\)/, "after a no, never an ending as though it were the answer");
+});
+
 test("status chips, the clock and the step-up", () => {
   assert.deepEqual(S.statusWord("pending_approval"), { word: "Waiting for approval", fault: false });
   assert.deepEqual(S.statusWord("requires_action"), { word: "Verification needed", fault: false });
@@ -274,6 +308,11 @@ test("status chips, the clock and the step-up", () => {
   }
   assert.equal(S.answeredStatus({ answer: { value: { kind: "yes" } } }, S.readLinkSpend({ ...SPEND, approval_status: "pending_approval" })), "approved");
   assert.equal(S.answeredStatus({ answer: { value: { kind: "no" } } }, S.readLinkSpend({ ...SPEND, approval_status: "expired" })), "expired");
+  // What Link said last never speaks over the answer: a no is never "Approved", nor a yes "Expired".
+  const said = (kind, status) => S.answeredStatus({ answer: { value: { kind } } }, S.readLinkSpend({ ...SPEND, approval_status: status }));
+  for (const yes of ["approved", "completed", "settled"]) assert.deepEqual([said("no", yes), said("yes", yes)], ["denied", yes], yes);
+  for (const no of ["denied", "expired", "cancelled", "canceled", "failed"]) assert.deepEqual([said("no", no), said("yes", no)], [no, "approved"], no);
+  assert.deepEqual([said("no", "requires_action"), said("yes", "requires_action")], ["denied", "approved"]);
 });
 
 test("no yes in Pill approves a Link spend: the A key, a row's tick and the page's bar leave it to Link", () => {
@@ -286,7 +325,7 @@ test("no yes in Pill approves a Link spend: the A key, a row's tick and the page
   const view = code("asks/AskView.tsx");
   assert.match(view, /openParts\(\)\.filter\(\(p\) => !isOwnPart\(p\) && !drawsCardApproval\(p\)\)\.map\(/);
   assert.match(code("asks/ownParts.ts"), /OWN\.has\(kind\)\) \|\| isLinkSpendPart\(part\)/);
-  assert.match(view, /<SpendApprovalPart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
+  assert.match(view, /<SpendApprovalPart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} checks=\{member\(\)\} beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
   assert.match(code("asks/AskCard.tsx"), /<SpendApprovalPart ask=\{props\.askRow \?\? \{ id: props\.ask \}\} part=\{props\.part\} inline heading=\{false\} live=\{props\.live\}/);
   const part = code("asks/SpendApprovalPart.tsx");
   for (const w of ["Approve in Link", "Check status", "Deny", "Complete verification in Link", '"Merchant"', '"Account"', '"Card"', '"Frequency"']) assert.ok(part.includes(w), w);

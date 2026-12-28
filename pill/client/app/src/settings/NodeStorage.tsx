@@ -19,7 +19,7 @@ import { LChoice, LSwitch, LWords, PressPill, Why, uid, useAct } from "./Form";
 import type { Wrote } from "./Form";
 import { since, useSecond } from "./Overlay";
 import { NO_LINE, lineUp } from "./vaultParts";
-import { ASKS, LIMITS, WORK_ASK, WORK_TITLE, answered, automaticOn, counted, customOf, defaultOf, effectiveHarnesses, heldFacts, limitArgs, limitOptions, limitValue, machineWords, markOf, partsOf, reportOf, retentionOf, rulesSaid, sharedCap, sizeSaid, sweepSaid, workSaid } from "./nodeStorageModel";
+import { ASKS, LIMITS, WORK_ASK, WORK_TITLE, answered, automaticOn, counted, customOf, defaultOf, effectiveHarnesses, heldFacts, limitArgs, limitOptions, limitValue, machineAwayWord, machineWords, markOf, partsOf, reportOf, retentionOf, rulesSaid, sharedCap, sizeSaid, sweepSaid, workSaid } from "./nodeStorageModel";
 import type { Asked, HarnessUse, LimitGroup, Mark, Part, Retention, Said, StorageReport, WorkSaid } from "./nodeStorageModel";
 import "./node-storage.css";
 
@@ -213,8 +213,8 @@ function WorkSheet(props: { open: boolean; said: WorkSaid; onClose: () => void }
   );
 }
 
-/** `hub`: the hub runs on this machine. */
-export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean; hub?: boolean }): JSX.Element {
+/** `away`: why the machine is not online, as its State says it. `hub`: the hub runs on this machine. */
+export function NodeStorage(props: { node: Row; online: boolean; away: string; hubUp: boolean; hub?: boolean }): JSX.Element {
   const now = useSecond();
   const id = () => str(props.node.id);
   const report = createMemo(() => reportOf(props.node.storage));
@@ -293,7 +293,7 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
   const reset = useAct("Not changed");
   const [open, setOpen] = createSignal(false);
   const [asking, setAsking] = createSignal(false);
-  const said = createMemo(() => workSaid(set(), report(), { online: props.online, hubUp: props.hubUp, hub: !!props.hub }));
+  const said = createMemo(() => workSaid(set(), report(), { online: props.online, away: props.away, hubUp: props.hubUp, hub: !!props.hub }));
   const rules = uid("nsto-r");
   const custom = createMemo(() => customOf(set()));
   let fold: HTMLButtonElement | undefined;
@@ -332,7 +332,7 @@ export function NodeStorage(props: { node: Row; online: boolean; hubUp: boolean;
           <span class="nsto-note">
             <Show when={report()?.measuredAt}>{(at) => <span class="num">{iso(`Updated ${since(at(), now())}`)}</span>}</Show>
             <Show when={!props.online}>
-              <span class="u-chip">Offline</span>
+              <span class="u-chip">{machineAwayWord(props.away)}</span>
             </Show>
             <Show when={!automatic()}>
               <span class="u-chip">Automatic off</span>

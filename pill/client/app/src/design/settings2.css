@@ -354,20 +354,46 @@ html[data-u-at="phone"] .us-row-v > .us-row-o {
 .us-row-lvl > .us-row {
   align-items: first baseline;
 }
-/* On the phone the chevron's ink ends on the column's end edge (its glyph starts and ends 0.2 in): its box stays in the
-   row and only what it draws is moved, so no row, list or section is ever wider than its column (a phone scrolled
-   sideways by it). On the desktop and the tablet it stands where a choice's pill keeps its own (below, #20397). */
-.us-row-e > .ic {
+/* ── where a row ends: two lines down a group, the same on every frame ───────────────────────────────────────────
+   The edge: what a row ends with ends on the column's own end edge, a chevron's ink as a pill, a switch, a count and a
+   button do. The words: a value beside a chevron ends `--u-row-mark` (unified.css) in from that edge, and so does a
+   plain value in a group that has a chevron, so a group's values end on one line and never step in and out row by row.
+   (Chevrons once stood where a choice's pill keeps its own, 11 short of the edge: values ended on two lines and what
+   followed them on two more.) Models, Voice, Devices and a project's page end theirs the same way (settings-ends.css).
+   A mark is 14. Its ink ends short of its box, by its shape: only what it draws is moved, so no row, list or section is
+   ever wider than its column (a phone scrolled sideways by it). `data-turns` (turns.ts) tells the shapes apart: a
+   chevron, an arrow out, and the rest (a choice's or a fold's arrow down). */
+.us-row > .us-row-e > .ic {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  margin-inline-start: calc(var(--u-row-mark) - 22px);
   overflow: visible;
+  stroke-width: var(--ic-w-s, 2.25);
 }
-.us-row-e > .ic > use {
-  translate: 4px;
+.us-row > .us-row-e > .ic > use {
+  translate: 3.1px;
 }
-.us-row-e > .ic:is([dir=rtl],[dir=rtl] *) > use {
-  translate: -4px;
+.us-row > .us-row-e > .ic[data-turns] > use {
+  translate: 4.6px;
+}
+.us-row > .us-row-e > .ic[data-turns="all"] > use {
+  translate: 1.7px;
+}
+.us-row > .us-row-e > .ic:is([dir=rtl],[dir=rtl] *) > use {
+  translate: -3.1px;
+}
+.us-row > .us-row-e > .ic[data-turns]:is([dir=rtl],[dir=rtl] *) > use {
+  translate: -4.6px;
+}
+.us-row > .us-row-e > .ic[data-turns="all"]:is([dir=rtl],[dir=rtl] *) > use {
+  translate: -1.7px;
+}
+/* The plain values of a group that has a chevron or a More. Off the phone a choice's arrow is in its own pill, so it is none; and
+   a value with a More or a button beside its row (`.us-more-r`) ends before that. */
+.us-rows:not(.us-checks):has(> li > .us-row > .us-row-go, > li > .us-row:not(.us-long) > .us-row-e > .ic:not(.us-pick-c), > li > .us-more, > li > .us-row > .us-row-e > .us-more) > li:not(.us-more-r) > .us-row:not(.us-press) > .us-row-e:has(> .us-row-v:last-child),
+html[data-u-at="phone"] .us-rows:not(.us-checks):has(> li > .us-row > .us-row-e > .ic) > li:not(.us-more-r) > .us-row:not(.us-press) > .us-row-e:has(> .us-row-v:last-child) {
+  margin-inline-end: var(--u-row-mark);
 }
 .us-row-e > :is(.u-btn, .btn):not(.pri, .danger) {
   color: var(--u-text);
@@ -384,65 +410,31 @@ html[data-u-at="phone"] .us-row-v > .us-row-o {
 .us-row.us-press {
   cursor: pointer;
 }
-.us-row-go {
+/* It ends in a button of its own, a tap wide and drawn into the row's end: its chevron's ink on the edge and the value
+   before it on the words' line, as a plain row's. What it lies over is the row's own words, whose press is the same, so
+   it has no fill of its own under a pointer: the whole row answers (settings-lineless.css). */
+.us-row > .us-row-go {
   flex: none;
+  margin-inline-start: calc(var(--u-row-mark) - 16px - var(--u-tap));
   color: var(--u-text-2);
 }
-/* Its chevron's ink on the column's end edge, as a row's own: drawn 8 nearer the edge, its box (the press) in the row. */
-.us-row-go > .ic {
+.us-row.us-press > .us-row-go:is(:hover, :active):not(:disabled) {
+  background: none;
+}
+/* Three classes: a page's own small icon is 16 (screens.css), as heavy as two. */
+.us-row > .us-row-go > .ic {
+  width: 14px;
+  height: 14px;
   overflow: visible;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .us-row-go > .ic > use {
-  translate: 8px;
+  translate: calc(var(--u-tap) / 2 - 2.4px);
 }
 .us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
-  translate: -8px;
+  translate: calc(2.4px - var(--u-tap) / 2);
 }
 /* Right to left the chevron itself points the words' way by rtl-chevrons.css alone, which turns this row's `<use>`. */
-/* A row's end mark lines up with a choice's pill on the frames that draw one (the phone draws none: there each mark
-   keeps the column's edge, as above). The pill is 12 | words | 32, its 14 mark centred 18 in from its end: a row that
-   opens a sheet or a page ends the same way, its value where the pill's words end and its 14 mark where the pill's is,
-   so values and marks read down one column whatever ends a row. Lists of ticks keep their checks on the edge. */
-html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {
-  width: 14px;
-  height: 14px;
-  margin-inline: -1px 11px;
-  stroke-width: var(--ic-w-s, 2.25);
-}
-html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic > use {
-  translate: none;
-}
-/* A row with a help mark ends in its own button (`.us-row-go`, a tap wide): drawn into the row's end so its value and
-   its mark land where a plain row's do (above on the desktop and the tablet; on the phone, the edge's 24 and 4). The
-   button keeps its whole tap; what it lies over is the row's own words, whose press is the same. */
-html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go {
-  margin-inline-start: calc(16px - var(--u-tap));
-}
-html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic {
-  width: 14px;
-  height: 14px;
-  stroke-width: var(--ic-w-s, 2.25);
-}
-html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic > use {
-  translate: calc(var(--u-tap) / 2 - 18px);
-}
-html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
-  translate: calc(18px - var(--u-tap) / 2);
-}
-html[data-u-at="phone"] .us-row.us-press > .us-row-go {
-  margin-inline-start: calc(8px - var(--u-tap));
-}
-html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic {
-  width: 16px;
-  height: 16px;
-  stroke-width: var(--ic-w, 2);
-}
-html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic > use {
-  translate: calc(var(--u-tap) / 2 - 4px);
-}
-html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
-  translate: calc(4px - var(--u-tap) / 2);
-}
 
 @media (hover: hover) {
   button.us-row:hover:not(:disabled) .us-row-e,
@@ -486,6 +478,14 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
   height: 16px;
   stroke-width: var(--ic-w, 2);
 }
+.us-row-nb > .inf.us-help[data-open] {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .us-row-nb > .inf.us-help:hover {
+    color: var(--u-text);
+  }
+}
 .us-row-nb > .inf.us-help:focus-visible {
   outline: 2px solid var(--u-text);
   outline-offset: 0;
@@ -494,8 +494,8 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
   max-width: min(320px, calc(100vw - 16px));
   padding: 10px 12px;
   border-radius: var(--u-r-panel);
-  /* The menus' float tone: in Light the frame's --control (#DEDED9), never the page's own paper. */
-  background: var(--control, var(--u-panel));
+  /* A step off the menus' float tone (`--control`), as Settings' search-pick is: its edge holds over a button or a field. */
+  background: color-mix(in srgb, var(--u-text) 5%, var(--control, var(--u-panel)));
   color: var(--u-text);
   font: var(--u-t-ui);
   user-select: text;
@@ -704,8 +704,8 @@ html[data-u-at="phone"] .us-step > .us-step-n {
 .us-checks [aria-checked="false"] > .us-row-e > .ic {
   visibility: hidden;
 }
-/* The check's ink ends on the search field's edge. The sheet is drawn inside the page's own row, whose list's 11 at a
-   mark's end (above) reached in here; the check's glyph ends 4.5 of 24 in, not the chevron's 6. */
+/* The check's ink ends on the search field's edge. The sheet is drawn inside the page's own row, whose list's own
+   mark's end (above) reached in here; the check's glyph ends 4.5 of 24 in, not the chevron's 8. */
 html[data-u-at] .us-rows.us-checks .us-row > .us-row-e > .ic {
   width: 16px;
   height: 16px;
@@ -1081,6 +1081,11 @@ html[data-u-at="phone"] {
 .us-table :is(th, td).end > .ic {
   display: block;
   margin-inline-start: auto;
+  overflow: visible;
+}
+/* Its ink on the table's end edge, as a row's is. Right to left the whole mark is turned (rtl-chevrons.css), this with it. */
+.us-table :is(th, td).end > .ic > use {
+  translate: 4.6px;
 }
 .us-table.plain :is(th, td):last-child {
   padding-inline-end: 0;
@@ -1406,6 +1411,14 @@ html[data-u-at="phone"] :is(.us-page,.plc,.pjp,.rlp) .fld > input:not(textarea){
 /* Its dots' ink nearer the column's end edge, as a row's chevron's is: only what it draws moves, its box stays in the row. */
 .us-more.u-ib>.u-ic{translate:4px}
 .us-more.u-ib:is([dir=rtl],[dir=rtl] *)>.u-ic{translate:-4px}
+/* At a row's end its dots' ink ends on the column's end edge. Its circle hangs past it (`--u-more-out`, unified.css) and the
+   dots go the rest of the way in it. A list that has one ends every value 28 in, whatever each of its rows ends with
+   (Devices: this one's arrow, the others' More). A way to the hub (`.dcx-r`) ends its own way (connections.css). */
+:is(.us-rows,.u-list):has(>li.us-more-r:not(.dcx-r)>.us-more,>li>.us-row>.us-row-e>.us-more){--u-row-mark:28px}
+html[data-u-at] :is(.us-rows,.u-list)>li.us-more-r:not(.dcx-r)>.us-more.u-ib{margin-inline:calc(24px + var(--u-more-out) - var(--u-tap)) calc(0px - var(--u-more-out))}
+html[data-u-at] .us-row>.us-row-e>.us-more.u-ib{margin-inline:calc(20px + var(--u-more-out) - var(--u-tap)) calc(0px - var(--u-more-out))}
+html[data-u-at] :is(:is(.us-rows,.u-list)>li.us-more-r:not(.dcx-r),.us-row>.us-row-e)>.us-more>.u-ic{translate:calc(var(--u-tap)/2 - var(--u-ic)*.3125 - var(--u-more-out))}
+html[data-u-at] :is(:is(.us-rows,.u-list)>li.us-more-r:not(.dcx-r),.us-row>.us-row-e)>.us-more:is([dir=rtl],[dir=rtl] *)>.u-ic{translate:calc(var(--u-more-out) + var(--u-ic)*.3125 - var(--u-tap)/2)}
 .u-list>li.us-more-r{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4px}
 .u-list>li.us-more-r>.u-row{min-width:0}
 

@@ -37,7 +37,7 @@ pub mod provider;
 mod reads;
 
 use bind::{Fact, Stated};
-pub(super) use bind::minor_digits;
+pub(super) use pill_proto::currency::minor_digits;
 use provider::{Kind, Person, Read};
 
 /// How a server writes an amount.
@@ -134,6 +134,10 @@ const THINGS_TOO: [&str; 18] = ["charge", "refund", "transfer", "end", "open", "
 
 /// Whether a word is a form of a verb (`lock`, `locks`, `locked`, `locking`).
 pub(super) fn form_of(word: &str, verb: &str) -> bool {
+    // No verb at all, as of a tool named `___`.
+    if verb.is_empty() {
+        return false;
+    }
     let stem = verb.strip_suffix('e').unwrap_or(verb);
     let last = &verb[verb.len() - 1..];
     let endings = [verb.to_owned(), format!("{verb}s"), format!("{verb}es"), format!("{stem}ed"), format!("{stem}ing"), format!("{verb}{last}ed"), format!("{verb}{last}ing")];

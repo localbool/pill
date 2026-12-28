@@ -2972,7 +2972,7 @@ pub(crate) fn contact_add(ctx: &mut Ctx, a: &ContactAdd) -> R<Output> {
         cards_public_links: None,
     };
     ctx.put(&mut row)?;
-    super::assistant::address_book_added(ctx, &row, None, &row.addresses, "contact.add")?;
+    super::assistant::address_book_changed(ctx, &row, None, &row.addresses, "contact.add")?;
     ctx.emit(
         EventKind::ContactAdded,
         ctx::row_ref(&row),
@@ -3015,7 +3015,7 @@ pub(crate) fn contact_update(ctx: &mut Ctx, a: &ContactUpdate) -> R<Output> {
     if row.name != before.name {
         super::assistant::retag_threads(ctx, &row)?;
     }
-    super::assistant::address_book_added(ctx, &row, Some(&before), &added, "contact.update")?;
+    super::assistant::address_book_changed(ctx, &row, Some(&before), &added, "contact.update")?;
     ctx.emit(EventKind::ContactUpdated, ctx::row_ref(&row), json!({}));
     Ok(Output::Done)
 }

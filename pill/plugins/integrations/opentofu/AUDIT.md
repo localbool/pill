@@ -86,7 +86,7 @@ The verdicts above were written when an integration was reached from other machi
 - **What reads state prints secrets.** `output -json`, `show`, `state show` and `state pull` print them in plain text. `fmt` rewrites files, and `-json-into=` writes one from any command that takes it.
 - **What is left is too little to call a level.** `version`, `metadata functions` and `state list -state=<file>`, for a state kept in a local file.
 
-A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page. A project granted Read-only needs its access set to Standard.
+A profile kept at Read-only from before is refused every call until its owner raises it: choose **Standard** (or **Admin**) under **Can do** on the profile's page. A project granted Read-only needs its access set to Standard.
 
 ## Windows (added 2026-12-27)
 

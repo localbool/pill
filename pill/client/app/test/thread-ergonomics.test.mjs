@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -363,6 +364,24 @@ describe("the Turn Scrubber", () => {
     assert.equal(S.scrubFrom(all, prompts, all[4].id), 2);
     assert.equal(S.scrubFrom(all, S.filterLandmarks(all, "ask"), all[0].id), 0, "none before it: the first");
     assert.equal(S.scrubFrom(all, all, null), 4, "nowhere yet: the end, where a thread opens");
+  });
+
+  // itm_01MAVMZ3: what stands in the middle of a kind the reader's own landmark is not of.
+  test("the row nearest the reader in a kind that leaves theirs out: by the thread's order, of two as near the one before", () => {
+    const long = S.buildLandmarks({ turns: [me("m1", "a"), me("m2", "b"), ag("a1", [ID("ask", 1)]), me("m3", "c"), ag("a2", [ID("ask", 2)], [del(ID("del", 1), "N.md")]), me("m4", "d"), ag("a3", [], [del(ID("del", 2), "O.md")])], ask: askOf });
+    const [m1, , ask1, , ask2, del1, , del2] = long.map((l) => l.id);
+    const near = (kind, active) => { const list = S.filterLandmarks(long, kind); return list[S.nearestRow(long, list, active)]?.id; };
+    assert.equal(near("prompt", ask1), "p:m2", "a prompt either side: the one before");
+    assert.equal(near("prompt", ask2), "p:m3", "the one before, right by it");
+    assert.equal(near("prompt", del1), "p:m4", "the one after, nearer than the one before");
+    assert.equal(near("prompt", del2), "p:m4", "at the thread's end: the last");
+    assert.equal(near("ask", m1), ask1, "at its start: the first");
+    assert.equal(near("deliverable", ask1), del1, "none before it");
+    for (const l of long) assert.equal(near("all", l.id), l.id, "their own where the kind keeps it");
+    // Not known yet, or gone from the thread: the list's top.
+    for (const nowhere of [null, "a:gone"]) assert.equal(near("prompt", nowhere), "p:m1");
+    assert.equal(S.nearestRow(long, [], ask1), -1);
+    assert.equal(S.nearestRow([], [], null), -1);
   });
 
   test("by the pane's end edge: 16px in, the gutter's middle where it is narrow, 8px clear of the column at least", () => {
@@ -1114,12 +1133,77 @@ describe("the wiring, read from its source", () => {
     assert.match(box, /overflow-y:auto/);
     assert.doesNotMatch(box, /position:|(?:^|;)padding/);
     const keep = src.slice(src.indexOf("const keepFirst = "), src.indexOf("const reveal = "));
-    assert.match(keep, /const turned = !!first && first\.filter !== filter;/);
-    // Held still before anything is moved; then, on a change of filter, the reader's row brought in as on opening.
-    assert.match(keep, /if \(by \|\| turned\) \{\s*holdStill\(box\);\s*if \(by\) box\.scrollTop \+= by;\s*if \(turned\) reveal\(hereRow\(\), true\);\s*\}/);
+    // Held still before anything is moved; then, on a change of filter, a row brought in as on opening.
+    assert.match(keep, /if \(by \|\| turned\) \{\s*holdStill\(box\);\s*if \(by\) box\.scrollTop \+= by;\s*if \(turned\) reveal\(.+, true\);\s*\}/);
     assert.match(src, /if \(fresh\) reveal\(hereRow\(\), true\);/);
     // Closed (no rows), it is let go of at once.
-    assert.match(keep, /if \(!box \|\| !drawn\?\.\[0\]\) \{\s*endStill\(box\);\s*return void \(first = null\);/);
+    assert.match(keep, /if \(!box \|\| !filter \|\| !drawn\?\.\[0\]\) \{\s*endStill\(box\);\s*return void \(first = null\);/);
+  });
+
+  // itm_01MAVMZ3: `keepFirst` itself, on rows that are only their places.
+  test("another kind chosen brings in the reader's row, or the nearest where it has none of theirs; after a kind emptied too, never as the Outline opens", () => {
+    const src = code(scrub);
+    const body = src.slice(src.indexOf("const keepFirst = "), src.indexOf("createEffect(", src.indexOf("const keepFirst = ")));
+    const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const turns = [me("m1", "a"), ag("a1", [ID("ask", 1)]), me("m2", "b"), ag("a2", [], [del(ID("del", 1), "N.md")]), me("m3", "c")];
+    const full = S.buildLandmarks({ turns, ask: askOf });
+    const none = S.buildLandmarks({ turns: turns.map((t) => (t.kind === "ag" ? { ...t, asks: [] } : t)), ask: askOf });
+    const ask = `a:${ID("ask", 1)}`;
+    const scrubber = (active) => {
+      const at = { all: full, open: true, filter: "all", active };
+      let rows = [], moved = [], held = 0;
+      const env = {
+        listEl: { scrollTop: 0, querySelectorAll: () => rows },
+        props: { open: () => at.open, filter: () => at.filter, landmarks: () => at.all, active: () => at.active },
+        nearestRow: S.nearestRow,
+        hereRow: () => rows.find((r) => r.id === at.active) ?? null,
+        holdStill: () => void held++,
+        endStill: () => {},
+        reveal: (row, middle) => void moved.push([row.id, middle]),
+        edges: () => {},
+      };
+      const keepFirst = new Function(...Object.keys(env), `let first = null, lastFilter = null, earlierFocus = false, earlierBtn; ${js}; return keepFirst;`)(...Object.values(env));
+      /** What the list is brought to as the Outline comes to stand so, and how often its mark was held. */
+      return (to) => {
+        Object.assign(at, to);
+        const list = at.open ? S.filterLandmarks(at.all, at.filter) : [];
+        rows = list.map((l, i) => ({ id: l.id, offsetTop: 8 + 32 * i, focus: () => {} }));
+        moved = [];
+        held = 0;
+        keepFirst(list);
+        return { moved, held };
+      };
+    };
+    const still = { moved: [], held: 0 }, brought = (id) => ({ moved: [[id, true]], held: 1 });
+
+    const look = scrubber(ask);
+    assert.deepEqual(look({}), still, "opened: no kind was chosen before");
+    assert.deepEqual(look({ filter: "prompt" }), brought("p:m1"), "no row of theirs: the prompt it came of");
+    assert.deepEqual(look({ filter: "prompt" }), still, "the same kind listed again");
+    assert.deepEqual(look({ filter: "all" }), brought(ask));
+    assert.deepEqual(look({ filter: "prompt", active: null }), brought("p:m1"), "the reader nowhere yet: the top, never where the last list stood");
+
+    // The kind chosen empties while it is listed, and another is chosen.
+    const emptied = scrubber("p:m2");
+    emptied({});
+    assert.deepEqual(emptied({ filter: "ask" }), brought(ask));
+    assert.deepEqual(emptied({ all: none }), still, "its last row gone");
+    assert.deepEqual(emptied({ filter: "all" }), brought("p:m2"), "every kind again: the reader's row");
+    // Emptied and filled again, no other kind was chosen.
+    emptied({ all: full, filter: "ask" });
+    emptied({ all: none });
+    assert.deepEqual(emptied({ all: full }), still);
+    // Closed (its filter goes with it), then opened: opening brings the row in, not this.
+    assert.deepEqual(emptied({ open: false, filter: "all" }), still);
+    assert.deepEqual(emptied({ open: true }), still);
+  });
+
+  // itm_01MAVMZ3: covered, the Outline went and its filter stayed, and the keys hopped by a filter no longer in sight.
+  test("a thread covered closes its Outline as any close does, its filter with it", () => {
+    const src = code(thread);
+    const set = src.slice(src.indexOf("const setOutlineOpen = "), src.indexOf("\n  };", src.indexOf("const setOutlineOpen = ")));
+    assert.match(set, /setOutlineShown\(on\);\s*setOutlinePinned\(on && pinned\);\s*if \(!on\) return void setOutlineFilter\("all"\);/);
+    assert.match(src, /\(\) => !!covered\(\),\s*\(on\) => \{\s*if \(!on\) return;\s*setAssetsOpen\(false\);\s*setOutlineOpen\(false\);\s*\},/);
   });
 
   // itm_01MATJXN: two calls within two frames each had a pair of their own, and the first's took the second's hold away.

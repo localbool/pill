@@ -86,7 +86,7 @@ function Plot(props: { spec: Spec; width: number }): JSX.Element {
     return { i, left };
   };
   return (
-    <div class="vpw">
+    <div class="vpw" data-tips="off">
       <svg
         class="vp"
         viewBox={`0 0 ${f().w} ${H}`}
@@ -165,7 +165,7 @@ function Donut(props: { spec: Spec }): JSX.Element {
   const total = () => values().reduce((a, b) => a + Math.max(0, b), 0);
   const at = () => (hover() === null ? null : parts().find((p) => p.index === hover()) ?? null);
   return (
-    <div class="vdn">
+    <div class="vdn" data-tips="off">
       <svg viewBox="0 0 160 160" width="160" height="160" role="img" aria-label={props.spec.title ?? "Donut"} onPointerLeave={() => setHover(null)}>
         <For each={parts()}>{(p) => <path class={`vm s${p.index % 6}${hover() === p.index ? " on" : ""}`} d={p.d} onPointerEnter={() => setHover(p.index)} />}</For>
         <text x="80" y="78" text-anchor="middle" class="vdc num">

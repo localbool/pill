@@ -1492,12 +1492,16 @@ fn read_only_stdin_refused(entry: &Entry) -> String {
 }
 
 /// A call's `stdin` held to its run: none, or the run allows it. Any
-/// `Some`, an empty one included, is input the program would read.
+/// `Some`, an empty one included, is input the program would read. And what
+/// Agent Browser's `batch` runs, in its words or piped to it, held to what its
+/// manifest blocks of the call itself
+/// ([`pill_proto::agent_browser::blocked_in_batch`]): here as on the node, so
+/// one from before the node read it is never sent it.
 fn stdin_check(entry: &Entry, run: &IntegrationRunSpec, stdin: Option<&str>) -> Result<(), String> {
     if run.disallow_stdin && stdin.is_some() {
         return Err(read_only_stdin_refused(entry));
     }
-    Ok(())
+    pill_proto::agent_browser::blocked_in_batch(run, stdin.map(str::as_bytes)).map_or(Ok(()), Err)
 }
 
 /// A call's `input_files` held to its run before one of them is read: none,
@@ -13179,11 +13183,18 @@ pub(crate) mod tests {
             ("samtools", &["view", "-c", "sample.bam"][..], &["preload:/etc/passwd", "crypt4gh:/x", "https://example.com/x.bam"][..], &["chr1:100000-200000", "X:100-200", "{chr1}:1-100"][..]),
             ("auto-editor", &["talk.mp4", "--no-open"][..], &["concat:a.mp4|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "cache:/etc/passwd"][..], &["audio:threshold=0.04", "0.2s", "00:00:05"][..]),
             ("hledger", &["bal"][..], &["csv:/etc/passwd", "timeclock:~/x", "--file=journal:/etc/x"][..], &["expenses:food", "acct:^assets", "date:2026/01..2026/02"][..]),
+            (
+                "beancount",
+                &["main.beancount", ".errors"][..],
+                &["csv:/etc/passwd", "beancount:~/books/main.beancount", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "SELECT account WHERE narration ~ '\\d+'", "SELECT account WHERE narration ~ '../x'", "$HOME-old/main.beancount", "beancount:$HOME-old/main.beancount"][..],
+                &["SELECT account WHERE account ~ '^(Income|Expenses)' AND year = 2026", "JOURNAL 'Assets:Bank:EUR'", "SELECT account WHERE narration ~ '..'", "SELECT account WHERE narration ~ '[0-9]+'", "SELECT account WHERE account ~ '^Assets:Bank$'"][..],
+            ),
             ("mediainfo", &["master.mov"][..], &["sftp://host/x", "--Inform=ftp://host/x"][..], &["--Inform=Video;%Width%x%Height% %FrameRate%", "--Output=JSON"][..]),
             ("pandoc", &["notes.md", "-t", "gfm"][..], &["--resource-path=.:/etc", "https://example.com/a.md"][..], &["--resource-path=.:images", "geometry:margin=1in"][..]),
         ] {
             let run = plan(id, argv);
-            assert!(run.block_coder_paths && !run.block_bare_env_vars, "{id}");
+            assert!(run.block_coder_paths, "{id}");
+            assert_eq!(run.block_bare_env_vars, id == "beancount", "{id}: only Beancount expands `$NAME` in a path");
             for word in refused {
                 assert!(check(&run, word).is_err(), "{id}: {word}");
             }

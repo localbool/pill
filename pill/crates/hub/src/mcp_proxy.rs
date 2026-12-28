@@ -5476,7 +5476,8 @@ impl McpHub {
     /// kept again by a lowering that was refused
     /// ([`crate::remote_mcp_oauth::narrow`]), is another version of the same,
     /// and its refresh token may be spent now. The same where the key store
-    /// failed.
+    /// failed. With none kept by then, `kept` is let go as well
+    /// ([`McpHub::revoke_unkept`]).
     async fn keep_renewed(&self, store: &RemoteMcpTokenStore, token_key: &str, spent: (&RemoteMcpTokens, u64), kept: RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
         let (spent, version) = spent;
         match store.save_if(token_key, &kept, version, now_ms()) {
@@ -5489,7 +5490,12 @@ impl McpHub {
             Some(turn) => Some(turn.lock().await),
             None => None,
         };
-        let now = || store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()));
+        let now = || {
+            store.load(token_key).ok_or_else(|| {
+                self.revoke_unkept(token_key, &kept);
+                Renewal::SignedOut(NOT_SIGNED_IN.into())
+            })
+        };
         let (now_kept, now_version) = now()?;
         // A newer sign-in that landed meanwhile, or one for another server
         // that carries the same tokens: this renewal is let go.
@@ -5503,6 +5509,27 @@ impl McpHub {
                 eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept: {again}; used for this call alone, its next renewal may need the owner to sign in again");
                 Ok(kept)
             }
+        }
+    }
+
+    /// `renewed`, whose sign-in under `token_key` was let go as it renewed (a
+    /// lowered level, a removal): what was let go, and revoked, is the one
+    /// before it. Revoked at its server as that one is, by a sign-in of its
+    /// profile being finished where one is
+    /// ([`crate::integrations::oauth_pkce::revoke_or_leave`]), in a task of its
+    /// own. Never where the key store does not read: the one before may be
+    /// kept still, and could end with it.
+    fn revoke_unkept(&self, token_key: &str, renewed: &RemoteMcpTokens) {
+        use crate::integrations::{oauth_broker, oauth_pkce};
+        if !oauth_pkce::none_kept(&self.keys, token_key) {
+            return;
+        }
+        let Some(way) = self.way.get().and_then(Weak::upgrade) else { return };
+        let gone = vec![renewed.clone()];
+        match oauth_pkce::of_key(token_key) {
+            Some((_, profile)) => oauth_pkce::revoke_or_leave(&way, &profile, gone),
+            // A connection's own: no sign-in of it is ever left anything.
+            None => oauth_broker::spawn_revokes(&way, gone),
         }
     }
 
@@ -10721,6 +10748,69 @@ mod tests {
             let stands = stands.map(|(access, refresh)| (access.to_owned(), refresh.to_owned()));
             assert_eq!(said.as_ref().ok().map(both), stands, "{name}: {said:?}");
             assert_eq!(store.load(&key).map(|(tokens, _)| both(&tokens)), stands, "{name}");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A hosted server's sign-in let go for good as it renews: what the
+    /// renewal gave is revoked too, both its tokens, or left to a sign-in of
+    /// its profile being finished, which may be by the same client. Neither
+    /// where the key store, or what it keeps there, does not read: the one
+    /// renewed may be kept still.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_renewed_as_it_was_let_go_is_revoked() {
+        const REVOKED_AT: &str = "https://auth.example.com/revoke";
+        const PROFILE: &str = "ipf_01ARZ3NDEKTSV4RRFFQ69G5F05";
+        let old = || RemoteMcpTokens { revocation_endpoint: Some(REVOKED_AT.into()), ..running_out("at-old") };
+        for (name, profile, revoked) in [("profile", Some(PROFILE), true), ("connection", None, true), ("finishing", Some(PROFILE), false), ("unread", Some(PROFILE), false), ("unread-finishing", Some(PROFILE), false), ("garbled", Some(PROFILE), false)] {
+            let (dir, hub, _) = crate::remote_mcp_oauth::tests::a_hub(&format!("mcp-renew-let-go-{name}"), None).await;
+            let servers = hub.way.mcp().expect("the hub's servers").clone();
+            let (mid, vendor) = (Arc::new(SignInMidRenewal::default()), Arc::new(Script::default()));
+            servers.set_remote_transport(mid.clone());
+            hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            for _ in 0..2 {
+                vendor.on("POST", REVOKED_AT, 200, &[], String::new());
+            }
+            let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), servers.transport().unwrap());
+            let key = crate::remote_mcp::token_key("better-stack", profile);
+            store.save(&key, &old(), now_ms()).unwrap();
+            mid.script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-2", "token_type": "Bearer", "expires_in": 3600 }).to_string());
+            let secrets = {
+                let path = hub.config.keys_path();
+                move |from: &str, to: &str| rusqlite::Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA busy_timeout = 5000; ALTER TABLE {from} RENAME TO {to};")).unwrap()
+            };
+            mid.arm({
+                let (store, keys, key, secrets) = (store.clone(), hub.keys.clone(), key.clone(), secrets.clone());
+                move || match name {
+                    "unread" | "unread-finishing" => secrets("secret", "secret_away"),
+                    "garbled" => assert!(keys.put_hub_secret(&key, "{", now_ms()).is_ok()),
+                    _ => assert!(store.remove(&key).unwrap()),
+                }
+            });
+            let finishing = name.ends_with("finishing").then(|| hub.way.remote_mcp_oauth.cli.finishing("rmo_other", PROFILE));
+            let said = servers.renew_kept(&store, &transport, &key, &old(), "better-stack").await;
+            assert_eq!(said, Err(Renewal::SignedOut(NOT_SIGNED_IN.into())), "{name}");
+            if name.starts_with("unread") {
+                secrets("secret_away", "secret");
+                assert_eq!(store.load(&key).map(|(tokens, _)| tokens.access_token).as_deref(), Some("at-old"), "kept still");
+            }
+
+            let expected: &[&str] = if revoked { &["token=rt-2&", "token=at-new&"] } else { &[] };
+            for _ in 0..200 {
+                if vendor.seen().len() >= expected.len() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let sent: Vec<String> = vendor.seen().into_iter().map(|request| String::from_utf8(request.body).unwrap()).collect();
+            assert!(sent.len() == expected.len() && sent.iter().zip(expected).all(|(sent, token)| sent.starts_with(token)), "{name}: {sent:?}");
+            if let Some(finishing) = &finishing {
+                let left: &[&str] = if name == "finishing" { &["at-new"] } else { &[] };
+                assert_eq!(finishing.end().into_iter().map(|tokens| tokens.access_token).collect::<Vec<_>>(), left, "{name}: left to it");
+            }
+            drop(finishing);
             hub.stop().await;
             let _ = std::fs::remove_dir_all(dir);
         }

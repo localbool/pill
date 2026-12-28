@@ -7502,8 +7502,11 @@ impl Command {
             Command::AskWithdraw(a) if !a.kept_files.is_empty() || !a.note_stored.is_empty() => self.clone(),
             // The files an ask names by their paths, as the hub kept them:
             // its own, kept afresh (another `att_`) each time it is tried.
-            Command::AskRaise(a) if !a.kept_media.is_empty() => self.clone(),
-            Command::AskUpdate(a) if !a.kept_media.is_empty() => self.clone(),
+            // And the kind of the item a part unlocks, as the vault has it
+            // then: an older hub said none, and the item may be saved again
+            // as another.
+            Command::AskRaise(a) if !a.kept_media.is_empty() || a.parts.iter().any(|part| part.spec.hub_filled()) => self.clone(),
+            Command::AskUpdate(a) if !a.kept_media.is_empty() || a.add_parts.iter().chain(&a.replace_parts).any(|part| part.spec.hub_filled()) => self.clone(),
             // What the hub kept of the files a deliverable's note or reply
             // carries: its own.
             Command::DeliverableNoteAdd(a) if !a.stored.is_empty() => self.clone(),
@@ -7574,8 +7577,14 @@ impl Command {
                 a.note_stored.clear();
                 a.kept_files.clear();
             }
-            Command::AskRaise(a) => a.kept_media.clear(),
-            Command::AskUpdate(a) => a.kept_media.clear(),
+            Command::AskRaise(a) => {
+                a.kept_media.clear();
+                a.parts.iter_mut().for_each(|part| part.spec.clear_hub_filled());
+            }
+            Command::AskUpdate(a) => {
+                a.kept_media.clear();
+                a.add_parts.iter_mut().chain(&mut a.replace_parts).for_each(|part| part.spec.clear_hub_filled());
+            }
             Command::DeliverableNoteAdd(a) => a.stored.clear(),
             Command::DeliverableNoteUpdate(a) => a.stored.clear(),
             Command::DeliverableNoteSendBatch(a) => a.replies.iter_mut().for_each(|reply| reply.stored.clear()),
@@ -11877,6 +11886,47 @@ mod kept_ask_media {
         assert_eq!(two.src, "s/2.png");
         let schema = serde_json::to_string(&schemars::schema_for!(AskRaise)).unwrap() + &serde_json::to_string(&schemars::schema_for!(AskUpdate)).unwrap();
         assert!(!schema.contains("kept_media"), "the hub's alone: never offered to a caller");
+    }
+
+    /// The kind the hub stamps on a `vault_unlock` part is its own: as sent,
+    /// an ask raised or updated is its caller's, stamped or not, whichever
+    /// kind it was, with files kept of it or none; and nothing else of the
+    /// part is left out.
+    #[test]
+    fn an_unlocks_stamped_kind_is_left_out_of_an_ask_as_sent() {
+        use crate::vault::SecretKind;
+        let unlock = |secret: &str| json!({ "id": secret, "kind": "vault_unlock", "secret": secret, "action": "secret_env", "reason": "Sign in", "target": "a-job" });
+        let stamp = |part: &mut NewPart, kind: SecretKind| {
+            if let crate::ask::PartSpec::VaultUnlock { secret_kind, .. } = &mut part.spec {
+                *secret_kind = Some(kind);
+            }
+        };
+        let text = json!({ "id": "why", "kind": "text", "question": "Why?" });
+        let raise: AskRaise = serde_json::from_value(json!({ "title": "The vault", "parts": [text, unlock("GH_LOGIN"), unlock("DEPLOY_KEY")] })).unwrap();
+        let update: AskUpdate = serde_json::from_value(json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "reason": "The key too", "add_parts": [unlock("DEPLOY_KEY")], "replace_parts": [unlock("GH_LOGIN")] })).unwrap();
+        for command in [Command::AskRaise(raise.clone()), Command::AskUpdate(update.clone())] {
+            assert!(matches!(command.as_sent(), std::borrow::Cow::Borrowed(_)), "nothing filled in: {command:?}");
+        }
+        let media = vec![kept("s/1.png", false, "att_01ARZ3NDEKTSV4RRFFQ69G5FA1", "1.png", "image/png")];
+        for kind in SecretKind::ALL {
+            for kept_media in [vec![], media.clone()] {
+                // One part stamped is enough, whichever it is.
+                for at in [1, 2] {
+                    let mut stamped = AskRaise { kept_media: kept_media.clone(), ..raise.clone() };
+                    stamp(&mut stamped.parts[at], kind);
+                    assert_ne!(stamped, raise);
+                    assert_eq!(*Command::AskRaise(stamped).as_sent(), Command::AskRaise(raise.clone()), "{kind:?} {at}");
+                }
+                for (add, replace) in [(true, false), (false, true), (true, true)] {
+                    let mut stamped = AskUpdate { kept_media: kept_media.clone(), ..update.clone() };
+                    for part in stamped.add_parts.iter_mut().filter(|_| add).chain(stamped.replace_parts.iter_mut().filter(|_| replace)) {
+                        stamp(part, kind);
+                    }
+                    assert_ne!(stamped, update);
+                    assert_eq!(*Command::AskUpdate(stamped).as_sent(), Command::AskUpdate(update.clone()), "{kind:?} {add} {replace}");
+                }
+            }
+        }
     }
 
     /// An ask raised and a notice posted take the deliverables they arrive

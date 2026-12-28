@@ -551,7 +551,9 @@ impl Cards {
         }
         let token = req.token.clone();
         let card = match self.blocking(move |store| store.by_token(&token)).await.and_then(|found| found) {
-            Ok(Some(card)) if card.visibility == CardVisibility::PublicLink => card,
+            // A card of blocks is never public (`Store::put_ending`); were one
+            // there, it has no page.
+            Ok(Some(card)) if card.visibility == CardVisibility::PublicLink && !super::blocks::stays(&card.payload) => card,
             Ok(_) => return not_found(),
             Err(why) => {
                 eprintln!("pill-hub: cards: {why}");

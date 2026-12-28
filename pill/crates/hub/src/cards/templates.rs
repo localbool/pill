@@ -40,8 +40,8 @@ pub const TEXT_MOST: usize = 2_000;
 /// The most fields a `compare` card shows per option.
 pub const FIELDS_MOST: usize = 12;
 /// The longest range name (`1D`, `YTD`...), in characters.
-const RANGE_NAME_MOST: usize = 12;
-const DECIMALS_MOST: u64 = 8;
+pub(super) const RANGE_NAME_MOST: usize = 12;
+pub(super) const DECIMALS_MOST: u64 = 8;
 
 /// The header colour when the caller names none: warm sand, read in dark ink.
 const HOUSE: &str = "#E8E0D0";
@@ -129,6 +129,8 @@ pub fn render(card: &Structured<'_>) -> Result<Rendered, String> {
         CardTemplate::List => t_list(&cx),
         CardTemplate::Timeline => t_timeline(&cx),
         CardTemplate::Breakdown => t_breakdown(&cx),
+        // Kept in Pill, where the app draws it (`super::blocks`).
+        CardTemplate::Blocks => Err("it has no pill.link page yet".into()),
     }
     .map_err(fail)?;
     let mut body = out.body;
@@ -261,14 +263,14 @@ impl<'a> Obj<'a> {
     }
 }
 
-fn over(what: &str, n: usize, most: usize) -> Result<(), String> {
+pub(super) fn over(what: &str, n: usize, most: usize) -> Result<(), String> {
     if n > most {
         return Err(format!("`{what}` has {n} entries; at most {most} are allowed"));
     }
     Ok(())
 }
 
-fn capped<'s>(text: &'s str, what: &str) -> Result<&'s str, String> {
+pub(super) fn capped<'s>(text: &'s str, what: &str) -> Result<&'s str, String> {
     if text.chars().count() > TEXT_MOST {
         return Err(format!("`{what}` is over {TEXT_MOST} characters"));
     }
@@ -305,7 +307,7 @@ fn number(v: &Value) -> Option<f64> {
 
 /// A `compare` value read as a number the way `qcard` does: commas
 /// dropped, the last word, a leading currency sign dropped.
-fn loose_number(shown: &str) -> Option<f64> {
+pub(super) fn loose_number(shown: &str) -> Option<f64> {
     let s = shown.replace(',', "");
     let word = s.split_whitespace().last()?.trim_start_matches(['$', '€', '£']);
     word.parse::<f64>().ok().filter(|v| v.is_finite())
@@ -425,7 +427,7 @@ fn fig_text(f: &Fig, dec: Option<usize>) -> String {
 
 /// A number with its currency: the sign for a known one (`$1,250`), else
 /// the code (`AED 1,250`).
-fn money(v: f64, cur: Option<&str>, dec: Option<usize>) -> String {
+pub(super) fn money(v: f64, cur: Option<&str>, dec: Option<usize>) -> String {
     let s = grouped(v, dec);
     match cur {
         None => s,
@@ -1623,6 +1625,18 @@ mod tests {
         Structured { template, title, subtitle: None, summary: None, data, accent: None, built_at_ms: BUILT }
     }
 
+    /// Every template with a pill.link page: all but `blocks`, which stays in
+    /// Pill.
+    fn with_a_page() -> impl Iterator<Item = CardTemplate> {
+        CardTemplate::ALL.into_iter().filter(|template| *template != CardTemplate::Blocks)
+    }
+
+    #[test]
+    fn a_blocks_card_has_no_page_to_draw() {
+        let data = json!({ "blocks": [{ "type": "text", "text": "Example" }] });
+        assert!(render(&card(CardTemplate::Blocks, "Example", &data)).is_err());
+    }
+
     fn sample(template: CardTemplate) -> Value {
         match template {
             CardTemplate::Price => json!({
@@ -1659,6 +1673,7 @@ mod tests {
                 "currency": "USD",
                 "items": [{"label": "Food", "value": 500}, {"label": "Rent", "value": "1500", "colour": "#3E6A8A"}]
             }),
+            CardTemplate::Blocks => unreachable!("a blocks card has no page to draw"),
         }
     }
 
@@ -1669,7 +1684,7 @@ mod tests {
 
     #[test]
     fn every_template_renders_and_escapes_what_the_caller_gives() {
-        for template in CardTemplate::ALL {
+        for template in with_a_page() {
             let r = render_sample(template, NASTY);
             assert!(!r.body.contains("<script"), "{template:?} body: {}", r.body);
             assert!(r.body.contains("&lt;script&gt;"), "{template:?}");
@@ -1685,7 +1700,7 @@ mod tests {
 
     #[test]
     fn the_same_card_renders_to_the_same_bytes() {
-        for template in CardTemplate::ALL {
+        for template in with_a_page() {
             let (a, b) = (render_sample(template, "Example"), render_sample(template, "Example"));
             assert_eq!((a.body, a.og_svg, a.meta), (b.body, b.og_svg, b.meta));
         }
@@ -1945,7 +1960,7 @@ mod tests {
 
     #[test]
     fn every_picture_draws_at_1200_by_630() {
-        for template in CardTemplate::ALL {
+        for template in with_a_page() {
             let r = render_sample(template, NASTY);
             assert_eq!(png_size(&og_png(&r.og_svg).unwrap()), (OG_WIDTH, OG_HEIGHT), "{template:?}");
         }

@@ -4,6 +4,7 @@
 // its debit and credit lines with their totals, and whether those totals balance. The hub decides what a yes does; this
 // only says what the part shows. Pure.
 
+import { currencyCode } from "./currency";
 import { amountWords } from "./spendApproval";
 import { prSettled } from "./prPreflight";
 
@@ -156,7 +157,7 @@ function readTotals(raw: unknown): Totals | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = o(raw);
   return {
-    currency: clean(r.currency, 8).toUpperCase(),
+    currency: currencyCode(r.currency),
     subtotal: int(r.subtotal),
     tax: int(r.tax),
     total: int(r.total),

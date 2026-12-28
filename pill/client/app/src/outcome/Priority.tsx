@@ -151,10 +151,10 @@ export function PriorityDemo(): JSX.Element {
                 {takes(s.id) > 0 ? `Takes ${takes(s.id)}` : "Gets none"}
               </span>
               <span class="pri-mv">
-                <button type="button" class="ib pri-up" aria-label={`Move ${s.title} up`} disabled={at(s.id) === 0} onClick={() => move(s.id, -1)}>
+                <button type="button" class="ib pri-up" data-tip="Move up" aria-label={`Move ${s.title} up`} disabled={at(s.id) === 0} onClick={() => move(s.id, -1)}>
                   <Ic i="i-upc" class="ic s" />
                 </button>
-                <button type="button" class="ib pri-dn" aria-label={`Move ${s.title} down`} disabled={at(s.id) === order().length - 1} onClick={() => move(s.id, 1)}>
+                <button type="button" class="ib pri-dn" data-tip="Move down" aria-label={`Move ${s.title} down`} disabled={at(s.id) === order().length - 1} onClick={() => move(s.id, 1)}>
                   <Ic i="i-down" class="ic s" />
                 </button>
               </span>

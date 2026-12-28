@@ -28,7 +28,7 @@ import { Decided, PartControls, RewriteWatch, answerEach, answerStart, answered,
 import { confirms, flushEdits } from "./askEditSend";
 import { SecretPart, focusSecretIn, isSecretPart } from "./SecretPart";
 import { CUA_PART_HEADING, ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
-import { SPEND_PART_HEADING, SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendApprovalPart";
+import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
 import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } from "./ConnectPart";
@@ -1776,10 +1776,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
                   <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
-                    <span class="akv-q">{SPEND_PART_HEADING}</span>
+                    <span class="akv-q">{spendHeading(p())}</span>
                   </h2>
                   <div class="akq-b">
-                    <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} checks={member()} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
                   </div>
                 </section>
               }

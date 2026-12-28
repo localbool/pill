@@ -11,6 +11,10 @@ import { isPassedThroughWheel } from "../shell/scrollPassThrough";
 import { paneOwnsKey } from "./paneScope";
 import { sayHeldEnd } from "./heldEnd";
 
+/** How far down its screen a thread's top is covered (px): the question answered lies there, faded out (`.rdk`, discussions.css). */
+const COVER = 72;
+/** Where the fade under that question begins (px): a code block whose top is from here down has its header and all its code in sight. */
+const CLEAR = 48;
 /** How long after its turns are first in a thread is still opening (held at its end whatever the layout does). */
 export const OPEN_MS = 1000;
 /** The longest a thread is opening, its turns in or not (a window that never comes). */
@@ -509,6 +513,10 @@ export function createThreadFollow(o: {
     if (follows() && gap > 1 && (resized || opening())) endNow();
     sync(stuck);
     watchEnd?.();
+    // The end clamping it as a prompt's room is still drawn (a parked reply's live row gone as its turn ends): looked at
+    // now, not in the frame. By then the reply may have grown back (Show less come under its code), and a scroll left
+    // short of where it stood is no longer told from one the reader left there.
+    if (fell && clamped && gap <= 1 && held()) o.onResize?.();
     list.scrolled();
     o.onScrolled?.();
   };
@@ -688,6 +696,9 @@ export function createThreadFollow(o: {
         // nothing above the line read moved, so nothing is put back now, piece by piece; the list measures them in its
         // next look.
         o.list().measure?.();
+        // The room below a prompt is looked at all the same: a reply grown past it (Show less come under its code as it
+        // ends) is held by it no longer, or the thread would stand short of its end with no way there offered.
+        if (held()) o.onResize?.();
         return;
       } else o.list().resized();
       // A taller pane, or turns that got shorter, can leave the top of the thread on screen.
@@ -783,6 +794,29 @@ export function createThreadFollow(o: {
       else changed.disconnect();
     };
     watchEnd();
+    // A code block cut again by its Show less (md/Words.tsx `foldCode`), pressed from deep in it: its top, far above the
+    // screen, is brought just under what covers the thread's own (`COVER`), before a frame is drawn. One whose top is in
+    // sight (`CLEAR`) moves nothing, nor does one at the thread's very start: the end is never let go of, Jump to latest
+    // never offered, for the last few pixels of a fade. The end is let go of where it would take the block's top out of
+    // sight again.
+    const folded = (e: Event) => {
+      if (!paneShown || !(e.target instanceof Element)) return;
+      // First what the shorter block moves by itself: the end followed, or the turn read put back, and held from there.
+      if (follows()) endNow();
+      else o.list().resized();
+      const at = e.target.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop;
+      const off = Math.max(-el.scrollTop, at - COVER);
+      if (at >= CLEAR || off >= -1) return;
+      stopGlide();
+      stuck = false;
+      el.scrollTop += off;
+      // The page's own write, never the reader's scroll up (`onScroll`).
+      seen(el.scrollTop, tall(el), el.clientHeight);
+      o.list().capture();
+      sync(stuck);
+      watchEnd?.();
+    };
+    el.addEventListener("pill:folded", folded);
     // The boundary: a turn shorter for a moment and grown back is told from the reader scrolling up only when the
     // moment was laid out by a read the thread knows of: its own (`tall`), the long list's measuring (virtual.ts
     // `onMeasure`), the pane's (`noteMeasure`), a part's own (`noteLayoutRead`), or seen by its resize watch. A layout
@@ -943,6 +977,7 @@ export function createThreadFollow(o: {
       changed.disconnect();
       if (looking) cancelAnimationFrame(looking);
       if (holding) cancelAnimationFrame(holding);
+      el.removeEventListener("pill:folded", folded);
       for (const e of events) el.removeEventListener(e, reader);
       el.removeEventListener("touchstart", touched);
       for (const drop of [...fingers.values()]) drop();

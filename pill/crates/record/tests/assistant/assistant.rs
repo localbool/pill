@@ -5735,6 +5735,145 @@ fn the_address_book_gives_no_handle_someone_holds_and_takes_their_waiting_reques
     assert!(refused.to_string().contains("+15550150 is Ali K's on iMessage"), "{refused}");
 }
 
+fn share_cards(contact: &ContactId, on: bool) -> ContactUpdate {
+    ContactUpdate { contact: contact.clone(), name: None, addresses: None, place: None, projects: None, cards_public_links: Some(on) }
+}
+
+fn cards_said(w: &World) -> Vec<String> {
+    let mut entries: Vec<_> = w.store.all::<AuditEntry>().unwrap().into_iter().filter(|e| e.command == "contact.update").collect();
+    entries.sort_by_key(|e| e.created_rev);
+    entries.into_iter().map(|e| e.summary).collect()
+}
+
+/// A contact's public cards turned off or on are in their Changes, each
+/// with an undo that puts back that switch alone, and nothing is said where
+/// nothing changed.
+#[test]
+fn a_contacts_public_cards_switch_is_audited_and_undone_by_itself() {
+    let mut s = setup();
+    owners_assistant(&mut s);
+    let ali = contact(&mut s, "Ali", "+15550112", Tier::Trusted);
+    let kept = |w: &World| w.store.find::<Contact>(ali.as_str()).unwrap().unwrap();
+
+    // On is the default: said again, or a change of something else, it is no change.
+    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, true)));
+    s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { name: Some("Ali K".into()), cards_public_links: None, ..share_cards(&ali, true) }));
+    assert!(cards_said(&s.w).is_empty());
+
+    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
+    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
+    assert_eq!(cards_said(&s.w), ["Ali K: sharing public pill.link cards turned off"], "once");
+    let entry = latest_audit(&s.w, |e| e.command == "contact.update").unwrap();
+    assert_eq!((entry.subject.kind.as_str(), entry.subject.id.as_str(), &entry.by), ("contact", ali.as_str(), &s.w.member()));
+    undo_last(&mut s.w, "contact.update");
+    assert_eq!(kept(&s.w).cards_public_links, None, "on again, kept as nothing");
+    let undid = latest_audit(&s.w, |e| e.command == "assistant.audit.undo").unwrap();
+    assert_eq!((undid.summary.as_str(), undid.undoes), ("Undid: Ali K: sharing public pill.link cards turned off", Some(entry.id)));
+
+    // Turned on, undone: off. A name sent with it, which the entry does not say, stays.
+    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
+    s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { name: Some("Ali B".into()), ..share_cards(&ali, true) }));
+    assert_eq!(cards_said(&s.w).last().unwrap(), "Ali B: sharing public pill.link cards turned on");
+    undo_last(&mut s.w, "contact.update");
+    assert_eq!((kept(&s.w).cards_public_links, kept(&s.w).name.as_str()), (Some(false), "Ali B"));
+
+    // Under an older change, the switch is the later one to undo first.
+    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, true)));
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: ali.clone(), access: AccessChoice::preset(Tier::ReadOnly) }));
+    s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, false)));
+    let tier = latest_change(&s.w, "assistant.contact.set_tier");
+    let refused = s.w.refused(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: tier.clone() }));
+    assert!(refused.to_string().contains("changed again since"), "{refused}");
+    undo_last(&mut s.w, "contact.update");
+    undo_change(&mut s.w, tier);
+    assert_eq!((kept(&s.w).cards_public_links, kept(&s.w).tier()), (None, Tier::Trusted));
+}
+
+/// Sent with a handle whose waiting request it settles, the switch is said
+/// in that one entry, and one undo puts all of it back.
+#[test]
+fn a_public_cards_switch_sent_with_a_handle_is_one_change() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let ali = contact(&mut s, "Ali", "+15550112", Tier::Trusted);
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550150"), "one"));
+    let mut addresses = contact_named(&s.w, "Ali").addresses;
+    let before = addresses.clone();
+    addresses.push(book_address("imessage", "phone", "+15550150"));
+    s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { addresses: Some(addresses), ..share_cards(&ali, false) }));
+    assert_eq!(cards_said(&s.w), ["Changed Ali: released 1 earlier message, sharing public pill.link cards turned off"]);
+    // All of it is the owner's to undo, never his assistant's.
+    let entry = latest_change(&s.w, "contact.update");
+    let refused = s.w.refused(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry }));
+    assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("who may share public cards is the owner's alone"), "{refused:?}");
+    assert!(!contact_named(&s.w, "Ali").may_share_public_cards());
+    undo_last(&mut s.w, "contact.update");
+    let row = contact_named(&s.w, "Ali");
+    assert_eq!((row.cards_public_links, row.addresses), (None, before));
+    let waiting = requests(&s.w).into_iter().find(|r| r.from.address == "+15550150").unwrap();
+    assert_eq!(waiting.state, RequestState::Waiting);
+}
+
+/// The owner's assistant turns a contact's public cards on or off only by
+/// asking him (`contact.update` raises a change), so it never does by an
+/// undo: that is his alone, and the switch stays as he set it.
+#[test]
+fn an_undo_of_the_public_cards_switch_is_the_owners_alone() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let ali = contact(&mut s, "Ali", "+15550112", Tier::Trusted);
+    let asked = s.w.ok(World::agent(&mine), Command::ContactUpdate(share_cards(&ali, false)));
+    assert!(matches!(asked.output, Output::Raised { .. }), "the premise: {:?}", asked.output);
+    assert!(contact_named(&s.w, "Ali").may_share_public_cards() && cards_said(&s.w).is_empty(), "asked, not done");
+    for on in [false, true] {
+        s.w.ok(s.w.member(), Command::ContactUpdate(share_cards(&ali, on)));
+        let entry = latest_change(&s.w, "contact.update");
+        let refused = s.w.refused(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry }));
+        assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
+        assert!(refused.to_string().contains("undoing a change to who may share public cards is the owner's alone"), "{refused}");
+        assert_eq!(contact_named(&s.w, "Ali").may_share_public_cards(), on);
+    }
+    // One changed again since is refused as that, not as this.
+    let turned_off = s.w.store.all::<AuditEntry>().unwrap().into_iter().find(|e| e.command == "contact.update" && e.summary.ends_with("turned off")).unwrap();
+    let stale = s.w.refused(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry: turned_off.id }));
+    assert!(matches!(stale, Rejected::Conflict { .. }) && stale.to_string().contains("changed again since"), "{stale:?}");
+    // What it may undo, it still does.
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: ali.clone(), access: AccessChoice::preset(Tier::ReadOnly) }));
+    let entry = latest_change(&s.w, "assistant.contact.set_tier");
+    s.w.ok(World::agent(&mine), Command::AssistantAuditUndo(AuditUndo { entry }));
+    assert_eq!(contact_named(&s.w, "Ali").tier(), Tier::Trusted);
+}
+
+/// Nor does the owner's assistant say yes for him to its own ask to turn a
+/// contact's public cards on or off, alone or sent with a name: he does. A
+/// name alone it still answers.
+#[test]
+fn the_assistants_ask_to_change_public_cards_is_the_members_to_answer() {
+    let mut s = setup();
+    let mine = owners_assistant(&mut s);
+    let ali = contact(&mut s, "Ali", "+15550112", Tier::Trusted);
+    let yes = |ask: &Ask, through: &str| {
+        let part = ask.parts.iter().find(|part| matches!(part.spec, PartSpec::Change { .. })).expect("a change to say yes to").id.clone();
+        Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part, value: AnswerValue::Yes, through: through.into(), note: String::new(), expect_rev: None })
+    };
+    let raises = |w: &mut World, update: ContactUpdate| {
+        let raised = w.ok(World::agent(&mine), Command::ContactUpdate(update));
+        let Output::Raised { ask, .. } = raised.output else { panic!("not asked: {:?}", raised.output) };
+        ask
+    };
+    for (on, name) in [(false, "Ali"), (true, "Ali B")] {
+        let ask = raises(&mut s.w, ContactUpdate { name: (name != "Ali").then(|| name.into()), ..share_cards(&ali, on) });
+        let refused = s.w.refused(World::agent(&mine), yes(&ask, "assistant"));
+        assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("who may share public pill.link cards"), "{refused:?}");
+        assert_eq!(contact_named(&s.w, "Ali").may_share_public_cards(), !on, "nothing moved on its word");
+        s.w.ok(s.w.member(), yes(&ask, "web"));
+        assert_eq!(contact_named(&s.w, name).may_share_public_cards(), on, "on his");
+    }
+    let ask = raises(&mut s.w, ContactUpdate { name: Some("Ali K".into()), cards_public_links: None, ..share_cards(&ali, true) });
+    s.w.ok(World::agent(&mine), yes(&ask, "assistant"));
+    assert_eq!(contact_named(&s.w, "Ali K").id, ali);
+}
+
 /// A handle added under You takes the request waiting from it: what you
 /// sent from it before it was yours goes to your assistant thread, in
 /// order, as yours, and its file joins it there once fetched. It is never

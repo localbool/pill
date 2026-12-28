@@ -12,6 +12,7 @@
 import { apiOff, cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
 import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Fact, Health, Level, Machine, Place, PluginRow, ProfileRow, RawInput, RawManifest, RawWay, Tier, Trigger } from "./types";
 import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNLISTED_WORD } from "./types";
+import { ago as sayAgo } from "../../kit/say";
 import { checkFailureWords, endStop } from "../../shell/refusals";
 import { healthReachFallback, reachLine } from "./setupEnd";
 import { midSentence } from "../connections";
@@ -688,28 +689,29 @@ const awayWhy = (machines: readonly Machine[], id: string, now: number): string 
   if (!n) return id ? "Its machine is gone." : "";
   // Connected, or not known yet (the health has not come): nothing to say.
   if (n.connected || n.heard === false) return "";
-  return n.seen ? `${n.name} is not connected. Last seen ${ago(n.seen, now)}.` : `${n.name} is not connected.`;
+  const seen = ago(n.seen, now);
+  return seen ? `${n.name} is not connected. Last seen ${seen}.` : `${n.name} is not connected.`;
+};
+
+/** When a machine was last seen, as a row of its own: none where that is not known. */
+export const seenFacts = (seen: number | null | undefined, now: number): Fact[] => {
+  const said = ago(seen, now);
+  return said ? [{ name: "Last seen", value: cap(said) }] : [];
 };
 
 /** The same as rows: the machine that is away, and when it was last seen where that is known. */
-const awayFacts = (machines: readonly Machine[], id: string, now: number): Fact[] => {
-  const seen = machines.find((m) => m.id === id)?.seen;
-  return [{ name: "Machine", value: machineName(machines, id) }, ...(seen ? [{ name: "Last seen", value: cap(ago(seen, now)) }] : [])];
-};
+const awayFacts = (machines: readonly Machine[], id: string, now: number): Fact[] => [
+  { name: "Machine", value: machineName(machines, id) },
+  ...seenFacts(machines.find((m) => m.id === id)?.seen, now),
+];
 
 /** The machines a state is about, as one row, named up to four: "Machine", or "Machines" for several. */
 const machinesRow = (hosts: readonly string[]): Fact => ({ name: hosts.length > 1 ? "Machines" : "Machine", value: nameAll(hosts, "machines") });
 
-/** "3 minutes ago", "2 hours ago", "yesterday". */
-export function ago(at: number, now: number): string {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${count(m, "minute")} ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${count(h, "hour")} ago`;
-  const d = Math.floor(h / 24);
-  return d === 1 ? "yesterday" : `${d} days ago`;
+/** How long ago as the kit says it, inside a sentence: "just now", "3 min ago", "2 h ago", "3 d ago", then the date. "" when not known. */
+export function ago(at: number | null | undefined, now: number): string {
+  const w = sayAgo(at, now);
+  return w === "Just now" ? "just now" : w;
 }
 
 // ------------------------------------------------------------------ a profile's health (IH-2)
@@ -749,8 +751,8 @@ export const authUsable = (s: ProfileAuthState): boolean => s === "ok" || s === 
 /** When it was last checked: its own test or the last check that passed, whichever is newer; 0 when never. */
 export const checkedAt = (p: Pick<ProfileRow, "last_tested_at" | "health_last_ok_at">): number => Math.max(p.last_tested_at ?? 0, p.health_last_ok_at ?? 0);
 
-/** "Last checked"'s value: "4 minutes ago", or "Not yet". */
-export const checkedSays = (at: number, now = Date.now()): string => (at > 0 ? cap(ago(at, now)) : "Not yet");
+/** "Last checked"'s value: "4 min ago", or "Not yet". */
+export const checkedSays = (at: number, now = Date.now()): string => cap(ago(at, now)) || "Not yet";
 
 /** The most characters a check's error prints on a row: the row is scanned, the whole kept on the record. */
 export const HEALTH_ERROR_MOST = 140;

@@ -30,7 +30,7 @@ import { SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 import { PausedRow } from "./VaultLockParts";
 import { ItemFacts } from "./vaultItem";
-import { agentMade, agentWritesOn, refreshVault, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { agentMade, agentWritesOn, loginAnywhereOn, refreshVault, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { SetRow, TokenField } from "./vaultForm";
 import { vaultLockOn } from "./vaultLock";
 import { editPolicy, policyAhead, revOf } from "./vaultWrites";
@@ -328,7 +328,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
         </Show>
         <Show when={isLogin()}>
           <li>
-            <TokenField id="vt-ad" name="Fill only on" domains placeholder="Any of its websites" value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
+            <TokenField id="vt-ad" name="Fill only on" domains placeholder={loginAnywhereOn() ? "Anywhere" : "Any of its websites"} help={loginAnywhereOn() ? "Leave empty for any website, app or job. Add websites to allow only those." : "Leave empty to fill on this login's saved websites. Add websites to limit it further."} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
           </li>
         </Show>
       </ul>
@@ -339,7 +339,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
       <Confirm
         open={unsetting()}
         title="Reset to source default?"
-        lead={agentWritesOn() ? "Also clears Home access, project access and allowed websites." : "This login's project access and allowed websites go too."}
+        lead={agentWritesOn() ? "Also clears Home access, project access and website limits." : "Also clears project access and website limits."}
         ok="Reset"
         onOk={() => (setUnsetting(false), void clear())}
         onCancel={() => setUnsetting(false)}

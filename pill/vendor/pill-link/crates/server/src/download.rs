@@ -31,15 +31,15 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use pill_link_protocol::card::{CardRequestHead, MAX_CARD_HEAD, MAX_CARD_HEADER_VALUE, MAX_CARD_QUERY};
 use pill_link_protocol::download::{
-    DOWNLOAD_ALLOW, DOWNLOAD_REQUEST_HEADERS, DOWNLOAD_SECURITY_HEADERS, DOWNLOAD_WINDOW, DownloadRefusal,
-    download_answer_headers, download_method_allowed, parse_download_path,
+    DOWNLOAD_ALLOW, DOWNLOAD_REQUEST_HEADERS, DOWNLOAD_RETRY_AFTER_S, DOWNLOAD_SECURITY_HEADERS, DOWNLOAD_WINDOW,
+    DownloadRefusal, download_answer_headers, download_method_allowed, parse_download_path,
 };
 use pill_link_protocol::{HubId, close};
 
 use crate::card::{CardBody, CardSlot, CardState, HeadFailure, Stream, host_is, with_retry_after};
 use crate::http::client_ip;
 use crate::metrics::Metrics;
-use crate::relay::{OpenError, Relay};
+use crate::relay::{HubHandle, OpenError, Relay};
 
 /// Puts the download security headers on `headers`, over anything there.
 fn secure(headers: &mut HeaderMap) {
@@ -76,19 +76,56 @@ fn redirect(relay: &Relay, downloads: &str, path: &str) -> Response {
     response
 }
 
-/// The credit a hub gets toward the relay on a download stream:
-/// [`DOWNLOAD_WINDOW`] (1 MiB), never more than an eighth of one hub's card
-/// share, and never less than the relay's `window` (what cards get). Eight
-/// slow callers' full windows fit the share, as eight 1 MiB windows fit the
-/// Cloudflare relay's 8 MiB: a few downloads left unread never cut off the
-/// hub's other cards and downloads. 256 KiB at the default 2 MiB share,
-/// 1 MiB from an 8 MiB one.
-pub(crate) fn download_window(config: &crate::Config) -> u32 {
-    let eighth = u32::try_from(config.card_buffer_per_hub / 8).unwrap_or(u32::MAX);
-    config.window.max(DOWNLOAD_WINDOW).min(eighth).max(config.window)
+/// The credit a hub gets toward the relay on a download stream: a quarter of
+/// what its open downloads were not promised of its card share (`promised`:
+/// their windows, added up), at most [`DOWNLOAD_WINDOW`] (2 MiB) and never
+/// less than the relay's `window` (what cards get). At the default 2 MiB
+/// share one alone gets 512 KiB, the next 384 KiB, then 288 KiB, down to
+/// 64 KiB (from an 8 MiB share: 2 MiB, 1.5 MiB, as on Cloudflare). The first
+/// 11 fit the share in full however slowly they are read, so slow callers
+/// do not cut each other off.
+pub(crate) fn download_window(config: &crate::Config, promised: usize) -> u32 {
+    let left = config.card_buffer_per_hub.saturating_sub(promised);
+    let quarter = u32::try_from(left / 4).unwrap_or(u32::MAX);
+    config.window.max(DOWNLOAD_WINDOW).min(quarter).max(config.window)
 }
 
-/// The hub is not connected, or takes no downloads: 503, try again in 30 s.
+/// A download's window, counted among its hub's until dropped (when its
+/// caller has read the last of it, or it is cut off).
+pub(crate) struct WindowShare {
+    hub: Arc<HubHandle>,
+    window: u32,
+}
+
+impl WindowShare {
+    /// The window of one more download on `hub` ([`download_window`]),
+    /// counted at once: two opened together never both take the same room.
+    // `fetch_update` is deprecated for `try_update`, which Rust 1.88 (`rust-version`) lacks.
+    #[allow(deprecated)]
+    fn take(hub: &Arc<HubHandle>, config: &crate::Config) -> Self {
+        let mut window = 0;
+        let _ = hub
+            .download_windows
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |promised| {
+                window = download_window(config, promised);
+                Some(promised + window as usize)
+            });
+        WindowShare {
+            hub: hub.clone(),
+            window,
+        }
+    }
+}
+
+impl Drop for WindowShare {
+    fn drop(&mut self) {
+        self.hub
+            .download_windows
+            .fetch_sub(self.window as usize, Ordering::SeqCst);
+    }
+}
+
+/// The hub is not connected, or takes no downloads: 503, try again shortly.
 fn offline(relay: &Relay) -> Response {
     with_retry_after(
         own(
@@ -96,11 +133,11 @@ fn offline(relay: &Relay) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             "this Pill Hub is offline; try again shortly\n",
         ),
-        30,
+        DOWNLOAD_RETRY_AFTER_S,
     )
 }
 
-/// The hub is at its cap: 503, try again in 30 s.
+/// The hub is at its cap: 503, try again shortly.
 fn busy(relay: &Relay) -> Response {
     with_retry_after(
         own(
@@ -108,7 +145,7 @@ fn busy(relay: &Relay) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             "this Pill Hub is busy; try again shortly\n",
         ),
-        30,
+        DOWNLOAD_RETRY_AFTER_S,
     )
 }
 
@@ -208,10 +245,13 @@ pub(crate) async fn download(
         Metrics::inc(&relay.metrics.buffer_full_total);
         return busy(&relay);
     };
+    // More than a card's: a file moves a window per round trip.
+    let share = WindowShare::take(&hub, &relay.config);
+    let window = share.window;
+    let slot = slot.with_window(share);
     let opened = match hub.open_card(
         relay.config.max_streams_per_hub,
-        // More than a card's: a file moves a window per round trip.
-        download_window(&relay.config),
+        window,
         relay.now_ms(),
         Bytes::from(head),
         Bytes::new(),
@@ -317,27 +357,28 @@ mod tests {
     }
 
     #[test]
-    fn a_download_window_is_at_most_an_eighth_of_the_hubs_card_share() {
-        // The default 2 MiB share: 256 KiB, eight full windows.
+    fn a_download_alone_gets_at_most_a_quarter_of_the_hubs_card_share() {
+        let download_window = |config: &crate::Config| super::download_window(config, 0);
+        // The default 2 MiB share: 512 KiB.
         let defaults = crate::Config::default();
         assert_eq!(defaults.card_buffer_per_hub, 2 * 1024 * 1024);
-        assert_eq!(download_window(&defaults), 256 * 1024);
+        assert_eq!(download_window(&defaults), 512 * 1024);
         assert!(download_window(&defaults) > defaults.window);
-        // An 8 MiB share or more: the whole 1 MiB.
+        // An 8 MiB share or more: the whole 2 MiB.
         for share in [8 * 1024 * 1024, 16 * 1024 * 1024] {
             let big = crate::Config {
                 card_buffer_per_hub: share,
                 card_buffer_budget: 16 * 1024 * 1024,
                 ..crate::Config::default()
             };
-            assert_eq!(download_window(&big), 1024 * 1024, "{share}");
+            assert_eq!(download_window(&big), 2 * 1024 * 1024, "{share}");
         }
-        // A smaller share: an eighth of it, but never less than a card's window.
+        // A smaller share: a quarter of it, but never less than a card's window.
         let small = crate::Config {
             card_buffer_per_hub: 1200 * 1024,
             ..crate::Config::default()
         };
-        assert_eq!(download_window(&small), 150 * 1024);
+        assert_eq!(download_window(&small), 300 * 1024);
         let tiny = crate::Config {
             card_buffer_per_hub: 100 * 1024,
             ..crate::Config::default()
@@ -353,6 +394,44 @@ mod tests {
     }
 
     #[test]
+    fn downloads_open_at_once_share_the_hubs_card_share() {
+        const KIB: usize = 1024;
+        let defaults = crate::Config::default();
+        let large = crate::Config {
+            card_buffer_per_hub: 8 * 1024 * KIB,
+            card_buffer_budget: 16 * 1024 * KIB,
+            window: 256 * 1024,
+            ..crate::Config::default()
+        };
+        // As the Cloudflare relay's downloadWindow, whose budget and floor `large` has.
+        for (config, first) in [(&defaults, [512, 384, 288, 216]), (&large, [2048, 1536, 1152, 864])] {
+            let (hub, _out) = HubHandle::new(
+                HubId::parse(&"a".repeat(32)).unwrap(),
+                1,
+                16,
+                crate::Rate::UNLIMITED,
+                1024,
+                config.card_buffer_per_hub,
+            );
+            let mut open: Vec<WindowShare> = (0..11).map(|_| WindowShare::take(&hub, config)).collect();
+            let windows: Vec<usize> = open.iter().map(|s| s.window as usize).collect();
+            assert_eq!(windows[..4], first.map(|k| k * KIB));
+            assert!(windows.is_sorted_by(|a, b| a >= b), "{windows:?}");
+            assert_eq!(windows[10], config.window as usize, "never below a card's");
+            let promised: usize = windows.iter().sum();
+            assert_eq!(hub.download_windows.load(Ordering::SeqCst), promised);
+            assert!(promised <= config.card_buffer_per_hub, "11 fit it in full: {promised}");
+            // Past the share: still a card's window.
+            open.extend((0..9).map(|_| WindowShare::take(&hub, config)));
+            assert_eq!(open[19].window, config.window);
+            // Given back as they end.
+            open.clear();
+            assert_eq!(hub.download_windows.load(Ordering::SeqCst), 0);
+            assert_eq!(WindowShare::take(&hub, config).window as usize, first[0] * KIB);
+        }
+    }
+
+    #[test]
     fn the_security_headers_go_on_over_anything() {
         let mut headers = HeaderMap::new();
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
@@ -361,7 +440,7 @@ mod tests {
             HeaderValue::from_static("default-src *"),
         );
         secure(&mut headers);
-        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store, no-transform");
         assert_eq!(
             headers[header::CONTENT_SECURITY_POLICY],
             "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

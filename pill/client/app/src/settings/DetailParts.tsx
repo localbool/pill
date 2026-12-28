@@ -534,7 +534,7 @@ export function LRow(props: {
           <div class={both() ? "us-row us-press" : "us-row"} onClick={(e) => both() && !(e.target as Element).closest(".inf, button, a") && props.onOpen!()}>
             {inner(false)}
             <Show when={both()}>
-              <button type="button" class="u-ib us-row-go" aria-label={props.label ?? (typeof props.name === "string" ? props.name : "Open")} data-detail-key={props.detailKey} onClick={() => props.onOpen!()}>
+              <button type="button" class="u-ib us-row-go" data-tip="Open" aria-label={props.label ?? (typeof props.name === "string" ? props.name : "Open")} data-detail-key={props.detailKey} onClick={() => props.onOpen!()}>
                 <Ic i="i-chev" class="ic s" />
               </button>
               <Show when={props.more}>{(mo) => <LMore {...mo()} />}</Show>

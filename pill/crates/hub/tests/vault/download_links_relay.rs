@@ -212,7 +212,7 @@ fn assert_locked_down(answer: &Answer) {
     let csp = answer.header("content-security-policy").unwrap_or_default();
     assert!(csp.starts_with("sandbox") && csp.contains("default-src 'none'"), "{csp}");
     assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
-    assert_eq!(answer.header("cache-control"), Some("private, no-store"));
+    assert_eq!(answer.header("cache-control"), Some("private, no-store, no-transform"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

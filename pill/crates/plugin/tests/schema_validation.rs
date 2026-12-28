@@ -1699,7 +1699,7 @@ fn a_proxy_max_tier_comes_only_with_an_allowlist() {
 fn the_environment_cannot_be_hijacked() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
-    for name in ["PATH", "IFS", "BASH_ENV", "ENV", "HOME", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "GIT_SSH_COMMAND", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "do_not_track"] {
+    for name in ["PATH", "PSMODULEPATH", "IFS", "BASH_ENV", "ENV", "HOME", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "GIT_SSH_COMMAND", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "do_not_track"] {
         cases.refused(&format!("an override of {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!("x"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
     }
     cases.refused("a pager that runs something", template(), |m| m["runtime"]["env_overrides"]["AWS_PAGER"] = json!("less"), "/runtime/env_overrides/AWS_PAGER", "const");

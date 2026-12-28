@@ -168,8 +168,17 @@ try {
   let key = await security({ transport: "usb", defaultBackupEligibility: true, defaultBackupState: true });
   await go("/enroll");
   await ready("register");
+  // Which YubiKey it is, first: it is not asked for a touch till then.
   await click("register");
   await page.until(`!document.getElementById("fault").hidden`);
+  assert.match(await text("fault"), /Name the YubiKey first/);
+  await look("enroll-unnamed");
+  await page.run(`document.getElementById("device").value = "Stick 2"`);
+  await click("register");
+  await page.until(`/^Only letters/.test(document.getElementById("fault").textContent)`);
+  await page.run(`document.getElementById("device").value = "stick-2"`);
+  await click("register");
+  await page.until(`/passkey/.test(document.getElementById("fault").textContent)`);
   assert.match(await text("fault"), /synced passkey/);
   assert.equal(await faultIn(), "new");
   await look("enroll-refused");
@@ -182,6 +191,7 @@ try {
   await go("/enroll");
   await ready("register");
   await look("enroll");
+  await page.run(`document.getElementById("device").value = "stick-2"`);
   await click("register");
   await ready("test");
   await look("enroll-registered");
@@ -189,6 +199,7 @@ try {
   await page.until(`!document.getElementById("done").hidden`);
   const entry = JSON.parse(await text("entry"));
   assert.equal(entry.require_uv, true);
+  assert.equal(entry.device, "stick-2");
   assert.match(entry.key, /^webauthn-es256 release-sign\.pill\.dev \S+ \S+$/);
   await look("enroll-done");
 

@@ -121,9 +121,14 @@ fn stamped(ask: &Ask) -> Option<pill_proto::OutwardActionId> {
     }
 }
 
-fn charge_part() -> Value {
-    json!({ "kind": "preflight_approval", "action": "Charge order 1042", "target": "Acme Corp", "undo": "Refund it", "category": "finance", "integration_id": "stripe",
+fn bill_part() -> Value {
+    json!({ "kind": "preflight_approval", "action": "Bill from Acme for order 1042", "target": "Acme Corp", "undo": "Void it in Bigcapital", "category": "finance", "integration_id": "bigcapital",
             "line_items": [{ "description": "Order 1042", "amount": 4900 }], "totals": { "currency": "usd", "total": 4900 }, "outward_kind": "payment" })
+}
+
+/// A Bigcapital bill opened for `rate`, to be paid.
+fn bill(rate: &str) -> Vec<String> {
+    ["bills", "create", "--open", "--data", &json!({ "entries": [{ "quantity": 1, "rate": rate }] }).to_string()].map(str::to_owned).to_vec()
 }
 
 fn journal_part(credit: i64) -> Value {
@@ -132,69 +137,90 @@ fn journal_part(credit: i64) -> Value {
             "totals": { "currency": "USD", "debit_total": 25000, "credit_total": credit } })
 }
 
-/// Reads and drafts pass unheld; a live charge is refused until the member
-/// says yes, then goes once: its yes is used, its outward action updated. A
-/// refund, whose currency is its charge's and nowhere in the call, never goes.
+/// Drafts pass unheld; a bill opened is refused until the member says yes,
+/// then goes once: its yes is used, its outward action updated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stripe_charge_waits_on_a_yes_used_once_and_logs_its_outward_action() {
-    let w = world("ni-w6-stripe").await;
-    assert_eq!(preflight::classify_cli("stripe", &argv("refunds list --limit 5")), Gate::Pass);
-    assert_eq!(preflight::classify_cli("stripe", &argv("get /v1/balance")), Gate::Pass);
-    let charge = argv("charges create --customer cus_1 --amount 4900 --currency usd");
-    let call = preflight::Call::Cli(&charge);
-    let need = held(preflight::classify_cli("stripe", &charge));
+async fn a_bill_waits_on_a_yes_used_once_and_logs_its_outward_action() {
+    let w = world("ni-w6-bill").await;
+    assert_eq!(preflight::classify_cli("bigcapital", &argv("bills create --vendor 2")), Gate::Pass);
+    let opened = bill("49.00");
+    let call = preflight::Call::Cli(&opened);
+    let need = held(preflight::classify_cli("bigcapital", &opened));
 
     // No approval: refused, saying how to ask.
     let refused = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err();
-    assert!(refused.contains("preflight_approval") && refused.contains("stripe"), "{refused}");
+    assert!(refused.contains("preflight_approval") && refused.contains("bigcapital") && refused.contains("begins with `create`") && refused.contains("naming the `bill`") && !refused.contains("or `bill`"), "{refused}");
 
-    let ask = w.approved(w.agent(), charge_part()).await;
+    // One that says another thing of it never fits.
+    let mut hold = bill_part();
+    hold["action"] = json!("Set the bill from Acme to draft");
+    let other = w.approved(w.agent(), hold).await;
+    assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err().contains("draft"));
+    assert!(w.ask(&other).await.parts[0].answer.as_ref().unwrap().used.is_none());
+
+    // `Bill Acme` says that Acme owes, and this is what Acme is owed.
+    let mut owes = bill_part();
+    owes["action"] = json!("Bill Acme Corp for order 1042");
+    let other = w.approved(w.agent(), owes).await;
+    assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.is_err());
+    assert!(w.ask(&other).await.parts[0].answer.as_ref().unwrap().used.is_none());
+
+    let ask = w.approved(w.agent(), bill_part()).await;
     let oac = stamped(&w.ask(&ask).await).expect("the yes recorded an outward action");
     assert_eq!(w.outward(&oac).await.status, OutwardActionStatus::Open);
 
     // Another amount than the approved one never spends it.
-    let more = argv("charges create --customer cus_1 --amount 9900 --currency usd");
-    assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, preflight::Call::Cli(&more)).await.unwrap_err().contains("not the approved"));
-    // Nor does one that names no currency.
-    let unsaid = argv("charges create --customer cus_1 --amount 4900");
-    assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, preflight::Call::Cli(&unsaid)).await.unwrap_err().contains("proves which currency"));
+    let more = bill("99.00");
+    assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, preflight::Call::Cli(&more)).await.is_err());
     assert!(w.ask(&ask).await.parts[0].answer.as_ref().unwrap().used.is_none());
     let claimed = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.expect("claimed");
     assert_eq!((claimed.ask.clone(), claimed.outward_action_id.clone()), (ask.clone(), Some(oac.clone())));
     assert!(w.ask(&ask).await.parts[0].answer.as_ref().unwrap().used.is_some(), "told to the record as used first");
 
     // Single use: the same yes never rides a second call.
-    let again = preflight::claim(&w.hub.record, &w.thread, need, None, call).await.unwrap_err();
-    assert!(again.contains("already used"), "{again}");
+    assert!(preflight::claim(&w.hub.record, &w.thread, need, None, call).await.is_err());
 
-    let out = "{\n  \"id\": \"ch_3PabcdEFGH12345678\",\n  \"object\": \"charge\",\n  \"status\": \"succeeded\"\n}";
-    let updated = preflight::enrich(&w.hub.record, &claimed, &preflight::extract(out), preflight::Ended::Done).await;
+    let updated = preflight::enrich(&w.hub.record, &claimed, &preflight::extract("{\"id\": 812}"), preflight::Ended::Done).await;
     assert_eq!(updated, Some(oac.clone()));
     let row = w.outward(&oac).await;
     assert_eq!(row.status, OutwardActionStatus::Resolved);
-    assert!(row.references.iter().any(|r| r == "ch_3PabcdEFGH12345678") && row.references.iter().any(|r| r == "USD 49.00"), "{:?}", row.references);
+    assert!(row.references.iter().any(|r| r == "812") && row.references.iter().any(|r| r == "USD 49.00"), "{:?}", row.references);
     assert_eq!(row.counterparty, "Acme Corp");
+}
 
-    // A refund never goes, on a yes of its own, whatever currency it names.
-    let mut back = charge_part();
-    back["action"] = json!("Refund order 1042");
-    let given = w.approved(w.agent(), back).await;
-    for words in ["refunds create --charge ch_1 --amount 4900", "refunds create --charge ch_1 --amount 4900 --currency usd"] {
-        let refund = argv(words);
-        let need = held(preflight::classify_cli("stripe", &refund));
-        assert!(preflight::claim(&w.hub.record, &w.thread, need, None, preflight::Call::Cli(&refund)).await.unwrap_err().contains("hosted server"), "{words}");
+/// Stripe's CLI only reads: a change through it goes on no yes, one that says
+/// just what it does among them, and spends none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stripes_cli_writes_go_on_no_yes() {
+    let w = world("ni-w6-stripe").await;
+    assert_eq!(preflight::classify_cli("stripe", &argv("refunds list --limit 5")), Gate::Pass);
+    assert_eq!(preflight::classify_cli("stripe", &argv("get /v1/balance")), Gate::Pass);
+    let mut part = bill_part();
+    part["integration_id"] = json!("stripe");
+    for (action, words) in [
+        ("Charge order 1042", "charges create --customer cus_1 --amount 4900 --currency usd"),
+        ("Charge order 1042", "charges create --amount 4900 --currency usd --stripe-account acct_2"),
+        ("Create the subscription for Acme", "subscriptions create --customer cus_1 -d items[0][quantity]=1000"),
+        ("Refund order 1042", "refunds create --charge ch_1 --amount 4900 --currency usd"),
+    ] {
+        part["action"] = json!(action);
+        let given = w.approved(w.agent(), part.clone()).await;
+        let call = argv(words);
+        let need = held(preflight::classify_cli("stripe", &call));
+        let refused = preflight::claim(&w.hub.record, &w.thread, need, None, preflight::Call::Cli(&call)).await.unwrap_err();
+        assert!(refused.contains("hosted server") && !refused.contains("raise an Inbox Ask"), "{words}: {refused}");
+        assert!(w.ask(&given).await.parts[0].answer.as_ref().unwrap().used.is_none(), "a refused call never spends the yes");
     }
-    assert!(w.ask(&given).await.parts[0].answer.as_ref().unwrap().used.is_none(), "a refused call never spends the yes");
 }
 
 /// Two calls at the same moment on one yes: exactly one goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_calls_never_replay_one_yes() {
     let w = world("ni-w6-concurrent").await;
-    w.approved(w.agent(), charge_part()).await;
-    let charge = argv("charges create --customer cus_1 --amount 4900 --currency usd");
-    let need = held(preflight::classify_cli("stripe", &charge));
-    let call = preflight::Call::Cli(&charge);
+    w.approved(w.agent(), bill_part()).await;
+    let opened = bill("49.00");
+    let need = held(preflight::classify_cli("bigcapital", &opened));
+    let call = preflight::Call::Cli(&opened);
     let (a, b) = tokio::join!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call), preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call));
     assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} / {b:?}");
 }

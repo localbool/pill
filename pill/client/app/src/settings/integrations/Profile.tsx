@@ -22,14 +22,14 @@ import type { JSX } from "@solidjs/web";
 import { Confirm, Menu, Seg, Spin, toast } from "../../kit";
 import type { Row } from "@pill/sync";
 import { Ic, str } from "../../ui";
-import { LChoice, LSwitch, LWords } from "../Form";
+import { LChoice, LSwitch, LWords, uid } from "../Form";
 import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
 import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubIn, hubName, profileLevel, profileLocked } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, seenFacts } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { openIntegrations, openSetup } from "./launch";
@@ -168,7 +168,7 @@ export function machineFacts(e: Pick<Entry, "tier" | "auth"> & Partial<Pick<Entr
   const m = machines.find((x) => x.id === at);
   if (!m && !loaded) return [];
   const away = !!m && m.heard !== false && !m.connected;
-  return [{ name: "Machine", value: machineName(machines, at) }, ...(away && m.seen ? [{ name: "Last seen", value: cap(ago(m.seen, now)) }] : [])];
+  return [{ name: "Machine", value: machineName(machines, at) }, ...(away ? seenFacts(m.seen, now) : [])];
 }
 
 /**
@@ -223,20 +223,23 @@ export function profileStops(places: string[], wakes: ReadonlyArray<{ routine: R
 
 /**
  * A row that ends in a segmented choice. The choice shown is the saved one: a choice the page puts off (a raise that
- * waits for a sign-in) goes back to it as soon as the change has been handled.
+ * waits for a sign-in) goes back to it as soon as the change has been handled. Its line describes the choice, so one who
+ * comes to it by keyboard hears why it stands as it does. `data-none`: the saved one is not among them, so none is taken.
  */
 function SegRow<T extends string>(props: { name: string; line?: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => unknown; disabled?: boolean }): JSX.Element {
+  const lineId = uid("int-seg");
   const [shown, setShown] = createSignal<T | null>(null);
+  const taken = () => shown() ?? props.value;
   const pick = (v: T) => {
     setShown(() => v);
     void Promise.resolve(props.onChange(v)).finally(() => setShown(null));
   };
   return (
     <li>
-      <div class="us-row um-int-segrow">
-        <LWords name={props.name} line={props.line} />
+      <div class="us-row um-int-segrow" data-none={props.options.some((o) => o.value === taken()) ? undefined : ""}>
+        <LWords name={props.name} line={props.line} lineId={lineId} />
         <span class="us-row-e">
-          <Seg label={props.name} value={shown() ?? props.value} options={props.options} onChange={pick} disabled={props.disabled} />
+          <Seg label={props.name} describedBy={props.line ? lineId : undefined} value={taken()} options={props.options} onChange={pick} disabled={props.disabled} />
         </span>
       </div>
     </li>
@@ -440,8 +443,13 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
   const offered = () => offeredLevels(props.entry);
   const own = () => profileLevel(props.entry, props.p);
   const lower = () => offered().filter((l) => rankOf(l) < rankOf(own()));
-  /** The one level offered, where this profile is kept under it: agents can run nothing on it until it is raised. */
-  const raiseTo = () => (offered().length === 1 && rankOf(own()) < rankOf(offered()[0]!) ? offered()[0]! : null);
+  /** The lowest level offered, where this profile is kept under them all: agents can run nothing on it until it is raised. */
+  const raiseTo = () => raiseNeeded(props.entry, own()) ?? null;
+  /**
+   * What that means and what ends it, in the terms of what the row ends with. The level it is kept at is not said: nothing
+   * here offers it. Said calmly, as every reason here is: red is a state's word alone.
+   */
+  const droppedLine = () => (raiseTo() ? `Agents cannot use this profile until you ${offered().length > 1 ? "choose a level" : "raise it"}.` : undefined);
   const policy = (pl: PlaceRef) => policyFor(rows.policies(), pl.place, props.entry.id);
   // The places that name this profile, and the ones of those where it is held lower.
   const named = () => props.places.filter((pl) => !policy(pl)?.all_profiles && namedLevel(policy(pl), props.p, offered()) !== NONE);
@@ -505,19 +513,20 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
   return (
     <LSection name="Can do" id="int-can">
       <LRows label="Can do">
-        {/* One level is said, not chosen; but a profile kept under it says so, with the way up. */}
+        {/* One level is said, not chosen. A profile kept under every level offered says so, with the way up: a button where
+            one is offered, the choice itself (none of it taken) where there are several. */}
         <Show
           when={offered().length > 1}
           fallback={
             <LRow
               name="Level"
               value={raiseTo() ? undefined : levelWord(own())}
-              line={raiseTo() ? `${levelWord(own())} is no longer offered. Agents cannot use this profile until you raise it.` : undefined}
+              line={droppedLine()}
               end={raiseTo() ? <button type="button" class="u-btn" onClick={() => void change(raiseTo()!)}>{`Raise to ${levelWord(raiseTo()!)}`}</button> : undefined}
             />
           }
         >
-          <SegRow name="Level" value={own()} options={levelChoices(props.entry)} onChange={(v) => change(v)} />
+          <SegRow name="Level" value={own()} options={levelChoices(props.entry)} line={droppedLine()} onChange={(v) => change(v)} />
         </Show>
       </LRows>
       <Show when={limited().length}>

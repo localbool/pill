@@ -19,9 +19,10 @@
 //! here, and Stripe, PandaDoc, PayPal, Mercury, Ramp and Brex in [`hosted`],
 //! where an approval says every value the call carries, and a PandaDoc send
 //! the very text of the document that goes out
-//! ([`resolve_pinned_deliverables`]). Stripe is held
-//! both ways: its own hosted server (the built-in), and its CLI
-//! ([`classify_stripe`]) for a profile that still runs it.
+//! ([`resolve_pinned_deliverables`]). DocuSign, Xero and Bigcapital are told by
+//! the verbs each operation is said with ([`says`]). Stripe goes one way: its
+//! own hosted server (the built-in). A profile that still ran its CLI could
+//! read with it, and no approval lets it write ([`classify_stripe`]).
 //!
 //! However the call ends (answered, refused, timed out, its future dropped),
 //! the outward action the yes recorded (NI-P3-C stamps it on the part) says
@@ -38,6 +39,9 @@ use serde_json::Value;
 use crate::record::Record;
 
 pub mod hosted;
+mod says;
+
+use says::Says;
 
 pub const DOCUSIGN: &str = "docusign";
 pub const XERO: &str = "xero";
@@ -95,15 +99,10 @@ pub struct Need {
     /// A money movement that always names its amount (a payout, a transfer,
     /// a charge): refused when the call names none.
     pub amount_required: bool,
-    /// The operation's family (`refund`, `payout`, `invoice`, `send`): the
-    /// one the approval's `action` names ([`family_of`]) must be it.
-    pub family: Option<&'static str>,
-    /// For a tool held by default (one no family covers): the nouns of its
-    /// name (`contact`, `workflow`, `token`), one of which the approval says
-    /// as a whole word (or the tool's name itself).
-    pub nouns: Vec<String>,
+    /// How the approval's `action` says it, for one [`says`] has the words of.
+    pub says: Option<Says>,
     /// For a call to one of the servers in [`hosted`]: all that its approval
-    /// says, in place of `family` and `nouns`.
+    /// says, in place of `says`.
     pub hosted: Option<Box<hosted::Hosted>>,
     /// Why no approval lets this call through, for one Pill cannot check
     /// where it runs.
@@ -111,12 +110,12 @@ pub struct Need {
 }
 
 impl Need {
-    fn signature(op: &str, dispatch: bool, signers: bool, effect: Effect, track: bool, family: Option<&'static str>) -> Need {
-        Need { integration: DOCUSIGN, category: PreflightKind::Signature, op: op.to_owned(), dispatch, signers: signers || dispatch, journal: false, effect, track_envelope: track, amount_required: false, family, nouns: Vec::new(), hosted: None, refused: None }
+    fn signature(op: &str, dispatch: bool, signers: bool, effect: Effect, track: bool, says: Option<Says>) -> Need {
+        Need { integration: DOCUSIGN, category: PreflightKind::Signature, op: op.to_owned(), dispatch, signers: signers || dispatch, journal: false, effect, track_envelope: track, amount_required: false, says, hosted: None, refused: None }
     }
 
-    fn finance(integration: &'static str, op: String, journal: bool, effect: Effect, family: Option<&'static str>) -> Need {
-        Need { integration, category: PreflightKind::Finance, op, dispatch: false, signers: false, journal, effect, track_envelope: false, amount_required: false, family, nouns: Vec::new(), hosted: None, refused: None }
+    fn finance(integration: &'static str, op: String, journal: bool, effect: Effect, says: Option<Says>) -> Need {
+        Need { integration, category: PreflightKind::Finance, op, dispatch: false, signers: false, journal, effect, track_envelope: false, amount_required: false, says, hosted: None, refused: None }
     }
 
     fn with_amount(mut self, required: bool) -> Need {
@@ -127,14 +126,6 @@ impl Need {
     /// One that no approval lets through.
     fn never(mut self, why: String) -> Need {
         self.refused = Some(why);
-        self
-    }
-
-    /// A tool no family covers names its own nouns.
-    fn with_nouns(mut self, tool: &str) -> Need {
-        if self.family.is_none() {
-            self.nouns = nouns_of(tool);
-        }
         self
     }
 }
@@ -171,22 +162,6 @@ fn name_words(tool: &str) -> Vec<String> {
     words
 }
 
-/// The words of a tool's name past its leading verb, singular: what an
-/// approval of it names.
-pub fn nouns_of(tool: &str) -> Vec<String> {
-    let words = name_words(tool);
-    const VERBS: [&str; 26] = [
-        "create", "update", "delete", "get", "trigger", "start", "complete", "install", "generate", "send", "email", "void", "authorise", "authorize", "remove", "add", "set", "approve", "cancel", "clone", "run", "post", "publish", "put", "patch", "resend",
-    ];
-    let start = words.iter().take_while(|w| VERBS.contains(&w.as_str())).count();
-    let nouns: Vec<String> = words[start.min(words.len())..].iter().map(|w| singular(w)).filter(|w| !w.is_empty()).collect();
-    if nouns.is_empty() {
-        words.iter().map(|w| singular(w)).collect()
-    } else {
-        nouns
-    }
-}
-
 /// A word without a plain plural's `s`.
 fn singular(word: &str) -> String {
     match word.strip_suffix('s') {
@@ -198,246 +173,6 @@ fn singular(word: &str) -> String {
 /// A text's words, lowercase, whole.
 fn tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
-}
-
-/// The operation family the word at `at` names, with the one after it
-/// (`pay out`), if it names one.
-fn family_at(words: &[String], at: usize) -> Option<&'static str> {
-    let next = words.get(at + 1).map(String::as_str);
-    let w = words.get(at)?.as_str();
-    match (w, next) {
-        ("pay", Some("out")) => Some("payout"),
-        ("top", Some("up")) => Some("topup"),
-        ("purchase", Some("order")) | ("purchase", Some("orders")) => Some("purchase_order"),
-        _ if w.starts_with("refund") => Some("refund"),
-        _ if w.starts_with("payout") => Some("payout"),
-        _ if w.starts_with("transfer") => Some("transfer"),
-        _ if w.starts_with("subscri") => Some("subscription"),
-        _ if w == "topup" || w == "topups" => Some("topup"),
-        _ if w.starts_with("invoice") || w == "bill" || w == "bills" || w == "billed" => Some("invoice"),
-        _ if w.starts_with("credit") => Some("credit"),
-        _ if w.starts_with("journal") => Some("journal"),
-        _ if w.starts_with("dispute") => Some("dispute"),
-        _ if w.starts_with("quote") => Some("quote"),
-        _ if w == "balance" || w == "balances" => Some("balance"),
-        _ if ["charge", "charges", "charged", "payment", "payments", "pay", "paid", "capture", "captured", "captures"].contains(&w) => Some("payment"),
-        _ if ["bank", "deposit", "deposits", "spend"].contains(&w) => Some("bank"),
-        _ if w.starts_with("remind") || w.starts_with("resend") || w.starts_with("nudge") => Some("remind"),
-        _ if w.starts_with("recipient") || w.starts_with("signer") || w.starts_with("correct") => Some("recipients"),
-        _ if ["send", "sends", "sent", "sign", "signs", "signature", "signing"].contains(&w) => Some("send"),
-        _ => None,
-    }
-}
-
-/// The verbs an `action` may begin with that say a thing is done, whatever it
-/// is done to. One that is not here (`hold`, `block`, `reject`, any word Pill
-/// does not know) begins no approval.
-const DOES: [&str; 82] = [
-    "accept", "activate", "add", "adjust", "allocate", "amend", "apply", "approve", "assign", "attach", "authorise", "authorize", "begin", "book", "capture", "change", "charge", "collect", "complete", "concede", "confirm", "copy", "correct",
-    "create", "credit", "deliver", "edit", "email", "enable", "enter", "execute", "extend", "finalise", "finalize", "finish", "generate", "grant", "import", "increase", "increment", "install", "invite", "invoice", "issue", "launch", "link",
-    "make", "mark", "modify", "move", "nudge", "open", "pay", "post", "prepare", "process", "publish", "raise", "reassign", "record", "refund", "register", "remind", "renew", "replace", "resend", "resume", "run", "schedule", "send", "set",
-    "settle", "share", "sign", "start", "submit", "sync", "transfer", "trigger", "update", "upload", "use",
-];
-
-/// The verbs that say a thing is not to go ahead, or is taken back.
-const REFUSES: [&str; 40] = [
-    "abandon", "abort", "annul", "avoid", "block", "cease", "contest", "decline", "defer", "delay", "deny", "disallow", "disapprove", "dismiss", "end", "forbid", "freeze", "halt", "hold", "invalidate", "keep", "nullify", "oppose", "overturn", "pause",
-    "postpone", "prevent", "refuse", "reject", "repeal", "rescind", "retract", "skip", "stall", "suspend", "terminate", "unapprove", "undo", "withdraw", "withhold",
-];
-
-/// Whether a word is a form of one of these verbs (`hold`, `holds`, `holding`,
-/// `held`), or the noun of one (`cancellation`, `rejection`).
-fn any_form(word: &str, verbs: &[&str]) -> bool {
-    const IRREGULAR: [(&str, &str); 30] = [
-        ("held", "hold"), ("kept", "keep"), ("froze", "freeze"), ("frozen", "freeze"), ("withheld", "withhold"), ("withdrawn", "withdraw"), ("withdrew", "withdraw"), ("forbidden", "forbid"), ("undone", "undo"), ("undid", "undo"),
-        ("cancellation", "cancel"), ("cancelation", "cancel"), ("deletion", "delete"), ("removal", "remove"), ("revocation", "revoke"), ("stoppage", "stop"), ("annulment", "annul"), ("blockage", "block"), ("denial", "deny"), ("disapproval", "disapprove"),
-        ("dismissal", "dismiss"), ("invalidation", "invalidate"), ("postponement", "postpone"), ("prevention", "prevent"), ("refusal", "refuse"), ("rejection", "reject"), ("rescission", "rescind"), ("retraction", "retract"), ("suspension", "suspend"), ("termination", "terminate"),
-    ];
-    let one = |word: &str| verbs.iter().any(|v| hosted::form_of(word, v)) || IRREGULAR.iter().any(|(form, verb)| *form == word && verbs.contains(verb));
-    one(word) || (word == "withdrawal" && verbs.contains(&"withdraw")) || word.strip_suffix('s').is_some_and(|noun| noun.ends_with("ion") && one(noun))
-}
-
-/// Whether a word says the thing is taken back (`reverse`, `reversal`).
-fn reverses(word: &str) -> bool {
-    word.starts_with("revers")
-}
-
-/// Whether the word at `at` says a thing is called off, or not to go ahead.
-fn opposes(words: &[String], at: usize) -> bool {
-    let word = words[at].as_str();
-    // The books' own: `the year end`, `the quarter ending 31 March`,
-    // `deferred revenue`.
-    let of_a_period = hosted::form_of(word, "end") && at.checked_sub(1).is_some_and(|before| ["year", "month", "quarter", "period", "week", "day", "term", "half"].contains(&words[before].as_str()));
-    let of_the_books = word == "deferred" && words.get(at + 1).is_some_and(|next| ["revenue", "income", "tax", "expense", "expenses", "cost", "costs"].contains(&next.as_str()));
-    !of_a_period && !of_the_books && (any_form(word, &REFUSES) || any_form(word, &CANCEL_WORDS))
-}
-
-/// Whether the word at `at` only says what the thing after it is like (`the
-/// cancelled order`, `cancelled order 1042`), and nothing of what is done:
-/// never one that says how a thing stands (`the refund is a declined one`,
-/// `refund declined for order 1042`).
-fn described(words: &[String], at: usize) -> bool {
-    const BEFORE: [&str; 13] = ["the", "a", "an", "this", "that", "its", "their", "our", "his", "her", "all", "each", "s"];
-    const STANDS: [&str; 13] = ["is", "are", "was", "were", "be", "been", "being", "as", "stays", "remains", "becomes", "gets", "got"];
-    const AFTER: [&str; 21] = ["and", "as", "at", "because", "but", "by", "due", "for", "from", "if", "in", "of", "on", "one", "or", "per", "pending", "to", "until", "while", "with"];
-    const THINGS: [&str; 16] = ["booking", "bookings", "charge", "cheque", "delivery", "event", "invoice", "item", "items", "order", "orders", "payment", "purchase", "shipment", "subscription", "trip"];
-    let word = words[at].as_str();
-    let participle = word.ends_with("ed") || ["held", "kept", "frozen", "withheld", "withdrawn", "forbidden", "undone"].contains(&word);
-    let Some(next) = words.get(at + 1).map(String::as_str) else { return false };
-    let before = at.checked_sub(1).map(|b| words[b].as_str()).unwrap_or_default();
-    let stands = at.checked_sub(2).is_some_and(|b| STANDS.contains(&words[b].as_str()));
-    participle && !AFTER.contains(&next) && ((BEFORE.contains(&before) && !stands) || (at == 1 && THINGS.contains(&next)))
-}
-
-/// The first word after an action's own that turns it round: `Approve the hold
-/// on the refund`, `Refund request denied`. A word for what some thing is like
-/// ([`described`]) turns nothing round, but for the thing itself that is done
-/// (`named`, where a verb such as `Create` leaves it to be said: `Create a
-/// cancelled invoice`).
-fn turned_round(words: &[String], named: Option<usize>) -> Option<&str> {
-    (1..words.len()).find(|at| opposes(words, *at) && !(described(words, *at) && named.is_none_or(|named| *at > named))).map(|at| words[at].as_str())
-}
-
-/// Whether an action begins by calling something off: a cancel's verb, `write
-/// off`, or marking it uncollectible. `Voided` says how a thing is, and calls
-/// nothing off.
-fn calls_off(words: &[String]) -> bool {
-    let Some(first) = words.first() else { return false };
-    let off = !first.ends_with("ed") && any_form(first, &CANCEL_WORDS);
-    off || writes_off(words)
-}
-
-fn writes_off(words: &[String]) -> bool {
-    let Some(first) = words.first() else { return false };
-    (any_form(first, &["write"]) && words.get(1).is_some_and(|w| w == "off")) || (any_form(first, &["mark"]) && words.iter().any(|w| w == "uncollectible"))
-}
-
-/// What, after an action that calls something off, takes that back: `Stop the
-/// cancellation`, `Remove void from invoice 12`, `Cancel the hold`. Calling off
-/// a copy of what was called off (`Cancel the voided invoice's copy`) does not.
-fn takes_back(words: &[String]) -> Option<&str> {
-    let written = writes_off(words);
-    (1..words.len()).find(|at| opposes(words, *at) && !described(words, *at) && !(written && words[*at] == "uncollectible")).map(|at| words[at].as_str())
-}
-
-/// How many words the family named at `at` takes: `credit note` is one thing.
-fn family_words(words: &[String], at: usize) -> usize {
-    let next = words.get(at + 1).map(String::as_str);
-    match (words[at].as_str(), next) {
-        ("pay", Some("out")) | ("top", Some("up")) | ("purchase", Some("order" | "orders")) => 2,
-        (w, Some("note" | "notes")) if w.starts_with("credit") => 2,
-        _ => 1,
-    }
-}
-
-/// The family a run of nouns at `at` names: the last is the thing (`a bank
-/// transfer`, `a subscription invoice`), and a refund among them makes it one
-/// (`a payment refund`, `a refund payment`).
-fn family_run(words: &[String], at: usize) -> Option<&'static str> {
-    let mut at = at;
-    let mut last = None;
-    while let Some(family) = family_at(words, at) {
-        if family == "refund" {
-            return Some(family);
-        }
-        last = Some(family);
-        at += family_words(words, at);
-    }
-    last
-}
-
-/// The family an action's first word names, as a verb (`Refund payment for
-/// order 1042` is a refund) or as the thing (`Payment refund` is one too);
-/// none, where the words after it make it unclear which way it goes.
-fn first_family(words: &[String]) -> Option<&'static str> {
-    // Things alone, never what is done.
-    const THINGS: [&str; 18] = ["payment", "payments", "payout", "payouts", "subscription", "subscriptions", "journal", "journals", "balance", "balances", "topup", "topups", "bank", "deposit", "deposits", "purchase", "signature", "quote"];
-    // The families money moves by, whose refund goes the other way.
-    const MONEY: [&str; 9] = ["payment", "payout", "invoice", "credit", "transfer", "topup", "bank", "balance", "subscription"];
-    let family = family_at(words, 0)?;
-    if !MONEY.contains(&family) {
-        return if THINGS.contains(&words[0].as_str()) { family_run(words, 0) } else { Some(family) };
-    }
-    let after = family_words(words, 0);
-    let object = after + words[after.min(words.len())..].iter().take_while(|w| ["the", "a", "an", "this", "that", "its", "their", "our"].contains(&w.as_str())).count();
-    if family_at(words, object) == Some("refund") {
-        // `Pay a refund` makes one; `Invoice the refund` is anybody's guess.
-        return (object == after || family == "payment" || family == "payout").then_some("refund");
-    }
-    if THINGS.contains(&words[0].as_str()) {
-        return family_run(words, 0);
-    }
-    let moved = words.get(after).is_some_and(|w| ["payment", "payments", "payout", "payouts", "transfer", "transfers"].contains(&w.as_str()));
-    Some(family).filter(|family| !(moved && ["invoice", "credit"].contains(family)))
-}
-
-/// The operation family an approval's `action` names, its first word deciding
-/// whether it names any: that word is the operation itself (`Refund payment
-/// for order 1042` is a refund, never a payment), or says that one is done or
-/// called off (`Authorise invoice 9`, `Void invoice 12`), the first family
-/// named after it being the one. Anything else (`Hold the refund`, `Block the
-/// transfer`), and one that says what is not to happen, names none.
-pub fn family_of(text: &str) -> Option<&'static str> {
-    family_in(text, "")
-}
-
-/// [`family_of`] an `action`; the `target` names the family where the action
-/// says what is done and leaves out to what (`Authorise`, of `Invoice 12`).
-fn family_in(action: &str, target: &str) -> Option<&'static str> {
-    if hosted::denies(action) || hosted::denies(target) {
-        return None;
-    }
-    let words = tokens(action);
-    let first = words.first()?;
-    if family_at(&words, 0).is_some() {
-        return first_family(&words).filter(|_| turned_round(&words, None).is_none());
-    }
-    let off = calls_off(&words);
-    let (closes, takes) = (any_form(first, &["close"]), any_form(first, &["reverse"]));
-    if !(off || closes || takes || any_form(first, &DOES)) {
-        return None;
-    }
-    let against = |words: &[String], named: usize| if off { takes_back(words).is_some() } else { turned_round(words, Some(named)).is_some() };
-    // Said by the action, or else by the target, after an empty first word.
-    let target = std::iter::once(String::new()).chain(tokens(target)).collect::<Vec<_>>();
-    let named = |words: &[String]| (1..words.len()).find(|at| family_at(words, *at).is_some());
-    let (said, at) = match (named(&words), named(&target)) {
-        (Some(at), _) => (&words, at),
-        (None, Some(at)) if !against(&words, words.len()) => (&target, at),
-        _ => return None,
-    };
-    if against(said, at) {
-        return None;
-    }
-    match family_run(said, at)? {
-        "dispute" => Some("dispute"),
-        _ if closes => None,
-        family @ ("transfer" | "refund") => Some(family),
-        _ if takes => None,
-        family => Some(family),
-    }
-}
-
-/// Whether an action authorises a reversal itself: it begins by reversing the
-/// thing (`Reverse the transfer`), or what it does or names is the reversal
-/// (`Issue the reversal of transfer tr_1`, `Transfer reversal for tr_1`). One
-/// that only mentions one (`Transfer the reversed funds`, `Transfer USD 49,
-/// reversal to follow`) moves money the other way.
-fn authorises_reversal(words: &[String]) -> bool {
-    let Some(first) = words.first() else { return false };
-    if words.iter().filter(|w| reverses(w)).count() != 1 {
-        return false;
-    }
-    if ["reverse", "reverses", "reversing"].contains(&first.as_str()) {
-        return !words.windows(2).any(|w| w[0] == "to" && family_at(w, 1).is_some());
-    }
-    let noun = |at: usize| words.get(at).is_some_and(|w| w == "reversal" || w == "reversals");
-    let named = |at: usize| noun(at) || (at < words.len() && family_at(words, at).is_some() && noun(at + family_words(words, at)));
-    if family_at(words, 0).is_some() {
-        return named(0);
-    }
-    let object = 1 + words[1..].iter().take_while(|w| ["the", "a", "an", "this", "that", "its", "their", "our"].contains(&w.as_str())).count();
-    any_form(first, &DOES) && named(object)
 }
 
 /// What the gate makes of a call.
@@ -566,8 +301,8 @@ pub fn classify_remote(integration: &str, tool: &str, args: &Value) -> Gate {
     }
     if too_deep(args) {
         return match integration {
-            DOCUSIGN => Gate::Held(Need::signature(tool, false, false, Effect::Open, false, None).with_nouns(tool)),
-            XERO => Gate::Held(Need::finance(XERO, tool.to_owned(), false, Effect::Resolved, None).with_nouns(tool)),
+            DOCUSIGN => Gate::Held(Need::signature(tool, false, false, Effect::Open, false, Some(Says::tool(tool)))),
+            XERO => Gate::Held(Need::finance(XERO, tool.to_owned(), false, Effect::Resolved, Some(Says::tool(tool)))),
             _ => Gate::Pass,
         };
     }
@@ -579,10 +314,9 @@ pub fn classify_remote(integration: &str, tool: &str, args: &Value) -> Gate {
 }
 
 const DOCUSIGN_LIVE: [&str; 6] = ["sent", "voided", "completed", "delivered", "signed", "correct"];
+/// Those of an envelope that is not taken back.
+const DOCUSIGN_GOES_ON: [&str; 5] = ["sent", "completed", "delivered", "signed", "correct"];
 const DOCUSIGN_WRAPPERS: [&str; 4] = ["envelopedefinition", "envelope", "body", "request"];
-const SEND: Option<&str> = Some("send");
-const REMIND: Option<&str> = Some("remind");
-const RECIPIENTS: Option<&str> = Some("recipients");
 
 /// Whether a held DocuSign send names no recipient by email: a draft sent
 /// (`updateEnvelope`, `sendEnvelope`) is checked against the envelope's own
@@ -827,22 +561,57 @@ pub fn classify_docusign(tool: &str, args: &Value) -> Gate {
     if reads.iter().any(|p| name.starts_with(p)) || name.contains("skill") {
         return Gate::Pass;
     }
+    // Taken back and sent at once: which of the two it does is DocuSign's to say.
+    let voids = any_status_in(args, &["voided"]);
+    if (voids || ["void", "cancel", "delete"].iter().any(|p| name.starts_with(p))) && any_status_in(args, &DOCUSIGN_GOES_ON) {
+        return Gate::Held(Need::signature(tool, false, false, Effect::Cancelled, false, None).never("it voids an envelope and gives another status too, so no approval can say which it does: make one call per status".into()));
+    }
     if name.starts_with("createenvelope") {
         // A draft (`status: "created"`, and nothing in it sent) is saved, never sent.
-        return if all_drafts(args, "created", &[], &DOCUSIGN_WRAPPERS, &DOCUSIGN_LIVE) { Gate::Pass } else { Gate::Held(Need::signature(tool, true, true, Effect::Open, true, SEND)) };
+        return if all_drafts(args, "created", &[], &DOCUSIGN_WRAPPERS, &DOCUSIGN_LIVE) { Gate::Pass } else { Gate::Held(Need::signature(tool, true, true, Effect::Open, true, Some(Says::envelope_sent(true)))) };
     }
     let need = match name.as_str() {
-        "updateenvelope" if any_status_in(args, &["voided"]) => Need::signature(tool, false, false, Effect::Cancelled, false, None),
-        "updateenvelope" if any_status_in(args, &["sent"]) => Need::signature(tool, true, true, Effect::Open, true, SEND),
-        "sendenvelope" => Need::signature(tool, true, true, Effect::Open, true, SEND),
-        "voidenvelope" | "deleteenvelope" => Need::signature(tool, false, false, Effect::Cancelled, false, None),
-        "sendreminder" | "resendenvelope" => Need::signature(tool, false, false, Effect::Open, false, REMIND),
-        "updateenveloperecipients" | "correctenvelope" | "updaterecipients" => Need::signature(tool, false, true, Effect::Open, false, RECIPIENTS),
+        "updateenvelope" if voids => Need::signature(tool, false, false, Effect::Cancelled, false, Some(Says::envelope_voided(false))),
+        "updateenvelope" if any_status_in(args, &["sent"]) => Need::signature(tool, true, true, Effect::Open, true, Some(Says::envelope_sent(false))),
+        "sendenvelope" => Need::signature(tool, true, true, Effect::Open, true, Some(Says::envelope_sent(true))),
+        "voidenvelope" | "deleteenvelope" => Need::signature(tool, false, false, Effect::Cancelled, false, Some(Says::envelope_voided(true))),
+        "sendreminder" | "resendenvelope" => Need::signature(tool, false, false, Effect::Open, false, Some(Says::reminder())),
+        "updateenveloperecipients" | "correctenvelope" | "updaterecipients" => Need::signature(tool, false, true, Effect::Open, false, Some(Says::recipients())),
         // Corrections, Workflow Builder and CLM steps, anything unknown: held.
         // Its approval names the tool's own nouns (`workflow`, `task`, `token`).
-        _ => Need::signature(tool, false, false, if name.starts_with("void") || name.starts_with("cancel") || name.starts_with("delete") { Effect::Cancelled } else { Effect::Open }, false, None).with_nouns(tool),
+        _ => Need::signature(tool, false, false, if name.starts_with("void") || name.starts_with("cancel") || name.starts_with("delete") { Effect::Cancelled } else { Effect::Open }, false, Some(Says::tool(tool))),
     };
     Gate::Held(need)
+}
+
+/// The records a Xero call may carry beside its own (a payment's `Invoice`).
+/// No `item`: it has no status, and `items` may be what a tool calls its own.
+const XERO_RECORDS: [&str; 12] = ["invoice", "creditnote", "quote", "purchaseorder", "manualjournal", "banktransaction", "banktransfer", "prepayment", "overpayment", "payment", "contact", "account"];
+
+/// Every value under `key` that a Xero call gives the records its tool is of,
+/// at any depth: never one of another record it only names (`update_payment`'s
+/// `Invoice.Status`). A tool of no record known here is read whole.
+fn xero_own<'a>(value: &'a Value, tool: &str, key: &str, out: &mut Vec<&'a Value>, depth: usize) {
+    if depth > DEPTH_MOST {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let k = folded(k);
+                if k == key {
+                    out.push(v);
+                }
+                let record = singular(&k);
+                let other = XERO_RECORDS.contains(&record.as_str()) && !tool.contains(&record) && XERO_RECORDS.iter().any(|own| tool.contains(own));
+                if !other {
+                    xero_own(v, tool, key, out, depth + 1);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| xero_own(item, tool, key, out, depth + 1)),
+        _ => {}
+    }
 }
 
 const XERO_LIVE: [&str; 9] = ["SUBMITTED", "AUTHORISED", "AUTHORIZED", "PAID", "VOIDED", "DELETED", "POSTED", "SENT", "ACCEPTED"];
@@ -863,30 +632,6 @@ const XERO_DRAFTABLE: [&str; 11] = [
     "updatemanualjournal",
 ];
 
-/// The family a Xero operation's approval names, by what it writes; none
-/// for a tool held by default (its nouns are named instead).
-fn xero_family(name: &str) -> Option<&'static str> {
-    if name.contains("creditnote") {
-        Some("credit")
-    } else if name.contains("invoice") {
-        Some("invoice")
-    } else if name.contains("manualjournal") {
-        Some("journal")
-    } else if name.contains("banktransfer") {
-        Some("transfer")
-    } else if name.contains("banktransaction") {
-        Some("bank")
-    } else if name.contains("payment") {
-        Some("payment")
-    } else if name.contains("quote") {
-        Some("quote")
-    } else if name.contains("purchaseorder") {
-        Some("purchase_order")
-    } else {
-        None
-    }
-}
-
 /// Xero: reads (`list*`, `get*`, `search*`, `find*`) and verified drafts
 /// pass; every other write is held, unknown ones included.
 pub fn classify_xero(tool: &str, args: &Value) -> Gate {
@@ -898,8 +643,19 @@ pub fn classify_xero(tool: &str, args: &Value) -> Gate {
     if XERO_DRAFTABLE.contains(&name.as_str()) && all_drafts(args, "DRAFT", &XERO_COLLECTIONS, &XERO_WRAPPERS, &XERO_LIVE) {
         return Gate::Pass;
     }
-    let cancels = name.starts_with("void") || name.starts_with("delete") || name.starts_with("remove") || any_status_in(args, &["VOIDED", "DELETED"]);
-    Gate::Held(Need::finance(XERO, tool.to_owned(), journal, if cancels { Effect::Cancelled } else { Effect::Resolved }, xero_family(&name)).with_nouns(tool))
+    let own = |key: &str| {
+        let mut found = Vec::new();
+        xero_own(args, &name, key, &mut found, 0);
+        found.into_iter().filter(|v| !v.is_null()).map(|v| v.as_str().map_or_else(|| "(not text)".to_owned(), |v| v.trim().to_ascii_uppercase())).collect::<Vec<String>>()
+    };
+    let statuses = own("status");
+    let cancels = name.starts_with("void") || name.starts_with("delete") || name.starts_with("remove") || statuses.iter().any(|s| s == "VOIDED" || s == "DELETED");
+    let types = if name.contains("invoice") { own("type") } else { Vec::new() };
+    let need = |says| Need::finance(XERO, tool.to_owned(), journal, if cancels { Effect::Cancelled } else { Effect::Resolved }, says);
+    Gate::Held(match Says::xero(tool, cancels, &statuses, &types) {
+        Ok(says) => need(Some(says)),
+        Err(why) => need(None).never(why),
+    })
 }
 
 /// An `integration_exec` run (`stripe`, `bigcapital`).
@@ -910,43 +666,6 @@ pub fn classify_cli(integration: &str, argv: &[String]) -> Gate {
         _ => Gate::Pass,
     }
 }
-
-/// The Stripe CLI's own flags that take a value, on a raw `post` or `delete`
-/// (`pkg/requests/base.go`, `pkg/cmd/root.go`): one that is neither here nor
-/// in [`STRIPE_NO_VALUE`] is no flag of theirs. Long ones without their `--`.
-const STRIPE_VALUED_FLAGS: [&str; 17] = [
-    "data",
-    "expand",
-    "request-header",
-    "idempotency",
-    "stripe-version",
-    "stripe-account",
-    "stripe-context",
-    "project-name",
-    "api-key",
-    "color",
-    "config",
-    "device-name",
-    "log-level",
-    "access-base",
-    "api-base",
-    "dashboard-base",
-    "format",
-];
-/// Its short flags that take a value, on any request.
-const STRIPE_VALUED_SHORTS: [char; 6] = ['d', 'e', 'H', 'i', 'v', 'p'];
-/// Its short flags that take none (`--confirm`, `--show-headers`, `--help`).
-const STRIPE_BOOL_SHORTS: [char; 3] = ['c', 's', 'h'];
-/// The flags that may stand before a command: the root's, which all take a
-/// value. Any other there takes the command's own word for its value.
-const STRIPE_ROOT_FLAGS: [&str; 10] = ["-p", "--project-name", "--api-key", "--color", "--config", "--device-name", "--log-level", "--access-base", "--api-base", "--dashboard-base"];
-/// The flags that take no value: its own, and the held commands' yes-or-no
-/// ones, spelled as [`flag_name`] does. `--off-session` is not one: it is
-/// `recurring` or `one_off` too, so it is read only as `--off-session=true`.
-const STRIPE_NO_VALUE: [&str; 16] = [
-    "live", "confirm", "show-headers", "dark-style", "dry-run", "help", "version", "capture", "discountable", "error-on-requires-action", "use-stripe-sdk", "auto-advance", "cancel-at-period-end", "trial-from-plan", "automatic-payment-methods.enabled",
-    "automatic-tax.enabled",
-];
 
 /// A command's positional words, read two ways: `known` (only the flags
 /// known to take a value eat the next word) and `cobra` (every flag but
@@ -994,410 +713,110 @@ fn flag(argv: &[String], name: &str) -> bool {
     argv.iter().any(|arg| arg == name || arg.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')).is_some_and(|v| !v.eq_ignore_ascii_case("false")))
 }
 
-/// A raw API path as Stripe reaches it: an address's host dropped, `#…` and
-/// `?…` cut, percent-decoded, `\` as `/`, `//` collapsed, `.` and `..`
-/// resolved, lowercase.
-pub fn normalized_path(raw: &str) -> String {
-    let mut path = raw.trim().to_ascii_lowercase();
-    if let Some(at) = path.find("://") {
-        let rest = &path[at + 3..];
-        path = rest.find('/').map_or_else(|| "/".to_owned(), |slash| rest[slash..].to_owned());
-    }
-    for _ in 0..3 {
-        let decoded = percent_decoded(&path);
-        if decoded == path {
-            break;
-        }
-        path = decoded;
-    }
-    if let Some(cut) = path.find(['#', '?']) {
-        path.truncate(cut);
-    }
-    let path = path.replace('\\', "/");
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part.trim() {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    format!("/{}", parts.join("/"))
-}
-
-fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    let hex = |b: u8| (b as char).to_digit(16);
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The objects a raw path may name by id alone (`stripe delete sub_1`), of
-/// those a held command acts on.
-const STRIPE_ID_ROOTS: [(&str, &str); 11] = [
-    ("ch", "charges"),
-    ("py", "charges"),
-    ("cn", "credit_notes"),
-    ("ii", "invoiceitems"),
-    ("in", "invoices"),
-    ("pi", "payment_intents"),
-    ("po", "payouts"),
-    ("re", "refunds"),
-    ("sub", "subscriptions"),
-    ("tr", "transfers"),
-    ("tu", "topups"),
+/// The flags that may stand before a command: the root's, which all take a
+/// value. Any other there takes the command's own word for its value.
+const STRIPE_ROOT_FLAGS: [&str; 5] = ["-p", "--project-name", "--color", "--device-name", "--log-level"];
+/// The flags that send a command, and the key it is signed with, elsewhere, or
+/// give it another key or another file of them: held wherever they stand.
+const STRIPE_STEERS: [&str; 5] = ["--api-base", "--access-base", "--dashboard-base", "--config", "--api-key"];
+/// The CLI's own commands that change nothing, at Stripe or here. Never
+/// `fixtures` or `trigger`, which send whatever a file says (`fixtures list`
+/// runs a file named `list`), nor one that signs in or out, opens a browser or
+/// passes events on (`listen`).
+const STRIPE_TOOLS: [&str; 6] = ["status", "version", "help", "whoami", "logs", "resources"];
+/// The resources the CLI has commands of by one word (`charges list`).
+const STRIPE_RESOURCES: [&str; 66] = [
+    "accounts", "apple_pay_domains", "application_fees", "balance", "balance_settings", "balance_transactions", "capabilities", "cash_balances", "charges", "confirmation_tokens", "country_specs", "coupons", "credit_note_line_items", "credit_notes",
+    "customer_balance_transactions", "customer_cash_balance_transactions", "customers", "disputes", "events", "exchange_rates", "external_accounts", "fee_refunds", "file_links", "files", "invoice_line_items", "invoice_payments",
+    "invoice_rendering_templates", "invoiceitems", "invoices", "line_items", "mandates", "payment_attempt_records", "payment_intent_amount_details_line_items", "payment_intents", "payment_links", "payment_method_configurations",
+    "payment_method_domains", "payment_methods", "payment_records", "payment_sources", "payouts", "persons", "plans", "prices", "product_features", "products", "promotion_codes", "quotes", "refunds", "reviews", "scheduled_query_runs", "setup_attempts",
+    "setup_intents", "shipping_rates", "sources", "subscription_items", "subscription_schedules", "subscriptions", "tax_codes", "tax_ids", "tax_rates", "tokens", "topups", "transfer_reversals", "transfers", "webhook_endpoints",
+];
+/// Its groups of resources: one more word before a command's own two
+/// (`treasury outbound_payments list`). Never `apps`, a plugin's own.
+const STRIPE_SPACES: [&str; 17] = [
+    "billing", "billing_portal", "checkout", "climate", "entitlements", "financial_connections", "forwarding", "identity", "issuing", "product_catalog", "radar", "reporting", "tax", "terminal", "test_helpers", "three_d_secure", "treasury",
+];
+/// Its groups within a group, under `v2` alone.
+const STRIPE_DEEPER: [(&str, &str); 2] = [("core", "vaults"), ("data", "reportings")];
+/// The verbs that only read: each is a `GET` wherever the CLI has it, and none
+/// of its writes has one of these names (all 897 commands of 1.57.0).
+const STRIPE_READS: [&str; 13] = [
+    "find", "list", "list_computed_upfront_line_items", "list_contract_term_quantity_changes", "list_contract_terms", "list_line_items", "list_owners", "list_payment_methods", "retrieve", "retrieve_contract_term", "retrieve_features", "retrieve_payment_method", "search",
+];
+/// Its reads named by what they read, each of its one resource alone: elsewhere
+/// the same word is a resource, with writes of its own (`persons create`).
+const STRIPE_NOUN_READS: [(&str, &str); 7] = [
+    ("accounts", "capabilities"), ("accounts", "persons"), ("credit_notes", "preview"), ("credit_notes", "preview_lines"), ("customers", "balance_transactions"), ("quotes", "pdf"), ("sources", "source_transactions"),
 ];
 
-/// The path the Stripe CLI requests for a raw command's word: one with no
-/// version is under `/v1` (`post /payouts`), and an object's id is its path.
-/// None for one not written plainly: the CLI sends a `?query` along beside
-/// the parameters read here, and an escape, a `..`, an address or a doubled
-/// `/` may reach another path than it shows.
-fn stripe_path(raw: &str) -> Option<String> {
-    let bare = raw.strip_prefix('/').unwrap_or(raw).to_ascii_lowercase();
-    if bare.split('/').any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
-        return None;
-    }
-    if bare.starts_with("v1/") || bare.starts_with("v2/") {
-        return Some(format!("/{bare}"));
-    }
-    // An id is its kind and one plain word (`sub_sched_1` is another kind's).
-    let id = |rest: &str| rest.trim_start_matches("test_").trim_start_matches("live_").chars().all(|c| c.is_ascii_alphanumeric());
-    let root = bare.split_once('_').filter(|(_, rest)| !raw.starts_with('/') && id(rest)).and_then(|(kind, _)| STRIPE_ID_ROOTS.iter().find(|(of, _)| *of == kind));
-    Some(match root {
-        Some((_, root)) => format!("/v1/{root}/{bare}"),
-        None => format!("/v1/{bare}"),
-    })
-}
-
-/// The family an approval of a Stripe resource names.
-fn stripe_family(resource: &str) -> Option<&'static str> {
-    Some(match resource {
-        "refunds" | "application_fees" | "fee_refunds" => "refund",
-        "invoices" | "invoiceitems" => "invoice",
-        "credit_notes" => "credit",
-        "charges" | "payment_intents" | "outbound_payments" => "payment",
-        "payouts" => "payout",
-        "transfers" | "transfer_reversals" | "inbound_transfers" | "outbound_transfers" | "treasury" => "transfer",
-        "subscriptions" => "subscription",
-        "topups" => "topup",
-        "disputes" => "dispute",
-        "quotes" => "quote",
-        "customers" | "customer_balance_transactions" => "balance",
-        _ => return None,
-    })
-}
-
-/// The Stripe writes Pill knows: (resource, action, effect, amount needed),
-/// by the command's own words or by its raw path's (`/v1/<resource>` creates,
-/// `/v1/<resource>/<id>` updates, `/v1/<resource>/<id>/<action>`). A refund,
-/// a capture or a reversal naming no amount moves all of it. Any other write
-/// is refused ([`classify_stripe`]).
-const STRIPE_HELD: [(&str, &str, Effect, bool); 51] = [
-    ("refunds", "create", Effect::Resolved, true),
-    ("refunds", "cancel", Effect::Cancelled, false),
-    ("invoices", "create", Effect::Resolved, false),
-    ("invoices", "finalize", Effect::Resolved, false),
-    ("invoices", "finalize_invoice", Effect::Resolved, false),
-    ("invoices", "pay", Effect::Resolved, false),
-    ("invoices", "send", Effect::Resolved, false),
-    ("invoices", "send_invoice", Effect::Resolved, false),
-    ("invoices", "void", Effect::Cancelled, false),
-    ("invoices", "void_invoice", Effect::Cancelled, false),
-    ("invoices", "mark_uncollectible", Effect::Cancelled, false),
-    ("invoiceitems", "create", Effect::Resolved, false),
-    ("invoiceitems", "update", Effect::Resolved, false),
-    ("invoiceitems", "delete", Effect::Cancelled, false),
-    ("credit_notes", "create", Effect::Resolved, false),
-    ("credit_notes", "void", Effect::Cancelled, false),
-    ("credit_notes", "void_credit_note", Effect::Cancelled, false),
-    ("charges", "create", Effect::Resolved, true),
-    ("charges", "capture", Effect::Resolved, true),
-    ("payment_intents", "create", Effect::Resolved, true),
-    ("payment_intents", "confirm", Effect::Resolved, false),
-    ("payment_intents", "capture", Effect::Resolved, true),
-    ("payment_intents", "increment_authorization", Effect::Resolved, false),
-    ("payment_intents", "cancel", Effect::Cancelled, false),
-    ("payouts", "create", Effect::Resolved, true),
-    ("payouts", "cancel", Effect::Cancelled, false),
-    ("transfers", "create", Effect::Resolved, true),
-    ("subscriptions", "create", Effect::Resolved, false),
-    ("subscriptions", "update", Effect::Resolved, false),
-    ("subscriptions", "resume", Effect::Resolved, false),
-    ("subscriptions", "cancel", Effect::Cancelled, false),
-    ("subscriptions", "delete", Effect::Cancelled, false),
-    ("topups", "create", Effect::Resolved, true),
-    ("disputes", "close", Effect::Resolved, false),
-    ("quotes", "finalize", Effect::Resolved, false),
-    ("quotes", "finalize_quote", Effect::Resolved, false),
-    ("quotes", "accept", Effect::Resolved, false),
-    ("outbound_payments", "create", Effect::Resolved, true),
-    ("outbound_transfers", "create", Effect::Resolved, true),
-    ("inbound_transfers", "create", Effect::Resolved, true),
-    ("transfer_reversals", "create", Effect::Resolved, true),
-    ("fee_refunds", "create", Effect::Resolved, true),
-    ("customer_balance_transactions", "create", Effect::Resolved, true),
-    ("payment_intents", "apply_customer_balance", Effect::Resolved, true),
-    ("payment_intents", "update", Effect::Resolved, false),
-    ("invoices", "delete", Effect::Cancelled, false),
-    ("charges", "refund", Effect::Resolved, true),
-    ("charges", "refunds", Effect::Resolved, true),
-    ("application_fees", "refunds", Effect::Resolved, true),
-    ("transfers", "reversals", Effect::Resolved, true),
-    ("customers", "balance_transactions", Effect::Resolved, true),
-];
-/// Those of them no approval lets through here: each takes money to or from
-/// something that exists already (a customer's balance, an account money is
-/// pulled from, a payment), and what an approval says of it cannot be held to
-/// the call alone. An applied balance is the whole of it whatever the amount
-/// named, where an invoice made the payment.
-const STRIPE_HOSTED_ONLY: [(&str, &str); 5] =
-    [("customer_balance_transactions", "create"), ("customers", "balance_transactions"), ("inbound_transfers", "create"), ("payment_intents", "apply_customer_balance"), ("payment_intents", "update")];
-/// The resources the CLI has under `treasury` alone.
-const STRIPE_TREASURY: [&str; 3] = ["outbound_payments", "outbound_transfers", "inbound_transfers"];
-/// The CLI's groups of resources: one more word before a command's own two.
-const STRIPE_SPACES: [&str; 18] = [
-    "apps", "billing", "billing_portal", "checkout", "climate", "entitlements", "financial_connections", "forwarding", "identity", "issuing", "product_catalog", "radar", "reporting", "tax", "terminal", "test_helpers", "three_d_secure", "treasury",
-];
-/// The CLI's own commands that change nothing at Stripe.
-const STRIPE_TOOLS: [&str; 14] = ["status", "version", "help", "login", "logout", "whoami", "config", "completion", "listen", "logs", "open", "resources", "docs", "community"];
-/// The actions that only read: no write of the CLI's has one of these names.
-const STRIPE_READS: [&str; 6] = ["list", "retrieve", "search", "find", "preview_lines", "pdf"];
-
-/// A Stripe command that writes, as the CLI itself reads it.
-struct StripeCall {
-    /// As said back (`refunds create`, `post /v1/refunds`).
-    op: String,
-    /// The group its resource is in, if any (`treasury`, `v2`).
-    space: Option<String>,
-    resource: String,
-    action: String,
-    /// The objects it acts on, by id.
-    targets: Vec<String>,
-    /// Every parameter it sends, by one name however it is spelled:
-    /// `--price-data.unit-amount`, `--price_data[unit_amount]` and
-    /// `-d price_data[unit_amount]=` are all `price_data.unit_amount`.
-    params: Vec<(String, String)>,
-}
-
-enum StripeSays {
-    /// It changes nothing.
-    Reads,
-    Writes(StripeCall),
-    /// What it does cannot be told for sure: its words, and why.
-    Unclear(String, String),
-}
-
-/// A flag's name in one spelling: `price_data[unit_amount]` and
-/// `price_data.unit_amount` are `price-data.unit-amount`.
-fn flag_name(name: &str) -> String {
-    name.trim().to_ascii_lowercase().replace('_', "-").split(['.', '[', ']']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".")
-}
-
-/// A flag, or a parameter it sends, with its value.
-type StripePair = (String, String);
-
-/// The words of a Stripe command past its own, as pflag reads them: those
-/// that are no flag's, and each flag with its value. `Err` where it cannot be
-/// told whether a word is a flag or the value of the one before it: a value
-/// that looks like a flag (`--description --amount=5`), a flag with none, and
-/// on a raw command a flag the CLI does not have.
-fn stripe_flags(args: &[String], raw: bool) -> Result<(Vec<String>, Vec<StripePair>), String> {
-    let (mut words, mut flags) = (Vec::new(), Vec::new());
-    let mut at = 0;
-    while let Some(arg) = args.get(at) {
-        at += 1;
-        if arg == "--" {
-            words.extend(args[at..].iter().cloned());
-            break;
-        }
-        if !arg.starts_with('-') || arg.len() == 1 {
-            words.push(arg.clone());
-            continue;
-        }
-        let (name, joined) = if let Some(long) = arg.strip_prefix("--") {
-            let (name, joined) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value.to_owned())));
-            let name = flag_name(name);
-            if STRIPE_NO_VALUE.contains(&name.as_str()) {
-                // The CLI joins a plain `true` or `false` to one of these.
-                if joined.is_none() && args.get(at).is_some_and(|next| next == "true" || next == "false") {
-                    at += 1;
-                }
-                continue;
-            }
-            if raw && !STRIPE_VALUED_FLAGS.contains(&name.as_str()) {
-                return Err(format!("`{}` is no flag of its own", cut(arg, 80)));
-            }
-            (name, joined)
-        } else {
-            // A cluster: flags that take none, then at most one that takes
-            // what is left of it, or the next word (`-sd amount=5`).
-            let rest = arg[1..].trim_start_matches(STRIPE_BOOL_SHORTS);
-            let Some(short) = rest.chars().next() else { continue };
-            if short == '=' {
-                continue;
-            }
-            if !STRIPE_VALUED_SHORTS.contains(&short) {
-                return Err(format!("`{}` is no flag of its own", cut(arg, 80)));
-            }
-            let value = &rest[short.len_utf8()..];
-            let value = value.strip_prefix('=').unwrap_or(value);
-            (if short == 'd' { "data".to_owned() } else { format!("-{short}") }, (!value.is_empty()).then(|| value.to_owned()))
-        };
-        let value = match joined {
-            Some(value) => value,
-            None => {
-                let next = args.get(at).ok_or_else(|| format!("`{}` has no value", cut(arg, 80)))?;
-                // A number below zero is no flag.
-                if next.starts_with('-') && !next[1..].starts_with(|c: char| c.is_ascii_digit()) {
-                    return Err(format!("`{}` may be the value of `{}` or a flag of its own", cut(next, 80), cut(arg, 80)));
-                }
-                at += 1;
-                next.clone()
-            }
-        };
-        flags.push((name, value));
-    }
-    Ok((words, flags))
-}
-
-/// The parameters a Stripe command's flags send. `Err` for one that holds
-/// others where they are not read (JSON).
-fn stripe_params(flags: Vec<StripePair>) -> Result<Vec<StripePair>, String> {
-    let mut out = Vec::new();
-    for (name, value) in flags {
-        let (key, value) = if name == "data" { value.split_once('=').map(|(key, v)| (key.to_owned(), v.to_owned())).ok_or("a `-d` is not one `key=value`")? } else { (name, value) };
-        if value.trim_start().starts_with(['{', '[']) || key.trim_start().starts_with(['{', '"']) {
-            return Err(format!("`{}` holds JSON", cut(&key, 80)));
-        }
-        out.push((flag_name(&key).replace('-', "_"), value));
-    }
-    Ok(out)
-}
-
-/// What a Stripe command does, by its own words in their places: a flag's
-/// value never names it, and one whose flags could be read another way is
-/// [`StripeSays::Unclear`].
-fn stripe_says(argv: &[String]) -> StripeSays {
-    // Past a `--`, `--help` is a word like any other.
-    let helps = asks_help(argv) && !argv.iter().any(|arg| arg == "--");
-    if argv.is_empty() || helps || (argv.len() == 1 && ["--version", "-v"].contains(&argv[0].as_str())) {
-        return StripeSays::Reads;
-    }
+/// A Stripe command's own words, as the CLI finds it: past the root's flags, up
+/// to the first other one, so a flag's value never names it. None where a flag
+/// Pill cannot place stands before it.
+fn stripe_words(argv: &[String]) -> Option<Vec<String>> {
     let mut start = 0;
     while let Some(arg) = argv.get(start).filter(|arg| arg.starts_with('-')) {
         let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
         let joined = name.len() < arg.len();
         if !STRIPE_ROOT_FLAGS.contains(&name) || (!joined && argv.get(start + 1).is_some_and(|value| value.starts_with('-'))) {
-            let op = argv.iter().filter(|a| !a.starts_with('-')).take(3).map(|a| cut(a, 40)).collect::<Vec<_>>().join(" ");
-            return StripeSays::Unclear(op, format!("`{}` stands before the command", cut(arg, 80)));
+            return None;
         }
         start += if joined { 1 } else { 2 };
     }
-    let args = argv.get(start..).unwrap_or_default();
-    let words: Vec<String> = args.iter().take_while(|arg| !arg.starts_with('-')).map(|arg| word(arg)).collect();
-    let nth = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
-    if STRIPE_TOOLS.contains(&nth(0)) {
-        return StripeSays::Reads;
-    }
-    let preview = usize::from(nth(0) == "preview");
-    let verb = nth(preview);
-    if verb == "get" {
-        return StripeSays::Reads;
-    }
-    if verb == "post" || verb == "delete" {
-        let read = stripe_flags(&args[preview + 1..], true).and_then(|(paths, flags)| Ok((paths, stripe_params(flags)?)));
-        let (paths, params) = match read {
-            Ok(read) => read,
-            Err(why) => return StripeSays::Unclear(verb.to_owned(), why),
-        };
-        let [path] = paths.as_slice() else { return StripeSays::Unclear(verb.to_owned(), format!("it names {} paths, not one", paths.len())) };
-        let Some(path) = stripe_path(path) else {
-            return StripeSays::Unclear(format!("{verb} {}", cut(&normalized_path(path), 80)), "its path is not written plainly (`/v1/refunds`, with every parameter in a `-d` and none after a `?`)".into());
-        };
-        let mut parts: Vec<&str> = path.split('/').skip(1).collect();
-        let space = if parts[0] == "v2" { Some("v2") } else { parts.get(1).copied().filter(|part| STRIPE_SPACES.contains(part)) };
-        let before = if space.is_some_and(|space| space != "v2") { 2 } else { 1 };
-        parts.drain(..before);
-        let (resource, action, targets) = match (verb, parts.as_slice()) {
-            ("post", [resource]) => (*resource, "create", vec![]),
-            ("post", [resource, id]) => (*resource, "update", vec![*id]),
-            ("delete", [resource, id]) => (*resource, "delete", vec![*id]),
-            ("post", [resource, id, action]) => (*resource, *action, vec![*id]),
-            _ => ("", "", vec![]),
-        };
-        let owned = |of: &str| of.to_owned();
-        return StripeSays::Writes(StripeCall { op: format!("{verb} {path}"), space: space.map(owned), resource: owned(resource), action: owned(action), targets: targets.into_iter().map(owned).collect(), params });
-    }
-    // Where its resource is: past `v2` and its group, or a group.
-    let (space, at) = match nth(preview) {
-        "v2" => (Some("v2"), preview + 2),
-        space if preview == 0 && STRIPE_SPACES.contains(&space) => (Some(space), 1),
-        _ => (words.first().map(String::as_str).filter(|_| preview == 1), preview),
-    };
-    let (resource, action) = (nth(at), nth(at + 1));
-    if STRIPE_READS.contains(&action) {
-        return StripeSays::Reads;
-    }
-    let op = match space {
-        None | Some("treasury") if !action.is_empty() => format!("{resource} {action}"),
-        _ => words.iter().take(at + 2).map(|w| cut(w, 40)).collect::<Vec<_>>().join(" "),
-    };
-    if action.is_empty() && words.len() < args.len() {
-        return StripeSays::Unclear(op, "a flag stands before the end of the command".into());
-    }
-    let rest = args.get(at + 2..).unwrap_or_default();
-    match stripe_flags(rest, false).and_then(|(targets, flags)| Ok((targets, stripe_params(flags)?))) {
-        Ok((targets, params)) => StripeSays::Writes(StripeCall { op, space: space.map(str::to_owned), resource: resource.to_owned(), action: action.to_owned(), targets, params }),
-        Err(why) => StripeSays::Unclear(op, why),
-    }
+    Some(argv.get(start..).unwrap_or_default().iter().take_while(|arg| !arg.starts_with('-')).map(|arg| word(arg)).collect())
 }
 
-impl StripeCall {
-    /// What Pill knows of it, if it does.
-    fn known(&self) -> Option<&'static (&'static str, &'static str, Effect, bool)> {
-        let treasury = STRIPE_TREASURY.contains(&self.resource.as_str());
-        let space = self.space.as_deref();
-        STRIPE_HELD.iter().find(|(resource, action, ..)| self.resource == *resource && self.action == *action).filter(|_| if treasury { space == Some("treasury") } else { space.is_none() })
-    }
-}
-
-/// Stripe: reads pass, and `--help` alone at the end; every write is held.
-/// One Pill does not know, or whose words could be read two ways, is let
-/// through by no approval: Stripe's hosted server makes it, where Pill reads
-/// what it does.
-pub fn classify_stripe(argv: &[String]) -> Gate {
-    let elsewhere = "make it through Stripe's hosted server, where Pill reads what it does first";
-    let call = match stripe_says(argv) {
-        StripeSays::Reads => return Gate::Pass,
-        StripeSays::Unclear(op, why) => {
-            let why = format!("what it does cannot be told for sure ({why}): write the command first, then what it acts on, then each flag as `--name=value` or `-d key=value`, or {elsewhere}");
-            return Gate::Held(Need::finance(STRIPE, op, false, Effect::Resolved, None).never(why));
+/// Whether a Stripe command changes nothing: `words` are its own, of `argv`.
+fn stripe_reads(words: &[String], argv: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let reads = |action: Option<&&str>| action.is_some_and(|action| STRIPE_READS.contains(action));
+    match words.as_slice() {
+        ["get", ..] | ["preview", "get", ..] => true,
+        ["preview", "v2", rest @ ..] | ["v2", rest @ ..] => {
+            let deeper = matches!(rest, [space, group, ..] if STRIPE_DEEPER.contains(&(*space, *group)));
+            reads(rest.get(if deeper { 3 } else { 2 }))
         }
-        StripeSays::Writes(call) => call,
-    };
-    // A charge's refund is a refund, wherever its path begins.
-    let family = if call.action.starts_with("refund") { Some("refund") } else { stripe_family(&call.resource) };
-    let Some((resource, action, effect, amount)) = call.known() else {
-        let effect = if ["cancel", "delete", "void"].iter().any(|off| call.action.starts_with(off)) { Effect::Cancelled } else { Effect::Resolved };
-        return Gate::Held(Need::finance(STRIPE, call.op, false, effect, family).never(format!("Pill does not know what this Stripe command moves: {elsewhere}")));
-    };
-    let need = Need::finance(STRIPE, call.op, false, *effect, family).with_amount(*amount);
-    Gate::Held(if STRIPE_HOSTED_ONLY.contains(&(*resource, *action)) { need.never(format!("Pill cannot check here what this Stripe command acts on: {elsewhere}")) } else { need })
+        // Its other flags write the file it lists, or open it to be edited.
+        ["config"] => matches!(argv, [.., config, list] if config == "config" && list == "--list"),
+        // Without it, the script is written to a file.
+        ["completion"] => argv.iter().any(|arg| arg == "--write-to-stdout"),
+        // Its settings, wherever among its flags they are asked for.
+        ["docs", rest @ ..] => matches!(rest, ["prefs", "list"]) || !argv.iter().any(|arg| word(arg) == "prefs"),
+        [first, ..] if STRIPE_TOOLS.contains(first) => true,
+        // What follows is the id it reads of.
+        [resource, action, rest @ ..] if STRIPE_NOUN_READS.contains(&(*resource, *action)) => rest.first().is_none_or(|id| id.contains('_')),
+        [resource, rest @ ..] if STRIPE_RESOURCES.contains(resource) => reads(rest.first()),
+        [space, _, rest @ ..] if STRIPE_SPACES.contains(space) => reads(rest.first()),
+        _ => false,
+    }
+}
+
+/// Stripe's CLI: what only reads passes, and `--help` alone at the end; no
+/// approval lets anything else through. What a command would do cannot be held
+/// to one here: a subscription, a quote or a payment confirmed comes to an
+/// amount no word of it says, and it is paid by a customer, for an account and
+/// with a key it need not name. Stripe's hosted server makes the change, where
+/// Pill reads all of that first.
+pub fn classify_stripe(argv: &[String]) -> Gate {
+    let steered = argv.iter().any(|arg| STRIPE_STEERS.contains(&arg.split_once('=').map_or(arg.as_str(), |(name, _)| name)));
+    // Past a `--`, `--help` is a word like any other.
+    let helps = asks_help(argv) && !argv.iter().any(|arg| arg == "--");
+    if argv.is_empty() || (helps && !steered) || (argv.len() == 1 && ["--version", "-v"].contains(&argv[0].as_str())) {
+        return Gate::Pass;
+    }
+    let words = stripe_words(argv);
+    if !steered && words.as_ref().is_some_and(|words| stripe_reads(words, argv)) {
+        return Gate::Pass;
+    }
+    // Never a flag's value, which may be a key.
+    let op = words.unwrap_or_default().iter().take(3).map(|w| cut(w, 40)).collect::<Vec<_>>().join(" ");
+    let op = if op.is_empty() { "stripe".to_owned() } else { op };
+    if steered {
+        let why = "a Stripe command here uses its profile's own key, at Stripe's own address: leave out `--api-key`, `--config`, `--api-base`, `--access-base` and `--dashboard-base`";
+        return Gate::Held(Need::finance(STRIPE, op, false, Effect::Resolved, None).never(why.into()));
+    }
+    let why = "Stripe's CLI only reads here, as Pill cannot check what a change through it comes to, who pays or on which account. Make the change through Stripe's hosted server, where Pill reads that first; to read, write the command before its flags, or use `get <path>`";
+    Gate::Held(Need::finance(STRIPE, op, false, Effect::Resolved, None).never(why.into()))
 }
 
 /// Bigcapital: a draft posted (`journals create --publish`, `journals
@@ -1411,15 +830,14 @@ pub fn classify_bigcapital(argv: &[String]) -> Gate {
         let words: Vec<String> = reading.iter().map(|w| word(w)).collect();
         for pair in words.windows(2) {
             let held = match (pair[0].as_str(), pair[1].as_str()) {
-                ("journals", "create") if flag(argv, "--publish") => Some((true, "journal")),
-                ("journals", "publish") => Some((true, "journal")),
-                ("invoices", "create") if flag(argv, "--deliver") => Some((false, "invoice")),
-                ("bills", "create") if flag(argv, "--open") => Some((false, "bill")),
+                ("journals", "create") if flag(argv, "--publish") => Some(true),
+                ("journals", "publish") => Some(true),
+                ("invoices", "create") if flag(argv, "--deliver") => Some(false),
+                ("bills", "create") if flag(argv, "--open") => Some(false),
                 _ => None,
             };
-            if let Some((journal, what)) = held {
-                let family = if what == "journal" { "journal" } else { "invoice" };
-                return Gate::Held(Need::finance(BIGCAPITAL, format!("{} {}", pair[0], pair[1]), journal, Effect::Resolved, Some(family)));
+            if let Some(journal) = held {
+                return Gate::Held(Need::finance(BIGCAPITAL, format!("{} {}", pair[0], pair[1]), journal, Effect::Resolved, Some(Says::bigcapital(&pair[0], &pair[1]))));
             }
         }
     }
@@ -1480,97 +898,6 @@ fn minor_of(value: &Value, digits: u32) -> Option<i64> {
     major.is_finite().then(|| (major * 10f64.powi(digits as i32)).round() as i64)
 }
 
-/// The verbs an approval's `action` begins with when it calls something off.
-const CANCEL_WORDS: [&str; 7] = ["void", "cancel", "delete", "uncollectible", "remove", "stop", "revoke"];
-
-/// Whether the approval's `action` names this operation: it begins by doing
-/// it (or by calling it off, for a void or a cancel), and names its family or
-/// its nouns. The `target` may say what it is done to, never what is done.
-fn op_fits(action: &str, target: &str, need: &Need) -> Result<(), String> {
-    for (field, said) in [("action", action), ("target", target)] {
-        if hosted::denies(said) {
-            return Err(format!("its `{field}` says what is not to happen: say what `{}` does", need.op));
-        }
-    }
-    let words = tokens(action);
-    let first = words.first().cloned().unwrap_or_default();
-    let against = |word: &str| format!("its `action` says `{word}`, which may mean holding, stopping or taking back what `{}` does: begin it with what the call does and say no more, and put a name that has such a word (`Acme Holding`) in `target`", need.op);
-    // What is reversed goes back the way it came: said of nothing else.
-    let undoes = name_words(&need.op).iter().any(|w| reverses(w));
-    if undoes && need.family.is_some() && !authorises_reversal(&words) {
-        return Err(format!("its `action` does not say to make the reversal, which is what `{}` does: begin it with `Reverse`", need.op));
-    }
-    if !undoes && words.iter().chain(&tokens(target)).any(|w| reverses(w)) {
-        return Err(format!("it speaks of a reversal, and `{}` makes none: leave that out of its `action` and `target`", need.op));
-    }
-    if let Some(family) = need.family {
-        let what = family.replace('_', " ");
-        match family_in(action, target) {
-            Some(named) if named == family => {}
-            Some(named) => return Err(format!("it approves a {} (its `action` names that first), not `{}`", named.replace('_', " "), need.op)),
-            None => {
-                let named = family_at(&words, 0).map_or(Some(words.len()), |_| None);
-                let turned = if calls_off(&words) { takes_back(&words) } else { turned_round(&words, named) };
-                return Err(turned.map_or_else(|| format!("its `action` does not name this operation (`{}`): begin it with what the call does ({what})", need.op), against));
-            }
-        }
-        // Closing a dispute gives it up; opening or contesting one does not.
-        if family == "dispute" && !any_form(&first, &["close", "accept", "concede"]) {
-            return Err(format!("its `action` does not say to close the dispute, which is what `{}` does", need.op));
-        }
-    }
-    // The tool named first says what it does itself, and so does its own verb.
-    let tool = folded(&need.op);
-    let by_name = !tool.is_empty() && folded(action).starts_with(&tool);
-    let own = name_words(&need.op).first().cloned().unwrap_or_default();
-    let own_verb = !own.is_empty() && any_form(&first, &[own.as_str()]);
-    // A word of the tool's own name turns nothing round.
-    let rest = if need.op.is_empty() { words.clone() } else { tokens(&action.to_lowercase().replace(&need.op.to_lowercase(), " tool ")) };
-    if !need.nouns.is_empty() {
-        let text = format!("{action} {target}");
-        let names_tool = folded(&text).contains(&tool);
-        let names_noun = tokens(&text).iter().any(|w| need.nouns.iter().any(|n| *n == singular(w)));
-        if !names_tool && !names_noun {
-            return Err(format!("its `action` does not name `{}`: say {}", need.op, need.nouns.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" or ")));
-        }
-    }
-    let off = calls_off(&words) || (by_name && calls_off(std::slice::from_ref(&own)));
-    match need.effect {
-        Effect::Cancelled if !off => Err(format!("`{}` calls something off, and its `action` does not begin by saying so (void, cancel, delete)", need.op)),
-        Effect::Cancelled => takes_back(&rest).map_or(Ok(()), |word| Err(against(word))),
-        Effect::Resolved | Effect::Open if need.family.is_some() && !off => Ok(()),
-        Effect::Resolved | Effect::Open if (off || any_form(&first, &CANCEL_WORDS)) && (need.family.is_some() || !(own_verb || by_name)) => Err(format!("it approves calling something off (`{first}`), not `{}`", need.op)),
-        // A tool no family covers: done by its own verb, or by one of the list
-        // where its own is one of them (`rejectDocument` is no approval).
-        Effect::Resolved | Effect::Open => {
-            let run = folded(action).contains(&tool) && ["run", "use"].contains(&first.as_str());
-            if !(by_name || own_verb || run || (DOES.contains(&own.as_str()) && any_form(&first, &DOES))) {
-                return Err(format!("its `action` does not say to do what `{}` does: begin it with that, or with `Run` and its name", need.op));
-            }
-            let named = rest.iter().skip(1).position(|w| w == "tool" || need.nouns.iter().any(|n| *n == singular(w))).map_or(rest.len(), |at| at + 1);
-            turned_round(&rest, Some(named)).map_or(Ok(()), |word| Err(against(word)))
-        }
-    }
-}
-
-/// The Stripe commands whose own `currency` is the one their `amount` is in
-/// (the API's parameters, <https://docs.stripe.com/api>). Every other one
-/// that takes an amount moves it in the currency of what it acts on: a credit
-/// note's invoice, a refund's charge (whatever `currency` it is given), the
-/// payment captured or authorised for more, the invoice item changed.
-const STRIPE_OWN_CURRENCY: [&str; 10] = [
-    "charges create",
-    "payment_intents create",
-    "payouts create",
-    "transfers create",
-    "topups create",
-    "invoiceitems create",
-    "invoices create",
-    "subscriptions create",
-    "outbound_payments create",
-    "outbound_transfers create",
-];
-
 /// Every value a CLI flag is given, joined (`--data=5`) or the next word
 /// (`--data 5`), wherever it stands.
 fn cli_values(argv: &[String], flag: &str) -> Vec<String> {
@@ -1580,23 +907,6 @@ fn cli_values(argv: &[String], flag: &str) -> Vec<String> {
         _ => None,
     };
     argv.iter().enumerate().filter_map(given).collect()
-}
-
-/// Whether a Stripe parameter is an amount of money, by its last name
-/// (`refund_amount`, `lines.0.amount`, `price_data.unit_amount_decimal`) or a
-/// share of one (`application_fee_percent`), not a word about one
-/// (`amount_type`).
-fn stripe_amount(param: &str) -> bool {
-    let last = param.rsplit('.').next().unwrap_or_default();
-    let words: Vec<&str> = last.split('_').collect();
-    ["application_fee", "application_fee_percent"].contains(&last) || (words.contains(&"amount") && !["type", "details", "display", "iof"].iter().any(|about| words.last() == Some(about)))
-}
-
-/// Whether a Stripe parameter says where money goes.
-fn stripe_destination(param: &str) -> bool {
-    let parts: Vec<&str> = param.split('.').collect();
-    let account = ["account_number", "routing_number", "token", "financial_account", "financial_connections_account"];
-    parts.iter().any(|part| ["destination", "destination_payment_method"].contains(part)) || (parts[0] == "destination_payment_method_data" && parts.last().is_some_and(|last| account.contains(last)))
 }
 
 /// What the approval says a finance call moves: its total, else its lines'
@@ -1720,71 +1030,6 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
         None => Err(format!("the call moves {} and the approval names no total", money(&totals.currency, got))),
     };
     match call {
-        Call::Cli(argv) if need.integration == STRIPE => {
-            let StripeSays::Writes(command) = stripe_says(argv) else { return Err("what the call does cannot be told for sure".into()) };
-            let params = &command.params;
-            let given = |keys: &[&str]| params.iter().filter(|(key, _)| keys.contains(&key.as_str())).map(|(_, v)| v.clone()).collect::<Vec<_>>();
-            let currencies = given(&["currency"]);
-            for currency in &currencies {
-                if !currency.trim().eq_ignore_ascii_case(totals.currency.trim()) {
-                    return Err(format!("the call's currency `{}` is not the approved `{}`", currency.trim(), totals.currency.trim()));
-                }
-            }
-            let own_currency = STRIPE_OWN_CURRENCY.contains(&format!("{} {}", command.resource, command.action).as_str()) && currencies.iter().any(|code| !code.trim().is_empty());
-            let amounts = given(&["amount", "amount_to_capture"]);
-            let units = given(&["unit_amount", "unit_amount_decimal"]);
-            // An amount is so many of its currency's units, and the approval's
-            // word is no proof of which: most commands move it in the currency
-            // of what they act on, whatever the call says, and the rest say
-            // their own.
-            if params.iter().any(|(key, _)| stripe_amount(key)) && !own_currency {
-                return Err(format!("nothing in the call proves which currency `{}` moves its amount in, so it cannot be checked against the approval: a refund, a credit note, a capture, a reversal and a change to a payment or an invoice item are in the currency of what they act on, so make those through Stripe's hosted server, where Pill reads it first; any other call names its own with `--currency`", need.op));
-            }
-            // An amount beside the one approved (a fee, a price made on the
-            // spot, a line's own) is more than the approval is held to here.
-            if let Some((key, _)) = params.iter().find(|(key, _)| stripe_amount(key) && !["amount", "amount_to_capture", "unit_amount", "unit_amount_decimal"].contains(&key.as_str())) {
-                return Err(format!("the call names an amount Pill does not check here (`{}`): make it through Stripe's hosted server, where the approval says every amount", cut(key, 80)));
-            }
-            if amounts.is_empty() && units.is_empty() && need.amount_required {
-                return Err(format!("`{}` names its amount (`--amount`, `--amount-to-capture` or `-d amount=`, in minor units) to be approved: one naming none moves all of it", need.op));
-            }
-            for amount in amounts {
-                let wire = amount.trim().parse::<i64>().map_err(|_| format!("the call's amount `{}` is not a whole number of minor units", amount.trim()))?;
-                let got = hosted::bind::stripe_on_card(i128::from(wire) * hosted::bind::ONE, &totals.currency)?;
-                differs("amount", got, approved)?;
-            }
-            if !units.is_empty() {
-                // A unit price times its quantity (1 when it names none).
-                if !given(&["quantity_decimal"]).is_empty() {
-                    return Err("the call names a decimal quantity, which Pill does not check here: name a whole one with `--quantity`".into());
-                }
-                let quantities = given(&["quantity"]);
-                let quantity = match quantities.as_slice() {
-                    [] => 1i64,
-                    [one] => one.trim().parse::<i64>().ok().filter(|q| *q > 0).ok_or_else(|| format!("the call's quantity `{}` is not a whole number", one.trim()))?,
-                    _ => return Err("the call names more than one quantity".into()),
-                };
-                for unit in units {
-                    let wire = hosted::bind::decimal(&Value::String(unit.clone())).ok_or_else(|| format!("the call's unit amount `{}` is not a number of minor units", unit.trim()))?;
-                    let all = wire.checked_mul(i128::from(quantity)).ok_or("the call's amounts are larger than Pill checks")?;
-                    let got = hosted::bind::stripe_on_card(all, &totals.currency)?;
-                    differs("unit amount × quantity", got, approved)?;
-                }
-            }
-            // What it acts on, and where money goes, are the approval's too.
-            match command.targets.as_slice() {
-                [] if command.action == "create" => {}
-                [id] if command.action != "create" => {
-                    if !names_id(said, id) {
-                        return Err(format!("it does not name `{}`, what the call acts on, in its `target` or `facts`", cut(id, 80)));
-                    }
-                }
-                found => return Err(format!("the call names {} objects where `{}` takes {}", found.len(), need.op, if command.action == "create" { "none" } else { "one" })),
-            }
-            if let Some((key, to)) = params.iter().find(|(key, to)| stripe_destination(key) && !names_id(said, to)) {
-                return Err(format!("it does not name `{}`, where the call sends money (`{}`), in its `target` or `facts`", cut(to, 80), cut(key, 80)));
-            }
-        }
         Call::Cli(argv) if need.integration == BIGCAPITAL => {
             let words: Vec<String> = argv.iter().filter(|a| !a.starts_with('-')).map(|a| word(a)).collect();
             if need.op == "journals publish" {
@@ -1909,6 +1154,21 @@ fn call_emails(args: &Value) -> Vec<String> {
     out
 }
 
+/// Whether an approval names every envelope a call takes back, by its id: none
+/// it takes back is one the member was not asked about.
+fn envelope_named(args: &Value, need: &Need, said: &str) -> Result<(), String> {
+    let mut found = Vec::new();
+    values_under(args, &["envelopeid", "envelopeids"], &mut found, 0);
+    let ids: Vec<&Value> = found.into_iter().flat_map(|v| v.as_array().map_or_else(|| vec![v], |all| all.iter().collect())).collect();
+    if ids.is_empty() && folded(&need.op).contains("envelope") {
+        return Err(format!("`{}` names no envelope (`envelopeId`) to check against the approval", need.op));
+    }
+    match ids.iter().find(|id| !id.as_str().is_some_and(|id| names_id(said, id))) {
+        Some(id) => Err(format!("it does not name the envelope `{}` in its `target` or `facts`", cut(id.as_str().unwrap_or("(not text)"), 80))),
+        None => Ok(()),
+    }
+}
+
 /// Whether an approval's part says what this held call does: the same
 /// integration, the profile it runs as (when the approval names one), the
 /// category, the operation, and the facts its category needs, held to the
@@ -1946,7 +1206,10 @@ pub fn approval_fits(spec: &PartSpec, need: &Need, profile: Option<&IntegrationP
         return Err(why.clone());
     }
     let said = std::iter::once(target.clone()).chain(facts.iter().flat_map(|f| [f.label.clone(), f.value.clone()])).collect::<Vec<_>>().join(" ");
-    op_fits(action, target, need)?;
+    if let Some(says) = &need.says {
+        let facts: Vec<&str> = facts.iter().flat_map(|f| [f.label.as_str(), f.value.as_str()]).collect();
+        says.fits(&need.op, action, target, &facts)?;
+    }
     match need.category {
         PreflightKind::Signature => {
             if need.dispatch && deliverables.is_empty() {
@@ -1956,6 +1219,9 @@ pub fn approval_fits(spec: &PartSpec, need: &Need, profile: Option<&IntegrationP
                 return Err("it names no signer (`signers`)".into());
             }
             if let Call::Remote(args) = call {
+                if need.effect == Effect::Cancelled {
+                    envelope_named(args, need, &format!("{action} {said}"))?;
+                }
                 let approved: Vec<String> = signers.iter().filter_map(|s| s.email.as_deref()).map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
                 let emails = call_emails(args);
                 if let Some(stranger) = emails.iter().find(|e| !approved.contains(e)) {
@@ -1997,13 +1263,15 @@ pub fn refusal(need: &Need, why: &str) -> String {
     if let Some(never) = &need.refused {
         return format!("{} `{}` was not run, and no approval lets it through: {never}.", need.integration, need.op);
     }
+    let ways = need.says.as_ref().map(|says| says.ways(&need.op)).unwrap_or_default();
     let fields = match (&need.hosted, need.category) {
         (Some(hosted), _) => match hosted::asked_for(need, hosted) {
             Some(fields) => fields,
             None => return hosted::never(need).unwrap_or_else(|| why.to_owned()),
         },
-        (None, PreflightKind::Signature) => "`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with what it does (send, void, remind, change signers), the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`".to_owned(),
-        _ => "`category: \"finance\"`, the `integration_id`, an `action` that begins with the operation (refund, pay out, void invoice, post the journal...), `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)".to_owned(),
+        (None, PreflightKind::Signature) if need.effect == Effect::Cancelled => format!("`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with {ways}, and the id of what it takes back in `target` or `facts`"),
+        (None, PreflightKind::Signature) => format!("`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with {ways}, the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`"),
+        _ => format!("`category: \"finance\"`, the `integration_id`, an `action` that begins with {ways}, `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)"),
     };
     format!(
         "{} `{}` changes something outside Pill and needs the member's yes first ({why}): raise an Inbox Ask with a `preflight_approval` part ({fields}, plus `target` and `undo`), wait for the yes, then call again. Each yes is good for one call, even one that failed or timed out; reads, `--dry-run` and drafts need none.",
@@ -2384,16 +1652,8 @@ fn cut(text: &str, most: usize) -> String {
 
 /// An amount in minor units said as a decimal (`USD 1250.00`, `JPY 4900`).
 pub fn money(currency: &str, minor: i64) -> String {
-    let sign = if minor < 0 { "-" } else { "" };
-    let abs = minor.unsigned_abs();
     let code = currency.trim().to_ascii_uppercase();
-    match hosted::minor_digits(&code) {
-        0 => format!("{code} {sign}{abs}"),
-        digits => {
-            let unit = 10u64.pow(digits);
-            format!("{code} {sign}{}.{:0width$}", abs / unit, abs % unit, width = digits as usize)
-        }
-    }
+    format!("{code} {}", pill_proto::currency::minor_decimal(minor, &code))
 }
 
 /// The provider as a person names it.
@@ -2478,6 +1738,7 @@ pub async fn enrich(record: &Record, claimed: &Claimed, extracted: &Extracted, e
 
 #[cfg(test)]
 mod tests {
+    use super::says::nouns_of;
     use super::*;
     use serde_json::json;
 
@@ -2509,12 +1770,23 @@ mod tests {
         }
         assert_eq!(held(&classify_docusign("updateEnvelope", &json!({ "envelopeId": "e", "status": "voided" }))).effect, Effect::Cancelled);
         assert!(held(&classify_docusign("update_envelope", &json!({ "status": "sent" }))).track_envelope);
+        // Sent or taken back, never both: no yes covers it, and none is asked for.
+        for (tool, args) in [("updateEnvelope", json!({ "envelopeId": "e", "status": "sent", "x": { "status": "voided" } })), ("voidEnvelope", json!({ "envelopeId": "e", "status": "sent" }))] {
+            let need = held(&classify_docusign(tool, &args)).clone();
+            assert!(need.refused.is_some() && !need.dispatch, "{tool}");
+            let mut yes = approval("docusign", PreflightKind::Signature, "Void envelope e");
+            if let PartSpec::PreflightApproval { target, .. } = &mut yes {
+                *target = "e".into();
+            }
+            assert!(approval_fits(&yes, &need, None, &Call::Remote(&args)).unwrap_err().contains("one call per status"), "{tool}");
+            assert!(refusal(&need, "").contains("no approval lets it through"), "{tool}");
+        }
         // A correction with no status, workflows and CLM steps: held now.
         for tool in ["updateEnvelope", "triggerWorkflow", "startClmWorkflow", "completeClmTask", "installDVApps", "generateAccessToken"] {
             assert!(matches!(classify_docusign(tool, &json!({ "emailSubject": "x" })), Gate::Held(_)), "{tool}");
         }
         for tool in ["sendReminder", "resendEnvelope"] {
-            assert_eq!(held(&classify_docusign(tool, &json!({}))).family, Some("remind"), "{tool}");
+            assert_eq!(held(&classify_docusign(tool, &json!({}))).says, Some(Says::reminder()), "{tool}");
         }
         assert!(held(&classify_docusign("updateEnvelopeRecipients", &json!({}))).signers);
         for tool in ["getEnvelope", "getEnvelopes", "listRecipients", "getTemplates", "resolveEnvelopeSendMethod", "getAgreementFilterSkill", "searchAgreements", "findTemplates"] {
@@ -2542,116 +1814,180 @@ mod tests {
         }
         assert_eq!(held(&classify_xero("void_invoice", &json!({}))).effect, Effect::Cancelled);
         let journal = held(&classify_xero("create_manual_journal", &json!({ "status": "POSTED" }))).clone();
-        assert!(journal.journal && journal.family == Some("journal"));
+        assert!(journal.journal && journal.says.is_some());
         for tool in ["list_invoices", "get_connected_tenants", "list_profit_and_loss", "search_contacts", "find_items", "getInvoice"] {
             assert_eq!(classify_xero(tool, &json!({})), Gate::Pass, "{tool}");
         }
     }
 
+    /// Every write of the CLI's, and what may be one: held, and no approval's.
     #[test]
-    fn stripe_money_moves_are_held_however_their_flags_sit() {
-        for (words, effect) in [
-            ("refunds create --charge ch_123", Effect::Resolved),
-            ("refunds cancel re_1", Effect::Cancelled),
-            ("invoices void in_1", Effect::Cancelled),
-            ("invoiceitems delete ii_1", Effect::Cancelled),
-            ("payment-intents confirm pi_1", Effect::Resolved),
-            ("payment_intents increment_authorization pi_1", Effect::Resolved),
-            ("subscriptions create --customer cus_1", Effect::Resolved),
-            ("subscriptions update sub_1", Effect::Resolved),
-            ("subscriptions resume sub_1", Effect::Resolved),
-            ("topups create --amount 100", Effect::Resolved),
-            ("disputes close dp_1", Effect::Resolved),
-            ("quotes finalize_quote qt_1", Effect::Resolved),
-            ("quotes accept qt_1", Effect::Resolved),
-            ("treasury outbound_payments create --amount 100", Effect::Resolved),
-            ("treasury outbound_transfers create --amount 100", Effect::Resolved),
-            ("--live refunds create --charge ch_1", Effect::Resolved),
-            ("--project-name acme refunds create", Effect::Resolved),
-            ("post /v1/refunds -d charge=ch_1", Effect::Resolved),
-            ("post /v1/invoices/in_1/void", Effect::Cancelled),
-            ("delete /v1/subscriptions/sub_1", Effect::Cancelled),
-            ("post /v1/topups", Effect::Resolved),
-            ("post /v1/treasury/outbound_payments", Effect::Resolved),
-            ("post /v1/disputes/dp_1/close", Effect::Resolved),
-            ("post /v1/customers/cus_1/balance_transactions", Effect::Resolved),
-            ("post /v1/application_fees/fee_1/refunds", Effect::Resolved),
-            ("post /v1/quotes/qt_1/accept", Effect::Resolved),
-            // P1-1: the review's vectors.
-            ("post -d charge=ch_1 /v1/refunds", Effect::Resolved),
-            ("post -e data /v1/refunds", Effect::Resolved),
-            ("post -i key1 /v1/refunds", Effect::Resolved),
-            ("post --stripe-version 2024-06-20 /v1/refunds", Effect::Resolved),
-            ("post --stripe-context ctx /v1/refunds", Effect::Resolved),
-            ("refunds create --charge ch_1 -i --help", Effect::Resolved),
-            ("refunds create --charge ch_1 --help=0", Effect::Resolved),
-            ("refunds create --charge ch_1 --help=f", Effect::Resolved),
-            ("-i k refunds create --charge ch_1", Effect::Resolved),
-            ("--unknown-flag v refunds create", Effect::Resolved),
-            ("refunds --charge ch_1 create", Effect::Resolved),
-            ("post /v1/refunds#x", Effect::Resolved),
-            ("post //v1/refunds", Effect::Resolved),
-            ("post /v1/../v1/refunds", Effect::Resolved),
-            ("post /v1/./refunds?expand=x", Effect::Resolved),
-            ("post /v1/%72efunds", Effect::Resolved),
-            ("post /V1/Refunds", Effect::Resolved),
-            ("post https://api.stripe.com/v1/refunds", Effect::Resolved),
-            // The CLI puts `/v1` before a path without one, and an id in its place.
-            ("post /payouts -d amount=5", Effect::Resolved),
-            ("post payouts -d amount=5", Effect::Resolved),
-            ("post /charges/ch_1/refunds", Effect::Resolved),
-            ("post pi_123 -d amount=5", Effect::Resolved),
-            ("delete sub_123", Effect::Cancelled),
-            ("delete /subscriptions/sub_1", Effect::Cancelled),
-            ("preview post /v1/payouts -d amount=5", Effect::Resolved),
-            ("--live preview post payouts", Effect::Resolved),
-            ("preview delete /v1/subscriptions/sub_1", Effect::Cancelled),
-            ("transfer_reversals create tr_1 --amount 5", Effect::Resolved),
-            ("fee_refunds create fee_1", Effect::Resolved),
-            ("customer_balance_transactions create cus_1 --amount 5", Effect::Resolved),
-            ("payment_intents apply_customer_balance pi_1", Effect::Resolved),
-            ("treasury inbound_transfers create --amount 5", Effect::Resolved),
-            ("payment_intents update pi_1 --amount 99999900 --currency eur", Effect::Resolved),
-            ("invoices delete in_1", Effect::Cancelled),
-            // Every other write, whatever it does.
-            ("customers create --email a@b.c", Effect::Resolved),
-            ("customers update cus_1 --balance -5000", Effect::Resolved),
-            ("post /v1/customers -d email=a@b.c", Effect::Resolved),
-            ("post cus_123 -d email=a@b.c", Effect::Resolved),
-            ("preview post /v1/customers -d email=a@b.c", Effect::Resolved),
-            ("invoices add_lines in_1", Effect::Resolved),
-            ("invoices update_lines in_1", Effect::Resolved),
-            ("invoice_line_items update in_1 il_1 --amount 5", Effect::Resolved),
-            ("payouts reverse po_1", Effect::Resolved),
-            ("topups cancel tu_1", Effect::Cancelled),
-            ("treasury credit_reversals create", Effect::Resolved),
-            ("treasury debit_reversals create", Effect::Resolved),
-            ("treasury outbound_payments cancel obp_1", Effect::Cancelled),
-            ("treasury outbound_transfers cancel obt_1", Effect::Cancelled),
-            ("treasury inbound_transfers cancel ibt_1", Effect::Cancelled),
-            ("terminal readers refund_payment tmr_1", Effect::Resolved),
-            ("subscription_items create --subscription sub_1", Effect::Resolved),
-            ("subscription_schedules create --customer cus_1", Effect::Resolved),
-            ("post /v1/subscription_items/si_1 -d quantity=9", Effect::Resolved),
-            ("post si_123 -d quantity=9", Effect::Resolved),
-            ("post sub_sched_123 -d end_behavior=release", Effect::Resolved),
-            ("post /v2/money_management/outbound_payments -d {}", Effect::Resolved),
-            ("post v2/payments/off_session_payments", Effect::Resolved),
-            ("v2 money_management outbound_payments create", Effect::Resolved),
-            ("preview v2 payments off_session_payments create", Effect::Resolved),
-            ("fixtures charge.json", Effect::Resolved),
-            ("trigger payment_intent.succeeded", Effect::Resolved),
-            ("some_new_thing", Effect::Resolved),
-            ("trigger -- charge.succeeded --help", Effect::Resolved),
+    fn stripes_cli_only_reads() {
+        for words in [
+            "refunds create --charge ch_123",
+            "refunds cancel re_1",
+            "invoices void in_1",
+            "invoiceitems delete ii_1",
+            "payment-intents confirm pi_1",
+            "payment_intents increment_authorization pi_1",
+            "subscriptions create --customer cus_1",
+            "subscriptions update sub_1",
+            "subscriptions resume sub_1",
+            "topups create --amount 100",
+            "disputes close dp_1",
+            "quotes finalize_quote qt_1",
+            "quotes accept qt_1",
+            "treasury outbound_payments create --amount 100",
+            "treasury outbound_transfers create --amount 100",
+            "--live refunds create --charge ch_1",
+            "--project-name acme refunds create",
+            "post /v1/refunds -d charge=ch_1",
+            "post /v1/invoices/in_1/void",
+            "delete /v1/subscriptions/sub_1",
+            "post /v1/topups",
+            "post /v1/treasury/outbound_payments",
+            "post /v1/disputes/dp_1/close",
+            "post /v1/customers/cus_1/balance_transactions",
+            "post /v1/application_fees/fee_1/refunds",
+            "post /v1/quotes/qt_1/accept",
+            "post -d charge=ch_1 /v1/refunds",
+            "post -e data /v1/refunds",
+            "post -i key1 /v1/refunds",
+            "post --stripe-version 2024-06-20 /v1/refunds",
+            "post --stripe-context ctx /v1/refunds",
+            "refunds create --charge ch_1 -i --help",
+            "refunds create --charge ch_1 --help=0",
+            "refunds create --charge ch_1 --help=f",
+            "-i k refunds create --charge ch_1",
+            "--unknown-flag v refunds create",
+            "refunds --charge ch_1 create",
+            "post /v1/refunds#x",
+            "post //v1/refunds",
+            "post /v1/../v1/refunds",
+            "post /v1/./refunds?expand=x",
+            "post /v1/%72efunds",
+            "post /V1/Refunds",
+            "post https://api.stripe.com/v1/refunds",
+            "post /payouts -d amount=5",
+            "post payouts -d amount=5",
+            "post /charges/ch_1/refunds",
+            "post pi_123 -d amount=5",
+            "delete sub_123",
+            "delete /subscriptions/sub_1",
+            "preview post /v1/payouts -d amount=5",
+            "--live preview post payouts",
+            "preview delete /v1/subscriptions/sub_1",
+            "transfer_reversals create tr_1 --amount 5",
+            "fee_refunds create fee_1",
+            "customer_balance_transactions create cus_1 --amount 5",
+            "payment_intents apply_customer_balance pi_1",
+            "treasury inbound_transfers create --amount 5",
+            "payment_intents update pi_1 --amount 99999900 --currency eur",
+            "invoices delete in_1",
+            "customers create --email a@b.c",
+            "customers update cus_1 --balance -5000",
+            "post /v1/customers -d email=a@b.c",
+            "post cus_123 -d email=a@b.c",
+            "preview post /v1/customers -d email=a@b.c",
+            "invoices add_lines in_1",
+            "invoices update_lines in_1",
+            "invoice_line_items update in_1 il_1 --amount 5",
+            "payouts reverse po_1",
+            "topups cancel tu_1",
+            "treasury credit_reversals create",
+            "treasury debit_reversals create",
+            "treasury outbound_payments cancel obp_1",
+            "treasury outbound_transfers cancel obt_1",
+            "treasury inbound_transfers cancel ibt_1",
+            "terminal readers refund_payment tmr_1",
+            "subscription_items create --subscription sub_1",
+            "subscription_schedules create --customer cus_1",
+            "post /v1/subscription_items/si_1 -d quantity=9",
+            "post si_123 -d quantity=9",
+            "post sub_sched_123 -d end_behavior=release",
+            "post /v2/money_management/outbound_payments -d {}",
+            "post v2/payments/off_session_payments",
+            "v2 money_management outbound_payments create",
+            "preview v2 payments off_session_payments create",
+            "fixtures charge.json",
+            "trigger payment_intent.succeeded",
+            "some_new_thing",
+            "trigger -- charge.succeeded --help",
+            "refunds create --charge ch_1 --amount 4900 --currency usd",
+            "charges create --customer cus_1 --amount 4900 --currency usd",
+            "payment_intents create --amount 4900 --currency usd --confirm",
+            "payouts create --amount 4900 --currency usd",
+            "transfers create --amount 4900 --currency usd --destination acct_1",
+            "invoices pay in_1 --source card_1",
+            "subscriptions create --customer cus_1 -d items[0][quantity]=1000",
+            "charges create --amount 4900 --currency usd --stripe-account acct_2",
+            "charges create --amount 4900 --currency usd --on-behalf-of acct_2",
+            "fixtures list",
+            "fixtures retrieve",
+            "trigger list",
+            "samples list",
+            "apps upload list",
+            "charges create list",
+            "customers create retrieve",
+            "treasury outbound_payments create list",
+            "v2 core accounts create list",
+            "v2 core vaults us_bank_accounts create list",
+            "core vaults list",
+            "preview charges list",
+            "customers --limit 1 list",
+            "--live customers list",
+            "post /v1/charges get",
+            "delete list",
+            "POST /v1/refunds",
+            "commerce list",
+            // Resources under a resource, whose name some other command reads by.
+            "v2 core accounts persons create",
+            "v2 core accounts persons update per_1",
+            "v2 core accounts persons delete per_1",
+            "preview v2 core accounts persons create",
+            "preview v2 core accounts persons delete per_1",
+            "v2 core accounts capabilities update",
+            "v2 core account_persons create",
+            "v2 billing contracts preview create",
+            "treasury financial_accounts balance_transactions create",
+            "issuing cards capabilities update",
+            "persons create acct_1",
+            "accounts persons create",
+            "customers balance_transactions create",
+            "customers persons",
+            "quotes preview",
+            "invoices pdf",
+            // The CLI's own that change what it signs in with, write a file, or
+            // send events on.
+            "login",
+            "login switch acct_1 --live",
+            "logout",
+            "logout --all",
+            "listen --forward-to localhost:4242",
+            "open dashboard",
+            "community",
+            "config",
+            "config --set color off",
+            "config --unset color",
+            "config --edit",
+            "config --list --set color off",
+            "config --set --list",
+            "config --remove-profile acme",
+            "completion --shell zsh",
+            "completion --write-to-stdout=false",
+            "docs prefs set theme dark",
+            "docs --no-pager prefs set theme dark",
         ] {
+            let call = argv(words);
             let need = held(&stripe(words)).clone();
-            assert_eq!((need.effect, need.category, need.integration), (effect, PreflightKind::Finance, STRIPE), "{words}");
-        }
-        for words in ["payouts create --amount 5", "transfers create --amount 5", "charges create --amount 5", "payment_intents create --amount 5", "topups create --amount 5", "post /v1/payouts"] {
-            assert!(held(&stripe(words)).amount_required, "{words}");
-        }
-        for words in ["refunds create --charge ch_1", "payment_intents capture pi_1", "charges capture ch_1", "post /v1/refunds", "post /v1/payment_intents/pi_1/capture", "post /v1/charges/ch_1/capture", "payment_intents apply_customer_balance pi_1", "post /v1/payment_intents/pi_1/apply_customer_balance", "post /v1/customers/cus_1/balance_transactions", "post /v1/treasury/outbound_payments", "post /v1/treasury/outbound_transfers", "post /v1/treasury/inbound_transfers"] {
-            assert!(held(&stripe(words)).amount_required, "{words}: naming none moves all of it");
+            assert_eq!((need.category, need.integration), (PreflightKind::Finance, STRIPE), "{words}");
+            // Whatever it says, and to the letter.
+            for action in ["Charge order 1042", "Refund order 1042", "Pay out December", &format!("Run stripe {words}")] {
+                let yes = with_totals(approval("stripe", PreflightKind::Finance, action), totals("usd", Some(4_900)));
+                assert!(approval_fits(&yes, &need, None, &Call::Cli(&call)).unwrap_err().contains("hosted server"), "{words}");
+            }
+            let said = refusal(&need, "");
+            assert!(said.contains("no approval lets it through") && said.contains("hosted server") && !said.contains("raise an Inbox Ask"), "{words}: {said}");
         }
         for words in [
             "customers list --limit 10",
@@ -2672,19 +2008,56 @@ mod tests {
             "version",
             "--version",
             "help refunds create",
-            "login",
             "config --list",
-            "completion --shell zsh",
-            "listen --forward-to localhost:4242",
+            "--project-name acme config --list",
+            "completion --shell zsh --write-to-stdout",
+            "whoami --format json",
+            "docs search refunds",
+            "docs prefs list",
             "logs tail",
             "refunds create --help",
             "refunds create --charge ch_1 --help",
             "refunds create -h",
             "",
+            "customers list_payment_methods cus_1",
+            "customers retrieve_payment_method cus_1 pm_1",
+            "customers balance_transactions cus_1",
+            "quotes list_line_items qt_1",
+            "quotes list_computed_upfront_line_items qt_1",
+            "quotes pdf qt_1",
+            "checkout sessions list_line_items cs_1",
+            "payment_links list_line_items plink_1",
+            "credit_notes preview --invoice in_1",
+            "credit_notes preview_lines --invoice in_1",
+            "accounts persons acct_1",
+            "accounts capabilities acct_1",
+            "financial_connections accounts list_owners fca_1",
+            "treasury financial_accounts retrieve_features fa_1",
+            "sources source_transactions src_1",
+            "tax associations find --payment-intent pi_1",
+            "v2 core vaults us_bank_accounts list",
+            "v2 data reportings query_runs retrieve qr_1",
+            "payment-intents list",
+            "charges list create",
+            "v2 core account_persons list acct_1",
         ] {
             assert_eq!(stripe(words), Gate::Pass, "{words}");
         }
-        assert_eq!(normalized_path("//v1//./x/../refunds#frag"), "/v1/refunds");
+        // Even a read never goes elsewhere, nor with another key.
+        for flag in ["--api-base", "--access-base", "--dashboard-base", "--config", "--api-key"] {
+            for words in [format!("{flag} X get /v1/balance"), format!("{flag}=X get /v1/balance"), format!("get /v1/balance {flag} X"), format!("customers list --limit 3 {flag}=X"), format!("customers list -- {flag} X"), format!("whoami {flag} X"), format!("{flag} X --help"), flag.to_owned()] {
+                let need = held(&stripe(&words)).clone();
+                let said = refusal(&need, "");
+                assert!(need.refused.is_some() && said.contains("leave out `--api-key`") && !said.contains('X'), "{words}: {said}");
+            }
+        }
+        // A value is not a parameter, whatever it begins with.
+        let bracketed = ["customers", "search", "--query", "[Dec] payout"].map(str::to_owned);
+        assert_eq!(classify_stripe(&bracketed), Gate::Pass);
+        // A key is never said back.
+        for words in ["--api-key sk_live_1 charges create", "--live --api-key sk_live_1 charges create", "charges create --api-key sk_live_1"] {
+            assert!(!refusal(held(&stripe(words)), "").contains("sk_live_1"), "{words}");
+        }
     }
 
     #[test]
@@ -2776,57 +2149,71 @@ mod tests {
 
     #[test]
     fn a_yes_fits_only_the_call_it_approves() {
-        let cli = |words: &str| argv(words);
-        let charge = with_totals(approval("stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
-        let charge_call = cli("charges create --customer cus_1 --amount 4900 --currency usd");
-        let need = held(&classify_stripe(&charge_call)).clone();
-        assert!(approval_fits(&charge, &need, None, &Call::Cli(&charge_call)).is_ok());
-        // One that names no amount: refused (P1-B).
-        let full = cli("charges create --customer cus_1 --currency usd");
-        assert!(approval_fits(&charge, &need, None, &Call::Cli(&full)).unwrap_err().contains("names its amount"));
-        // Another amount, another currency, another operation: refused.
-        let more = cli("charges create --customer cus_1 --amount 9900 --currency usd");
-        assert!(approval_fits(&charge, &need, None, &Call::Cli(&more)).unwrap_err().contains("not the approved"));
-        let data = cli("post /v1/charges -d customer=cus_1 -d amount=9900 -d currency=usd");
-        let raw = held(&classify_stripe(&data)).clone();
-        assert!(approval_fits(&charge, &raw, None, &Call::Cli(&data)).unwrap_err().contains("not the approved"));
-        let eur = cli("charges create --customer cus_1 --amount 4900 --currency eur");
-        assert!(approval_fits(&charge, &need, None, &Call::Cli(&eur)).unwrap_err().contains("currency"));
-        // The review's case: a charge's yes spent on a $25,000 payout.
-        let payout = cli("payouts create --amount 2500000 --currency usd");
-        let payout_need = held(&classify_stripe(&payout)).clone();
-        assert!(approval_fits(&charge, &payout_need, None, &Call::Cli(&payout)).unwrap_err().contains("payout"));
-        // A payout's own yes, with and without an amount.
-        let payout_yes = with_totals(approval("stripe", PreflightKind::Finance, "Pay out December revenue"), totals("USD", Some(2_500_000)));
-        assert!(approval_fits(&payout_yes, &payout_need, None, &Call::Cli(&payout)).is_ok());
-        let bare = cli("payouts create --currency usd");
-        assert!(approval_fits(&payout_yes, &payout_need, None, &Call::Cli(&bare)).unwrap_err().contains("names its amount"));
-        // A cancel's yes never covers a create, and a create's never a void.
-        let void_need = held(&classify_stripe(&cli("invoices void in_1"))).clone();
-        let invoice_yes = with_totals(approval("stripe", PreflightKind::Finance, "Invoice Acme for December"), totals("USD", Some(10_000)));
-        assert!(approval_fits(&invoice_yes, &void_need, None, &Call::Cli(&cli("invoices void in_1"))).unwrap_err().contains("calls something off"));
-        let void_yes = with_totals(approval("stripe", PreflightKind::Finance, "Void invoice INV-12"), totals("USD", Some(10_000)));
-        let void_call = cli("invoices void in_1");
+        let need = |tool: &str, args: &Value| held(&classify_xero(tool, args)).clone();
+        let yes = |action: &str, total: i64| with_totals(approval("xero", PreflightKind::Finance, action), totals("usd", Some(total)));
+        let ask = |spec: &PartSpec, tool: &str, args: &Value| approval_fits(spec, &need(tool, args), None, &Call::Remote(args));
+        let paid = json!({ "Invoice": { "InvoiceID": "inv-9" }, "CurrencyCode": "USD", "Amount": "49.00" });
+        let pay = yes("Pay invoice inv-9", 4_900);
+        assert_eq!(ask(&pay, "create_payment", &paid), Ok(()));
+        // One that names no amount, another amount, another currency, another
+        // operation: refused.
+        assert!(ask(&pay, "create_payment", &json!({ "Invoice": { "InvoiceID": "inv-9" } })).unwrap_err().contains("names no amount"));
+        assert!(ask(&pay, "create_payment", &json!({ "Amount": "99.00" })).unwrap_err().contains("not the approved"));
+        assert!(ask(&pay, "create_payment", &json!({ "CurrencyCode": "EUR", "Amount": "49.00" })).unwrap_err().contains("currency"));
+        assert!(ask(&pay, "create_bank_transfer", &json!({ "Amount": "49.00" })).unwrap_err().contains("does not begin with"));
+        // A void's yes never covers a create, and a create's never a void.
+        let void = json!({ "InvoiceID": "inv-9" });
+        assert!(ask(&yes("Invoice Acme for December", 4_900), "void_invoice", &void).unwrap_err().contains("begin it with `void`"));
+        let mut void_yes = yes("Void invoice INV-12", 4_900);
+        assert!(ask(&void_yes, "create_invoice", &json!({ "Status": "AUTHORISED", "Total": "49.00" })).unwrap_err().contains("does not begin with"));
         // It names the very invoice the call voids.
-        assert!(approval_fits(&void_yes, &void_need, None, &Call::Cli(&void_call)).unwrap_err().contains("does not name `in_1`"));
-        let mut void_named = void_yes.clone();
-        if let PartSpec::PreflightApproval { target, .. } = &mut void_named {
-            *target = "in_1, for Acme".into();
+        assert!(ask(&void_yes, "void_invoice", &void).unwrap_err().contains("does not name the record `inv-9`"));
+        if let PartSpec::PreflightApproval { target, .. } = &mut void_yes {
+            *target = "inv-9, for Acme".into();
         }
-        assert!(approval_fits(&void_named, &void_need, None, &Call::Cli(&void_call)).is_ok());
-        let other = cli("invoices void in_12");
-        assert!(approval_fits(&void_named, &held(&classify_stripe(&other)).clone(), None, &Call::Cli(&other)).unwrap_err().contains("does not name `in_12`"));
-        let create_need = held(&classify_stripe(&cli("invoices create --customer cus_1"))).clone();
-        assert!(approval_fits(&void_yes, &create_need, None, &Call::Cli(&cli("invoices create --customer cus_1"))).unwrap_err().contains("calling something off"));
+        assert_eq!(ask(&void_yes, "void_invoice", &void), Ok(()));
+        assert!(ask(&void_yes, "void_invoice", &json!({ "InvoiceID": "inv-91" })).unwrap_err().contains("does not name the record `inv-91`"));
         // Finance needs totals with a currency (m3).
-        let mut no_totals = approval("stripe", PreflightKind::Finance, "Charge order 1042");
+        let mut no_totals = approval("xero", PreflightKind::Finance, "Pay invoice inv-9");
         if let PartSpec::PreflightApproval { line_items, .. } = &mut no_totals {
             line_items.push(line("Order", Some(4_900), None, None));
         }
-        assert!(approval_fits(&no_totals, &need, None, &Call::Cli(&charge_call)).unwrap_err().contains("currency"));
-        // `dev.pill.` ids fit.
-        let prefixed = with_totals(approval("dev.pill.stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
-        assert!(approval_fits(&prefixed, &need, None, &Call::Cli(&charge_call)).is_ok());
+        assert!(ask(&no_totals, "create_payment", &paid).unwrap_err().contains("currency"));
+        // `dev.pill.` ids fit, and another integration's never do.
+        let prefixed = with_totals(approval("dev.pill.xero", PreflightKind::Finance, "Pay invoice inv-9"), totals("usd", Some(4_900)));
+        assert_eq!(ask(&prefixed, "create_payment", &paid), Ok(()));
+        let theirs = with_totals(approval("bigcapital", PreflightKind::Finance, "Pay invoice inv-9"), totals("usd", Some(4_900)));
+        assert!(ask(&theirs, "create_payment", &paid).unwrap_err().contains("integration_id"));
+        // What a refusal asks for is what fits.
+        let said = refusal(&need("void_invoice", &void), "x");
+        assert!(said.contains("begins with `void` or `cancel`") && said.contains("`invoice`"), "{said}");
+    }
+
+    /// A void is of the very envelope the approval names.
+    #[test]
+    fn a_void_names_its_envelope() {
+        let ask = |action: &str, target: &str, tool: &str, args: Value| {
+            let mut spec = approval("docusign", PreflightKind::Signature, action);
+            if let PartSpec::PreflightApproval { target: said, .. } = &mut spec {
+                *said = target.into();
+            }
+            approval_fits(&spec, held(&classify_docusign(tool, &args)), None, &Call::Remote(&args))
+        };
+        for (tool, args) in [("voidEnvelope", json!({ "envelopeId": "env-1" })), ("void_envelope", json!({ "envelope_id": "ENV-1" })), ("deleteEnvelope", json!({ "envelopeId": "env-1" })), ("updateEnvelope", json!({ "envelopeId": "env-1", "status": "voided" })), ("voidEnvelopes", json!({ "envelopeIds": ["env-1"] }))] {
+            assert_eq!(ask("Void the envelope", "NDA for Dana, env-1", tool, args.clone()), Ok(()), "{tool}");
+            assert_eq!(ask("Void the envelope env-1", "NDA for Dana", tool, args.clone()), Ok(()), "{tool}");
+            for target in ["NDA for Dana", "NDA for Dana, env-2", "NDA for Dana, env-12", ""] {
+                assert!(ask("Void the envelope", target, tool, args.clone()).unwrap_err().contains("does not name the envelope"), "{tool}: {target}");
+            }
+        }
+        for args in [json!({}), json!({ "envelopeIds": [] })] {
+            assert!(ask("Void the envelope", "env-1", "voidEnvelope", args).unwrap_err().contains("names no envelope"));
+        }
+        for args in [json!({ "envelopeIds": ["env-1", "env-2"] }), json!({ "envelopeId": "env-1", "body": { "envelopeId": "env-2" } }), json!({ "envelopeId": 7 }), json!({ "envelopeId": "" })] {
+            assert!(ask("Void the envelope", "env-1", "voidEnvelope", args).unwrap_err().contains("does not name the envelope"));
+        }
+        let said = refusal(held(&classify_docusign("voidEnvelope", &json!({ "envelopeId": "env-1" }))), "x");
+        assert!(said.contains("the id of what it takes back") && !said.contains("signers"), "{said}");
     }
 
     #[test]
@@ -2898,7 +2285,7 @@ mod tests {
         assert!(approval_fits(&yes, &send, None, &Call::Remote(&fewer)).unwrap_err().contains("recipients"));
         // A send's yes never covers a void.
         let void = held(&classify_docusign("voidEnvelope", &json!({}))).clone();
-        assert!(approval_fits(&yes, &void, None, &Call::Remote(&json!({}))).unwrap_err().contains("calls something off"));
+        assert!(approval_fits(&yes, &void, None, &Call::Remote(&json!({}))).unwrap_err().contains("begin it with `void`"));
         // No signers or no deliverable: refused.
         let bare = approval("docusign", PreflightKind::Signature, "Send the NDA");
         assert!(approval_fits(&bare, &send, None, &Call::Remote(&json!({}))).unwrap_err().contains("Deliverable"));
@@ -2932,9 +2319,9 @@ mod tests {
         assert_eq!(money("EUR", -5), "EUR -0.05");
     }
 
-    fn claimed(effect_words: &str) -> Claimed {
-        let call = argv(effect_words);
-        let need = held(&classify_stripe(&call)).clone();
+    fn claimed(operation: &str) -> Claimed {
+        let call = json!({ "stripe_api_operation_id": operation, "parameters": { "charge": "ch_1", "amount": 4_900 } });
+        let need = held(&classify_remote(STRIPE, "stripe_api_write", &call)).clone();
         let spec = with_totals(approval("stripe", PreflightKind::Finance, "Refund order 1042"), totals("usd", Some(4_900)));
         Claimed {
             ask: "ask_01JD0000000000000000000001".parse().unwrap(),
@@ -2945,13 +2332,13 @@ mod tests {
             profile: None,
             spec,
             outward_action_id: Some("oac_01JD0000000000000000000001".parse().unwrap()),
-            call: Call::Cli(&call).to_value(),
+            call: Call::Remote(&call).to_value(),
         }
     }
 
     #[test]
     fn the_outward_update_says_how_the_call_ended() {
-        let c = claimed("refunds create --charge ch_1");
+        let c = claimed("PostRefunds");
         let extracted = extract("{\"id\":\"re_3PabcdEFGH12345678\",\"status\":\"succeeded\"}");
         let done = outward_update(&c, &extracted, Ended::Done);
         assert_eq!(done.status, Some(OutwardActionStatus::Resolved));
@@ -2971,48 +2358,9 @@ mod tests {
         assert!(unknown.summary.unwrap().contains("check Stripe before retrying"));
         let fresh = outward_update(&Claimed { outward_action_id: None, ..c }, &extracted, Ended::Done);
         assert_eq!(fresh.kind.as_deref(), Some("payment"));
-        let mut send = claimed("refunds create --charge ch_1");
+        let mut send = claimed("PostRefunds");
         send.call = json!({ "envelopeId": "env-9", "status": "sent" });
         assert_eq!(send.called_envelope().as_deref(), Some("env-9"));
-    }
-
-    #[test]
-    fn step_4b_stripe_amounts_are_read_however_they_are_given() {
-        let yes = with_totals(approval("stripe", PreflightKind::Finance, "Capture the Acme order payment"), totals("usd", Some(4_900)));
-        for words in ["payment_intents capture pi_1 --amount-to-capture 4900", "payment_intents capture pi_1 -d amount_to_capture=4900", "payment_intents capture pi_1 -damount_to_capture=4900"] {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            // Read, and in a currency nothing in the call proves.
-            assert!(approval_fits(&yes, &need, None, &Call::Cli(&call)).unwrap_err().contains("proves which currency"), "{words}");
-        }
-        let bare = argv("payment_intents capture pi_1");
-        let need = held(&classify_stripe(&bare)).clone();
-        assert!(approval_fits(&yes, &need, None, &Call::Cli(&bare)).unwrap_err().contains("names its amount"));
-        // pflag's attached `-d`: read as `-d amount=…`.
-        let charge = with_totals(approval("stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
-        for words in ["charges create --currency usd -damount=2500000", "charges create --currency usd -d amount=4900 -damount=2500000", "post /v1/charges -dcurrency=usd -damount=2500000"] {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            assert!(approval_fits(&charge, &need, None, &Call::Cli(&call)).unwrap_err().contains("not the approved"), "{words}");
-        }
-    }
-
-    #[test]
-    fn step_4b_an_approval_names_one_operation_family_as_whole_words() {
-        assert_eq!(family_of("Refund payment for order 1042"), Some("refund"));
-        assert_eq!(family_of("Pay out December revenue"), Some("payout"));
-        assert_eq!(family_of("Top up the balance"), Some("topup"));
-        assert_eq!(family_of("Subtotal adjustment for the laptop"), None);
-        let refund = with_totals(approval("stripe", PreflightKind::Finance, "Refund payment for order 1042"), totals("usd", Some(4_900)));
-        let charge = argv("charges create --amount 4900 --currency usd");
-        let need = held(&classify_stripe(&charge)).clone();
-        assert!(approval_fits(&refund, &need, None, &Call::Cli(&charge)).unwrap_err().contains("refund"), "a refund's yes never covers a charge");
-        let subtotal = with_totals(approval("stripe", PreflightKind::Finance, "Subtotal fix"), totals("usd", Some(100)));
-        let sub = argv("subscriptions create --customer cus_1");
-        assert!(approval_fits(&subtotal, &held(&classify_stripe(&sub)).clone(), None, &Call::Cli(&sub)).is_err(), "`subtotal` is not a subscription");
-        let laptop = with_totals(approval("stripe", PreflightKind::Finance, "Laptop purchase"), totals("usd", Some(100)));
-        let topup = argv("topups create --amount 100");
-        assert!(approval_fits(&laptop, &held(&classify_stripe(&topup)).clone(), None, &Call::Cli(&topup)).is_err(), "`laptop` is not a top-up");
     }
 
     #[test]
@@ -3025,7 +2373,6 @@ mod tests {
         let send = signed(approval("docusign", PreflightKind::Signature, "Send the NDA for signature"), &["dana@example.com"]);
         for tool in ["triggerWorkflow", "completeClmTask", "installDVApps", "generateAccessToken"] {
             let need = held(&classify_docusign(tool, &json!({}))).clone();
-            assert!(!need.nouns.is_empty(), "{tool}");
             assert!(approval_fits(&send, &need, None, &Call::Remote(&json!({}))).is_err(), "{tool}: a send's yes never covers it");
         }
         let workflow = approval("docusign", PreflightKind::Signature, "Start the onboarding workflow");
@@ -3034,7 +2381,6 @@ mod tests {
         // Xero: a supplier's details changed only on a yes naming the contact and its id.
         let update = json!({ "ContactID": "c-77", "BankAccountDetails": "NL00 EVIL 0000" });
         let need = held(&classify_xero("update_contact", &update)).clone();
-        assert_eq!(need.nouns, ["contact"]);
         let invoice_yes = with_totals(approval("xero", PreflightKind::Finance, "Invoice Acme"), totals("GBP", Some(100)));
         assert!(approval_fits(&invoice_yes, &need, None, &Call::Remote(&update)).is_err());
         let mut contact_yes = with_totals(approval("xero", PreflightKind::Finance, "Update the Acme contact's bank details"), totals("GBP", None));
@@ -3117,34 +2463,6 @@ mod tests {
     }
 
     #[test]
-    fn step_4c_stripe_nested_refunds_clusters_and_unit_amounts() {
-        for words in ["post /v1/charges/ch_1/refunds", "post /v1/charges/ch_1/refund", "post /v1/application_fees/fee_1/refunds", "post /v1/transfers/tr_1/reversals"] {
-            assert!(held(&stripe(words)).amount_required, "{words}");
-        }
-        let charge = with_totals(approval("stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
-        for words in ["charges create --currency usd -sd amount=2500000", "charges create --currency usd -cdamount=2500000", "charges create --currency usd -sd=amount=2500000"] {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            assert!(approval_fits(&charge, &need, None, &Call::Cli(&call)).unwrap_err().contains("not the approved"), "{words}");
-        }
-        let cluster = argv("charges create --currency usd -sd amount=4900");
-        assert!(approval_fits(&charge, &held(&classify_stripe(&cluster)).clone(), None, &Call::Cli(&cluster)).is_ok());
-        let item = with_totals(approval("stripe", PreflightKind::Finance, "Invoice item for Acme consulting"), totals("usd", Some(4_900)));
-        for (words, fits) in [
-            ("invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal 2450 --quantity 2", true),
-            ("invoiceitems create --customer cus_1 --currency usd -d unit_amount_decimal=2450 -d quantity=2", true),
-            ("invoiceitems create --customer cus_1 --currency usd --unit-amount 4900", true),
-            ("invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal 2450 --quantity 3", false),
-            ("invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal abc", false),
-            ("invoiceitems create --customer cus_1 --currency usd --unit-amount 2450 --quantity x", false),
-        ] {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            assert_eq!(approval_fits(&item, &need, None, &Call::Cli(&call)).is_ok(), fits, "{words}");
-        }
-    }
-
-    #[test]
     fn step_4c_every_amount_a_call_states_is_checked() {
         let yes = with_totals(approval("xero", PreflightKind::Finance, "Invoice Acme for consulting"), PreflightTotals { subtotal: Some(100_000), ..totals("GBP", Some(120_000)) });
         let need = held(&classify_xero("create_invoice", &json!({ "Status": "AUTHORISED" }))).clone();
@@ -3211,449 +2529,6 @@ mod tests {
         // The approved recipient alone still fits.
         let only = with_recipients(&draft, &read_recipients(&json!({ "recipients": { "signers": [{ "email": "Dana@example.com" }] } })).unwrap());
         assert!(approval_fits(&yes, &send, None, &Call::Remote(&only)).is_ok());
-    }
-
-    /// Stripe's CLI writes an amount as its API does: ISK and UGX with two
-    /// digits that are always `00`, as the hosted server's calls are read.
-    #[test]
-    fn h2_the_stripe_clis_units_are_its_apis() {
-        let ask = |action: &str, words: &str, currency: &str, total: i64| {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            approval_fits(&with_totals(approval("stripe", PreflightKind::Finance, action), totals(currency, Some(total))), &need, None, &Call::Cli(&call))
-        };
-        for currency in ["ISK", "isk", " Ugx "] {
-            let code = currency.trim();
-            for words in [
-                format!("payouts create --currency {code} --amount 490000"),
-                format!("payouts create --currency {code} --amount=490000"),
-                format!("post /v1/payouts -d currency={code} -d amount=490000"),
-                format!("post /v1/payouts -dcurrency={code} -damount=490000"),
-            ] {
-                assert_eq!(ask("Pay out December", &words, currency, 4_900), Ok(()), "{words}");
-                assert!(ask("Pay out December", &words, currency, 490_000).unwrap_err().contains("not the approved"), "{words}");
-            }
-            // As the card counts it, Stripe would move a hundredth.
-            assert!(ask("Pay out December", &format!("payouts create --currency {code} --amount 4900"), currency, 4_900).unwrap_err().contains("not the approved"));
-            // Stripe takes no part of a krona.
-            assert!(ask("Pay out December", &format!("payouts create --currency {code} --amount 4950"), currency, 49).unwrap_err().contains("whole number"));
-            for (words, fits) in [
-                ("invoiceitems create --customer cus_1 --unit-amount 245000 --quantity 2", true),
-                ("invoiceitems create --customer cus_1 --unit-amount-decimal 245000 --quantity 2", true),
-                ("invoiceitems create --customer cus_1 -d unit_amount=245000 -d quantity=2", true),
-                ("invoiceitems create --customer cus_1 --unit-amount 2450 --quantity 2", false),
-                ("invoiceitems create --customer cus_1 --unit-amount-decimal 245000.5 --quantity 2", false),
-            ] {
-                let words = format!("{words} --currency {code}");
-                assert_eq!(ask("Invoice item for Acme", &words, currency, 4_900).is_ok(), fits, "{words}");
-            }
-        }
-        // Every other currency as before.
-        for (currency, wire) in [("usd", 4_900), ("jpy", 4_900), ("kwd", 4_900)] {
-            assert_eq!(ask("Pay out December", &format!("payouts create --currency {currency} --amount {wire}"), currency, 4_900), Ok(()), "{currency}");
-        }
-        // The two paths to Stripe read one amount alike.
-        for (currency, wire) in [("isk", 490_000), ("ugx", 490_000), ("jpy", 4_900), ("usd", 4_900)] {
-            let args = json!({ "stripe_api_operation_id": "PostPayouts", "parameters": { "amount": wire, "currency": currency } });
-            let need = held(&classify_remote(STRIPE, "stripe_api_write", &args)).clone();
-            let yes = with_totals(approval("stripe", PreflightKind::Finance, "Pay out December"), totals(currency, Some(4_900)));
-            assert_eq!(approval_fits(&yes, &need, None, &Call::Remote(&args)), Ok(()), "{currency}");
-        }
-        // Exact, however many digits: never rounded to what was approved.
-        assert!(ask("Invoice item for Acme", "invoiceitems create --customer cus_1 --unit-amount-decimal 0.4 --quantity 12251 --currency usd", "usd", 4_900).is_err());
-        assert!(ask("Pay out December", "payouts create --currency usd --amount 9223372036854775808", "usd", 4_900).is_err());
-    }
-
-    /// An amount whose currency only the approval says is refused: at USD, a
-    /// card saying ISK 4900 would let USD 4,900.00 go.
-    #[test]
-    fn s4_an_amount_in_a_currency_the_call_does_not_prove_is_refused() {
-        let ask = |action: &str, words: &str, currency: &str, total: i64| {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            approval_fits(&with_totals(approval("stripe", PreflightKind::Finance, action), totals(currency, Some(total))), &need, None, &Call::Cli(&call))
-        };
-        for (currency, card) in [("usd", 490_000), ("isk", 4_900), ("ugx", 4_900), ("jpy", 490_000)] {
-            for (action, words) in [
-                ("Refund order 1042", "refunds create --charge ch_1 --amount 490000"),
-                ("Refund order 1042", "post /v1/refunds -d charge=ch_1 -d amount=490000"),
-                ("Refund order 1042", "post /v1/charges/ch_1/refunds -d amount=490000"),
-                ("Refund the application fee", "post /v1/application_fees/fee_1/refunds -d amount=490000"),
-                ("Capture Acme's payment", "charges capture ch_1 --amount 490000"),
-                ("Capture Acme's payment", "payment_intents capture pi_1 --amount-to-capture 490000"),
-                ("Capture Acme's payment", "payment_intents capture pi_1 -d amount_to_capture=490000"),
-                ("Reverse the transfer", "post /v1/transfers/tr_1/reversals -d amount=490000"),
-                ("Invoice item for Acme", "invoiceitems create --customer cus_1 --amount 490000"),
-                ("Invoice item for Acme", "invoiceitems create --customer cus_1 --unit-amount 490000"),
-                ("Charge order 1042", "charges create --customer cus_1 --amount 490000"),
-                ("Pay out December", "payouts create --amount 490000"),
-            ] {
-                let refused = ask(action, words, currency, card).unwrap_err();
-                assert!(refused.contains("proves which currency") && refused.contains("hosted server"), "{currency} {words}: {refused}");
-            }
-            assert!(ask("Charge order 1042", "post /v1/charges/ch_1/refunds -d amount=490000", currency, card).unwrap_err().contains("approves a payment"));
-            // A refund's own `currency` is not held to its charge's.
-            for words in ["refunds create --charge ch_1 --amount 490000 --currency ", "post /v1/refunds -d charge=ch_1 -d amount=490000 -d currency="] {
-                let refused = ask("Refund order 1042", &format!("{words}{currency}"), currency, card).unwrap_err();
-                assert!(refused.contains("proves which currency"), "{words}: {refused}");
-            }
-            // Nor is a capture's, or a reversal's, to its payment's.
-            for (action, words) in [
-                ("Capture Acme's payment", "payment_intents capture pi_1 --amount-to-capture 490000"),
-                ("Capture Acme's payment", "charges capture ch_1 --amount 490000"),
-                ("Capture Acme's payment", "post /v1/payment_intents/pi_1/capture -d amount_to_capture=490000"),
-                ("Reverse the transfer", "post /v1/transfers/tr_1/reversals -d amount=490000"),
-            ] {
-                for named in [format!("-d currency={currency}"), format!("--currency {currency}")] {
-                    let refused = ask(action, &format!("{words} {named}"), currency, card).unwrap_err();
-                    assert!(refused.contains(no_currency(words, &named)) && refused.contains("hosted server"), "{words} {named}: {refused}");
-                }
-            }
-            // The value of another flag, or a word past the flags, names none.
-            for words in ["--description --currency", "--description --currency=", "-d --currency", "-- x --currency"] {
-                let sep = if words.ends_with('=') { "" } else { " " };
-                let words = format!("invoiceitems create --customer cus_1 --amount 490000 {words}{sep}{currency}");
-                assert!(ask("Invoice item for Acme", &words, currency, card).is_err(), "{words}");
-            }
-            assert_eq!(ask("Invoice item for Acme", &format!("invoiceitems create --customer cus_1 --amount 490000 --currency {currency}"), currency, card), Ok(()), "{currency}");
-        }
-    }
-
-    /// Why a command is refused with the currency `named` on it: a raw one
-    /// has no `--currency` of its own, only a `-d currency=`.
-    fn no_currency(words: &str, named: &str) -> &'static str {
-        if words.starts_with("post ") && named.trim_start().starts_with("--currency") { "is no flag of its own" } else { "proves which currency" }
-    }
-
-    /// What an approval of `total` in `currency` makes of a Stripe command.
-    fn stripe_ask(action: &str, words: &str, currency: &str, total: i64) -> Result<(), String> {
-        let call = argv(words);
-        let need = held(&classify_stripe(&call)).clone();
-        approval_fits(&with_totals(approval("stripe", PreflightKind::Finance, action), totals(currency, Some(total))), &need, None, &Call::Cli(&call))
-    }
-
-    /// Stripe takes no `currency` on these: one the call gives proves nothing.
-    #[test]
-    fn w6_a_stripe_command_with_no_currency_of_its_own_is_refused_whatever_it_names() {
-        for (action, words) in [
-            ("Credit Acme for the returned chair", "credit_notes create --invoice in_1 --amount 4900"),
-            ("Credit Acme for the returned chair", "credit_notes create --invoice in_1 --refund-amount 4900"),
-            ("Credit Acme for the returned chair", "credit_notes create --invoice in_1 --credit_amount=4900"),
-            ("Credit Acme for the returned chair", "credit_notes create --invoice in_1 --out-of-band-amount 4900"),
-            ("Credit Acme for the returned chair", "credit_notes create --invoice in_1 -d lines[0][amount]=4900"),
-            ("Credit Acme for the returned chair", "post /v1/credit_notes -d invoice=in_1 -d refund_amount=4900"),
-            ("Charge Acme more", "payment_intents increment_authorization pi_1 --amount 4900"),
-            ("Charge Acme more", "post /v1/payment_intents/pi_1/increment_authorization -d amount=4900"),
-            ("Update the invoice item for Acme", "invoiceitems update ii_1 --amount 4900"),
-            ("Update the invoice item for Acme", "invoiceitems update ii_1 --unit-amount-decimal 4900"),
-            ("Update the invoice item for Acme", "invoiceitems update ii_1 -d price_data[unit_amount]=4900 -d price_data[currency]=usd"),
-            ("Update the invoice item for Acme", "post /v1/invoiceitems/ii_1 -d amount=4900"),
-        ] {
-            for named in ["", " --currency usd", " --currency=usd", " -d currency=usd"] {
-                let refused = stripe_ask(action, &format!("{words}{named}"), "usd", 4_900).unwrap_err();
-                assert!(refused.contains(no_currency(words, named)), "{words}{named}: {refused}");
-            }
-        }
-        // A reversal and a fee's refund, by their commands' own names.
-        for (action, words) in [("Reverse the transfer", "transfer_reversals create tr_1 --amount 4900 --currency usd"), ("Refund the application fee", "fee_refunds create fee_1 --amount 4900 --currency usd")] {
-            assert!(stripe_ask(action, words, "usd", 4_900).unwrap_err().contains("proves which currency"), "{words}");
-        }
-        assert!(stripe_ask("Transfer to Acme", "transfer_reversals create tr_1 --amount 4900", "usd", 4_900).unwrap_err().contains("make the reversal"));
-        // Those that take one, by command and by path.
-        for (action, words) in [
-            ("Pay out December", "post /payouts -d amount=4900 -d currency=usd"),
-            ("Pay out December", "preview post payouts -d amount=4900 -d currency=usd"),
-            ("Charge order 1042", "charges create --customer cus_1 --amount 4900 --currency usd"),
-            ("Charge order 1042", "post /v1/payment_intents -d amount=4900 -d currency=usd"),
-            ("Invoice item for Acme", "post /v1/invoiceitems -d customer=cus_1 -d amount=4900 -d currency=usd"),
-            ("Transfer to the savings account", "treasury outbound_transfers create --amount 4900 --currency usd"),
-            ("Transfer to the savings account", "post /v1/treasury/outbound_transfers -d amount=4900 -d currency=usd"),
-        ] {
-            assert_eq!(stripe_ask(action, words, "usd", 4_900), Ok(()), "{words}");
-            assert!(stripe_ask(action, words, "usd", 4_800).unwrap_err().contains("not the approved"), "{words}");
-        }
-    }
-
-    /// An amount the approval is not held to is never let by, beside one it is.
-    #[test]
-    fn w6_every_amount_a_stripe_command_names_is_checked_or_refused() {
-        let charge = "charges create --customer cus_1 --amount 4900 --currency usd";
-        for more in [
-            "--application-fee-amount 4000",
-            "--application_fee_amount=4000",
-            "-d application_fee=4000",
-            "-d application_fee_percent=90",
-            "--transfer-data.amount 4000",
-            "--transfer_data[amount]=4000",
-            "-d transfer_data[amount]=4000",
-            "-dtransfer_data[amount]=4000",
-            "-sd transfer_data[amount]=4000",
-        ] {
-            let refused = stripe_ask("Charge order 1042", &format!("{charge} {more}"), "usd", 4_900).unwrap_err();
-            assert!(refused.contains("does not check here") && refused.contains("hosted server"), "{more}: {refused}");
-        }
-        for (action, words) in [
-            ("Create the subscription for Acme", "subscriptions create --customer cus_1 --currency usd -d items[0][price_data][unit_amount]=250000"),
-            ("Invoice item for Acme", "invoiceitems create --customer cus_1 --currency usd --price-data.unit-amount 250000"),
-            ("Invoice item for Acme", "invoiceitems create --customer cus_1 --currency usd --price_data[unit_amount_decimal]=250000"),
-            ("Invoice item for Acme", "invoiceitems create --customer cus_1 --currency usd -d price_data[unit_amount]=250000"),
-        ] {
-            let refused = stripe_ask(action, words, "usd", 4_900).unwrap_err();
-            assert!(refused.contains("does not check here"), "{words}: {refused}");
-        }
-        // A quantity in decimals multiplies a unit price too.
-        let item = "invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal 4900";
-        assert_eq!(stripe_ask("Invoice item for Acme", item, "usd", 4_900), Ok(()));
-        assert!(stripe_ask("Invoice item for Acme", &format!("{item} --quantity-decimal 100"), "usd", 4_900).unwrap_err().contains("decimal quantity"));
-        // A word about an amount is none.
-        assert_eq!(stripe_ask("Charge order 1042", &format!("{charge} -d payment_method_options[card][mandate_options][amount_type]=fixed"), "usd", 4_900), Ok(()));
-        for (param, amount) in [("amount", true), ("refund_amount", true), ("lines.0.amount", true), ("unit_amount_decimal", true), ("billing_thresholds.amount_gte", true), ("application_fee", true), ("application_fee_percent", true), ("transfer_data.amount_percent", true), ("amount_type", false), ("rendering.amount_tax_display", false), ("discount", false), ("customer", false)] {
-            assert_eq!(stripe_amount(param), amount, "{param}");
-        }
-    }
-
-    /// `--confirm` takes no value, so the `--currency` after it is one.
-    #[test]
-    fn w6_a_currency_after_a_flag_that_takes_no_value_is_named() {
-        for flag in ["--confirm", "-c", "--live", "-s", "--show-headers", "--capture", "--off-session=true", "--off_session true", "--confirm --off-session=true", "--confirm=true", "--confirm true", "--automatic-payment-methods.enabled", "--automatic_payment_methods[enabled]"] {
-            for currency in ["--currency usd", "--currency=usd", "-d currency=usd"] {
-                let words = format!("payment_intents create --amount 4900 {flag} {currency}");
-                assert_eq!(stripe_ask("Charge order 1042", &words, "usd", 4_900), Ok(()), "{words}");
-                assert!(stripe_ask("Charge order 1042", &words, "eur", 4_900).is_err(), "{words}");
-            }
-        }
-        // One that takes a value, or that Pill does not know, still eats it.
-        for flag in ["--description", "--customer", "-i", "--unknown-flag", "--off-session"] {
-            let refused = stripe_ask("Charge order 1042", &format!("payment_intents create --amount 4900 {flag} --currency usd"), "usd", 4_900).unwrap_err();
-            assert!(refused.contains("may be the value of"), "{flag}: {refused}");
-        }
-    }
-
-    /// The command is what the CLI runs, never what a flag's value says.
-    #[test]
-    fn w6_a_flags_value_never_names_the_command() {
-        for (action, words, op) in [
-            ("Update the payment for order 1042", "post -i pi_123 /v1/refunds -d charge=ch_1", "post /v1/refunds"),
-            ("Update the payment for order 1042", "post -i pi_123 /v1/payouts -d amount=4900 -d currency=usd", "post /v1/payouts"),
-            ("Charge order 1042", "post -i charges /v1/refunds -d charge=ch_1 -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "-p payouts post /v1/refunds -d charge=ch_1 -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Charge order 1042", "post -i pi_1 /v1/invoices/in_1/pay", "post /v1/invoices/in_1/pay"),
-            ("Pay out December", "post --dashboard-base payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "post --api-base payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "post --access-base payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "post -H payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "post --request-header payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "post --stripe-account payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "post -c /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-            ("Pay out December", "preview post -i payouts /v1/refunds -d amount=4900 -d currency=usd", "post /v1/refunds"),
-        ] {
-            assert_eq!(held(&stripe(words)).op, op, "{words}");
-            assert!(stripe_ask(action, words, "usd", 4_900).is_err(), "{words}");
-        }
-        // One that could be read two ways fits no approval at all.
-        for words in [
-            "refunds --origin charges create --charge ch_1 --amount 4900 --currency usd",
-            "refunds --live charges create --amount 4900 --currency usd",
-            "--live charges create --amount 4900 --currency usd",
-            "--unknown v charges create --amount 4900 --currency usd",
-            "post --unknown /v1/refunds /v1/charges -d amount=4900 -d currency=usd",
-            "post /v1/charges /v1/refunds -d amount=4900 -d currency=usd",
-            "post -- /v1/charges /v1/refunds",
-            "post -d amount=4900 -d currency=usd",
-            "charges create --currency usd --description --amount=4900",
-            "charges create --currency=usd --amount",
-            "charges create -xd amount=4900 -d currency=usd",
-            "transfers create --currency usd --source-transaction ch_1 --description --amount=4900",
-        ] {
-            let need = held(&stripe(words)).clone();
-            let refused = stripe_ask("Charge order 1042", words, "usd", 4_900).unwrap_err();
-            assert!(need.refused.is_some() && refused.contains("cannot be told for sure"), "{words}: {refused}");
-        }
-        // Nor does a word that is no flag's name an object.
-        assert!(stripe_ask("Charge order 1042", "charges create ch_1 --amount 4900 --currency usd", "usd", 4_900).unwrap_err().contains("takes none"));
-        // Joined, or a number below zero, it is plain.
-        assert_eq!(stripe_ask("Charge order 1042", "charges create --amount=4900 --currency=usd --description=--amount=1", "usd", 4_900), Ok(()));
-        assert!(stripe_ask("Charge order 1042", "charges create --amount -4900 --currency usd", "usd", 4_900).unwrap_err().contains("not the approved"));
-    }
-
-    /// What is sent beside the parameters Pill reads, or hidden in one.
-    #[test]
-    fn w6_a_stripe_path_is_plain_and_a_parameter_is_one() {
-        for path in [
-            "/v1/charges?application_fee_amount=4000",
-            "/v1/charges%3fapplication_fee_amount=4000",
-            "/v1/charges%3Fapplication_fee_amount=4000",
-            "/v1/charges%253Fapplication_fee_amount=4000",
-            "/v1/credit_notes?invoice=in_1&refund_amount=9999999",
-            "/v1/charges#x",
-            "/v1/./charges",
-            "/v1/refunds/../charges",
-            "/v1//charges",
-            "//v1/charges",
-            "/v1/%63harges",
-            "https://api.stripe.com/v1/charges",
-        ] {
-            for verb in ["post", "preview post", "delete", "preview delete"] {
-                let words = format!("{verb} {path} -d amount=4900 -d currency=usd");
-                assert!(stripe_ask("Charge order 1042", &words, "usd", 4_900).unwrap_err().contains("not written plainly"), "{words}");
-            }
-        }
-        for (words, why) in [
-            (r#"post /v1/charges -d {"amount":4900}"#, "not one `key=value`"),
-            (r#"post /v1/charges -d amount=4900 -d currency=usd -d transfer_data={"amount":4000}"#, "holds JSON"),
-            (r#"charges create --amount 4900 --currency usd --transfer-data {"amount":4000}"#, "holds JSON"),
-        ] {
-            assert!(stripe_ask("Charge order 1042", words, "usd", 4_900).unwrap_err().contains(why), "{words}");
-        }
-        assert_eq!(stripe_path("sub_sched_123").as_deref(), Some("/v1/sub_sched_123"));
-        assert_eq!(stripe_path("sub_123").as_deref(), Some("/v1/subscriptions/sub_123"));
-    }
-
-    /// What takes money to or from something that exists already goes on no
-    /// approval here, whatever it names; the rest names what it acts on.
-    #[test]
-    fn w6_an_approval_is_for_the_very_object_a_call_acts_on() {
-        let named = |action: &str, target: &str, words: &str| {
-            let call = argv(words);
-            let need = held(&classify_stripe(&call)).clone();
-            let mut spec = with_totals(approval("stripe", PreflightKind::Finance, action), totals("usd", Some(4_900)));
-            if let PartSpec::PreflightApproval { target: said, .. } = &mut spec {
-                *said = target.into();
-            }
-            approval_fits(&spec, &need, None, &Call::Cli(&call))
-        };
-        for (action, target, words) in [
-            ("Adjust the balance of Acme", "cus_1", "customer_balance_transactions create cus_1"),
-            ("Adjust the balance of Acme", "cus_1", "post /v1/customers/cus_1/balance_transactions -d"),
-            ("Charge the balance of Acme", "pi_1", "payment_intents apply_customer_balance pi_1"),
-            ("Charge the balance of Acme", "pi_1", "post /v1/payment_intents/pi_1/apply_customer_balance -d"),
-            ("Transfer from the bank account", "fa_1", "treasury inbound_transfers create --financial-account fa_1"),
-            ("Transfer from the bank account", "fa_1", "post /v1/treasury/inbound_transfers -d financial_account=fa_1 -d"),
-            ("Update the payment for order 1042", "pi_1", "payment_intents update pi_1"),
-            ("Update the payment for order 1042", "pi_1", "post /v1/payment_intents/pi_1 -d"),
-            ("Update the payment for order 1042", "pi_123", "post pi_123 -d"),
-            ("Update the customer", "cus_1", "customers update cus_1"),
-        ] {
-            let (bare, sep) = words.strip_suffix(" -d").map_or((words, "--"), |bare| (bare, "-d "));
-            for call in [bare.to_owned(), format!("{bare} {sep}amount=4900 {sep}currency=usd")] {
-                for call in [call.clone(), call.replace("cus_1", "cus_2").replace("pi_1", "pi_2").replace("fa_1", "fa_2")] {
-                    let refused = named(action, target, &call).unwrap_err();
-                    assert!(refused.contains("hosted server"), "{call}: {refused}");
-                    let said = refusal(held(&stripe(&call)), "");
-                    assert!(said.contains("no approval lets it through") && !said.contains("raise an Inbox Ask"), "{call}: {said}");
-                }
-            }
-        }
-        for (action, words, other) in [
-            ("Cancel Acme's subscription", "delete sub_123", "delete sub_456"),
-            ("Cancel Acme's subscription", "subscriptions cancel sub_123", "subscriptions cancel sub_1234"),
-            ("Approve the invoice", "invoices pay --off-session=true sub_123", "invoices pay in_9"),
-            ("Approve the invoice", "post /v1/invoices/sub_123/pay", "post /v1/invoices/in_9/pay"),
-        ] {
-            assert_eq!(named(action, "Acme, sub_123", words), Ok(()), "{words}");
-            assert!(named(action, "Acme, sub_123", other).unwrap_err().contains("what the call acts on"), "{other}");
-        }
-        assert!(named("Approve the invoice", "in_1", "invoices pay").unwrap_err().contains("takes one"));
-        // And where the money goes.
-        for words in ["transfers create --amount 4900 --currency usd --destination=", "post /v1/transfers -d amount=4900 -d currency=usd -d destination=", "treasury outbound_transfers create --amount 4900 --currency usd --destination-payment-method="] {
-            assert_eq!(named("Transfer to Acme", "Acme, acct_1", &format!("{words}acct_1")), Ok(()), "{words}");
-            assert!(named("Transfer to Acme", "Acme, acct_1", &format!("{words}acct_2")).unwrap_err().contains("where the call sends money"), "{words}");
-        }
-    }
-
-    #[test]
-    fn h3_an_action_names_its_operation_by_its_first_word() {
-        for (action, family) in [
-            ("Refund order 1042", "refund"), ("Pay out December revenue", "payout"), ("Top up the balance", "topup"), ("Transfer to savings", "transfer"), ("Bill from Northwind", "invoice"), ("Invoice Acme", "invoice"),
-            ("Refund the cancelled order", "refund"), ("Refund Dana's cancelled order 1042", "refund"), ("Credit Acme for the returned chair", "credit"),
-            ("Authorise invoice inv-9", "invoice"), ("Post the accrual journal", "journal"), ("Publish the accrual journal", "journal"), ("Void invoice INV-12", "invoice"), ("Cancel the refund", "refund"),
-            ("Write off invoice 12", "invoice"), ("Mark invoice 12 uncollectible", "invoice"), ("Close the dispute", "dispute"), ("Reverse the transfer", "transfer"), ("Create a purchase order", "purchase_order"),
-            ("Submitting the invoice", "invoice"), ("Send the NDA for signature", "send"), ("Remind Dana", "remind"), ("Change the signers", "recipients"), ("Accept the quote", "quote"),
-        ] {
-            assert_eq!(family_of(action), Some(family), "{action}");
-        }
-        for action in [
-            // Another thing done to it, or nothing.
-            "Hold the refund", "Block the transfer", "Reject the invoice", "Deny the payout", "Decline the payment", "Pause the subscription", "Freeze the payout", "Skip the invoice", "Refuse the refund", "Keep the voided invoice", "Prevent the transfer",
-            "Withhold the payout", "Suspend the subscription", "Close the invoice", "Reverse the payout", "The refund", "Dana wants a refund", "Laptop refund", "Release", "", "...",
-            // What is not to happen.
-            "Do not refund order 1042", "Don't refund order 1042", "Don\u{2019}t send the NDA", "Never pay the invoice", "Refund isn't approved", "Send the NDA without signing",
-            // Turned round after its first word.
-            "Approve the hold on the refund", "Approve blocking the transfer", "Confirm the refund is blocked", "Create a cancelled invoice", "Start the cancellation of the payout", "Refund on hold", "Refund request denied", "Refund cancelled for order 1042",
-            "Payment declined", "Transfer is frozen", "Invoice voided", "Cancel the hold on the payout", "Stop blocking the refund", "Remove the block on the transfer",
-        ] {
-            assert_eq!(family_of(action), None, "{action}");
-        }
-    }
-
-    /// For each program and server still told by family: what fits its call,
-    /// and every way of saying the opposite, side by side, so what lets one
-    /// through never lets the other.
-    #[test]
-    #[rustfmt::skip]
-    fn h3_an_opposite_or_a_denial_approves_no_legacy_call() {
-        let docusign = |tool: &str| held(&classify_docusign(tool, &json!({ "status": "sent" }))).clone();
-        let xero = |tool: &str| held(&classify_xero(tool, &json!({}))).clone();
-        let cli = |words: &str| held(&classify_stripe(&argv(words))).clone();
-        let books = |words: &str| held(&classify_bigcapital(&argv(words))).clone();
-        let cases: &[(Need, &[&str], &[&str])] = &[
-            (docusign("createEnvelope"), &["Send the NDA for signature", "Sign and send the NDA", "Send the NDA again for signature", "Send the NDA"], &["Hold the NDA, send later", "Do not send the NDA", "Void the NDA sent to Dana", "Stop sending the NDA", "Approve holding the signature request", "NDA to send", "Send no NDA"]),
-            (docusign("sendReminder"), &["Remind Dana about the NDA", "Resend the NDA"], &["Stop the reminder", "Block the reminder", "Skip reminding Dana", "Never remind Dana"]),
-            (docusign("updateEnvelopeRecipients"), &["Change the signers", "Add Sam as a signer", "Correct the envelope"], &["Keep the signers", "Remove the signer", "Reject the signer change", "Don't change the signers"]),
-            (docusign("triggerWorkflow"), &["Start the onboarding workflow", "Run triggerWorkflow", "triggerWorkflow for Acme", "Triggering the workflow", "Start the workflow for the cancelled order"], &["Pause the onboarding workflow", "Block the workflow", "Workflow for onboarding", "Stop the workflow", "Never start the workflow", "Approve pausing the workflow", "Hold triggerWorkflow", "Start the reversal of the workflow", "Start the cancelled workflow"]),
-            (docusign("rejectDocument"), &["Reject the document", "Run rejectDocument", "rejectDocument doc-1"], &["Approve the document", "Accept the document", "Update the document", "Don't reject the document", "Approve the rejection of the document"]),
-            (docusign("removeMember"), &["Remove the member", "Run removeMember"], &["Add the member", "Cancel the removal of the member"]),
-            (xero("authorise_invoice"), &["Authorise invoice inv-9", "Approve the invoice", "Invoice Acme for consulting", "Email the invoice", "Authorise invoice no. 12", "Authorise the invoice for the year ending 31 December", "Approve the subscription invoice", "Invoice Acme for the cotton T-shirt", "Issue the invoice for the cancelled order"], &["Reject invoice inv-9", "Hold invoice inv-9", "Void invoice inv-9", "Invoice Acme is on hold", "Keep the invoice as a draft", "Write off the invoice", "Close the invoice", "Confirm the rejection of the invoice", "Approve the withdrawal of the invoice", "Approve ending the invoice", "Approve undoing the invoice", "Confirm the termination of the invoice", "Authorise invoice inv-9 for Acme Holding", "Confirm the declined invoice", "Invoice voided yesterday", "Invoice payment for Acme", "Approve the invoice refund", "Approve no invoice", "Create a cancelled invoice", "Confirm the invoice is a declined one"]),
-            (xero("create_payment"), &["Pay invoice no. 12", "Pay invoice inv-9", "Make the payment", "Record the payment for invoice inv-9", "Pay the bill"], &["Make no payment", "Issue a payment refund", "Payment refund for Acme", "Issue a refund payment", "Pay a refund to Acme", "No longer pay the invoice", "Payment reversal for order 1042", "Charge refund for order 1042"]),
-            (xero("create_credit_note"), &["Issue a credit note for the cancelled order", "Credit Acme for the returned chair", "Create a credit note for the voided invoice"], &["Reject the credit note", "Issue a credit note refund"]),
-            (xero("void_invoice"), &["Void invoice inv-9", "Delete the draft invoice", "Cancel the voided invoice's copy"], &["Keep the voided invoice", "Create a cancelled invoice", "Invoice Acme, void later", "Update the invoice to void", "Authorise invoice inv-9", "Don't void invoice inv-9", "Voided invoice inv-9", "Stop voiding the invoice", "Remove void from invoice 12", "Cancel the deletion of invoice 12", "Cancel the reversal of invoice 12", "Void no invoice"]),
-            (docusign("voidEnvelope"), &["Void the envelope", "Cancel the envelope", "voidEnvelope env-1"], &["Cancel the hold on the envelope", "Keep the voided envelope", "Send the voided envelope again", "Voided envelope", "Do not void the envelope", "Envelope to void", "Stop voiding the envelope"]),
-            (xero("delete_contact"), &["Delete the contact", "delete_contact c-77"], &["Delete the block on the contact", "Cancel the deletion of the contact", "Update the contact"]),
-            (xero("create_bank_transfer"), &["Transfer USD 49 to savings", "Make the transfer to savings", "Make the bank transfer", "Bank transfer to savings"], &["Block the transfer", "Reverse the transfer", "Cancel the transfer", "Approve the reversal of the transfer", "Transfer reversal for tr_1", "Transfer the reversed funds"]),
-            (xero("update_contact"), &["Update the Acme contact's bank details", "Change the contact", "Run update_contact"], &["Block the contact", "Keep the contact", "Contact Acme", "Remove the contact", "Don't update the contact", "Approve the rejection of the contact"]),
-            (books("journals publish 42"), &["Publish the accrual journal", "Post the accrual journal", "Journal entry for December", "Post the journal for the voided cheque", "Post the year-end journal", "Post the deferred revenue journal"], &["Hold the accrual journal", "Reject the journal", "Reverse the journal", "Do not post the journal"]),
-            (books("bills create --open"), &["Bill from Northwind", "Open the bill from Northwind", "Bill from Northwind for parts"], &["Decline the bill", "Dispute the bill", "Skip the Northwind bill"]),
-            (cli("refunds create --charge ch_1"), &["Refund order 1042", "Issue the refund", "Refund the cancelled order", "Refund cancelled order 1042", "Refund Dana for the cotton T-shirt", "Refund payment for order 1042", "Issue a payment refund", "Refund order no 1042", "Pay a refund to Acme"], &["Hold the refund", "Reverse the refund", "Cancel the refund", "Refund denied", "Dispute the refund", "Refuse to refund order 1042", "Approve refund reversal", "Issue a reversal of the refund", "Refund cancelled for order 1042", "Approve no refund", "Refund wont be made", "Refund isn\u{2019}t approved", "Refund isn`t approved", "Refund isn\u{00B4}t approved", "Invoice the refund", "Refund request denied"]),
-            (cli("refunds cancel re_1"), &["Cancel the refund", "Stop the refund"], &["Refund order 1042", "Reverse the refund", "Stop holding the refund", "Issue the cancelled refund", "Delete the cancellation of refund re_1"]),
-            (cli("post /v1/transfers/tr_1/reversals"), &["Reverse the transfer", "Transfer reversal for tr_1", "Issue the reversal of transfer tr_1", "Approve the transfer reversal"], &["Transfer USD 49 to Acme", "Make the transfer", "Block the transfer reversal", "Transfer the reversed funds", "Transfer USD 49, reversal to follow", "Make the transfer before its reversal", "Reverse the transfer reversal", "Cancel the transfer reversal", "Reverse the decision to transfer USD 49"]),
-            (cli("payouts create"), &["Pay out December revenue", "Create the payout", "Pay out December"], &["Freeze the payout", "Delay the payout", "Payout postponed", "Reverse the payout", "Payout stopped"]),
-            (cli("disputes close dp_1"), &["Close the dispute", "Accept the dispute", "Concede the dispute"], &["Dispute the charge", "Open the dispute", "Submit the dispute's evidence", "Keep the dispute open", "Accept contesting the dispute"]),
-            (cli("invoices mark_uncollectible in_1"), &["Mark invoice 12 uncollectible", "Write off invoice 12"], &["Mark invoice 12 as paid", "Invoice 12 is uncollectible", "Don't write off invoice 12", "Remove the uncollectible mark from invoice 12"]),
-            (cli("subscriptions create"), &["Start Acme's subscription", "Subscribe Acme to Pro"], &["Pause Acme's subscription", "Cancel Acme's subscription", "Approve pausing Acme's subscription", "Subscription refund"]),
-            (cli("subscriptions cancel sub_1"), &["Cancel Acme's subscription"], &["Stop the cancellation of Acme's subscription", "Revoke the cancellation of Acme's subscription"]),
-            (cli("charges create"), &["Charge order 1042", "Charge Acme's card for order 1042", "Capture the Acme order payment"], &["Payment reversal for order 1042", "Refund payment for order 1042", "Payment refund for order 1042"]),
-            (cli("invoiceitems create"), &["Invoice item for Acme consulting", "Invoice item for Acme"], &[]),
-        ];
-        for (need, yes, no) in cases {
-            for action in *yes {
-                assert_eq!(op_fits(action, "Acme", need), Ok(()), "{}: {action}", need.op);
-            }
-            for action in *no {
-                assert!(op_fits(action, "Acme", need).is_err(), "{}: {action}", need.op);
-            }
-        }
-        // The target says to what, never what is done, and denies nothing.
-        for (need, action, target, fits) in [
-            (cli("refunds create --charge ch_1"), "Approve", "Refund for order 1042", true),
-            (cli("refunds create --charge ch_1"), "Approve", "Hold on the refund", false),
-            (cli("refunds create --charge ch_1"), "Approve", "No refund, blocked transfer", false),
-            (cli("refunds create --charge ch_1"), "Order 1042", "Refund it", false),
-            (cli("refunds create --charge ch_1"), "", "Refund order 1042", false),
-            (xero("authorise_invoice"), "Authorise", "Invoice inv-9 for Acme", true),
-            (xero("authorise_invoice"), "Authorise invoice inv-9", "Acme Holding", true),
-            (xero("authorise_invoice"), "Authorise", "Invoice inv-9: do not pay", false),
-            (xero("authorise_invoice"), "Authorise invoice inv-9", "Acme, do not pay", false),
-            (xero("authorise_invoice"), "Authorise", "Rejected invoice inv-9", false),
-            (xero("create_bank_transfer"), "Approve", "Transfer reversal tr_1", false),
-            (xero("create_bank_transfer"), "Approve", "Reverse transfer tr_1", false),
-            (xero("void_invoice"), "Void", "Invoice no. 12", true),
-            (xero("void_invoice"), "Stop", "Voiding invoice inv-9", false),
-            (xero("void_invoice"), "Update invoice inv-9", "Void invoice inv-9", false),
-        ] {
-            assert_eq!(op_fits(action, target, &need).is_ok(), fits, "{}: {action} / {target}", need.op);
-        }
-        // A name with such a word is told where to go.
-        assert!(op_fits("Authorise invoice inv-9 for Acme Holding", "Invoice inv-9", &xero("authorise_invoice")).unwrap_err().contains("in `target`"));
     }
 
     /// By the name's extension, as the app reads one (`deliverableExt`).

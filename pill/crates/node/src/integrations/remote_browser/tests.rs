@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 
+use pill_proto::agent_browser::command_words;
+
 use super::*;
 
 #[cfg(target_os = "linux")]
@@ -151,11 +153,117 @@ fn a_batchs_commands_are_held_to_what_a_calls_own_are() {
         assert_eq!(piped(argv, fine), Ok(()), "{argv:?}");
         assert_eq!(piped(argv, " \n"), Ok(()), "nothing is piped: {argv:?}");
     }
+    // What its manifest blocks by flag is refused there too, though no list of
+    // the node's names it: as said, and by another spelling where it folds them.
+    let flagged = |normalize_blocked_flags: bool| IntegrationRunSpec { blocked_flags: vec![pill_proto::integrations_exec::BlockedFlagRule { subcommand: None, flag: "--later-flag".into() }], normalize_blocked_flags, ..run(&["batch"]) };
+    for (word, folds, blocked) in [("--later-flag", false, true), ("--LATER-FLAG=x", false, true), ("--laterFlag", true, true), ("--laterFlag", false, false)] {
+        let commands = serde_json::to_string(&[["open", "https://example.com", word]]).unwrap();
+        assert_eq!(check_input(&flagged(folds), Some(commands.as_bytes())).is_err_and(|why| why.contains("`--later-flag`")), blocked, "{word} {folds}");
+    }
     // Only a batch reads its commands so.
     assert_eq!(piped(&["eval", "--stdin"], r#"[["install"]]"#), Ok(()));
     let own = IntegrationRunSpec { proxied: false, ..run(&["batch"]) };
     assert_eq!(check_input(&own, Some(br#"[["install"]]"#)), Ok(()), "this machine's own run is not asked");
     assert_eq!(command_words(r##"fill "#a b" 'it''s' c\ d "" "##), ["fill", "#a b", "its", "c d", ""]);
+}
+
+/// A run of this machine's own, held to what the shipped manifest blocks at
+/// every level.
+fn shipped(argv: &[&str]) -> IntegrationRunSpec {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../../plugins/integrations/agent-browser/pill-plugin.json")).unwrap();
+    let runtime = &manifest["runtime"];
+    let flags = runtime["blocked_flags"].as_array().unwrap().iter();
+    IntegrationRunSpec {
+        integration_id: AGENT_BROWSER.into(),
+        profile: "work".into(),
+        program: AGENT_BROWSER.into(),
+        argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+        blocked_subcommands: serde_json::from_value(runtime["blocked_subcommands"].clone()).unwrap(),
+        blocked_flags: flags.map(|rule| pill_proto::integrations_exec::BlockedFlagRule { subcommand: serde_json::from_value(rule["subcommand"].clone()).unwrap(), flag: rule["flag"].as_str().unwrap().into() }).collect(),
+        ..IntegrationRunSpec::default()
+    }
+}
+
+/// This machine's own runs, and those from elsewhere that drive no held
+/// browser (`-p`), keep `batch`, but never for what the manifest blocks
+/// outside it: `connect` in one attached to the member's own Chrome (run on
+/// the pinned v0.45.0, `itm_01MAWCPG9TY5EHDT06M4WRKTX1`).
+#[test]
+fn no_batch_runs_what_its_manifest_blocks() {
+    let run = |argv: &[&str], proxied: bool| IntegrationRunSpec { proxied, ..shipped(argv) };
+    for proxied in [false, true] {
+        for (line, said) in [
+            ("connect 9222", "`connect`"),
+            ("CONNECT 9222", "`connect`"),
+            ("'con'nect 9222", "`connect`"),
+            (r"c\onnect 9222", "`connect`"),
+            ("'' connect 9222", "`connect`"),
+            ("  connect ws://127.0.0.1:9222/devtools/browser/x", "`connect`"),
+            ("--json connect 9222", "`connect`"),
+            ("mcp call agent_browser_connect {}", "`mcp`"),
+            ("profiles", "`profiles`"),
+            ("stream enable", "`stream`"),
+            ("plugin add x", "`plugin`"),
+            ("--profile Default open x", "`--profile`"),
+            ("open x --cdp 9222", "`--cdp`"),
+            ("open x --auto-connect", "`--auto-connect`"),
+            ("install --with-deps", "`--with-deps`"),
+        ] {
+            for argv in [&["batch", line][..], &["batch", "open https://example.com", line], &["--session", "a", "--headed", "false", "batch", "--bail", line], &["batch", "--session", "a", "--", line], &["-p", "browser-use", "batch", line]] {
+                let why = check_input(&run(argv, proxied), None).expect_err(line);
+                assert!(why.starts_with("one of this `batch`'s commands: ") && why.contains(said), "{argv:?}: {why}");
+            }
+            let piped = serde_json::to_string(&[vec!["open".to_owned(), "https://example.com".to_owned()], command_words(line)]).unwrap();
+            for argv in [&["batch"][..], &["batch", "--bail"], &["--session", "a", "batch"], &["batch", "get url"]] {
+                let why = check_input(&run(argv, proxied), Some(piped.as_bytes())).expect_err(line);
+                assert!(why.contains(said), "{argv:?} {piped}: {why}");
+            }
+        }
+        // Everyday batches run, what a page is told included.
+        let fine = r##"[["open","https://example.com"],["fill","@e1","connect"],["find","text","Connect","click"],["wait","#a","--state","visible"],["snapshot"]]"##;
+        for argv in [&["batch"][..], &["batch", "open https://example.com", "fill @e1 connect", "click 'text=Connect'", "wait #a --state visible", "snapshot -i"], &["--session", "connect", "batch", "get url"], &["batch", "install"]] {
+            for stdin in [None, Some(fine), Some(""), Some(" \n")] {
+                assert_eq!(check_input(&run(argv, proxied), stdin.map(str::as_bytes)), Ok(()), "{argv:?} {stdin:?}");
+            }
+            // What is piped and cannot be read is refused, never let by unread.
+            for stdin in ["connect 9222", r#"["connect 9222"]"#, r#"[["connect",9222]]"#, r#"{"commands":[["connect","9222"]]}"#, "\u{feff}[[\"connect\",\"9222\"]]", "[[\"connect\",\"9222\"]]\n[[\"snapshot\"]]"] {
+                let why = check_input(&run(argv, proxied), Some(stdin.as_bytes())).expect_err(stdin);
+                assert!(why.contains("a list of lists of words"), "{argv:?} {stdin}: {why}");
+            }
+        }
+        assert!(check_input(&run(&["batch"], proxied), Some(b"\xff[[]]")).is_err(), "nor what is no text");
+        // Only `batch` reads its commands so, and only Agent Browser's.
+        let connect = Some(&br#"[["connect","9222"]]"#[..]);
+        assert_eq!(check_input(&run(&["eval", "--stdin"], proxied), connect), Ok(()));
+        assert_eq!(check_input(&IntegrationRunSpec { integration_id: "example".into(), ..run(&["batch", "connect 9222"], proxied) }, connect), Ok(()));
+    }
+}
+
+/// The same, asked of the node as the hub asks it: refused with nothing
+/// started, and an everyday batch started with what is piped to it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_batch_that_would_attach_to_the_members_chrome_never_starts() {
+    let dir = scratch("own-batch");
+    let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+    std::fs::create_dir_all(runner.bin()).unwrap();
+    let ran = dir.join("ran");
+    crate::test_files::write_executable(&runner.bin().join(AGENT_BROWSER), format!("#!/bin/sh\necho x >> '{}'\ncat\n", ran.display()));
+    let asked = async |argv: &[&str], stdin: Option<&str>| runner.answer(IntegrationOp::Exec { run: shipped(argv), timeout_ms: 30_000, max_output_bytes: 64 * 1024, stdin: stdin.map(str::to_owned), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await;
+    let open = "open https://example.com";
+    for (argv, stdin) in [(&["batch", "connect 9222", open][..], None), (&["batch"], Some(r#"[["connect","9222"],["open","https://example.com"]]"#)), (&["connect", "9222"], None), (&["--profile", "Default", "batch", open], None)] {
+        let IntegrationResult::Refused { reason } = asked(argv, stdin).await else { panic!("{argv:?} {stdin:?} ran") };
+        assert!(reason.contains("is blocked for this integration"), "{reason}");
+        assert!(!ran.exists(), "{argv:?} {stdin:?} started its program");
+    }
+    let fine = r#"[["open","https://example.com"],["snapshot"]]"#;
+    for (argv, stdin) in [(&["batch", open, "snapshot"][..], None), (&["batch"], Some(fine))] {
+        let IntegrationResult::Ran(out) = asked(argv, stdin).await else { panic!("{argv:?} {stdin:?} refused") };
+        assert_eq!((out.exit_code, out.stdout.as_str()), (Some(0), stdin.unwrap_or_default()), "{out:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "x\nx\n");
+    short_dirs::remove(&runner.data, AGENT_BROWSER, "work").unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The hub's word alone never opens this sandbox to another program.

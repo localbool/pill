@@ -240,6 +240,15 @@
    marks them; the words stay their own colour. */
 :where(.dlv-office-doc *)::highlight(dlv-docfind){background-color:#FCE8B2}
 :where(.dlv-office-doc *)::highlight(dlv-docfind-on){background-color:#F6B93B;color:#1A1A17}
+/* Windows' High Contrast: the system's selection, and its mark for the current one, whose elements (`FIND_ON`,
+   DocumentEditor.tsx) opt out while it is there, as every Find's (deliverables.css). */
+@media (forced-colors:active){
+  [data-dlv-docfind-current]{forced-color-adjust:none;border-color:CanvasText!important;background:none!important;box-shadow:none!important;color:CanvasText!important;text-decoration-color:currentColor!important}
+  a[data-dlv-docfind-current]{color:LinkText!important}
+  [data-dlv-docfind-current]>:not([data-dlv-docfind-current]){forced-color-adjust:auto}
+  :where(.dlv-office-doc *)::highlight(dlv-docfind){background-color:Highlight;color:HighlightText}
+  :where(.dlv-office-doc *)::highlight(dlv-docfind-on){background-color:Mark;color:MarkText;text-decoration:underline 2px MarkText}
+}
 /* The words a link is being made on, while its address is typed: a selection's blue on the paper, apart from Find's amber. */
 :where(.dlv-office-doc *)::highlight(dlv-doclink-target){background-color:rgba(17,85,204,0.22)}
 /* A selection on the paper: that same blue, the words keeping their own ink, so a link stays blue and a colour its

@@ -15,7 +15,7 @@ export function LineageScreen(props: { title: string; lineage: ThreadLineage; cu
   return (
     <div class="lns" role="region" aria-labelledby="lns-t">
       <header class="lns-bar">
-        <button type="button" class="ib bk" aria-label={`Back to ${props.title}`} onClick={() => props.onBack()}>
+        <button type="button" class="ib bk" data-tip={`Back to ${props.title}`} aria-label={`Back to ${props.title}`} onClick={() => props.onBack()}>
           <Ic i="i-back" />
         </button>
         <div class="lns-w">

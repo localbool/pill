@@ -67,6 +67,8 @@ export const vaultSyncEnabled = (): boolean => hasFeature("vault_sync_ui");
  * an entry, and neither its earlier versions nor whose it is are asked for or changed.
  */
 export const agentWritesOn = (): boolean => hasFeature("agent_vault_writes");
+/** Whether the hub says a login kept to no sites is used anywhere (`feat:vault_login_anywhere`): off, on its own websites alone. */
+export const loginAnywhereOn = (): boolean => hasFeature("vault_login_anywhere");
 /** Whether an agent made `e`, on a hub that says so. */
 export const agentMade = (e: Pick<VaultEntry, "origin">): boolean => agentWritesOn() && e.origin === "agent";
 /** The hub has welcomed this app, so what it can do is known: before that, off is not yet an answer. */
@@ -278,7 +280,8 @@ export const vaultLabel = (name: string): string => (vaultEntries() ?? []).find(
 
 /**
  * An item an ask names, as it is to be drawn there (`VaultItem`): as the vault has it, where this screen has it open;
- * shut, or gone from it, its name as a title, of the kind its use says it is. Never read of a vault that is shut.
+ * shut, or gone from it, its name as a title, of the kind the hub stamped, else what its use says it is. Never read of a
+ * vault that is shut.
  */
 export function namedEntry(name: string, kind: SecretKind, label = ""): VaultEntry {
   const known = vaultShut() ? null : vaultEntry(name);

@@ -6,7 +6,7 @@
 // end, the panel's names, values and presses, the finder's marks and words). An ask is answered from the finder and the
 // hub asked what it holds. `--many`: how long a letter typed takes to show at hundreds.
 //
-//   CHROME=… node test/vault-table-shots.mjs --out /tmp/vault [--frames desk,tablet,land,phone] [--modes ink,paper] [--shots list,item] [--no-sync] [--lock] [--rtl] [--many 450] [--tag nosync_]
+//   CHROME=… node test/vault-table-shots.mjs --out /tmp/vault [--frames desk,tablet,land,phone] [--modes ink,paper] [--shots list,item] [--no-sync] [--lock] [--anywhere] [--rtl] [--many 450] [--tag nosync_]
 //   (needs target/release/pill-hub, stand_in_node and a vite build)
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -21,6 +21,8 @@ const MODES = flag("modes", "ink,paper").split(",");
 const ONLY = flag("shots", "").split(",").filter(Boolean);
 const SYNC = !argv.includes("--no-sync");
 const LOCK = argv.includes("--lock");
+/** The hub lets a login go anywhere (`vault_login_anywhere`), a job's variable too. */
+const ANYWHERE = argv.includes("--anywhere");
 /** Right to left: the page's own direction, as the app reads it; the same lines are measured from the other side. */
 const RTL = argv.includes("--rtl");
 const TAG = flag("tag", "");
@@ -45,14 +47,16 @@ const MEASURE = `(() => {
   if (!root) return out;
   const said = (e) => (e.getAttribute("aria-label") || e.textContent || e.className || e.tagName).trim().replace(/\\s+/g, " ").slice(0, 40);
   const seen = (e) => { const r = e.getBoundingClientRect(); if (!r.width || !r.height || getComputedStyle(e).visibility === "hidden") return null; for (let p = e.parentElement; p; p = p.parentElement) { const s = getComputedStyle(p); if (/auto|scroll|hidden/.test(s.overflowX + s.overflowY)) { const q = p.getBoundingClientRect(); if (r.right <= q.left || r.left >= q.right || r.bottom <= q.top || r.top >= q.bottom) return null; } } return r; };
+  // An info mark is drawn smaller than what takes the press: its ::before is the target.
+  const target = (e, r) => { if (!e.matches(".inf")) return r; const s = getComputedStyle(e, "::before"); return { width: Math.max(r.width, parseFloat(s.width) || 0), height: Math.max(r.height, parseFloat(s.height) || 0) }; };
   const strip = (e) => { for (let p = e.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) return true; return false; };
   for (const e of root.querySelectorAll("button, input, select, a[href], [role=radio]")) {
     const r = seen(e);
     if (!r) continue;
     if ((r.right > innerWidth + 1 || r.left < -1) && !strip(e)) out.push("cut at the edge: " + said(e));
-    if (finger && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && r.height < 43.5 && !e.closest(".vfd-f, .u-search, .vf-box, .vpf-box, .vpk-f, .u-seg, .u-switch, .um-secret-url") && !(e.matches("input") && e.closest(".vt-ck, label, .u-switch, .u-toggle"))) out.push("short under a finger (" + Math.round(r.height) + "): " + said(e));
+    if (finger && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && target(e, r).height < 43.5 && !e.closest(".vfd-f, .u-search, .vf-box, .vpf-box, .vpk-f, .u-seg, .u-switch, .um-secret-url") && !(e.matches("input") && e.closest(".vt-ck, label, .u-switch, .u-toggle"))) out.push("short under a finger (" + Math.round(target(e, r).height) + "): " + said(e));
   }
-  if (finger) for (const e of root.querySelectorAll("button")) { const r = seen(e); if (r && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && r.width < 43.5 && !e.closest(".u-search, .u-switch, .u-seg")) out.push("narrow under a finger (" + Math.round(r.width) + "): " + said(e)); }
+  if (finger) for (const e of root.querySelectorAll("button")) { const r = seen(e); if (r && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && target(e, r).width < 43.5 && !e.closest(".u-search, .u-switch, .u-seg")) out.push("narrow under a finger (" + Math.round(target(e, r).width) + "): " + said(e)); }
   // What stands on one line down the page.
   const vis = (sel, within = document) => [...within.querySelectorAll(sel)].filter((e) => seen(e));
   const flip = document.documentElement.dir === "rtl" ? { left: "right", right: "left" } : {};
@@ -139,10 +143,10 @@ const MEASURE = `(() => {
 for (const finger of [false, true]) {
   const frames = FRAMES.filter((f) => f.finger === finger);
   if (!frames.length) continue;
-  const app = await fullVaultApp({ sync: SYNC, lock: LOCK, many: MANY, width: frames[0].width, height: frames[0].height, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await fullVaultApp({ sync: SYNC, lock: LOCK, anywhere: ANYWHERE, many: MANY, width: frames[0].width, height: frames[0].height, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
     await app.listen?.();
-    const world = await fill(app, { sync: SYNC });
+    const world = await fill(app, { sync: SYNC, anywhere: ANYWHERE });
     if (LOCK) world.lock(PASSWORD);
     let first = true;
     for (const f of frames) for (const mode of MODES) {
@@ -244,6 +248,26 @@ for (const finger of [false, true]) {
       if (LOCK) {
         // Shut, an ask still offers names; Settings is the gate till the password is typed, on this screen alone.
         await take("ask-shut", async () => (await ask(world.asks.find), await toFinder()));
+        // A job's variable, shut: a key, a login's password or a plain secret, each by its own mark and word, in Inbox and on
+        // its thread; and a login asked for its code, a login still.
+        const drawn = async (within, icon, facts, use = "Give to a job") => {
+          const said = await app.run(`(() => { const p = document.querySelector(${J(`${within} [data-kind=vault_unlock]`)}); return { icon: p.querySelector(".vt-mk use")?.getAttribute("href") ?? null, facts: [...p.querySelectorAll(".vi-s > *")].map((e) => e.textContent), text: p.innerText, field: !!p.querySelector("[data-vault=unlock] input") }; })()`);
+          if (!said.icon?.endsWith(`#${icon}`) || J(said.facts) !== J(facts) || !said.text.includes(use) || !said.field) throw new Error("the unlock is drawn as " + J(said));
+        };
+        await take("unlock-key", async () => (await ask(world.asks.unlockKey.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-code", ["MAPBOX_TOKEN"])));
+        if (ANYWHERE) {
+          const LOGIN = ["i-key", ["Password", "SUPPLIER_PORTAL"]];
+          await take("unlock-login", async () => (await ask(world.asks.unlockLogin.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", ...LOGIN)));
+          await take("unlock-secret", async () => (await ask(world.asks.unlockSecret.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-lock", ["POSTGRES_STAGING_URL"])));
+          await take("unlock-code", async () => (await ask(world.asks.unlockCode.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-key", ["Password", "MERCURY_LOGIN"], "One-time code")));
+          await take("unlock-login-card", async () => {
+            await goTo({ project: world.project, screen: { kind: "thread", id: world.asks.unlockLogin.thread } });
+            await app.until("!!document.querySelector('.nip-inl[data-kind=vault_unlock]')", 20_000);
+            await sleep(400);
+            await app.run(`(document.querySelector('.nip-inl[data-kind=vault_unlock]').scrollIntoView({ block: "center" }), true)`);
+            await drawn("", ...LOGIN);
+          });
+        }
         await take("gate", () => vault());
         const unlock = async () => {
           await vault();
@@ -288,6 +312,62 @@ for (const finger of [false, true]) {
       // A card's grants, each with its limit: the Assistant's, then the projects'.
       await take("access", async () => (await vault(), await vault("SOFTWARE_CARD"), await app.until("document.querySelectorAll('[data-vault=access] .vt-cap-in').length >= 2", 10_000), await app.run(`(document.querySelector('[data-vault=access]').scrollIntoView({ block: "center" }), true)`), await sleep(400)));
       await take("login", async () => (await vault(), await vault(item), await sleep(400)));
+      // Kept to no sites: what its field says depends on whether the hub lets it go anywhere.
+      await take("fill-on", async () => {
+        await vault();
+        await vault("SUPPLIER_PORTAL");
+        await sleep(400);
+        const said = await app.run(`(() => { const e = document.querySelector("#vt-ad-in"); e.closest(".vt-tf").scrollIntoView({ block: "center" }); return e.placeholder; })()`);
+        if (said !== (ANYWHERE ? "Anywhere" : "Any of its websites")) throw new Error("Fill only on says " + J(said));
+      });
+      // What it does, behind its info mark: pressed, the tip is whole in the window, off the field it is about and a step off all it lies over, and the field is left alone.
+      await take("fill-on-help", async () => {
+        const MARK = `document.querySelector('.vt-tf[data-chips=vt-ad] > .us-row-nb > button.us-help[aria-label="Fill only on help"]')`;
+        const TIP = `document.querySelector("#vt-ad-tip")`;
+        const shown = `!!${TIP}?.getClientRects().length`;
+        const look = () => app.run(`(() => {
+          const m = ${MARK}, t = ${TIP}, r = t.getBoundingClientRect(), q = m.getBoundingClientRect(), c = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+          const rgb = (v) => { c.clearRect(0, 0, 1, 1); c.fillStyle = v; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data]; };
+          const lum = (v) => { const [r, g, b] = v.map((x) => ((x /= 255) <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+          const under = (e) => { for (let p = e; p; p = p.parentElement) { const v = rgb(getComputedStyle(p).backgroundColor); if (v[3] === 255) return v; } return [0, 0, 0, 255]; };
+          const contrast = (e) => { const a = lum(rgb(getComputedStyle(e).color)), b = lum(under(e)); return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 10) / 10; };
+          const at = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+          // What lies under the tip along its edges, and the least its fill differs from any of it.
+          const fill = lum(under(t)), over = [];
+          for (let i = 0; i <= 12; i++) for (const y of [r.top + 2, r.top + r.height / 2, r.bottom - 2]) {
+            const e = document.elementsFromPoint(r.left + 14 + ((r.width - 28) * i) / 12, y).find((x) => !t.contains(x) && !x.contains(t));
+            if (e) { const b = lum(under(e)); over.push((Math.max(fill, b) + 0.05) / (Math.min(fill, b) + 0.05)); }
+          }
+          const w = document.createRange(), fr = m.closest(".vt-tf").querySelector(".vt-tf-f").getBoundingClientRect();
+          w.selectNodeContents(t);
+          const lines = new Set([...w.getClientRects()].map((x) => Math.round(x.top))).size;
+          return { text: t.textContent.trim(), box: [r.left, r.top, r.right, r.bottom].map(Math.round), inside: r.left >= 7.5 && r.top >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5, cut: t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1, mark: contrast(m), words: contrast(t), lit: getComputedStyle(m).color === getComputedStyle(document.querySelector(".vt-tf-n[for=vt-ad-in]")).color, own: !!at && m.contains(at), field: document.activeElement?.id === "vt-ad-in", inLabel: !!m.closest("label"), covers: r.left < fr.right && r.right > fr.left && r.top < fr.bottom && r.bottom > fr.top, lines, step: over.length ? Math.round(Math.min(...over) * 1000) / 1000 : 0 };
+        })()`);
+        const HELP = ANYWHERE ? "Leave empty for any website, app or job. Add websites to allow only those." : "Leave empty to fill on this login's saved websites. Add websites to limit it further.";
+        const right = (how, s) => {
+          if (s.text !== HELP || !s.inside || s.cut || s.mark < 4.5 || s.words < 4.5 || !s.lit || !s.own || s.field || s.inLabel || s.covers || s.lines !== 2 || s.step < 1.08) throw new Error(`the tip, ${how}: ${J(s)}`);
+          console.log(`${TAG}fill-on-help-${of}, ${how}: mark ${s.mark}:1, words ${s.words}:1, ${s.step}:1 off what it lies over, ${s.lines} lines, at ${s.box.join(", ")}`);
+        };
+        await vault();
+        await vault("SUPPLIER_PORTAL");
+        await sleep(400);
+        const at = await app.run(`(() => { const m = ${MARK}; m.closest(".vt-tf").scrollIntoView({ block: "center" }); const r = m.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        if (!f.finger) {
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+          await app.until(shown, 5000);
+          await sleep(300);
+          right("under a mouse", await look());
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+          await app.until(`!(${shown})`, 5000);
+          await app.run(`(${MARK}.click(), true)`);
+        } else {
+          await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+          await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        }
+        await app.until(shown, 5000);
+        await sleep(400);
+        right("pressed", await look());
+      });
       await take("key", async () => (await vault(), await vault("STRIPE_LIVE_KEY"), await sleep(400)));
       await take("search", async () => (await vault(), await type(FIELD, "stripe")));
       await type(FIELD, "").catch(() => null);
@@ -315,6 +395,20 @@ for (const finger of [false, true]) {
       // (On an iPad upright the open item stands in the table's place, the bar with it.)
       if (/^(desk|land)$/.test(f.name)) await take("bulk-split", async () => (await open(), await vault(), await vault("SOFTWARE_CARD"), await pickMixed(), await sleep(300)));
       await take("bulk-delete", async () => (await open(), await vault(), await pickMixed(), await pressWords(".vt-bulk", "Delete"), await app.until("!!document.querySelector('.u-confirm')", 5000)));
+      // A synced login with its own access, kept to one website: what a reset lets go, its website limits among it.
+      if (SYNC) await take("reset", async () => {
+        await open();
+        await vault();
+        await vault("1p/vercel");
+        await app.until("!!document.querySelector('[data-vault=access] #vt-ad-in')", 10_000);
+        const at = await app.run(`({ sites: document.querySelector("#vt-ad-in").closest(".vt-tf").textContent, home: !!document.querySelector("[data-grant=home]") })`);
+        if (!at.sites.includes("vercel.com")) throw new Error("no website is listed: " + J(at));
+        await pressWords("[data-vault=access]", "Reset to source default");
+        await app.until("!!document.querySelector('.u-confirm')", 5000);
+        const said = await app.run("document.querySelector('.u-confirm').innerText");
+        const lead = at.home ? "Also clears Home access, project access and website limits." : "Also clears project access and website limits.";
+        if (!said.includes("Reset to source default?") || !said.includes(lead)) throw new Error("the reset asks " + J(said));
+      });
       await open();
       if (SYNC) await take("sources", async () => (await open(), await vault("sources").catch(() => null), await app.until("!!document.querySelector('.vt-table-src, .vt-rows')", 10_000)));
       await open();

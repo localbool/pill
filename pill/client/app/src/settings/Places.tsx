@@ -29,9 +29,11 @@ import { accessTokens } from "./resourceReach";
 import { LReachSection } from "./LReach";
 import { NodeSpotlight } from "./NodeSpotlight";
 import { NodeStorage } from "./NodeStorage";
+import { machineAwayWord } from "./nodeStorageModel";
 import { placeLane, sentValue, writeRow } from "./writeLane";
 import { Cmd, Confirm, clock, plural, since, useSecond } from "./Overlay";
 import { plainWords } from "../shell/refusals";
+import { placeState, placeWords } from "../shell/Sidebar";
 import { LanSetup, PairBox, RelayControl, TailscaleSetup, connectionOf, defaultVia, lanReady } from "./Devices";
 import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesWide } from "./Sandboxes";
 import { IntegrationsPart, hostedAreas } from "./Integrations";
@@ -64,8 +66,6 @@ import type { FolderMode } from "./folderAccess";
 import { knownVolumes } from "../files/Locations";
 import "../design/r5b-ops.css";
 import "../design/places2.css";
-
-const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 export function Kv(props: { k: string; children: JSX.Element }): JSX.Element {
   return (
@@ -469,18 +469,23 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const online = (n: Row) => healthOf(n)?.up === true;
   // Every online machine's drives are read while Places is open, so each row below says them without its page opened.
   usePreloadVolumes(() => nodes().filter(online).map((n) => str(n.id)));
-  const fileAccessOf = (n: Row): NodeFileAccess => ({ online: online(n), vols: volumesSeen().get(str(n.id)), loading: volumesLoading().has(str(n.id)) });
-  /** A machine's remote commands in one token: Offline, else On or Off with its standing approvals counted. */
-  const remoteFacts = (n: Row) => remoteCommandsFacts(n, online(n), remote().filter((r) => r.node === str(n.id)).length);
+  const fileAccessOf = (n: Row): NodeFileAccess => ({ online: online(n), away: awayWord(n), vols: volumesSeen().get(str(n.id)), loading: volumesLoading().has(str(n.id)) });
   const threadsOn = (n: Row) => running().filter((t) => t.node === n.id);
   /** Its running threads, as the synced rows have them (the hub's health has no count of its own). */
   const busyOn = (n: Row) => threadsOn(n).length;
-  const shownState = (n: Row) => (!online(n) ? "Offline" : !hubUp() && stateOf(n) === "running" ? "Paused" : STATE_WORD[stateOf(n)]);
+  /** Why a machine is not up, in Health's word: restarting into its update, not back yet since the hub started, else offline. */
+  const awayWord = (n: Row) => {
+    const h = healthOf(n);
+    return h && placeState(h) !== "offline" ? placeWords(h) : "Offline";
+  };
+  const shownState = (n: Row) => (!online(n) ? awayWord(n) : !hubUp() && stateOf(n) === "running" ? "Paused" : STATE_WORD[stateOf(n)]);
+  /** A machine's remote commands, fact by fact: On or Off, its standing approvals counted, and its connection. */
+  const remoteFacts = (n: Row) => remoteCommandsFacts(n, online(n), remote().filter((r) => r.node === str(n.id)).length, awayWord(n));
   const beat = (n: Row) => {
     const h = healthOf(n);
     if (online(n)) return h?.beat_at ? since(Number(h.beat_at), now()) : "";
     const seen = Number(h?.away_since ?? h?.beat_at ?? n.last_seen ?? 0);
-    return seen ? `Offline, seen ${since(seen, now())}` : "Offline";
+    return seen ? `${awayWord(n)}, seen ${since(seen, now())}` : awayWord(n);
   };
   const linkedPlace = (n: Row) => m.places().find((p) => str(p.node) === n.id);
   const reachNames = useReachRows().name;
@@ -601,32 +606,31 @@ export function PlacesArea(props: AreaProps): JSX.Element {
 
 
   // ---------------------------------------------------------- a node's row
-  // Its buttons stay the same elements while the row's heartbeat changes it, so focus stays where it is.
+  // Its buttons stay the same elements while the row's heartbeat changes it, so focus stays where it is. None while it
+  // is offline or the hub is paused: its State says so, once.
   const NodeActs = (p: { n: Row; noOff?: boolean }) => {
     const name = () => machineName(p.n);
     const id = () => str(p.n.id);
     const s = () => stateOf(p.n);
     return (
-      <Show when={online(p.n)}>
-        <Show when={hubUp()} fallback={<span class="q">Waits for the hub</span>}>
-          <Show when={s() === "running"}>
-            <button type="button" class="u-btn" aria-label={`Pause ${name()}`} onClick={() => pause(id())}>
-              <Ic i="i-pause" class="ic s" />
-              Pause
-            </button>
-          </Show>
-          <Show when={s() !== "running"}>
-            <button type="button" class="u-btn" aria-label={`${s() === "off" ? "Turn on" : "Resume"} ${name()}`} disabled={row.busy()} onClick={() => void row.act(id() === localId() ? "node.enable_on_hub" : "node.resume", id() === localId() ? {} : { node: id() })}>
-              <Ic i="i-play" class="ic s" />
-              {s() === "off" ? "Turn on" : "Resume"}
-            </button>
-          </Show>
-          <Show when={s() !== "off" && !p.noOff}>
-            <button type="button" class="u-btn" aria-label={`Turn off ${name()}`} onClick={() => turnOff(p.n)}>
-              <Ic i="i-power" class="ic s" />
-              Turn off
-            </button>
-          </Show>
+      <Show when={online(p.n) && hubUp()}>
+        <Show when={s() === "running"}>
+          <button type="button" class="u-btn" aria-label={`Pause ${name()}`} onClick={() => pause(id())}>
+            <Ic i="i-pause" class="ic s" />
+            Pause
+          </button>
+        </Show>
+        <Show when={s() !== "running"}>
+          <button type="button" class="u-btn" aria-label={`${s() === "off" ? "Turn on" : "Resume"} ${name()}`} disabled={row.busy()} onClick={() => void row.act(id() === localId() ? "node.enable_on_hub" : "node.resume", id() === localId() ? {} : { node: id() })}>
+            <Ic i="i-play" class="ic s" />
+            {s() === "off" ? "Turn on" : "Resume"}
+          </button>
+        </Show>
+        <Show when={s() !== "off" && !p.noOff}>
+          <button type="button" class="u-btn" aria-label={`Turn off ${name()}`} onClick={() => turnOff(p.n)}>
+            <Ic i="i-power" class="ic s" />
+            Turn off
+          </button>
         </Show>
       </Show>
     );
@@ -718,7 +722,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                     </span>
                   </Show>
                   <Access n={n()} />
-                  {/* Offline is the row's state at its end: here only when it was last seen. */}
+                  {/* Away, its state is at the row's end: here only when it was last seen. */}
                   <Show when={phoneBeat()}>
                     <span class="num">
                       <bdi>{phoneBeat()}</bdi>
@@ -841,11 +845,13 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             <LRow
               name="State"
               value={shownState(n())}
-              line={!online(n()) ? beat(n()) || undefined : !hubUp() ? "Waits for the hub" : undefined}
+              line={!online(n()) ? seenLabel(beat(n())) || undefined : !hubUp() ? "Waits for the hub" : undefined}
               end={
-                <span class="phr-a" data-node={str(n().id)}>
-                  <NodeActs n={n()} noOff />
-                </span>
+                <Show when={online(n()) && hubUp()}>
+                  <span class="phr-a" data-node={str(n().id)}>
+                    <NodeActs n={n()} noOff />
+                  </span>
+                </Show>
               }
             />
             <LRow name="Threads" value={threadsCell() || "None"} />
@@ -881,14 +887,14 @@ export function PlacesArea(props: AreaProps): JSX.Element {
           {(pl) => <LReachSection target={{ kind: "place", place: str(pl().id) }} row={pl()} name={machineName(n())} />}
         </Show>
         <Show when={hasFeature("disk_retention_ui")}>
-          <NodeStorage node={n()} online={online(n())} hubUp={hubUp()} hub={n().id === localId()} />
+          <NodeStorage node={n()} online={online(n())} away={awayWord(n())} hubUp={hubUp()} hub={n().id === localId()} />
         </Show>
         <Show when={hasFeature("spotlight_exclusions_ui") && /^mac/i.test(osOf())}>
           <NodeSpotlight node={n()} online={online(n())} hubUp={hubUp()} />
         </Show>
         <LSection name="Screen and files">
           <LRows>
-            <LRow name="Computer use" value={cuaState(n(), online(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
+            <LRow name="Computer use" value={cuaState(n(), online(n()), awayWord(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
             <LRow name="File access" value={nodeFileAccessValue(fileAccessOf(n()))} onOpen={() => props.go("places", [str(n().id), "file-access"])} />
             <LRow
               name="Remote commands"
@@ -1140,7 +1146,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       <LSection name="Machines">
         <LRows>
           <For each={nodes()} keyed={(n) => str(n.id)}>
-            {(n) => <LRow name={machineName(n())} value={cuaListState(n(), online(n())).word} fault={cuaListState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />}
+            {(n) => <LRow name={machineName(n())} value={cuaListState(n(), online(n()), awayWord(n())).word} fault={cuaListState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />}
           </For>
         </LRows>
       </LSection>
@@ -1200,7 +1206,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   /** A machine's File access in the list: its folder access and its drives where the hub says the first, else the drives. */
   const filesValue = (n: Row) => {
     const tally = nodeFileAccessValue(fileAccessOf(n));
-    if (!hasFeature("folder_access_policy")) return online(n) ? tally : "Offline";
+    if (!hasFeature("folder_access_policy")) return tally;
     return folderAccessValue(inheritedMode(ws() as Row | null, n), fileAccessOf(n));
   };
   const FilesList = () => (
@@ -1261,15 +1267,15 @@ export function PlacesArea(props: AreaProps): JSX.Element {
               <NodeRow n={n()} page />
             ) : b === "computer-use" && !rest.length ? (
               <LPage lead={`On ${machineName(n())}`}>
-                <CuaMachine n={n()} name={machineName(n())} online={() => online(n())} threads={running()} />
+                <CuaMachine n={n()} name={machineName(n())} online={() => online(n())} away={awayWord(n())} threads={running()} />
               </LPage>
             ) : b === "file-access" && !rest.length ? (
               <LPage lead={`On ${machineName(n())}`}>
-                <FileAccessMachine n={n()} name={machineName(n())} online={() => online(n())} />
+                <FileAccessMachine n={n()} name={machineName(n())} online={() => online(n())} away={awayWord(n())} />
               </LPage>
             ) : b === "remote-commands" && !rest.length ? (
               <LPage>
-                <RemoteCommandsMachine n={n()} name={machineName(n())} online={() => online(n())} rules={() => remote().filter((r) => r.node === str(n().id))} />
+                <RemoteCommandsMachine n={n()} name={machineName(n())} online={() => online(n())} connection={remoteFacts(n()).connection} rules={() => remote().filter((r) => r.node === str(n().id))} />
               </LPage>
             ) : null
           }
@@ -1419,9 +1425,12 @@ export { IntegrationsPart };
 /** The permissions a node reported for computer use (`computer_use.permissions.items`). */
 const cuaItems = (n: Row): Row[] => ((((n.computer_use as Row | undefined)?.permissions as Row | undefined)?.items as Row[] | undefined) ?? []);
 
-/** How a machine's computer use stands, in one word (spec 7.12): the first that holds. "Needs permissions" is a fault. */
-export function cuaState(n: Row, online: boolean): { word: string; fault?: boolean; stands?: boolean } {
-  if (!online) return { word: "Offline" };
+/**
+ * How a machine's computer use stands, in one word (spec 7.12): the first that holds. "Needs permissions" is a fault.
+ * `away`: why a machine that is not online is away, as its State says it ("Updating").
+ */
+export function cuaState(n: Row, online: boolean, away = "Offline"): { word: string; fault?: boolean; stands?: boolean } {
+  if (!online) return { word: away };
   if ((n.cua as Row | undefined)?.enabled === false) return { word: "Off" };
   const st = n.computer_use as Row | undefined;
   if (!st) return { word: CUA_WORDS.checking };
@@ -1435,8 +1444,8 @@ export function cuaState(n: Row, online: boolean): { word: string; fault?: boole
 }
 
 /** A machine's computer use on the Computer use list: as `cuaState`, and when it is on and ready, whether threads at other places may drive it too. */
-export function cuaListState(n: Row, online: boolean): { word: string; fault?: boolean; stands?: boolean } {
-  const s = cuaState(n, online);
+export function cuaListState(n: Row, online: boolean, away?: string): { word: string; fault?: boolean; stands?: boolean } {
+  const s = cuaState(n, online, away);
   if (s.word !== "Ready") return s;
   return { word: (n.cua as Row | undefined)?.remote_enabled === false ? "On, local only" : "On, remote" };
 }
@@ -1528,13 +1537,15 @@ export function volumeTally(vols: Row[] | null | undefined): string {
 /** What is known of a machine's drives: whether it is online, what was last read (none: unread), and whether a read is out. */
 export interface NodeFileAccess {
   online: boolean;
+  /** Why it is away while it is not online, as its State says it ("Updating"); left out, "Offline". */
+  away?: string;
   vols: Row[] | null | undefined;
   loading: boolean;
 }
 
 /** A machine's File access in one word: what was read stands while it is read again; "Not read" is unread with no read out (it failed). */
 export function nodeFileAccessValue(a: NodeFileAccess): string {
-  if (!a.online) return "Offline";
+  if (!a.online) return a.away ?? "Offline";
   return !a.vols && a.loading ? PLACE_WORDS.checking : volumeTally(a.vols);
 }
 
@@ -1544,10 +1555,16 @@ function drivesTrouble(a: NodeFileAccess): string {
   return word === PLACE_WORDS.ready ? "" : word;
 }
 
-/** The row "File access" on Places: the first online machine that needs a look, else one still read, else one allowed. */
+/**
+ * The row "File access" on Places: the first online machine that needs a look, else one still read, else one allowed.
+ * With none online, why they are away while they all say the same ("Updating"), else "Offline".
+ */
 export function fileAccessSummary(list: NodeFileAccess[]): string {
   const up = list.filter((a) => a.online);
-  if (!up.length) return "Offline";
+  if (!up.length) {
+    const words = new Set(list.map(nodeFileAccessValue));
+    return words.size === 1 ? [...words][0]! : "Offline";
+  }
   const trouble = up.map(drivesTrouble).find(Boolean);
   if (trouble) return trouble;
   const words = up.map(nodeFileAccessValue);
@@ -1556,7 +1573,7 @@ export function fileAccessSummary(list: NodeFileAccess[]): string {
 
 /** A machine in the File access list where the hub holds folder access: what holds there, then its drives once read. */
 export function folderAccessValue(mode: FolderMode, a: NodeFileAccess): string {
-  return machineAccessValue(mode, a.online, a.vols ? a.vols.length : null, drivesTrouble(a));
+  return machineAccessValue(mode, a.online, a.vols ? a.vols.length : null, drivesTrouble(a), a.away);
 }
 
 /**
@@ -1600,7 +1617,7 @@ function giveBack(box: HTMLElement | undefined, id: string): void {
 }
 
 /** One machine's computer use: its switch and state, Restart, its permissions, the screen in use and the preview. */
-function CuaMachine(props: { n: Row; name?: string; online: () => boolean; threads: Row[] }): JSX.Element {
+function CuaMachine(props: { n: Row; name?: string; online: () => boolean; away: string; threads: Row[] }): JSX.Element {
   const own = useAct("Not changed");
   const stop = useAct("Not stopped");
   const [asking, setAsking] = createSignal(false);
@@ -1612,7 +1629,7 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; threa
   const st = () => props.n.computer_use as Row | undefined;
   const set = () => (props.n.cua ?? {}) as Row;
   const on = () => set().enabled !== false;
-  const state = () => cuaState(props.n, props.online());
+  const state = () => cuaState(props.n, props.online(), props.away);
   const here = useThisComputer(id);
   const machine = (): Machine => ({ name: name(), os: str(props.n.os), here: here(), ...macOf(props.n) });
   const lease = () => (st()?.lease ?? {}) as Row;
@@ -1908,7 +1925,7 @@ export function useMachineDrives(id: () => string, online: () => boolean, looked
  * with `fresh: true`, one look at a time (a press while one is out sends nothing); only the pressed row reads
  * "Checking", every row stays the same object, and the focus stays on the pill pressed (P1-1).
  */
-function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean }): JSX.Element {
+function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean; away: string }): JSX.Element {
   const id = () => str(props.n.id);
   // The machine as Places names it (`machineName`: the hub's own by `hubLabel`), else its own name.
   const name = () => props.name || str(props.n.name) || "This machine";
@@ -1958,7 +1975,7 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
       <Show when={access()}>
         <MachineFolderAccess n={props.n} name={name()} />
       </Show>
-      <Show when={props.online()} fallback={under(() => <LEmpty text="Offline" />)}>
+      <Show when={props.online()} fallback={under(() => <LEmpty text={machineAwayWord(props.away)} />)}>
         <Show
           when={vols()}
           fallback={under(() => (
@@ -1991,7 +2008,7 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
  * can still be revoked, and say they are for commands only where the switch covers threads too. A new approval holds for
  * one project or for threads outside a project.
  */
-function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boolean; rules: () => RemoteRule[] }): JSX.Element {
+function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boolean; connection: string; rules: () => RemoteRule[] }): JSX.Element {
   const m = useModel();
   const own = useAct("Not changed");
   const ruleAct = useAct("Not changed");
@@ -2058,7 +2075,7 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
         <Ic i={osIcon(os())} class="ic" />
         <span class="prc-id-t">
           <span class="prc-id-n">{name()}</span>
-          <span class="prc-id-c">{props.online() ? "Online" : "Offline"}</span>
+          <span class="prc-id-c">{props.connection}</span>
         </span>
       </div>
       <LSection name="Status" id={`${sw}-s`} note={props.online() ? undefined : "Takes effect on reconnect"}>
@@ -2129,7 +2146,7 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
   );
 }
 
-/** How a place stands, as its row and its page say it: switched off, offline, full (with what queues), or nothing. */
+/** How a place stands, as its row and its page say it: switched off, away (in Health's words, a fault only when offline), full (with what queues), or nothing. */
 function usePlaceState(close: () => void = leaveSettings) {
   const m = useModel();
   const health = useHealth();
@@ -2147,7 +2164,7 @@ function usePlaceState(close: () => void = leaveSettings) {
   const placeLine = (p: Row): { line: string; act?: JSX.Element; bad?: boolean } => {
     if (p.state === "off") return { line: "Switched off" };
     const ran = str(p.node) ? healthOf({ id: str(p.node), name: str(p.name) }) : undefined;
-    if (ran && !ran.up) return { line: ran.away_since ? `Offline since ${hhmm(Number(ran.away_since))}` : "Offline", bad: true };
+    if (ran && !ran.up) return { line: placeWords(ran), bad: placeState(ran) === "offline" };
     const n = runningOn(p);
     if (n >= Number(p.at_once ?? 0)) {
       const q = queuedOn(p);

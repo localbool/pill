@@ -364,6 +364,7 @@ export function FieldClear(): JSX.Element {
     <button
       type="button"
       class="dlv-clear"
+      data-tip="Clear"
       tabindex={-1}
       aria-hidden="true"
       onMouseDown={(e: MouseEvent) => e.preventDefault()}

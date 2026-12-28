@@ -229,6 +229,7 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
                   <button
                     type="button"
                     class="dlv-att-x"
+                    data-tip="Remove"
                     aria-label={`Remove ${f().name || "file"}`}
                     disabled={props.disabled}
                     onClick={() => {
@@ -286,6 +287,7 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
                     <button
                       type="button"
                       class="dlv-att-x"
+                      data-tip={u().state === "failed" ? "Remove" : "Stop upload"}
                       aria-label={u().state === "failed" ? `Remove ${u().name}` : `Stop uploading ${u().name}`}
                       onClick={() => {
                         cancelNoteUpload(u().key);
@@ -308,6 +310,7 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
                   <button
                     type="button"
                     class="dlv-att-x"
+                    data-tip="Remove"
                     aria-label={`Remove ${refTitle(r())}`}
                     disabled={props.disabled}
                     onClick={() => {
