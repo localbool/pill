@@ -4300,6 +4300,19 @@ async fn publish_image_lands_in_the_live_turn() {
         std::path::Path::new(path).starts_with(core.uploads.dir()),
         "stored in uploads: {path}"
     );
+    // Its id is as it was; its file is named by its chat.
+    let id = shown["id"].as_str().unwrap();
+    let uuid = id.strip_prefix("img:").expect("an image's id");
+    assert_eq!(
+        std::path::Path::new(path).file_name().unwrap().to_str(),
+        Some(
+            format!(
+                "shown-{}-{uuid}-image.png",
+                zeron_engine::uploads::chat_image_tag(CHAT)
+            )
+            .as_str()
+        )
+    );
     assert_eq!(std::fs::read(path).unwrap(), png);
     assert_eq!(
         parts

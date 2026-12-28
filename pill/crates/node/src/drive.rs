@@ -5222,12 +5222,16 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     if remove {
         let _ = node.shared.vm.let_out(order.thread.as_str());
     }
+    if swept.is_some() {
+        crate::retention::defer_owed_images(node, &order.thread);
+    }
     match swept {
         Some(swept) => tracing::info!(
             thread = %order.thread,
             taken,
             sessions = swept.sessions,
             thread_dirs = swept.thread_dirs,
+            images = swept.images,
             bytes = swept.bytes,
             errors = swept.errors,
             "a thread is removed: what it left on disk was taken"

@@ -744,7 +744,7 @@ fn sanitize(file_name: &str) -> String {
     let tail: String = cleaned
         .chars()
         .rev()
-        .take(80)
+        .take(MAX_STORED_ID)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -1323,6 +1323,159 @@ pub struct ImportedImage {
 
 const MAX_GENERATED_IMAGE_BYTES: u64 = 24 * 1024 * 1024;
 
+/// The longest id [`sanitize`] keeps whole: past it, an id loses its start,
+/// and with it the chat its file is named by.
+const MAX_STORED_ID: usize = 80;
+
+/// A SHA-256 in lowercase hex.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// What names a chat in its pictures' file names: the first 16 hex digits of
+/// its id's SHA-256 ([`Uploads::purge_chat_images`] finds them by it).
+pub fn chat_image_tag(chat_id: &str) -> String {
+    let mut tag = sha256_hex(chat_id.as_bytes());
+    tag.truncate(16);
+    tag
+}
+
+/// The uploads id of a picture a tool result carried: `tool-<chat>-<bytes>`,
+/// the bytes by the first 48 hex digits of their SHA-256. The same bytes in a
+/// chat name one file; in two chats, two. Short enough to be stored whole.
+pub fn tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
+    format!(
+        "tool-{}-{}",
+        chat_image_tag(chat_id),
+        &sha256_hex(bytes)[..48]
+    )
+}
+
+/// The uploads id of a picture an agent shows in a chat (`id`: `img:<uuid>`):
+/// `shown-<chat>-<uuid>`, short enough to be stored whole.
+pub fn shown_image_id(chat_id: &str, id: &str) -> String {
+    let prefix = format!("shown-{}-", chat_image_tag(chat_id));
+    // ASCII alone, so any byte is a boundary.
+    let own = sanitize(id.strip_prefix("img:").unwrap_or(id));
+    let from = own.len().saturating_sub(MAX_STORED_ID - prefix.len());
+    format!("{prefix}{}", &own[from..])
+}
+
+/// Whether `name` is a picture stored for the chat of `tag`
+/// ([`chat_image_tag`]), by the exact names pictures are stored under. Never
+/// a member's upload (`{id8}-{name}`), a visual's file or another chat's.
+fn is_chat_image_file(name: &str, tag: &str) -> bool {
+    let hex = |text: &str, len: usize| {
+        text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    fn of_chat<'a>(id: &'a str, kind: &str, tag: &str) -> Option<&'a str> {
+        id.strip_prefix(kind)?.strip_prefix(tag)?.strip_prefix('-')
+    }
+    let Some((stem, "png" | "jpg" | "webp" | "gif")) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !hex(tag, 16) {
+        return false;
+    }
+    if let Some(id) = stem.strip_suffix("-generated") {
+        return of_chat(id, "gen-", tag).is_some_and(|key| hex(key, 48));
+    }
+    let Some(id) = stem.strip_suffix("-image") else {
+        return false;
+    };
+    of_chat(id, "tool-", tag).is_some_and(|bytes| hex(bytes, 48))
+        || of_chat(id, "shown-", tag).is_some_and(|own| {
+            !own.is_empty()
+                && own
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        })
+        // Tool pictures stored before their ids fit in `MAX_STORED_ID`: 86
+        // characters cut to their last 80, so without `tool-` and the tag's
+        // first digit.
+        || id
+            .strip_prefix(&tag[1..])
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|bytes| hex(bytes, 64))
+}
+
+/// What [`Uploads::purge_chat_images`] removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PurgedImages {
+    pub files: usize,
+    pub bytes: u64,
+    /// Pictures (or the folder itself) that could not be looked at or
+    /// removed, each said in the log.
+    pub errors: usize,
+}
+
+/// Where this thread's errno is. Every Unix this builds for names it: with
+/// no way to clear it, a folder read part way would pass for one read whole.
+#[cfg(unix)]
+fn errno_at() -> *mut libc::c_int {
+    // SAFETY: always this thread's own errno.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::__errno_location()
+    }
+    // SAFETY: as above.
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+    unsafe {
+        libc::__error()
+    }
+    // SAFETY: as above.
+    #[cfg(any(target_os = "android", target_os = "netbsd", target_os = "openbsd"))]
+    unsafe {
+        libc::__errno()
+    }
+}
+
+/// The names in a folder, read from its handle. An error part way is one:
+/// names left out would be files left behind unsaid.
+#[cfg(unix)]
+fn names_in(dir: &std::os::fd::OwnedFd) -> std::io::Result<Vec<std::ffi::CString>> {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    struct Stream(*mut libc::DIR);
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            // SAFETY: an open stream, closed once.
+            unsafe { libc::closedir(self.0) };
+        }
+    }
+    // A handle of the stream's own, which `closedir` closes.
+    let copy = dir.try_clone()?;
+    // SAFETY: a folder's handle this owns, given up below once taken.
+    let stream = unsafe { libc::fdopendir(copy.as_raw_fd()) };
+    if stream.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = copy.into_raw_fd();
+    let stream = Stream(stream);
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: this thread's own errno.
+        unsafe { *errno_at() = 0 };
+        // SAFETY: an open stream, read by this alone.
+        let entry = unsafe { libc::readdir(stream.0) };
+        if entry.is_null() {
+            let err = std::io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(0) | None => Ok(names),
+                Some(_) => Err(err),
+            };
+        }
+        // SAFETY: an entry of the stream, its name NUL-terminated and copied
+        // before the next read. The name is reached by address alone: an
+        // entry is only as long as its name, so a reference to the whole
+        // declared array could reach past what was read.
+        let name = unsafe {
+            std::ffi::CStr::from_ptr(std::ptr::addr_of!((*entry).d_name).cast::<libc::c_char>())
+        };
+        names.push(name.to_owned());
+    }
+}
+
 fn raster_signature(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(("png", "image/png"))
@@ -1401,6 +1554,31 @@ fn open_generated_file(
     Ok((std::fs::File::open(root.join(relative))?, Vec::new()))
 }
 
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 1;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// A directory held open, so that nothing removes, renames or replaces it
+/// meanwhile: never a link or other reparse point.
+#[cfg(windows)]
+fn pin_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::other("a link, or no directory"));
+    }
+    Ok(file)
+}
+
 // Windows has no openat equivalent in std. Hold every traversed directory
 // without delete sharing, reject reparse points, and deny write/delete sharing
 // on the source until publication. This prevents path replacement and writes
@@ -1411,24 +1589,8 @@ fn open_generated_file(
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    const FILE_SHARE_READ: u32 = 1;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let invalid = || std::io::Error::other("Invalid generated image path");
-    let open_directory = |path: &Path| -> std::io::Result<std::fs::File> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(invalid());
-        }
-        Ok(file)
-    };
-    let mut parents = vec![open_directory(root)?];
+    let mut parents = vec![pin_directory(root)?];
     let mut path = root.to_path_buf();
     let components: Vec<_> = relative.components().collect();
     if components.is_empty() {
@@ -1440,7 +1602,7 @@ fn open_generated_file(
         };
         path.push(name);
         if index + 1 < components.len() {
-            parents.push(open_directory(&path)?);
+            parents.push(pin_directory(&path)?);
         }
     }
     let file = std::fs::OpenOptions::new()
@@ -1593,6 +1755,20 @@ impl Uploads {
         self.import_generated_image_after_copy(source, allowed_root, stable_key, || {})
     }
 
+    /// [`Self::import_generated_image`], named by its chat too, so it goes
+    /// with it ([`Self::purge_chat_images`]).
+    pub fn import_chat_generated_image(
+        &self,
+        chat_id: &str,
+        source: &Path,
+        allowed_root: &Path,
+        stable_key: &str,
+    ) -> Result<ImportedImage, EngineError> {
+        let key = sha256_hex(stable_key.as_bytes());
+        let stem = format!("gen-{}-{}", chat_image_tag(chat_id), &key[..48]);
+        self.import_image_as(source, allowed_root, &stem, || {})
+    }
+
     fn import_generated_image_after_copy(
         &self,
         source: &Path,
@@ -1600,7 +1776,18 @@ impl Uploads {
         stable_key: &str,
         after_copy: impl FnOnce(),
     ) -> Result<ImportedImage, EngineError> {
-        use sha2::{Digest, Sha256};
+        let stem = sha256_hex(stable_key.as_bytes());
+        self.import_image_as(source, allowed_root, &stem, after_copy)
+    }
+
+    /// Copy the raster at `source` to `{stem}-generated.{ext}`.
+    fn import_image_as(
+        &self,
+        source: &Path,
+        allowed_root: &Path,
+        stem: &str,
+        after_copy: impl FnOnce(),
+    ) -> Result<ImportedImage, EngineError> {
         use std::io::{Read, Write};
         let invalid = || EngineError::Other("Generated image source is invalid or changed".into());
         if !source.is_absolute() {
@@ -1623,8 +1810,7 @@ impl Uploads {
         std::fs::create_dir_all(self.dir())?;
         let uploads_root = self.dir().canonicalize()?;
         let name = format!("generated.{ext}");
-        let hash = format!("{:x}", Sha256::digest(stable_key.as_bytes()));
-        let destination = uploads_root.join(format!("{hash}-{name}"));
+        let destination = uploads_root.join(format!("{stem}-{name}"));
         let mut temporary = tempfile::NamedTempFile::new_in(&uploads_root)?;
         temporary.write_all(&header[..count])?;
         let copied = std::io::copy(
@@ -1653,6 +1839,174 @@ impl Uploads {
             mime_type: mime.into(),
             size: copied,
         })
+    }
+
+    /// [`Self::purge_chats_images`] of one chat.
+    pub fn purge_chat_images(&self, chat_id: &str) -> PurgedImages {
+        self.purge_chats_images(&[chat_id])
+            .remove(chat_id)
+            .unwrap_or_default()
+    }
+
+    /// Remove every picture stored for each of `chat_ids`: those its tools'
+    /// results carried, those its agent showed and those it generated. What
+    /// went, by chat (an empty id is none). The folder is read once for them
+    /// all; one that cannot be read is an error of each. Only files named
+    /// for a chat directly in [`Self::dir`]: never a read-only root,
+    /// staging, a member's upload or a visual, and never through a link (a
+    /// linked uploads folder is refused, and a link in it left alone).
+    /// Pictures stored under names without their chat are not found: shown
+    /// or generated ones from before their names had it. Again, it finds
+    /// nothing and fails nothing.
+    pub fn purge_chats_images(
+        &self,
+        chat_ids: &[&str],
+    ) -> std::collections::BTreeMap<String, PurgedImages> {
+        let mut chats: Vec<ChatImages> = Vec::new();
+        for chat in chat_ids.iter().filter(|chat| !chat.is_empty()) {
+            if !chats.iter().any(|known| known.chat == *chat) {
+                chats.push(ChatImages {
+                    chat,
+                    tag: chat_image_tag(chat),
+                    purged: PurgedImages::default(),
+                });
+            }
+        }
+        if !chats.is_empty()
+            && let Err(err) = self.remove_images(&mut chats)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(chats = chats.len(), folder = %self.dir().display(), error = %err, "chats' pictures could not be looked for");
+            for chat in &mut chats {
+                chat.purged.errors += 1;
+            }
+        }
+        chats
+            .into_iter()
+            .map(|chat| (chat.chat.to_owned(), chat.purged))
+            .collect()
+    }
+
+    /// [`Self::purge_chats_images`] through a handle on the folder itself:
+    /// one put in its place meanwhile is never reached. An error is the
+    /// folder's, before anything was removed.
+    #[cfg(unix)]
+    fn remove_images(&self, chats: &mut [ChatImages]) -> std::io::Result<()> {
+        use std::os::{
+            fd::{AsRawFd, OwnedFd},
+            unix::fs::OpenOptionsExt,
+        };
+        let dir: OwnedFd = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(self.dir())?
+            .into();
+        for name in names_in(&dir)? {
+            let Some(chat) = name.to_str().ok().and_then(|name| owner_of(chats, name)) else {
+                continue;
+            };
+            // SAFETY: zeroed is a valid `stat`, written by `fstatat` below.
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a live folder handle, a NUL-terminated name, and a
+            // `stat` that outlives the call.
+            let looked = unsafe {
+                libc::fstatat(
+                    dir.as_raw_fd(),
+                    name.as_ptr(),
+                    &mut stat,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            let removed = if looked != 0 {
+                Err(std::io::Error::last_os_error())
+            } else if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+                Ok(None)
+            // SAFETY: as above; `unlinkat` never follows a link.
+            } else if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(Some(stat.st_size.max(0) as u64))
+            };
+            chat.note(&name.to_string_lossy(), removed);
+        }
+        Ok(())
+    }
+
+    /// As on Unix, by path: on Windows the folder is held in its place until
+    /// the last of them is removed ([`pin_directory`]).
+    #[cfg(not(unix))]
+    fn remove_images(&self, chats: &mut [ChatImages]) -> std::io::Result<()> {
+        #[cfg(windows)]
+        let _pinned = pin_directory(self.dir())?;
+        #[cfg(not(windows))]
+        if !std::fs::symlink_metadata(self.dir())?.is_dir() {
+            return Err(std::io::Error::other("a link, or no directory"));
+        }
+        let names = std::fs::read_dir(self.dir())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for name in names {
+            let Some(name) = name.to_str() else { continue };
+            let Some(chat) = owner_of(chats, name) else {
+                continue;
+            };
+            let path = self.dir().join(name);
+            let removed = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if !is_plain_file(&meta) => Ok(None),
+                Ok(meta) => std::fs::remove_file(&path).map(|()| Some(meta.len())),
+                Err(err) => Err(err),
+            };
+            chat.note(name, removed);
+        }
+        Ok(())
+    }
+}
+
+/// A regular file, and no link or other reparse point.
+#[cfg(not(unix))]
+fn is_plain_file(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_file()
+}
+
+/// A chat whose pictures are being purged.
+struct ChatImages<'a> {
+    chat: &'a str,
+    tag: String,
+    purged: PurgedImages,
+}
+
+/// The one of `chats` whose picture `name` is.
+fn owner_of<'c, 'a>(chats: &'c mut [ChatImages<'a>], name: &str) -> Option<&'c mut ChatImages<'a>> {
+    chats
+        .iter_mut()
+        .find(|chat| is_chat_image_file(name, &chat.tag))
+}
+
+impl ChatImages<'_> {
+    /// Count one picture's removal: its bytes, none for what is no regular
+    /// file (left), or why not. One already gone is neither.
+    fn note(&mut self, name: &str, removed: std::io::Result<Option<u64>>) {
+        match removed {
+            Ok(Some(bytes)) => {
+                self.purged.files += 1;
+                self.purged.bytes += bytes;
+            }
+            Ok(None) => {
+                tracing::warn!(chat = %self.chat, file = %name, "what is named as a chat's picture is no regular file: left");
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(chat = %self.chat, file = %name, error = %err, "a chat's picture could not be removed");
+                self.purged.errors += 1;
+            }
+        }
     }
 }
 
@@ -1806,5 +2160,333 @@ mod generated_image_tests {
                 .store_shown_image("bad-png", "x.png", b"\x89PNG\r\n\x1a\nnot a png")
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod chat_image_tests {
+    use super::*;
+
+    const EXTS: [&str; 4] = ["png", "jpg", "webp", "gif"];
+
+    fn png() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    /// The id tool pictures were stored under before it fit: 86 characters,
+    /// cut to its last 80 as it was stored.
+    fn old_tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
+        format!("tool-{}-{}", chat_image_tag(chat_id), sha256_hex(bytes))
+    }
+
+    fn names(dir: &Path) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn name_of(path: &str) -> &str {
+        Path::new(path).file_name().unwrap().to_str().unwrap()
+    }
+
+    #[test]
+    fn a_chats_image_ids_are_stored_whole() {
+        let png = png();
+        let uuid = "img:7f1f4ad2-3c3e-4a9e-9c39-0d8c5a0f7b11";
+        let long = "x".repeat(300);
+        let tool = tool_image_id("chat-a", &png);
+        assert_eq!(tool.len(), 70);
+        assert_ne!(tool, tool_image_id("chat-b", &png));
+        let shown = shown_image_id("chat-a", uuid);
+        assert_eq!(shown.len(), 59);
+        assert!(shown.ends_with("-7f1f4ad2-3c3e-4a9e-9c39-0d8c5a0f7b11"));
+        assert_eq!(shown_image_id("chat-a", &long).len(), MAX_STORED_ID);
+        let tag = chat_image_tag("chat-a");
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        for id in [
+            tool,
+            shown,
+            shown_image_id("chat-a", &long),
+            shown_image_id("chat-a", "img:../../etc/pass wd"),
+            shown_image_id("chat-a", "img:"),
+            shown_image_id("chat-a", ""),
+        ] {
+            assert!(id.len() <= MAX_STORED_ID, "{id}");
+            assert_eq!(sanitize(&id), id);
+            let image = uploads.store_shown_image(&id, "1.png", &png).unwrap();
+            assert_eq!(name_of(&image.path), format!("{id}-image.png"));
+            assert!(is_chat_image_file(name_of(&image.path), &tag), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_chats_generated_image_is_named_by_it_and_as_guarded() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        let source = root.path().join("made.png");
+        std::fs::write(&source, png()).unwrap();
+        let import = |source: &Path| {
+            uploads.import_chat_generated_image("chat-a", source, root.path(), "chat-a\0i:image")
+        };
+        let image = import(&source).unwrap();
+        assert_eq!(image, import(&source).unwrap());
+        assert_eq!(image.name, "generated.png");
+        assert_eq!(
+            name_of(&image.path),
+            format!(
+                "gen-{}-{}-generated.png",
+                chat_image_tag("chat-a"),
+                &sha256_hex(b"chat-a\0i:image")[..48]
+            )
+        );
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(outside.path(), png()).unwrap();
+        assert!(import(outside.path()).is_err());
+        assert!(import(Path::new("made.png")).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link.png");
+            std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+            assert!(import(&link).is_err());
+        }
+        assert_eq!(names(store.path()).len(), 1);
+        assert_eq!(uploads.purge_chat_images("chat-a").files, 1);
+    }
+
+    #[test]
+    fn only_a_chats_exact_picture_names_are_its_own() {
+        let tag = chat_image_tag("chat-a");
+        let (h48, h64) = ("a1".repeat(24), "a1".repeat(32));
+        for ext in EXTS {
+            for name in [
+                format!("tool-{tag}-{h48}-image.{ext}"),
+                format!("shown-{tag}-7f1f-4ad2_x.y-image.{ext}"),
+                format!("gen-{tag}-{h48}-generated.{ext}"),
+                format!("{}-{h64}-image.{ext}", &tag[1..]),
+            ] {
+                assert!(is_chat_image_file(&name, &tag), "{name}");
+                assert!(!is_chat_image_file(&name, &chat_image_tag("chat-b")));
+                assert!(!is_chat_image_file(&format!("x{name}"), &tag));
+                assert!(!is_chat_image_file(&format!("{name}.bak"), &tag));
+                assert!(!is_chat_image_file(&name.to_uppercase(), &tag));
+            }
+        }
+        for name in [
+            String::new(),
+            "-image.png".into(),
+            "2fbd2b3b-image.png".into(),
+            format!("2fbd2b3b-tool-{tag}-{h48}-image.png"),
+            "v_abc-visual.luau".into(),
+            "v_abc-assets.json".into(),
+            "v_abc-asset-a-image.png".into(),
+            format!("tool-{tag}-{h64}-image.png"),
+            format!("tool-{tag}-{}-image.png", &h48[1..]),
+            format!("tool-{tag}-{}-image.png", h48.to_uppercase()),
+            format!("tool-{tag}-{h48}-image.jpeg"),
+            format!("tool-{tag}-{h48}-image.svg"),
+            format!("tool-{tag}-{h48}-generated.png"),
+            format!("tool-{tag}-{h48}"),
+            format!("shown-{tag}--image.png"),
+            format!("shown-{tag}-a b-image.png"),
+            format!("shown-{tag}-a/b-image.png"),
+            format!("gen-{tag}-{h48}-image.png"),
+            format!("{h64}-generated.png"),
+            format!("{tag}-{h64}-image.png"),
+            format!("{}-{h48}-image.png", &tag[1..]),
+        ] {
+            assert!(!is_chat_image_file(&name, &tag), "{name}");
+        }
+        assert!(!is_chat_image_file("tool--image.png", ""));
+    }
+
+    #[test]
+    fn a_chats_purge_takes_its_pictures_and_nothing_else() {
+        let store = tempfile::tempdir().unwrap();
+        let legacy = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root_with_fallback(store.path(), Some(legacy.path()));
+        let made = tempfile::tempdir().unwrap();
+        let source = made.path().join("made.png");
+        let png = png();
+        std::fs::write(&source, &png).unwrap();
+        // The same bytes in both chats, stored every way they are.
+        let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+        for (chat, paths) in [("chat-a", &mut mine), ("chat-b", &mut theirs)] {
+            for id in [
+                tool_image_id(chat, &png),
+                shown_image_id(chat, "img:7f1f4ad2-3c3e-4a9e-9c39-0d8c5a0f7b11"),
+                old_tool_image_id(chat, &png),
+            ] {
+                paths.push(uploads.store_shown_image(&id, "1.png", &png).unwrap().path);
+            }
+            paths.push(
+                uploads
+                    .import_chat_generated_image(chat, &source, made.path(), "key")
+                    .unwrap()
+                    .path,
+            );
+        }
+        // The old id lost its start as it was stored: what the purge knows.
+        assert_eq!(
+            name_of(&mine[2]),
+            format!(
+                "{}-{}-image.png",
+                &chat_image_tag("chat-a")[1..],
+                sha256_hex(&png)
+            )
+        );
+        let tag = chat_image_tag("chat-a");
+        for ext in ["jpg", "webp", "gif"] {
+            for name in [
+                format!("{}-{}-image.{ext}", &tag[1..], sha256_hex(b"other")),
+                format!("{}-image.{ext}", tool_image_id("chat-a", b"other")),
+            ] {
+                std::fs::write(store.path().join(name), &png).unwrap();
+            }
+        }
+        let own = format!("{}-image.png", tool_image_id("chat-a", &png));
+        uploads.store_visual("v_abc", "script").unwrap();
+        uploads
+            .store_visual_assets("v_abc", &[("a.png".into(), png.clone())])
+            .unwrap();
+        std::fs::create_dir(store.path().join("tmp")).unwrap();
+        for kept in [
+            store.path().join("2fbd2b3b-image.png"),
+            store.path().join("notes.txt"),
+            store.path().join("tmp").join(&own),
+            legacy.path().join(&own),
+        ] {
+            std::fs::write(kept, &png).unwrap();
+        }
+        let before = names(store.path());
+
+        assert_eq!(uploads.purge_chat_images(""), PurgedImages::default());
+        assert_eq!(names(store.path()), before);
+
+        let purged = uploads.purge_chat_images("chat-a");
+        assert_eq!(
+            purged,
+            PurgedImages {
+                files: 10,
+                bytes: 10 * png.len() as u64,
+                errors: 0
+            }
+        );
+        for path in &mine {
+            assert!(!Path::new(path).exists(), "{path}");
+        }
+        for path in &theirs {
+            let chunk = uploads.read_chunk(path, 0, &[]).unwrap();
+            assert_eq!(BASE64.decode(chunk.data).unwrap(), png);
+        }
+        let left = names(store.path());
+        assert_eq!(before.len() - left.len(), 10);
+        for kept in [
+            "2fbd2b3b-image.png",
+            "notes.txt",
+            "v_abc-visual.luau",
+            "v_abc-assets.json",
+            "v_abc-asset-a.png",
+        ] {
+            assert!(left.contains(kept), "{kept}");
+        }
+        assert!(store.path().join("tmp").join(&own).exists());
+        assert!(legacy.path().join(&own).exists());
+
+        assert_eq!(uploads.purge_chat_images("chat-a"), PurgedImages::default());
+        assert_eq!(names(store.path()), left);
+    }
+
+    /// Chats purged together each lose their own alone, and are told apart.
+    #[test]
+    fn chats_purged_together_are_counted_apart() {
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        for (chat, pictures) in [("chat-a", 2), ("chat-b", 1), ("chat-c", 1)] {
+            for n in 0..pictures {
+                let id = tool_image_id(chat, &[n]);
+                std::fs::write(store.path().join(format!("{id}-image.png")), b"four").unwrap();
+            }
+        }
+        let purged = uploads.purge_chats_images(&["chat-a", "chat-b", "", "chat-a", "chat-d"]);
+        let of = |files: usize| PurgedImages {
+            files,
+            bytes: 4 * files as u64,
+            errors: 0,
+        };
+        assert_eq!(
+            purged.into_iter().collect::<Vec<_>>(),
+            [
+                ("chat-a".to_owned(), of(2)),
+                ("chat-b".to_owned(), of(1)),
+                ("chat-d".to_owned(), of(0))
+            ]
+        );
+        assert_eq!(names(store.path()).len(), 1);
+        assert_eq!(uploads.purge_chat_images("chat-c").files, 1);
+    }
+
+    #[test]
+    fn a_purge_with_no_uploads_folder_finds_nothing_and_a_file_there_is_an_error() {
+        let store = tempfile::tempdir().unwrap();
+        let dir = store.path().join("uploads");
+        let uploads = Uploads::from_root(&dir);
+        assert_eq!(uploads.purge_chat_images("chat-a"), PurgedImages::default());
+        assert!(!dir.exists());
+        std::fs::write(&dir, b"a file").unwrap();
+        assert_eq!(uploads.purge_chat_images("chat-a").errors, 1);
+        assert!(dir.exists());
+    }
+
+    /// A folder under a picture's name is no picture: left, and no error.
+    #[test]
+    fn a_purge_leaves_a_folder_named_as_a_picture() {
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        let folder = store
+            .path()
+            .join(format!("{}-image.png", tool_image_id("chat-a", b"x")));
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(uploads.purge_chat_images("chat-a"), PurgedImages::default());
+        assert!(folder.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_purge_never_goes_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let name = format!("{}-image.png", tool_image_id("chat-a", b"x"));
+        let target = real.join(&name);
+        std::fs::write(&target, b"kept").unwrap();
+
+        // The uploads folder itself a link: refused.
+        let linked = root.path().join("linked");
+        symlink(&real, &linked).unwrap();
+        let purged = Uploads::from_root(&linked).purge_chat_images("chat-a");
+        assert_eq!((purged.files, purged.bytes, purged.errors), (0, 0, 1));
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+        // An error of each chat asked for, so that each is tried again.
+        let each = Uploads::from_root(&linked).purge_chats_images(&["chat-a", "chat-b", ""]);
+        assert_eq!(each.len(), 2);
+        assert!(each.values().all(|purged| purged.errors == 1), "{each:?}");
+        assert!(target.exists());
+
+        // A link in it under a picture's name: neither it nor its target goes.
+        let dir = root.path().join("uploads");
+        std::fs::create_dir(&dir).unwrap();
+        symlink(&target, dir.join(&name)).unwrap();
+        let purged = Uploads::from_root(&dir).purge_chat_images("chat-a");
+        assert_eq!(purged, PurgedImages::default());
+        assert!(dir.join(&name).symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
     }
 }

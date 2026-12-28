@@ -69,6 +69,15 @@ async fn deleting_a_cloud_chat_deletes_its_cloud_children() {
     chat("delegate", "cloud-delegate", Some("main"));
     chat("side", "cloud-main", Some("main"));
     chat("other", "cloud-other", None);
+    // The same picture in each: a chat's own goes with it.
+    let picture = |chat: &str| {
+        let name = format!("{}-image.png", zeron_engine::uploads::tool_image_id(chat, b"picture"));
+        core.uploads.dir().join(name)
+    };
+    std::fs::create_dir_all(core.uploads.dir()).unwrap();
+    for id in ["main", "delegate", "side", "other"] {
+        std::fs::write(picture(id), b"picture").unwrap();
+    }
     let client = memory_client(core.rpc_service());
     let _: serde_json::Value = client
         .call_as(
@@ -80,5 +89,16 @@ async fn deleting_a_cloud_chat_deletes_its_cloud_children() {
     for gone in ["main", "delegate", "side"] {
         assert!(core.workspace.chat(gone).unwrap().is_none(), "{gone} survived");
     }
+    // Removed off the async runtime: soon after the answer.
+    for gone in ["main", "delegate", "side"] {
+        for _ in 0..500 {
+            if !picture(gone).exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!picture(gone).exists(), "{gone}'s picture survived");
+    }
+    assert!(picture("other").exists(), "another chat's picture is untouched");
     assert!(core.workspace.chat("other").unwrap().is_some(), "another main chat is untouched");
 }

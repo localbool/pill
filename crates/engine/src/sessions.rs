@@ -649,6 +649,8 @@ struct Inner {
     /// Auto-titler for untitled chats (wired at engine assembly; absent in bare tests).
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    /// See [`SessionsEngine::set_pictures_kept`].
+    pictures_kept: OnceLock<PicturesKept>,
     /// [`crate::Repos::scratch_root`]; bare tests fall back to
     /// `~/.zeron/scratch`.
     scratch_root: OnceLock<std::path::PathBuf>,
@@ -1499,6 +1501,9 @@ impl Drop for IdleParkGuard {
 /// Turn-start hook: called with `(chat_id, cwd)`.
 pub type TurnListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// Whether the host keeps a chat's pictures. See [`SessionsEngine::set_pictures_kept`].
+type PicturesKept = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1719,6 +1724,7 @@ impl SessionsEngine {
                 drain_cut: Mutex::new(std::collections::HashSet::new()),
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
+                pictures_kept: OnceLock::new(),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
@@ -1870,6 +1876,41 @@ impl SessionsEngine {
         let _ = self.inner.generated_images.set((uploads, allowed_root));
     }
 
+    /// Which deleted chats' pictures are left to the host this engine is
+    /// embedded in, which purges them by rules of its own (called once).
+    /// Asked off the async runtime, as a deleted chat's would be removed.
+    pub fn set_pictures_kept(&self, kept: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.inner.pictures_kept.set(Box::new(kept));
+    }
+
+    /// Remove the pictures stored for those of `chats` that were deleted. One
+    /// merely gone from the list (its row does not read) keeps them: unlike
+    /// a run ended, a picture removed never comes back.
+    async fn purge_deleted_chats_images(&self, mut chats: Vec<String>) {
+        let Some(workspace) = self.inner.workspace() else {
+            return;
+        };
+        chats.retain(|chat| workspace.chat_deleted(chat));
+        if chats.is_empty() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let purge = tokio::task::spawn_blocking(move || {
+            let Some((uploads, _)) = inner.generated_images.get() else {
+                return;
+            };
+            let chats: Vec<&str> = chats
+                .iter()
+                .map(String::as_str)
+                .filter(|chat| !inner.pictures_kept.get().is_some_and(|kept| kept(chat)))
+                .collect();
+            uploads.purge_chats_images(&chats);
+        });
+        if let Err(err) = purge.await {
+            tracing::warn!(error = %err, "removing deleted chats' pictures failed");
+        }
+    }
+
     /// Wire the chat auto-titler (called once at engine assembly). After each
     /// completed exchange the run task fires it for still-untitled chats.
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
@@ -1892,6 +1933,9 @@ impl SessionsEngine {
     /// created and deleted between two publishes is in neither list, and its
     /// run went on until the idle reaper. Archiving keeps the row, so an
     /// archived chat's run goes on (a send revives an archived chat).
+    ///
+    /// A deleted chat's pictures go too, whoever deleted it: once its run has
+    /// ended, as that may store one until then.
     pub fn follow_chat_deletions(&self, workspace: &crate::workspace_host::WorkspaceHost) {
         let weak = Arc::downgrade(&self.inner);
         let mut chats = workspace.watch_chats();
@@ -1943,6 +1987,15 @@ impl SessionsEngine {
                     sessions.set_skip_history_replay(chat_id, false);
                     sessions.set_draining(chat_id, false);
                 }
+                let idle: Vec<String> = gone
+                    .iter()
+                    .filter(|chat| !runs.iter().any(|(running, _)| running == *chat))
+                    .cloned()
+                    .collect();
+                if !idle.is_empty() {
+                    let sessions = sessions.clone();
+                    tokio::spawn(async move { sessions.purge_deleted_chats_images(idle).await });
+                }
                 ending.retain(|ended| runs.iter().any(|(_, run_id)| run_id == ended));
                 for (chat_id, run_id) in runs {
                     if !gone.contains(&chat_id) || !ending.insert(run_id) {
@@ -1954,6 +2007,7 @@ impl SessionsEngine {
                         if let Err(err) = sessions.terminate(&chat_id).await {
                             tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
                         }
+                        sessions.purge_deleted_chats_images(vec![chat_id]).await;
                     });
                 }
             }
@@ -4944,15 +4998,6 @@ impl SessionsEngine {
     }
 }
 
-/// The uploads id of a picture a tool result carried: `tool-<chat>-<bytes>`,
-/// each a SHA-256 in hex, the chat's cut to 16 digits. The same bytes in a
-/// chat name one file; a chat's pictures all start `tool-<chat>-`.
-fn tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let chat = format!("{:x}", Sha256::digest(chat_id.as_bytes()));
-    format!("tool-{}-{:x}", &chat[..16], Sha256::digest(bytes))
-}
-
 impl Inner {
     /// A run parked between turns (or parked anew, its window restarted):
     /// counted toward the cap, and any over it asked to go.
@@ -5180,7 +5225,7 @@ impl Inner {
     /// fail the turn. Each file is named by its chat (a subagent's results
     /// are its chat's too) and its bytes: the same picture again in a chat is one file,
     /// not a copy per read, and a chat's files can be found by its prefix
-    /// when it goes (`tool_image_id`).
+    /// when it goes (`Uploads::purge_chat_images`).
     async fn store_tool_result_images(
         &self,
         chat_id: &str,
@@ -5219,7 +5264,7 @@ impl Inner {
                         continue;
                     }
                 };
-                let id = tool_image_id(&chat_id, &bytes);
+                let id = crate::uploads::tool_image_id(&chat_id, &bytes);
                 match uploads.store_shown_image(&id, &payload.name, &bytes) {
                     Ok(image) => paths.push(image.path),
                     Err(err) => {
@@ -5279,8 +5324,10 @@ impl Inner {
                     let uploads = uploads.clone();
                     let root = allowed_root.clone();
                     let stable_key = key.clone();
+                    let chat = chat_id.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        uploads.import_generated_image(
+                        uploads.import_chat_generated_image(
+                            &chat,
                             std::path::Path::new(&path),
                             &root,
                             &stable_key,
@@ -14463,13 +14510,13 @@ mod tests {
     #[test]
     fn a_chats_tool_pictures_are_one_file_each_under_its_prefix() {
         let png = b"\x89PNG one";
-        let id = super::tool_image_id("chat-a", png);
-        assert_eq!(id, super::tool_image_id("chat-a", png));
-        assert_ne!(id, super::tool_image_id("chat-a", b"\x89PNG two"));
-        assert_ne!(id, super::tool_image_id("chat-b", png));
+        let id = crate::uploads::tool_image_id("chat-a", png);
+        assert_eq!(id, crate::uploads::tool_image_id("chat-a", png));
+        assert_ne!(id, crate::uploads::tool_image_id("chat-a", b"\x89PNG two"));
+        assert_ne!(id, crate::uploads::tool_image_id("chat-b", png));
         let prefix = &id[..id.rfind('-').unwrap() + 1];
-        assert!(super::tool_image_id("chat-a", b"\x89PNG two").starts_with(prefix));
-        assert!(!super::tool_image_id("chat-b", png).starts_with(prefix));
+        assert!(crate::uploads::tool_image_id("chat-a", b"\x89PNG two").starts_with(prefix));
+        assert!(!crate::uploads::tool_image_id("chat-b", png).starts_with(prefix));
         assert!(
             id.bytes()
                 .all(|b| b.is_ascii_hexdigit() || b == b'-' || b.is_ascii_lowercase()),
@@ -14535,6 +14582,17 @@ mod tests {
             std::path::Path::new(&preview_paths[0]).starts_with(&uploads_dir),
             "{}",
             preview_paths[0]
+        );
+        // Stored under its whole id: the chat's prefix is on disk too.
+        let stored_as = std::path::Path::new(&preview_paths[0])
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let prefix = format!("tool-{}-", crate::uploads::chat_image_tag("chat"));
+        assert!(
+            stored_as.starts_with(&prefix) && stored_as.ends_with("-image.png"),
+            "{stored_as}"
         );
         let chunk = uploads.read_chunk(&preview_paths[0], 0, &[]).unwrap();
         assert!(chunk.done);
@@ -18671,6 +18729,55 @@ mod tests {
             assert!(ledger_ids(&core, &chat).is_empty(), "{route}: {:?}", ledger_ids(&core, &chat));
             core.sessions.shutdown().await;
         }
+    }
+
+    /// A chat gone from the list as its row no longer reads was not deleted:
+    /// it keeps its pictures, with a run here (ended all the same) or none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_whose_row_does_not_read_keeps_its_pictures() {
+        let (core, _runs, _run_id, _dir) = held_rig("chat-runs").await;
+        let here = core.workspace.device_id().to_string();
+        let chats = ["chat-runs", "chat-idle"];
+        for chat in chats {
+            core.workspace
+                .create_chat_hosted(chat, None, Some(&here), Some(&here), None, Some("/tmp".into()), None, None)
+                .unwrap();
+        }
+        let picture = |chat: &str| {
+            core.uploads.dir().join(format!(
+                "{}-image.png",
+                crate::uploads::tool_image_id(chat, b"picture")
+            ))
+        };
+        std::fs::create_dir_all(core.uploads.dir()).unwrap();
+        for chat in chats {
+            std::fs::write(picture(chat), b"picture").unwrap();
+        }
+        let listed = || {
+            let list = core.workspace.watch_chats();
+            let list = list.borrow();
+            chats.iter().filter(|chat| list.iter().any(|c| c.id == **chat)).count()
+        };
+        eventually("both on the list", || listed() == 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let unreadable = |id: &str| zeron_doc::RegistryRow {
+            kind: zeron_doc::KIND_CHATS.into(),
+            id: id.into(),
+            seq: 1,
+            deleted: false,
+            del_hlc: None,
+            fields: serde_json::from_value(serde_json::json!({"id": id, "archived": "?"})).unwrap(),
+            clocks: serde_json::from_value(serde_json::json!({"archived": "9999999999999:0:z"})).unwrap(),
+        };
+        core.workspace.receive_rows(chats.map(unreadable).to_vec());
+        eventually("both off the list", || listed() == 0).await;
+        eventually("the run ended", || !core.sessions.has_run("chat-runs")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        for chat in chats {
+            assert!(!core.workspace.chat_deleted(chat));
+            assert!(picture(chat).exists(), "{chat} lost its picture");
+        }
+        core.sessions.shutdown().await;
     }
 
     /// A message handed to an agent parked between turns is the agent's to

@@ -495,6 +495,11 @@ pub async fn end_drain(node: &Arc<Node>, thread: &ThreadId, slot_id: &str, chat:
     }
     crate::grants::forget_started(chat);
     node.engine.set_draining(chat, false);
+    // The pictures a purge left while it was at work go now.
+    let (on, of) = (node.clone(), thread.clone());
+    if let Err(err) = tokio::task::spawn_blocking(move || crate::retention::retry_owed_images_on(&on, Some(&of))).await {
+        tracing::warn!(%thread, slot = slot_id, error = %err, "a drained slot's pictures could not be tried again: left to the sweep");
+    }
     if let Some(key) = key {
         // Whatever still holds its key open goes before the key is refused
         // as a draining one no longer.

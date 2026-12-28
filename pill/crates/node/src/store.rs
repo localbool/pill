@@ -557,6 +557,20 @@ CREATE TABLE IF NOT EXISTS thread_harness_sessions (
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (thread_id, slot_id)
 );
+-- Every engine chat a thread has run in, its slots' too, those it has left
+-- since as well (a slot's row names only its chat now): what the pictures
+-- the engine stored are found by as the thread is purged or removed.
+-- `images_owed`: a purge could not take the chat's pictures (it was at
+-- work, or a step failed), and they are to go yet; such a row outlives its
+-- thread's removal. Only added to: a binary from before never reads it.
+CREATE TABLE IF NOT EXISTS thread_chats (
+    thread_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    images_owed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (thread_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_chats_chat ON thread_chats (chat_id);
+CREATE INDEX IF NOT EXISTS idx_thread_chats_owed ON thread_chats (thread_id, chat_id) WHERE images_owed != 0;
 ";
 
 /// A chat's thread, as the docs' retention pass reads it
@@ -936,6 +950,16 @@ impl Store {
             if !slots_has(column)? {
                 db.execute_batch(&format!("ALTER TABLE thread_harness_sessions ADD COLUMN {column} {kind}"))?;
             }
+        }
+        // The chats threads run in now, for a file from before the table (or
+        // written since by a binary from before it). Not needed to run: a
+        // purge looks at these rows too; tried again at the next start.
+        if let Err(err) = db.execute_batch(
+            "INSERT OR IGNORE INTO thread_chats (thread_id, chat_id)
+             SELECT thread, chat FROM threads WHERE chat != ''
+             UNION SELECT thread_id, chat_id FROM thread_harness_sessions WHERE chat_id != '';",
+        ) {
+            eprintln!("pill-node: could not note the chats threads run in; tried again at the next start: {err}");
         }
         let messages_has = |column: &str| -> rusqlite::Result<bool> {
             let mut statement = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1")?;
@@ -1893,8 +1917,9 @@ impl Store {
     /// so is its first block, so nothing it says is taken for what came
     /// before.
     pub fn add_thread(&self, row: &ThreadRow) -> anyhow::Result<()> {
-        let db = self.db();
-        let base: u64 = db
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let base: u64 = tx
             .query_row("SELECT seq FROM thread_bases WHERE thread = ?1", [row.thread.as_str()], |r| r.get::<_, i64>(0))
             .optional()?
             .map(|seq| seq.max(0) as u64)
@@ -1903,7 +1928,7 @@ impl Store {
             0 => (0, row.merge.clone()),
             base => (base as i64, serde_json::to_string(&crate::entries::MergeState { seq: base, block: base, ..Default::default() })?),
         };
-        let made = db.execute(
+        let made = tx.execute(
             "INSERT OR IGNORE INTO threads (thread, chat, title, harness, model, folder, parent, token, quiet_after_ms, created_at, ask_before, effort, acked, merge, run_auth)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
@@ -1924,11 +1949,24 @@ impl Store {
                 row.run_auth.map(crate::grants::RunAuth::as_str)
             ],
         )?;
+        if made > 0 {
+            Self::note_chat(&tx, &row.thread, &row.chat)?;
+        }
+        tx.commit()?;
         // Only a row made now: one already here keeps the folder it has.
         if made > 0 {
             self.folders_mut().insert(row.thread.clone(), row.folder.clone());
         }
         drop(db);
+        Ok(())
+    }
+
+    /// `thread` runs in `chat` from now ([`Store::chats_of_thread`]), in the
+    /// same step as the row that says so. What is owed of it stays owed.
+    fn note_chat(db: &Connection, thread: &ThreadId, chat: &str) -> rusqlite::Result<()> {
+        if !chat.is_empty() {
+            db.prepare_cached("INSERT OR IGNORE INTO thread_chats (thread_id, chat_id) VALUES (?1, ?2)")?.execute([thread.as_str(), chat])?;
+        }
         Ok(())
     }
 
@@ -2345,6 +2383,73 @@ impl Store {
         )?)
     }
 
+    /// Whether a thread here other than `thread` runs in `chat`
+    /// ([`Store::has_thread_or_slot_chat`]) or ran in it: what is kept by
+    /// the chat is then not `thread`'s alone to take. One that ran in it and
+    /// only owes its pictures' removal has no claim to them.
+    pub fn other_thread_uses_chat(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE chat = ?1 AND thread != ?2)
+                 OR EXISTS(SELECT 1 FROM thread_harness_sessions WHERE chat_id = ?1 AND thread_id != ?2)
+                 OR EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1 AND thread_id != ?2 AND images_owed = 0)",
+            params![chat, thread.as_str()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether `chat` is or was a thread's here, one whose pictures are
+    /// still to go included.
+    pub fn names_chat(&self, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.has_thread_or_slot_chat(chat)? || self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1)", [chat], |row| row.get(0))?)
+    }
+
+    /// Every engine chat `thread` has run in, those it has left included.
+    pub fn chats_of_thread(&self, thread: &ThreadId) -> anyhow::Result<Vec<String>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT chat_id FROM thread_chats WHERE thread_id = ?1 ORDER BY chat_id")?;
+        let chats = statement.query_map([thread.as_str()], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(chats)
+    }
+
+    /// The pictures of `thread`'s chat `chat` are still to go
+    /// (`crate::retention::retry_owed_images`).
+    pub fn owe_images(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO thread_chats (thread_id, chat_id, images_owed) VALUES (?1, ?2, 1) ON CONFLICT (thread_id, chat_id) DO UPDATE SET images_owed = 1",
+            [thread.as_str(), chat],
+        )?;
+        Ok(())
+    }
+
+    /// [`Store::owe_images`] of every chat `thread` has run in.
+    pub fn owe_thread_images(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.db().execute("UPDATE thread_chats SET images_owed = 1 WHERE thread_id = ?1", [thread.as_str()])?;
+        Ok(())
+    }
+
+    /// The pictures of `thread`'s chat `chat` are gone: owed no longer, and
+    /// with the thread gone too, nothing more is kept of the chat.
+    pub fn images_purged(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE thread_chats SET images_owed = 0 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed != 0", [thread.as_str(), chat])?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
+            [thread.as_str(), chat],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The chats whose pictures are still to go, with the thread each was
+    /// purged for: `thread`'s, or every thread's, one removed since included.
+    pub fn images_owed(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String)>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT thread_id, chat_id FROM thread_chats WHERE images_owed != 0 AND (?1 IS NULL OR thread_id = ?1) ORDER BY thread_id, chat_id")?;
+        let owed = statement.query_map([thread.map(ThreadId::as_str)], |row| Ok((Self::read_thread_id(row, 0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(owed)
+    }
+
     /// The threads archived before `before_ms` and not followed (`live`).
     /// `archived_at` is stored after a row's list of tools: as
     /// [`Store::lifecycle_dirs`], read on the walks' own connection.
@@ -2485,6 +2590,8 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table} WHERE thread = ?1"), [thread.as_str()])?;
         }
         tx.execute("DELETE FROM thread_harness_sessions WHERE thread_id = ?1", [thread.as_str()])?;
+        // But for a chat whose pictures are still to go ([`Store::images_owed`]).
+        tx.execute("DELETE FROM thread_chats WHERE thread_id = ?1 AND images_owed = 0", [thread.as_str()])?;
         // What is kept of the thread under its id beside the rows: its API
         // models ([`crate::node::Shared::api_models`]).
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
@@ -2881,13 +2988,19 @@ impl Store {
     /// old chat still runs ([`Store::append_following`] keeps this) or had
     /// already ended. False when the thread is not here or already there.
     pub fn set_thread_chat_at(&self, thread: &ThreadId, chat: &str, at: u64) -> anyhow::Result<bool> {
-        let changed = self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "UPDATE threads SET chat = ?2, merge = CASE WHEN json_valid(merge) \
                  THEN json_remove(json_set(merge, '$.journal', ?3, '$.journal_era', COALESCE(json_extract(merge, '$.journal_era'), 0) + 1), '$.journal_restarting') \
                  ELSE json_object('journal', ?3, 'journal_era', 1) END \
              WHERE thread = ?1 AND chat <> ?2",
             params![thread.as_str(), chat, at as i64],
         )?;
+        if changed == 1 {
+            Self::note_chat(&tx, thread, chat)?;
+        }
+        tx.commit()?;
         Ok(changed == 1)
     }
 
@@ -2896,13 +3009,17 @@ impl Store {
     /// where it runs as they are now, at no older generation than it was.
     #[allow(clippy::too_many_arguments)]
     pub fn note_slot_turn(&self, thread: &ThreadId, slot_id: &str, harness: &str, chat: &str, cwd: &str, fingerprint: &str, incarnation: &str, at: i64) -> anyhow::Result<()> {
-        self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
             "INSERT INTO thread_harness_sessions (thread_id, slot_id, harness, chat_id, cwd, state, updated_at, execution_fingerprint, workspace_incarnation) \
              VALUES (?1, ?2, ?3, ?4, ?5, 'foreground', ?6, ?7, ?8) \
              ON CONFLICT (thread_id, slot_id) DO UPDATE SET harness = excluded.harness, chat_id = excluded.chat_id, cwd = excluded.cwd, state = 'foreground', \
              updated_at = excluded.updated_at, execution_fingerprint = excluded.execution_fingerprint, workspace_incarnation = excluded.workspace_incarnation",
             params![thread.as_str(), slot_id, harness, chat, cwd, at, fingerprint, incarnation],
         )?;
+        Self::note_chat(&tx, thread, chat)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2923,7 +3040,9 @@ impl Store {
     /// says so with false.
     pub fn set_harness_session(&self, thread: &ThreadId, slot: &HarnessSlot) -> anyhow::Result<bool> {
         let point = &slot.checkpoint;
-        let changed = self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "INSERT INTO thread_harness_sessions (thread_id, slot_id, harness, chat_id, session_id, cwd, last_seen_seq, used_tokens, generation, state, updated_at, \
              thread_version, covered_through_seq, execution_fingerprint, workspace_incarnation, clean_turn_boundary, left_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
@@ -2954,6 +3073,10 @@ impl Store {
                 point.left_at
             ],
         )?;
+        if changed > 0 {
+            Self::note_chat(&tx, thread, &slot.chat_id)?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -4963,6 +5086,73 @@ mod tests {
         assert!(store.set_thread_chat_at(&thread, "chat-fresh", 0).unwrap());
         let fresh = state(&store);
         assert_eq!((fresh.journal, fresh.journal_era), (0, 4));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every chat a thread runs in is kept as one of its own, by each write
+    /// that names one, and stays so once its slot has moved to another; a
+    /// thread removed keeps only those whose pictures are still to go.
+    #[test]
+    fn a_thread_keeps_every_chat_it_has_run_in() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        // Here already: the chat of the row not written is not its.
+        store.add_thread(&ThreadRow { chat: "never".into(), ..made.clone() }).unwrap();
+        let thread = &made.thread;
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-1", "/w", "f", "i", 1).unwrap();
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        assert!(!store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-2", "/w", "f", "i", 2).unwrap();
+        let slot = store.harness_session(thread, "fg:claude-code").unwrap().unwrap();
+        assert!(store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:codex".into(), chat_id: "c-3".into(), generation: 5, ..slot.clone() }).unwrap());
+        assert!(!store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:codex".into(), chat_id: "stale".into(), generation: 4, ..slot.clone() }).unwrap());
+        assert!(store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:pi".into(), chat_id: String::new(), ..slot }).unwrap());
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1", "c-2", "c-3"]);
+        assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        // One it has left is still its own, until all it owes is its end.
+        assert!(store.names_chat("c-1").unwrap() && !store.names_chat("never").unwrap());
+        assert!(!store.has_thread_or_slot_chat("c-1").unwrap());
+        assert!(store.other_thread_uses_chat(&other.thread, "c-1").unwrap() && !store.other_thread_uses_chat(thread, "c-1").unwrap());
+        store.owe_images(thread, "c-1").unwrap();
+        assert!(!store.other_thread_uses_chat(&other.thread, "c-1").unwrap());
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-1", "/w", "f", "i", 3).unwrap();
+        assert_eq!(store.images_owed(None).unwrap(), [(thread.clone(), "c-1".to_owned())], "run in again, it is owed still");
+        store.images_purged(thread, "c-1").unwrap();
+        assert!(store.images_owed(Some(thread)).unwrap().is_empty());
+        assert_eq!(store.chats_of_thread(thread).unwrap().len(), 3, "purged, it is the thread's still");
+        store.owe_images(thread, "c-3").unwrap();
+        store.forget_thread(thread).unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3"], "only what is owed outlives it");
+        assert!(store.images_owed(Some(&other.thread)).unwrap().is_empty());
+        store.images_purged(thread, "c-3").unwrap();
+        assert!(store.chats_of_thread(thread).unwrap().is_empty() && !store.names_chat("c-3").unwrap());
+        assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file from before the table gains the chats its threads and slots
+    /// name, once each, at its next open; what is owed is kept by each.
+    #[test]
+    fn a_file_from_before_gains_the_chats_its_threads_run_in() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut IdGen::new()) };
+        store.add_thread(&made).unwrap();
+        for (slot, chat) in [("a", "c-1"), ("b", "c-2")] {
+            store.note_slot_turn(&made.thread, slot, "claude-code", chat, "/w", "f", "i", 1).unwrap();
+        }
+        store.db().execute_batch("DROP TABLE thread_chats").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.chats_of_thread(&made.thread).unwrap(), ["c-1", "c-2"]);
+        store.owe_images(&made.thread, "c-2").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.images_owed(None).unwrap(), [(made.thread.clone(), "c-2".to_owned())]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
