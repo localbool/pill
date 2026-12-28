@@ -72,6 +72,11 @@ impl Screen {
     fn frame(&self) -> (f64, f64) {
         (FRAME.0 * self.scale, FRAME.1 * self.scale)
     }
+
+    /// A size in this one's units, in logical pixels.
+    fn logical(&self, (w, h): (f64, f64)) -> LogicalSize<f64> {
+        LogicalSize::new(w / self.scale, h / self.scale)
+    }
 }
 
 /// A window's place, its top left corner with the frame, and its sizes
@@ -92,8 +97,8 @@ fn fit(screen: Screen, at: (f64, f64), size: Option<(f64, f64)>, frame: (f64, f6
     let Screen { work, scale, .. } = screen;
     let along = |start: f64, len: f64, at: f64, size: Option<f64>, frame: f64, opens_at: f64, smallest: f64| {
         let room = (len - frame).max(1.0);
-        let smallest = (smallest * scale).floor().min(room);
-        let size = size.unwrap_or((opens_at * scale).floor()).max(smallest).min(room);
+        let smallest = (smallest * scale).min(room);
+        let size = size.unwrap_or((opens_at * scale).floor()).max(smallest.ceil()).min(room);
         // The start last: where not even the frame has room, the title bar is what is seen.
         (at.min(start + len - frame - size).max(start), size, smallest)
     };
@@ -110,8 +115,7 @@ pub fn opening<R: Runtime>(app: &AppHandle<R>) -> ((f64, f64), (f64, f64)) {
     let monitor = app.primary_monitor().ok().flatten().or_else(|| app.available_monitors().ok()?.into_iter().next());
     let Some(screen) = monitor.as_ref().and_then(Screen::of_monitor) else { return (OPENS_AT, SMALLEST) };
     let bounds = fit(screen, (screen.work.x, screen.work.y), None, screen.frame());
-    let logical = |(w, h): (f64, f64)| (w / screen.scale, h / screen.scale);
-    (logical(bounds.size), logical(bounds.smallest))
+    (screen.logical(bounds.size).into(), screen.logical(bounds.smallest).into())
 }
 
 /// Fits `window`, made and not shown yet, into its monitor's work area: where
@@ -129,7 +133,8 @@ pub fn settle<R: Runtime>(window: &WebviewWindow<R>, on: Option<Screen>, at: Opt
     // comes to another scale.
     let _ = window.set_position(position(fit(screen, at, size, screen.frame()).at));
     let bounds = fit(screen, at, size, frame(window, &screen));
-    let _ = window.set_min_size(Some(extent(bounds.smallest)));
+    // In logical pixels: the system holds the window to it on every monitor it is moved to, at that one's scale.
+    let _ = window.set_min_size(Some(screen.logical(bounds.smallest)));
     let _ = window.set_size(extent(bounds.size));
     let _ = window.set_position(position(bounds.at));
 }
@@ -211,6 +216,21 @@ mod tests {
         }
     }
 
+    /// In physical ones, a window opened at 200% is held to a height of 1200 on a 1920x1080 monitor at 100% too.
+    #[test]
+    fn the_smallest_it_may_be_made_is_in_logical_pixels() {
+        let smallest = |w: f64, h: f64, scale: f64| {
+            let screen = windows(0.0, 0.0, w, h - 48.0 * scale, scale);
+            screen.logical(fit(screen, (26.0, 26.0), None, chrome(scale)).smallest)
+        };
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            assert_eq!(smallest(3840.0, 2160.0, scale), LogicalSize::new(390.0, 600.0), "{scale}");
+        }
+        // 1280x800 at 150%: 728 pixels above the taskbar, 669 without the frame.
+        assert_eq!(smallest(1280.0, 800.0, 1.5), LogicalSize::new(390.0, 446.0));
+        assert_eq!(smallest(1280.0, 800.0, 2.0), LogicalSize::new(390.0, 313.0));
+    }
+
     #[test]
     fn a_taskbar_on_any_side_is_kept_clear() {
         for (x, y, w, h) in [(0.0, 48.0, 1280.0, 752.0), (62.0, 0.0, 1218.0, 800.0), (0.0, 0.0, 1218.0, 800.0), (0.0, 0.0, 1280.0, 752.0)] {
@@ -260,7 +280,7 @@ mod tests {
             let size = (1000.0 * scale, 700.0 * scale);
             let b = fit(screen, (333.0, 111.0), Some(size), chrome(scale));
             assert_eq!((b.at, b.size), ((333.0, 111.0), size), "{scale}");
-            assert_eq!(b.smallest, ((390.0 * scale).floor(), 600.0 * scale));
+            assert_eq!(b.smallest, (390.0 * scale, 600.0 * scale));
             // To the edge exactly is inside too, and fitted once it stays fitted.
             let edge = (3840.0 - size.0 - chrome(scale).0, screen.work.h - size.1 - chrome(scale).1);
             assert_eq!(fit(screen, edge, Some(size), chrome(scale)).at, edge);
