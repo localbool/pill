@@ -782,7 +782,7 @@ fn a_queued_message_aimed_at_a_slug_goes_on_the_base_name() {
 }
 
 /// What Antigravity alone was turned on or off for goes by base name with the
-/// catalog: on where the base or any slug of it was. One off for everyone and
+/// catalog: on where the base or any slug of it was turned on. One off for everyone and
 /// on for Antigravity is served to it still, so its work goes on. What a
 /// harness chose on pill-router or an API provider stays, by their names.
 #[test]
@@ -824,6 +824,112 @@ fn a_harness_choice_of_a_slug_is_one_of_the_base_name() {
     assert!(events_of(&again.events, EventKind::WorkspaceRoutingSet).is_empty());
 }
 
+/// Whether Antigravity may run `model` on its own sign-in, by the switches.
+fn may_run(w: &World, model: &str) -> bool {
+    let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    let accounts: Vec<Account> = ["Antigravity", LEASED].into_iter().filter_map(|name| w.store.find::<Account>(name).unwrap()).collect();
+    pill_proto::api::harness_model_enabled("antigravity", "account", model, &ws.routing, &accounts, None)
+}
+
+/// One slug turned off for Antigravity is not the model turned off: where the
+/// base name or another slug of it was on by the account's own switch, no
+/// choice is kept and it is on still. Every one off, by the harness's word or
+/// the account's, it is off for the harness.
+#[test]
+fn a_model_is_off_for_a_harness_only_where_every_form_of_it_was() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(
+        w.member(),
+        direct(&["gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-carbon", "gemini-4-carbon-high", "gemini-3.6-flash-high", "gemini-3.6-flash-low", "gemini-3.1-pro-high", "gemini-3.1-pro-low", "gemini-3.8-flash", "gemini-3.8-flash-high"]),
+    );
+    // Off for everyone: what is left of it is Antigravity's own to turn off.
+    w.ok(w.member(), by_hand("account.set_model", serde_json::json!({ "account": "Antigravity", "model": "gemini-3.1-pro-low", "enabled": false })));
+    for model in ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-3.6-flash-high", "gemini-3.6-flash-low", "gemini-3.1-pro-high", "gemini-3.8-flash", "gemini-3.8-flash-high"] {
+        w.ok(w.member(), toggle("antigravity", "account", model, false));
+    }
+    let low: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-low", Some("antigravity")).unwrap());
+
+    let efforts: &[&str] = &["low", "high"];
+    let now = ["gemini-4-neon", "gemini-4-carbon", "gemini-3.6-flash", "gemini-3.1-pro", "gemini-3.8-flash"].map(|model| (model, efforts));
+    listed(&mut w, "Antigravity", &now);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-3.6-flash", false), ("gemini-3.1-pro", false), ("gemini-3.8-flash", false)]));
+    assert_eq!(now.map(|(model, _)| may_run(&w, model)), [true, true, false, false, false]);
+    assert_eq!(runs(&w, &low), on("antigravity", "gemini-4-neon", Some("low")));
+    thread_with(&mut w, "gemini-4-neon", Some("antigravity")).expect("on for Antigravity still");
+    let again = listed(&mut w, "Antigravity", &now);
+    assert!(events_of(&again.events, EventKind::WorkspaceRoutingSet).is_empty(), "a model turned off by its base name stays so");
+    assert_eq!(toggles(&w, "antigravity", "account").len(), 3);
+}
+
+/// A choice of a slug left from before, on a catalog by base name already: it
+/// said nothing of the base name, so it goes and leaves it on. The last choice
+/// a harness had gone, none of its is kept.
+#[test]
+fn a_leftover_choice_of_a_slug_leaves_the_base_name_on() {
+    let dir = std::env::temp_dir().join(format!("pill-antigravity-leftover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).expect("a store on a file opens"));
+    harnesses(&mut w);
+    let now: &[(&str, &[&str])] = &[("gemini-4-neon", &["low", "high"])];
+    w.ok(w.member(), direct(&["gemini-4-neon"]));
+    listed(&mut w, "Antigravity", now);
+    // As a record of then keeps it: the catalog had moved, the choices had not.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let left = serde_json::json!({ "antigravity": { "account": { "gemini-4-neon-high": false } } }).to_string();
+    assert_eq!(raw.execute("UPDATE r_workspace SET body = json_set(body, '$.routing.harness_models', json(?1)) WHERE id = ?2", [left.as_str(), WORKSPACE_KEY]).unwrap(), 1);
+    drop(raw);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon-high", false)]), "the premise");
+
+    let applied = listed(&mut w, "Antigravity", now);
+    assert_eq!(events_of(&applied.events, EventKind::WorkspaceRoutingSet).len(), 1);
+    let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    assert!(ws.routing.harness_models.is_empty(), "{:?}", ws.routing.harness_models);
+    assert!(may_run(&w, "gemini-4-neon"));
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Antigravity run on pill-router for now, which carries the slug under that
+/// very name: what was chosen of its own sign-in's models goes by base name
+/// all the same, and what was chosen of pill-router's stays.
+#[test]
+fn a_choice_of_its_own_sign_ins_models_moves_while_antigravity_runs_on_pill_router() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(w.member(), direct(&["gemini-4-neon-high", "gemini-3.6-flash-high"]));
+    for (model, on) in [("gemini-4-neon-high", true), ("gemini-3.6-flash-high", false)] {
+        w.ok(w.member(), toggle("antigravity", "account", model, on));
+    }
+    pill_router(&mut w);
+    w.ok(w.member(), toggle("antigravity", "pill_router", "gemini-4-neon-high", false));
+    w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "antigravity".into(), mode: pill_proto::AuthMode::PillRouter, provider: None }));
+
+    listed(&mut w, "Antigravity", &[("gemini-4-neon", &["low", "high"]), ("gemini-3.6-flash", &["low", "high"])]);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon", true), ("gemini-3.6-flash", false)]));
+    assert_eq!(toggles(&w, "antigravity", "pill_router"), said(&[("gemini-4-neon-high", false)]));
+}
+
+/// A slug named by hand on the leased account stays in its catalog beside the
+/// base name: what a harness chose of it is of it alone, and stays with it.
+#[test]
+fn a_choice_of_a_slug_the_catalog_still_has_stays() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    let base = |more: &str| {
+        let models = ["gemini-4-neon", more].into_iter().map(|m| (m.to_owned(), String::new())).collect();
+        Command::HubAntigravityBroker(AntigravityBroker { on: true, models, efforts: Default::default() })
+    };
+    w.hub(base("gemini-3.1-pro")).unwrap();
+    w.ok(w.member(), by_hand("account.set_model", serde_json::json!({ "account": LEASED, "model": "gemini-4-neon-high", "enabled": true })));
+    w.ok(w.member(), toggle("antigravity", "account", "gemini-4-neon-high", false));
+    w.hub(base("gemini-3.8-flash")).unwrap();
+    assert!(leased(&w).unwrap().catalog.models.contains_key("gemini-4-neon-high"), "the premise");
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon-high", false)]));
+    assert!(may_run(&w, "gemini-4-neon"));
+}
+
 /// The same of the account leased from the grant broker, as it starts.
 #[test]
 fn a_harness_choice_of_a_leased_slug_is_one_of_the_base_name() {
@@ -840,6 +946,14 @@ fn a_harness_choice_of_a_leased_slug_is_one_of_the_base_name() {
     w.hub(base()).unwrap();
     assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon", true), ("gemini-3.8-flash", false)]));
     assert!(matches!(w.hub(base()).unwrap().output, Output::Skipped { .. }), "as it was");
+
+    // One of two slugs off: the other was on, and so is the model.
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.hub(broker(true)).unwrap();
+    w.ok(w.member(), toggle("antigravity", "account", "gemini-4-neon-high", false));
+    w.hub(base()).unwrap();
+    assert!(toggles(&w, "antigravity", "account").is_empty() && may_run(&w, "gemini-4-neon"));
 }
 
 /// A sign-in from before Cloud Code was asked, its `gemini-4-carbon` still run
