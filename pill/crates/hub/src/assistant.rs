@@ -657,6 +657,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 .read(move |store| {
                     let mut requests = store.assistant_requests_list(caller.as_ref())?;
                     requests.retain(|r| state.is_none_or(|s| s == r.state));
+                    // A match named is one to confirm: never one only kept.
+                    store.assistant_matches_standing(&mut requests, now)?;
                     let gone = store.assistant_places_gone(&requests, now)?;
                     Ok((requests, gone))
                 })

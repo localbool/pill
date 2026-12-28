@@ -3216,6 +3216,16 @@ impl SqliteStore {
         crate::reduce::assistant::targets_in(conn).map_err(Stop::into_rejected)
     }
 
+    /// Takes from these requests, as they were read, each pre-approval that is
+    /// not one to confirm for their sender now: only a waiting request may have
+    /// one, live and still theirs, while they are reached as no one yet.
+    pub fn assistant_matches_standing(&self, requests: &mut [AssistantRequest], now: Millis) -> Result<(), StoreError> {
+        for request in requests.iter_mut().filter(|r| r.maybe.is_some()) {
+            request.maybe = reduce::assistant::standing_match(&self.conn, request, now)?.map(|pre| pre.id);
+        }
+        Ok(())
+    }
+
     /// Of these requests, the waiting ones whose pre-approval runs at a place
     /// that is gone: held until the owner chooses another.
     pub fn assistant_places_gone(&self, requests: &[AssistantRequest], now: Millis) -> Result<Vec<RequestId>, StoreError> {

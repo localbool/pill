@@ -260,8 +260,13 @@ pub(crate) fn plugin_remove(ctx: &mut Ctx, a: &OnPlugin) -> R<Output> {
 // ----------------------------------------------------------------- channels
 
 pub(crate) fn plugin_of(ctx: &Ctx, channel: &Channel) -> R<Option<Plugin>> {
+    plugin_on(ctx.conn, channel)
+}
+
+/// [`plugin_of`], read from the record outside a change.
+pub(crate) fn plugin_on(conn: &rusqlite::Connection, channel: &Channel) -> R<Option<Plugin>> {
     match &channel.plugin {
-        Some(id) => ctx.get::<Plugin>(id),
+        Some(id) => ctx::get::<Plugin>(conn, id),
         None => Ok(None),
     }
 }
