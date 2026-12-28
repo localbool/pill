@@ -37,6 +37,8 @@ mod console_peers;
 mod device_token;
 mod downloads;
 mod files_native;
+#[cfg(target_os = "macos")]
+mod frames;
 mod host_proof;
 mod hotkey;
 mod hub;
@@ -70,6 +72,7 @@ mod win_swap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -839,13 +842,30 @@ fn allow_navigation(url: &Url, port: u16) -> NavAction {
     }
 }
 
-/// `allow_navigation`, with what goes outside opened there: the one place a navigation opens anything.
-fn follow(url: &Url, port: u16) -> NavAction {
+/// `allow_navigation`, with what goes outside handed to `open`: the one place a navigation opens anything.
+fn follow(url: &Url, port: u16, open: impl FnOnce(&str)) -> NavAction {
     let action = allow_navigation(url, port);
     if action == NavAction::OpenOutside {
-        open_outside(url.as_str());
+        open(url.as_str());
     }
     action
+}
+
+/// Whether a frame inside the hub's page loads this in place (a live view, a document): a web page, or the empty and
+/// the written-out page a frame's own page makes. Anything else a frame goes to is held to `allow_navigation`, as the
+/// window is. Which sites the hub's page may frame is its policy's to say (`front.rs`, `frame-src`), and WebKit holds
+/// a frame to that before it asks here.
+///
+/// wry asks `on_navigation` of a frame too on macOS and Linux, never saying it is one, so a live view would open in the
+/// browser and leave its frame empty: `frames` (macOS) and `downloads::hold` (Linux) answer for frames instead.
+/// Windows' WebView2 asks of the window alone.
+#[cfg_attr(windows, allow(dead_code))]
+fn loads_in_frame(url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => true,
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        _ => false,
+    }
 }
 
 /// What the window does with a page's ask for a window of its own (`window.open`, `<a target="_blank">`). Neither
@@ -881,10 +901,11 @@ fn answer_new_window<R: Runtime>(url: &Url, port: u16, open: impl FnOnce(&str)) 
 /// A link opens outside once, whichever handler hears of it. `window.open` reaches the new-window handler alone, on
 /// every system. So does a click on `<a target="_blank">`, but on macOS: WKWebView asks `on_navigation` first, and
 /// asks for the window only when that said yes (the hub's own page, refused here). On Linux `downloads::hold` answers
-/// navigations in place of this handler once the window is made, by the same `follow`.
+/// navigations in place of this handler once the window is made, by the same `follow`. What a frame inside the page
+/// goes to is `loads_in_frame`'s to say first.
 fn attach_navigation<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, port: u16) -> WebviewWindowBuilder<'a, R, M> {
     builder
-        .on_navigation(move |url| follow(url, port) == NavAction::Allow)
+        .on_navigation(move |url| follow(url, port, open_outside) == NavAction::Allow)
         .on_new_window(move |url, _| answer_new_window(&url, port, open_outside))
 }
 
@@ -917,8 +938,51 @@ fn show_failure(app: &AppHandle) {
     }
 }
 
-/// A link off the hub's origin opens in the person's own browser.
+/// How many links may open outside at once, and how long until one more may.
+const OPENS_AT_ONCE: u32 = 10;
+const OPEN_EVERY: Duration = Duration::from_secs(1);
+
+/// The links that may still open outside. No system's web view waits for a press before a page asks for a window (on
+/// Linux `downloads::hold` says so), and the sites framed in the hub's page may ask too: a page that never stops asking
+/// gets no browser tab for each.
+struct Opens {
+    left: u32,
+    /// Since when the next one is on its way back; None before the first.
+    since: Option<Instant>,
+    /// That one was not opened has been said, and none has opened since.
+    said: bool,
+}
+
+static OPENS: Mutex<Opens> = Mutex::new(Opens { left: OPENS_AT_ONCE, since: None, said: false });
+
+impl Opens {
+    /// Whether one more may open at `now`, which then counts.
+    fn take(&mut self, now: Instant) -> bool {
+        let since = *self.since.get_or_insert(now);
+        let back = u32::try_from(now.saturating_duration_since(since).as_secs() / OPEN_EVERY.as_secs()).unwrap_or(u32::MAX);
+        if self.left.saturating_add(back) >= OPENS_AT_ONCE {
+            (self.left, self.since) = (OPENS_AT_ONCE, Some(now));
+        } else {
+            (self.left, self.since) = (self.left + back, Some(since + OPEN_EVERY * back));
+        }
+        let may = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        may
+    }
+}
+
+/// A link off the hub's origin opens in the person's own browser, unless too many just have (`Opens`).
 fn open_outside(url: &str) {
+    {
+        let mut opens = OPENS.lock().unwrap_or_else(|e| e.into_inner());
+        if !opens.take(Instant::now()) {
+            if !std::mem::replace(&mut opens.said, true) {
+                eprintln!("pill-desktop: too many links at once: some were not opened");
+            }
+            return;
+        }
+        opens.said = false;
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     files_native::open_address(url);
     #[cfg(any(target_os = "macos", windows))]
@@ -1334,7 +1398,8 @@ mod bundled_page_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{allow_navigation, allow_new_window, answer_new_window, NavAction, NewWindowAction};
+    use super::{allow_navigation, allow_new_window, answer_new_window, loads_in_frame, NavAction, NewWindowAction, Opens, OPENS_AT_ONCE, OPEN_EVERY};
+    use std::time::{Duration, Instant};
     use tauri::webview::NewWindowResponse;
     use tauri::Url;
 
@@ -1356,7 +1421,7 @@ mod tests {
     fn a_blob_the_hubs_page_made_is_only_ever_saved() {
         assert_eq!(go(OWN_BLOB), NavAction::Download);
         // What cannot save it from a navigation (wry's handler) says no to it: only `Allow` is a yes there.
-        assert!(include_str!("main.rs").contains(concat!(".on_", "navigation(move |url| follow(url, port) == NavAction::Allow)")));
+        assert!(include_str!("main.rs").contains(concat!(".on_", "navigation(move |url| follow(url, port, open_outside) == NavAction::Allow)")));
     }
 
     #[test]
@@ -1467,6 +1532,66 @@ mod tests {
         ] {
             assert!(new_window(url).is_empty(), "{url}");
         }
+    }
+
+    #[test]
+    fn a_frame_loads_a_web_page_and_nothing_else_in_place() {
+        for url in ["https://live.browser-use.com/?wss=x", "https://docs.google.com/document/d/a/edit", "http://127.0.0.1:47821/sandbox/frame.html", "about:blank", "about:srcdoc"] {
+            assert!(loads_in_frame(&Url::parse(url).unwrap()), "{url}");
+        }
+        // Held to the window's own rules: a `blob:` is never a page, a `mailto:` opens outside, the rest goes nowhere.
+        for url in [OWN_BLOB, "blob:null/0f6a1c2e-1111-4a3b-9c2d-123456789abc", "mailto:someone@example.com", "about:config", "javascript:alert(1)", "data:text/html,<p>x</p>", "file:///etc/passwd", "ssh://example.com"] {
+            assert!(!loads_in_frame(&Url::parse(url).unwrap()), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_never_stops_asking_opens_few_links() {
+        let start = Instant::now();
+        let fresh = || Opens { left: OPENS_AT_ONCE, since: None, said: false };
+        let mut opens = fresh();
+        let opened = |opens: &mut Opens, at: Duration, asked: u32| (0..asked).filter(|_| opens.take(start + at)).count() as u32;
+        assert_eq!(opened(&mut opens, Duration::ZERO, 500), OPENS_AT_ONCE);
+        assert_eq!(opened(&mut opens, OPEN_EVERY / 2, 500), 0);
+        assert_eq!(opened(&mut opens, OPEN_EVERY, 500), 1, "one more each time");
+        assert_eq!(opened(&mut opens, OPEN_EVERY * 7 / 2, 500), 2, "whole ones alone");
+        assert_eq!(opened(&mut opens, OPEN_EVERY * 4, 500), 1, "and the half is not lost");
+        assert_eq!(opened(&mut opens, OPEN_EVERY * 4000, 500), OPENS_AT_ONCE, "never more at once, however long it was");
+        // A person's own pace is never held up.
+        let mut opens = fresh();
+        assert!((0..100).all(|n| opens.take(start + OPEN_EVERY * n)));
+    }
+
+    /// Every file that makes a window, and how many: what `every_window_has_…` here, in `permissions` and in
+    /// `downloads` read. One made anywhere else fails here until those read it too.
+    #[test]
+    fn no_other_file_makes_a_window() {
+        fn read(dir: &std::path::Path, under: &str, made: &mut Vec<(String, usize)>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let (path, name) = (entry.path(), format!("{under}{}", entry.file_name().to_string_lossy()));
+                if path.is_dir() {
+                    read(&path, &format!("{name}/"), made);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+                    // The code alone: a file's tests, written out in it, come last.
+                    let tests = text.match_indices("\n#[cfg(test)]\nmod ").find(|(at, what)| text[at + what.len()..].lines().next().is_some_and(|line| line.ends_with('{')));
+                    let code = &text[..tests.map_or(text.len(), |(at, _)| at)];
+                    let count = [concat!("WindowBuilder", "::"), concat!("WebviewBuilder", "::"), concat!("WebviewWindow", "::builder(")].iter().map(|what| code.matches(what).count()).sum();
+                    if count > 0 {
+                        made.push((name, count));
+                    }
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // A test binary run on another machine has no source beside it.
+        if !src.is_dir() {
+            return;
+        }
+        let mut made = Vec::new();
+        read(&src, "", &mut made);
+        made.sort();
+        assert_eq!(made, [("main.rs".to_owned(), 2), ("tray.rs".to_owned(), 1), ("windows.rs".to_owned(), 1)]);
     }
 
     /// The needles are put together here: other modules' tests count some of them in this whole file.

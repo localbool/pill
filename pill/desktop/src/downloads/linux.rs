@@ -8,6 +8,11 @@
 //! a `blob:` page of the hub's origin is drawn in the window) or no (and the download is gone). A window's question is
 //! taken over here, by the same rules (`crate::follow`), with the third answer WebKitGTK has: a `blob:` the hub's page
 //! made becomes a download, under the name the link gave it, and is never a page.
+//!
+//! It asks the same of a frame inside the page, and says which it is only from 2.56 on. So what a frame may load
+//! (`crate::loads_in_frame`) and no click asked for is let go on, and a load of the window's own is ended before
+//! anything of it is shown: its answer is refused, which is told of as failed for the window alone, and it opens outside
+//! then. A link clicked in a frame, which may as well be the window's, opens outside at once.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -15,7 +20,10 @@ use std::path::PathBuf;
 use gtk::glib;
 use gtk::prelude::*;
 use tauri::Url;
-use webkit2gtk::{DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, URIRequestExt, WebContext, WebContextExt, WebView, WebViewExt};
+use webkit2gtk::{
+    DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, WebContext,
+    WebContextExt, WebView, WebViewExt,
+};
 
 use super::{begin, end, ACTIVE};
 use crate::NavAction;
@@ -38,6 +46,11 @@ thread_local! {
 /// Holds a new window to the rules: `page` is the hub's port and the Downloads folder of one on the hub's page, None of
 /// one that saves nothing. On the main thread.
 pub fn hold(view: &WebView, window: &str, page: Option<(u16, PathBuf)>) {
+    hold_opening(view, window, page, crate::open_outside);
+}
+
+/// [`hold`], with what goes outside handed to `open`.
+fn hold_opening(view: &WebView, window: &str, page: Option<(u16, PathBuf)>, open: impl Fn(&str) + Copy + 'static) {
     if let Some(context) = view.context() {
         hold_context(&context);
     }
@@ -46,7 +59,13 @@ pub fn hold(view: &WebView, window: &str, page: Option<(u16, PathBuf)>) {
             pages.retain(|p| p.view.upgrade().is_some());
             pages.push(Page { view: view.downgrade(), window: window.to_owned(), port, dir });
         });
-        take_navigation(view, port);
+        take_navigation(view, port, open);
+        // A sign-in's page is asked for once the hub has answered. WebKitGTK drops one asked for more than about a
+        // second after the press, and says nothing; WKWebView and WebView2 (with wry's handler) hold none back. Each
+        // still goes through `answer_new_window`, and `Opens` keeps them few.
+        if let Some(settings) = WebViewExt::settings(view) {
+            settings.set_javascript_can_open_windows_automatically(true);
+        }
     }
 }
 
@@ -96,7 +115,7 @@ fn hold_context(context: &WebContext) {
 }
 
 /// Answers the window's navigations in place of wry's handler, which is there already and would answer first.
-fn take_navigation(view: &WebView, port: u16) {
+fn take_navigation(view: &WebView, port: u16, open: impl Fn(&str) + Copy + 'static) {
     // SAFETY: a signal's id read by its name on the web view's own class, and the handlers of that one signal on that
     // one live object blocked, on the main thread.
     unsafe {
@@ -112,17 +131,42 @@ fn take_navigation(view: &WebView, port: u16) {
         );
     }
     view.connect_decide_policy(move |_, decision, kind| {
+        if let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() {
+            let off = response.is_main_frame_main_resource() && !response.request().and_then(|request| request.uri()).is_some_and(|uri| on_hub(&uri, port));
+            if off {
+                decision.ignore();
+            }
+            return off;
+        }
         if kind != PolicyDecisionType::NavigationAction {
             return false;
         }
-        let Some(uri) = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()).and_then(|action| action.request()).and_then(|request| request.uri()) else { return false };
-        match Url::parse(&uri).map_or(NavAction::Block, |url| crate::follow(&url, port)) {
+        let Some(action) = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else { return false };
+        let Some(uri) = action.request().and_then(|request| request.uri()) else { return false };
+        let url = Url::parse(&uri).ok();
+        if action.navigation_type() != NavigationType::LinkClicked && url.as_ref().is_some_and(crate::loads_in_frame) {
+            decision.use_();
+            return true;
+        }
+        match url.map_or(NavAction::Block, |url| crate::follow(&url, port, open)) {
             NavAction::Allow => decision.use_(),
             NavAction::Download => decision.download(),
             NavAction::OpenOutside | NavAction::Block => decision.ignore(),
         }
         true
     });
+    // The window's own loads alone: one off the hub, refused above or never answered. No error page is put in its place.
+    view.connect_load_failed(move |_, _, uri, _| {
+        let off = !on_hub(uri, port);
+        if let (true, Ok(url)) = (off, Url::parse(uri)) {
+            crate::follow(&url, port, open);
+        }
+        off
+    });
+}
+
+fn on_hub(uri: &str, port: u16) -> bool {
+    Url::parse(uri).is_ok_and(|url| crate::is_hub_page(&url, port))
 }
 
 #[cfg(test)]
@@ -216,13 +260,109 @@ mod tests {
 
     const CLICK: &str = "var click = (href, name) => { const a = document.createElement('a'); a.href = href; if (name !== null) a.download = name; document.body.append(a); a.click(); a.remove(); };";
 
-    /// The real WebKitGTK. Needs a display (`xvfb-run`): with none there is nothing to test and it says so.
+    /// The real WebKitGTK. Needs a display (`xvfb-run`): with none there is nothing to test and it says so. One test:
+    /// GTK is one thread's alone.
     #[test]
-    fn a_blob_is_saved_and_never_a_page_and_nothing_else_is_saved() {
+    fn the_real_web_view_is_held() {
         if gtk::init().is_err() {
             eprintln!("skipped: no display");
             return;
         }
+        a_blob_is_saved_and_never_a_page_and_nothing_else_is_saved();
+        a_frame_loads_in_place_and_a_link_opens_outside_once();
+    }
+
+    thread_local! {
+        /// What went outside.
+        static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A site answering every address with `body`, and the addresses it was asked for.
+    fn site(headers: String, body: String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let hits = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (headers, body, hits) = (headers.clone(), body.clone(), hits.clone());
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                        head.push(byte[0]);
+                    }
+                    hits.lock().unwrap().push(String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or("").to_owned());
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        (port, asked)
+    }
+
+    fn a_frame_loads_in_place_and_a_link_opens_outside_once() {
+        let framed = "<iframe id=a src='about:blank'></iframe><iframe id=b srcdoc='<p>made</p>'></iframe><script>onload = () => parent.postMessage(location.pathname + ' ' + b.contentDocument.body.textContent, '*'); onmessage = () => { location.href = '/next'; };</script>";
+        let (other, other_asked) = site(String::new(), framed.to_owned());
+        let (kept_out, kept_out_asked) = site(String::new(), String::new());
+        let policy = format!("Content-Security-Policy: frame-src http://127.0.0.1:{other}\r\n");
+        let (port, _) = site(policy, "<!doctype html><title>app</title><body><script>onmessage = (e) => { document.title = e.data; };</script>".to_owned());
+
+        let context = WebContext::new_ephemeral();
+        let (shown, view, asked) = window(&context);
+        // wry's answer to an ask for a window.
+        let record = |url: &str| OPENED.with_borrow_mut(|opened| opened.push(url.to_owned()));
+        view.connect_create(move |_, action| {
+            let url = Url::parse(&action.request()?.uri()?).ok()?;
+            let _: tauri::webview::NewWindowResponse<tauri::Wry> = crate::answer_new_window(&url, port, record);
+            None
+        });
+        hold_opening(&view, "webkit-frames", Some((port, std::env::temp_dir())), record);
+        load(&view, port);
+        let page = view.uri();
+        let title = |want: &str| until(|| view.title().is_some_and(|t| t == want));
+        let opened = || OPENED.with_borrow_mut(std::mem::take);
+
+        // A frame, the ones in it, and where it goes next: all in place.
+        run(&view, &format!("var f = document.createElement('iframe'); f.src = 'http://127.0.0.1:{other}/live'; document.body.append(f)"));
+        assert!(title("/live made"), "{:?}", view.title());
+        run(&view, "f.contentWindow.postMessage('', '*')");
+        assert!(title("/next made"), "{:?}", view.title());
+        // A site the page's policy does not name is never asked for.
+        run(&view, &format!("var g = document.createElement('iframe'); g.src = 'http://127.0.0.1:{kept_out}/'; document.body.append(g)"));
+        settle();
+        assert!(kept_out_asked.lock().unwrap().is_empty());
+        assert_eq!((opened(), view.uri()), (vec![], page.clone()));
+
+        // The window itself goes nowhere: what a script sends it to, or a click, opens outside, once.
+        run(&view, "document.title = 'app'");
+        assert!(title("app"));
+        for (js, to) in [
+            (format!("location.href = 'http://127.0.0.1:{other}/scripted'"), format!("http://127.0.0.1:{other}/scripted")),
+            ("location.href = 'http://unreachable.invalid/'".to_owned(), "http://unreachable.invalid/".to_owned()),
+            (format!("{CLICK} click('http://127.0.0.1:{other}/clicked', null)"), format!("http://127.0.0.1:{other}/clicked")),
+            (format!("var a = document.createElement('a'); a.href = 'http://127.0.0.1:{other}/blank'; a.target = '_blank'; a.rel = 'noopener noreferrer'; document.body.append(a); a.click()"), format!("http://127.0.0.1:{other}/blank")),
+            (format!("window.open('http://127.0.0.1:{other}/opened', '_blank', 'noopener,noreferrer')"), format!("http://127.0.0.1:{other}/opened")),
+            // Long after any press, as a sign-in's page once the hub has answered.
+            (format!("setTimeout(() => window.open('http://127.0.0.1:{other}/late', '_blank', 'noopener,noreferrer'), 2500)"), format!("http://127.0.0.1:{other}/late")),
+        ] {
+            run(&view, &js);
+            assert!(until(|| OPENED.with_borrow(|opened| !opened.is_empty())), "{js}");
+            settle();
+            assert_eq!(opened(), [to], "{js}");
+            assert_eq!((view.uri(), view.title().as_deref()), (page.clone(), Some("app")), "{js}");
+        }
+        let hits = other_asked.lock().unwrap().clone();
+        eprintln!("asked of the other site: {hits:?}");
+        assert!(!hits.iter().any(|path| matches!(path.as_str(), "/clicked" | "/blank" | "/opened" | "/late")), "{hits:?}");
+        run(&view, "location.href = 'ssh://example.com/'");
+        settle();
+        assert_eq!((opened(), view.uri(), view.title().as_deref()), (vec![], page, Some("app")), "and the rest nowhere");
+        assert_eq!(asked.get(), 0, "the handler before is not asked");
+        // SAFETY: a window of this test's, on its thread, used no more.
+        unsafe { shown.destroy() };
+    }
+
+    fn a_blob_is_saved_and_never_a_page_and_nothing_else_is_saved() {
         let dir = std::env::temp_dir().join(format!("pill-downloads-webkit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
