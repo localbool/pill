@@ -1787,6 +1787,10 @@ fn without_part_kind(schema: &mut Value, kind: pill_proto::ask::PartKind) {
     }
 }
 
+/// What `secret_card_fill` adds of a card saved on file wherever it names the
+/// `spend` that lets it fill.
+const CARD_SAVE_FILLS_SAID: &str = " or `card_save`";
+
 /// Takes these `mode`s out of `secret_intake_link`'s shown input, and the
 /// field with its last one. Display only: what is read is unchanged.
 fn without_intake_modes(input: &mut Value, tool: &str, modes: &[&str]) {
@@ -7241,12 +7245,19 @@ impl Catalog {
 
     /// The tools as a hub that does not offer a card saved on file
     /// ([`pill_proto::vault::VAULT_CARD_SAVE_FEATURE`]) lists them:
-    /// `ask_raise`'s `card_save` part said nothing of. What a call's
-    /// arguments are read against is as it was, so one naming it is told why
-    /// it is refused (`WayIn::check_spend_cards`).
+    /// neither `ask_raise`'s `card_save` part nor the fill it lets
+    /// `secret_card_fill` make is said. What a call's arguments are read
+    /// against is as it was, so one naming it is told why it is refused
+    /// (`WayIn::check_spend_cards`).
     pub fn without_vault_card_save(mut self) -> Catalog {
         for tool in &mut self.list {
             without_part_kind(&mut tool.input, pill_proto::ask::PartKind::CardSave);
+            if tool.name == "secret_card_fill" {
+                tool.description = tool.description.replace(CARD_SAVE_FILLS_SAID, "");
+                if let Some(Value::String(said)) = tool.input.pointer_mut("/properties/ask/description") {
+                    *said = said.replace(CARD_SAVE_FILLS_SAID, "");
+                }
+            }
         }
         self.digest = digest_of(&self.list);
         self
@@ -10105,8 +10116,9 @@ pub(crate) mod tests {
     }
 
     /// A hub that saves no card on file lists its tools without a word of it;
-    /// one that does, `ask_raise`'s part alone. What a call is read against
-    /// never differs, and the two parts of the Vault go one without the other.
+    /// one that does, `ask_raise`'s part and the fill it lets
+    /// `secret_card_fill` make. What a call is read against never differs, and
+    /// the two parts of the Vault go one without the other.
     #[test]
     fn a_card_saved_on_file_is_in_no_tool_until_it_is_offered() {
         let (on, off) = (Catalog::build(None), Catalog::build(None).without_vault_card_save());
@@ -10114,7 +10126,15 @@ pub(crate) mod tests {
         assert_ne!(on.digest, off.digest);
         assert!(!serde_json::to_string(&off.list).unwrap().contains("card_save"));
         let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| (&with.input, &with.description) != (&without.input, &without.description)).map(|(with, _)| with.name.as_str()).collect();
-        assert_eq!(differ, ["ask_raise"]);
+        assert_eq!(differ, ["ask_raise", "secret_card_fill"]);
+        // What is left of the fill's words reads as it did with a spend alone.
+        let fill = |catalog: &Catalog| {
+            let tool = catalog.list.iter().find(|tool| tool.name == "secret_card_fill").unwrap();
+            (tool.description.clone(), tool.input["properties"]["ask"]["description"].as_str().unwrap().to_owned())
+        };
+        let ((says, asks), (says_off, asks_off)) = (fill(&on), fill(&off));
+        assert!(says.contains("an approved `spend` or `card_save` naming the card") && asks.contains("An approved `spend` or `card_save` ask"), "{says} {asks}");
+        assert!(says_off.contains("an approved `spend` naming the card") && asks_off.contains("An approved `spend` ask"), "{says_off} {asks_off}");
         let kinds = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "ask_raise").unwrap().input["properties"]["parts"]["items"]["properties"]["kind"]["enum"].as_array().unwrap().iter().map(|kind| kind.as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let has = |catalog: &Catalog| ["spend", "vault_unlock", "card_save"].map(|kind| kinds(catalog).iter().any(|said| said == kind));
         assert_eq!(has(&on), [true, true, true]);

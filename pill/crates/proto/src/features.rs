@@ -379,8 +379,8 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // the line on `auto`.
     hidden("low_bandwidth_mode", "Low-bandwidth mode: its choice in Connections, its word beside Health, and pictures held until asked for"),
     // The hub and its agents' tools wait for it too (`WayIn::offers_feature`):
-    // one that does not say it leaves the kind out of `ask_raise`, and raises
-    // none (`vault::VAULT_CARD_SAVE_FEATURE`).
+    // one that does not say it names the kind in no tool, and raises none
+    // (`vault::VAULT_CARD_SAVE_FEATURE`).
     redpill("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
 ];
 
