@@ -1946,18 +1946,14 @@ fn hash_bytes(bytes: &[u8]) -> String {
 }
 
 fn same_file_revision(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
-    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        before.dev() == after.dev() && before.ino() == after.ino()
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return false;
+        }
     }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    before.len() == after.len() && before.modified().ok() == after.modified().ok()
 }
 
 fn encode_write_text(request: &WriteWorkspaceFileRequest) -> Result<Vec<u8>, WorkspaceFilesError> {
@@ -2248,6 +2244,8 @@ fn sync_parent_directory(parent: &Path) {
     if let Ok(directory) = std::fs::File::open(parent) {
         let _ = directory.sync_all();
     }
+    #[cfg(not(unix))]
+    let _ = parent;
 }
 
 fn checked_directory(

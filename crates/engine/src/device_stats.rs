@@ -388,7 +388,7 @@ fn gpus(cpu_model: Option<&str>) -> Option<Vec<GpuStats>> {
 }
 
 /// `Model:` of each `/proc/driver/nvidia/gpus/<bus>/information`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn nvidia_gpus(root: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -447,7 +447,7 @@ fn battery() -> Option<BatteryStats> {
 }
 
 /// The first `type = Battery` supply under `/sys/class/power_supply`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn linux_battery(root: &Path) -> Option<BatteryStats> {
     let read = |dir: &Path, name: &str| {
         std::fs::read_to_string(dir.join(name))
