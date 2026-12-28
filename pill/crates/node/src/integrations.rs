@@ -3816,11 +3816,14 @@ impl Runner {
     }
 
     /// [`Self::step`], its output's pairing links left in: only for the
-    /// step that makes one, whose output is never said.
-    async fn step_reading_link(&self, pair: &ExtensionPairSpec, args: &[String]) -> Result<Ended, String> {
+    /// step that makes one. The pattern they were left in for comes back
+    /// too: nothing it printed is said before that is scrubbed
+    /// ([`no_link_reason`]).
+    async fn step_reading_link(&self, pair: &ExtensionPairSpec, args: &[String]) -> Result<(Ended, Option<regex::Regex>), String> {
         let mut prepared = self.prepare_async(&pair.run, args, true, false).await?;
-        prepared.link = None;
-        bounded(&prepared, Duration::from_millis(PAIR_STEP_MS), PAIR_OUTPUT_MOST, true).await
+        let left_in = prepared.link.take();
+        let ended = bounded(&prepared, Duration::from_millis(PAIR_STEP_MS), PAIR_OUTPUT_MOST, true).await?;
+        Ok((ended, left_in))
     }
 
     async fn pair_start(&self, pair: &ExtensionPairSpec, replace: Option<&str>) -> IntegrationResult {
@@ -3862,17 +3865,17 @@ impl Runner {
         {
             return refused(&why);
         }
-        let ended = match self.step_reading_link(pair, &pair_args).await {
-            Ok(ended) => ended,
+        let (ended, left_in) = match self.step_reading_link(pair, &pair_args).await {
+            Ok(ran) => ran,
             Err(why) => return refused(&why),
         };
         if ended.timed_out {
             return refused("the helper did not make a pairing link in time");
         }
-        // The link is read from what it printed and goes back alone: what it
-        // printed is never said, so no reason carries the link.
+        // The link is read from what it printed and goes back alone. With
+        // none found, why is said from its standard error, links scrubbed.
         let Some(link) = find_link(&pattern, &ended.stdout).or_else(|| find_link(&pattern, &ended.stderr)) else {
-            return refused(if ended.exit_code != Some(0) { "the helper could not make a pairing link" } else { "the helper printed no pairing link" });
+            return refused(&no_link_reason(&ended, &pattern, left_in.as_ref()));
         };
         let expires_at = now_ms().saturating_add(pair.ttl_secs().saturating_mul(1_000));
         // Ruling 44: on this machine's own clipboard; the link travels only
@@ -6436,6 +6439,32 @@ fn find_link(pattern: &regex::Regex, text: &str) -> Option<String> {
     let found = pattern.captures(text)?;
     let link = found.get(1).or_else(|| found.get(0))?.as_str().trim();
     (!link.is_empty()).then(|| link.to_owned())
+}
+
+/// Why a pairing step that printed no link made none. One that failed says
+/// so in its standard error's own words; its standard output, where a link
+/// goes, is never said. The run's secrets were scrubbed as it was read
+/// ([`finished`]), its links were not (`left_in`, the run's own pattern,
+/// beside the pairing's `pattern`): they are scrubbed here once terminal
+/// escapes are out, which could split a link the pattern then misses. Where
+/// the output was cut, its last line goes: it may end in part of a link.
+fn no_link_reason(ended: &Ended, pattern: &regex::Regex, left_in: Option<&regex::Regex>) -> String {
+    if ended.exit_code == Some(0) {
+        return "the helper printed no pairing link".into();
+    }
+    // A bare `\r` ends a line here, so what it parts is never joined.
+    let shown = pill_proto::integrations_exec::strip_ansi(&ended.stderr.replace('\r', "\n"));
+    let whole = if ended.truncated { shown.rfind('\n').map_or("", |end| &shown[..end]) } else { &shown };
+    let said = scrub_links(&scrub_links(whole, Some(pattern)), left_in);
+    // `bsk` on Windows, started inside a Job Object its service cannot leave.
+    let lower = said.to_lowercase();
+    if lower.contains("job object") && lower.contains("breakaway") {
+        return "Pill was started in a way that stops the browser helper from starting (Windows job object forbids breakaway); start Pill normally and try again".into();
+    }
+    match crate::connections::clean(&crate::connections::said_first(&said, "")) {
+        line if line.is_empty() => "the helper could not make a pairing link".into(),
+        line => format!("the helper could not make a pairing link: {line}"),
+    }
 }
 
 /// What a pipe's reader has kept so far, how much it read in all, and
@@ -10834,6 +10863,58 @@ esac
         let pair = setup_spec();
         assert!(!format!("{:?}", runner.answer(IntegrationOp::ExtensionPairPoll { pair }).await).contains("bsk-local"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a pairing whose helper is `script` is refused with.
+    async fn pair_refusal(dir: &Path, script: &str, pair: ExtensionPairSpec) -> String {
+        let runner = runner(dir, "bsk", &format!("#!/bin/sh\n{script}\n"));
+        match runner.answer(start_op(&runner, pair)).await {
+            IntegrationResult::Refused { reason } => reason,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pairing_that_fails_says_why_from_its_standard_error_alone() {
+        let dir = scratch("pair-why");
+        let job = "echo 'cannot start an independent Windows daemon; the Job Object of this process does not allow breakaway' >&2; exit 2";
+        assert_eq!(
+            pair_refusal(&dir, job, pair_spec()).await,
+            "Pill was started in a way that stops the browser helper from starting (Windows job object forbids breakaway); start Pill normally and try again"
+        );
+        let generic = "echo 'making a link'; printf '\\033[31merror:\\033[0m port 52800\\n  is in use\\n' >&2; exit 1";
+        assert_eq!(pair_refusal(&dir, generic, pair_spec()).await, "the helper could not make a pairing link: error: port 52800 is in use");
+        // Nothing on its standard error: its standard output is not said.
+        assert_eq!(pair_refusal(&dir, "echo 'half a link: bsk-local'; exit 1", pair_spec()).await, "the helper could not make a pairing link");
+        assert_eq!(pair_refusal(&dir, "echo 'nothing to pair' >&2", pair_spec()).await, "the helper printed no pairing link");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_pairing_that_fails_never_says_a_link_or_a_secret() {
+        let dir = scratch("pair-why-scrubbed");
+        // The pairing looks for one link; the run's own pattern knows
+        // another, left in for this step and scrubbed before it is said.
+        let mut pair = setup_spec();
+        pair.pair_link_regex = Some("https://pair\\.example/p/[a-z]+".into());
+        keep(&runner(&dir, "bsk", "#!/bin/sh\n"), "your-browser", "studio", r#"{"EX_TOKEN":"kept-value-one"}"#);
+        let script = "echo 'refused ws://127.0.0.1:52800/#bsk-local.v1.SECRETLINK for kept-value-one' >&2; exit 1";
+        let said = pair_refusal(&dir, script, pair).await;
+        assert_eq!(said, format!("the helper could not make a pairing link: refused {REDACTED} for {REDACTED}"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_split_by_escapes_or_cut_short_is_never_said() {
+        let link = link_pattern(Some(LINK)).unwrap();
+        let other = link_pattern(Some(r"https://pair\.example/p/[a-z]{8}")).unwrap();
+        let ended = |stderr: &str, truncated: bool| Ended { exit_code: Some(1), stdout: "said on stdout".into(), stdout_raw: None, stderr: stderr.into(), truncated, duration_ms: 1, timed_out: false };
+        let said = |stderr: &str, truncated: bool| no_link_reason(&ended(stderr, truncated), &link, Some(&other));
+        assert_eq!(said("bad ws://127.0.0.1:\u{1b}[1m52800\u{1b}[0m/#bsk-local.v1.SECRET end", false), format!("the helper could not make a pairing link: bad {REDACTED} end"));
+        assert_eq!(said("bad https://pair.example/p/abcdefgh end", false), format!("the helper could not make a pairing link: bad {REDACTED} end"));
+        // Cut mid-link, so neither pattern matches what is left of it.
+        assert_eq!(said("it failed\nhttps://pair.example/p/abcd", true), "the helper could not make a pairing link: it failed");
+        assert_eq!(said("https://pair.example/p/abcd", true), "the helper could not make a pairing link");
     }
 
     #[tokio::test]
