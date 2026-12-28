@@ -27,10 +27,11 @@
 //! - **Claude Code** (only ever the unmodified CLI, only on the user's own
 //!   Cloud device): (1) a `claude` vault grant (the user's subscription
 //!   sign-in) is written as `claudeAiOauth` into the CLI's own
-//!   `.credentials.json` (`$CLAUDE_CONFIG_DIR` or `~/.claude`; 0600, atomic,
-//!   sibling keys such as `mcpOAuth` preserved) with an EMPTY refresh token —
-//!   the vault owns the refresh token and this engine never sees one — and
-//!   rewritten by the background refresher ~10 min before `expiresAt`;
+//!   `.credentials.json` (in `~/.claude`, or where its settings or the
+//!   environment keep its sign-in; 0600, atomic, sibling keys such as
+//!   `mcpOAuth` preserved) with an EMPTY refresh token — the vault owns the
+//!   refresh token and this engine never sees one — and rewritten by the
+//!   background refresher ~10 min before `expiresAt`;
 //!   (2) else a native sandbox login (`claude auth login` wrote a real refresh
 //!   token) is left alone; (3) else an `anthropic-key` grant (the user's own
 //!   API key) becomes `ANTHROPIC_API_KEY`; else the run fails with Claude's
@@ -65,6 +66,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use zeron_harness::claude::refresh_lock::LoginStore;
 use zeron_proto::{GithubRepo, HarnessId, RunRequest, VaultProvider};
 
 use crate::http_error::describe_http_error;
@@ -196,11 +198,12 @@ pub struct BrokerConfig {
     pub home: PathBuf,
     /// GitHub REST base (`https://api.github.com`).
     pub github_api: String,
-    /// Claude Code's config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`) —
-    /// holds `.credentials.json`.
+    /// The dir Claude Code keeps its sign-in in — holds `.credentials.json`:
+    /// `~/.claude`, or the one an administrator's settings, the home's or the
+    /// environment name.
     pub claude_config_dir: PathBuf,
     /// Claude Code's state file (`~/.claude.json`, or
-    /// `$CLAUDE_CONFIG_DIR/.claude.json`).
+    /// `$CLAUDE_CONFIG_DIR/.claude.json`, whatever dir its settings name).
     pub claude_config_file: PathBuf,
     /// Whether the engine's own environment already carries a Claude login
     /// the CLI inherits (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, …).
@@ -214,17 +217,19 @@ pub struct BrokerConfig {
 }
 
 impl BrokerConfig {
+    /// Where Claude Code keeps its login is looked up here, once: a grant is
+    /// taken away from where it was written.
     pub fn detect(data_dir: &Path) -> Self {
+        Self::detect_with(data_dir, zeron_harness::claude::refresh_lock::login_store())
+    }
+
+    fn detect_with(data_dir: &Path, claude: LoginStore) -> Self {
         let home = crate::repos::home_dir();
         let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        let claude_dir = env("CLAUDE_CONFIG_DIR").map(PathBuf::from);
         Self {
             data_dir: data_dir.to_path_buf(),
-            claude_config_file: claude_dir
-                .as_ref()
-                .map(|dir| dir.join(".claude.json"))
-                .unwrap_or_else(|| home.join(".claude.json")),
-            claude_config_dir: claude_dir.unwrap_or_else(|| home.join(".claude")),
+            claude_config_file: claude.state_file,
+            claude_config_dir: claude.dir,
             claude_env_login: [
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_AUTH_TOKEN",
@@ -1674,6 +1679,34 @@ pub fn filter_and_sort_repos(repos: Vec<GithubRepo>, query: Option<&str>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::{GitIdentity, configure_git_identity};
+
+    /// A vault login is taken away from where Claude Code keeps its sign-in,
+    /// and nothing in another config dir is touched.
+    #[test]
+    fn a_vault_login_is_cleared_where_claude_code_keeps_its_sign_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |dir: &str| tmp.path().join(dir).join(".credentials.json");
+        let vaults = r#"{"claudeAiOauth":{"accessToken":"t","refreshToken":""},"mcpOAuth":{}}"#;
+        for dir in ["sign-in", "config"] {
+            std::fs::create_dir(tmp.path().join(dir)).unwrap();
+            std::fs::write(at(dir), vaults).unwrap();
+        }
+        let state_file = tmp.path().join("config").join(".claude.json");
+        let config = super::BrokerConfig::detect_with(
+            &tmp.path().join("data"),
+            super::LoginStore {
+                dir: tmp.path().join("sign-in"),
+                named: None,
+                state_file: state_file.clone(),
+            },
+        );
+        assert_eq!(super::claude_credentials_file(&config), at("sign-in"));
+        assert_eq!(config.claude_config_file, state_file);
+        super::clear_managed_claude(&config);
+        let left = super::read_json(&at("sign-in")).unwrap();
+        assert_eq!(left, serde_json::json!({ "mcpOAuth": {} }));
+        assert_eq!(std::fs::read_to_string(at("config")).unwrap(), vaults);
+    }
 
     #[tokio::test]
     async fn the_machine_identity_never_overrides_the_users_own() {
