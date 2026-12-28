@@ -1,9 +1,10 @@
 # pill/tear-hosts
 
-[anomalyco/tear](https://github.com/anomalyco/tear) `v0.4.0` model tests for the hub's
+[anomalyco/tear](https://github.com/anomalyco/tear) model tests for the hub's
 protocol and orchestration, written as a Rust `tear-host` (wiki `engineering/tear-testing`,
 TEAR-W4, TEAR-W4b, TEAR-W6). One binary, `pill-tear-hosts`, serves every test; `tear test` builds and
-drives it.
+drives it. `tear-host` and `tear-pbt` are pinned in `Cargo.toml` to a commit past `v0.4.0`; the `tear` CLI
+is still `0.4.0`, so a bump of either runs `campaign.sh receipts` to show the two still agree.
 
 It is a Cargo workspace of its own with its own `Cargo.lock`: never a member of
 `pill/Cargo.toml`, so `tear-host` never enters the lock, the builds or the binaries of
