@@ -4,7 +4,7 @@
 //   - Live view: the document itself, framed from `docs.google.com` in the person's own Google session, sandboxed,
 //     sending no referrer, at an address rebuilt here from its id (`providerUrl.ts`), never a stored link. A frame
 //     still loading stays; past a few seconds a way out is offered beside it. A frame this page's policy refuses (the
-//     static host and the desktop app frame no Google page) or a provider that is never framed (Notion, Figma) draws
+//     static host frames no Google page) or a provider that is never framed (Notion, Figma) draws
 //     an honest panel instead: Open in Google Docs, and Pull a copy into Pill. A thread's or a notice's card frames
 //     nothing and draws no button in its inert crop (its head carries Open): two short labels, the product and
 //     Synced copy not pulled (External link for a provider that never syncs), whatever its link.
@@ -96,7 +96,7 @@ export function ProviderLiveView(props: DeliverableAdapterProps) {
   };
   const [loaded, setLoaded] = createSignal(false, { ownedWrite: true });
   const [late, setLate] = createSignal(false, { ownedWrite: true });
-  // This page's own policy keeping Google's frame out (the static host, the desktop app): it never loads here.
+  // This page's own policy keeping Google's frame out (the static host): it never loads here.
   const [refused, setRefused] = createSignal(false, { ownedWrite: true });
   const timer = setTimeout(() => setLate(true), FRAME_WAIT_MS);
   const onViolation = (e: Event) => {

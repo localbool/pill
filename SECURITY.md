@@ -355,6 +355,15 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   the account's running browsers. It finds the thread's own by comparing the debugging address
   Agent Browser gives for it, on that node, with those in the list. The key goes to that address
   alone, and neither it nor any debugging address is logged, kept or sent to the hub.
+- **Live simulator previews (`*.run.cloud`).** Only while a thread runs a Run Cloud simulator or
+  emulator. The app frames its live view from that viewer's own host, one name deep under `run.cloud`
+  (`ios-prod-20.run.cloud`), at a signed address, and never `run.cloud` itself. It is watch-only until
+  you press **Take over**, as a cloud browser's is. Your screen loads the viewer itself.
+- **Live Google documents (`docs.google.com`).** Only while you look at the live view of a Google Doc,
+  Sheet or Slides deck linked as a deliverable. The app frames the document from
+  `https://docs.google.com` (`/document/`, `/spreadsheets/` and `/presentation/` alone) in your own
+  Google session, at an address it builds from the document's id, and sends no referrer. The app at
+  `app.pill.link` frames none.
 - **Model catalog.** To list an OpenCode account's models, the hub reads the public catalog at
   `models.dev` (`https://models.dev/api.json`) at most every 15 minutes, with no token, no org and
   nothing of the account, only OpenCode's user agent. `PILL_MODELS_DEV_URL` points it at another
@@ -678,6 +687,27 @@ any other machine is asked.
 What this does not do: a thread on your machine itself runs as your user, so these checks hold what
 Pill's tools do, not what a shell there can. Use an Isolated VM or a cloud sandbox for work you
 don't trust with your machines.
+
+## Other sites inside the desktop app
+
+The desktop app shows the hub's page in the system's own web view. A few sites are framed inside that
+page (a cloud browser's or a simulator's live view, a Google document: see above), and what they run
+there is not Pill's. What holds them:
+
+- **Which sites.** The hub's content policy (`frame-src`) names them, and no other is loaded. Each frame
+  is sandboxed and cannot move Pill's own window. On macOS and Linux the app also refuses a frame any
+  plain `http` address but the hub's own, so a framed site cannot use its frame to reach what else
+  listens on your computer or your network.
+- **Your browser and mail.** On macOS and Linux a framed site opens a link outside Pill only as you press
+  something, and three at once at most, then one a second. Windows does not tell Pill whether you
+  pressed, so there that limit alone holds a frame allowed to open windows (one you took over, or a
+  Google document). Pill's own links are counted apart, so a framed site cannot use them up. On Linux a
+  link you press in a frame opens in your browser; on macOS it opens in the frame.
+- **Pill's own commands.** The app's page may ask the desktop app for a few things (a notification, a
+  file shown in its folder, a link opened). Each takes a key made anew each time Pill starts, which the
+  web view hands to the page itself and never to a frame. On macOS and Windows the asking frame's own
+  address is checked besides. On Linux WebKitGTK does not say which frame asked, so there the key alone
+  keeps a framed site out.
 
 ## Folder access
 
