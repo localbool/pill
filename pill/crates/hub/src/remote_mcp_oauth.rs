@@ -1722,11 +1722,19 @@ async fn finish_within(way: &WayIn, id: &str, flow: &Flow, returned: &str) -> Ou
 /// whether revoking the one before could end it
 /// ([`crate::integrations::oauth_broker::kept_to`]). While another sign-in of
 /// that profile is still being finished, it is left to that one.
+///
+/// In a turn of the profile's level, so what is kept is never read between a
+/// refused lowering's letting it go and keeping it again, and a lowering under
+/// way has left what it let go.
 async fn seen_through<T>(way: &WayIn, id: &str, flow: &Flow, finish: impl std::future::Future<Output = T>) -> T {
     let Some(profile) = flow.profile_id.as_deref() else { return finish.await };
     let flows = &way.remote_mcp_oauth.cli;
     let finishing = flows.finishing(id, profile);
     let ended = finish.await;
+    // The turn is over before any server is asked: what else is kept is read
+    // in it, and the revoking is a task of its own.
+    let level_turn = way.remote_mcp_oauth.level_turn(&crate::remote_mcp::token_key(&flow.integration_id, Some(profile)));
+    let _level = level_turn.lock().await;
     let gone = flows.leave_to_finish(profile, finishing.end());
     crate::integrations::oauth_broker::spawn_revokes(way, gone);
     ended
@@ -4164,6 +4172,9 @@ pub(crate) mod tests {
         Lowered,
         /// Between a program's renewed sign-in kept and its profile marked.
         Renewed,
+        /// Between a program's sign-in found out for a moment and it read
+        /// again.
+        Again,
     }
 
     /// What happens there, past every lock: straight to the record or the
@@ -5045,6 +5056,39 @@ pub(crate) mod tests {
             assert_eq!(keeping.access().as_deref(), (!stopped).then_some("at-new"), "{name}");
             let expected = if sent { both("old") } else { vec![] };
             assert_eq!(vendor.sent(expected.len()).await, expected, "{name}");
+        }
+    }
+
+    /// What was left to a finish is told apart from what is kept in a turn of
+    /// the profile's level: never while a lowering has the sign-in out, which
+    /// it may keep again, by the very client that would end it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_finish_never_takes_a_hosted_sign_in_out_for_a_moment_as_none_kept() {
+        for put_back in [true, false] {
+            let keeping = Keeping::new(&format!("shared-{put_back}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let way = keeping.hub.way.clone();
+            let vendor = Arc::new(Revokes::default());
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            // A lowering has its turn, and the sign-in kept is out.
+            let level_turn = way.remote_mcp_oauth.level_turn(&keeping.key);
+            let lowering = level_turn.lock().await;
+            let ending = tokio::spawn({
+                let (way, flow) = (way.clone(), keeping.flow.clone());
+                async move {
+                    let left = async { way.remote_mcp_oauth.cli.leave_to_finish(flow.profile_id.as_deref().unwrap(), vec![revocable("old", AS_KEPT)]) };
+                    assert!(seen_through(&way, "rmo_keep", &flow, left).await.is_empty(), "left to it");
+                }
+            });
+            assert!(vendor.sent(0).await.is_empty(), "nothing told yet");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!ending.is_finished(), "its turn has not come");
+            if put_back {
+                keeping.save(&revocable("kept", AS_KEPT));
+            }
+            drop(lowering);
+            ending.await.unwrap();
+            let expected = if put_back { vec![] } else { both("old") };
+            assert_eq!(vendor.sent(expected.len()).await, expected, "kept again: {put_back}");
         }
     }
 
