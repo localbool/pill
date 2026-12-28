@@ -26,7 +26,18 @@ pub enum HoldFor {
     /// Its API provider to answer whether it is a pill-router, asked before
     /// a turn of Codex Security starts there.
     ProviderAnswer,
+    /// What its node said it wrote and the hub does not hold yet, which may
+    /// say its last handoff got somewhere ([`Runner::hold_for_pieces`]).
+    Pieces,
 }
+
+/// How many times a turn waits for what its node has still to send
+/// ([`Runner::hold_for_pieces`]), each wait twice the one before from
+/// [`PIECES_WAIT_LEAST`]: about 3 s in all. A piece that never comes holds
+/// its turn no longer.
+pub(super) const PIECES_WAITS_MOST: u32 = 5;
+const PIECES_WAIT_LEAST: Duration = Duration::from_millis(100);
+const PIECES_WAIT_MOST: Duration = Duration::from_secs(2);
 
 /// How long a turn held for a record that did not answer waits before its
 /// `attempt`th read again: the least, doubled each try, never past the most.
@@ -39,8 +50,8 @@ pub(super) fn signin_wait(attempt: u32, least: Duration, most: Duration) -> Dura
 /// whether it is a pill-router: no try of its own, so what was held of it
 /// `before` (its tries, since when, whether its wait was told of) goes on.
 pub(super) fn held_while_asked(before: Option<LeaseHold>, message: &str, now: Millis, until: Millis) -> LeaseHold {
-    let (attempts, since, noticed) = before.map_or((0, now, false), |held| (held.attempts, held.since, held.noticed));
-    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed }
+    let (attempts, since, noticed, behind) = before.map_or((0, now, false, 0), |held| (held.attempts, held.since, held.noticed, held.behind));
+    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed, behind }
 }
 
 /// Whether the hub's one notice of a held turn's wait is due: it waits for
@@ -3927,6 +3938,28 @@ impl Runner {
         self.hold_start(thread, message, why, HoldFor::ProviderAnswer).await;
     }
 
+    /// A turn whose thread would be taken to have got nowhere in its new
+    /// harness by what the hub holds, its node having said it wrote more
+    /// ([`Runner::put_back_before_dispatch`]), waits a moment for the rest,
+    /// its message where it waits, and is dispatched again
+    /// ([`Msg::SigninRetry`]). `false`, and nothing held, once `message` has
+    /// waited [`PIECES_WAITS_MOST`] times. These waits are counted on their
+    /// own: none is a try of what else a turn is held for.
+    pub(super) fn hold_for_pieces(&mut self, thread: &ThreadId, message: &str) -> bool {
+        let now = self.clock.now();
+        let before = self.signin_held.get(thread).filter(|held| held.message == message).cloned();
+        let behind = before.as_ref().map_or(0, |held| held.behind) + 1;
+        if behind > PIECES_WAITS_MOST {
+            eprintln!("pill-hub: warning: thread {thread}'s node never sent all it said it wrote; its turn starts from what came");
+            return false;
+        }
+        let wait = signin_wait(behind, PIECES_WAIT_LEAST, PIECES_WAIT_MOST);
+        let held = LeaseHold { hold: HoldFor::Pieces, behind, ..held_while_asked(before, message, now, now + wait.as_millis() as Millis) };
+        self.signin_held.insert(thread.clone(), held);
+        self.later(wait, Msg::SigninRetry { thread: thread.clone(), message: message.to_owned() });
+        true
+    }
+
     /// [`Runner::hold_signin`], [`Runner::hold_gateway_link`] and
     /// [`Runner::hold_provider_answer`].
     pub(super) async fn hold_start(&mut self, thread: &ThreadId, message: &str, why: &str, kind: HoldFor) {
@@ -3947,8 +3980,10 @@ impl Runner {
             HoldFor::Record => signin_wait(attempts, least, most),
             HoldFor::GatewayLink => signin_wait(attempts, least, most.min(GATEWAY_LINK_WAIT_MOST)),
             HoldFor::ProviderAnswer => signin_wait(attempts, crate::codex_security::PROBE_UNVERIFIED_KEPT, PROVIDER_ANSWER_WAIT_MOST),
+            // Counted and held on its own ([`Runner::hold_for_pieces`]).
+            HoldFor::Pieces => signin_wait(attempts, PIECES_WAIT_LEAST, PIECES_WAIT_MOST),
         };
-        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.is_some_and(|held| held.noticed) };
+        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.as_ref().is_some_and(|held| held.noticed), behind: before.map_or(0, |held| held.behind) };
         let untold = provider_wait_untold(&held, now, self.config.provider_notice_after_ms);
         self.signin_held.insert(thread.clone(), held);
         eprintln!("pill-hub: warning: thread {thread}'s turn was not started: {why}; nothing was granted or taken back; reading again in {}ms (attempt {attempts})", wait.as_millis());

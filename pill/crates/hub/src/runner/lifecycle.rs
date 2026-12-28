@@ -637,7 +637,7 @@ pub(super) fn runs_again(ended: u64, view: &ThreadView, node_seq: u64) -> bool {
 /// Whether the piece the thread's list stops before was given up on
 /// (`Msg::Gap`): what its node gave past it is never all written, however
 /// long it is looked at. A mark the list has moved past since is no gap.
-fn stops_at_a_gap(view: &ThreadView) -> bool {
+pub(super) fn stops_at_a_gap(view: &ThreadView) -> bool {
     view.gap_at != 0 && view.gap_at == view.last_seq.saturating_add(1)
 }
 
@@ -2025,19 +2025,31 @@ impl Runner {
     /// last swept, off the loop, for a sweep of `node` on `conn`: its first
     /// read (`again` 0), or its `again`th more of those that moved while
     /// they were read, which waits a little for what they write to be kept.
+    /// One with nothing written since it was swept, whose node said it wrote
+    /// more than has come ([`Runner::holds_all`]), has nothing to read yet:
+    /// it is looked at again after, as those that moved are, since what is
+    /// on its way may be a handoff's entry.
     fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32) {
-        let mut idle: Vec<_> = held
-            .into_iter()
+        let (mut idle, mut behind) = (Vec::new(), Vec::new());
+        for (thread, view) in held {
             // Idle as the node and the transcript say too (Review 1 P2-10):
             // after a restart of the hub nothing is busy here yet, and a
             // handoff's turn still running there is never settled failed.
-            .filter(|(thread, view)| sweeps_as_idle(view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)))
+            if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
+                continue;
+            }
             // Read only where what is found could be said now.
-            .filter(|(_, view)| self.orphans_said_on(view).is_some())
-            // Nothing written since a sweep found none open: never read.
-            .filter_map(|(thread, view)| HandoffLook::of(&thread, &view).map(|look| (view.last_at, look)))
-            .collect();
-        if idle.is_empty() {
+            if self.orphans_said_on(&view).is_none() {
+                continue;
+            }
+            match HandoffLook::of(&thread, &view) {
+                Some(look) => idle.push((view.last_at, look)),
+                // Nothing written since a sweep found none open: never read.
+                None if self.holds_all(&thread, &view) => {}
+                None => behind.push(thread),
+            }
+        }
+        if idle.is_empty() && behind.is_empty() {
             return;
         }
         // What was used last is what someone is likeliest to look at.
@@ -2050,10 +2062,13 @@ impl Runner {
             if again > 0 {
                 tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
             }
-            let slices = looks.len().div_ceil(ORPHAN_SLICE);
-            for (n, slice) in looks.chunks(ORPHAN_SLICE).enumerate() {
+            // One slice at least, of none where there is nothing to read yet:
+            // its word is what has those behind looked at again.
+            let slices = looks.len().div_ceil(ORPHAN_SLICE).max(1);
+            for n in 0..slices {
                 let turn = reader.clone().lock_owned().await;
-                let (transcripts, stopped, slice) = (transcripts.clone(), stopped.clone(), slice.to_vec());
+                let slice: Vec<HandoffLook> = looks.iter().skip(n * ORPHAN_SLICE).take(ORPHAN_SLICE).cloned().collect();
+                let (transcripts, stopped) = (transcripts.clone(), stopped.clone());
                 #[cfg(test)]
                 let gated = on.clone();
                 // Its turn at reading goes with the read, not with this
@@ -2073,7 +2088,7 @@ impl Runner {
                 }
             }
         });
-        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, moved: Vec::new(), again, stop, task: task.abort_handle() });
+        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, moved: behind, again, stop, task: task.abort_handle() });
     }
 
     /// Where what a sweep finds left running in a thread is said: the
@@ -5052,8 +5067,8 @@ const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
 pub(crate) struct OrphanSweep {
     pub generation: u64,
     pub conn: u64,
-    /// The threads it read that were written to since, or are still to be:
-    /// read again after.
+    /// The threads it read that were written to since, or are still to be,
+    /// and those it had nothing of to read yet: read again after.
     pub moved: Vec<ThreadId>,
     /// How many times such threads were read again before this read.
     pub again: u32,

@@ -3804,11 +3804,19 @@ impl Orphaned {
         tokio::time::timeout(Duration::from_secs(20), swept).await.expect("the loop takes messages").expect("answered");
     }
 
-    /// A turn of `thread` is about to be handed in `harness`.
-    async fn hands(&self, thread: &ThreadId, harness: &str) {
+    /// A turn of `thread` is about to be handed in `harness`: whether it is
+    /// held for what the node has still to send.
+    async fn hands(&self, thread: &ThreadId, harness: &str) -> bool {
         let (answer, looked) = oneshot::channel();
         self.tell(Msg::PutBackBeforeDispatch { thread: thread.clone(), harness: harness.into(), answer });
-        tokio::time::timeout(Duration::from_secs(20), looked).await.expect("the loop takes messages").expect("answered");
+        tokio::time::timeout(Duration::from_secs(20), looked).await.expect("the loop takes messages").expect("answered")
+    }
+
+    /// The node says `thread` is at rest, its last piece `last_seq`.
+    async fn wrote_through(&self, thread: &ThreadId, last_seq: u64) {
+        let frame = wire::StateFrame { thread: thread.clone(), state: wire::LiveState::Warm, at: 1, last_seq, holds_work: false, holds_background: false };
+        self.tell(Msg::State { node: self.node.clone(), frame });
+        self.probe().await;
     }
 
     /// What the hub noted `thread` runs on, as a handoff to `b-harness` notes
@@ -4102,10 +4110,8 @@ async fn a_thread_with_pieces_still_to_come_from_its_node_is_not_swept() {
     let heard = rig.connects(1);
     rig.reading(&gate, 1, 1).await;
     for (thread, last_seq) in [(&wrote, 3), (&moved, 2), (&never, 2)] {
-        let frame = wire::StateFrame { thread: thread.clone(), state: wire::LiveState::Warm, at: 1, last_seq, holds_work: false, holds_background: false };
-        rig.tell(Msg::State { node: rig.node.clone(), frame });
+        rig.wrote_through(thread, last_seq).await;
     }
-    rig.probe().await;
     gate.let_one_by();
     rig.until("they are read again", |_| gate.reads() == 2).await;
     assert!(rig.probe().await.handoffs_swept.is_empty(), "nothing said of them yet");
@@ -4123,6 +4129,51 @@ async fn a_thread_with_pieces_still_to_come_from_its_node_is_not_swept() {
     assert!(probe.orphan_sweeps.is_empty(), "{probe:?}");
     assert_eq!(probe.handoffs_swept, [wrote, moved].into_iter().collect(), "left for later: {never}");
     assert_eq!(rig.view(&never).handoff_swept, 0);
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A thread swept through the last piece the hub holds, whose node said it
+/// wrote more, is looked at again as one read is, though there is nothing of
+/// it to read yet: a handoff's entry that comes late is settled by the sweep
+/// under way. One whose rest never comes is waited for only so often, as is
+/// a node with none but such threads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_swept_already_is_looked_at_again_for_what_its_node_has_still_to_send() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("swept-behind").await;
+    let (still, late, never, whole) = (rig.orphan(7).await, rig.quiet().await, rig.quiet().await, rig.quiet().await);
+    // As an earlier run left them, just before it said a handoff running.
+    for thread in [&late, &never, &whole] {
+        rig.hub.transcripts.set(thread, Meta::HandoffSwept(1));
+    }
+    for (thread, last_seq) in [(&late, 2), (&never, 2), (&whole, 1)] {
+        rig.wrote_through(thread, last_seq).await;
+    }
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    rig.leaves_running(&late, 2, 8).await;
+    gate.release();
+
+    let said = rig.settled(&heard).await;
+    let expected = [(still.clone(), vec![("handoff:7".to_owned(), Progress::Failed)]), (late.clone(), vec![("handoff:8".to_owned(), Progress::Failed)])];
+    assert_eq!(said, expected.into_iter().collect());
+    assert_eq!(gate.reads(), 1 + ORPHAN_AGAIN_MOST as usize, "it holds up the sweep only so long");
+    let probe = rig.probe().await;
+    assert!(probe.orphan_sweeps.is_empty(), "{probe:?}");
+    assert_eq!(probe.handoffs_swept, [still, late].into_iter().collect(), "left for later: {never}; nothing to look for: {whole}");
+    drop(gate);
+
+    // Nothing to read in any of its threads as it is back: what comes while
+    // that is found is settled all the same.
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(2);
+    rig.reading(&gate, 2, 1).await;
+    rig.leaves_running(&never, 2, 9).await;
+    gate.release();
+    assert_eq!(rig.settled(&heard).await, [(never, vec![("handoff:9".to_owned(), Progress::Failed)])].into_iter().collect());
+    assert_eq!(gate.reads(), 2);
     drop(gate);
     rig.stop().await;
 }
@@ -4212,7 +4263,7 @@ async fn a_handoff_an_earlier_run_left_failed_puts_back_where_its_thread_runs() 
     rig.hub.transcripts.write(&rig.node, began).await;
     rig.hub.transcripts.flush().await;
     for thread in [&next, &wrote, &open, &elsewhere] {
-        rig.hands(thread, "b-harness").await;
+        assert!(!rig.hands(thread, "b-harness").await, "nothing is on its way");
     }
     assert_eq!(rig.noted(&next), was, "its next turn is a handoff again");
     assert_eq!(rig.noted(&wrote), moved, "it got somewhere there");
@@ -4237,6 +4288,26 @@ async fn a_handoff_an_earlier_run_left_failed_puts_back_where_its_thread_runs() 
     assert_eq!(rig.noted(&ended), was);
     assert_eq!(rig.noted(&handed), moved, "what the turn being handed noted stands");
     assert_eq!(rig.noted(&chained), was, "past both");
+
+    // Its node wrote more than has come: held until that says whether it got
+    // somewhere, then left where it is. Never held once it says so already,
+    // nor for a piece given up on.
+    let (late, got_there, lost) = (rig.orphan(10).await, rig.orphan(11).await, rig.orphan(12).await);
+    rig.says(&got_there, 3).await;
+    rig.hub.transcripts.set(&lost, Meta::Gap(3));
+    for (thread, last_seq) in [(&late, 3), (&got_there, 4), (&lost, 4)] {
+        rig.noted_on_b(thread);
+        rig.wrote_through(thread, last_seq).await;
+    }
+    assert!(rig.hands(&late, "b-harness").await, "held");
+    assert_eq!(rig.noted(&late), moved, "not taken to have failed meanwhile");
+    rig.says(&late, 3).await;
+    assert!(!rig.hands(&late, "b-harness").await, "all of it is here");
+    assert_eq!(rig.noted(&late), moved, "it got somewhere there");
+    assert!(!rig.hands(&got_there, "b-harness").await);
+    assert_eq!(rig.noted(&got_there), moved);
+    assert!(!rig.hands(&lost, "b-harness").await, "it never comes");
+    assert_eq!(rig.noted(&lost), was);
 
     // Idle, as its node is back.
     let idle = rig.orphan(9).await;

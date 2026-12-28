@@ -857,6 +857,10 @@ pub struct LeaseHold {
     /// ([`Runner::tell_provider_wait`]): kept as the message is held again,
     /// so no later try posts it again. Of no meaning for a lease.
     pub noticed: bool,
+    /// How many times it waited for what its node has still to send
+    /// ([`Runner::hold_for_pieces`]): kept as the message is held again, so
+    /// it waits for that only so often. Of no meaning for a lease.
+    pub behind: u32,
 }
 
 /// A message refused for what its thread runs on
@@ -2268,7 +2272,7 @@ impl Runner {
         .min(most)
         .max(least);
         let until = now + wait.as_millis() as Millis;
-        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::Record, noticed: false });
+        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::Record, noticed: false, behind: 0 });
         eprintln!("pill-hub: thread {thread} waits for an Antigravity lease ({why}); asking again in {}s (attempt {attempts})", wait.as_secs());
         self.later(wait, Msg::LeaseRetry { thread: thread.clone(), message: message.to_owned() });
         let shown = pill_proto::LeaseWait {
@@ -3759,9 +3763,12 @@ impl Runner {
         let handoff_opening_tokens = if speaks.cross_harness { crate::handoff::opening_tokens(&serde_json::to_string(&opening).unwrap_or_default()) + HANDOFF_OPENING_MARGIN } else { 0 };
         // What a handoff an earlier run of the hub left running noted is put
         // right first: the brief, and whether this turn is a handoff at all,
-        // are read from it.
+        // are read from it. Held a moment where what its node has still to
+        // send may say otherwise.
         if let Some(harness) = runs.harness.clone().or_else(|| self.config.harness.clone()) {
-            Box::pin(self.put_back_before_dispatch(thread, &harness)).await;
+            if Box::pin(self.put_back_before_dispatch(thread, &message.id, &harness)).await {
+                return None;
+            }
         }
         if self.handoff_brief_held(thread, &row, &message, (speaks.cross_harness, in_sandbox, share == PathShare::Hub, reads_only, host_changed), &runs, workspace.as_ref(), &accounts, &models, handoff_opening_tokens).await {
             return None;
@@ -6136,30 +6143,51 @@ impl Runner {
     }
 
     /// [`Runner::put_back_orphaned`] for a turn of `thread` about to be
-    /// handed in `harness`, where no sweep has looked at the thread in this
-    /// run yet (its node was away as that turn ended, or it is handed before
-    /// its node's sweep comes to it): without it the turn would go on in the
-    /// new harness, which was given nothing of the conversation. Nothing is
-    /// said here: the sweep the turn's own dispatch makes closes the entry.
-    /// Nothing is read unless the hub's note names `harness` already, the
-    /// turn a handoff in any case where it does not.
-    pub(super) async fn put_back_before_dispatch(&mut self, thread: &ThreadId, harness: &str) {
+    /// handed `message` in `harness`, where no sweep has looked at the thread
+    /// in this run yet (its node was away as that turn ended, or it is handed
+    /// before its node's sweep comes to it): without it the turn would go on
+    /// in the new harness, which was given nothing of the conversation.
+    /// Nothing is said here: the sweep the turn's own dispatch makes closes
+    /// the entry. Nothing is read unless the hub's note names `harness`
+    /// already, the turn a handoff in any case where it does not.
+    ///
+    /// Whether the turn is held instead ([`Runner::hold_for_pieces`]): a
+    /// handoff looks to have got nowhere, and its node, still connected, said
+    /// it wrote more than has come ([`Runner::holds_all`]), as just after it
+    /// is back. The rest may say it got somewhere, and put back then, its
+    /// harness would be given the conversation it has again. Waited for only
+    /// so long: past that it is put back all the same, since a conversation
+    /// given twice is better than one its harness never had.
+    pub(super) async fn put_back_before_dispatch(&mut self, thread: &ThreadId, message: &str, harness: &str) -> bool {
         if self.handoffs_swept.contains(thread) || self.handoffs.contains_key(thread) {
-            return;
+            return false;
         }
         if !self.transcripts.runs_on_harness(thread).is_some_and(|noted| !harness_moved(Some(noted.as_str()), harness)) {
-            return;
+            return false;
         }
-        let Some(look) = self.transcripts.view(thread).filter(|view| !view.turn_open).and_then(|view| crate::transcripts::HandoffLook::of(thread, &view)) else { return };
+        let Some(look) = self.transcripts.view(thread).filter(|view| !view.turn_open).and_then(|view| crate::transcripts::HandoffLook::of(thread, &view)) else { return false };
         // Pieces taken and not written yet may say it got somewhere.
         if self.transcripts.unwritten(thread) {
             let _ = tokio::time::timeout(PULSE_FLUSH_MOST, self.transcripts.flush()).await;
         }
+        // Asked before the read: what comes during it may not be in it.
+        let behind = self.transcripts.view(thread).is_some_and(|view| self.more_to_come(thread, &view));
         let transcripts = self.transcripts.clone();
         let looked = tokio::task::spawn_blocking(move || transcripts.orphan_handoffs(&[look], || false)).await.unwrap_or_default();
-        if let Some(looked) = looked.first() {
-            self.put_back_orphaned(thread, &looked.open);
+        let Some(looked) = looked.first() else { return false };
+        let nowhere = matches!(looked.open.last(), Some((_, pill_proto::transcript::EntryBody::Handoff { state: pill_proto::transcript::Progress::Failed, .. })));
+        if nowhere && behind && self.hold_for_pieces(thread, message) {
+            return true;
         }
+        self.put_back_orphaned(thread, &looked.open);
+        false
+    }
+
+    /// Whether pieces of `thread` its node said it wrote are on their way
+    /// here: not all held ([`Runner::holds_all`]), none given up on
+    /// ([`stops_at_a_gap`]), and what holds the thread connected to send them.
+    fn more_to_come(&self, thread: &ThreadId, view: &ThreadView) -> bool {
+        !self.holds_all(thread, view) && !stops_at_a_gap(view) && [&view.node, &view.link].into_iter().flatten().any(|on| self.outbox.connected(on))
     }
 
     /// What a sweep of `thread` found still running (`open`, each settled by

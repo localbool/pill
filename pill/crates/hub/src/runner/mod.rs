@@ -491,10 +491,10 @@ pub enum Msg {
     #[doc(hidden)]
     SweepOrphans { thread: ThreadId, handing: Option<NodeId>, answer: oneshot::Sender<()> },
     /// For tests alone: a turn of `thread` is about to be handed in
-    /// `harness` ([`Runner::put_back_before_dispatch`]).
+    /// `harness` ([`Runner::put_back_before_dispatch`]): whether it is held.
     #[cfg(test)]
     #[doc(hidden)]
-    PutBackBeforeDispatch { thread: ThreadId, harness: String, answer: oneshot::Sender<()> },
+    PutBackBeforeDispatch { thread: ThreadId, harness: String, answer: oneshot::Sender<bool> },
     /// For tests alone: how many turns were prepared off the loop so far,
     /// and which are now.
     #[cfg(test)]
@@ -1278,9 +1278,11 @@ pub(crate) struct Runner {
     /// [`LeaseHold::hold`] says: the record did not answer what they start
     /// from (their sign-in, where heavy jobs run; [`Runner::hold_signin`]),
     /// Pill's gateway is not connected to the hub
-    /// ([`Runner::hold_gateway_link`]), or the API provider of a turn of
+    /// ([`Runner::hold_gateway_link`]), the API provider of a turn of
     /// Codex Security is being asked whether it is a pill-router, or did not
-    /// answer ([`Runner::hold_provider_answer`]). Each waits and is
+    /// answer ([`Runner::hold_provider_answer`]), or its node has still to
+    /// send what may say its last handoff got somewhere
+    /// ([`Runner::hold_for_pieces`]). Each waits and is
     /// dispatched again ([`Msg::SigninRetry`]), within the time any held
     /// turn is given (and, for the record, its tries). Apart from B69's
     /// `resume_after`: nothing ran, and nothing is run again.
@@ -2397,8 +2399,8 @@ impl Runner {
                 }
                 #[cfg(test)]
                 Msg::PutBackBeforeDispatch { thread, harness, answer } => {
-                    Box::pin(self.put_back_before_dispatch(&thread, &harness)).await;
-                    let _ = answer.send(());
+                    let held = Box::pin(self.put_back_before_dispatch(&thread, "m-1", &harness)).await;
+                    let _ = answer.send(held);
                 }
                 #[cfg(test)]
                 Msg::PrepProbe(answer) => {
@@ -3542,7 +3544,8 @@ impl Runner {
                     if self.signin_held.contains_key(&thread) && !self.handed.contains_key(&thread) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) =>
                 {
                     // Held until the record says how its turn starts, Pill's
-                    // gateway connects or its provider answers: nothing was
+                    // gateway connects, its provider answers or its node has
+                    // sent what it wrote: nothing was
                     // sent to its node, so the stop ends the turn here, and
                     // its message leaves the queue for good, as a stop
                     // before a turn began takes it: never run once what it
@@ -3568,6 +3571,7 @@ impl Runner {
                         HoldFor::Record => "it was stopped while it waited for the record to say how it starts",
                         HoldFor::GatewayLink => "it was stopped while it waited for Pill's gateway to connect",
                         HoldFor::ProviderAnswer => "it was stopped while it waited for its provider to answer",
+                        HoldFor::Pieces => "it was stopped while it waited for the rest of the conversation from its machine",
                     };
                     self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
                     self.end_turn(&thread, format!("turn-ended:{thread}:signin-stop:{}", event.seq), HowEnded::Interrupted, Some(why.into())).await;
