@@ -272,6 +272,16 @@ test("top bar: the page's own background is the palette's ground in both sheets,
   assert.match(app, /\nhtml\[data-mode=paper\],html\[data-mode=paper\] body\{background:var\(--u-ground,#F4F4F1\);/);
 });
 
+test("top bar: the sign-in and pairing screens follow the theme as it turns, as the bars around them do", () => {
+  const main = source("main.tsx");
+  for (const screen of ["SignIn", "Pairing"]) {
+    const at = main.indexOf(`<${screen}\n`);
+    assert.ok(at > 0, screen);
+    // Read in the draw, never the mode this page started in.
+    assert.match(main.slice(at, main.indexOf("onSignedIn", at)), /\n\s*mode=\{themeMode\(\)\}\n/, screen);
+  }
+});
+
 test("UX-10 index.html and the manifest ship Dark's ground, the mode until one is chosen", () => {
   const html = readFileSync(resolve(SRC, "../index.html"), "utf8");
   assert.match(html, /<meta name="theme-color" content="#121311" \/>/);

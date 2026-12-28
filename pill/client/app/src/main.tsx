@@ -422,7 +422,7 @@ async function main() {
               address={address()}
               fault={fault()}
               phone={phone()}
-              mode={mode}
+              mode={themeMode()}
               onSignedIn={(got) => {
                 // Not once a pairing link took over: that pairing alone signs in then.
                 if (!pairing()) signedIn(got);
@@ -436,7 +436,7 @@ async function main() {
               link={p.link}
               address={p.at}
               phone={phone()}
-              mode={mode}
+              mode={themeMode()}
               onSignedIn={(got) => {
                 // Only the pairing on screen signs in: never one cancelled, or replaced by a newer link.
                 if (pairing() === p) signedIn(got);
