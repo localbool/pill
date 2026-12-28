@@ -134,7 +134,7 @@ fn secrets_and_noise_are_never_indexed_and_dot_names_only_when_asked() {
     // Kind, root and volume filters.
     let folders = index.find(&FindFiles { id: "f".into(), query: "components".into(), kind: FindKind::Folder, ..FindFiles::default() });
     assert_eq!(named_for(&folders, "components"), vec!["components"], "{:?}", folders.hits);
-    assert_eq!(folders.hits[0].kind, HitKind::Folder);
+    assert!(folders.hits.iter().all(|h| h.kind == HitKind::Folder), "{:?}", folders.hits);
     let files_only = index.find(&FindFiles { id: "f".into(), query: "components".into(), kind: FindKind::File, ..FindFiles::default() });
     assert!(files_only.hits.iter().all(|h| h.kind == HitKind::File), "{:?}", files_only.hits);
     let rooted = index.find(&FindFiles { id: "f".into(), query: "sidebar".into(), root: Some(home.join("notes").to_string_lossy().into_owned()), include_hidden: true, ..FindFiles::default() });
@@ -415,7 +415,9 @@ fn a_root_past_its_share_is_partial_and_said_so() {
     assert_eq!((state, count, indexing), (VolumeIndexState::Partial, 20, false));
     assert_eq!(index.volume_state("vol:none").0, VolumeIndexState::Off);
     // Breadth first: the folders near the top were indexed before files deep down.
-    assert!(ask(&index, "d4").hits.iter().any(|h| h.kind == HitKind::Folder));
+    // By name too: the temporary folder's own path can spell `d4` ([`named_for`]).
+    let found = ask(&index, "d4");
+    assert!(found.hits.iter().any(|h| h.kind == HitKind::Folder && h.name == "d4"), "{:?}", found.hits);
     let _ = std::fs::remove_dir_all(&home);
 }
 
