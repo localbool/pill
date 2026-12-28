@@ -2648,7 +2648,12 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
         match node.engine.run_taken_until(&row.chat, id, within, stopped).await {
             // Cancelled or superseded after it was taken: the turn's
             // own end says the rest, as before.
-            engine::RunTaken::Taken | engine::RunTaken::Dropped(_) => {}
+            engine::RunTaken::Taken => {}
+            engine::RunTaken::Dropped(_) => {
+                if let Some(turn_id) = &message.turn_id {
+                    turn_gone(node, &row.thread, &message.id, turn_id);
+                }
+            }
             engine::RunTaken::Refused(why) => {
                 // Whatever the engine kept of the message (its transcript
                 // may show it), the hub asking for it again runs it again.
@@ -2660,10 +2665,10 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
                 // this in the line): the run must not begin after it.
                 if stopped.is_stopped() && node.engine.cancel_waiting_run(&row.chat, id, &message.id) {
                     tracing::info!(thread = %row.thread, message = %message.id, "the thread was stopped before the engine took up its run: the run is dropped");
-                    watch_run(node, row, &message.id, id);
+                    watch_run(node, row, message, id);
                     return Ok(Gave::CancelledPending);
                 }
-                watch_run(node, row, &message.id, id);
+                watch_run(node, row, message, id);
             }
         }
     }
@@ -2754,14 +2759,29 @@ fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
     store.message(thread, message).ok().flatten().and_then(|message| message.turn_id)
 }
 
+/// The record's turn `turn_id` that `message` was to begin was let go before
+/// it began, as far as the node knows: neither the message, shown late, nor
+/// the next turn the node begins by itself is taken for it. A turn it did
+/// begin keeps its name.
+fn turn_gone(node: &Arc<Node>, thread: &ThreadId, message: &str, turn_id: &TurnId) {
+    if turn_of(node.store(), thread, message).as_ref() == Some(turn_id)
+        && let Err(err) = node.store().set_message_turn(thread, message, None)
+    {
+        tracing::warn!(%thread, %message, error = %err, "the message of a turn never begun still names it");
+    }
+    threads::note(node, thread, threads::Note::TurnGone { message: message.to_owned(), turn_id: turn_id.clone() });
+}
+
 /// Watch a run whose turn was said to have begun before the engine took it
 /// up. When the engine refuses it, the turn is ended as failed, with the
 /// engine's reason, and the message is run again when the hub asks for it
-/// again. The watch ends when the engine takes the run, after
-/// [`RUN_WATCHED_FOR`], when the node stops, or when the thread is gone.
-fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str) {
+/// again. When the engine drops it (stopped, or another put in its place),
+/// the turn it was to begin is let go ([`turn_gone`]). The watch ends when
+/// the engine takes the run, after [`RUN_WATCHED_FOR`], when the node stops,
+/// or when the thread is gone.
+fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, command: &str) {
     let node = Arc::downgrade(node);
-    let (thread, chat, message, command) = (row.thread.clone(), row.chat.clone(), message.to_owned(), command.to_owned());
+    let (thread, chat, asked_in, message, command) = (row.thread.clone(), row.chat.clone(), message.turn_id.clone(), message.id.clone(), command.to_owned());
     tokio::spawn(async move {
         let by = tokio::time::Instant::now() + RUN_WATCHED_FOR;
         loop {
@@ -2782,6 +2802,12 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str) {
                     }
                     let turn_id = turn_of(node.store(), &thread, &message);
                     threads::note(&node, &thread, threads::Note::NeverBegan { message, why: Some(why), turn_id });
+                    return;
+                }
+                Ok(Some(engine::RunTaken::Dropped(_))) => {
+                    if let Some(turn_id) = &asked_in {
+                        turn_gone(&node, &thread, &message, turn_id);
+                    }
                     return;
                 }
                 Ok(Some(_)) => return,
@@ -3527,7 +3553,8 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // its token, and one with none has it taken away.
     let noted = node.store().message(&row.thread, &message.id)?;
     let mut known = noted.is_some();
-    let mut asked_again = false;
+    // The record's turn it was asked for in before, where that is another.
+    let mut renamed = None;
     // A frame the node has not had before, for a message whose turn has
     // ended: the hub asks for that turn again. That is how a turn a crash
     // cut is run again, and the only way. The engine keeps the message once
@@ -3546,14 +3573,14 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn that had ended");
         node.store().turn_asked_again(&row.thread, &message.id, turn_id.as_ref())?;
         known = false;
-        asked_again = true;
     } else if let Some(noted) = noted.filter(|noted| turn_id.is_some() && noted.turn_id != turn_id) {
         // Its turn has not ended here, and the hub asks for it in another
         // turn of the record's: it ended the first, or lost it (put back to
-        // an older copy). Nothing is run twice: what runs is that turn now,
-        // and its end says so, or the hub would wait for one that never comes.
-        node.store().set_message_turn(&row.thread, &message.id, turn_id.as_ref())?;
-        threads::note(node, &row.thread, threads::Note::TurnNow { was: noted.turn_id, now: turn_id.clone() });
+        // an older copy). Nothing is run twice: what runs is that turn once
+        // the engine is seen to have it (below), and its end says so, or the
+        // hub would wait for one that never comes. Not before: a start
+        // refused on the way there leaves what runs its name.
+        renamed = Some(noted.turn_id);
     }
     // A turn that begins a new version of the thread, from an edited
     // message: the harness starts a fresh session, told what came before.
@@ -4052,21 +4079,33 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     }
     let looked = !given_before && !running_again && !is_compaction;
     let checkpointed = looked && crate::checkpoints::pre_turn(node, &row).await;
-    // In the list already, the message is not shown again as it runs again:
-    // the turn it starts is told which it is here, once nothing but the
-    // engine can refuse it.
-    if asked_again {
-        threads::note(node, &row.thread, threads::Note::TurnAskedAgain { turn_id: turn_id.clone() });
-    }
+    // The turn it starts is told which it is before the engine has the
+    // message, once nothing but the engine can refuse it: a harness that
+    // speaks before the list shows its message names it at its start all the
+    // same, and one in the list already is not shown again as it runs again.
     let message_id = message.id.clone();
-    let given = send_message(node, &row, message, known, &mut stopped).await;
-    // Refused, the hub ends the turn on this answer: the next one to begin
-    // here (a harness that wakes itself, say) is never taken for it.
-    if given.is_err() && turn_id.is_some() {
-        if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, None) {
-            tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "a refused turn's message still names it");
+    if !given_before {
+        if renamed.is_some() {
+            node.store().set_message_turn(&row.thread, &message_id, turn_id.as_ref())?;
         }
-        threads::note(node, &row.thread, threads::Note::TurnNow { was: turn_id, now: None });
+        threads::note(node, &row.thread, threads::Note::TurnWaits { message: message_id.clone(), turn_id: turn_id.clone() });
+    }
+    let given = send_message(node, &row, message, known, &mut stopped).await;
+    match (&given, &turn_id) {
+        // The engine has it: the turn it runs in, or waits to, is this one
+        // from here, or this one ends at once where that turn just ended.
+        (Ok(GiveOutcome::AlreadyInEngine), Some(now)) if renamed.is_some() || !given_before => {
+            // Never an error of the start's: the hub would end a turn that runs.
+            if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, Some(now)) {
+                tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "the message of a turn asked for again names the one before");
+            }
+            threads::note(node, &row.thread, threads::Note::TurnNow { message: message_id, was: renamed.flatten(), now: now.clone() });
+        }
+        // Never given: the hub ends the turn on this answer, or on the stop
+        // that dropped it. The next one to begin here (a harness that wakes
+        // itself, say) is never taken for it.
+        (Ok(GiveOutcome::CancelledPending) | Err(_), Some(turn_id)) => turn_gone(node, &row.thread, &message_id, turn_id),
+        _ => {}
     }
     if !matches!(given, Ok(GiveOutcome::Given)) {
         // Never given: its checkout is not active for it (marked so by

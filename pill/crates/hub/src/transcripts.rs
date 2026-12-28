@@ -220,6 +220,11 @@ pub struct ThreadView {
     /// never the running one's. None where it did not say (an older node, a
     /// turn the node began by itself).
     pub ended_turn_id: Option<TurnId>,
+    /// The turn the record last let in for one of its own it had ended
+    /// already, whose marks name that one ([`AdoptedTurn`]), kept on disk:
+    /// read only against the turn that runs now, so it is of no later one.
+    /// Boxed, as [`ThreadView::user_stopped_turn`] is.
+    pub adopted: Option<Box<AdoptedTurn>>,
     /// A turn the hub ended while its node was away past `node_away_ms`,
     /// kept on disk (HC-R2 C6): taken up again by itself when the node is
     /// back, unless it was stopped meanwhile; or a turn the hub cut and
@@ -504,6 +509,8 @@ pub enum Meta {
     ForkCarry(bool),
     /// The record's turn a member stopped ([`ThreadView::user_stopped_turn`]).
     UserStopped(Option<String>),
+    /// [`ThreadView::adopted`].
+    Adopted(AdoptedTurn),
     /// A turn to take up again once its node is back
     /// ([`ThreadView::pending_recovery`]); `None` once it is.
     PendingRecovery(Option<Box<PendingRecovery>>),
@@ -520,6 +527,27 @@ pub enum Meta {
     /// It lives on no machine now: it moved to a cloud sandbox of its own,
     /// and no piece of it is a machine's any more.
     NoNode,
+}
+
+/// A turn of the record's its node began after the record had ended it, let
+/// in under a turn of its own ([`ThreadView::adopted`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedTurn {
+    /// The record's turn it runs as.
+    pub turn: TurnId,
+    /// The turn its marks name.
+    pub named: TurnId,
+}
+
+impl ThreadView {
+    /// The record's turn a mark that names `named` is of: that one, or the
+    /// one it was let in as.
+    pub fn record_turn<'a>(&'a self, named: Option<&'a TurnId>) -> Option<&'a TurnId> {
+        match self.adopted.as_deref() {
+            Some(adopted) if named == Some(&adopted.named) => Some(&adopted.turn),
+            _ => named,
+        }
+    }
 }
 
 impl Meta {
@@ -1576,6 +1604,8 @@ CREATE TABLE IF NOT EXISTS thread (\
     user_stopped_turn TEXT NOT NULL DEFAULT '',\
     ended_how TEXT NOT NULL DEFAULT '',\
     ended_turn_id TEXT NOT NULL DEFAULT '',\
+    ended_turn_seq INTEGER NOT NULL DEFAULT 0,\
+    adopted_turn TEXT NOT NULL DEFAULT '',\
     pending_recovery TEXT NOT NULL DEFAULT '',\
     handoff_owed INTEGER NOT NULL DEFAULT 0,\
     last_host TEXT NOT NULL DEFAULT '',\
@@ -2623,7 +2653,7 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 15] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 17] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2639,6 +2669,8 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 15] = [
     ("sent_to_vm", "TEXT NOT NULL DEFAULT ''"),
     ("handoff_swept", "INTEGER NOT NULL DEFAULT 0"),
     ("ended_turn_id", "TEXT NOT NULL DEFAULT ''"),
+    ("ended_turn_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("adopted_turn", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -2878,7 +2910,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -2896,8 +2928,12 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
             let resumed = serde_json::from_str::<KeptResume>(&row.get::<_, String>(22)?).ok();
             let user_stopped_turn = Some(row.get::<_, String>(24)?).filter(|turn| !turn.is_empty()).map(String::into_boxed_str);
             let ended_how = ended_how_of(&row.get::<_, String>(25)?);
-            // Empty: none said.
-            let ended_turn_id = TurnId::parse(&row.get::<_, String>(34)?).ok();
+            // Empty: none said. One kept for another end than the last is an
+            // earlier turn's: an older hub that ran on this store since wrote
+            // that end and knew no such column.
+            let (ended_seq, ended_turn_seq): (i64, i64) = (row.get(9)?, row.get(35)?);
+            let ended_turn_id = TurnId::parse(&row.get::<_, String>(34)?).ok().filter(|_| ended_turn_seq == ended_seq);
+            let adopted = serde_json::from_str::<AdoptedTurn>(&row.get::<_, String>(36)?).ok().map(Box::new);
             let pending_recovery = serde_json::from_str::<PendingRecovery>(&row.get::<_, String>(26)?).ok().map(Box::new);
             // An opening kept on disk was sent after the last compaction.
             let opening_at = if opening.is_empty() { 0 } else { compacted_seq };
@@ -2914,7 +2950,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     last_line_at: row.get(31)?,
                     turn_open: row.get::<_, i64>(7)? != 0,
                     started_seq: row.get::<_, i64>(8)? as u64,
-                    ended_seq: row.get::<_, i64>(9)? as u64,
+                    ended_seq: ended_seq as u64,
                     told_seq: row.get::<_, i64>(23)? as u64,
                     outcome: outcome.as_deref().and_then(outcome_of),
                     error: row.get(11)?,
@@ -2939,6 +2975,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     user_stopped_turn,
                     ended_how,
                     ended_turn_id,
+                    adopted,
                     pending_recovery,
                     handoff_owed: row.get::<_, i64>(27)? != 0,
                     handoff_swept: row.get::<_, i64>(33)?.max(0) as u64,
@@ -3594,6 +3631,7 @@ impl Transcripts {
             Meta::Told(seq) => view.told_seq = view.told_seq.max(*seq),
             Meta::ForkCarry(owed) => view.fork_carry = *owed,
             Meta::UserStopped(turn) => view.user_stopped_turn = turn.as_deref().map(Into::into),
+            Meta::Adopted(adopted) => view.adopted = Some(Box::new(adopted.clone())),
             Meta::PendingRecovery(pending) => view.pending_recovery = pending.clone(),
             Meta::HandoffOwed(owed) => view.handoff_owed = *owed,
             Meta::HandoffSwept(seq) => view.handoff_swept = view.handoff_swept.max(*seq),
@@ -6303,6 +6341,7 @@ impl Writer {
                         }
                         Meta::ForkCarry(owed) => ("UPDATE thread SET fork_carry = ?1 WHERE id = ?2", (*owed as i64).into()),
                         Meta::UserStopped(turn) => ("UPDATE thread SET user_stopped_turn = ?1 WHERE id = ?2", turn.clone().unwrap_or_default().into()),
+                        Meta::Adopted(adopted) => ("UPDATE thread SET adopted_turn = ?1 WHERE id = ?2", serde_json::to_string(adopted).unwrap_or_default().into()),
                         Meta::PendingRecovery(pending) => {
                             let pending = pending.as_ref().and_then(|pending| serde_json::to_string(pending).ok()).unwrap_or_default();
                             ("UPDATE thread SET pending_recovery = ?1 WHERE id = ?2", pending.into())
@@ -6432,7 +6471,7 @@ impl Writer {
                 .prepare_cached(
                     "UPDATE thread SET node = ?1, last_seq = ?2, last_line = ?3, last_at = ?4, turn_open = ?5, \
                      started_seq = ?6, ended_seq = ?7, outcome = ?8, error = ?9, cut_seq = ?10, \
-                     told_seq = MAX(told_seq, ?11), ended_how = ?13, last_line_at = ?14, ended_turn_id = ?15 WHERE id = ?12",
+                     told_seq = MAX(told_seq, ?11), ended_how = ?13, last_line_at = ?14, ended_turn_id = ?15, ended_turn_seq = ?16 WHERE id = ?12",
                 )?
                 .execute(params![
                     derived.node.as_ref().map(|node| node.to_string()),
@@ -6450,6 +6489,7 @@ impl Writer {
                     ended_how_name(derived.ended_how),
                     derived.last_line_at,
                     derived.ended_turn_id.as_ref().map(TurnId::as_str).unwrap_or_default(),
+                    derived.ended_turn_id.as_ref().map_or(0, |_| derived.ended_seq as i64),
                 ])?;
             if derived.compacted {
                 self.conn
@@ -12982,10 +13022,46 @@ mod tests {
             store = self::store(&dir, &node).0;
             assert_eq!(store.view(&thread).unwrap().ended_turn_id, named, "kept across a restart");
         }
-        drop(store);
-        Connection::open(dir.join("transcripts.db")).unwrap().execute("UPDATE thread SET ended_turn_id = 'no turn'", []).unwrap();
-        let (store, _out, _marks) = self::store(&dir, &node);
+        // An older hub that ran on this store since wrote an end and left the
+        // name of the one before: not that end's.
+        let reopened = |store: Transcripts, sql: &str| {
+            drop(store);
+            Connection::open(dir.join("transcripts.db")).unwrap().execute(sql, []).unwrap();
+            self::store(&dir, &node).0
+        };
+        hand(&store, &node, vec![mark(&thread, 5, started()), mark(&thread, 6, done(Some(turn.clone())))]).await;
+        store.flush().await;
+        let store = reopened(store, "UPDATE thread SET ended_seq = 8, last_seq = 8");
+        assert_eq!((store.view(&thread).unwrap().ended_seq, store.view(&thread).unwrap().ended_turn_id), (8, None));
+        let store = reopened(store, "UPDATE thread SET ended_turn_seq = 8");
+        assert_eq!(store.view(&thread).unwrap().ended_turn_id, Some(turn), "the premise");
+        let store = reopened(store, "UPDATE thread SET ended_turn_id = 'no turn'");
         assert_eq!(store.view(&thread).unwrap().ended_turn_id, None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The turn one the record had ended was let in as is kept across a
+    /// restart: marks that name the first are the second's, and no other's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_a_late_one_was_let_in_as_is_kept_across_a_restart() {
+        let dir = scratch("kept-adopted-turn");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let [named, turn, other]: [TurnId; 3] = std::array::from_fn(|n| ids.id(1 + n as i64));
+        let (store, _out, _marks) = store(&dir, &node);
+        hand(&store, &node, vec![mark(&thread, 1, started())]).await;
+        store.set(&thread, Meta::Adopted(AdoptedTurn { turn: turn.clone(), named: named.clone() }));
+        store.flush().await;
+        let is_kept = |store: &Transcripts, when: &str| {
+            let view = store.view(&thread).unwrap();
+            assert_eq!(view.record_turn(Some(&named)), Some(&turn), "{when}");
+            assert_eq!((view.record_turn(Some(&other)), view.record_turn(None)), (Some(&other), None), "{when}");
+        };
+        is_kept(&store, "at once");
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        is_kept(&store, "after a restart");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

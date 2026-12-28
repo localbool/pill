@@ -64,6 +64,16 @@ pub struct Compacting {
     pub carried_ask: Option<String>,
 }
 
+/// Whether `mark` is of a compaction handed for `turn`: one handed for a turn
+/// of the record's is told as that turn's marks are ([`mark_matches_turn`]);
+/// one handed for none (standalone) names none.
+fn mark_of_compaction(mark: &TurnMark, turn: Option<&pill_proto::TurnId>) -> bool {
+    match turn {
+        Some(turn) => mark_matches_turn(mark_turn(mark), Some(turn)),
+        None => mark_turn(mark).is_none(),
+    }
+}
+
 /// Whether `harness` compacts a session natively on `/compact`. OpenCode
 /// joins once it compacts natively: today its node sends `/compact` to the
 /// model as a plain prompt.
@@ -390,9 +400,15 @@ impl Runner {
         }
         let after = self.compacting.get(thread).map_or(0, |compacting| compacting.after_seq);
         if !view.turn_open && view.ended_seq > view.told_seq && view.ended_seq > after {
-            let mark = TurnMark::Ended { outcome: view.outcome.unwrap_or(TurnOutcome::Completed), error: view.error.clone(), how: None, grant: None, prompt_persisted: false, turn_id: None };
-            Box::pin(self.compaction_mark(thread, view.ended_seq, &mark)).await;
-        } else if !view.turn_open && own_look {
+            let mark = TurnMark::Ended { outcome: view.outcome.unwrap_or(TurnOutcome::Completed), error: view.error.clone(), how: None, grant: None, prompt_persisted: false, turn_id: view.ended_turn_id.clone() };
+            if Box::pin(self.compaction_mark(thread, view.ended_seq, &mark)).await {
+                return true;
+            }
+            // The end of an earlier turn, sent again: accounted for, it says
+            // nothing of the compaction, which is held on.
+            self.transcripts.set(thread, Meta::Told(view.ended_seq));
+        }
+        if !view.turn_open && own_look {
             eprintln!("pill-hub: thread {thread}'s compaction is not on its node any more; its turn runs as it is");
             self.let_compaction_go(thread);
             self.handed.remove(thread);
@@ -433,12 +449,13 @@ impl Runner {
     /// [`Runner::adopt_compaction`] for the mark at piece `seq` of `thread`:
     /// the row read only when its node's transcript names a compaction
     /// handed, or one was let go before that piece
-    /// ([`Runner::compacting_let_go`]).
-    pub(super) async fn adopt_compaction_for_mark(&mut self, thread: &ThreadId, seq: u64) {
+    /// ([`Runner::compacting_let_go`]) and the mark is its
+    /// ([`mark_of_compaction`]).
+    pub(super) async fn adopt_compaction_for_mark(&mut self, thread: &ThreadId, seq: u64, mark: &TurnMark) {
         if self.compacting.contains_key(thread) {
             return;
         }
-        let let_go = self.compacting_let_go.get(thread).is_some_and(|gone| seq > gone.after_seq);
+        let let_go = self.compacting_let_go.get(thread).is_some_and(|gone| seq > gone.after_seq && mark_of_compaction(mark, gone.turn.as_ref()));
         let names_one = self.transcripts.view(thread).is_some_and(|view| sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE));
         if !names_one && !let_go {
             return;
@@ -511,10 +528,11 @@ impl Runner {
     /// A mark of a compaction turn: handled here, never as the record's
     /// turn. Its end lets the waiting message run, on the compacted
     /// session, whether it compacted or not; a member's stop is the
-    /// record's turn's end, as any (false: not handled here).
+    /// record's turn's end, as any (false: not handled here, as is a mark of
+    /// another turn than the compaction's, sent again).
     pub(super) async fn compaction_mark(&mut self, thread: &ThreadId, seq: u64, mark: &TurnMark) -> bool {
         let Some(compacting) = self.compacting.get(thread) else { return false };
-        if seq <= compacting.after_seq {
+        if seq <= compacting.after_seq || !mark_of_compaction(mark, compacting.turn.as_ref()) {
             return false;
         }
         match mark {

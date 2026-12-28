@@ -196,12 +196,15 @@ pub enum Note {
     /// nothing is run again, and that turn (`turn_id`, the one asked for
     /// now, never the one that answered it) ends at once.
     AnsweredAlready { message: String, turn_id: Option<TurnId> },
-    /// A message in the list already is about to run again, in the record's
+    /// `message` is about to be given to the engine, to begin the record's
     /// turn `turn_id` ([`Merge::note_waiting_turn`]).
-    TurnAskedAgain { turn_id: Option<TurnId> },
-    /// What was asked for in the record's turn `was` is `now`'s
-    /// ([`Merge::turn_now`]); none: the hub has ended it, never begun.
-    TurnNow { was: Option<TurnId>, now: Option<TurnId> },
+    TurnWaits { message: String, turn_id: Option<TurnId> },
+    /// The hub asked for `message`, which the engine has already, in the
+    /// record's turn `now` rather than `was` ([`Merge::turn_now`]).
+    TurnNow { message: String, was: Option<TurnId>, now: TurnId },
+    /// The record's turn `turn_id` that `message` was to begin was let go
+    /// unbegun ([`Merge::turn_gone`]).
+    TurnGone { message: String, turn_id: TurnId },
     /// Something may have changed: look again.
     Look,
     /// An entry the hub says into the transcript (`HubFrame::ThreadEntry`):
@@ -3309,18 +3312,34 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                                 tracing::warn!(%thread, %message, ?how, "a turn that was asked for never began: ended");
                             }
                         } else if why.is_some() {
-                            merge.ends_for(turn_id);
+                            merge.refused_behind(&message, turn_id);
                         }
                     }
                     Some(Note::AnsweredAlready { message, turn_id }) => {
                         if hold_until.is_some() || !unmerged.events.is_empty() || node.engine.turn_running(&chat) {
-                            merge.ends_for(turn_id);
-                        } else if merge.answered_already(now_ms(), turn_id) {
+                            merge.ends_for(&message, turn_id);
+                        } else if merge.answered_already(&message, now_ms(), turn_id) {
                             tracing::info!(%thread, %message, "a turn asked again for a message already answered: ended, nothing run again");
                         }
                     }
-                    Some(Note::TurnAskedAgain { turn_id }) => merge.note_waiting_turn(turn_id),
-                    Some(Note::TurnNow { was, now }) => merge.turn_now(was.as_ref(), now),
+                    Some(Note::TurnWaits { message, turn_id }) => merge.note_waiting_turn(&message, turn_id),
+                    Some(Note::TurnNow { message, was, now }) => {
+                        if merge.turn_now(&message, was.as_ref(), now.clone()) {
+                            // Its turn ended as the hub asked for it again. What
+                            // is still to be read opens a turn that ends for it;
+                            // with nothing, it is ended here, as one asked for
+                            // after its end is: every end read so far is kept.
+                            if hold_until.is_some() || !unmerged.events.is_empty() || node.engine.turn_running(&chat) {
+                                merge.ends_for(&message, Some(now));
+                            } else if node.store().may_run_again(&thread, &message).unwrap_or(false) {
+                                merge.cut_already(&message, NEVER_BEGAN, now_ms(), Some(now));
+                            } else {
+                                merge.answered_already(&message, now_ms(), Some(now));
+                            }
+                            tracing::info!(%thread, %message, "a turn asked again for a message whose turn was just ending: nothing run again");
+                        }
+                    }
+                    Some(Note::TurnGone { message, turn_id }) => merge.turn_gone(&message, &turn_id),
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);

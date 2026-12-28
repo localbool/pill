@@ -5562,3 +5562,212 @@ async fn a_reconcile_settles_an_untold_end_of_the_running_turn_alone() {
     }
     stopped(hub, dir).await;
 }
+
+/// The marks of a turn the record lost, sent again while a compaction ahead
+/// of the running turn is on its node, are not the compaction's: the turn's
+/// message waits for the compaction's own end, then runs in the record's same
+/// turn, which its own end ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_turn_sent_again_never_ends_the_compaction_ahead_of_the_one_that_runs() {
+    let (hub, owner, dir) = hub_that_runs_in("astray-compaction", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (title, failed) in [("Compacting, completed before", None), ("Compacting, limited before", Some("429 rate limit"))] {
+        let (thread, compact) = compacting_thread(&hub, &owner, &node, title).await;
+        let turn = row_of(&hub, &thread).await.turn.expect("it runs");
+        let lost: pill_proto::TurnId = pill_proto::IdGen::new().id(1_800_000_000_000);
+        assert_eq!(compact.turn_id().as_ref(), Some(&turn), "the compaction's frame names the turn it is ahead of");
+        node.answers(&hub, &compact.id, None);
+        marks(&hub, &node, &thread, 3, begun_of(&lost)).await;
+        marks(&hub, &node, &thread, 4, ended_of(Some(&lost), failed)).await;
+        node.caught_up(&hub).await;
+        assert_eq!(node.starts(&thread).len(), 2, "{title}: its message still waits");
+        assert_eq!(last_handed(&hub, &thread), compact.message.id, "{title}: the compaction is held on");
+        assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 4, "{title}: that end is accounted for");
+
+        marks(&hub, &node, &thread, 5, begun_of(&turn)).await;
+        marks(&hub, &node, &thread, 6, ended_of(Some(&turn), None)).await;
+        node.started(&thread, 3).await;
+        let start = node.last_start(&thread).unwrap();
+        assert!(start.compact.is_none() && start.turn_id().as_ref() == Some(&turn), "{title}: its message, in the same turn: {}", start.id);
+        assert_eq!(row_of(&hub, &thread).await.turn.as_ref(), Some(&turn), "{title}: the compaction's end ended no turn");
+        node.answers(&hub, &start.id, None);
+        marks(&hub, &node, &thread, 7, begun_of(&turn)).await;
+        marks(&hub, &node, &thread, 8, ended_of(Some(&turn), None)).await;
+        within("its own end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn == turn) }).await;
+    }
+    stopped(hub, dir).await;
+}
+
+/// Nor do they end one ahead of no turn (an idle thread's), whose marks name
+/// none, whether the turn sent again is lost to the record or its last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_sent_again_never_ends_an_idle_threads_compaction() {
+    let (hub, owner, dir) = hub_that_runs_in("astray-idle-compaction", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (title, last_again) in [("Idle, a lost one again", false), ("Idle, its last again", true)] {
+        let (thread, lost, first) = taken_second(&hub, &owner, &node, title).await;
+        marks(&hub, &node, &thread, 1, begun_of(&first)).await;
+        marks(&hub, &node, &thread, 2, ended_of(Some(&first), None)).await;
+        let last = within("its first turn is over", || async { row_of(&hub, &thread).await.last_turn }).await;
+        hub.settle().await;
+        hub.compact_standalone(&thread, last.at, None);
+        node.started(&thread, 2).await;
+        let compact = node.last_start(&thread).unwrap();
+        assert!(compact.compact.is_some() && compact.turn_id().is_none(), "{title}: of no turn: {}", compact.id);
+        node.answers(&hub, &compact.id, None);
+
+        let again = if last_again { &first } else { &lost };
+        marks(&hub, &node, &thread, 3, begun_of(again)).await;
+        marks(&hub, &node, &thread, 4, ended_of(Some(again), None)).await;
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        assert!(row.turn.is_none() && row.last_turn.map(|last| last.turn).as_ref() == Some(&first), "{title}: no turn begun");
+        assert_eq!(last_handed(&hub, &thread), compact.message.id, "{title}: held on");
+
+        marks(&hub, &node, &thread, 5, begun()).await;
+        marks(&hub, &node, &thread, 6, done()).await;
+        node.caught_up(&hub).await;
+        assert_eq!(last_handed(&hub, &thread), "", "{title}: over with its own end");
+        let row = row_of(&hub, &thread).await;
+        assert!(row.turn.is_none() && row.last_turn.map(|last| last.turn).as_ref() == Some(&first), "{title}: its marks are no turn's");
+    }
+    stopped(hub, dir).await;
+}
+
+/// A lost turn's end found untold where a compaction is held again, its node
+/// back: accounted for, and never taken for the compaction's, whose own marks,
+/// coming after all, are still its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_turns_untold_end_is_not_taken_for_a_compactions_as_its_node_comes_back() {
+    let (hub, owner, dir) = hub_that_runs_in("astray-compaction-back", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, compact) = compacting_thread(&hub, &owner, &node, "Back").await;
+    let turn = row_of(&hub, &thread).await.turn.expect("it runs");
+    let lost: pill_proto::TurnId = pill_proto::IdGen::new().id(1_800_000_000_000);
+    node.answers(&hub, &compact.id, None);
+    hub.nodes.outbox().drop_ends_of(&thread, true);
+    marks(&hub, &node, &thread, 3, begun_of(&lost)).await;
+    marks(&hub, &node, &thread, 4, ended_of(Some(&lost), None)).await;
+    hub.settle().await;
+    let view = hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view.ended_seq, view.told_seq), (4, 2), "the premise: untold");
+    hub.nodes.outbox().drop_ends_of(&thread, false);
+
+    let gate = dispatch::prep_gate::hold(&thread);
+    let mut back = None;
+    reconciled(&hub, || back = Some(StandIn::attach(&hub, node.node.clone(), 2))).await;
+    let back = back.unwrap();
+    reading(&gate, 1).await;
+    assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 4, "accounted for");
+    marks(&hub, &back, &thread, 5, begun_of(&turn)).await;
+    marks(&hub, &back, &thread, 6, ended_of(Some(&turn), None)).await;
+    never_held_again(&hub, &back, &thread, &gate, &turn.to_string(), 1).await;
+    stopped(hub, dir).await;
+}
+
+/// The running turn's end whose thread could not be read, or was read as
+/// another's just before: never accounted for, so it is still told, by the
+/// next look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_read_wrong_once_is_left_untold_and_still_ends_its_turn() {
+    use super::super::lifecycle::stands_for_test;
+    let (hub, owner, dir) = hub_that_runs("unread-end").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (title, misread) in [("Unread", stands_for_test::unread as fn(&ThreadId)), ("Read as another's", stands_for_test::astray)] {
+        let (thread, _, second) = taken_second(&hub, &owner, &node, title).await;
+        marks(&hub, &node, &thread, 1, begun_of(&second)).await;
+        hub.settle().await;
+        misread(&thread);
+        marks(&hub, &node, &thread, 2, ended_of(Some(&second), None)).await;
+        runs_on(&hub, &node, &thread, &second, title).await;
+        let view = hub.transcripts.view(&thread).unwrap();
+        assert_eq!((view.ended_seq, view.told_seq), (2, 0), "{title}: left untold");
+        reconciled(&hub, || tell(&hub, Msg::Reconcile { node: None, conn: None })).await;
+        let last = within("the next look ends it", || async { row_of(&hub, &thread).await.last_turn }).await;
+        assert_eq!((last.turn, last.how), (second, HowEnded::Completed), "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// A turn handed to a node that is still preparing it, ended in the record by
+/// the unnamed end of one the node began by itself: as it really begins there
+/// it is let in again, so it can be stopped, and its end, which names the
+/// turn it was handed as, ends the one it was let in as, told live or found
+/// by a reconcile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_begins_after_the_record_ended_it_is_let_in_again_and_ends() {
+    let (hub, owner, dir) = hub_that_runs("late-start").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for untold in [false, true] {
+        let title = format!("Late, untold: {untold}");
+        let (thread, lost, handed) = taken_second(&hub, &owner, &node, &title).await;
+        marks(&hub, &node, &thread, 1, begun()).await;
+        marks(&hub, &node, &thread, 2, done()).await;
+        let last = within("the unnamed end closes it", || async { row_of(&hub, &thread).await.last_turn }).await;
+        assert_eq!(last.turn, handed, "the premise: {title}");
+        hub.settle().await;
+
+        marks(&hub, &node, &thread, 3, begun_of(&handed)).await;
+        let runs = within("it is let in", || async { row_of(&hub, &thread).await.turn }).await;
+        assert_ne!(runs, handed, "{title}: under a turn of its own");
+        node.caught_up(&hub).await;
+        assert_eq!(node.told(&thread), ["start Second"], "{title}: not stopped");
+        let how = if untold {
+            hub.nodes.outbox().drop_ends_of(&thread, true);
+            HowEnded::Completed
+        } else {
+            stop(&hub, &owner, &thread).await;
+            within("a stop reaches it", || async { (node.told(&thread) == ["start Second", "stop"]).then_some(()) }).await;
+            HowEnded::Interrupted
+        };
+        let mut end = ended_of(Some(&handed), None);
+        if let (HowEnded::Interrupted, TurnMark::Ended { outcome, how, .. }) = (how, &mut end) {
+            (*outcome, *how) = (TurnOutcome::Interrupted, Some(wire::TurnEnd::Stopped));
+        }
+        marks(&hub, &node, &thread, 4, end).await;
+        if untold {
+            hub.settle().await;
+            assert_eq!(row_of(&hub, &thread).await.turn.as_ref(), Some(&runs), "the premise: {title}");
+            reconciled(&hub, || tell(&hub, Msg::Reconcile { node: None, conn: None })).await;
+        }
+        let last = within("its end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn != handed) }).await;
+        assert_eq!((last.turn, last.how), (runs.clone(), how), "{title}");
+        assert!(row_of(&hub, &thread).await.turn.is_none(), "{title}");
+
+        // One lost to the record, or over on its node already, is not.
+        hub.nodes.outbox().drop_ends_of(&thread, false);
+        let told = node.told(&thread);
+        marks(&hub, &node, &thread, 5, begun_of(&lost)).await;
+        marks(&hub, &node, &thread, 6, ended_of(Some(&lost), None)).await;
+        let release = hub.pause_runner().await;
+        marks(&hub, &node, &thread, 7, begun_of(&handed)).await;
+        marks(&hub, &node, &thread, 8, ended_of(Some(&handed), None)).await;
+        let _ = release.send(());
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        assert_eq!((row.turn, row.last_turn.map(|last| last.turn)), (None, Some(runs)), "{title}: nothing let in");
+        assert_eq!(node.told(&thread), told, "{title}: nor stopped");
+    }
+    stopped(hub, dir).await;
+}
+
+/// A turn stopped or refused at the hub is refused at its node until it ends
+/// there: its own end lets go of that, though the record ended it first;
+/// another turn's does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_refused_turns_own_end_lets_go_of_its_refusal() {
+    let (hub, owner, dir) = hub_that_runs("refusal-end").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for own in [true, false] {
+        let (thread, lost, second) = taken_second(&hub, &owner, &node, &format!("Refused, its own: {own}")).await;
+        marks(&hub, &node, &thread, 1, begun_of(&second)).await;
+        hub.settle().await;
+        end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        hub.settle().await;
+        hub.tokens.refuse_node_turn(&thread, 1);
+        marks(&hub, &node, &thread, 2, ended_of(Some(if own { &second } else { &lost }), None)).await;
+        node.caught_up(&hub).await;
+        assert_eq!(hub.tokens.lift_refusal(&thread, 3), !own, "still refused, its own: {own}");
+    }
+    stopped(hub, dir).await;
+}
