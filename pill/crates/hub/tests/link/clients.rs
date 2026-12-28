@@ -1749,7 +1749,7 @@ async fn a_device_linked_to_a_machine_is_told_by_the_later_of_the_two() {
     let down = clock.advance(10_000);
     node.close().await;
     at_desk.told(&safari, false, down).await;
-    assert_eq!(standing(&needs, &app).await.0, true, "its own line is open");
+    assert!(standing(&needs, &app).await.0, "its own line is open");
     // Both away, the device the later.
     let left = clock.advance(10_000);
     at_app.focus(1).await;
