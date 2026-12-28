@@ -3932,15 +3932,18 @@ mod tests {
     }
 
     /// The warnings logged on this thread.
+    #[cfg(unix)]
     #[derive(Clone, Default)]
     struct Heard(Arc<Mutex<Vec<String>>>);
 
+    #[cfg(unix)]
     impl Heard {
         fn take(&self) -> Vec<String> {
             std::mem::take(&mut *self.0.lock().unwrap())
         }
     }
 
+    #[cfg(unix)]
     impl tracing::Subscriber for Heard {
         fn enabled(&self, of: &tracing::Metadata<'_>) -> bool {
             *of.level() <= tracing::Level::WARN
