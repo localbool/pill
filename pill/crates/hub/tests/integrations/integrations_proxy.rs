@@ -5879,6 +5879,158 @@ async fn a_cancel_that_says_nothing_never_cancels_a_settled_link_payment() {
     assert_eq!(link_asks(&mut w, id), 1, "asked once");
 }
 
+/// A request whose lapse is not said, so its ask is followed for as long as
+/// a watch is: what the thread was told, and the hub's first look at Link,
+/// still out.
+async fn link_followed(w: &mut World, id: &str) -> (Value, IntegrationOrder) {
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending.as_object_mut().unwrap().remove("expires_at");
+    let asked = link_call(w, "retrieve", id, pending).await;
+    assert_eq!(asked["pill_auto_resume"], true, "{asked}");
+    let look = link_looks(w, id, "the follow's look").await;
+    (asked, look)
+}
+
+/// The hub's own next look at request `id`, not answered yet.
+async fn link_looks(w: &mut World, id: &str, why: &str) -> IntegrationOrder {
+    let look = tokio::time::timeout(Duration::from_secs(20), w.studio.until("the hub's look", order_of)).await.unwrap_or_else(|_| panic!("the hub never looked: {why}"));
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", id, "--format", "json"]), "{why}");
+    look
+}
+
+/// A followed request printed short of what it waits on (`--filter-output
+/// id,status`), on the thread that asked or another, waits all the same: its
+/// ask is followed on and its thread told so, what the short word left out
+/// comes back on the ask with the next look, and Link's yes settles it by
+/// itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_word_that_a_followed_link_request_waits_leaves_it_followed() {
+    let mut w = link_world("integrations-proxy-link-short-followed").await;
+    let id = "lsrq_458";
+    let mut step_up = link_pending(id, &json!(2_500), "usd");
+    step_up.as_object_mut().unwrap().remove("expires_at");
+    step_up["status"] = json!("requires_action");
+    step_up["next_action"] = json!({ "type": "ssn_verification", "display_message": "Verify who you are." });
+    let (asked, mut look) = link_followed(&mut w, id).await;
+    let ask = asked["pill_ask_id"].clone();
+    let first = w.thread.clone();
+    let second = {
+        link_second_thread(&mut w).await;
+        std::mem::replace(&mut w.thread, first.clone())
+    };
+    let shorts = [(json!({ "id": id, "status": "pending_approval" }), &first), (json!({ "id": id }), &first), (json!({ "id": id, "status": "requires_action" }), &second)];
+    for (short, thread) in shorts {
+        // Right after a look, so the next is seconds away.
+        link_ran(&mut w, &look, &step_up).await;
+        wait("the ask says what it waits on", QUICK, || (link_row(&mut w, "ask", &ask)["parts"][0]["spec"]["next_action"]["kind"] == "ssn_verification").then_some(()));
+        w.thread = thread.clone();
+        let told = link_call(&mut w, "retrieve", id, short.clone()).await;
+        assert_eq!((&told["pill_ask_id"], told["pill_auto_resume"].as_bool(), told.get("pill_hold")), (&ask, Some(*thread == first), None), "{short}: {told}");
+        look = link_looks(&mut w, id, &format!("after {short}")).await;
+    }
+    link_ran(&mut w, &look, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    let row = wait("the ask settled", QUICK, || Some(link_row(&mut w, "ask", &ask)).filter(|row| row["state"] == "answered"));
+    assert_eq!(row["parts"][0]["answer"]["value"]["kind"], "yes", "{row}");
+    wait("its payment", QUICK, || Some(link_row(&mut w, "outward_action", &asked["pill_outward_id"])).filter(|row| row["status"] == "resolved"));
+    assert_eq!(link_asks(&mut w, id), 1, "asked once");
+    link_left_alone(&mut w, "nothing follows an answered request").await;
+}
+
+/// A final status the record did not take is owed to its ask still when a
+/// short word that the request waits comes late: it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_late_word_never_drops_a_final_link_status_owed_to_its_ask() {
+    let mut w = link_world("integrations-proxy-link-short-owed").await;
+    let id = "lsrq_459";
+    let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    let ask = asked["pill_ask_id"].clone();
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let busy = AskBusy::of(&w, &ask);
+    assert_eq!(link_call(&mut w, "retrieve", id, yes.clone()).await["pill_auto_resume"], true, "sent again");
+    let told = link_call(&mut w, "retrieve", id, json!({ "id": id, "status": "pending_approval" })).await;
+    assert_eq!((&told["pill_ask_id"], told["pill_auto_resume"].as_bool()), (&ask, Some(true)), "{told}");
+    busy.over();
+    let look = link_looks(&mut w, id, "a final status is owed").await;
+    link_ran(&mut w, &look, &yes).await;
+    let row = wait("the ask answered", QUICK, || Some(link_row(&mut w, "ask", &ask)).filter(|row| row["state"] == "answered"));
+    assert_eq!(row["parts"][0]["answer"]["value"]["kind"], "yes", "{row}");
+}
+
+/// Link's yes read before the request was cancelled, and told after it: the
+/// hub asks Link again before a payment called cancelled is called anything
+/// else, and leaves it so when Link says the same, or cannot be asked. It is
+/// so of the follow's look, of the member's check of an ask answered yes
+/// before the cancel, and of a call of another thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_from_before_a_cancel_never_resolves_the_cancelled_payment() {
+    let mut w = link_world("integrations-proxy-link-stale-yes").await;
+    let approved = |id: &str| json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let canceled = |id: &str| json!({ "id": id, "status": "canceled" });
+    let stays = |w: &mut World, asked: &Value, answer: &str, why: &str| {
+        let action = link_row(w, "outward_action", &asked["pill_outward_id"]);
+        assert_eq!(action["status"], "cancelled", "{why}: {action}");
+        let row = link_row(w, "ask", &asked["pill_ask_id"]);
+        assert_eq!((row["state"].as_str(), row["parts"][0]["answer"]["value"]["kind"].as_str()), (Some("answered"), Some(answer)), "{why}: {row}");
+    };
+
+    for (id, again) in [("lsrq_480", canceled("lsrq_480")), ("lsrq_481", Value::Null)] {
+        let (asked, look) = link_followed(&mut w, id).await;
+        let told = link_call(&mut w, "cancel", id, canceled(id)).await;
+        assert_eq!(told["pill_outward_id"], asked["pill_outward_id"], "{told}");
+        stays(&mut w, &asked, "no", "cancelled");
+        link_ran(&mut w, &look, &approved(id)).await;
+        let order = tokio::time::timeout(Duration::from_secs(10), link_says(&mut w, &again)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        stays(&mut w, &asked, "no", "after the follow's look");
+        assert_eq!(argv_of(&order.expect("Link is asked again")), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    }
+
+    // Approved, and cancelled after: its ask keeps the yes.
+    let id = "lsrq_482";
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let checked = link_check(&w, asked["pill_ask_id"].as_str().unwrap());
+    let look = link_looks(&mut w, id, "the member's check").await;
+    link_call(&mut w, "retrieve", id, approved(id)).await;
+    assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "resolved");
+    link_call(&mut w, "cancel", id, canceled(id)).await;
+    stays(&mut w, &asked, "yes", "cancelled");
+    link_ran(&mut w, &look, &approved(id)).await;
+    link_says(&mut w, &canceled(id)).await;
+    let output = checked.await.unwrap().expect("checked")["output"].clone();
+    assert_eq!((output["approval_status"].as_str(), output["settled"].as_bool()), (Some("canceled"), Some(true)), "{output}");
+    stays(&mut w, &asked, "yes", "after the member's check");
+
+    // Printed whole to another thread, and told late.
+    link_second_thread(&mut w).await;
+    for again in [canceled(id), Value::Null] {
+        let told = if again.is_null() { link_call_unseen(&mut w, id, approved(id)).await } else { link_call_looked_into(&mut w, "retrieve", id, approved(id), again).await };
+        assert_eq!((&told["pill_outward_id"], told.get("pill_auto_resume")), (&asked["pill_outward_id"], None), "{told}");
+        stays(&mut w, &asked, "yes", "after another thread's call");
+    }
+}
+
+/// A payment a thread called cancelled is no word of Link's: Link asked
+/// again, and saying yes, answers the ask and resolves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_yes_told_twice_resolves_a_payment_only_a_thread_called_cancelled() {
+    let mut w = link_world("integrations-proxy-link-forged-cancel").await;
+    for (id, checks) in [("lsrq_483", false), ("lsrq_484", true)] {
+        let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        link_marked_cancelled(&mut w, &asked["pill_outward_id"]).await;
+        if checks {
+            assert_eq!(link_checked(&mut w, &asked["pill_ask_id"], &[yes.clone(), yes]).await, ("approved".to_owned(), true));
+        } else {
+            link_call_looked_into(&mut w, "retrieve", id, yes.clone(), yes).await;
+        }
+        assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
+        assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "resolved");
+    }
+}
+
 /// A request asked about, its ask withdrawn while the hub's follow of it asks
 /// Link (that run still out), and asked about again by a call printing
 /// `again`: the ask withdrawn, what the call was told, and the run.
