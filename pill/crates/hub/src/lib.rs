@@ -213,6 +213,7 @@ pub mod tools;
 pub mod transcripts;
 pub mod upkeep;
 pub mod usage;
+pub mod verifications;
 pub mod versions;
 pub mod visual_render;
 pub mod view_contracts;
@@ -885,6 +886,7 @@ impl Hub {
             integration_reconciler: std::sync::OnceLock::new(),
         });
         let _ = way.me.set(Arc::downgrade(&way));
+        way.lines.offer_verifications(way.offers_feature(verifications::FEATURE));
         // The record told how the Vault password stands, as `keys.db` has
         // it, before anyone is served (VP-1): a hub that stopped between
         // the two never takes a plain yes for a locked item, nor refuses

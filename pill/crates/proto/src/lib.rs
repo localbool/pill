@@ -140,6 +140,7 @@ pub mod when;
 pub mod usage;
 pub mod vault;
 pub mod userinfo;
+pub mod verification;
 pub mod version;
 pub mod view_contracts;
 pub mod view_offers;

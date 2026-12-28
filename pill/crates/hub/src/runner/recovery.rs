@@ -114,7 +114,9 @@ fn has_word(text: &str, word: &str) -> bool {
 /// out-of-memory kill among them), crashed, its stream to the node was cut,
 /// or it wedged on a prompt sent right after a cancel and was retired
 /// ([`post_cancel_stall`]). Never a usage, rate or quota limit ([`retryable`], held and waited
-/// out instead), a refused sign-in, an MCP server that failed to start, a
+/// out instead), a refused sign-in, an account Google wants verified
+/// ([`crate::grant_broker::validation_required`]: Antigravity exits on it
+/// mid-prompt, and says so beside why), an MCP server that failed to start, a
 /// context the provider rejects, a harness that is not there, an Isolated VM
 /// that cannot run it as the machine is set up ([`VM_REFUSED`]), a
 /// configuration or model refused, or a stop someone asked for. A reply
@@ -122,6 +124,9 @@ fn has_word(text: &str, word: &str) -> bool {
 /// ([`stream_chunk_headline`]).
 pub(crate) fn is_unplanned_crash(error: &str) -> bool {
     let error = stream_chunk_headline(error).unwrap_or(error);
+    if crate::grant_broker::validation_required(error) {
+        return false;
+    }
     let error = error.to_lowercase();
     if error.trim().is_empty() || is_context_poison_or_refusal(&error) || VM_REFUSED.iter().any(|said| error.contains(said)) {
         return false;

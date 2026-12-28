@@ -44,6 +44,9 @@
 //!   are cut with `reason`, and it is let in no more.
 //! - `sign_in_link`: a sign-in address (`account`, `link`, `code?`) to the
 //!   owner's connected devices, as a harness's sign-in on a node gives one.
+//! - `verification_required`: an account a thread's person must verify, as
+//!   its frame has it, to the owner's devices that have the thread open.
+//! - `verification_cleared`: that it is over (`thread`), to the same.
 //! - `oauth_capture`: how the catchers of a sign-in's return stand
 //!   (`account?`, `flow_id?`, `state`, `port?`) to the owner's connected
 //!   devices, as the hub says it.
@@ -375,6 +378,22 @@ async fn handle(state: &mut State, request: Value) -> Result<Value, String> {
                 serde_json::from_value(request.clone()).map_err(|e| format!("the link: {e}"))?;
             let hub = state.hub();
             let sent = hub.feed.to_member(&hub.record.owner, &pill_proto::client::FeedFrame::SignInLink(link));
+            Ok(json!({ "sent": sent }))
+        }
+        "verification_required" => {
+            let required: pill_proto::verification::VerificationRequired =
+                serde_json::from_value(request.clone()).map_err(|e| format!("the verification: {e}"))?;
+            let hub = state.hub();
+            let thread = required.thread.clone();
+            let sent = hub.feed.to_viewers(&thread, std::slice::from_ref(&hub.record.owner), &pill_proto::client::FeedFrame::VerificationRequired(required));
+            Ok(json!({ "sent": sent }))
+        }
+        "verification_cleared" => {
+            let over: pill_proto::verification::VerificationCleared =
+                serde_json::from_value(request.clone()).map_err(|e| format!("its end: {e}"))?;
+            let hub = state.hub();
+            let thread = over.thread.clone();
+            let sent = hub.feed.to_viewers(&thread, std::slice::from_ref(&hub.record.owner), &pill_proto::client::FeedFrame::VerificationCleared(over));
             Ok(json!({ "sent": sent }))
         }
         "oauth_capture" => {

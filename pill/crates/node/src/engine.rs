@@ -218,6 +218,18 @@ pub trait RunHook: Send + Sync + 'static {
     /// opened before then (an HTTP tool session, HC-2A) can end with them.
     /// One a process started after `since` opened is not theirs.
     fn processes_ended(&self, _chat: &str, _since: std::time::Instant) {}
+
+    /// `chat`'s turn fails on an account its person must verify, said right
+    /// before its end, as its process still stands. The address in it is a
+    /// one-time sign-in: never written, logged or kept. Never waits on the
+    /// hub.
+    fn verification_action(&self, _chat: &str, _action: &zeron_proto::VerificationAction) {}
+
+    /// Whether such an account is one whose person may be asked: read as the
+    /// run says it, from memory alone.
+    fn may_ask_to_verify(&self, _chat: &str) -> bool {
+        false
+    }
 }
 
 /// A run one thread's agent wants to start in another thread.
@@ -1742,6 +1754,18 @@ impl RunEnvironment for Hooked {
         let (hook, chat) = (self.hook.clone(), chat_id.map(str::to_owned));
         // Read from the node's store and settings: never on the runtime's own threads.
         tokio::task::spawn_blocking(move || hook.run_fingerprint(&harness, chat.as_deref())).await.ok().flatten()
+    }
+
+    fn verification_action(&self, chat_id: &str, action: &zeron_proto::VerificationAction) {
+        // Asked now, while the process it is said of is the thread's.
+        if !self.hook.may_ask_to_verify(chat_id) {
+            return;
+        }
+        let (hook, chat, action) = (self.hook.clone(), chat_id.to_owned(), action.clone());
+        // Whose chat it is, is read from the node's store: never on the
+        // runtime's own threads. Not waited for: the turn's end is not held
+        // back for it.
+        tokio::task::spawn_blocking(move || hook.verification_action(&chat, &action));
     }
 }
 

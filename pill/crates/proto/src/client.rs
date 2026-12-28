@@ -1519,6 +1519,14 @@ pub enum FeedFrame {
     /// The address a harness's own sign-in on a node asks to be opened:
     /// sent to the member's devices that are connected, kept nowhere.
     SignInLink(SignInLink),
+    /// An open thread's turn failed on an account its person must verify,
+    /// and the one-time address to do it at. Sent only to a client of the
+    /// workspace's owner that has that thread open ([`ClientFrame::Open`]),
+    /// as it comes and again as one opens it while it stands, and written
+    /// nowhere.
+    VerificationRequired(crate::verification::VerificationRequired),
+    /// An open thread's verification stands no longer.
+    VerificationCleared(crate::verification::VerificationCleared),
     /// How the catchers of a sign-in's return stand: sent to the member's
     /// devices that are connected, kept nowhere. `caught` is the word to
     /// finish it.
@@ -3249,6 +3257,8 @@ mod tests {
             FeedFrame::Bye(_) => "bye",
             FeedFrame::Health(_) => "health",
             FeedFrame::SignInLink(_) => "sign_in_link",
+            FeedFrame::VerificationRequired(_) => "verification_required",
+            FeedFrame::VerificationCleared(_) => "verification_cleared",
             FeedFrame::OauthCapture(_) => "oauth_capture",
             FeedFrame::Found(_) => "found",
             FeedFrame::Changes(_) => "changes",
@@ -3296,9 +3306,9 @@ mod tests {
         }
     }
 
-    const HUB_TAGS: [&str; 63] = [
+    const HUB_TAGS: [&str; 65] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
-        "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "oauth_capture",
+        "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "verification_required", "verification_cleared", "oauth_capture",
         "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "deliverables", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
         "usage_tick", "usage_settings", "dictation_result", "dictation_status", "harness_sign_in", "harness_updates", "cua_pip", "live_screen_held",
         "notify", "notify_dismiss",
@@ -3802,6 +3812,9 @@ mod tests {
                 "from": {"kind": "thread", "thread": THR}, "text": "The launch plan is ready.", "key": null, "project": PRJ, "thread": THR, "at": 1794873600000u64, "past": false,
                 "pinned_deliverables_count": 0, "rev": 22200, "created_rev": 22200}}, {"kind": "thread", "row": thread_row}], "total": 1421, "has_more": false})),
             ("hub-sign_in_link", json!({"t": "sign_in_link", "account": "gemini", "link": "https://accounts.example/sign-in?client=pill", "code": "ABCD-1234"})),
+            ("hub-verification_required", json!({"t": "verification_required", "thread": "thr_01JD0000000000000000000002", "harness": "antigravity",
+                "reason": "Verify your account to continue.", "verification_url": "https://accounts.google.com/v3/signin/continue?plt=sample", "credentials_cleared": true, "expires_at": 1794874500000u64})),
+            ("hub-verification_cleared", json!({"t": "verification_cleared", "thread": "thr_01JD0000000000000000000002"})),
             ("hub-oauth_capture", json!({"t": "oauth_capture", "account": "codex", "state": "port_in_use", "port": 1455})),
             ("hub-oauth_capture-flow", json!({"t": "oauth_capture", "flow_id": "rmo_1", "state": "listening", "port": 51180})),
             ("hub-health", json!({"t": "health", "row": {"well": false, "at": 1794873600000u64,

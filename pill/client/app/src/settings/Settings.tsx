@@ -58,7 +58,7 @@ import { nameSettingsPages } from "../shell/settingsPageNames";
 import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBack";
 import { closeDetail } from "./detail";
 import { harnessId, signInLinkStays } from "./harnessAuth";
-import { hearCapture, heardLink, lineOpened } from "./accountCapture";
+import { accountHeld, hearCapture, heardLink, lineOpened } from "./accountCapture";
 import type { Place, Screen } from "../route";
 import { ProjectPage } from "./ProjectParts";
 import { lineDown, link, send, status, the, useListLoaded, useRow, useRows, useRowsOf } from "../sync";
@@ -1593,7 +1593,9 @@ function listenForSignIns() {
     heardLink(l.account, l.link);
     setLinks({ ...links(), [l.account]: { link: l.link, ...(l.code ? { code: l.code } : {}) } });
     // The member started it and it waits on them: the account's page, unless they are already where it goes on (its
-    // harness's page or its own, or onboarding), where the sign-in panel they pressed shows it.
+    // harness's page or its own, or onboarding), where the sign-in panel they pressed shows it, or in a thread whose
+    // card started it.
+    if (accountHeld(l.account)) return;
     const screen = place().screen;
     const p = the();
     // The rows as Models and onboarding watch them (by name); a bare list where nothing watches that one.

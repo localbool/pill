@@ -398,6 +398,11 @@ const sameWords = (t: Extract<Turn, { kind: "me" }>, x: Pending) => inWords(t.te
  * whose turn failed before its harness answered (`failed-`). Each waits under an id of the hub's own, in the words sent.
  */
 const putBack = (id: string) => id.startsWith("folded-") || id.startsWith("failed-");
+/**
+ * Whether the hub holds the message a turn failed on, put back before its harness answered (`failed-`): it runs that one
+ * again itself once what refused it is over (an account signed in again), so nobody need send it a second time.
+ */
+export const heldFailed = (row: Row | null | undefined): boolean => ((row?.queued as Row[] | null | undefined) ?? []).some((q) => String(q.id).startsWith("failed-"));
 /** How the hub joins the words of steers it puts back together (`fold_runs`). */
 const JOIN = "\n\n";
 /** A `pill-attached` block as the hub writes it (its body on one line), ending the words or a joined message's part. */

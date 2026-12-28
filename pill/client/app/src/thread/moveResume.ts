@@ -73,7 +73,7 @@ export function previewOf(rawText: string, allowAttached = true): string {
  * caller's `thread.send`). The member's own plain `thread.send` (`attached: false`, #44299 N6) is still theirs to send
  * again: only its block, if any, is read as their words (`mayCarryAttached`), never the files it lists.
  */
-function lastMessageOf(turns: readonly Turn[]): LastMessage | null {
+export function lastMessageOf(turns: readonly Turn[]): LastMessage | null {
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]!;
     if (t.kind !== "me") continue;
@@ -89,6 +89,21 @@ function lastMessageOf(turns: readonly Turn[]): LastMessage | null {
     return { rawText, preview: previewOf(rawText, allowAttached), files, fileCount, mentions: me.mentions ?? [], ...(allowAttached ? {} : { allowAttached: false }) };
   }
   return null;
+}
+
+/** What stands between turns and is no message (`isSeam`). A kind not named here is taken for one: nothing is sent past it. */
+const SEAMS: readonly Turn["kind"][] = ["divider", "handoff", "fresh"];
+
+/**
+ * The member's own message that opened `turn`, as `lastMessageOf` reads one: the one right before its first part, seams
+ * aside. Null where something else opened it (another agent, a wake, the hub) or its start is not on this device: never
+ * one from further back, which a turn before has answered already.
+ */
+export function messageThatOpened(turns: readonly Turn[], turn: Pick<Extract<Turn, { kind: "ag" }>, "head">): LastMessage | null {
+  let i = turns.findIndex((t) => t.kind === "ag" && t.head === turn.head) - 1;
+  while (i >= 0 && SEAMS.includes(turns[i]!.kind)) i--;
+  const by = turns[i];
+  return by?.kind === "me" ? lastMessageOf([by]) : null;
 }
 
 /**

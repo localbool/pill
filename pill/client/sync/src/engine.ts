@@ -2293,6 +2293,15 @@ export class Engine {
         // It can carry a secret: to the screen as it came, not into the copy.
         this.post({ op: "sign_in_link", account: frame.account, link: frame.link, ...(frame.code ? { code: frame.code } : {}) });
         break;
+      case "verification_required": {
+        // Its address is a one-time sign-in: to the screen as it came, not into the copy.
+        const { t: _t, ...required } = frame;
+        this.post({ op: "verification_required", frame: required });
+        break;
+      }
+      case "verification_cleared":
+        this.post({ op: "verification_cleared", thread: frame.thread });
+        break;
       case "oauth_capture": {
         // How a sign-in under way stands now: to the screen as it came, not into the copy.
         const { t: _t, ...said } = frame;

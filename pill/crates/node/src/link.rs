@@ -1187,6 +1187,36 @@ impl Link {
         self.wake.notify_one();
     }
 
+    /// An account to verify, on the line that stands or not at all: its
+    /// address signs whoever opens it in, so none waits for a later line,
+    /// whose hub may be another, or for a thread whose account is signed in
+    /// again by then ([`Self::let_go_verifications`]).
+    pub fn verification(&self, frame: pill_proto::verification::VerificationRequiredFrame) {
+        let mut loose = self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Under the lock: a line that goes down from here on lets go of it.
+        if !self.connected() {
+            return;
+        }
+        if loose.len() >= LOOSE_LIMIT {
+            loose.pop_front();
+        }
+        loose.push_back(NodeFrame::VerificationRequired(frame));
+        drop(loose);
+        self.wake.notify_one();
+    }
+
+    /// Lets go of every account to verify not sent yet: its line is over.
+    fn let_go_verifications(&self) {
+        self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|frame| !matches!(frame, NodeFrame::VerificationRequired(_)));
+    }
+
+    /// The line is down. Whether it was up.
+    fn line_down(&self) -> bool {
+        let was = self.connected.swap(false, Ordering::AcqRel);
+        self.let_go_verifications();
+        was
+    }
+
     /// Takes every call `call` of the hub's tools ([`NodeFrame::ToolCall`])
     /// still waiting in the loose frames out of them, unsent: a call nobody
     /// waits for any longer is never put on the line, and a call sent again
@@ -1688,7 +1718,7 @@ pub async fn run(node: Arc<Node>) {
         }
         node.link.alerts.lost();
         crate::lifeline::hub_lost();
-        let welcomed = node.link.connected.swap(false, Ordering::AcqRel);
+        let welcomed = node.link.line_down();
         // What the hub acknowledged stays kept by age from now until a hub
         // welcomes the node again: one put back to an earlier copy while
         // it was away is sent what it lost.
@@ -2156,7 +2186,7 @@ where
     struct Disconnected<'a>(&'a Arc<Node>);
     impl Drop for Disconnected<'_> {
         fn drop(&mut self) {
-            self.0.link.connected.store(false, Ordering::Release);
+            self.0.link.line_down();
             // As [`run`]'s: kept by age until the next welcome.
             self.0.store().line_lost(now_ms());
         }
@@ -2449,6 +2479,17 @@ where
     crate::spotlight::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
     // A message of the system's is sent as one only to a hub that reads it.
     node.link.set_hub_speaks_system_message(welcome.features.iter().any(|feature| feature == pill_proto::wire::SYSTEM_MESSAGE_FEATURE));
+    // An account to verify is said only to a hub that reads it, on the line
+    // as it stands: its address is never kept here for a later one.
+    let verifies = welcome.features.iter().any(|feature| feature == pill_proto::verification::VERIFICATION_REQUIRED_FEATURE);
+    let weak = Arc::downgrade(node);
+    node.shared.send_verifications_to(verifies.then(|| -> crate::node::VerificationsTo {
+        Box::new(move |frame| {
+            if let Some(node) = weak.upgrade() {
+                node.link.verification(frame);
+            }
+        })
+    }));
     // The node's own skills linked before are taken away only on a hub
     // that gives turns the hub's skills.
     node.shared.set_hub_skills(welcome.features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE));
@@ -2815,6 +2856,7 @@ fn line_up(node: &Node) {
     // subscribes again on this line, and the hub has none until one does.
     node.terminals.welcomed();
     link.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    link.let_go_verifications();
     link.connected_at.store(now_ms(), Ordering::Release);
     link.connected.store(true, Ordering::Release);
 }
@@ -4012,6 +4054,36 @@ mod tests {
         let NodeFrame::CuaPip(second) = link.take_pip().unwrap() else { panic!("a picture") };
         assert_eq!(second.thread_id, thread(2));
         assert!(link.take_pip().is_none());
+    }
+
+    /// An account to verify goes on the line it was said on or on none: its
+    /// address is never kept for the next line, whose hub may be another.
+    /// What else waits is kept as ever.
+    #[test]
+    fn an_account_to_verify_never_waits_for_another_line() {
+        let link = Link::new();
+        let asks = || pill_proto::verification::VerificationRequiredFrame {
+            thread: thread(1),
+            harness: "antigravity".into(),
+            reason: "Verify your account to continue.".into(),
+            verification_url: "https://accounts.google.com/v3/signin/continue?plt=SECRET".into(),
+            credentials_cleared: true,
+        };
+        let waits = || link.loose.lock().unwrap().iter().filter(|frame| matches!(frame, NodeFrame::VerificationRequired(_))).count();
+        link.verification(asks());
+        assert!(link.loose_sent(), "none is kept while the line is down");
+        link.connected.store(true, Ordering::Release);
+        link.verification(asks());
+        link.verification(asks());
+        link.send(NodeFrame::Applied(pill_proto::wire::Applied { id: "x".into(), ok: true, error: None, stopped: false, rotated: false }));
+        assert_eq!(waits(), 2);
+        assert!(link.has_urgent(&None));
+        assert!(link.line_down());
+        assert_eq!(waits(), 0, "gone with its line");
+        assert_eq!(link.loose.lock().unwrap().len(), 1, "and it alone");
+        assert!(!link.line_down());
+        link.verification(asks());
+        assert_eq!(waits(), 0);
     }
 
     /// A terminal's live events are urgent and go in order, none while the

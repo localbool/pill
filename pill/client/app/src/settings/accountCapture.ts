@@ -320,6 +320,9 @@ export function holdAccount(account: string): () => void {
   };
 }
 
+/** Whether something on screen shows this account's sign-in (`holdAccount`): it goes on there. */
+export const accountHeld = (account: string): boolean => (held.get(account) ?? 0) > 0;
+
 /** Why a finish was turned away, in the words of the page the member has just left ("Sign-in cancelled", "Sign-in failed"). */
 const endedWords = (reason: unknown): string => (/access_denied/i.test(String(reason ?? "")) ? "Sign-in cancelled" : plainWords(reason, "Sign-in failed"));
 

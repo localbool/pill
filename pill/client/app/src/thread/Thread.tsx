@@ -4,7 +4,7 @@
 import { keepBehind } from "../shell/behind";
 import { SetupTop } from "../craft/SetupHead";
 import { crafted } from "../craft/which";
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Loading, Match, Show, Switch, createEffect, createMemo, createSignal, flush, lazy, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row, Window } from "@pill/sync";
 import { currentVersion, resolveMemberUiPrefs, shows, switchers, versionsOf } from "@pill/sync";
@@ -66,6 +66,7 @@ import { Composer, TagMark } from "./Composer";
 import { UploadBubbles } from "./UploadBubbles";
 import { outgoingBubbles } from "./uploadSend";
 import { SlotWait, useSlotWait } from "./SlotWait";
+import { heldVerification, listenForVerifications } from "./verification";
 import { LeaseWait } from "./LeaseWait";
 import { type LeaseWaitInfo, parseLeaseWait } from "./leaseWait";
 import { sandboxStatusIcon, sandboxStatusLine } from "./sandboxStatus";
@@ -186,6 +187,8 @@ import {
 import type { BgJob, TrayItem } from "./blocks";
 import { isCodeModeCall, pictureName, picturesName, pictureSrc, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
 import { MindCard } from "./MindCard";
+import { antigravityPooled } from "../settings/harnessAuth";
+import { routingRead } from "../settings/sourcesOn";
 import { ThreadSuggestCard } from "../settings/integrations/ThreadSuggestCard";
 import { AccessRequestCard, isOpen as requestOpen, placeRequests } from "../settings/integrations/AccessRequestCard";
 import { SetupHost } from "../settings/integrations/SetupSheet";
@@ -225,7 +228,7 @@ import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
-import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, saidBy, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, heldFailed, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, saidBy, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
 import type { InlineTurn, PendingFeedback } from "./pending";
 import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
@@ -256,6 +259,31 @@ import { bindRename, focusRename, holdRestHeight, sendRename } from "../shell/in
 import type { RenameEnd } from "../shell/inlineRename";
 import { giveFocusBack } from "./keysTaken";
 import { ProvenanceChips } from "../hive/ProvenanceChips";
+
+/** Asked for by the first thread that needs one: it signs in as Settings does, and no other thread carries that. */
+const VerificationCard = lazy(() => import("./VerificationCard"));
+
+/** The way to verify an account from a failed turn's own notice, where no composer has the card: none for a pool's. */
+function VerifyHere(props: { thread: string }): JSX.Element {
+  const accounts = useRows("account", () => ({ kind: "account" }));
+  const workspace = useRows("workspace", () => ({ kind: "workspace" }));
+  return (
+    <Show when={workspace().length > 0 && !antigravityPooled(accounts(), routingRead(workspace()[0]?.routing))}>
+      <div class="tfail-a">
+        <Show when={heldVerification(props.thread)}>
+          {(v) => (
+            <a class="u-btn pri" href={v().href} target="_blank" rel="noopener noreferrer">
+              Complete verification
+            </a>
+          )}
+        </Show>
+        <button type="button" class="u-btn" aria-label="Open Antigravity settings" onClick={() => go(settingsAt("models", "antigravity"))}>
+          Open settings
+        </button>
+      </div>
+    </Show>
+  );
+}
 
 /** A thread opened from a link in this one (the sender, linked find): a jump across the app. */
 const openJump = (id: string, project: string | null): void => go({ project, screen: { kind: "thread", id } }, { via: "jump" });
@@ -1402,6 +1430,8 @@ function AgentTurn(props: {
   host?: () => number;
   /** The member reads answers only: a finished turn's work rests folded to one line of counts. */
   answers: boolean;
+  /** The thread's newest turn: only its failure is still to be put right. */
+  last: boolean;
 }): JSX.Element {
   // Its row of actions shows while the pointer or the focus is on the turn (turnOver.ts).
   let turnEl: HTMLElement | undefined;
@@ -1601,6 +1631,10 @@ function AgentTurn(props: {
                     <summary aria-label={`Error details: ${f().reason || f().head}`}>Error details</summary>
                     <pre class="tfail-o">{f().detail}</pre>
                   </details>
+                </Show>
+                {/* A thread with no composer has no card over it: the way out is here. */}
+                <Show when={!props.messageable && props.last && f().verification && hasFeature("antigravity_verification")}>
+                  <VerifyHere thread={props.thread} />
                 </Show>
               </div>
             </div>
@@ -2710,6 +2744,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const watched = role();
     return canMessageThread(r, watched && str(watched.id) === id ? watched : id ? the().row("role", id) : undefined);
   });
+  // Before the thread is opened: what the hub has to say of its account to verify comes with its pieces.
+  createEffect(link, () => listenForVerifications(the()));
+  untrack(() => listenForVerifications(the()));
   const { window, more, jumpTo, moreNewer, jumpToLatest, reading } = useThread(tid);
   const outcome = useRow("outcome", () => str((row()?.outcomes as string[] | undefined)?.[0]) || null);
   // A thread run again from an edited message shows one version at a time:
@@ -3301,6 +3338,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // knows its own row by it.
     const sentWith = r?.sent_with && typeof r.sent_with === "object" && !Array.isArray(r.sent_with) ? (r.sent_with as Row) : null;
     return pendingFor(props.id, turns(), queued, state, takesTurn(), Date.now(), ready, w?.after ?? 0, taking, sentWith, turnSince(r), turnUnsaid(r), turnFailedAt(r), waitCancelledAt(r));
+  });
+  // The newest turn failed on an account its person must verify, with nothing sent or running since: the card over the
+  // composer, one to that turn (`VerificationCard`).
+  const toVerify = createMemo(() => {
+    const t = lastAg();
+    if (!hasFeature("antigravity_verification") || !messageable() || !t || running() || queued() || sentAhead().length) return null;
+    return turnFailure(t)?.verification ? t : null;
   });
   // The queued message the composer's strip leaves out, its copy in the transcript already. Read once `sentAhead` is: a
   // copy is the message's that just left the queue before it can be one's of the same words behind it (pending.ts).
@@ -6169,6 +6213,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     deliverables={placed().at.get(t().key)}
                     host={layout.host}
                     answers={answersOnly()}
+                    last={t().key === lastAg()?.key}
                   />
                 </Match>
               </Switch>
@@ -6457,6 +6502,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       <div class="th-foot">
         <QueuedNext thread={props.id} items={inlineNext()} row={inlineRow} onGone={focusComposer} />
         <Tray thread={props.id} items={trayItems()} waiting={trayWaits()} stop={!messageable() && live() && trayWaits()} onStop={stop} onJob={openJob} onShow={(b) => (b.startsWith(RENDER_BLOCK_PREFIX) ? showRender(b.slice(RENDER_BLOCK_PREFIX.length)) : showCard(b))} onGone={focusComposer} ready={trayReady()} />
+        <Show when={toVerify()}>
+          {(turn) => (
+            <Loading>
+              <VerificationCard thread={props.id} turn={turn()} turns={turns()} waits={heldFailed(row())} project={str(row()?.project) || null} onSent={sentHere} onGone={focusComposer} />
+            </Loading>
+          )}
+        </Show>
       </div>
       <JobSheet job={jobOpen()} onClose={() => setJobOpen(null)} />
       {/* "Fork thread?": the one confirm every Fork here asks through (requestFork), mounted once, open for this thread's. */}

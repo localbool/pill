@@ -5447,6 +5447,15 @@ impl Inner {
     }
 
     fn publish(&self, chat_id: &str, event: &AgentEvent) -> u64 {
+        // Never journaled nor heard by whoever follows the run: its address
+        // is a one-time sign-in, for the host alone (the run's loop hands it
+        // over before it gets here).
+        if event.is_verification() {
+            if let AgentEvent::VerificationAction(action) = event {
+                self.registry.verification_action(chat_id, action);
+            }
+            return 0;
+        }
         let seq = match self.journal.append(chat_id, event) {
             Ok(seq) => seq,
             Err(err) => {
@@ -11405,6 +11414,13 @@ async fn drive_run(
                 }
             };
 
+            // An account its person must verify: to the host at once, ahead
+            // of the errored `Done` it explains, and nowhere else. It holds
+            // back or lets go of nothing below.
+            if let AgentEvent::VerificationAction(action) = &raw_event {
+                inner.registry.verification_action(&chat_id, action);
+                continue;
+            }
             // Before the journal, the document or a watcher has any of it.
             let mut raw_event = raw_event;
             sealer.event(&mut raw_event);
@@ -15552,9 +15568,22 @@ mod tests {
     /// them), oldest first, and the doc's assistant entries with no parts,
     /// read after the engine shut down (its last segment settled).
     async fn journaled_after(chat: &str, events: Vec<AgentEvent>, dones: usize) -> (Vec<AgentEvent>, usize) {
+        journaled_with(chat, events, dones, None).await
+    }
+
+    /// [`journaled_after`] with a host's run environment installed.
+    async fn journaled_with(
+        chat: &str,
+        events: Vec<AgentEvent>,
+        dones: usize,
+        host: Option<Arc<dyn crate::registry::RunEnvironment>>,
+    ) -> (Vec<AgentEvent>, usize) {
         use super::*;
         let (feed, rx) = mpsc::unbounded_channel();
         let registry = HarnessRegistry::new();
+        if let Some(host) = host {
+            registry.set_run_environment(host);
+        }
         registry.register(Arc::new(FeedHarness {
             feed: Mutex::new(Some(rx)),
         }));
@@ -15631,6 +15660,42 @@ mod tests {
             "the mark right ahead of its Done: {journaled:?}"
         );
         assert_eq!(empty_replies, 0, "no empty assistant stub for the mark");
+    }
+
+    /// An account its person must verify: its host is told once, the address
+    /// whole, and the address is in no journal, no file of the engine's and
+    /// nothing a follower of the run hears.
+    #[tokio::test]
+    async fn an_account_verification_reaches_the_host_and_nothing_else() {
+        #[derive(Default)]
+        struct Host(Mutex<Vec<(String, zeron_proto::VerificationAction)>>);
+        #[async_trait::async_trait]
+        impl crate::registry::RunEnvironment for Host {
+            async fn prepare(&self, _: HarnessId, _: Option<&str>, _: &mut RunRequest) -> Result<(), String> {
+                Ok(())
+            }
+            fn verification_action(&self, chat_id: &str, action: &zeron_proto::VerificationAction) {
+                self.0.lock().unwrap().push((chat_id.to_owned(), action.clone()));
+            }
+        }
+        let asked = zeron_proto::VerificationAction {
+            harness: "antigravity".into(),
+            reason: "Verify your account to continue.".into(),
+            verification_url: "https://accounts.google.com/v3/signin/continue?plt=SECRET".into(),
+            credentials_cleared: true,
+        };
+        let host = Arc::new(Host::default());
+        let (journaled, _) = journaled_with(
+            "chat-verification",
+            vec![started(), AgentEvent::VerificationAction(asked.clone()), errored("Verify your account to continue.")],
+            1,
+            Some(host.clone()),
+        )
+        .await;
+        assert_eq!(*host.0.lock().unwrap(), vec![("chat-verification".to_owned(), asked)]);
+        let kept = serde_json::to_string(&journaled).unwrap();
+        assert!(!kept.contains("SECRET") && !kept.contains("verificationAction"), "{kept}");
+        assert!(matches!(journaled.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, .. })), "{journaled:?}");
     }
 
     /// The mark never outlives the attempt it was said in: a `Done` that is

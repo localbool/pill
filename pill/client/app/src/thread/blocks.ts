@@ -1664,14 +1664,121 @@ function errorLine(raw: string): string {
   return /[\p{L}\p{N}]/u.test(plain) ? clipped(plain, REASON) : "";
 }
 
+/** An account its person must verify before its provider serves it, as a failed turn's error says. */
+export interface TurnVerification {
+  harness: "antigravity";
+  /** Why, in Google's words. */
+  reason: string;
+  /** Antigravity let its own sign-in go as it was refused: it must be signed in again. */
+  credentialsCleared: boolean;
+}
+
+/** The longest address of Google's a person is sent to, as the hub and the harness hold it. */
+const VERIFY_URL_MOST = 4096;
+
+/** The one host a person is sent to: no other of Google's, whose pages may be anyone's or send on to any address. */
+const VERIFY_HOST = "accounts.google.com";
+
+/**
+ * `url`, when it is an address of Google's a person may be sent to (`https`, no name or password in it, no port but 443,
+ * its host Google's sign-in itself, visible ASCII with no backslash), else "". The rule the hub and the harness hold it
+ * to (`google_verification_url`), held again here on the text itself and on what the browser makes of it.
+ */
+export function safeGoogleVerificationHref(url: unknown): string {
+  if (typeof url !== "string") return "";
+  const text = url.trim();
+  if (!text || text.length > VERIFY_URL_MOST || !/^[\x21-\x7e]+$/.test(text) || text.includes("\\")) return "";
+  if (!/^https:\/\/accounts\.google\.com(?::443)?(?=[/?#]|$)/i.test(text)) return "";
+  try {
+    const u = new URL(text);
+    return u.protocol === "https:" && u.hostname === VERIFY_HOST && !u.username && !u.password && !u.port ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The one path of it a person is offered to open: where Google goes on with the check it asked for. */
+const VERIFY_PATH = "/v3/signin/continue";
+/** Where that may send them on once verified: Google's own pages, none anyone may write or that send on. */
+const VERIFY_FINISH = new Set(["developers.google.com", "cloud.google.com", "gemini.google.com", "codeassist.google.com", "antigravity.google.com", "antigravity.google"]);
+
+/** `text` with its `%xx` read, once; null where one is broken or it says anything but visible ASCII with no backslash. */
+function percentDecoded(text: string): string | null {
+  try {
+    const said = decodeURIComponent(text);
+    return /^[\x21-\x7e]*$/.test(said) && !said.includes("\\") ? said : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `url` (a `continue=`, decoded) is a page Google may send a verified person on to. */
+function finishesAtGoogle(url: string): boolean {
+  const host = /^https:\/\/([^/?#]*)/i.exec(url)?.[1];
+  return host !== undefined && VERIFY_FINISH.has(host.replace(/:443$/, "").toLowerCase());
+}
+
+/**
+ * `url`, when it is one a person may be offered to open, else "": an address of `safeGoogleVerificationHref`'s at that one
+ * path as it is written, with Google's one-time token in it (`plt=`), that sends on only to a page of Google's own. The
+ * rule the hub and the harness offer one by (`google_verification_action_url`), held again here. Whether an error is
+ * Google's refusal at all is `safeGoogleVerificationHref`'s to say: one at an address that changed is a refusal still.
+ */
+export function safeGoogleVerificationActionHref(url: unknown): string {
+  const href = safeGoogleVerificationHref(url);
+  if (!href) return "";
+  const [, path, query = ""] = /^[^:]+:\/\/[^/?#]+([^?#]*)(?:\?([^#]*))?/.exec((url as string).trim()) ?? [];
+  if (path !== VERIFY_PATH || new URL(href).pathname !== VERIFY_PATH) return "";
+  let token = false;
+  // `;` parted parameters once, and still does to some that read them.
+  for (const said of query.split(/[&;]/)) {
+    const at = said.indexOf("=");
+    const name = percentDecoded(at < 0 ? said : said.slice(0, at));
+    const value = at < 0 ? "" : said.slice(at + 1);
+    if (name === null) return "";
+    if (name === "plt") {
+      if (!value) return "";
+      token = true;
+    } else if (name.toLowerCase() === "continue") {
+      const to = percentDecoded(value);
+      if (to === null || !finishesAtGoogle(to)) return "";
+    }
+  }
+  return token ? href : "";
+}
+
+/** Every link in `text` without its query or fragment: a verification's holds a one-time sign-in. */
+const cutLinks = (text: string): string => text.replace(/(https?:\/\/[^\s"'<>`?#]*)[?#][^\s"'<>`]*/gi, "$1");
+
+const VERIFY_REASON = "Verify your account to continue.";
+
+/**
+ * Google asking for Antigravity's account to be verified, from a failed turn's error: the banner's own two lines, as the
+ * harness says it, or Google's raw refusal in Antigravity's stderr (`IneligibleUserError`), as a node from before says it
+ * behind "isn't signed in". Null for any other error, a mention of either in one's words, and an address not Google's.
+ */
+function verificationOf(raw: string): TurnVerification | null {
+  const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+  const link = /^verify your account:\s*(\S+)/i.exec(lines[1] ?? "")?.[1];
+  const banner = /^verify your account to continue\.$/i.test(lines[0] ?? "") && !!safeGoogleVerificationHref(link);
+  const refusal = /IneligibleUserError([\s\S]*?)Verification URL:\s*["'<(]*([^\s"'<>)]+)/i.exec(raw);
+  if (!banner && !safeGoogleVerificationHref(refusal?.[2]?.replace(/[.,;\]]+$/, ""))) return null;
+  const said = (banner ? lines.find((l) => /^reason:/i.test(l))?.slice("reason:".length) : undefined) ?? /Reason:([\s\S]*)/i.exec(refusal?.[1] ?? "")?.[1] ?? "";
+  const reason = cutLinks(said).replace(/\s+/g, " ").replace(/\.{2,}/g, ".").trim();
+  return { harness: "antigravity", reason: clipped(reason || VERIFY_REASON, REASON), credentialsCleared: /Cleared credential file/i.test(raw) || (!banner && /isn['’]t signed in/i.test(raw)) };
+}
+
 /**
  * A turn that failed, as its end says it: a line that it failed, why in a line when its error says (`reason`), and its
  * error as it came when the line does not say all of it (`detail`, JSON laid out). Never an empty notice: with nothing
  * said, the line alone says whether it failed before it replied. Null for a turn still running or one that did not fail.
+ * `verification`: it failed on an account to be verified, said in Google's words, never as signed out.
  */
-export function turnFailure(turn: Pick<Extract<Turn, { kind: "ag" }>, "live" | "how" | "error" | "blocks">): { head: string; reason: string; detail: string } | null {
+export function turnFailure(turn: Pick<Extract<Turn, { kind: "ag" }>, "live" | "how" | "error" | "blocks">): { head: string; reason: string; detail: string; verification?: TurnVerification } | null {
   if (turn.live || turn.how !== "failed") return null;
   const raw = (turn.error ?? "").trim();
+  const verification = raw ? verificationOf(raw) : null;
+  if (verification) return { head: "Verification required", reason: verification.reason, detail: cutLinks(shownOutput(raw)), verification };
   const reason = raw ? errorLine(raw) : "";
   const shown = raw ? shownOutput(raw) : "";
   const detail = shown && shown.replace(/\s+/g, " ").trim() !== reason ? shown : "";

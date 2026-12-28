@@ -13,7 +13,7 @@ import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
 import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
 import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
-import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
+import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo, VerificationRequiredFrame } from "./frames.js";
 import { rowId, ulid } from "./ids.js";
 import { decode, encode } from "./wire.js";
 import { specKey } from "./lists.js";
@@ -133,6 +133,9 @@ export interface ThreadWatch {
   jumpToLatest(): void;
   stop(): void;
 }
+
+/** What the hub says of an account an open thread's person must verify. Its address is a one-time sign-in: kept in memory alone. */
+export type VerificationRequiredGiven = Omit<VerificationRequiredFrame, "t">;
 
 /** A sign-in address for an account, as the hub sent it. */
 export interface SignInLinkGiven {
@@ -373,6 +376,8 @@ export class Pill {
   private refusalListeners = new Set<(answer: Answer & { ok: false }) => void>();
   private signInListeners = new Set<(link: SignInLinkGiven) => void>();
   private captureListeners = new Set<(said: OauthCaptureSaid) => void>();
+  private verificationListeners = new Set<(required: VerificationRequiredGiven) => void>();
+  private verificationClearedListeners = new Set<(thread: string) => void>();
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
@@ -796,6 +801,12 @@ export class Pill {
         break;
       case "sign_in_link":
         for (const fn of this.signInListeners) fn({ account: message.account, link: message.link, ...(message.code ? { code: message.code } : {}) });
+        break;
+      case "verification_required":
+        for (const fn of this.verificationListeners) fn({ ...message.frame });
+        break;
+      case "verification_cleared":
+        for (const fn of this.verificationClearedListeners) fn(message.thread);
         break;
       case "oauth_capture":
         for (const fn of this.captureListeners) fn({ ...message.said });
@@ -1501,6 +1512,21 @@ export class Pill {
   onSignInLink(fn: (link: SignInLinkGiven) => void): () => void {
     this.signInListeners.add(fn);
     return () => this.signInListeners.delete(fn);
+  }
+
+  /**
+   * Each account an open thread's person must verify, as the hub says it: when its turn fails, and again as the thread
+   * is opened while it stands. Never kept here.
+   */
+  onVerificationRequired(fn: (required: VerificationRequiredGiven) => void): () => void {
+    this.verificationListeners.add(fn);
+    return () => this.verificationListeners.delete(fn);
+  }
+
+  /** Each open thread whose verification is over. */
+  onVerificationCleared(fn: (thread: string) => void): () => void {
+    this.verificationClearedListeners.add(fn);
+    return () => this.verificationClearedListeners.delete(fn);
   }
 
   /**

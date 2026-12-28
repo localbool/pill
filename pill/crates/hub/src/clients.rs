@@ -473,6 +473,7 @@ impl Rows for RecordRows {
                         Err(err) => return Err(format!("the record could not be read: {err}")),
                     };
                     let (harness, nodes) = self.files.harness_sign_in(&harness, node.as_ref(), action, hub_holds, None).await?;
+                    self.way.lines.machines_sign_in_said(&harness, &nodes, self.way.clock.now());
                     Ok(FeedFrame::HarnessSignIn(pill_proto::client::HarnessSignInGot { req, harness, nodes }))
                 }
                 // How a harness's CLI stands and a check for its newest
@@ -870,6 +871,12 @@ pub struct Lines {
     /// The record, from the hub's start on: when each device was last seen
     /// is kept there ([`Lines::keep_seen`]).
     record: Arc<std::sync::OnceLock<Record>>,
+    /// The accounts threads' people must verify, told to the screens that
+    /// have those threads open: in memory alone.
+    verifications: Arc<crate::verifications::Verifications>,
+    /// Whether this hub offers the card they are opened from
+    /// ([`Lines::offer_verifications`]): not until it is said.
+    verifies: Arc<std::sync::atomic::AtomicBool>,
     /// Tests' stand-in lines while no feed is up: each its member, its
     /// device and the notification frames it was sent.
     #[cfg(test)]
@@ -1159,6 +1166,118 @@ impl Lines {
     /// Returns how many lines it went to.
     pub fn integration_pip(&self, frame: &pill_proto::IntegrationPipFrameEvent) -> usize {
         self.feed.get().map_or(0, |feed| feed.integration_pip(frame))
+    }
+
+    /// Whether this hub offers the card an account is verified from
+    /// ([`crate::verifications::FEATURE`]), as its welcome says.
+    pub(crate) fn offer_verifications(&self, offered: bool) {
+        self.verifies.store(offered, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn offers_verifications(&self) -> bool {
+        self.verifies.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A thread's turn fails on an account its person must verify: held
+    /// ([`crate::verifications`]), and told to the owner's lines that have
+    /// the thread open, and no other. Returns how many lines it went to.
+    pub(crate) async fn verification_required(&self, required: pill_proto::verification::VerificationRequired, clock: &Arc<dyn crate::clock::Clock>) -> usize {
+        let thread = required.thread.clone();
+        // Held first: a screen that opens the thread from here on is told
+        // as it does ([`Lines::verification_for`]).
+        let holding = self.verifications.hold(required.clone(), clock.now());
+        if holding.sweep {
+            // Swept while any stands: a lapsed address is not kept for want
+            // of anyone asking.
+            let (held, clock) = (self.verifications.clone(), clock.clone());
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    if !held.sweep(clock.now()) {
+                        break;
+                    }
+                }
+            });
+        }
+        for gone in &holding.let_go {
+            self.tell_verification_over(gone);
+        }
+        let Some(feed) = self.feed.get() else { return 0 };
+        let mut members = Vec::new();
+        for member in feed.viewers(&thread) {
+            if self.owns_and_sees(&member, &thread).await {
+                members.push(member);
+            }
+        }
+        // Over, or replaced by a newer one, while the record was read.
+        if self.verifications.of(&thread, clock.now()).as_ref() != Some(&required) {
+            return 0;
+        }
+        feed.to_viewers(&thread, &members, &pill_proto::client::FeedFrame::VerificationRequired(required))
+    }
+
+    /// What stands for `thread`, for a screen of `member`'s that just opened
+    /// it: none for any member but the owner, or where they do not see it.
+    pub(crate) async fn verification_for(&self, member: &pill_proto::MemberId, thread: &pill_proto::ThreadId, clock: &dyn crate::clock::Clock) -> Option<pill_proto::verification::VerificationRequired> {
+        self.verifications.of(thread, clock.now())?;
+        if !self.owns_and_sees(member, thread).await {
+            return None;
+        }
+        self.verifications.of(thread, clock.now())
+    }
+
+    /// `thread`'s verification is over (a turn of it completed): the lines
+    /// that have it open are told, where one stood.
+    pub(crate) fn verification_over(&self, thread: &pill_proto::ThreadId, now: pill_proto::Millis) {
+        if self.verifications.clear(thread, now) {
+            self.tell_verification_over(thread);
+        }
+    }
+
+    /// Every verification is over: Antigravity was signed in again.
+    pub(crate) fn verifications_over(&self, now: pill_proto::Millis) {
+        for thread in self.verifications.clear_all(now) {
+            self.tell_verification_over(&thread);
+        }
+    }
+
+    /// How machines' own sign-ins to `harness` (an id) stand, as they just
+    /// said: Antigravity's done on one ends every verification.
+    pub(crate) fn machines_sign_in_said(&self, harness: &str, machines: &[pill_proto::client::NodeHarnessSignIn], now: pill_proto::Millis) {
+        if harness != "antigravity" {
+            return;
+        }
+        // Each is heard: one done does not leave another's word unread.
+        let done = machines.iter().filter(|machine| self.verifications.sign_in_said(&machine.node, &machine.state)).count();
+        if done > 0 {
+            self.verifications_over(now);
+        }
+    }
+
+    fn tell_verification_over(&self, thread: &pill_proto::ThreadId) {
+        if let Some(feed) = self.feed.get() {
+            let over = pill_proto::client::FeedFrame::VerificationCleared(pill_proto::verification::VerificationCleared { thread: thread.clone() });
+            feed.to_viewers(thread, &feed.viewers(thread), &over);
+        }
+    }
+
+    /// Whether `member` is the workspace's owner, and the record has `thread`
+    /// and lets them see it. Not where that cannot be told. The owner's
+    /// alone, as the machines' own sign-ins are: the address signs whoever
+    /// opens it in to the account, with no password asked.
+    async fn owns_and_sees(&self, member: &pill_proto::MemberId, thread: &pill_proto::ThreadId) -> bool {
+        let Some(record) = self.record.get() else { return false };
+        let (member, thread) = (member.clone(), thread.clone());
+        record
+            .read(move |store| {
+                if store.find::<pill_proto::Member>(member.as_str())?.is_none_or(|row| row.revoked || row.role != pill_proto::MemberRole::Owner) || store.find::<pill_proto::Thread>(thread.as_str())?.is_none() {
+                    return Ok(false);
+                }
+                let actor = pill_proto::Actor::Member { member };
+                Ok(store.sees_thread_ids(&actor, std::slice::from_ref(&thread)).is_ok_and(|seen| seen.contains(&thread)))
+            })
+            .await
+            .unwrap_or(false)
     }
 
     /// A running cloud browser's whole live view, as it arrives or changes
@@ -1651,6 +1770,12 @@ impl Devices for PairedDevices {
     /// miss that a return was caught, and wait for good.
     fn greet(&self, member: &pill_proto::MemberId, push: &mut dyn FnMut(&pill_proto::client::FeedFrame)) {
         self.way.oauth_capture.greet(member, push);
+    }
+
+    /// The verification its thread's account waits on, if one stands: a
+    /// page loaded again would lose the address, which is told once.
+    fn opened(&self, member: pill_proto::MemberId, thread: pill_proto::ThreadId) -> Fut<'_, Vec<pill_proto::client::FeedFrame>> {
+        Box::pin(async move { self.way.lines.verification_for(&member, &thread, &*self.way.clock).await.map(pill_proto::client::FeedFrame::VerificationRequired).into_iter().collect() })
     }
 
     fn seen(&self, device: &str) {

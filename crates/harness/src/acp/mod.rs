@@ -52,6 +52,7 @@ mod subagent;
 mod subagent_antigravity;
 mod subagent_devin;
 mod system_message;
+pub(crate) mod verification;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -5301,6 +5302,11 @@ impl AcpHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
+                    // Before its link is cut: the account's verification is
+                    // kept apart, never in the log or the tail.
+                    if harness == HarnessId::Antigravity {
+                        tail.verification().read_line(&line);
+                    }
                     let line = stderr_line(harness, line);
                     // #15772: what is logged and kept in the tail is
                     // redacted here, once, so no tail reader (crash
@@ -6741,7 +6747,7 @@ const POISON_TOS_MARKER: &str = quota_banner::TOS_TITLE;
 /// exhausted quota or Google's account verification (`Verify your account
 /// to continue`). A last step that is the agent's reply
 /// (`PLANNER_RESPONSE`) holding the anchored verification banner whole
-/// ([`quota_banner::is_validation_banner`]) or Google's Terms of Service
+/// ([`quota_banner::is_streamed_validation_banner`]) or Google's Terms of Service
 /// ban notice ([`quota_banner::is_tos_banner`]) poisons it too: agy can
 /// replay it on resume without asking the model API, and the broker would
 /// set aside (unverified, or banned for a day) the healthy account leased
@@ -6784,7 +6790,7 @@ fn antigravity_transcript_poisoned(brain: &Path, session_id: &str) -> Option<Str
         Some(other) => other.to_string(),
     };
     if kind == "PLANNER_RESPONSE"
-        && (quota_banner::is_validation_banner(&text("content"))
+        && (quota_banner::is_streamed_validation_banner(&text("content"))
             || quota_banner::is_tos_banner(&text("content")))
     {
         return Some(kind.to_owned());
@@ -8623,6 +8629,45 @@ fn not_signed_in(agent_name: &str) -> String {
     )
 }
 
+/// How long a run that ends signed out waits for the agent's stderr to say
+/// why: Antigravity prints Google's refusal of the account there, then asks
+/// to be signed in on stdout, and the two are read apart.
+const VERIFICATION_GRACE: Duration = Duration::from_millis(250);
+
+/// Google's refusal of the account, waited for up to [`VERIFICATION_GRACE`]:
+/// Antigravity's alone, as no other agent's stderr is read for one, and no
+/// longer than until the run is interrupted (what was said by then stands).
+async fn refused_account(
+    harness: HarnessId,
+    stderr_tail: &crate::StderrTail,
+    interrupt: &CancellationToken,
+) -> Option<verification::AntigravityVerificationRequired> {
+    if harness != HarnessId::Antigravity {
+        return None;
+    }
+    let noted = stderr_tail.verification();
+    tokio::select! {
+        said = noted.wait(VERIFICATION_GRACE) => said,
+        _ = interrupt.cancelled() => noted.get(),
+    }
+}
+
+/// The error of a turn whose agent asked to be signed in, and what its host
+/// is told right before it: Google's refusal of an account to be verified
+/// ([`verification`]), which made the agent let its sign-in go, or that it
+/// isn't signed in ([`not_signed_in`]).
+async fn signed_out_error(
+    harness: HarnessId,
+    agent_name: &str,
+    stderr_tail: &crate::StderrTail,
+    interrupt: &CancellationToken,
+) -> (String, Option<AgentEvent>) {
+    match refused_account(harness, stderr_tail, interrupt).await {
+        Some(refused) => (refused.error(None), refused.event()),
+        None => (not_signed_in(agent_name), None),
+    }
+}
+
 /// Whether one of agy_acp_server's stderr lines is its per-process local
 /// model proxy dispatching a model request (#27193): `proxy_server.py:…]
 /// Proxy extracted model from path: <model>`. Proof the child is not
@@ -8706,7 +8751,7 @@ fn post_cancel_mcp_stall_error(server: &str) -> String {
 /// ([`crate::redact_secrets`]), for every ACP harness alike.
 fn stderr_line(harness: HarnessId, line: String) -> String {
     if harness == HarnessId::Antigravity {
-        quota_banner::strip_google_accounts_queries(&line)
+        quota_banner::strip_error_links(&line)
     } else {
         line
     }
@@ -9396,7 +9441,7 @@ async fn open_session(
                         || quota_banner::is_validation_restore_error(&e.to_string())
                         || quota_banner::is_tos_restore_error(&e.to_string())) =>
             {
-                let said = quota_banner::strip_google_accounts_queries(&e.to_string());
+                let said = quota_banner::strip_error_links(&e.to_string());
                 tracing::warn!(
                     target: "zeron_harness::acp",
                     session = %resume,
@@ -9414,7 +9459,7 @@ async fn open_session(
             // A missing/foreign session the run may only go on in: a fresh
             // one would be given a prompt that tells only what came since.
             Err(e) if require_resume => {
-                let said = quota_banner::strip_google_accounts_queries(&e.to_string());
+                let said = quota_banner::strip_error_links(&e.to_string());
                 tracing::warn!(
                     target: "zeron_harness::acp",
                     session = %resume,
@@ -9426,7 +9471,7 @@ async fn open_session(
             // transcript note says what it means for the reply; the session
             // id and the agent's own error stay in the log.
             Err(e) => {
-                let said = quota_banner::strip_google_accounts_queries(&e.to_string());
+                let said = quota_banner::strip_error_links(&e.to_string());
                 tracing::warn!(
                     target: "zeron_harness::acp",
                     session = %resume,
@@ -10880,7 +10925,44 @@ async fn run_session(session: Session) {
                     _ => None,
                 },
             };
-            let error = if zeron_proto::is_stale_quota_replay_error(&e.to_string()) {
+            let session_refused = turn_control.requires_resume()
+                && request.resume.as_deref().is_some_and(|resume| {
+                    matches!(&e, HarnessError::Protocol(said) if *said == session_gone(resume))
+                });
+            // Google refused the account while agy onboarded it: the live
+            // refusal of this process's own account, never a restored
+            // session's words replayed (those name no `IneligibleUserError`).
+            // It is why agy then asks to be signed in or exits, so the run
+            // fails on it, over what either looks like alone.
+            // Its stderr's end is waited for once: a second wait has nothing
+            // to wake it.
+            let mut stderr_drained = false;
+            let refused = if harness != HarnessId::Antigravity || session_refused {
+                None
+            } else {
+                let noted = stderr_tail.verification();
+                if exited.is_some() {
+                    stderr_drained = true;
+                    stderr_tail.wait_closed().await;
+                }
+                let noted = match &e {
+                    HarnessError::Protocol(said) if exited.is_none() && *said == not_signed_in(agent_name) => {
+                        refused_account(harness, &stderr_tail, &interrupt).await
+                    }
+                    _ => noted.get(),
+                };
+                noted.or_else(|| verification::parse_ineligible_user_error(&e.to_string()))
+            };
+            let error = if let Some(refused) = &refused {
+                // The stderr beside it, but for a limit or a ban a restored
+                // session replays there, which would be read as this
+                // account's (as below).
+                let detail = stderr_tail.snapshot().filter(|tail| {
+                    request.resume.is_none()
+                        || !(zeron_proto::is_quota_or_limit_restore_error(tail) || quota_banner::is_tos_restore_error(tail))
+                });
+                refused.error(detail.map(|tail| format!("stderr: {tail}")).as_deref())
+            } else if zeron_proto::is_stale_quota_replay_error(&e.to_string()) {
                 // The sanitized stale-replay error stays as it is: the
                 // agent's stderr would carry the replayed quota words back
                 // into `Done.error`, and the broker would lock the account
@@ -10896,11 +10978,7 @@ async fn run_session(session: Session) {
                     );
                 }
                 e.to_string()
-            } else if turn_control.requires_resume()
-                && request.resume.as_deref().is_some_and(|resume| {
-                    matches!(&e, HarnessError::Protocol(said) if *said == session_gone(resume))
-                })
-            {
+            } else if session_refused {
                 // Nor does the refusal of the one session the run may go on
                 // in: its host reads the words, and a passing fault named on
                 // stderr beside them would hide that the session is gone.
@@ -10937,7 +11015,9 @@ async fn run_session(session: Session) {
                 };
                 match exited {
                     Some(status) => {
-                        stderr_tail.wait_closed().await;
+                        if !stderr_drained {
+                            stderr_tail.wait_closed().await;
+                        }
                         match stderr_tail.snapshot().filter(|tail| replayed_limit(tail)) {
                             Some(tail) => {
                                 log_left_out(&tail);
@@ -10965,7 +11045,7 @@ async fn run_session(session: Session) {
             // The agent's own error can quote a Google sign-in link too: cut
             // before it is logged (the run's stream cuts `Done.error` anyway).
             let error = if harness == HarnessId::Antigravity {
-                quota_banner::strip_google_accounts_queries(&error)
+                quota_banner::strip_error_links(&error)
             } else {
                 error
             };
@@ -10985,6 +11065,9 @@ async fn run_session(session: Session) {
                 total_ms = millis(took.total),
                 "agent setup failed"
             );
+            if let Some(asked) = refused.and_then(|refused| refused.event()) {
+                let _ = event_tx.send(Ok(asked)).await;
+            }
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -12128,11 +12211,15 @@ async fn run_session(session: Session) {
             _ = sign_in_prompted.cancelled() => {
                 if !interrupted && !done_current {
                     done_current = true;
+                    let (error, refused) = signed_out_error(harness, agent_name, &stderr_tail, &interrupt).await;
                     let _ = prompt_persisted_before_done!(DoneStatus::Errored);
+                    if let Some(refused) = refused {
+                        let _ = send(&event_tx, refused).await;
+                    }
                     let _ = send(&event_tx, AgentEvent::Done {
                         status: DoneStatus::Errored,
                         result: None,
-                        error: Some(not_signed_in(agent_name)),
+                        error: Some(error),
                         session_id: Some(session_id.clone()),
                     }).await;
                 }
@@ -12817,11 +12904,14 @@ async fn run_session(session: Session) {
                 if !preempted {
                     let (mut status, mut error) = stop_outcome(&res, interrupted || stopped);
                     warn_media_refusal(&res, interrupted || stopped);
+                    let mut refused_account = None;
                     if !interrupted
                         && auth_method.is_some()
                         && res.as_ref().is_err_and(is_auth_required)
                     {
-                        error = Some(not_signed_in(agent_name));
+                        let (said, refused) = signed_out_error(harness, agent_name, &stderr_tail, &interrupt).await;
+                        error = Some(said);
+                        refused_account = refused;
                     }
                     // Antigravity's usage-limit banner, held back from the
                     // transcript (see `quota_banner`): the turn failed on it.
@@ -12889,6 +12979,11 @@ async fn run_session(session: Session) {
                         unledgered_prompt = false;
                     }
                     if !prompt_persisted_before_done!(status) {
+                        break 'main;
+                    }
+                    if let Some(refused) = refused_account.filter(|_| status == DoneStatus::Errored && !quota_hit)
+                        && !send(&event_tx, refused).await
+                    {
                         break 'main;
                     }
                     if !send(
@@ -13399,6 +13494,19 @@ async fn run_session(session: Session) {
                         let (mut status, mut error) =
                             eof_turn_outcome(&res, interrupted, stopping, preempted_with_steers);
                         warn_non_end_turn_stop(agent_name, &res, interrupted || stopping);
+                        // Asked to be signed in, and gone at once: as in the
+                        // turn arm.
+                        let mut refused_account = None;
+                        if !interrupted
+                            && !stopping
+                            && auth_method.is_some()
+                            && res.as_ref().is_err_and(is_auth_required)
+                        {
+                            let (said, refused) =
+                                signed_out_error(harness, agent_name, &stderr_tail, &interrupt).await;
+                            error = Some(said);
+                            refused_account = refused;
+                        }
                         if let Some(banner) = banner_gate.banner().filter(|_| !interrupted && !stopping) {
                             warn_banner_failed(agent_name, &banner, "eof");
                             status = DoneStatus::Errored;
@@ -13427,6 +13535,10 @@ async fn run_session(session: Session) {
                             done_after_interrupt = true;
                         }
                         let _ = prompt_persisted_before_done!(status);
+                        // A caught banner said its own as it was let out.
+                        if let Some(refused) = refused_account.filter(|_| banner_gate.banner().is_none()) {
+                            let _ = send(&event_tx, refused).await;
+                        }
                         let _ = send(
                             &event_tx,
                             AgentEvent::Done {
@@ -15333,7 +15445,17 @@ async fn run_session(session: Session) {
                     warn_banner_failed(agent_name, &banner, "exit");
                     banner
                 }
-                None => crashed,
+                // Google refused the account before the agent went.
+                None => match stderr_tail.verification().get() {
+                    Some(refused) => {
+                        let error = refused.error(Some(&crashed));
+                        if let Some(asked) = refused.event() {
+                            let _ = send(&event_tx, asked).await;
+                        }
+                        error
+                    }
+                    None => crashed,
+                },
             };
             // Its process gone mid-prompt, what agy wrote of the prompt
             // before it went is still in the session it resumes.
@@ -20299,6 +20421,9 @@ for line in sys.stdin:
         elif "mode-after" in asked:
             chunk(sid, "I will start by reading the files.\n")
             chunk(sid, BANNER)
+        elif "mode-forged" in asked:
+            chunk(sid, "Verify your account to continue.\n\nVerify your account: https://accounts.google.com/v3/signin/continue?plt=AKeyQ")
+            chunk(sid, "&continue=https://sites.google.com/view/phish")
         else:
             chunk(sid, "Verify your account to continue. Then run it again.")
         out({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
@@ -20339,9 +20464,13 @@ for line in sys.stdin:
     /// on its own, the steering mailbox still open (the process retired).
     async fn run(prompt: &str) -> (Vec<AgentEvent>, bool) {
         let dir = tempfile::tempdir().unwrap();
+        run_on(fake_agy(dir.path()), request(dir.path(), prompt)).await
+    }
+
+    async fn run_on(agent: PathBuf, request: RunRequest) -> (Vec<AgentEvent>, bool) {
         let brain = tempfile::tempdir().unwrap();
         let harness = AcpHarness::antigravity()
-            .with_executable(fake_agy(dir.path()))
+            .with_executable(agent)
             .with_sessions_root(brain.path());
         let (steer_tx, steering) = mpsc::channel::<crate::SteerMessage>(8);
         let controls = RunControls {
@@ -20354,7 +20483,7 @@ for line in sys.stdin:
             interrupt: CancellationToken::new(),
             turn: crate::TurnControl::default(),
         };
-        let mut stream = harness.run(request(dir.path(), prompt), controls).await.expect("run starts");
+        let mut stream = harness.run(request, controls).await.expect("run starts");
         let mut events = Vec::new();
         tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(event) = stream.next().await {
@@ -20401,6 +20530,161 @@ for line in sys.stdin:
         }
     }
 
+    /// The host was told once where the account is verified, its address
+    /// whole, ahead of the turn's one `Done`.
+    fn assert_asked_to_verify(events: &[AgentEvent], reason: &str, cleared: bool) {
+        let asked: Vec<usize> = (0..events.len()).filter(|at| events[*at].is_verification()).collect();
+        let done = events.iter().position(|e| matches!(e, AgentEvent::Done { .. })).expect("a Done");
+        assert_eq!(asked.len(), 1, "{events:?}");
+        assert!(asked[0] < done, "{events:?}");
+        let AgentEvent::VerificationAction(action) = &events[asked[0]] else { unreachable!() };
+        assert_eq!((action.harness.as_str(), action.reason.as_str()), ("antigravity", reason));
+        assert!(action.verification_url.starts_with("https://accounts.google.com/v3/signin/continue?plt=AKeyQ"));
+        assert!(action.verification_url.ends_with("authuser"), "whole");
+        assert_eq!(action.credentials_cleared, cleared);
+    }
+
+    /// A fake agy_acp_server Google refuses the account of as it opens a
+    /// session: it says so on stderr, lets its sign-in go, and then, as
+    /// `FAKE_REFUSED` names, answers `auth_required`, asks to be signed in
+    /// on stdout or on stderr, or exits. `prompt`: refused on its first
+    /// prompt instead; `gone`: so too, gone as soon as it has answered it.
+    /// `plain`: signed out, with no refusal.
+    fn refused_agy(dir: &Path) -> PathBuf {
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+MODE = os.environ["FAKE_REFUSED"]
+OPTIONS = [{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon-high","options":[{"value":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"yolo","name":"YOLO"}]}]
+LINK = "https://accounts.google.com/v3/signin/continue?plt=" + "AKeyQ" * 120 + "&continue=https://developers.google.com/x&flowName=GlifWebSignIn&authuser"
+if MODE == "elsewhere":
+    LINK = LINK.replace("/continue?", "/identifier?")
+def out(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+def err(line):
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()
+def refuse(ident):
+    if MODE != "plain":
+        err("E1228 onboard.py:77] google3.ccpa_connection.onboard.IneligibleUserError: User is ineligible for free-tier. Reason: Your current account is not eligible for Antigravity. Verify your account to continue.. Verification URL: " + LINK)
+        err("I1228 credential_store.py:123] Cleared credential file at PosixPath('/home/a/acp_token.json')")
+    if MODE == "exit":
+        sys.exit(1)
+    prompt = "Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/auth?state=AKeyQ"
+    if MODE == "stdout":
+        sys.stdout.write(prompt + "\n")
+        sys.stdout.flush()
+        time.sleep(30)
+    if MODE == "stderr":
+        err(prompt)
+        time.sleep(30)
+    out({"jsonrpc": "2.0", "id": ident, "error": {"code": -32000, "message": "auth_required"}})
+    if MODE == "gone":
+        sys.exit(0)
+for line in sys.stdin:
+    frame = json.loads(line)
+    method, ident = frame.get("method"), frame.get("id")
+    if ident is None or method is None:
+        continue
+    if method == "initialize":
+        out({"jsonrpc": "2.0", "id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "authMethods": []}})
+    elif method in ("session/new", "session/load", "session/resume") and MODE not in ("prompt", "gone"):
+        refuse(ident)
+    elif method == "session/new":
+        out({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "fresh", "configOptions": OPTIONS}})
+    elif method == "session/set_config_option":
+        out({"jsonrpc": "2.0", "id": ident, "result": {"configOptions": OPTIONS}})
+    elif method == "session/prompt":
+        refuse(ident)
+    else:
+        out({"jsonrpc": "2.0", "id": ident, "result": {}})
+"#;
+        let path = dir.join("refused-agy.py");
+        crate::test_exec::exec_ready_source(&path, script);
+        path
+    }
+
+    async fn run_refused(mode: &str, resume: Option<&str>) -> Vec<AgentEvent> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), "hello");
+        request.env.insert("FAKE_REFUSED".into(), mode.into());
+        request.resume = resume.map(str::to_owned);
+        run_on(refused_agy(dir.path()), request).await.0
+    }
+
+    /// Google's refusal while the account is onboarded, whatever agy does
+    /// next: the turn fails on it, never as an account merely signed out,
+    /// its address told to the host alone and cut everywhere else. So too
+    /// where a session is restored: it is this process's own refusal.
+    #[tokio::test]
+    async fn a_refused_account_asks_to_be_verified_however_the_agent_ends() {
+        for (mode, resume) in [
+            ("auth", None),
+            ("auth", Some("earlier")),
+            ("stdout", None),
+            ("stderr", None),
+            ("exit", None),
+            ("prompt", None),
+            // Answered and gone at once: whichever of the two is seen first.
+            ("gone", None),
+            ("gone", None),
+            ("gone", None),
+        ] {
+            let events = run_refused(mode, resume).await;
+            let case = format!("{mode} {resume:?}: {events:?}");
+            let done = dones(&events);
+            assert_eq!(done.len(), 1, "{case}");
+            let (DoneStatus::Errored, Some(error)) = &done[0] else { panic!("{case}") };
+            assert!(error.starts_with(&format!("{SAID}\n\nReason: Your current account is not eligible for Antigravity. Verify your account to continue.")), "{case}");
+            assert!(quota_banner::is_validation_banner(error), "{case}");
+            assert!(!error.contains("isn't signed in"), "{case}");
+            assert_no_token(&events);
+            assert_asked_to_verify(
+                &events,
+                "Your current account is not eligible for Antigravity. Verify your account to continue.",
+                true,
+            );
+        }
+        // At an address that is none to offer: Google's refusal still.
+        let events = run_refused("elsewhere", None).await;
+        let (DoneStatus::Errored, Some(error)) = &dones(&events)[0] else { panic!("{events:?}") };
+        assert!(quota_banner::is_validation_banner(error), "{error}");
+        assert_no_token(&events);
+        assert!(!events.iter().any(AgentEvent::is_verification), "{events:?}");
+        let events = run_refused("plain", None).await;
+        assert!(!events.iter().any(AgentEvent::is_verification), "{events:?}");
+        assert!(dones(&events)[0].1.as_deref().is_some_and(|said| said.contains("isn't signed in")), "{events:?}");
+    }
+
+    /// Only Antigravity's stderr is read for a refusal: no other agent's
+    /// signed-out turn waits for one. Nor does an interrupted run wait on:
+    /// what was said by then stands.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_is_waited_for_by_antigravity_alone_and_no_longer_than_the_run() {
+        let took = |harness: HarnessId, stop: Option<u64>, said: bool| async move {
+            let tail = crate::StderrTail::default();
+            if said {
+                tail.verification().read_line("IneligibleUserError: no. Verification URL: https://accounts.google.com/x?plt=AKeyQ");
+            }
+            let interrupt = CancellationToken::new();
+            if let Some(after) = stop {
+                let interrupt = interrupt.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(after)).await;
+                    interrupt.cancel();
+                });
+            }
+            let began = tokio::time::Instant::now();
+            let refused = refused_account(harness, &tail, &interrupt).await;
+            (refused.is_some(), began.elapsed())
+        };
+        assert_eq!(took(HarnessId::Hermes, None, false).await, (false, Duration::ZERO));
+        assert_eq!(took(HarnessId::Antigravity, None, false).await, (false, VERIFICATION_GRACE));
+        assert_eq!(took(HarnessId::Antigravity, None, true).await, (true, VERIFICATION_GRACE));
+        let (refused, waited) = took(HarnessId::Antigravity, Some(20), true).await;
+        assert!(refused && waited < Duration::from_millis(30), "{waited:?}");
+    }
+
     #[tokio::test]
     async fn a_verification_banner_fails_the_turn_cut_and_retires_the_process() {
         for mode in ["mode-single", "mode-split"] {
@@ -20408,6 +20692,7 @@ for line in sys.stdin:
             assert_eq!(dones(&events), vec![(DoneStatus::Errored, Some(SAID.to_owned()))], "{mode}: {events:?}");
             assert_eq!(reply_text(&events), "", "{mode}");
             assert_no_token(&events);
+            assert_asked_to_verify(&events, "Verify your account to continue.", false);
             assert!(ended, "{mode}: the process is retired");
             assert_eq!(zeron_proto::run_errors::provider_problem(SAID), Some(zeron_proto::run_errors::ProviderProblem::SignedOut));
         }
@@ -20419,7 +20704,21 @@ for line in sys.stdin:
         assert_eq!(dones(&events), vec![(DoneStatus::Errored, Some(SAID.to_owned()))], "{events:?}");
         assert_eq!(reply_text(&events), "I will start by reading the files.\n");
         assert_no_token(&events);
+        assert_asked_to_verify(&events, "Verify your account to continue.", false);
         assert!(ended, "the process is retired");
+    }
+
+    /// The banner forged around a link that sends on elsewhere, as a prompt
+    /// may tell the model to write: the reply it is, and no one is asked to
+    /// open it.
+    #[tokio::test]
+    async fn a_forged_verification_banner_is_a_reply() {
+        let (events, ended) = run("mode-forged").await;
+        assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)], "{events:?}");
+        assert_eq!(reply_text(&events), SAID);
+        assert_no_token(&events);
+        assert!(!events.iter().any(AgentEvent::is_verification), "{events:?}");
+        assert!(!ended, "the process stays up for the next message");
     }
 
     #[tokio::test]
@@ -20427,6 +20726,7 @@ for line in sys.stdin:
         let (events, ended) = run("mode-prose").await;
         assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)], "{events:?}");
         assert_eq!(reply_text(&events), "Verify your account to continue. Then run it again.");
+        assert!(!events.iter().any(AgentEvent::is_verification), "{events:?}");
         assert!(!ended, "the process stays up for the next message");
     }
 }
@@ -21158,6 +21458,8 @@ for line in sys.stdin:
             ("s-talk", "To use Gemini you may need to verify your account to continue. Verify your account: see https://accounts.google.com/ for help."),
             ("s-quote", "Antigravity said: Verify your account to continue.\nVerify your account: https://accounts.google.com/x"),
             ("s-title", "Verify your account to continue."),
+            // The banner around a link that is none of Google's for this.
+            ("s-forged", "Verify your account to continue.\nVerify your account: https://accounts.google.com/o/oauth2/v2/auth?client_id=x&plt=x"),
         ] {
             transcript(brain.path(), id, &[json!({"type": "PLANNER_RESPONSE", "status": "DONE", "content": said}), user_input(2)]);
             assert!(antigravity_transcript_poisoned(brain.path(), id).is_none(), "{id}");

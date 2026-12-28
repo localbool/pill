@@ -1417,6 +1417,8 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::UsageSettings(_) => "usage_settings",
         FeedFrame::CuaPip(_) => "cua_pip",
         FeedFrame::LiveScreenHeld(_) => "live_screen_held",
+        FeedFrame::VerificationRequired(_) => "verification_required",
+        FeedFrame::VerificationCleared(_) => "verification_cleared",
         FeedFrame::IntegrationPip(_) => "integration_pip",
         FeedFrame::IntegrationSessionFrames(_) => "integration_session_frames",
         FeedFrame::IntegrationSessionLiveUrl(_) => "integration_session_live_url",
@@ -1754,7 +1756,7 @@ impl Client {
                 self.replies.insert(*req, frame.clone());
             }
             FeedFrame::TerminalEvent(event) => self.terminal_events.push(event.clone()),
-            FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::LiveScreenHeld(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) => {}
+            FeedFrame::UsageTick(_) | FeedFrame::CuaPip(_) | FeedFrame::LiveScreenHeld(_) | FeedFrame::IntegrationPip(_) | FeedFrame::IntegrationSessionLiveUrl(_) | FeedFrame::VerificationRequired(_) | FeedFrame::VerificationCleared(_) => {}
             FeedFrame::Board(changed) => self.boards.push(changed.clone()),
             FeedFrame::Deliverables(changed) => self.deliverables.push(changed.clone()),
             FeedFrame::BoardFrame(pushed) => self.board_frames.push(pushed.clone()),

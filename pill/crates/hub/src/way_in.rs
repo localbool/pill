@@ -4957,7 +4957,14 @@ impl WayIn {
                 }
                 not_kept(current.iter().find_map(sign_in_now))
             }
-            said => said.map(|_| ()),
+            said => {
+                // Antigravity is signed in again: what its threads were
+                // asked to verify is behind them.
+                if said.is_ok() && ours.is_some() && crate::signed_in::provider_matches(pill_proto::ANTIGRAVITY_PROVIDER, &row.provider) {
+                    self.lines.verifications_over(self.clock.now());
+                }
+                said.map(|_| ())
+            }
         }
     }
 

@@ -1102,6 +1102,20 @@ impl Conn {
         true
     }
 
+    /// [`Conn::push_kept`] while the client has `thread` on screen: nothing
+    /// is queued for one that closed it meanwhile.
+    pub(crate) fn push_open(&self, thread: &ThreadId, bytes: Bytes) -> bool {
+        {
+            let mut state = self.lock();
+            if state.closed || state.ending || !state.threads.get(thread).is_some_and(|cursor| cursor.open) {
+                return false;
+            }
+            state.push(Entry { bytes, kind: Kind::Kept, born: None });
+        }
+        self.readable.notify_one();
+        true
+    }
+
     /// Queues a board frame. Past the client's bound (frames or bytes),
     /// every board frame still queued and this one are dropped for one gap
     /// from the oldest seq among them, made by `gap`, so a slow client's

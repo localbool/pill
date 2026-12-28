@@ -895,6 +895,33 @@ impl Feed {
         went
     }
 
+    /// The members whose lines have `thread` on screen now, each once.
+    pub fn viewers(&self, thread: &ThreadId) -> Vec<MemberId> {
+        let mut members: Vec<MemberId> = Vec::new();
+        for conn in self.inner.tails.get(thread).map(|tail| tail.open_conns()).unwrap_or_default() {
+            if !members.contains(&conn.member) {
+                members.push(conn.member.clone());
+            }
+        }
+        members
+    }
+
+    /// A frame of `thread`'s for the lines of `members` that have it on
+    /// screen and no other: kept nowhere, never dropped for want of room. A
+    /// line that opens the thread later is told through
+    /// [`crate::needs::Devices::opened`]. Returns how many lines it went to.
+    pub fn to_viewers(&self, thread: &ThreadId, members: &[MemberId], frame: &FeedFrame) -> usize {
+        let Some(tail) = self.inner.tails.get(thread) else {
+            return 0;
+        };
+        let conns: Vec<Arc<Conn>> = tail.open_conns().into_iter().filter(|conn| members.contains(&conn.member)).collect();
+        if conns.is_empty() {
+            return 0;
+        }
+        let bytes = self.inner.frame(frame);
+        conns.iter().filter(|conn| conn.push_open(thread, bytes.clone())).count()
+    }
+
     /// One live frame of a metered integration session (NI-P4), for the
     /// lines that have its thread on screen and no other, as
     /// [`Feed::cua_pip`]: passed over by a line with no room, and held back
@@ -3015,6 +3042,10 @@ async fn handle(
                             tail.attach(&conn, open.have, opening);
                             let released = resume_screens(&inner, &conn, &open.thread);
                             send_released(&inner, &conn, released).await;
+                            // After its pieces, which name the turn it is of.
+                            for frame in inner.needs.devices.opened(conn.member.clone(), open.thread.clone()).await {
+                                conn.push_open(&open.thread, inner.frame(&frame));
+                            }
                         }
                     }
                     Err(reason) => {

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load, loadMany, SYNC_FRAMES } from "./ts.mjs";
 
-const { takesNow, projectArchivedOf, sentNow, steeredNow, steerResent, unsent, droppedHere, predictedHere, drawnAsSent, aheadOfQueue, pendingFor, forget, turnTakes, turnSince, turnUnsaid, turnFailedAt, waitCancelledAt, sentWait, hubHolds, behindQueued, isInlineQueued, carriedKey, wakeDue, FEEDBACK_MS, SETTLE_MS, AHEAD_MS, RESTS_MS } = await load("thread/pending");
+const { takesNow, projectArchivedOf, sentNow, steeredNow, steerResent, unsent, droppedHere, predictedHere, drawnAsSent, aheadOfQueue, pendingFor, forget, turnTakes, turnSince, turnUnsaid, turnFailedAt, waitCancelledAt, sentWait, hubHolds, behindQueued, isInlineQueued, carriedKey, heldFailed, wakeDue, FEEDBACK_MS, SETTLE_MS, AHEAD_MS, RESTS_MS } = await load("thread/pending");
 const { headWord } = await load("thread/blocks", SYNC_FRAMES);
 const J = JSON.stringify;
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -3431,4 +3431,10 @@ test("a message drawn here is read by who sent it, never by when it was last hel
   assert.deepEqual(carries({ ...own, by: { kind: "member", member: "mem_1" }, from: 5 }), [true, true, true, true]);
   // A channel's or a contact's stay their sender's words, held or not.
   for (const theirs of [{ via: "imessage" }, { by: { kind: "contact", contact: "ctc_1" } }]) assert.equal(carries({ ...own, attached: undefined, ...theirs, from: 5 })[0], false, JSON.stringify(theirs));
+});
+
+test("the hub holds the message a turn failed on only while it stands in the queue put back as such", () => {
+  const row = (...ids) => ({ queued: ids.map((id) => ({ id, text: "Plan the launch" })) });
+  assert.ok(heldFailed(row("failed-01K2")) && heldFailed(row("01K1", "failed-01K2")));
+  for (const not of [null, undefined, {}, { queued: null }, row(), row("01K1"), row("folded-01K2")]) assert.equal(heldFailed(not), false, JSON.stringify(not));
 });

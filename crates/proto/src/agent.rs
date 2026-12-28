@@ -4136,6 +4136,11 @@ pub enum AgentEvent {
     AvailableCommands {
         commands: Vec<SlashCommand>,
     },
+    /// The account the run is signed in to must be verified by its person
+    /// before the provider serves it, said right before the errored `Done` it
+    /// explains. Its address carries a one-time token: handed to the host in
+    /// memory alone, never journaled, published or folded into a doc.
+    VerificationAction(crate::VerificationAction),
     Error {
         message: String,
     },

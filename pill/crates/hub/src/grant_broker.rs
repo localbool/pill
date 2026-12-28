@@ -729,23 +729,48 @@ pub fn invalid_argument(error: &str) -> bool {
 const VERIFY_TITLE: &str = "verify your account to continue.";
 /// How the verification banner's link line opens.
 const VERIFY_BODY: &str = "verify your account:";
-/// Where the verification banner's link points.
-const VERIFY_URL: &str = "https://accounts.google.com/";
+/// What names Google's refusal of an account while Antigravity onboards it,
+/// and what its address stands after, lowercase.
+const INELIGIBLE: &str = "ineligibleusererror";
+const INELIGIBLE_URL: &str = "verification url:";
 
-/// Whether `error` is Antigravity's account-verification banner, as the
-/// harness's banner gate catches it (`zeron_harness`'s `quota_banner`):
-/// its first non-empty trimmed line is `Verify your account to continue.`
-/// and the next is `Verify your account:` with a Google sign-in link in it
-/// (ASCII case-insensitive), whether the link still has its query or was
-/// cut of it. Anchored: prose that quotes it is no banner.
+/// Whether `error` says Google wants the leased account verified:
+/// Antigravity's account-verification banner, as the harness's banner gate
+/// catches it (`zeron_harness`'s `quota_banner`) or says of a refusal while
+/// the account is onboarded (its `verification`): its first non-empty
+/// trimmed line is `Verify your account to continue.` and the next is
+/// `Verify your account:` with a link of Google's own in it (ASCII
+/// case-insensitive), whether the link still has its query or was cut of
+/// it. Anchored: prose that quotes it is no banner. Or that refusal raw, as
+/// a node from before says it, in the agent's stderr after its own `isn't
+/// signed in` ([`ineligible_user`]).
 pub(crate) fn validation_required(error: &str) -> bool {
     let mut lines = error.lines().map(str::trim).filter(|l| !l.is_empty());
     let (Some(title), Some(link)) = (lines.next(), lines.next()) else {
-        return false;
+        return ineligible_user(error);
     };
-    title.eq_ignore_ascii_case(VERIFY_TITLE)
+    let banner = title.eq_ignore_ascii_case(VERIFY_TITLE)
         && link.get(..VERIFY_BODY.len()).is_some_and(|head| head.eq_ignore_ascii_case(VERIFY_BODY))
-        && link.to_ascii_lowercase().contains(VERIFY_URL)
+        && opens_with_googles_link(&link[VERIFY_BODY.len()..]);
+    banner || ineligible_user(error)
+}
+
+/// Whether `error` holds Antigravity's raw `IneligibleUserError` with the
+/// address of Google's its account is verified at: one that names no such
+/// address is another refusal (a region, a plan), which no one verifies.
+fn ineligible_user(error: &str) -> bool {
+    // ASCII lowercasing keeps every byte offset.
+    let lower = error.to_ascii_lowercase();
+    let Some(at) = lower.find(INELIGIBLE) else { return false };
+    let Some(url) = lower[at..].find(INELIGIBLE_URL) else { return false };
+    opens_with_googles_link(&error[at + url + INELIGIBLE_URL.len()..])
+}
+
+/// Whether `text` opens with a link of Google's own
+/// ([`pill_proto::verification::google_verification_url`]).
+fn opens_with_googles_link(text: &str) -> bool {
+    let link = text.split_whitespace().next().unwrap_or_default().trim_matches(['"', '\'', '<', '>', '(', ')', '[', ']', '`', ',', '.']);
+    pill_proto::verification::google_verification_url(pill_proto::verification::cut_link(link)).is_some()
 }
 
 /// `reason` with the query (`?…`) and fragment (`#…`) cut from every
@@ -1915,6 +1940,38 @@ pub(crate) mod tests {
         ] {
             assert!(validation_required(said), "{said}");
             assert_eq!(outcome_of(said), required, "{said}");
+        }
+        // The refusal while the account is onboarded: as the harness says it
+        // now, and raw in the stderr of a node from before.
+        let refusal = "google3.ccpa_connection.onboard.IneligibleUserError: User is ineligible for free-tier. Reason: Your current account is not eligible for Antigravity. Verify your account to continue. Alternatively, try signing in with another personal Google account.. Verification URL: https://accounts.google.com/v3/signin/continue";
+        for said in [
+            format!("Verify your account to continue.\n\nVerify your account: https://accounts.google.com/v3/signin/continue\n\nReason: Your current account is not eligible for Antigravity.\n\nstderr: {refusal}\n401 unauthorized"),
+            format!("Antigravity isn't signed in. Open Settings → Providers → Antigravity and connect an account.; stderr: {refusal}\nCleared credential file at PosixPath('/x')"),
+            format!("Antigravity isn't signed in.; stderr: {refusal}?plt=AKeyQ&continue=https://developers.google.com/x"),
+            format!("transport closed; Antigravity exited unexpectedly (exit status: 1): {refusal}."),
+            // As the harness says it where agy exits on it mid-prompt.
+            format!("Verify your account to continue.\n\nVerify your account: https://accounts.google.com/v3/signin/continue\n\nReason: Your current account is not eligible for Antigravity.\n\nAntigravity exited unexpectedly (exit status: 1): {refusal}\nCleared credential file at PosixPath('/x')\nconnection reset by peer"),
+        ] {
+            assert_eq!(outcome_of(&said), required, "{said}");
+            // At a page of Google's no one is offered to open, a refusal
+            // still: the account is set aside.
+            for page in ["/v3/signin/identifier", "/o/oauth2/v2/auth", "/ServiceLogin"] {
+                let elsewhere = said.replace("/v3/signin/continue", page);
+                assert_eq!(outcome_of(&elsewhere), required, "{elsewhere}");
+            }
+            assert!(!crate::runner::signin_refused(&said), "no sign-in to try again on: {said}");
+            assert!(!crate::runner::is_unplanned_crash(&said), "no crash to take up again: {said}");
+            assert!(!crate::runner::transient_resume(&said), "no passing fault: {said}");
+        }
+        for not in [
+            "Antigravity isn't signed in. Open Settings → Providers → Antigravity and connect an account.",
+            "IneligibleUserError: this region is not served.",
+            "IneligibleUserError: no. Verification URL: https://evilgoogle.com/x",
+            "IneligibleUserError: no. Verification URL: https://sites.google.com/view/phish?next=https://accounts.google.com/",
+            "Verify your account to continue.\n\nVerify your account: https://www.google.com/url?q=https://evil.example/&r=https://accounts.google.com/",
+            "Verification URL: https://accounts.google.com/x",
+        ] {
+            assert!(!validation_required(not), "{not}");
         }
         for not in [
             "Verify your account to continue.",

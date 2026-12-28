@@ -1282,6 +1282,29 @@ impl Grants {
         self.lease_source(&harness_id(harness), routing, accounts).is_some()
     }
 
+    /// Whether `thread`'s Antigravity turn is known to run on an account of
+    /// the person's own: no lease is out for it, Antigravity is on its own
+    /// account (or nothing is set up: the machine's own sign-in), that
+    /// account is there and none a broker leases, and no broker of the
+    /// environment's could lease it one. Anything else is not known to be
+    /// theirs: on pill-router or an API provider, whose accounts may be a
+    /// pool's too, whether or not either is connected now (a hub started
+    /// again holds no lease it handed before, and the process it handed one
+    /// to may still run).
+    pub fn runs_on_own_account(&self, thread: &str, routing: &Routing, accounts: &[Account]) -> bool {
+        if lock(&self.leases).contains_key(thread) || lock(&self.slot).env_fallback.is_some() {
+            return false;
+        }
+        match harness_auth("antigravity", routing, accounts) {
+            EffectiveAuth::Account { account: Some(name) } => {
+                let named: Vec<&Account> = accounts.iter().filter(|account| account.name == name).collect();
+                !named.is_empty() && !named.iter().any(|account| account.leased)
+            }
+            EffectiveAuth::Account { account: None } | EffectiveAuth::NotSetUp => !accounts.iter().any(|account| account.leased),
+            EffectiveAuth::PillRouter | EffectiveAuth::Api { .. } => false,
+        }
+    }
+
     /// Why a turn of `id` on its account is refused where that account is
     /// the one leased from the grant broker but no lease is to be had: it
     /// is switched off, or this hub is not told of a broker. None where its
@@ -6584,6 +6607,58 @@ pub(crate) mod tests {
         let mut routing = Routing::default();
         routing.harnesses.insert("antigravity".into(), HarnessAuth { mode: AuthMode::PillRouter, provider: None });
         routing
+    }
+
+    /// Only an account known to be the person's own is theirs to verify:
+    /// never one on pill-router or an API provider, connected or not, nor
+    /// one a broker leases or may, though this hub holds no lease of it (it
+    /// was started again since, and the node's process was not).
+    #[tokio::test]
+    async fn only_an_account_known_to_be_the_persons_is_theirs_to_verify() {
+        let own = account("Antigravity", AccountKind::SignIn, "google-antigravity");
+        let mut leased = own.clone();
+        leased.leased = true;
+        let mut leased_off = leased.clone();
+        leased_off.state = AccountState::Off;
+        let key = account("Router", AccountKind::Key, "custom");
+        let on = |mode: AuthMode, provider: Option<&str>| {
+            let mut routing = Routing::default();
+            routing.harnesses.insert("antigravity".into(), HarnessAuth { mode, provider: provider.map(str::to_owned) });
+            routing
+        };
+        let accounts = [own.clone(), key.clone()];
+        let grants = Grants::default();
+        for (routing, accounts, theirs, case) in [
+            (Routing::default(), &accounts[..], true, "their sign-in the hub keeps"),
+            (on(AuthMode::Account, None), &accounts[..], true, "chosen"),
+            (Routing::default(), &[][..], true, "the machine's own"),
+            (on(AuthMode::Account, None), &[][..], true, "still to be signed in here"),
+            // Nothing of pill-router's is connected: still never theirs.
+            (on_pill_router(), &accounts[..], false, "on pill-router, not connected"),
+            (on(AuthMode::Api, Some("Router")), &accounts[..], false, "on an API provider"),
+            (on(AuthMode::Api, None), &accounts[..], false, "on one that is gone"),
+            (Routing::default(), std::slice::from_ref(&leased), false, "leased, its broker unknown here"),
+            (on(AuthMode::Account, None), std::slice::from_ref(&leased_off), false, "leased, switched off"),
+        ] {
+            assert_eq!(grants.runs_on_own_account(THREAD, &routing, accounts), theirs, "{case}");
+        }
+        // A pill-router beside an account of their own leases it nothing.
+        grants.reconfigure_pill_router(Some(&pill_router_at("http://127.0.0.1:1", true, false)), None);
+        assert!(grants.runs_on_own_account(THREAD, &Routing::default(), &accounts));
+        assert!(!grants.runs_on_own_account(THREAD, &on_pill_router(), &accounts));
+
+        // The environment's broker comes before the sign-in: whatever the
+        // accounts say, one may be out.
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        for accounts in [&accounts[..], &[]] {
+            assert!(!grants.runs_on_own_account(THREAD, &Routing::default(), accounts));
+        }
+        // A lease handed to the thread stands while its process may run on it.
+        granted_on_lease(&grants, &node(), turn(THREAD, "m1"), NOW).await;
+        lock(&grants.slot).env_fallback = None;
+        assert!(!grants.runs_on_own_account(THREAD, &Routing::default(), &accounts));
+        assert!(grants.runs_on_own_account(OTHER, &Routing::default(), &accounts));
     }
 
     /// The workspace's pill-router, taken up with no restart: connected, it
