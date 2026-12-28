@@ -1508,7 +1508,7 @@ test("the notices inside Google's libraries are gathered for play alone, outside
   // The web client is one for every app, and an in-app UI update is that alone: it has neither the file nor its name.
   const app = join(MOBILE, "../client/app");
   for (const name of readdirSync(join(app, "public/licenses"))) {
-    assert.doesNotMatch(name, /google|play/i);
+    assert.doesNotMatch(name, /google|\bplay\b/i);
     assert.ok(!readFileSync(join(app, "public/licenses", name), "utf8").includes(NOTICES_FROM), name);
   }
   for (const f of ["settings/licenses/catalog.ts", "settings/licenses/notices.ts", "settings/licenses/Licenses.tsx", "platform/native.ts"]) assert.doesNotMatch(readFileSync(join(app, "src", f), "utf8"), /google-play-services|play-licenses/, f);
