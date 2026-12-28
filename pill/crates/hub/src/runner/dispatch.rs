@@ -5537,7 +5537,7 @@ impl Runner {
             self.busy.remove(thread);
         }
         if view.last_host.is_none() {
-            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Node(node)));
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Node(node.clone())));
         }
         self.transcripts.set(thread, Meta::NoNode);
         if view.turn_open {
@@ -5545,6 +5545,10 @@ impl Runner {
         }
         self.tokens.clear_holds_work_for([thread]);
         self.slots_moved_away(thread);
+        // Nor is anything noted as given to a turn of it there: what one
+        // was made ready with, and never sent, included.
+        self.skill_grants.give(&node, thread, None, &[]);
+        self.mcp_hub.give(&node, thread, None, None, &[]);
         if let Err(why) = self.tokens.forget(thread) {
             eprintln!("pill-hub: the token thread {thread} had on the server it left is no longer taken, but was not dropped from disk: {why}");
         }
@@ -6489,8 +6493,10 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
-        let Some(view) = self.transcripts.view(thread) else { return };
-        let Some(node) = view.runner() else { return };
+        // An Agent-Managed server that does not take its work (it left that
+        // project) is told nothing, and is let go of.
+        let withheld = self.leave_refusing_server(thread).await;
+        let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()).filter(|_| !withheld) else { return };
         let rev = self.record.revision();
         if interrupt {
             let id = format!("interrupt:{thread}:parked:{rev}");
@@ -6532,8 +6538,24 @@ impl Runner {
         });
     }
 
+    /// Whether `node` is an Agent-Managed server that did not take
+    /// `thread`'s work as it was removed. [`server_refuses_in`] has every
+    /// server refuse a removed thread; its own project's still has what it
+    /// placed for it to take away, so its kept row and reach
+    /// ([`crate::reach::reaching_any`]) are weighed here. Fails closed.
+    async fn server_refused_removed(&self, thread: &ThreadId, node: &NodeId) -> bool {
+        let (of, on) = (thread.clone(), node.clone());
+        let read = self.record.read_fast(move |store| {
+            let Some(server) = store.find::<pill_proto::Node>(on.as_str())?.filter(|node| node.agent_managed.is_some()) else { return Ok(false) };
+            let Some(row) = store.find_any_thread(of.as_str())? else { return Ok(true) };
+            Ok(server_turns_away(&server, &row, &crate::reach::reaching_any(store, &row)?))
+        });
+        read.await.unwrap_or(true)
+    }
+
     /// A thread the record removed: its node stops its turn, if one runs,
-    /// and takes away everything it placed for it.
+    /// and takes away everything it placed for it. An Agent-Managed server
+    /// it had left is told nothing.
     pub(super) async fn remove_thread(&mut self, thread: &ThreadId) {
         self.asks_of_ended_turn(thread).await;
         if let Some(gone) = self.chunked.preps.take(thread) {
@@ -6600,8 +6622,10 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
-        let Some(view) = self.transcripts.view(thread) else { return };
-        let Some(node) = view.runner() else { return };
+        let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return };
+        if self.server_refused_removed(thread, &node).await {
+            return;
+        }
         let rev = self.record.revision();
         let id = format!("interrupt:{thread}:removed:{rev}");
         self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));

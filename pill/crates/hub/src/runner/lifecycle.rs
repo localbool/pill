@@ -943,12 +943,13 @@ impl Runner {
     /// the record's turn ends failed with why, and it is stopped on the link.
     async fn refused_on_link(&mut self, thread: &ThreadId, seq: u64, why: String) {
         self.end_turn(thread, format!("turn-ended:{thread}:refused:{seq}"), HowEnded::Failed, Some(why)).await;
-        self.stop_unadmitted(thread, seq);
+        self.stop_unadmitted(thread, seq).await;
     }
 
     /// Stops the turn `thread`'s node began at `seq`, which the record does
-    /// not run, on that node.
-    fn stop_unadmitted(&mut self, thread: &ThreadId, seq: u64) {
+    /// not run, on that node: never on an Agent-Managed server that does not
+    /// take its work.
+    async fn stop_unadmitted(&mut self, thread: &ThreadId, seq: u64) {
         // Paused, off, out of reach, blocked or refused: the turn is
         // stopped, and ran for nothing (its wake is not noted). Nor
         // is what its node said it runs kept open, nor opened again
@@ -961,7 +962,8 @@ impl Runner {
         if self.refused_begun.get(thread).is_none_or(|refused| refused.started < seq) {
             self.refused_begun.insert(thread.clone(), RefusedBegun::at(seq));
         }
-        if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) {
+        let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return };
+        if !server_refuses(&self.record, thread, &node).await {
             let id = format!("interrupt:{thread}:unadmitted:{seq}");
             self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
@@ -1182,7 +1184,7 @@ impl Runner {
                         }
                     }
                 }
-                self.stop_unadmitted(&thread, seq);
+                self.stop_unadmitted(&thread, seq).await;
             }
             TurnMark::Ended { outcome, error, how, grant, prompt_persisted, .. } => {
                 #[cfg(debug_assertions)]
@@ -3563,10 +3565,13 @@ impl Runner {
         self.refuse_node_turn(&thread, None);
         // The node is told the turn is over before anything else of the
         // thread's reaches it: a run of it the node still held never begins
-        // after the next turn's.
+        // after the next turn's. Never an Agent-Managed server that does not
+        // take its work.
         if let (Some(node), Some(turn)) = (&node, &turn) {
-            let id = format!("interrupt:{thread}:over:{turn}");
-            self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+            if !server_refuses(&self.record, &thread, node).await {
+                let id = format!("interrupt:{thread}:over:{turn}");
+                self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+            }
         }
         self.busy.remove(&thread);
         self.handed.remove(&thread);
@@ -3979,11 +3984,14 @@ impl Runner {
             self.busy.remove(&thread);
             self.handed.remove(&thread);
             // What the stuck turn's node still says it runs opens nothing:
-            // closed before the node is told, as every refusal is.
+            // closed before the node is told, as every refusal is. Never an
+            // Agent-Managed server that does not take its work.
             self.refuse_node_turn(&thread, Some(turn));
             if let Some(node) = view.runner().as_ref() {
-                let id = format!("interrupt:{thread}:stuck:{turn}");
-                self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+                if !server_refuses(&self.record, &thread, node).await {
+                    let id = format!("interrupt:{thread}:stuck:{turn}");
+                    self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+                }
             }
         }
         let label = thread_label(self.thread(&thread).await.as_ref());

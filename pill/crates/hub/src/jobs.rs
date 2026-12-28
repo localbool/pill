@@ -3089,9 +3089,12 @@ impl Jobs {
     }
 
     /// The leases held for the job the command `by` was to start, let go: the
-    /// record refused it, so the member's yes may still be used.
+    /// record refused it, so the member's yes may still be used. An empty
+    /// `by` ([`Jobs::started_by`]) is no command, and lets go of nothing.
     pub(crate) fn unstage_by(&self, by: &str) {
-        self.staged().retain(|_, held| held.by != by);
+        if !by.is_empty() {
+            self.staged().retain(|_, held| held.by != by);
+        }
     }
 
     /// Those of `leases` held for the job the command `by` was to start, let
@@ -3122,10 +3125,7 @@ impl Jobs {
     /// The leases `row` names, held for it no more: it ended, having taken
     /// them or not. Those held for another job stay.
     async fn unstage_job(&self, row: &Job) {
-        let by = self.started_by(row).await;
-        if !by.is_empty() {
-            self.unstage_by(&by);
-        }
+        self.unstage_by(&self.started_by(row).await);
     }
 
     /// The leases a job names (`leased`: its variables to `lease:<id>`), each
@@ -9488,6 +9488,12 @@ mod tests {
         assert!(!w.sent().iter().any(|f| matches!(f, HubFrame::RunJob(r) if r.job == job)), "never sent");
         assert!(jobs.holds_lease(&lent.leases[0].lease_id), "still held for the one it was");
         assert_eq!(lent.statuses().await, vec![Some(pill_proto::SecretLeaseStatus::Active)]);
+        // Held for a command not known, it is let go of by none: no job's
+        // ([`Jobs::started_by`] says nothing of one) is that one.
+        jobs.unstage_by("another command");
+        jobs.stage_leases(&lent.way, &thread, "", lent.staged()).unwrap();
+        drop(LetGo { jobs: &jobs, by: String::new() });
+        assert!(jobs.holds_lease(&lent.leases[0].lease_id), "an empty command lets go of nothing");
         lent.end();
     }
 

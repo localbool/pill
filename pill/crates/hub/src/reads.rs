@@ -2170,7 +2170,8 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     // An Agent-Managed server that does not take the thread's work
     // (it left that project), or the caller's, is asked nothing and
     // never named, connected or away.
-    if withheld_server(record, &sight, &thread, &node).await {
+    // Where the record cannot say, it is asked nothing either.
+    if withheld_server(record, &sight, &thread, &node).await.unwrap_or(true) {
         return Err(on_none());
     }
     // What changed is the files' own lines.
@@ -2225,9 +2226,10 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     // machine (a Home thread, one never run) has no folder: either
     // way its conversation alone is rewound.
     // Nor is one on an Agent-Managed server that does not take its
-    // work, or the caller's: asked nothing and never named.
+    // work, or the caller's: asked nothing and never named. Where the
+    // record cannot say, the preview fails, as the rewind would.
     let runner = match way.transcripts.view(&thread).and_then(|view| view.runner()) {
-        Some(node) if withheld_server(record, &sight, &thread, &node).await => None,
+        Some(node) if withheld_server(record, &sight, &thread, &node).await? => None,
         runner => runner,
     };
     let (files, unavailable) = match runner {
@@ -3375,14 +3377,20 @@ async fn seen_thread(record: &Record, sight: &Sight, thread: &ThreadId) -> Resul
 
 /// Whether `node`, where `thread` is noted, is an Agent-Managed server that
 /// does not take its work, or that of the thread that asks
-/// ([`crate::runner::server_refuses`]): read as no machine then.
-async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> bool {
-    for of in std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)) {
-        if crate::runner::server_refuses(record, of, node).await {
-            return true;
+/// ([`crate::runner::server_refuses_in`]): read as no machine then. An error
+/// where the record cannot be read.
+async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> Result<bool, String> {
+    let of: Vec<ThreadId> = std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)).cloned().collect();
+    let node = node.clone();
+    let read = record.read_fast(move |store| {
+        for thread in &of {
+            if crate::runner::server_refuses_in(store, thread, &node)? {
+                return Ok(true);
+            }
         }
-    }
-    false
+        Ok(false)
+    });
+    read.await.map_err(store_err)
 }
 
 /// The usage dashboard, kept for a thread to the projects it sees: in a

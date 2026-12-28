@@ -4259,6 +4259,11 @@ async fn an_idle_compaction_made_as_its_thread_leaves_the_server_is_never_sent()
         let (made, go) = hub.nodes.outbox().pause_at("compaction:made");
         hub.compact_standalone(&thread, at, None);
         tokio::time::timeout(SOON, made.notified()).await.expect("it is made ready");
+        // What it was made ready with, noted as given to it there.
+        let mcp = hub.way.mcp().unwrap();
+        let runtime = pill_proto::EffectiveRuntime::Node { node: server.node.clone() };
+        let given = pill_proto::ResolvedMcpServer { id: "mcp_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), name: "docs".into(), local: false, integration: None, safety_notes: Vec::new() };
+        mcp.give(&server.node, &thread, None, Some(&runtime), &[given]);
         if leaves {
             owner_does(&hub, &owner, "thread.move", serde_json::json!({ "thread": thread, "project": other })).await;
         }
@@ -4266,7 +4271,124 @@ async fn an_idle_compaction_made_as_its_thread_leaves_the_server_is_never_sent()
         server.caught_up(&hub).await;
         assert_eq!(server.starts(&thread).len(), if leaves { 1 } else { 2 }, "leaves: {leaves}");
         assert_eq!(hub.transcripts.view(&thread).unwrap().node.is_none(), leaves);
+        assert_eq!(mcp.given(&server.node, &thread).is_none(), leaves, "leaves: {leaves}");
     }
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAPKZZW4AQENSC8JSERWD7YV`: a thread archived, parked or removed
+/// tells the server it is noted on to end it only where that server takes
+/// its work: never one whose project it left, though the hub is yet to hear
+/// of the move. A removed thread's own project's server still takes away
+/// what it placed for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_end_tells_no_server_it_left() {
+    let (hub, owner, dir) = hub_that_runs_in("server-teardown", "claude-code").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    for (how, own) in [("archived", vec!["archive"]), ("parked", vec!["stop", "end"]), ("removed", vec!["stop", "remove"])] {
+        for left in [true, false] {
+            let (thread, _) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("{how}, left: {left}")).await;
+            server.caught_up(&hub).await;
+            if left {
+                left_unheard(&hub, &thread, &other);
+            }
+            let since = server.frames.lock().unwrap().len();
+            match how {
+                "archived" => owner_does(&hub, &owner, "thread.archive", serde_json::json!({ "thread": thread })).await,
+                "removed" => owner_does(&hub, &owner, "thread.remove", serde_json::json!({ "thread": thread })).await,
+                // As its project's stop parks one that waited for a turn.
+                _ => {
+                    let row = pill_proto::RowRef::new(RowKind::Thread, thread.as_str());
+                    let detail = serde_json::json!({ "was": "queued", "why": "its project was stopped" });
+                    tell(&hub, Msg::Events(vec![Event { seq: 1, rev: hub.record.revision(), at: 0, actor: Actor::Hub, cause: Cause::Tick, kind: EventKind::ThreadParked, row, detail }]));
+                }
+            }
+            server.caught_up(&hub).await;
+            let told: Vec<&str> = server.frames.lock().unwrap()[since..]
+                .iter()
+                .filter_map(|frame| match frame {
+                    HubFrame::Interrupt(order) if order.thread == thread => Some("stop"),
+                    HubFrame::EndThread(order) if order.thread == thread => Some("end"),
+                    HubFrame::ArchiveThread(order) if order.thread == thread => Some(if order.remove { "remove" } else { "archive" }),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(told, if left { Vec::new() } else { own.clone() }, "{how}, left: {left}");
+            if how != "removed" {
+                assert_eq!(hub.transcripts.view(&thread).unwrap().node.is_none(), left, "{how}, left: {left}");
+            }
+        }
+    }
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAPKZZW4AQENSC8JSERWD7YV`: a turn its node took and never began is
+/// ended, and only a server that takes the thread's work is told so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_never_began_is_stopped_on_no_server_its_thread_left() {
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("server-ghost", "claude-code", clock, |config| config.ghost_turn_ms = 1_500).await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    for left in [true, false] {
+        let (thread, _) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("Never begun, left: {left}")).await;
+        say(&hub, &owner, &thread, "second").await;
+        let frame = server.started(&thread, 2).await;
+        let turn = row_of(&hub, &thread).await.turn.expect("it runs");
+        if left {
+            left_unheard(&hub, &thread, &other);
+        }
+        server.answers(&hub, &frame, None);
+        within("its turn is ended", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn == turn) }).await;
+        server.caught_up(&hub).await;
+        let told = server.told(&thread).iter().filter(|told| *told == "stop").count();
+        assert_eq!(told, usize::from(!left), "left: {left}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAPKZZW4AQENSC8JSERWD7YV`: a hub that stopped between writing an
+/// idle compaction's end and handling it, its thread since moved off that
+/// server and told something: started again, the compaction is let go of
+/// with its end, which never ends the turn that waits. It runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unhandled_end_of_a_compaction_left_on_a_server_ends_no_newer_turn() {
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("server-compaction-untold", "claude-code", clock.clone(), |_| {}).await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let (thread, at) = idle_on_a_server(&hub, &owner, &server, &shop, "Moved as it ended").await;
+    hub.compact_standalone(&thread, at, None);
+    server.started(&thread, 2).await;
+    let compact = server.last_start(&thread).unwrap();
+    server.answers(&hub, &compact.id, None);
+    marks(&hub, &server, &thread, 3, begun()).await;
+    marks(&hub, &server, &thread, 4, done()).await;
+    server.caught_up(&hub).await;
+    // The machine its next turn is let in at, away as that turn is asked for.
+    let studio = StandIn::connect(&hub, &owner, 1).await;
+    studio.goes(&hub, hub.record.now()).await;
+    owner_does(&hub, &owner, "thread.move", serde_json::json!({ "thread": thread, "project": other })).await;
+    say(&hub, &owner, &thread, "second").await;
+    hub.settle().await;
+    let waits = row_of(&hub, &thread).await;
+    assert!(waits.state == ThreadState::Running && waits.turn.is_some() && waits.place.is_some() && waits.node.is_none(), "the premise: {waits:?}");
+    let config = hub.config.clone();
+    hub.stop().await;
+    // The transcript as the hub that stopped too soon left it.
+    {
+        let raw = rusqlite::Connection::open(config.transcripts_path()).unwrap();
+        let left = raw.execute("UPDATE thread SET node = ?1, sent = ?2, told_seq = 2 WHERE thread = ?3 AND ended_seq = 4", [server.node.as_str(), compact.message.id.as_str(), thread.as_str()]).unwrap();
+        assert_eq!(left, 1);
+    }
+
+    let hub = crate::Hub::start((*config).clone(), clock).await.unwrap();
+    hub.settle().await;
+    let view = hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view.node, view.sent.as_str(), view.told_seq), (None, "", 4), "let go of, its end accounted for");
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, &row.turn, heads(&row)), (waits.state, &waits.turn, heads(&waits)), "its turn still waits: {:?}", row.last_turn);
+    let studio = StandIn::attach(&hub, studio.node.clone(), 1);
+    studio.started(&thread, 1).await;
+    assert_eq!(studio.last_start(&thread).unwrap().message.text, "second");
     stopped(hub, dir).await;
 }
 

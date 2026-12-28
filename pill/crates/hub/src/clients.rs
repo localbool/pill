@@ -279,7 +279,14 @@ impl Rows for RecordRows {
                     Ok(FeedFrame::Found(FoundGot { req, found: self.setup.answer_known(&self.record, &node, found).await }))
                 }
                 Wanted::Changes { thread, scope, base, turn_seq } => {
-                    let node = self.transcripts.view(&thread).and_then(|view| view.runner()).ok_or_else(|| format!("thread {thread} is on no machine yet"))?;
+                    let on_none = || format!("thread {thread} is on no machine yet");
+                    let node = self.transcripts.view(&thread).and_then(|view| view.runner()).ok_or_else(on_none)?;
+                    // An Agent-Managed server that does not take the thread's
+                    // work is asked nothing and never named, as for the
+                    // `thread.changes` tool.
+                    if crate::runner::server_refuses(&self.record, &thread, &node).await {
+                        return Err(on_none());
+                    }
                     let changes = self.files.changes_at(&node, thread.clone(), scope, base, turn_seq).await?;
                     // A folder in no git checkout has no changes to show:
                     // said, not shown as an empty diff.

@@ -741,6 +741,11 @@ impl Runner {
         self.compacting_let_go.remove(thread);
         self.carried_away.remove(thread);
         if self.transcripts.view(thread).is_some_and(|view| sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE)) {
+            // Its end, written and not handled yet as the hub stopped, is
+            // the compaction's: accounted for first, as for any
+            // ([`Runner::compaction_mark`]), or a reconcile would end the
+            // turn that runs now with it.
+            self.account_ends_upto(thread, None);
             self.transcripts.set(thread, Meta::Sent(String::new()));
         }
         if !self.compacting.get(thread).is_some_and(|compacting| compacting.node == *node) {
