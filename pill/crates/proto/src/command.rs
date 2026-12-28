@@ -10801,7 +10801,10 @@ mod tests {
         assert_eq!(a.title, "T");
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
         assert!(spec.args.get("required").is_none(), "{}", spec.args);
-        assert_eq!(spec.args["properties"]["short_desc"]["maxLength"], 180, "{}", spec.args);
+        // Hill-Climb 7D: the record cuts a long `short_desc`, so the schema
+        // says no `maxLength` to refuse it by.
+        assert_eq!(spec.args["properties"]["short_desc"]["type"], "string", "{}", spec.args);
+        assert!(spec.args["properties"]["short_desc"].get("maxLength").is_none(), "{}", spec.args);
     }
 
     /// HM-11b follow-up: `thread.register`'s `focus_paths` left out (or
