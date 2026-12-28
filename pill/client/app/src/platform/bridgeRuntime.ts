@@ -366,13 +366,19 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
   let blurred = false;
   // Put away, as the device says it: in use no more, whatever the web view says, until it or the device says it is back.
   let putAway = false;
-  // Back in front as the device says it, with the web view still hidden (`foreground.ts`): a glance then is a glance.
+  // Back in front as the device says it, with the web view still hidden (`foreground.ts`): in use all the same, until the
+  // page next says anything or the app is put away; a glance then is a glance.
   let backHidden = false;
+  // Whether this app says it is put away: a web view that says hidden already has no word of its own for it, and a screen
+  // held in use after would keep the member's pushes off. iOS always does (before 1.0.4, as its grace in the back ends);
+  // an Android app before 1.0.4 never does, and one that does has said so before any return from the back, so there it is
+  // believed over its page only once heard.
+  let saysAway = platform.kind === "ios";
   const pageFocused = () => {
     if (putAway) return false;
     const d = deps.doc;
     if (!d) return true;
-    if (d.visibilityState !== "visible") return false;
+    if (d.visibilityState !== "visible") return phone && backHidden && saysAway && !blurred;
     if (phone) return !blurred;
     return d.hasFocus ? d.hasFocus() : true;
   };
@@ -404,7 +410,10 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
       backHidden = false;
       look();
     });
-    on(deps.win, "pagehide", () => say(false));
+    on(deps.win, "pagehide", () => {
+      backHidden = false;
+      say(false);
+    });
   }
   // The hub forgets a focus it has not heard for 30 minutes: a screen still in front says so again well before.
   offs.push(
@@ -825,6 +834,7 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
       }
       // The desktop's window says itself whether it is in front.
       if (platform.focus) return;
+      saysAway = true;
       putAway = true;
       backHidden = false;
       say(false);

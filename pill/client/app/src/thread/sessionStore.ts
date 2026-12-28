@@ -493,17 +493,18 @@ function onPageSignal(on: (signal: PageSignal) => void): void {
 
 /**
  * Reads a session's frames again (`fresh`) for what the line missed. The strip's 40: at each catch-up after the first
- * this view saw (`caughtUps`: the line opened again and is ready; one while the page is hidden, a native shell's
- * `pillsyncwake`, is read as the page is next shown or the app's return says it is, never in the back), as the page is
+ * this view saw (`caughtUps`: the line opened again and is ready; one while the app is in the back (`isForeground`), a
+ * native shell's `pillsyncwake`, is owed to its return, whether the page or the app says it first), as the page is
  * restored from the back-forward cache, and as the page or the app comes back after it was away for a while
- * (`pageSignal`) to a strip not read in full. A gap's hole alone (`gapLimit`): as a live frame comes past it while the page is shown (paced, `nextGapPace`: a
- * slow line never spends itself re-reading; a gap the return's own drain shows, within `RETURN_JOIN_MS`, once at once),
- * and as the page is shown again or comes back with one open. A return to a strip read in full reads the hub's newest
- * frame alone first (a burst's tail the hub dropped shows no gap by itself), then any hole at once. Nothing reads while
- * the line is not caught up (its catch-up reads); the strip's 40 a moment after a read of as many on the same line reads
- * nothing (`wakePlan`); a read already on its way is joined (`readPlan`), never doubled; the engine started anew is heard
- * again first. A preview tile's own (`limit` 1, its strip closed): its catch-ups and returns read the hub's newest alone
- * (a last frame the line dropped shows), never a gap's hole, and never move the gaps' pace (the strip's alone).
+ * (`pageSignal`) to a strip not read in full. A gap's hole alone (`gapLimit`): as a live frame comes past it while the
+ * app is in front (paced, `nextGapPace`: a slow line never spends itself re-reading; a gap the return's own drain
+ * shows, within `RETURN_JOIN_MS`, once at once), and as the page is shown again or the app comes back with one open. A
+ * return to a strip read in full reads the hub's newest frame alone first (a burst's tail the hub dropped shows no gap
+ * by itself), then any hole at once. Nothing reads while the line is not caught up (its catch-up reads); the strip's 40
+ * a moment after a read of as many on the same line reads nothing (`wakePlan`); a read already on its way is joined
+ * (`readPlan`), never doubled; the engine started anew is heard again first. A preview tile's own (`limit` 1, its strip
+ * closed): its catch-ups and returns read the hub's newest alone (a last frame the line dropped shows), never a gap's
+ * hole, and never move the gaps' pace (the strip's alone).
  * `lacking`: the session has no live view and should (`useLiveViewRetry`): no read a moment before answers a wake then.
  */
 export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_MOST, lacking?: Accessor<boolean>): void {
@@ -518,9 +519,9 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
     hearFrames();
     void hydrateFrames(id, limit, true);
   };
-  /** A catch-up heard while the page was hidden: its read is owed to the page's next showing. */
+  /** A catch-up heard while the app was in the back (`isForeground`): its read is owed to the return. */
   let owed = false;
-  /** When the last return (`back`) was: a catch-up within `RETURN_JOIN_MS` reads as if shown (`inReturn`). */
+  /** When the last return (`back`) was: a gap shown within `RETURN_JOIN_MS` of it skips its pace once (`fill`, `inReturn`). */
   let returnAt: number | null = null;
   /** Whether that return's window skipped a gap's pace already: it does once, for the gap its drain shows. */
   let joined = false;
@@ -584,7 +585,7 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
     const now = Date.now();
     const next = pageSignal(away, signal, now);
     away = next.state;
-    // Hidden again: the return's window closes (a catch-up in the back is owed again, a glance after keeps to the pace).
+    // Put away again: the return's window closes (a gap shown after a glance keeps to its pace).
     if (signal === "hidden") returnAt = null;
     if (next.back) {
       returnAt = now;
@@ -593,7 +594,7 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
     const id = untrack(session);
     // None to read for now: what was owed goes with it, never read later for a session that comes back.
     if (!id) return void (owed = false);
-    // A catch-up heard while hidden: its read, now the page or the app is in front (once the line is caught up).
+    // A catch-up heard in the back: its read, now the app is in front, as it or its page says (once the line is caught up).
     if (owed && signal !== "hidden") {
       if (lineCaughtUp()) owed = false;
       again(lineCaughtUp());

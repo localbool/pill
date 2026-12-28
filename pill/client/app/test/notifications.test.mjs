@@ -366,6 +366,139 @@ test("focus: a screen in front says so again every 10 minutes (the hub forgets o
 
 // ------------------------------------------------------------------ links, taps and shares
 
+/** A phone put away and back, as its app says it, with its web view still saying hidden. */
+function backStillHidden(s) {
+  s.doc.visibilityState = "hidden";
+  s.docEvents.get("visibilitychange")();
+  s.fire.background();
+  s.fire.resume({ fromBackground: true });
+}
+
+test("focus: a phone back in front as the app says it, its page still hidden, is in use and says so again; the page shown late says nothing more", async () => {
+  for (const kind of ["ios", "android"]) {
+    const told = [];
+    const s = standIn(kind);
+    const r = rt.startBridgeRuntime({ ...s.deps, onFocus: (f) => told.push(f) });
+    backStillHidden(s);
+    assert.equal(r.focused(), true, kind);
+    assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"], [true, "mobile"]], kind);
+    assert.deepEqual(told, [true, false, true], kind);
+    await s.clock.advance(rt.FOCUS_AGAIN_MS);
+    assert.deepEqual(s.said.focus.slice(3), [[true, "mobile"]], `${kind}: said again before the hub forgets it`);
+    s.winEvents.get("focus")();
+    s.fire.resume({ fromBackground: false });
+    s.doc.visibilityState = "visible";
+    s.docEvents.get("visibilitychange")();
+    assert.equal(r.focused(), true, kind);
+    assert.equal(s.said.focus.length, 4, `${kind}: never said twice`);
+    r.stop();
+  }
+});
+
+test("focus: a phone in use over a hidden page is away at the next word of it, and stays away until it is back", async () => {
+  const ends = {
+    background: (s) => s.fire.background(),
+    blur: (s) => ((s.doc.hasFocus = () => false), s.winEvents.get("blur")()),
+    pagehide: (s) => s.winEvents.get("pagehide")(),
+    visibilitychange: (s) => s.docEvents.get("visibilitychange")(),
+  };
+  for (const kind of ["ios", "android"]) {
+    for (const [what, end] of Object.entries(ends)) {
+      const s = standIn(kind);
+      const r = rt.startBridgeRuntime(s.deps);
+      backStillHidden(s);
+      assert.equal(r.focused(), true, `${kind}, ${what}`);
+      const before = s.said.focus.length;
+      end(s);
+      assert.equal(r.focused(), false, `${kind}, ${what}`);
+      // The return it was believed for is over: nothing said while the page is still hidden brings it back.
+      r.refreshFocus();
+      s.winEvents.get("focus")();
+      await s.clock.advance(rt.FOCUS_AGAIN_MS);
+      assert.equal(r.focused(), false, `${kind}, ${what}`);
+      assert.deepEqual(s.said.focus.slice(before), [[false, "mobile"]], `${kind}, ${what}: said once`);
+      s.fire.resume({ fromBackground: true });
+      assert.equal(r.focused(), true, `${kind}, ${what}: the next return`);
+      r.stop();
+    }
+  }
+});
+
+test("focus: an Android app that never says it is put away (before 1.0.4) is not believed over a hidden page; iOS's says it late", async () => {
+  // Put away from there, neither the app nor its page would say so: held in use, its pushes would stop.
+  const s = standIn("android");
+  const r = rt.startBridgeRuntime(s.deps);
+  s.doc.visibilityState = "hidden";
+  s.docEvents.get("visibilitychange")();
+  s.fire.resume({ fromBackground: true });
+  assert.equal(r.focused(), false);
+  await s.clock.advance(rt.FOCUS_AGAIN_MS);
+  assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"]]);
+  s.doc.visibilityState = "visible";
+  s.docEvents.get("visibilitychange")();
+  assert.equal(r.focused(), true, "its page's own word, as ever");
+  r.stop();
+  // iOS before 1.0.4: back within its grace, nothing said it went; put away from there, the grace's end does.
+  const i = standIn("ios");
+  const q = rt.startBridgeRuntime(i.deps);
+  i.doc.visibilityState = "hidden";
+  i.docEvents.get("visibilitychange")();
+  i.fire.resume({ fromBackground: true });
+  assert.equal(q.focused(), true);
+  i.fire.background();
+  assert.equal(q.focused(), false);
+  q.stop();
+});
+
+test("App lock: a phone back over a hidden page is away while locked, a glance there is no return, and in use once it opens", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    let locked = false;
+    s.deps.isLocked = () => locked;
+    const r = rt.startBridgeRuntime(s.deps);
+    await settle();
+    locked = true;
+    backStillHidden(s);
+    await settle();
+    assert.equal(r.focused(), false, kind);
+    assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"]], `${kind}: never in use behind the lock`);
+    // A real return looks at the registration again; a glance does not.
+    const registered = s.said.register.length;
+    s.fire.resume({ fromBackground: false });
+    await settle();
+    assert.equal(s.said.register.length, registered, `${kind}: a glance`);
+    assert.equal(r.focused(), false, kind);
+    locked = false;
+    r.refreshFocus();
+    assert.equal(r.focused(), true, `${kind}: opened, its page still hidden`);
+    assert.deepEqual(s.said.focus.slice(2), [[true, "mobile"]], kind);
+    locked = true;
+    r.refreshFocus();
+    assert.equal(r.focused(), false, `${kind}: locked again`);
+    r.stop();
+  }
+});
+
+test("focus: a browser's hidden page is never in use, whatever says it is back; the desktop's window alone says its own", async () => {
+  const w = standIn("web");
+  const r = rt.startBridgeRuntime(w.deps);
+  backStillHidden(w);
+  w.winEvents.get("focus")();
+  r.refreshFocus();
+  assert.equal(r.focused(), false);
+  assert.deepEqual(w.said.focus, [[true, "web"], [false, "web"]]);
+  r.stop();
+  const d = standIn("desktop");
+  const q = rt.startBridgeRuntime(d.deps);
+  await settle();
+  d.doc.visibilityState = "hidden";
+  d.fire.background();
+  d.fire.resume({ fromBackground: true });
+  q.refreshFocus();
+  assert.deepEqual(d.said.focus, [[false, "desktop"]]);
+  q.stop();
+});
+
 test("links: an ask, thread, discussion or task opens; a share prefills a new thread (never sends); a pairing link goes to the pairing screen", async () => {
   const s = standIn("ios");
   s.state.launch = { kind: "thread", id: "thr_1" };
