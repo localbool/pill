@@ -580,6 +580,13 @@ impl Engine {
         self.runtime.core().workspace.chat(chat).unwrap()
     }
 
+    /// Puts `command` in `chat`'s list as the engine left it: `status`.
+    #[cfg(test)]
+    pub(crate) fn leave_command(&self, chat: &str, command: &str, status: zeron_doc::SessionCommandStatus) {
+        let entry = serde_json::from_value(json!({ "id": command, "payload": { "kind": "interrupt" }, "issuedBy": "a-test", "issuedAt": crate::node::now_ms(), "status": status })).unwrap();
+        self.runtime.core().doc_host.open_local(chat).unwrap().doc().queue_command(&entry).unwrap();
+    }
+
     /// The harness, sandbox and access a thread's chat is set to in the
     /// engine, by the engine's own names (`claude-code`, `read-only`,
     /// `full-access`, …). None for a chat the engine does not hold, or one

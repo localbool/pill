@@ -2623,6 +2623,11 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
         })
     }, &message.attachments);
     let after = new_turn.then(journal_tail).flatten();
+    // The message's turn is this run's to begin from here, never one's still
+    // watched from before: that one, dropped later, lets go of nothing.
+    if !message.steer {
+        node.shared.watched_runs.replaced(&row.thread, &message.id);
+    }
     let queued = node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": command })).await?;
     if *into_running && let Some(id) = queued.get("commandId").and_then(Value::as_str) {
         node.shared.told_steer_queued(&row.thread, &message.id, id);
@@ -2665,10 +2670,12 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
                 // this in the line): the run must not begin after it.
                 if stopped.is_stopped() && node.engine.cancel_waiting_run(&row.chat, id, &message.id) {
                     tracing::info!(thread = %row.thread, message = %message.id, "the thread was stopped before the engine took up its run: the run is dropped");
-                    watch_run(node, row, message, id);
+                    // Its turn is let go on this answer, once: by the time
+                    // the engine drops it, the message may wait in another.
+                    watch_run(node, row, &message.id, id, None);
                     return Ok(Gave::CancelledPending);
                 }
-                watch_run(node, row, message, id);
+                watch_run(node, row, &message.id, id, message.turn_id.clone());
             }
         }
     }
@@ -2759,13 +2766,80 @@ fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
     store.message(thread, message).ok().flatten().and_then(|message| message.turn_id)
 }
 
-/// The record's turn a run of `message` the engine dropped was to begin: the
-/// one it was last asked for in, as the hub may have asked for it in another
-/// while the engine had yet to take the run up; where its message names none
-/// by now, the one the run was given for (`asked_in`), whose name may still
-/// wait in the thread's list.
-fn dropped_turn(store: &Store, thread: &ThreadId, message: &str, asked_in: Option<&TurnId>) -> Option<TurnId> {
-    turn_of(store, thread, message).or_else(|| asked_in.cloned())
+/// The runs watched now ([`watch_run`]), at most one of each thread's
+/// message: the last given for it. Each knows the record's turn it is to
+/// begin, which the message's row does not say of a run given before the one
+/// it waits for now.
+#[derive(Default)]
+pub(crate) struct WatchedRuns(Mutex<HashMap<(ThreadId, String), WatchedRun>>);
+
+struct WatchedRun {
+    /// The engine's command for it.
+    command: String,
+    /// The record's turn let go if the engine drops it. None where it names
+    /// none, or where whoever gave it lets that turn go.
+    turn_id: Option<TurnId>,
+}
+
+impl WatchedRuns {
+    fn runs(&self) -> std::sync::MutexGuard<'_, HashMap<(ThreadId, String), WatchedRun>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `message`'s run, given as `command`, is watched until what this
+    /// returns is let go. It takes the place of any before it.
+    fn watch(self: &Arc<Self>, thread: &ThreadId, message: &str, command: &str, turn_id: Option<TurnId>) -> Watched {
+        let of = (thread.clone(), message.to_owned());
+        self.runs().insert(of.clone(), WatchedRun { command: command.to_owned(), turn_id });
+        Watched { runs: self.clone(), of, command: command.to_owned() }
+    }
+
+    /// `message` is given to the engine anew: the run watched for it, if
+    /// any, is not the one its turn waits for.
+    fn replaced(&self, thread: &ThreadId, message: &str) {
+        self.runs().remove(&(thread.clone(), message.to_owned()));
+    }
+
+    /// `message` was asked for in another of the record's turns, and nothing
+    /// was given anew: the run watched for it is to begin that one.
+    fn asked_in(&self, thread: &ThreadId, message: &str, turn_id: &TurnId) {
+        if let Some(run) = self.runs().get_mut(&(thread.clone(), message.to_owned())) {
+            run.turn_id = Some(turn_id.clone());
+        }
+    }
+}
+
+/// One run's place in [`WatchedRuns`], left as this is dropped.
+struct Watched {
+    runs: Arc<WatchedRuns>,
+    of: (ThreadId, String),
+    command: String,
+}
+
+impl Watched {
+    /// The record's turn this run is to begin, as last asked for: none once
+    /// another run was given for its message.
+    fn turn(&self) -> Option<TurnId> {
+        self.runs.runs().get(&self.of).filter(|run| run.command == self.command).and_then(|run| run.turn_id.clone())
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let mut runs = self.runs.runs();
+        if runs.get(&self.of).is_some_and(|run| run.command == self.command) {
+            runs.remove(&self.of);
+        }
+    }
+}
+
+/// What a thread is told of `message`, asked for in the record's turn `now`
+/// and in the engine already: `renamed` is the turn it was asked for in
+/// before, where that is another. Not renamed, it was asked for in this very
+/// one: none is said only of a message that named none.
+pub(crate) fn turn_now(message: String, renamed: Option<Option<TurnId>>, now: TurnId) -> threads::Note {
+    let was = renamed.unwrap_or_else(|| Some(now.clone()));
+    threads::Note::TurnNow { message, was, now }
 }
 
 /// The record's turn `turn_id` that `message` was to begin was let go before
@@ -2785,12 +2859,14 @@ fn turn_gone(node: &Arc<Node>, thread: &ThreadId, message: &str, turn_id: &TurnI
 /// up. When the engine refuses it, the turn is ended as failed, with the
 /// engine's reason, and the message is run again when the hub asks for it
 /// again. When the engine drops it (stopped, or another put in its place),
-/// the turn it was to begin is let go ([`turn_gone`]). The watch ends when
-/// the engine takes the run, after [`RUN_WATCHED_FOR`], when the node stops,
-/// or when the thread is gone.
-fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, command: &str) {
+/// the turn it was to begin is let go ([`turn_gone`]): `turn_id`, or the one
+/// its message was asked for in since, never one a later run is to begin
+/// ([`WatchedRuns`]). The watch ends when the engine takes the run, after
+/// [`RUN_WATCHED_FOR`], when the node stops, or when the thread is gone.
+fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str, turn_id: Option<TurnId>) -> tokio::task::JoinHandle<()> {
+    let watched = node.shared.watched_runs.watch(&row.thread, message, command, turn_id);
     let node = Arc::downgrade(node);
-    let (thread, chat, asked_in, message, command) = (row.thread.clone(), row.chat.clone(), message.turn_id.clone(), message.id.clone(), command.to_owned());
+    let (thread, chat, message, command) = (row.thread.clone(), row.chat.clone(), message.to_owned(), command.to_owned());
     tokio::spawn(async move {
         let by = tokio::time::Instant::now() + RUN_WATCHED_FOR;
         loop {
@@ -2814,7 +2890,7 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, command: &
                     return;
                 }
                 Ok(Some(engine::RunTaken::Dropped(_))) => {
-                    if let Some(turn_id) = dropped_turn(node.store(), &thread, &message, asked_in.as_ref()) {
+                    if let Some(turn_id) = watched.turn() {
                         turn_gone(&node, &thread, &message, &turn_id);
                     }
                     return;
@@ -2830,7 +2906,7 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, command: &
             drop(node);
             tokio::time::sleep(RUN_WATCHED_EVERY).await;
         }
-    });
+    })
 }
 
 /// Follow-up 14B M5: a steer told the lazy harness's note that begins a
@@ -4108,10 +4184,8 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, Some(now)) {
                 tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "the message of a turn asked for again names the one before");
             }
-            // Not renamed, it was asked for in this one before: none is said
-            // only of a message that named none.
-            let was = renamed.unwrap_or_else(|| Some(now.clone()));
-            threads::note(node, &row.thread, threads::Note::TurnNow { message: message_id, was, now: now.clone() });
+            node.shared.watched_runs.asked_in(&row.thread, &message_id, now);
+            threads::note(node, &row.thread, turn_now(message_id, renamed, now.clone()));
         }
         // Never given: the hub ends the turn on this answer, or on the stop
         // that dropped it. The next one to begin here (a harness that wakes
@@ -11371,25 +11445,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A run the engine dropped lets go of the turn its message was last
-    /// asked for in, renamed since or not; of the one it was given for where
-    /// the message names none by now, or is gone.
+    /// The turn a watched run is to begin is the one its message was last
+    /// asked for in, first in one or in none, until another run is given for
+    /// it: then none, whatever is asked for since. A run's place is left with
+    /// its own watch alone.
     #[test]
-    fn a_dropped_run_lets_go_of_the_turn_its_message_was_last_asked_for_in() {
-        let (store, row, dir) = lazy_store("antigravity");
+    fn a_watched_run_knows_the_turn_it_is_to_begin_until_another_is_given() {
         let mut ids = pill_proto::IdGen::new();
-        let (given, since): (TurnId, TurnId) = (ids.id(1), ids.id(2));
-        store.add_message(&row.thread, &MessageRow { steer: false, turn_id: Some(given.clone()), ..steer_row("m1", "hi") }).unwrap();
-        let dropped = |asked_in: Option<&TurnId>| dropped_turn(&store, &row.thread, "m1", asked_in);
-        assert_eq!(dropped(Some(&given)), Some(given.clone()));
-        store.set_message_turn(&row.thread, "m1", Some(&since)).unwrap();
-        assert_eq!(dropped(Some(&given)), Some(since.clone()), "asked for in another since");
-        assert_eq!(dropped(None), Some(since), "or first in none");
-        store.set_message_turn(&row.thread, "m1", None).unwrap();
-        assert_eq!(dropped(Some(&given)), Some(given.clone()), "it names none by now");
-        assert_eq!(dropped(None), None);
-        assert_eq!(dropped_turn(&store, &row.thread, "gone", Some(&given)), Some(given));
-        let _ = std::fs::remove_dir_all(dir);
+        let thread: ThreadId = ids.id(1);
+        let [first, second, third]: [TurnId; 3] = [ids.id(2), ids.id(3), ids.id(4)];
+        let runs = Arc::new(WatchedRuns::default());
+        for given in [Some(first.clone()), None] {
+            let one = runs.watch(&thread, "m1", "cmd-1", given.clone());
+            let other = runs.watch(&thread, "m2", "cmd-0", Some(third.clone()));
+            assert_eq!(one.turn(), given);
+            runs.asked_in(&thread, "m1", &second);
+            assert_eq!(one.turn(), Some(second.clone()), "asked for in another since");
+            // Given anew, with the new run watched or taken up at once.
+            runs.replaced(&thread, "m1");
+            runs.asked_in(&thread, "m1", &third);
+            assert_eq!(one.turn(), None);
+            let two = runs.watch(&thread, "m1", "cmd-2", Some(second.clone()));
+            assert_eq!((one.turn(), two.turn()), (None, Some(second.clone())));
+            drop(one);
+            assert_eq!(two.turn(), Some(second.clone()), "the older watch's end is its own");
+            drop(two);
+            assert_eq!(other.turn(), Some(third.clone()), "another message's");
+            drop(other);
+            assert!(runs.runs().is_empty(), "nothing is kept past its watch");
+        }
+    }
+
+    /// The record's turn `m1` names in the node's store, and the one its
+    /// thread waits to begin.
+    fn turns_waiting(node: &Node, thread: &ThreadId) -> (Option<TurnId>, Option<TurnId>) {
+        let merge: MergeState = serde_json::from_str(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+        (turn_of(node.store(), thread, "m1"), merge.waiting_turn)
+    }
+
+    /// Waits until `m1` is of `turn` in both ([`turns_waiting`]).
+    async fn until_waiting(node: &Node, thread: &ThreadId, turn: Option<&TurnId>, what: &str) {
+        for _ in 0..400 {
+            if turns_waiting(node, thread) == (turn.cloned(), turn.cloned()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: {:?}, not {turn:?}", turns_waiting(node, thread));
+    }
+
+    /// A run dropped after its message was given again lets go of nothing:
+    /// neither one a stop cancelled, whose turn its own start let go, nor one
+    /// another took the place of, whether the message is given again in
+    /// another turn or in the same. The run it waits for now, asked for in
+    /// another turn with nothing given anew, lets go of that turn once
+    /// dropped.
+    #[tokio::test]
+    async fn a_dropped_run_lets_go_of_its_own_turn_and_never_a_newer_runs() {
+        use zeron_doc::SessionCommandStatus::{Cancelled, Superseded};
+        let place = crate::node::test_node::Place::new("dropped-runs");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second, third]: [TurnId; 3] = [ids.id(1), ids.id(2), ids.id(3)];
+        for (status, again) in [(Cancelled, &second), (Cancelled, &first), (Superseded, &second), (Superseded, &first)] {
+            let what = format!("{status:?}, given again in {}", if *again == first { "the same turn" } else { "another" });
+            let row = place.thread(node.store(), "dropped", None);
+            let thread = &row.thread;
+            crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+            let asked = |turn: &TurnId| {
+                node.store().set_message_turn(thread, "m1", Some(turn)).unwrap();
+                threads::note(&node, thread, threads::Note::TurnWaits { message: "m1".into(), turn_id: Some(turn.clone()) });
+            };
+            node.store().add_message(thread, &MessageRow { steer: false, turn_id: Some(first.clone()), ..steer_row("m1", "hi") }).unwrap();
+            asked(&first);
+            until_waiting(&node, thread, Some(&first), &what).await;
+            let one = if status == Cancelled {
+                let one = watch_run(&node, &row, "m1", "cmd-1", None);
+                turn_gone(&node, thread, "m1", &first);
+                until_waiting(&node, thread, None, &what).await;
+                one
+            } else {
+                watch_run(&node, &row, "m1", "cmd-1", Some(first.clone()))
+            };
+
+            // Given again, and only then is the first seen to be dropped.
+            asked(again);
+            node.shared.watched_runs.replaced(thread, "m1");
+            let two = watch_run(&node, &row, "m1", "cmd-2", Some(again.clone()));
+            until_waiting(&node, thread, Some(again), &what).await;
+            node.engine.leave_command(&row.chat, "cmd-1", status);
+            one.await.unwrap();
+            // Its thread would have been told by now, and has time to say so.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(turns_waiting(&node, thread), (Some(again.clone()), Some(again.clone())), "{what}: the newer run's");
+
+            // Asked for in another, the same run still to begin it.
+            asked(&third);
+            node.shared.watched_runs.asked_in(thread, "m1", &third);
+            until_waiting(&node, thread, Some(&third), &what).await;
+            node.engine.leave_command(&row.chat, "cmd-2", status);
+            two.await.unwrap();
+            until_waiting(&node, thread, None, &what).await;
+            assert!(node.shared.watched_runs.runs().is_empty(), "{what}");
+        }
     }
 
     /// A turn that would spend the absorb but is never given (the engine

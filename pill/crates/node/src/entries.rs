@@ -4664,6 +4664,26 @@ mod tests {
         }
     }
 
+    /// Asked for twice in the very turn it is run again in, as its start says
+    /// it ([`crate::drive::turn_now`]): not over by the end it had before,
+    /// which named no turn. One asked for in none before is.
+    #[test]
+    fn a_message_asked_for_twice_in_one_turn_is_said_to_have_been_in_it() {
+        let [before, now] = record_turns();
+        for (renamed, said, over) in [(None, Some(&now), false), (Some(None), None, true), (Some(Some(before.clone())), Some(&before), false)] {
+            let (mut merge, who, _) = setup();
+            merge.transcript(&user("m1", "hello", None), 1, &who);
+            merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
+            merge.end_cut_turn(3);
+            merge.take();
+            merge.note_waiting_turn("m1", Some(now.clone()));
+            let crate::threads::Note::TurnNow { message, was, now: named } = crate::drive::turn_now("m1".into(), renamed.clone(), now.clone()) else { panic!("another note") };
+            assert_eq!((message.as_str(), was.as_ref(), &named), ("m1", said, &now), "{renamed:?}");
+            assert_eq!(merge.turn_now(&message, was.as_ref(), named), over, "{renamed:?}");
+            assert_eq!(names_waiting(&merge), if over { (None, None) } else { (Some(&now), Some("m1")) }, "{renamed:?}");
+        }
+    }
+
     /// A message shown already and asked for again waits by its name alone: a
     /// node that stopped before its turn began ends that turn as cut all the
     /// same, a restart between or not, as the one it was last asked for in,

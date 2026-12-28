@@ -341,6 +341,9 @@ pub struct Shared {
     /// never reaches the agent never spends the note. In memory alone: one
     /// lost to a restart only tells the next turn the note again.
     lazy_steers: Mutex<std::collections::HashMap<String, Vec<crate::drive::ToldSteer>>>,
+    /// The runs the engine has yet to take up, while each is watched
+    /// ([`crate::drive::WatchedRuns`]).
+    pub(crate) watched_runs: Arc<crate::drive::WatchedRuns>,
     /// Where an account's verification goes ([`RunHook::verification_action`]):
     /// the hub's line, while the hub of the session now reads one
     /// ([`pill_proto::verification::VERIFICATION_REQUIRED_FEATURE`]). None
@@ -510,7 +513,7 @@ impl Shared {
         let mcp: Arc<crate::mcp_proxy::McpProxy> = Arc::default();
         mcp.host.set_data(config.data.clone());
         let failed_upgrades = crate::drive::FailedUpgrades::in_folder(&config.data);
-        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), failed_upgrades, mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(),
+        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), failed_upgrades, mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(), watched_runs: Arc::default(),
             verifications_to: Mutex::default(), launched: Mutex::default(), retention: crate::retention::Live::default(), spotlight: crate::spotlight::Live::default() })
     }
 
