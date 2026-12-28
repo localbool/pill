@@ -23,6 +23,7 @@ const wikiCss = read("wiki/wiki.css");
 const wikiBody = read("wiki/WikiBody.tsx");
 const words = read("md/Words.tsx");
 const mermaid = read("wiki/Mermaid.tsx");
+const look = read("wiki/diagramLook.ts");
 const kitCode = read("kit/Code.tsx");
 const sprite = read("design/sprite.svg");
 
@@ -241,8 +242,8 @@ test("Wiki 2: a picture and a diagram sit in the flat panel frame; a wide diagra
   // Drawn in the frame's colours: its ground the frame's surface, a node one step up (a callout's frame says its own).
   assert.match(mermaid, /const surf = read\("--wk-dia-surf, var\(--u-panel, var\(--panel\)\)"/);
   assert.match(mermaid, /const fill = read\("--wk-dia-fill, var\(--u-control, var\(--control\)\)"/);
-  for (const k of ["background", "clusterBkg", "edgeLabelBackground", "tertiaryColor"]) assert.match(mermaid, new RegExp(`\\n\\s+${k}: surf,`), k);
-  for (const k of ["mainBkg", "primaryColor", "noteBkgColor", "actorBkg"]) assert.match(mermaid, new RegExp(`\\n\\s+${k}: fill,`), k);
+  for (const k of ["background", "clusterBkg", "edgeLabelBackground", "tertiaryColor"]) assert.match(look, new RegExp(`\\n\\s+${k}: surf,`), k);
+  for (const k of ["mainBkg", "primaryColor", "noteBkgColor", "actorBkg"]) assert.match(look, new RegExp(`\\n\\s+${k}: fill,`), k);
   assert.match(rule(wikiCss, ".wk .wk-mmd"), /--wk-dia-surf:var\(--u-panel\);--wk-dia-fill:var\(--u-control\)/);
   // What the shipped tests read stays: the figure's state and the picture's name.
   assert.match(mermaid, /class="wk-blk wk-mmd" data-state=\{state\(\)\.s\}/);
