@@ -490,8 +490,10 @@ test("Back to a thread no longer held asks for it once, and never draws it witho
       // Its pane, kept out of sight for coming back to (shell/keptPanes.ts), let go of, as once six others were opened since.
       await app.run(`__pill.line.hubSwitched().then(() => true)`);
       await app.until(`!document.querySelector('[data-parked]')`, 5_000);
-      // Its warmth gone, as a minute after it was opened: sixteen others warmed since push it out.
+      // Its warmth gone, as a minute after it was opened: sixteen others warmed since push it out. Then what the page keeps
+      // of a thread let go of (client.ts, THREAD_GRACE_MS), as a minute after that.
       for (const other of Array.from({ length: 16 }, unheld)) await app.run(`(__pill.warm(${J(other)}), true)`);
+      await app.run(`(__pill.the().kept.threads.flush(), true)`);
       await app.until(`__pill.the().thread(${J(id)}) === undefined`, 10_000);
       await app.run(watchBack(id, ms));
       await app.run(`(history.back(), true)`);
