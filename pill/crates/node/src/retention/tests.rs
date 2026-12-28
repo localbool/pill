@@ -3098,10 +3098,14 @@ async fn the_engines_rows_of_chats_in_use_say_nothing_of_a_message_after_a_purge
     let node = place.node().await;
     keep_threads_pictures(&node);
     let row = place.thread(node.store(), "in-use", None);
-    let slotted = ThreadRow { chat: uuid::Uuid::new_v4().to_string(), ..row.clone() };
-    node.store().note_slot_turn(&row.thread, "fg:codex", "codex", &slotted.chat, &row.folder, "f", "i", 1).unwrap();
+    // A slot's chat, run in while it was the thread's own, as every run is:
+    // the thread has gone on in another since, and its slot keeps this one.
+    node.store().note_slot_turn(&row.thread, "fg:codex", "codex", &row.chat, &row.folder, "f", "i", 1).unwrap();
+    let own = ThreadRow { chat: uuid::Uuid::new_v4().to_string(), ..row.clone() };
     let mut before = Vec::new();
-    for row in [&row, &slotted] {
+    for row in [&row, &own] {
+        // Already in the first of them.
+        node.store().set_thread_chat_at(&row.thread, &row.chat, 0).unwrap();
         run_up(&node, row).await;
         node.engine.end_processes(&row.chat).await.unwrap();
         let kept = node.engine.chat_row(&row.chat).unwrap();
