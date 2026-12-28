@@ -47,8 +47,9 @@
 # Clang 19.0.0 or newer"; Ubuntu 24.04 has it, Debian 12 needs
 # apt.llvm.org), and cargo-xwin. /usr/lib/llvm-19/bin, or PILL_LLVM_BIN, goes
 # on PATH ahead of the box's own clang either way. Built for a job_start
-# sandbox (Home Sandbox Heavy or boat.dev, size large, which a whole --clippy
-# run fits, or xlarge) or any Ubuntu build box; never a Mac.
+# sandbox (Home Sandbox Heavy or boat.dev) of size xlarge, or any Ubuntu build
+# box; never a Mac. Not size large: its 16 GB can run out in the check of the
+# pill workspace's tests (pill-hub's), which every run does, --clippy or not.
 # CI runs it with --clippy (.github/workflows/windows-msvc.yml).
 #
 # Setup or not, a rustup that is here (on PATH, or put in ~/.cargo or
