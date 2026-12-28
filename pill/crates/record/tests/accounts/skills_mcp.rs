@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::SqliteStore;
 
 fn entry(path: &str, body: &str) -> SkillFileEntry {
     SkillFileEntry { path: path.into(), sha256: sha256_hex(body.as_bytes()), size: body.len() as u64, executable: false }
@@ -189,6 +190,179 @@ fn an_mcp_server_whose_host_was_revoked_is_still_turned_off() {
     w.ok(w.member(), Command::NodeRevoke(OnNode { node: mac.clone() }));
     w.ok(w.member(), Command::McpServerSetAccess(McpServerSetAccess { id: id.clone(), access: AccessPolicy::host_only(&mac), on: Some(false) }));
     assert!(!server(&w, &id).on);
+}
+
+/// A record in a file, so a test may write a row as a build from before kept
+/// it; gone with it.
+struct Kept {
+    w: World,
+    dir: std::path::PathBuf,
+}
+
+impl Kept {
+    fn new(name: &str) -> Kept {
+        let dir = std::env::temp_dir().join(format!("pill-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Kept { w: World::with(SqliteStore::open(dir.join("record.db")).unwrap()), dir }
+    }
+
+    fn write(&self, sql: &str, id: &str) {
+        let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
+        assert_eq!(raw.execute(sql, [id]).unwrap(), 1);
+    }
+
+    /// A server on `host` whose variables clash, on, with this access: a
+    /// plain `gh_token` beside a secret `GH_TOKEN`, or both plain.
+    fn clashing(&mut self, name: &str, host: &NodeId, secret: bool, access: AccessPolicy) -> McpServerId {
+        let mut adding = add(name, host);
+        adding.access = Some(access);
+        let id: McpServerId = made(&self.w.ok(self.w.member(), Command::McpServerAdd(adding)));
+        if secret {
+            let update = McpServerUpdate { secrets: Some(vec![own_secret(&id, "GH_TOKEN")]), ..unchanged(&id) };
+            self.w.ok(self.w.member(), Command::McpServerUpdate(update));
+            self.write("UPDATE r_mcp_server SET body = json_set(body, '$.transport.env', json('{\"gh_token\":\"x\"}')) WHERE id = ?1", id.as_str());
+        } else {
+            self.write("UPDATE r_mcp_server SET body = json_set(body, '$.transport.env', json('{\"GH_TOKEN\":\"x\",\"gh_token\":\"y\"}')) WHERE id = ?1", id.as_str());
+        }
+        id
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn own_secret(id: &McpServerId, name: &str) -> SecretName {
+    SecretName { name: name.into(), secret_ref: format!("mcp/{id}/{}", name.to_lowercase()), value: None }
+}
+
+fn unchanged(id: &McpServerId) -> McpServerUpdate {
+    McpServerUpdate { id: id.clone(), name: None, host_node: None, transport: None, secrets: None, on: None, access: None }
+}
+
+fn set_access(id: &McpServerId, access: &AccessPolicy, on: Option<bool>) -> Command {
+    Command::McpServerSetAccess(McpServerSetAccess { id: id.clone(), access: access.clone(), on })
+}
+
+/// A server kept from before one variable in two cases was refused: still
+/// turned off, renamed and narrowed; never edited, turned on, moved or
+/// opened further until one of the two goes.
+#[test]
+fn an_mcp_server_kept_with_a_variable_in_two_cases_is_turned_off_and_narrowed_alone() {
+    let mut kept = Kept::new("mcp-two-cases");
+    let mac = node(&mut kept.w, "Studio", 1);
+    let other = node(&mut kept.w, "Workstation", 2);
+    let (host, open) = (AccessPolicy::host_only(&mac), AccessPolicy::open());
+    for (name, secret, words) in [("both", true, "both a plain value and a secret"), ("plain", false, "is named twice")] {
+        let id = kept.clashing(name, &mac, secret, open.clone());
+        let w = &mut kept.w;
+        let update = |set: fn(&mut McpServerUpdate)| {
+            let mut update = unchanged(&id);
+            set(&mut update);
+            Command::McpServerUpdate(update)
+        };
+        // On: narrowed and renamed, and sent again as it is.
+        w.ok(w.member(), set_access(&id, &host, None));
+        assert_eq!((server(w, &id).on, server(w, &id).access), (true, host.clone()));
+        w.ok(w.member(), set_access(&id, &host, Some(true)));
+        w.ok(w.member(), Command::McpServerUpdate(McpServerUpdate { name: Some(format!("{name}-2")), ..unchanged(&id) }));
+        // Opened again while on, moved, or edited in anything it runs with.
+        let transport = server(w, &id).transport;
+        let secrets = server(w, &id).secrets;
+        let moved = Command::McpServerUpdate(McpServerUpdate { host_node: Some(other.clone()), ..unchanged(&id) });
+        let mut more = secrets.clone();
+        more.push(own_secret(&id, "UNRELATED"));
+        let edits = [
+            set_access(&id, &open, None),
+            set_access(&id, &open, Some(true)),
+            moved.clone(),
+            Command::McpServerUpdate(McpServerUpdate { transport: Some(transport), ..unchanged(&id) }),
+            Command::McpServerUpdate(McpServerUpdate { secrets: Some(more), ..unchanged(&id) }),
+        ];
+        let before = server(w, &id);
+        for edit in &edits {
+            invalid(w.refused(w.member(), edit.clone()), words);
+        }
+        assert_eq!(server(w, &id), before, "a refusal changes nothing");
+
+        // Turned off, alone or with a policy sent beside it; off, its access
+        // is its own again, but it is not turned on or moved.
+        w.ok(w.member(), update(|u| u.on = Some(false)));
+        w.ok(w.member(), set_access(&id, &open, Some(false)));
+        assert_eq!((server(w, &id).on, server(w, &id).access), (false, open.clone()));
+        invalid(w.refused(w.member(), update(|u| u.on = Some(true))), words);
+        invalid(w.refused(w.member(), set_access(&id, &host, Some(true))), words);
+        invalid(w.refused(w.member(), moved.clone()), words);
+        assert!(!server(w, &id).on);
+
+        // One of the two gone, it is a server like any other.
+        w.ok(w.member(), update(|u| u.transport = Some(stdio("tool-mcp"))));
+        w.ok(w.member(), set_access(&id, &host, Some(true)));
+        w.ok(w.member(), set_access(&id, &open, None));
+        w.ok(w.member(), moved);
+        assert_eq!((server(w, &id).on, server(w, &id).host_node), (true, other.clone()));
+    }
+}
+
+/// What counts as opened further, on a server that may only be narrowed.
+#[test]
+fn an_mcp_servers_access_is_narrower_only_within_what_it_was() {
+    let mut kept = Kept::new("mcp-narrower");
+    let (mac, laptop, managed) = (node(&mut kept.w, "Studio", 1), node(&mut kept.w, "Laptop", 2), node(&mut kept.w, "Server", 3));
+    kept.write(
+        "UPDATE r_node SET body = json_set(body, '$.agent_managed', json('{\"integration_id\":\"dev.pill.example\",\"integration_name\":\"Example\",\"profile_id\":\"ipf_01ARZ3NDEKTSV4RRFFQ69G5F01\",\"label\":\"Staging\",\"created_at\":1}')) WHERE id = ?1",
+        managed.as_str(),
+    );
+    assert!(kept.w.store.find::<Node>(managed.as_str()).unwrap().unwrap().agent_managed.is_some());
+    let (a, b, sealed) = (kept.w.project("Alpha"), kept.w.project("Beta"), kept.w.project("Client books"));
+    let compartment: CompartmentId = made(&kept.w.ok(kept.w.member(), Command::CompartmentCreate(serde_json::from_value(serde_json::json!({ "name": "Client", "sealed": true })).unwrap())));
+    kept.w.ok(kept.w.member(), Command::ProjectSetCompartment(serde_json::from_value(serde_json::json!({ "project": sealed, "compartment": compartment })).unwrap()));
+
+    let whose = |projects: &[&ProjectId], assistant| AccessPolicy { audience: AudienceScope::Scoped { projects: projects.iter().map(|p| (*p).clone()).collect(), assistant }, runtime: RuntimeScope::All };
+    let place = |nodes, sandboxes, vms| AccessPolicy { audience: AudienceScope::All, runtime: RuntimeScope::Scoped { nodes, sandboxes, vms } };
+    let on = |nodes: &[&NodeId]| NodeScope::Specific { nodes: nodes.iter().map(|n| (*n).clone()).collect() };
+    let open = AccessPolicy::open();
+    let cases = [
+        // Whose.
+        (open.clone(), whose(&[&a, &b], true), true),
+        (open.clone(), whose(&[&a, &sealed], false), false),
+        (whose(&[&a, &b], true), whose(&[&b], false), true),
+        (whose(&[&a, &sealed], false), whose(&[&sealed], false), true),
+        (whose(&[&a], false), whose(&[&a, &b], false), false),
+        (whose(&[&a], false), whose(&[&b], false), false),
+        (whose(&[&a], false), whose(&[&a], true), false),
+        (whose(&[&a, &b], true), open.clone(), false),
+        // Where.
+        (open.clone(), place(NodeScope::All, true, true), true),
+        (place(NodeScope::All, true, true), open.clone(), true),
+        (open.clone(), place(on(&[&mac]), true, false), true),
+        (open.clone(), place(on(&[&mac, &managed]), false, false), false),
+        (place(on(&[&mac, &managed]), false, false), place(on(&[&managed]), false, false), true),
+        (place(NodeScope::All, false, false), place(on(&[&managed]), false, false), false),
+        (place(on(&[&mac, &laptop]), true, true), place(on(&[&laptop]), false, true), true),
+        (place(on(&[&mac]), true, true), place(NodeScope::None, true, true), true),
+        (place(on(&[&mac]), false, false), place(on(&[&mac, &laptop]), false, false), false),
+        (place(on(&[&mac]), false, false), place(NodeScope::All, false, false), false),
+        (place(NodeScope::None, true, true), place(on(&[&mac]), true, true), false),
+        (place(on(&[&mac]), false, true), place(on(&[&mac]), true, true), false),
+        (place(on(&[&mac]), true, false), place(on(&[&mac]), true, true), false),
+        // Narrower one way and wider the other is wider.
+        (AccessPolicy::host_only(&mac), whose(&[&a], false), false),
+    ];
+    for (n, (from, to, within)) in cases.into_iter().enumerate() {
+        let id = kept.clashing(&format!("s{n}"), &mac, true, from.clone());
+        let w = &mut kept.w;
+        if within {
+            w.ok(w.member(), set_access(&id, &to, None));
+        } else {
+            invalid(w.refused(w.member(), set_access(&id, &to, None)), "both a plain value and a secret");
+        }
+        let now = if within { to } else { from };
+        assert_eq!(server(w, &id).access, now.normalized(), "case {n}");
+    }
 }
 
 #[test]

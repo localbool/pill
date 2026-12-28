@@ -1005,7 +1005,9 @@ pub async fn stage_job_leases(way: &Arc<WayIn>, thread: &ThreadId, by: &str, lea
     let mut checked = Vec::with_capacity(leases.len());
     for asked in leases {
         let (binding, env) = check_job_lease(way, thread, asked).await?;
-        if secrets.contains_key(&env) || checked.iter().any(|(_, _, e): &(&LeaseAsk, LeaseBinding, String)| e == &env) {
+        // In any case, as the record compares them: a kept secret's variable
+        // may be in small letters, and Windows reads both as one.
+        if secrets.keys().chain(checked.iter().map(|(_, _, e): &(&LeaseAsk, LeaseBinding, String)| e)).any(|other| other.eq_ignore_ascii_case(&env)) {
             return Err(format!("`{env}` is given twice"));
         }
         checked.push((asked, binding, env));
@@ -1099,7 +1101,7 @@ pub(crate) mod lent {
 
         /// [`Lent::new`], on a hub that offers leases ([`FEATURE`]) or not.
         pub(crate) async fn on(name: &str, thread: &ThreadId, items: &[&str], offered: bool) -> Lent {
-            let lent = Lent::made(name, thread, items.len(), offered).await;
+            let lent = Lent::made(name, thread, &Lent::numbered(items.len()), offered).await;
             for (lease, item) in lent.leases.iter().zip(items) {
                 lent.read(lease, item);
             }
@@ -1113,10 +1115,23 @@ pub(crate) mod lent {
 
         /// As [`Lent::new`], `items` leases with nothing read for them yet.
         pub(crate) async fn unread(name: &str, thread: &ThreadId, items: usize) -> Lent {
-            Lent::made(name, thread, items, true).await
+            Lent::made(name, thread, &Lent::numbered(items), true).await
         }
 
-        async fn made(name: &str, thread: &ThreadId, items: usize, offered: bool) -> Lent {
+        /// As [`Lent::new`], one lease given as each of `envs`.
+        pub(crate) async fn given_as(name: &str, thread: &ThreadId, envs: &[&str]) -> Lent {
+            let lent = Lent::made(name, thread, &envs.iter().map(|env| (*env).to_owned()).collect::<Vec<_>>(), true).await;
+            for lease in &lent.leases {
+                lent.read(lease, "app-key-value");
+            }
+            lent
+        }
+
+        fn numbered(items: usize) -> Vec<String> {
+            (0..items).map(|n| format!("API{n}_KEY")).collect()
+        }
+
+        async fn made(name: &str, thread: &ThreadId, envs: &[String], offered: bool) -> Lent {
             let dir = std::env::temp_dir().join(format!("pill-hub-ni-w4-lent-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1129,21 +1144,23 @@ pub(crate) mod lent {
             let member = Actor::Member { member: owner };
             way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
             way.send(member.clone(), None, "thread.create", json!({ "id": thread, "title": "Deploy", "harness": "a-harness" }), vec![]).await.unwrap();
-            let parts: Vec<Value> = (0..items)
-                .map(|n| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": format!("API{n}_KEY") }))
+            let parts: Vec<Value> = envs
+                .iter()
+                .enumerate()
+                .map(|(n, env)| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": env }))
                 .collect();
             let raised = way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", json!({ "thread": thread, "title": "Lend the app keys?", "context": "Rotating the app key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await.unwrap();
             let Output::Raised { ask } = raised.output else { panic!() };
             let ask = ask.id;
             way.send(member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1" }), vec![]).await.unwrap();
             let mut leases = Vec::new();
-            for n in 0..items {
+            for (n, env) in envs.iter().enumerate() {
                 let part = format!("p{}", n + 1);
                 way.send(member.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
                 secret_leases::admit_answered(&way, &ask).await;
                 let row = secret_leases::ask_of(&way, &ask).await.unwrap();
                 let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = &row.part(&part).unwrap().spec else { panic!() };
-                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: Some(format!("API{n}_KEY")), target_host: Some("api.example.com".into()) });
+                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: Some(env.clone()), target_host: Some("api.example.com".into()) });
             }
             Lent { hub, way, member, thread: thread.clone(), leases, dir }
         }
@@ -2102,6 +2119,34 @@ mod tests {
         stage_job_leases(&w.way, &thread, "call-1", &w.leases, &mut args).await.unwrap();
         w.way.send(w.member.clone(), None, "integration.secret_lease_lock", json!({ "ask": w.leases[0].ask, "part": "p1" }), vec![]).await.unwrap();
         assert!(jobs.take_staged_leases(&thread, "call-1", &w.secrets()).await.unwrap_err().contains("no longer held"));
+        w.end();
+    }
+
+    /// One variable given twice is refused, a kept secret's in any case (a
+    /// lease's own is in capitals alone), and nothing is held for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_jobs_lease_is_given_no_variable_twice_in_any_case() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::given_as("twice", &thread, &["GH_TOKEN", "GH_TOKEN", "OTHER_TOKEN", "gh_token"]).await;
+        // Beside a kept secret.
+        for kept in ["GH_TOKEN", "gh_token", "Gh_Token"] {
+            let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { kept: "github-token" } });
+            let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[..1], &mut args).await.unwrap_err();
+            assert_eq!(why, "`GH_TOKEN` is given twice", "{kept}");
+            assert_eq!(args["secrets"], json!({ kept: "github-token" }), "no lease named");
+        }
+        // Beside another lease.
+        let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[..2], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+        assert_eq!(why, "`GH_TOKEN` is given twice");
+        // One in small letters is no lease's, whatever is beside it.
+        let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[3..], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+        assert!(why.contains("not a variable a leased value may be given as"), "{why}");
+        // None was held by those: another command takes them, under names
+        // that differ by more than their case.
+        let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { "gh_token_2": "github-token" } });
+        let apart = [w.leases[0].clone(), w.leases[2].clone()];
+        stage_job_leases(&w.way, &thread, "call-2", &apart, &mut args).await.unwrap();
+        assert_eq!(args["secrets"].as_object().unwrap().len(), 3, "{args}");
         w.end();
     }
 
