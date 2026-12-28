@@ -3126,7 +3126,12 @@ test("what hangs from the zoomed grid's buttons hangs from where they are drawn,
   assert.match(src, /<PopoverContent [^\n]*dlv-filter-pop[^\n]* anchor=\{filterAnchor\(\)\}>/);
   assert.match(src, /<MenuContent class="pop upop dlv-menu dlv-list-menu"[^\n]* anchor=\{listAnchor\(\)\} style=\{listRoom\(\)\}[^\n]* onMouseDown=\{\(e: MouseEvent\) => e\.stopPropagation\(\)\}/, "and a press on a value never reaches the cell, whose pick closes the list");
 
-  // In the body (iOS 16): in the viewport's px, before it is drawn and after, whole; its room its placement's own.
+  // Both in the app's frame where there are no popovers (iOS 16), whose tones they wear, and in place everywhere else.
+  assert.match(src, /dlv-filter-pop[^\n]* container=\{apartIn\(\)\}/);
+  assert.match(src, /dlv-list-menu"[^\n]* container=\{apartIn\(\)\}/);
+  assert.match(src, /const apartIn = \(\) => \(supportsTopLayer\(\) \? undefined : \(grid\?\.closest<HTMLElement>\("\.app"\) \?\? undefined\)\);/);
+
+  // Apart (iOS 16): in the viewport's px, before it is drawn and after, whole; its room its placement's own.
   for (const pct of [75, 100, 150]) {
     for (const up of [false, true]) {
       const g = at(pct, true, btn, { pop: false, up });

@@ -50,7 +50,7 @@
 //
 //   PLAYWRIGHT_DIR=<folder with node_modules/playwright> node test/webkit-qa/sheet-cell-edit-perf.mjs \
 //     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots|freeze] [--engines chromium,webkit,firefox]
-//     [--views desktop,ipad (tablet,split,phone: --mode reveal, shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--steps caret,clipboard,wide,wide-merged,wide-list,zoom,hung,keys,fast,away,... (--mode reveal)] [--zooms 75,100,150 (its zoom, hung and keys steps)] [--runs 4 (its fast step's, at each pace)] [--shots <folder>]
+//     [--views desktop,ipad (tablet,split,phone: --mode reveal, shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--steps caret,clipboard,wide,wide-merged,wide-list,zoom,hung,keys,fast,away,... (--mode reveal)] [--zooms 75,100,150 (its zoom, hung and keys steps)] [--runs 4 (its fast step's, at each pace)] [--shots <folder>] [--scheme dark (--mode reveal: or light)]
 //
 // Needs a built app (dist/, or --dist) and the hub and stand-in node in pill/target/release (sheet-cell-edit-perf-boat.sh).
 
@@ -85,6 +85,8 @@ const STRICT_REVEAL = arg("strict-reveal", "0") === "1";
 const STEPS = arg("steps", "").split(",").filter(Boolean);
 /** `--shots <folder>`: a screenshot of each reveal step that opens an editor on a cell scrolled away, as it shows. */
 const SHOTS = arg("shots", "");
+/** The colours `--mode reveal` runs `everywhere` in: dark or light. */
+const SCHEME = arg("scheme", "dark");
 if (SHOTS) mkdirSync(resolve(SHOTS), { recursive: true });
 
 const IPAD_UA = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -1351,7 +1353,7 @@ async function revealSteps(browser, view, demo, engine, report) {
     await f.ctx.close();
   }
   await resizedSteps(browser, view, demo, steps);
-  await everywhere(browser, view, demo, "dark", steps);
+  await everywhere(browser, view, demo, SCHEME, steps);
   revealDone(view, engine, report, steps);
 }
 
@@ -1405,12 +1407,12 @@ async function revealExpanded(browser, view, demo, engine, report) {
       }
     }
   }
-  await everywhere(browser, view, demo, "dark", steps);
+  await everywhere(browser, view, demo, SCHEME, steps);
   revealDone(view, engine, report, steps);
 }
 async function revealSome(browser, view, demo, engine, report) {
   const steps = {};
-  await everywhere(browser, view, demo, "dark", steps);
+  await everywhere(browser, view, demo, SCHEME, steps);
   if (!Object.keys(steps).length) throw new Error(`no such steps: ${STEPS}`);
   revealDone(view, engine, report, steps);
 }
@@ -1843,11 +1845,13 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
           const [cx, cy] = [m.left + m.width / 2, m.top + m.height / 2], on = (x, y) => e.contains(document.elementFromPoint(x, y));
           const drawn = [[m.left + 3, cy], [m.right - 3, cy], [cx, m.top + 3], [cx, m.bottom - 3]].every(([x, y]) => on(x, y)) && ![[m.left - 3, cy], [m.right + 3, cy], [cx, m.top - 3], [cx, m.bottom + 3]].some(([x, y]) => on(x, y));
           const want = Math.max(8, Math.min(${end ? "b.right - m.width" : "b.left"}, W - m.width - 8)), R = (v) => Math.round(v * 10) / 10;
-          return { sheet: e.matches('.pksh'), drawn, gap: R(m.top >= b.bottom - 1 ? m.top - b.bottom : b.top - m.bottom), off: R(m.left - want), moved: want !== (${end ? "b.right - m.width" : "b.left"}), whole: m.left >= 0 && m.top >= 0 && m.right <= W + 0.5 && m.bottom <= H + 0.5, foot: Math.abs(m.bottom - H) <= 1 && Math.abs(m.width - W) <= 1, button: [b.left, b.top, b.right, b.bottom].map(R).join(','), box: [m.left, m.top, m.right, m.bottom].map(R).join(','), window: W + 'x' + H };`);
+          const s = getComputedStyle(e), faced = /^rgb\\(/.test(s.backgroundColor) && parseFloat(s.borderTopLeftRadius) >= 8;
+          return { sheet: e.matches('.pksh'), faced, drawn, gap: R(m.top >= b.bottom - 1 ? m.top - b.bottom : b.top - m.bottom), off: R(m.left - want), moved: want !== (${end ? "b.right - m.width" : "b.left"}), whole: m.left >= 0 && m.top >= 0 && m.right <= W + 0.5 && m.bottom <= H + 0.5, foot: Math.abs(m.bottom - H) <= 1 && Math.abs(m.width - W) <= 1, button: [b.left, b.top, b.right, b.bottom].map(R).join(','), box: [m.left, m.top, m.right, m.bottom].map(R).join(','), window: W + 'x' + H };`);
         if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${browser.browserType().name()}-${view.id}-${scheme}-${name}-${pct}${apart ? "-apart" : ""}-${LABEL}.png`) });
         const z = pct / 100;
-        const ok = !words.some((w) => /=false$/.test(w)) && x.drawn && x.whole && (x.sheet ? x.foot : x.gap >= 4 * Math.min(z, 1) - 1 && x.gap <= 4 * Math.max(z, 1) + 1 && Math.abs(x.off) <= (x.moved ? 6 : 2));
-        steps[`${at}-${name}`] = [`inView=${ok}`, `gap=${x.gap}`, `off=${x.off}`, `drawn=${x.drawn}`, `whole=${x.whole}`, `button=${x.button}`, `box=${x.box}`, `window=${x.window}`, ...(x.sheet ? ["sheet"] : []), ...words];
+        // Its own surface, opaque and round: drawn in the page's body it had none, and the cells read through it.
+        const ok = !words.some((w) => /=false$/.test(w)) && x.faced && x.drawn && x.whole && (x.sheet ? x.foot : x.gap >= 4 * Math.min(z, 1) - 1 && x.gap <= 4 * Math.max(z, 1) + 1 && Math.abs(x.off) <= (x.moved ? 6 : 2));
+        steps[`${at}-${name}`] = [`inView=${ok}`, `gap=${x.gap}`, `off=${x.off}`, `faced=${x.faced}`, `drawn=${x.drawn}`, `whole=${x.whole}`, `button=${x.button}`, `box=${x.box}`, `window=${x.window}`, ...(x.sheet ? ["sheet"] : []), ...words];
         if (apart && sel === ".dlv-list-menu" && (await page(`return !!wrap().querySelector(${J(sel)})`))) throw new Error("the list is drawn in the grid, not apart");
         if (more) return;
         await p.page.keyboard.press("Escape");

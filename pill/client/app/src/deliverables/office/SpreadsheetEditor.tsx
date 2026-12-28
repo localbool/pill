@@ -2452,6 +2452,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   }
 
   /**
+   * Where a filter's list and a cell's are drawn in a browser with no popover of its own (iOS 16): the app's frame, whose
+   * tones and corners they wear. Left to itself ui-sdk puts them in the page's body, where the frame's rules never reach
+   * them: the filter's had no surface, the sheet's cells read through it. Undefined, so in place, everywhere else.
+   */
+  const apartIn = () => (supportsTopLayer() ? undefined : (grid?.closest<HTMLElement>(".app") ?? undefined));
+  /**
    * What a column's filter list hangs from in WebKit 18 and before, the grid zoomed: its button's box in the viewport's px,
    * where the list is drawn (`boxOf`). Told over the zoom, it took the list up to 277px from the button. Undefined for the
    * button itself, in every other browser and at 100%. The button is looked up each time: another column's, pressed with the
@@ -2470,8 +2476,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     };
   };
   /**
-   * Whether the cell's list is drawn outside the grid, in the page's body, where its px are the viewport's: ui-sdk puts it
-   * there in a browser with no popover of its own (iOS 16). Known before it is drawn, too.
+   * Whether the cell's list is drawn outside the grid (`apartIn`), where its px are the viewport's: so it is in a browser
+   * with no popover of its own (iOS 16). Known before it is drawn, too.
    */
   const listApart = () => !grid?.querySelector(".dlv-list-menu") && !supportsTopLayer();
   /** Whether the cell with the list is wider than the room the heads and the panes leave. */
@@ -5649,7 +5655,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                       <Ic i="i-down" />
                                     </MenuTrigger>
                                     {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}
-                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={tr("deliverables.sheet.valuesFor", { cell: a1Of(r, c) })}>
+                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} container={apartIn()} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={tr("deliverables.sheet.valuesFor", { cell: a1Of(r, c) })}>
                                       {/* By place: a list read again keeps its items, and the focus on one. */}
                                       <For each={rule()?.values ?? []} keyed={false}>
                                         {(v, i) => (
@@ -5689,7 +5695,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         {/* Another column's button pressed with the list open hands it that column alone: no `onOpenChange` comes. */}
         <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : closeFilter())} onPayloadChange={(c: unknown) => void (filterPop.isOpen() && openFilter(Number(c)))}>
           {/* On a phone the list is a sheet from the foot (the app's `pksh`), never a box hung from its column's edge. */}
-          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} anchor={filterAnchor()}>
+          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} container={apartIn()} anchor={filterAnchor()}>
             <Show when={filterDraft()}>
               {(d) => (
                 <>

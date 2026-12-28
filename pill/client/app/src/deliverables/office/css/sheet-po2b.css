@@ -44,8 +44,8 @@
    (unified.css `--_sheet-*`): its corners, the room it leaves above it, its grab at the top, its way in, and pulled
    down by its top it is dismissed as Escape dismisses it (kit/sheetDrag.ts `DELEGATED`). On a phone on its side its
    sides clear the notch or camera, 16px past each side's inset (`--u-safe-l/r`, physical sides: the hardware's, whatever
-   the direction); upright they are 0, so 16px. By its own classes, never the app's frame (`.bd`): iOS 16, with no popovers,
-   has it drawn in the page's body, outside the frame, where it hung from its column's button. */
+   the direction); upright they are 0, so 16px. By its own classes, never the app's frame (`.bd`): drawn in the page's
+   body, as ui-sdk does with no popovers (iOS 16; the editor's `apartIn` has it in the frame), it hung from its column's button. */
 .pop.upop.dlv-filter-pop.pksh{box-sizing:border-box;inset:auto 0 var(--kb,0px) 0 !important;inline-size:100%;max-inline-size:none;max-block-size:min(85dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));margin:0;padding:8px calc(16px + var(--u-safe-r,0px)) max(16px,var(--u-safe-b,env(safe-area-inset-bottom,0px))) calc(16px + var(--u-safe-l,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;border-bottom:0;box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
 .pop.upop.dlv-filter-pop.pksh::before{content:"";flex:none;align-self:center;inline-size:36px;block-size:4px;margin-block-end:-2px;border-radius:2px;background:var(--_sheet-grab)}
 @media (prefers-reduced-motion:no-preference){.pop.upop.dlv-filter-pop.pksh:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}}
