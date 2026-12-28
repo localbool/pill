@@ -28,6 +28,11 @@
 # last, only forward (a higher manifest_seq, a version not below the one it
 # names), once everything it names is in place.
 #
+# A release that carries a newer Sigstore root (sigstore-trusted-root.json and
+# its .sig, pill/docs/sigstore-root.md) is mirrored with both, or not at all:
+# checked as an install checks them, and in place before the manifest, for an
+# older install cannot check the release without them.
+#
 # install.sh and install.ps1, which pill.dev serves from channels/stable/, are
 # the tag's commit's own: the release's where it carries them (as attested),
 # else read from the commit. They are checked as `pill-release publish` checks
@@ -255,6 +260,16 @@ jobs:
           [ ! -f dist/SHA256SUMS ] || attested SHA256SUMS
           # An older release has neither.
           for name in install.sh install.ps1; do [ ! -e "dist/$name" ] || attested "$name"; done
+          # A newer Sigstore root, which most releases do not carry: both files,
+          # signed on two YubiKeys, and one this build would take.
+          sigstore_root=dist/sigstore-trusted-root.json
+          if [ -e "$sigstore_root" ] || [ -e "$sigstore_root.sig" ]; then
+            [ -f "$sigstore_root" ] && [ -f "$sigstore_root.sig" ] \
+              || { echo "::error::$TAG carries one of sigstore-trusted-root.json and sigstore-trusted-root.json.sig without the other"; exit 1; }
+            "$pr" sigstore-root verify --root "$root" "$sigstore_root" >/dev/null \
+              || { echo "::error::$TAG's sigstore-trusted-root.json does not verify"; exit 1; }
+            echo "ok sigstore-trusted-root.json"
+          fi
           # A hub-only release naming an older node build carries that
           # build's manifest, re-signed (`pill-release sign --node-manifest`):
           # checked as `publish` checks it, and mirrored before the channel
@@ -383,6 +398,19 @@ jobs:
           done
           # An older release has none.
           [ ! -f dist/slsa-provenance.sigstore.json ] || put dist/slsa-provenance.sigstore.json "$TAG/slsa-provenance.sigstore.json" "$forever" application/json
+          # A newer Sigstore root, before anything names the release: an older
+          # install that finds the bundle and not this refuses it.
+          sigstore_root=dist/sigstore-trusted-root.json
+          if [ -e "$sigstore_root" ] || [ -e "$sigstore_root.sig" ]; then
+            [ -f "$sigstore_root" ] && [ -f "$sigstore_root.sig" ] \
+              || { echo "::error::$TAG carries one of sigstore-trusted-root.json and sigstore-trusted-root.json.sig without the other"; exit 1; }
+            put "$sigstore_root" "$TAG/sigstore-trusted-root.json" "$forever" application/json
+            put "$sigstore_root.sig" "$TAG/sigstore-trusted-root.json.sig" "$forever" text/plain
+            for name in sigstore-trusted-root.json sigstore-trusted-root.json.sig; do
+              aws s3 cp "s3://$BUCKET/$TAG/$name" "$RUNNER_TEMP/back-$name" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+              cmp "dist/$name" "$RUNNER_TEMP/back-$name"
+            done
+          fi
           put dist/manifest.json.sig "$TAG/manifest.json.sig" "$forever" text/plain
           put dist/manifest.json "$TAG/manifest.json" "$forever" application/json
           # What was written is what was verified.

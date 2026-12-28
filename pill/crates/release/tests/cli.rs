@@ -1103,12 +1103,25 @@ fn a_carried_node_build_every_machine_would_refuse_is_not_published() {
     std::fs::write(at.join("slsa-provenance.sigstore.json"), provenance(&node, SIGSTORE)).unwrap();
     let out = publish(&[]);
     assert!(out.ok && out.stdout.contains("/v1.7.1/node-manifest.json"), "{}", out.stderr);
-    // Given by hand, nothing is fetched, and it is held to the same.
-    calls(&dir);
+    // A copy given by hand is held to the same first: a bad one is refused with
+    // nothing fetched, and a good one with what is published still asked for.
+    let fetched = || calls(&dir).iter().filter(|c| c.starts_with("curl ")).count();
+    fetched();
     std::fs::write(dir.join("node/bundle.json"), provenance(&node, SIGSTORE)).unwrap();
-    assert!(publish(&["--node-slsa-bundle", "node/bundle.json"]).ok);
+    refused(&["--node-slsa-bundle", "dist/slsa-provenance.sigstore.json"], "dist/slsa-provenance.sigstore.json: ");
     refused(&["--node-slsa-bundle", "dist/slsa-provenance.sigstore.json"], "bad_provenance");
-    assert!(!calls(&dir).iter().any(|c| c.starts_with("curl ")));
+    assert_eq!(fetched(), 0);
+    let by_hand = ["--node-slsa-bundle", "node/bundle.json"];
+    let out = publish(&by_hand);
+    assert!(out.ok && fetched() > 0, "{}", out.stderr);
+    // A node has only what is published: none there, or another's, and the copy
+    // here makes up for neither.
+    std::fs::rename(at.join("slsa-provenance.sigstore.json"), dir.join("node/published.json")).unwrap();
+    refused(&by_hand, "no_provenance");
+    std::fs::write(at.join("slsa-provenance.sigstore.json"), provenance(&release, SIGSTORE)).unwrap();
+    refused(&by_hand, "bad_provenance");
+    std::fs::rename(dir.join("node/published.json"), at.join("slsa-provenance.sigstore.json")).unwrap();
+    assert!(publish(&by_hand).ok);
     // A Sigstore root that lets go of the keys the build was signed under
     // strands it, however good the release is itself.
     carry(ROTATED);
@@ -1155,6 +1168,314 @@ fn a_sigstore_root_that_is_not_the_one_of_its_version_is_not_published() {
     for next in [version, version + 1] {
         let out = publish(&|r| r["sigstore_version"] = serde_json::json!(next));
         assert!(out.ok && out.stdout.contains("/v1.7.0/sigstore-trusted-root.json"), "{next}: {}", out.stderr);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `root.json` and `newer-root.json` in `dir`, of the test keys as if they were
+/// real ones: the YubiKeys A and B, and A and C once C has taken B's place.
+fn rotated_roots(dir: &Path) -> Root {
+    let key = |name: &str| RootKey { id: name.into(), key: test::openssh(&test::by_name(name).unwrap()), require_uv: false, device: Some(name.into()) };
+    let of = |version: u64, names: [&str; 2]| Root { schema: 1, root_version: version, threshold: 1, keys: names.map(key).into(), revoked: vec![], test: false };
+    let newer = of(2, ["primary", "rotated"]);
+    std::fs::write(dir.join("root.json"), of(1, ["primary", "backup"]).to_json()).unwrap();
+    std::fs::write(dir.join("newer-root.json"), newer.to_json()).unwrap();
+    newer
+}
+
+/// The real Sigstore root, `ahead` versions past the one this build pins.
+fn sigstore_root_ahead(ahead: u64, change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut root: serde_json::Value = serde_json::from_str(include_str!("../keys/sigstore-trusted-root.json")).unwrap();
+    root["sigstore_version"] = serde_json::json!(root["sigstore_version"].as_u64().unwrap() + ahead);
+    change(&mut root);
+    root.to_string()
+}
+
+/// A Sigstore root signed on the YubiKey that was replaced too, for the
+/// installs that know only that one beside the one kept.
+#[test]
+fn a_sigstore_root_keeps_a_replaced_yubikeys_signature_and_does_not_count_it() {
+    let dir = scratch("sigstore-rotation");
+    let mut newer = rotated_roots(&dir);
+    std::fs::write(dir.join("next.json"), sigstore_root_ahead(1, |_| ())).unwrap();
+    let sign = |key: &str, root: &str| {
+        let out = pr(&dir, &["sigstore-root", "sign", "next.json", "--test-key", key, "--root", root]);
+        assert!(out.ok, "{}", out.stderr);
+        let said: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        (said["signed_by"].clone(), said["complete"] == true, out.stderr)
+    };
+    let signatures = || pill_release::split_signatures(&std::fs::read_to_string(dir.join("next.json.sig")).unwrap()).len();
+    let taken_by = |root: &str| pr(&dir, &["sigstore-root", "verify", "next.json", "--root", root]).ok;
+    let both = serde_json::json!(["primary", "rotated"]);
+
+    assert_eq!(sign("backup", "root.json").0, serde_json::json!(["backup"]));
+    // B's and A's are two, and to the newer root one.
+    let (by, complete, stderr) = sign("primary", "newer-root.json");
+    assert_eq!((by, complete, signatures()), (serde_json::json!(["primary"]), false, 2));
+    assert!(stderr.contains("is preserved for older installs") && !stderr.contains("is dropped"), "{stderr}");
+    assert!(taken_by("root.json") && !taken_by("newer-root.json"));
+    let (by, complete, _) = sign("rotated", "newer-root.json");
+    assert_eq!((by, complete, signatures()), (both.clone(), true, 3));
+    assert!(taken_by("root.json") && taken_by("newer-root.json"));
+    // Signed again, there is still one of each; and one there twice is one, said once.
+    assert_eq!((sign("rotated", "newer-root.json").0, signatures()), (both.clone(), 3));
+    let file = std::fs::read_to_string(dir.join("next.json.sig")).unwrap();
+    std::fs::write(dir.join("next.json.sig"), file.repeat(2)).unwrap();
+    let (by, _, stderr) = sign("rotated", "newer-root.json");
+    assert_eq!((by, signatures(), stderr.matches("is preserved").count()), (both.clone(), 3, 1), "{stderr}");
+
+    // B revoked: dropped, however good its signature is.
+    newer.revoked = vec![pill_release::root::ReleaseKey::parse(&test::openssh(&test::backup())).unwrap().fingerprint()];
+    std::fs::write(dir.join("newer-root.json"), newer.to_json()).unwrap();
+    let (by, complete, stderr) = sign("rotated", "newer-root.json");
+    assert_eq!((by, complete, signatures()), (both, true, 2));
+    assert!(stderr.contains("is dropped") && stderr.contains("revoked_key") && !stderr.contains("is preserved"), "{stderr}");
+
+    // Signatures of what the file was are of nothing now, whoever's they are:
+    // A's, C's own and B's.
+    newer.revoked.clear();
+    std::fs::write(dir.join("newer-root.json"), newer.to_json()).unwrap();
+    sign("backup", "root.json");
+    std::fs::write(dir.join("next.json"), sigstore_root_ahead(2, |_| ())).unwrap();
+    let (by, _, stderr) = sign("rotated", "newer-root.json");
+    assert_eq!((by, signatures()), (serde_json::json!(["rotated"]), 1));
+    assert!(stderr.matches("is dropped: the signature is not valid").count() == 3 && !stderr.contains("is preserved"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What this build passes over in a Sigstore root, a later one may trust: whoever
+/// signs it is told.
+#[test]
+fn a_sigstore_root_with_a_log_this_build_does_not_read_is_signed_with_a_warning() {
+    let dir = scratch("sigstore-skipped");
+    rotated_roots(&dir);
+    let sign = |change: &dyn Fn(&mut serde_json::Value)| {
+        std::fs::write(dir.join("next.json"), sigstore_root_ahead(1, |r| change(&mut r["instances"][0]["trusted_root"]))).unwrap();
+        let out = pr(&dir, &["sigstore-root", "sign", "next.json", "--test-key", "primary", "--root", "root.json"]);
+        assert!(out.ok, "{}", out.stderr);
+        (serde_json::from_str::<serde_json::Value>(&out.stdout).unwrap()["skipped_unreadable"].clone(), out.stderr)
+    };
+    let (count, stderr) = sign(&|_| ());
+    assert!(count == 0 && !stderr.contains("skipped") && !stderr.contains("warning"), "{stderr}");
+    let unread = || serde_json::json!({ "publicKey": { "rawBytes": "AAAA" } });
+    let (count, stderr) = sign(&|r| r["tlogs"].as_array_mut().unwrap().push(unread()));
+    assert!(count == 1 && stderr.contains("+ public-good: transparency log: 1 skipped, which this build does not read\n"), "{stderr}");
+    assert!(stderr.contains("warning: next.json names 1 of its logs and authorities") && stderr.contains("a later build may read them, and trust them"), "{stderr}");
+    let (count, stderr) = sign(&|r| ["tlogs", "certificateAuthorities", "ctlogs", "timestampAuthorities"].iter().for_each(|list| r[list].as_array_mut().unwrap().push(unread())));
+    assert_eq!((count, stderr.matches(": 1 skipped, which").count()), (serde_json::json!(4), 4), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An install too many versions behind to take the newest Sigstore root is
+/// brought to it through one between, each step held to all an update is.
+#[cfg(unix)]
+#[test]
+fn an_install_far_behind_steps_through_the_sigstore_roots_between() {
+    use pill_release::slsa::test::{signed_root, Provenance, ROTATED};
+    use pill_release::slsa::{SigstoreRoot, MOST_AHEAD, SIGSTORE_ROOT_NAMESPACE};
+    let dir = scratch("sigstore-adopt");
+    rotated_roots(&dir);
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    let run = |args: &[&str]| pr_stubbed(&dir, args);
+    assert!(run(&["sign", "v1.7.0", "--dist", "dist", "--seq", "7", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT]).ok);
+    let manifest = pill_release::Manifest::parse(&std::fs::read(dir.join("dist/manifest.json")).unwrap()).unwrap();
+    std::fs::write(dir.join("bundle.json"), Provenance::of(&manifest, 1_800_000_000).signed_by(ROTATED).bundle()).unwrap();
+    let put = |name: &str, root: &str, signatures: &str| {
+        std::fs::write(dir.join(name), root).unwrap();
+        std::fs::write(dir.join(format!("{name}.sig")), signatures).unwrap();
+    };
+    let pinned = SigstoreRoot::pinned().sigstore_version;
+    let (far, newest) = (pinned + MOST_AHEAD, pinned + MOST_AHEAD + 3);
+    // The newest names another Sigstore's keys beside the ones there are.
+    let more = |r: &mut serde_json::Value| r["instances"].as_array_mut().unwrap().push(ROTATED.instance());
+    let (r17, r20) = (sigstore_root_ahead(MOST_AHEAD, |_| ()), sigstore_root_ahead(MOST_AHEAD + 3, more));
+    put("r17.json", &r17, &signed_root(&r17));
+    put("r20.json", &r20, &signed_root(&r20));
+
+    // What the install has taken so far, and keeps.
+    let state = dir.join("release-trust.json");
+    let verify = |more: &[&str]| run(&[&["verify", "--root", "root.json", "--state", "release-trust.json", "--manifest", "dist/manifest.json"][..], more].concat());
+    assert!(verify(&["--accept"]).ok);
+    // (`stable`'s own is forgotten here, for these are published test keys.)
+    let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    kept["seen"]["redpill"] = serde_json::json!({ "seq": 7, "sha256": "0".repeat(64), "version": "1.7.0-redpill.1" });
+    let first = kept.to_string();
+    std::fs::write(&state, &first).unwrap();
+    let tarball = format!("dist/{TARBALL}");
+    let attested = || verify(&["--artifact", &tarball, "--slsa-bundle", "bundle.json"]);
+    let adopt = |files: &[&str]| run(&[&["sigstore-root", "adopt"][..], files, &["--state", "release-trust.json", "--root", "root.json"]].concat());
+    let answer = |out: &Out| serde_json::from_str::<serde_json::Value>(&out.stdout).unwrap_or_else(|_| panic!("{}{}", out.stdout, out.stderr));
+    let refused = |files: &[&str], why: &str| {
+        let before = std::fs::read(&state).unwrap();
+        let out = adopt(files);
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains(why) && out.stderr.contains("release-trust.json is as it was"), "{files:?}, {why:?}: {}{}", out.stdout, out.stderr);
+        assert_eq!(std::fs::read(&state).unwrap(), before, "{files:?}");
+    };
+    refused(&["r20.json"], &format!("the Sigstore root is version {newest}, more than 16 past {pinned}, the one held"));
+    assert!(attested().stderr.contains("bad_provenance"));
+
+    // The steps are held to what an update is: any that is not good, and none is kept.
+    let one = pill_release::sshsig::sign_ed25519(&test::primary(), r20.as_bytes(), SIGSTORE_ROOT_NAMESPACE);
+    put("one-key.json", &r20, &one);
+    let loose = sigstore_root_ahead(MOST_AHEAD + 1, |r| r["instances"][0]["require_sct"] = serde_json::json!(false));
+    put("loose.json", &loose, &signed_root(&loose));
+    let farther = sigstore_root_ahead(2 * MOST_AHEAD + 1, |_| ());
+    put("farther.json", &farther, &signed_root(&farther));
+    std::fs::write(dir.join("unsigned.json"), &r20).unwrap();
+    refused(&["r17.json", "one-key.json"], "needs 2 different YubiKeys");
+    refused(&["r17.json", "loose.json"], "require_sct");
+    refused(&["r17.json", "farther.json"], "more than 16 past");
+    refused(&["r17.json", "unsigned.json"], "unsigned.json.sig");
+
+    let out = adopt(&["r17.json"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(answer(&out), serde_json::json!({ "ok": true, "from": pinned, "sigstore_version": far, "taken": [far] }));
+    assert!(attested().stderr.contains("bad_provenance"), "not under the one between");
+    // Those held already are passed over, and the next is taken.
+    let out = adopt(&["r17.json", "r20.json"]);
+    assert!(out.ok && out.stderr.contains("passed over"), "{}", out.stderr);
+    assert_eq!(answer(&out), serde_json::json!({ "ok": true, "from": far, "sigstore_version": newest, "taken": [newest] }));
+    let out = attested();
+    assert!(out.ok && answer(&out)["provenance"]["sigstore"] == "test-b", "{}", out.stderr);
+    let kept: TrustState = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert_eq!(kept.seen["redpill"].seq, 7, "what it had seen is kept");
+    // Again: nothing new, and nothing written.
+    let before = std::fs::read(&state).unwrap();
+    assert_eq!(answer(&adopt(&["r20.json", "r17.json"]))["taken"], serde_json::json!([]));
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    // Another of the version held is not taken for it.
+    let other = sigstore_root_ahead(MOST_AHEAD + 3, |_| ());
+    put("other.json", &other, &signed_root(&other));
+    refused(&["other.json"], &format!("is not the Sigstore root {newest} held"));
+
+    // Both at once, for an install that has taken none yet.
+    std::fs::write(&state, &first).unwrap();
+    let out = adopt(&["r17.json", "r20.json"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(answer(&out)["taken"], serde_json::json!([far, newest]));
+    assert!(attested().ok);
+
+    // One this program pins itself is not kept, and it does not say it was.
+    std::fs::write(&state, &first).unwrap();
+    let untouched = || std::fs::read_to_string(&state).unwrap() == first;
+    let same = sigstore_root_ahead(0, |_| ());
+    put("same.json", &same, &signed_root(&same));
+    let out = adopt(&["same.json"]);
+    assert!(!out.ok && out.stderr.contains("nothing to keep") && untouched(), "{}", out.stderr);
+    // Nor is another that says it is that one, signed though it is.
+    let another = sigstore_root_ahead(0, more);
+    put("another.json", &another, &signed_root(&another));
+    for command in [&["sigstore-root", "verify", "another.json", "--root", "root.json"][..], &["sigstore-root", "adopt", "another.json", "--state", "release-trust.json", "--root", "root.json"]] {
+        let out = run(command);
+        assert!(!out.ok && out.stderr.contains(&format!("is not the Sigstore root {pinned} this build pins")) && untouched(), "{command:?}: {}", out.stderr);
+    }
+    assert!(run(&["sigstore-root", "verify", "same.json", "--root", "root.json"]).ok);
+    for bad in [&["sigstore-root", "adopt", "--state", "release-trust.json"][..], &["sigstore-root", "adopt", "r17.json"]] {
+        assert!(!run(bad).ok, "{bad:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The release root in a trust file is what manifests are checked against:
+/// `adopt --root`, which nobody signed, is no way to put another there.
+#[test]
+fn adopting_a_sigstore_root_never_changes_the_release_root_an_install_trusts() {
+    use pill_release::slsa::SIGSTORE_ROOT_NAMESPACE;
+    let dir = scratch("sigstore-adopt-root");
+    let newer = rotated_roots(&dir);
+    let next = sigstore_root_ahead(1, |_| ());
+    std::fs::write(dir.join("next.json"), &next).unwrap();
+    // Good under each of the roots below, so that nothing else refuses it.
+    let signatures = ["primary", "backup", "rotated"].map(|key| pill_release::sshsig::sign_ed25519(&test::by_name(key).unwrap(), next.as_bytes(), SIGSTORE_ROOT_NAMESPACE));
+    std::fs::write(dir.join("next.json.sig"), signatures.concat()).unwrap();
+    std::fs::write(dir.join("other-root.json"), Root { root_version: 1, ..newer.clone() }.to_json()).unwrap();
+    let held = Root::parse(&std::fs::read(dir.join("root.json")).unwrap()).unwrap();
+    let revoking = Root { revoked: vec!["SHA256:another".into()], ..held.clone() };
+    std::fs::write(dir.join("revoking-root.json"), revoking.to_json()).unwrap();
+    let state = dir.join("release-trust.json");
+    let adopt = |root: &str| pr(&dir, &["sigstore-root", "adopt", "next.json", "--state", "release-trust.json", "--root", root]);
+
+    // With no file, the install trusts what its build pins: none is made for it.
+    let out = adopt("newer-root.json");
+    assert!(!out.ok && out.stderr.contains("--root is no way to change") && out.stderr.contains("holds none yet") && !state.exists(), "{}", out.stderr);
+
+    TrustState::with_root(held.clone()).save(&state).unwrap();
+    let before = std::fs::read(&state).unwrap();
+    for (root, what) in [("newer-root.json", "a higher version"), ("other-root.json", "other keys under its version"), ("revoking-root.json", "a key revoked")] {
+        let out = adopt(root);
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("--root is no way to change") && out.stderr.contains("holds another, release root 1") && out.stderr.contains("release-trust.json is as it was"), "{what}: {}{}", out.stdout, out.stderr);
+        assert_eq!(std::fs::read(&state).unwrap(), before, "{what}");
+    }
+    // The one it holds is kept, and the Sigstore root is taken.
+    let out = adopt("root.json");
+    assert!(out.ok, "{}", out.stderr);
+    let kept: TrustState = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert!(kept.root == held && kept.sigstore.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `sigstore-root verify` takes a signature file as an install does, which reads
+/// its bytes as they are and fetches only so many.
+#[test]
+fn a_sigstore_root_an_install_could_not_read_does_not_verify() {
+    use pill_release::slsa::{MOST, SIGSTORE_ROOT_NAMESPACE};
+    const SITE: &str = "release-sign.pill.dev";
+    let dir = scratch("sigstore-raw");
+    let mut root = rotated_roots(&dir);
+    root.keys[1] = RootKey { id: "web".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true, device: Some("web".into()) };
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    let next = sigstore_root_ahead(1, |_| ());
+    let sign = |next: &str| {
+        let web = pill_release::webauthn::sign_webauthn_for_tests(&test::webauthn_primary(), SITE, 5, next.as_bytes(), SIGSTORE_ROOT_NAMESPACE, false).to_armored();
+        pill_release::sshsig::sign_ed25519(&test::primary(), next.as_bytes(), SIGSTORE_ROOT_NAMESPACE) + &web
+    };
+    let verify = |next: &str, sig: &str| {
+        std::fs::write(dir.join("next.json"), next).unwrap();
+        std::fs::write(dir.join("next.json.sig"), sig).unwrap();
+        // What an install makes of the very same bytes.
+        let install = TrustState::with_root(root.clone()).advance_sigstore(next.as_bytes(), &pill_release::slsa::signatures_of(sig.as_bytes()));
+        (pr(&dir, &["sigstore-root", "verify", "next.json", "--root", "root.json"]), install.is_ok())
+    };
+    let good = sign(&next);
+    let (out, install) = verify(&next, &good);
+    assert!(out.ok && install, "{}", out.stderr);
+    for (what, sig) in [("no last line end", good.trim_end().to_owned()), ("other line ends", good.replace('\n', "\r\n"))] {
+        let (out, install) = verify(&next, &sig);
+        assert!(!out.ok && !install && out.stderr.contains("needs 2 different YubiKeys"), "{what}: {}", out.stderr);
+    }
+    // As much as an install fetches, and a byte more, of either file.
+    let most = MOST as usize;
+    let filled = |text: &str, to: usize| format!("{text}{}", " ".repeat(to - text.len()));
+    let (full, over) = (filled(&next, most), filled(&next, most + 1));
+    assert!(verify(&next, &filled(&good, most)).0.ok && verify(&full, &sign(&full)).0.ok);
+    for (file, out) in [("next.json.sig", verify(&next, &filled(&good, most + 1)).0), ("next.json", verify(&over, &sign(&over)).0)] {
+        assert!(!out.ok && out.stderr.contains(&format!("{file}: more than {MOST} bytes")), "{file}: {}", out.stderr);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One whose version was not raised is told of before a YubiKey is touched:
+/// every install would pass it over, and nothing would publish it.
+#[test]
+fn a_sigstore_root_changed_under_a_version_there_is_is_not_signed() {
+    let dir = scratch("sigstore-not-raised");
+    rotated_roots(&dir);
+    let sign = |next: &str| {
+        std::fs::write(dir.join("next.json"), next).unwrap();
+        pr(&dir, &["sigstore-root", "sign", "next.json", "--test-key", "primary", "--root", "root.json"])
+    };
+    let let_go = |r: &mut serde_json::Value| drop(r["instances"][0]["trusted_root"]["tlogs"].as_array_mut().unwrap().remove(0));
+    let older = |r: &mut serde_json::Value| r["sigstore_version"] = serde_json::json!(r["sigstore_version"].as_u64().unwrap() - 1);
+    for (what, next) in [("changed", sigstore_root_ahead(0, let_go)), ("older", sigstore_root_ahead(0, older))] {
+        let out = sign(&next);
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("not signed: next.json says it is version") && out.stderr.contains("raise its `sigstore_version`"), "{what}: {}", out.stderr);
+        assert!(!dir.join("next.json.sig").exists() && !dir.join("next.json.signing").exists(), "{what}");
+    }
+    // The pinned one itself, and a changed one that is later.
+    for next in [sigstore_root_ahead(0, |_| ()), sigstore_root_ahead(1, let_go)] {
+        let out = sign(&next);
+        assert!(out.ok, "{}", out.stderr);
     }
     let _ = std::fs::remove_dir_all(dir);
 }

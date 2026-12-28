@@ -194,6 +194,27 @@ impl Root {
         Ok(key)
     }
 
+    /// The fingerprint of the key that made the one signature `armored` of
+    /// `message` under `namespace`, where this root neither names that key nor
+    /// revokes it: good, and by a key that counts for nothing here. A verifier
+    /// that holds another root may know it, and may ask for its PIN: so, with
+    /// the fingerprint, whether the signature is good where that is asked. Of
+    /// any other signature, why it is not one.
+    pub fn unnamed_signer(&self, message: &[u8], namespace: &str, armored: &str) -> Result<(String, bool), Error> {
+        let sig = ReleaseSig::parse(armored)?;
+        match self.trusted(&sig) {
+            Err(Error::UnknownKey(fingerprint)) => {
+                let with_pin = sig.verify(message, namespace, true).is_ok();
+                if !with_pin {
+                    sig.verify(message, namespace, false)?;
+                }
+                Ok((fingerprint, with_pin))
+            }
+            Err(err) => Err(err),
+            Ok(key) => Err(Error::BadSignature(format!("it is by `{}`, which the root names", key.id))),
+        }
+    }
+
     /// The keys that signed, each once, and why the last that did not count
     /// did not.
     fn signers(&self, message: &[u8], namespace: &str, signatures: &[String]) -> (Vec<&RootKey>, Option<Error>) {

@@ -9,7 +9,7 @@ use base64::Engine as _;
 use pill_release::keys::{self, test};
 use pill_release::sigstore::{self, Needs, TrustedRoot};
 use pill_release::slsa::test::{for_timestamps, limits_names, may_issue, require_provenance, root_of, signed_root, signs_certificates, unread, Provenance, ROTATED, SIGSTORE, STRANGER};
-use pill_release::slsa::{attest_blocking, folders, Attested, Mode, SigstoreRoot, Verdict, BUNDLE, MOST_AHEAD, ROOT_UPDATE, SIGSTORE_ROOT_NAMESPACE};
+use pill_release::slsa::{attest_blocking, folders, Attested, Mode, SigstoreRoot, Verdict, BUNDLE, MOST, MOST_AHEAD, MOST_SIGNATURES, ROOT_UPDATE, SIGSTORE_ROOT_NAMESPACE};
 use pill_release::sshsig::sign_ed25519;
 use pill_release::webauthn::sign_webauthn_for_tests;
 use pill_release::{split_signatures, Artifact, Error, Manifest, ProtocolRange, Root, RootKey, TrustState};
@@ -510,11 +510,12 @@ fn a_newer_root_needs_two_yubikeys_and_two_keys_of_one_are_one() {
     }
     // One of them is enough for a manifest still.
     assert!(yubikeys().check(b"x", "pill-release", &[sign_ed25519(&test::primary(), b"x", "pill-release")]).is_ok());
-    // One signature that does not count takes nothing from two that do, and is not kept.
+    // One signature that does not count takes nothing from two that do. It is
+    // good, and kept for an install that may know its key.
     let mut state = TrustState::with_root(yubikeys());
     let three = [signed_by(&["rotated"], &next), signed_by(&[primary, backup], &next)].concat();
     assert_eq!(state.advance_sigstore(next.as_bytes(), &three), Ok(true));
-    assert_eq!(state.sigstore.unwrap().signatures, three[1..]);
+    assert_eq!(state.sigstore.unwrap().signatures, three);
 
     // A key whose root says which device holds it.
     let mut said = yubikeys();
@@ -628,6 +629,213 @@ fn a_root_goes_with_the_keys_that_signed_it_and_the_next_one_is_taken() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The owner's YubiKeys once the backup (B) is replaced by a third (C).
+fn yubikeys_since() -> Root {
+    let mut root = yubikeys();
+    root.root_version = 2;
+    root.keys.retain(|key| key.signer_device() == Some("yubikey-primary"));
+    root.keys.push(RootKey { id: "yubikey-primary-2".into(), key: test::openssh(&test::rotated()), require_uv: false, device: Some("stick-3".into()) });
+    root
+}
+
+fn fingerprint_of(root: &Root, id: &str) -> String {
+    pill_release::root::ReleaseKey::parse(&root.keys.iter().find(|k| k.id == id).unwrap().key).unwrap().fingerprint()
+}
+
+/// A hub on the new release root hands a Sigstore root on to a node still on
+/// the old one: with the retired YubiKey's signature, which the hub itself does
+/// not know, or the node could not take it.
+#[test]
+fn a_hub_hands_on_the_signatures_only_an_older_install_knows() {
+    let (a, b, c) = ("yubikey-primary", "yubikey-backup", "yubikey-primary-2");
+    let (one, two) = (SIGSTORE.root(1), ROTATED.root(2));
+    let start = |release: Root, ids: &[&str]| {
+        let mut state = TrustState::with_root(release);
+        assert_eq!(state.advance_sigstore(one.as_bytes(), &signed_by(ids, &one)), Ok(true));
+        state
+    };
+    let (hub, node) = (start(yubikeys_since(), &[a, c]), start(yubikeys(), &[a, b]));
+    let web = |with_root: Option<&[&str]>| {
+        let mut web = Web::default();
+        web.put(OWN, BUNDLE, made(|p| { p.signed_by(ROTATED); }));
+        if let Some(ids) = with_root {
+            web.put(OWN, ROOT_UPDATE, two.clone());
+            web.put(OWN, &format!("{ROOT_UPDATE}.sig"), signed_by(ids, &two).concat());
+        }
+        web
+    };
+    let evidence = |web: &Web, trust: &TrustState| {
+        let Verdict::Attested(evidence) = web.attest(trust, Mode::Enforce).unwrap() else { panic!("not attested") };
+        evidence
+    };
+
+    // As it is had, and once it is saved and beside the release no more.
+    let live = evidence(&web(Some(&[a, b, c])), &hub);
+    let mut saved = hub.clone();
+    assert_eq!(live.adopt(&mut saved), Ok(true));
+    let dir = std::env::temp_dir().join(format!("pill-release-sigstore-relay-{}", std::process::id()));
+    let path = dir.join("release-trust.json");
+    saved.save(&path).unwrap();
+    let loaded = TrustState::load_with(&path, &yubikeys_since()).unwrap();
+    assert_eq!(loaded, saved);
+    std::fs::remove_dir_all(&dir).unwrap();
+    for handed in [live, evidence(&web(None), &loaded)] {
+        assert_eq!(handed.root_update, Some((two.clone().into_bytes(), signed_by(&[a, b, c], &two).concat().into_bytes())));
+        let mut node = node.clone();
+        assert_eq!(handed.adopt(&mut node), Ok(true));
+        assert_eq!(node.sigstore_root().sigstore_version, 2);
+        // And from the node on, to whoever knows the new one.
+        let mut other = hub.clone();
+        assert_eq!(evidence(&web(None), &node).adopt(&mut other), Ok(true));
+    }
+    // With the hub's own two alone the node could not.
+    assert!(evidence(&web(Some(&[a, c])), &hub).adopt(&mut node.clone()).is_err());
+
+    // Revoked before it came, or since it was saved, or signed on the very root
+    // held: B's is handed on to nobody.
+    let revoke = |mut trust: TrustState| {
+        trust.root.revoked = vec![fingerprint_of(&yubikeys(), b)];
+        trust
+    };
+    let without = signed_by(&[a, c], &two).concat().into_bytes();
+    let mut came = revoke(hub.clone());
+    let handed = evidence(&web(Some(&[a, b, c])), &came);
+    assert_eq!(handed.root_update.as_ref().unwrap().1, without);
+    assert_eq!(handed.adopt(&mut came), Ok(true));
+    assert_eq!(came.sigstore.unwrap().signatures, signed_by(&[a, c], &two));
+    let handed = evidence(&web(None), &revoke(loaded));
+    assert_eq!(handed.root_update.as_ref().unwrap().1, without);
+    assert!(handed.adopt(&mut node.clone()).is_err());
+    let mut held = Web::default();
+    held.put(OWN, BUNDLE, made(|_| ()));
+    held.put(OWN, ROOT_UPDATE, one.clone());
+    held.put(OWN, &format!("{ROOT_UPDATE}.sig"), signed_by(&[a, b, c], &one).concat());
+    assert_eq!(evidence(&held, &hub).root_update.unwrap().1, signed_by(&[a, b, c], &one).concat().into_bytes());
+    assert_eq!(evidence(&held, &revoke(hub)).root_update.unwrap().1, signed_by(&[a, c], &one).concat().into_bytes());
+}
+
+/// A signature by a key not known is kept for others, and counts for nothing:
+/// anyone can make one, so only so many are, and never in place of one that does.
+#[test]
+fn a_signature_kept_for_others_counts_for_nothing_and_only_so_many_are() {
+    let next = real_root(2, |_| ());
+    let other = real_root(3, |_| ());
+    let (a, b) = ("yubikey-primary", "yubikey-backup");
+    let stranger = |n: u8, of: &str, namespace: &str| sign_ed25519(&ed25519_dalek::SigningKey::from_bytes(&[n; 32]), of.as_bytes(), namespace);
+    let good = |n: u8| stranger(n, &next, SIGSTORE_ROOT_NAMESPACE);
+    let take = |release: Root, signatures: &[String]| {
+        let mut state = TrustState::with_root(release);
+        state.advance_sigstore(next.as_bytes(), signatures).map(|taken| {
+            assert!(taken);
+            state.sigstore.unwrap().signatures
+        })
+    };
+    let [by_a, by_b] = [a, b].map(|id| sign_as(id, &next));
+
+    // However many there are, they are not the second YubiKey.
+    let crowd: Vec<String> = (1..=40).map(good).collect();
+    let err = take(yubikeys(), &[&crowd[..], std::slice::from_ref(&by_a)].concat()).unwrap_err();
+    assert!(err.to_string().contains("needs 2 different YubiKeys, and is signed by yubikey-primary"), "{err}");
+    assert_eq!(take(yubikeys(), &crowd).unwrap_err().code(), "unknown_key");
+
+    // Those that count are kept though they come last, and the order is as it was.
+    let kept = take(yubikeys(), &[&crowd[..], &[by_a.clone(), by_b.clone()]].concat()).unwrap();
+    assert_eq!(kept.len(), MOST_SIGNATURES);
+    assert_eq!(kept, [&crowd[..MOST_SIGNATURES - 2], &[by_a.clone(), by_b.clone()]].concat());
+
+    // One of each key's; and none that is of something else, or of nothing.
+    let mut revoking = yubikeys();
+    revoking.revoked = vec![fingerprint_of(&yubikeys(), "yubikey-web-backup")];
+    let mut forged = good(9);
+    let at = forged.len() - 60;
+    forged.replace_range(at..at + 1, if &forged[at..at + 1] == "A" { "B" } else { "A" });
+    let mixed = [
+        good(1),
+        stranger(2, &other, SIGSTORE_ROOT_NAMESPACE),
+        stranger(3, &next, "pill-release"),
+        "nonsense".to_owned(),
+        forged,
+        sign_as("yubikey-web-backup", &next),
+        by_a.clone(),
+        sign_as(b, &other),
+        good(1),
+        by_a.clone(),
+        by_b.clone(),
+        good(4),
+    ];
+    assert_eq!(take(revoking, &mixed).unwrap(), [good(1), by_a.clone(), by_b.clone(), good(4)]);
+
+    // Nor more of them than an update fetches of a file.
+    let padded = |n: u8| good(n).replace("\n-----END", &format!("{}-----END", "\n".repeat(400_000)));
+    let kept = take(yubikeys(), &[padded(1), padded(2), padded(3), good(4), by_a.clone(), by_b.clone()]).unwrap();
+    assert_eq!(kept, [padded(1), padded(2), good(4), by_a, by_b]);
+    assert!(kept.iter().map(|sig| sig.len() as u64).sum::<u64>() <= MOST);
+    // To the byte, a last line that is not ended counted as it will be written.
+    let [by_a, by_b] = [a, b].map(|id| sign_as(id, &next));
+    let room = MOST as usize - by_a.len() - by_b.len() - good(1).len();
+    let filled = |more: usize| good(1).replace("\n-----END", &format!("{}-----END", "\n".repeat(1 + more)));
+    for (first, fits) in [(filled(room), true), (filled(room + 1), false), (filled(room).trim_end().to_owned(), true), (filled(room + 1).trim_end().to_owned(), false)] {
+        let kept = take(yubikeys(), &[first.clone(), by_a.clone(), by_b.clone()]).unwrap();
+        assert_eq!(kept.contains(&first), fits);
+    }
+}
+
+/// An install that knows a replaced YubiKey may ask for its PIN: of two
+/// signatures by it, one made without does not go in place of one made with.
+#[test]
+fn of_two_by_a_key_not_known_the_one_with_its_pin_is_handed_on() {
+    let (a, b, c) = ("yubikey-primary", "yubikey-web-backup", "yubikey-primary-2");
+    let next = real_root(2, |_| ());
+    let by_b = |flags: u8| sign_webauthn_for_tests(&test::webauthn_stranger(), SITE, flags, next.as_bytes(), SIGSTORE_ROOT_NAMESPACE, false).to_armored();
+    let (touched, with_pin) = (by_b(1), by_b(5));
+    let [by_a, by_c] = [a, c].map(|id| sign_as(id, &next));
+    let kept = |last: &[&String]| {
+        let mut hub = TrustState::with_root(yubikeys_since());
+        let signatures: Vec<String> = [&by_a, &by_c].into_iter().chain(last.iter().copied()).cloned().collect();
+        assert_eq!(hub.advance_sigstore(next.as_bytes(), &signatures), Ok(true));
+        hub.sigstore.unwrap().signatures
+    };
+    let an_older_install = |signatures: &[String]| TrustState::with_root(yubikeys()).advance_sigstore(next.as_bytes(), signatures);
+    for both in [[&touched, &with_pin], [&with_pin, &touched]] {
+        let kept = kept(&both);
+        assert_eq!(kept, [by_a.clone(), by_c.clone(), with_pin.clone()]);
+        assert_eq!(an_older_install(&kept), Ok(true), "{b} is held to its PIN there");
+    }
+    // Alone it is kept, for an install that does not ask; this one does.
+    let kept = kept(&[&touched]);
+    assert_eq!(kept, [by_a.clone(), by_c.clone(), touched.clone()]);
+    assert!(an_older_install(&kept).is_err());
+}
+
+/// What a build passes over is said to whoever signs a root: a later one may
+/// read it, and trust its key.
+#[test]
+fn a_log_or_an_authority_not_read_is_counted_and_said() {
+    let root = |change: &dyn Fn(&mut Value)| {
+        let mut root: Value = serde_json::from_str(&real_root(2, |_| ())).unwrap();
+        change(&mut root["instances"][0]["trusted_root"]);
+        SigstoreRoot::parse(root.to_string().as_bytes()).unwrap()
+    };
+    let plain = root(&|_| ());
+    assert_eq!(plain.skipped_unreadable(), 0);
+    assert!(!plain.describe().iter().any(|line| line.contains("skipped")));
+    let add = |r: &mut Value, list: &str, one: Value| r[list].as_array_mut().unwrap().push(one);
+    let unread = json!({ "publicKey": { "rawBytes": "AAAA" } });
+    for (list, what) in [("tlogs", "transparency log"), ("certificateAuthorities", "certificate authority"), ("ctlogs", "certificate log"), ("timestampAuthorities", "timestamp authority")] {
+        for count in [1, 2] {
+            let with = root(&|r| (0..count).for_each(|_| add(r, list, unread.clone())));
+            assert_eq!(with.skipped_unreadable(), count, "{list}");
+            assert_ne!(with, plain, "{list}");
+            let mut lines = with.describe();
+            let said = lines.iter().position(|line| *line == format!("public-good: {what}: {count} skipped, which this build does not read")).unwrap_or_else(|| panic!("{list}: {lines:?}"));
+            lines.remove(said);
+            assert_eq!(lines, plain.describe(), "the others are said as they were");
+        }
+    }
+    let all = root(&|r| ["tlogs", "certificateAuthorities", "ctlogs", "timestampAuthorities"].iter().for_each(|list| add(r, list, unread.clone())));
+    assert_eq!((all.skipped_unreadable(), all.describe().iter().filter(|line| line.contains(": 1 skipped")).count()), (4, 4));
+}
+
 #[test]
 fn a_version_goes_up_only_so_far_at_once() {
     let mut state = TrustState::with_root(yubikeys());
@@ -636,7 +844,8 @@ fn a_version_goes_up_only_so_far_at_once() {
         state.advance_sigstore(next.as_bytes(), &signed_by(&["yubikey-primary", "yubikey-backup"], &next))
     };
     for far in [u64::MAX, u64::MAX - 1, MOST_AHEAD + 2] {
-        assert!(take(far).unwrap_err().to_string().contains("past 1, the one held"), "{far}");
+        let err = take(far).unwrap_err().to_string();
+        assert!(err.contains("past 1, the one held") && err.contains("install a newer release") && err.contains("sigstore-root adopt"), "{far}: {err}");
     }
     assert_eq!(take(MOST_AHEAD + 1), Ok(true));
     assert_eq!(take(MOST_AHEAD + 2), Ok(true));

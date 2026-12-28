@@ -3582,7 +3582,13 @@ HOOK
     for f in verify unsigned; do [ -s "$wf/$f.sh" ] && check "workflows: the $f step is found and is bash" "$bash_bin" -n "$wf/$f.sh" || bad "workflows: no $f step"; done
     mkdir -p "$wf/bin" "$wf/repo/dist" "$wf/repo/pill/target/release"
     ln -s . "$wf/repo/trusted"
-    printf '#!/bin/sh\necho "$*" >>"%s/pr-calls"\n[ ! -e "%s/unverified" ]\n' "$wf" "$wf" >"$wf/repo/pill/target/release/pill-release"
+    # Refuses what is asked with the text of <workflows>/unverified in it: all, where it is empty.
+    cat >"$wf/repo/pill/target/release/pill-release" <<FAKE
+#!/bin/sh
+echo "\$*" >>"$wf/pr-calls"
+[ -e "$wf/unverified" ] || exit 0
+case "\$*" in *"\$(cat "$wf/unverified")"*) exit 1 ;; esac
+FAKE
     printf '#!/bin/sh\nexit 0\n' >"$wf/bin/cargo"
     # gh release download <tag> … --dir <dir>, the last word.
     # Its attestation verify: refused where <workflows>/unattested has text of
@@ -3649,6 +3655,26 @@ FAKE
       exits "mirror: a maintainer's tag, refused with no provenance ($no)" 1 wf_stands true
     done
     rm -f "$wf/unattested" "$wf/repo/dist/SHA256SUMS" "$wf/repo/dist/slsa-provenance.sigstore.json"
+    # A newer Sigstore root, by the release keys: with its signature, or neither.
+    sg=sigstore-trusted-root.json
+    wf_root_asked() { grep -cxF "sigstore-root verify --root pill/crates/release/keys/root.json dist/$sg" "$wf/pr-calls"; }
+    : >"$wf/pr-calls"
+    exits "mirror: a release with no Sigstore root" 0 wf_stands true
+    [ "$(wf_root_asked)" = 0 ] && ok "  ... is asked of none" || bad "  ... asked: $(cat "$wf/pr-calls")"
+    echo '{}' >"$wf/repo/dist/$sg"; echo sig >"$wf/repo/dist/$sg.sig"
+    : >"$wf/pr-calls"
+    exits "mirror: a release with a Sigstore root and its signature" 0 wf_stands true
+    [ "$(wf_root_asked)" = 1 ] && ok "  ... checked by the default branch's keys" || bad "  ... asked: $(cat "$wf/pr-calls")"
+    echo "sigstore-root verify" >"$wf/unverified"
+    exits "mirror: ... that does not verify" 1 wf_stands true
+    rm -f "$wf/unverified"
+    for f in "$sg" "$sg.sig"; do
+      mv "$wf/repo/dist/$f" "$wf/kept"; : >"$wf/pr-calls"
+      exits "mirror: ... without its $f" 1 wf_stands true
+      [ "$(wf_root_asked)" = 0 ] && ok "  ... refused for that" || bad "  ... asked: $(cat "$wf/pr-calls")"
+      mv "$wf/kept" "$wf/repo/dist/$f"
+    done
+    rm -f "$wf/repo/dist/$sg" "$wf/repo/dist/$sg.sig"
     # By a gh that matches the whole of the workflow's name: 2.102.0 on.
     for v in 2.102.0:0 2.102.1:0 2.107.0:0 2.1000.0:0 3.0.0:0 2.101.0:1 2.97.0:1 2.45.0:1 1.200.0:1 DEV:1 :1; do
       echo "gh version ${v%:*} (2026-12-10)" >"$wf/gh-version"; rm -f "$wf/gh-calls"
@@ -3659,13 +3685,15 @@ FAKE
     # The bundle is written as JSON, before the manifest that is read first.
     wf_step mirror.yml "Mirror to R2" >"$wf/r2.sh"
     # A bucket of its own: what is read back is what was put at that key, and
-    # a file that is not there, on either side, is an error.
+    # a file that is not there, on either side, is an error. One whose key ends
+    # as <workflows>/garbled says is not kept as it was put.
     cat >"$wf/bin/aws" <<FAKE
 #!/bin/sh
 echo "\$*" >>"$wf/aws-calls"
 case "\$3" in
   s3://*) cp "$wf/r2/\${3#s3://}" "\$4" ;;
-  *) to="$wf/r2/\${4#s3://}"; mkdir -p "\${to%/*}" && cp "\$3" "\$to" ;;
+  *) to="$wf/r2/\${4#s3://}"; mkdir -p "\${to%/*}" && cp "\$3" "\$to"
+    [ ! -e "$wf/garbled" ] || case "\$to" in *"\$(cat "$wf/garbled")") echo x >>"\$to" ;; esac ;;
 esac
 FAKE
     chmod 755 "$wf/bin/aws"
@@ -3690,6 +3718,28 @@ FAKE
     grep -q '^s3 cp dist/slsa-provenance.sigstore.json s3://b/v1.2.3/slsa-provenance.sigstore.json .*--content-type application/json' "$wf/aws-calls" && ok "  ... beside its artifacts, as JSON" || bad "  ... $(cat "$wf/aws-calls")"
     wf_put_in_turn v1.2.3/a.tar.gz v1.2.3/install.sh v1.2.3/install.ps1 v1.2.3/slsa-provenance.sigstore.json v1.2.3/manifest.json.sig v1.2.3/manifest.json \
       channels/stable.json.sig channels/stable.json channels/stable/install.sh channels/stable/install.ps1
+    # A newer Sigstore root: both files beside the bundle, before the manifest
+    # that names the release, and read back.
+    echo '{"root":1}' >"$wf/repo/dist/$sg"; echo "its signatures" >"$wf/repo/dist/$sg.sig"
+    exits "mirror: a release with its bundle and a Sigstore root" 0 wf_r2
+    wf_put_in_turn v1.2.3/a.tar.gz v1.2.3/install.sh v1.2.3/install.ps1 v1.2.3/slsa-provenance.sigstore.json "v1.2.3/$sg" "v1.2.3/$sg.sig" v1.2.3/manifest.json.sig v1.2.3/manifest.json \
+      channels/stable.json.sig channels/stable.json channels/stable/install.sh channels/stable/install.ps1
+    for f in "$sg application/json" "$sg.sig text/plain"; do
+      kind="${f#* }" f="${f% *}"
+      grep -qF "s3 cp dist/$f s3://b/v1.2.3/$f --endpoint-url https://r2 --cache-control public, max-age=31536000, immutable --content-type $kind " "$wf/aws-calls" && ok "  ... $f, for good, as $kind" || bad "  ... $f: $(cat "$wf/aws-calls")"
+      grep -q "^s3 cp s3://b/v1.2.3/$f " "$wf/aws-calls" && cmp -s "$wf/repo/dist/$f" "$wf/r2/b/v1.2.3/$f" && ok "  ... $f read back" || bad "  ... $f: $(cat "$wf/aws-calls")"
+    done
+    for f in "$sg" "$sg.sig"; do
+      echo "/$f" >"$wf/garbled"
+      exits "mirror: $f not read back as it was put" 1 wf_r2
+      ! wf_puts | grep -q 'manifest\|channels/' && ok "  ... names no release" || bad "  ... put: $(wf_puts | tr '\n' ' ')"
+      rm -f "$wf/garbled"
+      mv "$wf/repo/dist/$f" "$wf/kept"
+      exits "mirror: a Sigstore root without its $f" 1 wf_r2
+      ! wf_puts | grep -q 'sigstore-trusted-root\|manifest\|channels/' && ok "  ... is not mirrored, nor the release named" || bad "  ... put: $(wf_puts | tr '\n' ' ')"
+      mv "$wf/kept" "$wf/repo/dist/$f"
+    done
+    rm -f "$wf/repo/dist/$sg" "$wf/repo/dist/$sg.sig"
     rm -f "$wf/repo/dist/slsa-provenance.sigstore.json" "$wf/repo/dist/a.tar.gz"
 
     # mirror.yml takes a published release that is no prerelease.

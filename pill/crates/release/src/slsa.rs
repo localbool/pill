@@ -37,11 +37,13 @@
 //! Nor is one signed by test keys, unless its trust state was given a test
 //! [`SigstoreRoot`] to hold it to.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use serde::Deserialize;
 
 use crate::manifest::{Artifact, Manifest};
+use crate::root::Root;
 use crate::sigstore::{self, Needs, TrustedRoot};
 use crate::trust::{SignedSigstoreRoot, TrustState};
 use crate::Error;
@@ -65,6 +67,9 @@ pub const SIGSTORE_ROOT_DEVICES: usize = 2;
 pub const MOST_AHEAD: u64 = 16;
 /// The most a bundle, a root or a signature may be.
 pub const MOST: u64 = 1 << 20;
+/// The most signatures of one [`SigstoreRoot`] that are kept and handed on
+/// ([`kept_signatures`]).
+pub const MOST_SIGNATURES: usize = 16;
 
 const PINNED: &str = match option_env!("PILL_SIGSTORE_ROOT_JSON") {
     Some(text) => text,
@@ -259,6 +264,73 @@ impl SigstoreRoot {
         }
         out
     }
+
+    /// How many logs and authorities it names that this build does not read
+    /// ([`TrustedRoot::skipped_unreadable`]).
+    pub fn skipped_unreadable(&self) -> usize {
+        self.instances.iter().map(|instance| instance.trusted_root.skipped_unreadable()).sum()
+    }
+}
+
+/// Those of `signatures` to keep with the [`SigstoreRoot`] `root`, in their
+/// order and one of each key's: every good one by a key `release` names, and
+/// every good one by a key it does not. Those last count for nothing where
+/// `release` is held ([`Root::check_devices`]), but an install whose own release
+/// root is an older one may need them: once a YubiKey is replaced, one install
+/// knows the old one and another the new, and the root goes from one to the
+/// other. Of two by one such key, the one its PIN was given for, which that
+/// install may ask for. Never one by a key `release` revokes, nor one that is
+/// not of `root`.
+///
+/// Anyone can make a key and sign with it, so no more than [`MOST_SIGNATURES`]
+/// are kept, nor more than [`MOST`] bytes of them, those that count first.
+pub fn kept_signatures(release: &Root, root: &[u8], signatures: &[String]) -> Vec<String> {
+    let (mut kept, mut keys, mut size) = (BTreeMap::new(), BTreeSet::new(), 0);
+    // Answers whether there is room for more: past it, no more are checked.
+    let mut keep = |at: usize, key: (bool, String)| {
+        // On lines of its own in the file, whether or not its last is ended.
+        let more = signatures[at].len() as u64 + u64::from(!signatures[at].ends_with('\n'));
+        if kept.len() < MOST_SIGNATURES && size + more <= MOST && keys.insert(key) {
+            size += more;
+            kept.insert(at, signatures[at].clone());
+        }
+        kept.len() < MOST_SIGNATURES
+    };
+    let mut room = true;
+    for (at, sig) in signatures.iter().enumerate() {
+        if let Ok(key) = release.signer(root, SIGSTORE_ROOT_NAMESPACE, sig) {
+            room = keep(at, (true, key.id.clone()));
+        }
+    }
+    let mut without_pin = Vec::new();
+    for (at, sig) in signatures.iter().enumerate() {
+        if !room {
+            break;
+        }
+        match release.unnamed_signer(root, SIGSTORE_ROOT_NAMESPACE, sig) {
+            Ok((fingerprint, true)) => room = keep(at, (false, fingerprint)),
+            Ok((fingerprint, false)) => without_pin.push((at, fingerprint)),
+            Err(_) => {}
+        }
+    }
+    for (at, fingerprint) in without_pin {
+        keep(at, (false, fingerprint));
+    }
+    kept.into_values().collect()
+}
+
+/// The signatures in a [`SigstoreRoot`]'s signature file, each as its bytes are
+/// there: what every install reads, and whoever checks a file as one does.
+pub fn signatures_of(file: &[u8]) -> Vec<String> {
+    crate::split_signatures(&String::from_utf8_lossy(file)).into_iter().map(str::to_owned).collect()
+}
+
+/// The signature file `root` is handed on with, by a verifier that holds
+/// `release` ([`kept_signatures`], asked again: a key may have been revoked
+/// since they were kept).
+fn signature_file(release: &Root, root: &[u8], signatures: &[String]) -> Vec<u8> {
+    // Each on lines of its own, whether or not its last one was ended.
+    kept_signatures(release, root, signatures).into_iter().map(|sig| if sig.ends_with('\n') { sig } else { format!("{sig}\n") }).collect::<String>().into_bytes()
 }
 
 /// Whether two files say the same, however each is laid out: what this build
@@ -387,14 +459,12 @@ impl TrustState {
     fn signed_sigstore(&self) -> Option<(Vec<u8>, Vec<u8>)> {
         self.saved_sigstore().filter(|root| root.sigstore_version > SigstoreRoot::pinned().sigstore_version)?;
         let SignedSigstoreRoot { root, signatures } = self.sigstore.as_ref()?;
-        // Each on lines of its own, whether or not its last one was ended.
-        let file = signatures.iter().map(|sig| if sig.ends_with('\n') { sig.clone() } else { format!("{sig}\n") }).collect::<String>();
-        Some((root.clone().into_bytes(), file.into_bytes()))
+        Some((root.clone().into_bytes(), signature_file(&self.root, root.as_bytes(), signatures)))
     }
 
     /// Whether `root` says just what the one provenance is checked against now
     /// does.
-    fn holds_sigstore(&self, root: &[u8]) -> bool {
+    pub fn holds_sigstore(&self, root: &[u8]) -> bool {
         let held = if self.saved_sigstore().is_some() { self.sigstore.as_ref().map_or("", |signed| &signed.root) } else { PINNED };
         same_json(root, held.as_bytes())
     }
@@ -439,10 +509,11 @@ impl TrustState {
     /// `stable`'s YubiKeys signed it, it is a later one, by no more than
     /// [`MOST_AHEAD`], and it loosens nothing. Answers whether it was taken;
     /// one held already, or an older one, changes nothing.
+    ///
+    /// It is kept with its signatures, those of keys this release root does not
+    /// name among them, for whoever it is handed on to ([`kept_signatures`]).
     pub fn advance_sigstore(&mut self, next: &[u8], signatures: &[String]) -> Result<bool, Error> {
         let text = String::from_utf8(next.to_vec()).map_err(|_| Error::Malformed("the Sigstore root is not text".into()))?;
-        // Those that count: what else came in the file is not worth keeping.
-        let counted = signatures.iter().filter(|sig| self.root.signer(next, SIGSTORE_ROOT_NAMESPACE, sig).is_ok()).cloned().collect();
         let root = self.vouched(&SignedSigstoreRoot { root: text.clone(), signatures: signatures.to_vec() })?;
         let held = self.sigstore_root();
         // A test's first takes the place of the real one pinned.
@@ -451,10 +522,13 @@ impl TrustState {
                 return Ok(false);
             }
             if root.sigstore_version - held.sigstore_version > MOST_AHEAD {
-                return Err(Error::Malformed(format!("the Sigstore root is version {}, more than {MOST_AHEAD} past {}, the one held", root.sigstore_version, held.sigstore_version)));
+                return Err(Error::Malformed(format!("the Sigstore root is version {}, more than {MOST_AHEAD} past {}, the one held: install a newer release over this one, or take a signed one between them first (`sigstore-root adopt`, of a `pill-release` built from source: pill/docs/sigstore-root.md)", root.sigstore_version, held.sigstore_version)));
             }
         }
-        self.sigstore = Some(SignedSigstoreRoot { root: text, signatures: counted });
+        let signed = SignedSigstoreRoot { signatures: kept_signatures(&self.root, next, signatures), root: text };
+        // What is kept is enough by itself, for it is asked again at each load.
+        self.vouched(&signed)?;
+        self.sigstore = Some(signed);
         Ok(true)
     }
 
@@ -513,8 +587,7 @@ impl Evidence {
 }
 
 fn adopt(trust: &mut TrustState, root: &[u8], sig: &[u8]) -> Result<bool, Error> {
-    let signatures: Vec<String> = crate::split_signatures(&String::from_utf8_lossy(sig)).into_iter().map(str::to_owned).collect();
-    trust.advance_sigstore(root, &signatures)
+    trust.advance_sigstore(root, &signatures_of(sig))
 }
 
 /// The folders `artifact`'s provenance is looked for in, in order: `first`
@@ -569,7 +642,10 @@ where
         // The one held already, signed, is no news here, but may be to whoever
         // this is handed on to. An older one is to nobody.
         if matches!(taken, Some(Ok(_))) && beside.as_ref().is_some_and(|(root, _)| trust.holds_sigstore(root)) {
-            same = beside;
+            same = beside.map(|(root, sig)| {
+                let sig = signature_file(&trust.root, &root, &signatures_of(&sig));
+                (root, sig)
+            });
         }
         match trust.verify_provenance(manifest, artifact, &bundle) {
             Ok(attested) => {

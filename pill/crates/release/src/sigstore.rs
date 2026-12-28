@@ -81,14 +81,14 @@ type Said<T> = Result<T, String>;
 #[serde(rename_all = "camelCase")]
 pub struct TrustedRoot {
     pub media_type: String,
-    #[serde(default, deserialize_with = "those_read")]
-    tlogs: Vec<Log>,
-    #[serde(default, deserialize_with = "those_read")]
-    certificate_authorities: Vec<Authority>,
-    #[serde(default, deserialize_with = "those_read")]
-    ctlogs: Vec<Log>,
-    #[serde(default, deserialize_with = "those_read")]
-    timestamp_authorities: Vec<Authority>,
+    #[serde(default)]
+    tlogs: Listed<Log>,
+    #[serde(default)]
+    certificate_authorities: Listed<Authority>,
+    #[serde(default)]
+    ctlogs: Listed<Log>,
+    #[serde(default)]
+    timestamp_authorities: Listed<Authority>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -148,10 +148,34 @@ impl Span {
 
 /// Those of a list this build reads: a log or an authority written some other
 /// way (a log with no id, say) is passed over, as one of a key it does not
-/// know is, and takes nothing from those beside it.
-fn those_read<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
-    let all = Vec::<serde_json::Value>::deserialize(from)?;
-    Ok(all.into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect())
+/// know is, and takes nothing from those beside it. How many were is kept, for
+/// whoever signs the root: a later build may read them, and trust them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Listed<T> {
+    read: Vec<T>,
+    skipped: usize,
+}
+
+impl<T> Default for Listed<T> {
+    fn default() -> Listed<T> {
+        Listed { read: Vec::new(), skipped: 0 }
+    }
+}
+
+impl<T> std::ops::Deref for Listed<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.read
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Listed<T> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Listed<T>, D::Error> {
+        let all = Vec::<serde_json::Value>::deserialize(from)?;
+        let count = all.len();
+        let read: Vec<T> = all.into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect();
+        Ok(Listed { skipped: count - read.len(), read })
+    }
 }
 
 impl std::fmt::Display for Span {
@@ -163,7 +187,8 @@ impl std::fmt::Display for Span {
 
 impl TrustedRoot {
     /// Every key this build reads in it, a line each: what it is of, the
-    /// SHA-256 of the key or of each certificate, and when it is good. For
+    /// SHA-256 of the key or of each certificate, and when it is good. And of
+    /// each list, how many entries it does not read, where there are any. For
     /// whoever signs a root to see what it names.
     pub fn describe(&self) -> Vec<String> {
         let sum = |bytes: &B64| crate::trust::hex(&Sha256::digest(&bytes.0));
@@ -172,13 +197,24 @@ impl TrustedRoot {
             let certificates = |one: &Authority| one.cert_chain.certificates.iter().map(|cert| sum(&cert.raw_bytes)).collect::<Vec<_>>().join(" < ");
             all.iter().map(|one| format!("{what} {} {}", certificates(one), one.valid_for)).collect::<Vec<_>>()
         };
+        let skipped = |what: &str, count: usize| (count > 0).then(|| format!("{what}: {count} skipped, which this build does not read")).into_iter().collect::<Vec<_>>();
         [
             logs("transparency log", &self.tlogs),
+            skipped("transparency log", self.tlogs.skipped),
             authorities("certificate authority", &self.certificate_authorities),
+            skipped("certificate authority", self.certificate_authorities.skipped),
             logs("certificate log", &self.ctlogs),
+            skipped("certificate log", self.ctlogs.skipped),
             authorities("timestamp authority", &self.timestamp_authorities),
+            skipped("timestamp authority", self.timestamp_authorities.skipped),
         ]
         .concat()
+    }
+
+    /// How many of its logs and authorities this build does not read, and so
+    /// passes over. A later build may read them, and trust them.
+    pub fn skipped_unreadable(&self) -> usize {
+        self.tlogs.skipped + self.certificate_authorities.skipped + self.ctlogs.skipped + self.timestamp_authorities.skipped
     }
 
     /// Whether this build can check a bundle against it: an authority to
@@ -423,7 +459,7 @@ pub fn verify(bundle: &[u8], root: &TrustedRoot, needs: Needs) -> Said<Signed> {
 
     // Who issued the certificate, good at every one of those times.
     let mut last = "the certificate was issued by no authority this root names".to_owned();
-    for authority in &root.certificate_authorities {
+    for authority in root.certificate_authorities.iter() {
         let Ok(chain) = authority.chain() else { continue };
         // Any of the chain may have issued it: GitHub's own signs its releases
         // with a certificate of the second. All of them are the root's. Two
@@ -667,7 +703,7 @@ fn stamped_at(response: &[u8], signature: &[u8], root: &TrustedRoot) -> Said<u64
         return Err("the timestamp is of another signature".into());
     }
     let mut last = "the timestamp is by no authority this root names".to_owned();
-    for authority in &root.timestamp_authorities {
+    for authority in root.timestamp_authorities.iter() {
         let Ok(chain) = authority.chain() else { continue };
         // The authority that signs is the root's own copy of it: one the
         // timestamp brings along is never looked at.
