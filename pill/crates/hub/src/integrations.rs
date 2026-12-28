@@ -4446,7 +4446,7 @@ pub fn effective_runtime_for_opening(store: &SqliteStore, row: &Thread) -> Resul
             (next.turn_in_sandbox, next.turn_sandbox_provider) = (false, None);
         }
         if left_in_vm {
-            (next.turn_in_vm, next.turn_placed_in_vm) = (false, None);
+            (next.turn_in_vm, next.turn_placed_in_vm, next.turn_vm_host, next.turn_vm_marked) = (false, None, None, false);
         }
         next
     });

@@ -193,7 +193,7 @@ pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<Helps
         // Off every machine, where it is set to run is its next turn's.
         let set = if runs_off_machines(up) { None } else { super::integrations::vm_host(look, up)? };
         if up.turn_in_vm || left_in_vm(up) || set.is_some() {
-            let on = if up.turn_in_vm || left_in_vm(up) { up.node.clone().or(set) } else { set };
+            let on = if up.turn_in_vm || left_in_vm(up) { up.placed_vm_host(set) } else { set };
             return Ok(on.map_or(HelpsInVm::Unknown, HelpsInVm::On));
         }
     }

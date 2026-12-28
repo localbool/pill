@@ -429,11 +429,16 @@ pub(crate) fn placed_at(store: &pill_record::SqliteStore, row: &Thread) -> Resul
 
 /// The machine whose Isolated VM `row` is in, if it is in one: the one its
 /// running turn, or its last, is on, for a turn placed in a VM; else the one it
-/// is set to run in; else that of the thread it helps. None too where it is in
-/// one on no machine known.
+/// is set to run in; else that of the thread it helps. A helper its parent's
+/// harness runs in another machine's VM is in that one (`Thread::turn_vm_host`).
+/// None too where it is in one on no machine known.
 pub(crate) fn vm_host(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<NodeId>, pill_record::StoreError> {
-    if let (true, Some(node)) = (row.turn_in_vm || pill_record::left_in_vm(row), &row.node) {
-        return Ok(Some(node.clone()));
+    if row.turn_in_vm || pill_record::left_in_vm(row) {
+        let host = row.placed_vm_host(None);
+        // Said to be on none known, it is not where it is set to run either.
+        if host.is_some() || (row.turn_vm_host.is_some() && !row.turn_in_vm) {
+            return Ok(host);
+        }
     }
     if let Some(pill_proto::targets::ExecTarget::Vm { node }) = placed_at(store, row)? {
         return Ok(Some(node));
@@ -2565,6 +2570,19 @@ mod tests {
             assert!(opens_in_vm(&store, &Thread { target: isolated.target.clone(), ..row.clone() }).unwrap(), "{what}: set to the VM again");
             let elsewhere = Thread { node: None, ..row.clone() };
             assert_eq!((runs_in_vm(&store, &elsewhere).unwrap(), vm_host(&store, &elsewhere).unwrap()), (true, None), "{what}: in one on no machine known");
+            // A helper run in the VM of another machine than its row names is in
+            // that one, whatever it is set to run in; on one not known, in none
+            // it names.
+            let other = NodeId::parse("nod_01JD0000000000000000000077").unwrap();
+            for target in [None, isolated.target.clone()] {
+                let across = Thread { turn_vm_host: Some(pill_proto::PlacedVmHost::On(other.clone())), target: target.clone(), ..row.clone() };
+                assert_eq!((isolated_kind(&store, &across).unwrap(), vm_host(&store, &across).unwrap()), (Some(TargetKind::Vm), Some(other.clone())), "{what}, set to {target:?}: in another machine's");
+                let unknown = Thread { turn_vm_host: Some(pill_proto::PlacedVmHost::Unknown), ..across.clone() };
+                assert_eq!((isolated_kind(&store, &unknown).unwrap(), vm_host(&store, &unknown).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known");
+                // Its own turn placed in its node's says where that one is.
+                let own = Thread { turn_in_vm: true, ..across };
+                assert_eq!(vm_host(&store, &own).unwrap(), direct.node, "{what}, set to {target:?}: its own turn in one");
+            }
         }
         assert!(opens_in_vm(&store, &Thread { state: ThreadState::Running, turn_in_vm: true, ..direct.clone() }).unwrap(), "a turn placed there already");
         // A helper whose own row says the machine is where whoever runs it is:

@@ -1076,6 +1076,8 @@ mod tests {
             turn_in_vm: false,
             turn_off_machines: None,
             turn_placed_in_vm: None,
+            turn_vm_host: None,
+            turn_vm_marked: false,
             turn_node: None,
             turn_routine: None,
             turn_routine_run: None,
